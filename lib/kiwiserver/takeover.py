@@ -24,13 +24,12 @@ import tempfile
 import threading
 import time
 
-from . import charge as chargemod, controlsync, spare, store as storemod, util
+from . import charge as chargemod, controlsync, selfupdate, spare, store as storemod, util
 from .util import KiwiError
 
 TAKING = ".taking"
 LIST = "LIST"
 BACK = 15               # minutes after which the control node that was stopped for a handover starts again
-STATE = spare.STATE
 # The control node's container by its machine's runtime, as its last apply wrote it (kiwi-stack's stack.env): under podman it is
 # a unit, under docker a part of one compose project, which starts it again at boot too. "$@" starts it
 RUNTIME = r'''c=kn-control
@@ -53,7 +52,8 @@ if [ -n "$busy" ] && [ %(force)d = 0 ] && runs; then echo "busy $busy"; exit 0; 
 systemctl stop kiwi-control-back.timer 2>/dev/null; systemctl reset-failed kiwi-control-back.service 2>/dev/null
 systemd-run --quiet --collect --on-active=%(back)dmin --unit=kiwi-control-back "$@" || { echo "failed its way back could not be set"; exit 0; }
 halt || { "$@" >/dev/null; echo "failed it did not stop"; exit 0; }
-echo handed; for f in %(files)s; do [ -f "$f" ] && echo "$f"; done | tar -cz -T -'''
+echo handed
+{ for f in %(files)s; do [ -f "$f" ] && echo "$f"; done; find control -type f | grep -vE '^control/(%(stays)s)(/|$)'; } | sort -u | tar -cz -T -'''
 UNDO = RUNTIME + r'''"$@" >/dev/null && { systemctl stop kiwi-control-back.timer 2>/dev/null; echo started; }'''
 # It is the spare now: said on its disk first, then nothing of the open store stays, then it starts as the spare
 FINISH = r'''cd %(dir)s || exit 1; umask 077; mkdir -p control
@@ -67,6 +67,12 @@ def ram():
 
 
 # ---- the files on this disk ------------------------------------------------------------------
+def laid(folder):
+    """{name: bytes} of the network data in `folder` and what goes along with it."""
+    return {n: util.read_bytes(os.path.join(folder, n)) for n in list(controlsync.ON_NODE) + spare.state_names(folder)
+            if os.path.isfile(os.path.join(folder, n))}
+
+
 def lay_out(fleet_dir, files):
     """`files` ({path in the network folder: bytes}) into .taking, whole on the disk; nothing counts yet."""
     folder = os.path.join(fleet_dir, TAKING)
@@ -92,7 +98,10 @@ def settle(fleet_dir):
         except OSError:
             listed = None           # (moved in already: only the folder is left)
         if listed is not None:
-            for name in list(controlsync.ON_NODE) + [n[:-4] for n in controlsync.ON_NODE if n.endswith(".yaml.age")]:
+            olds = list(controlsync.ON_NODE) + [n[:-4] for n in controlsync.ON_NODE if n.endswith(".yaml.age")]
+            if any(spare.travels(n) for n in listed):
+                olds += spare.state_names(fleet_dir)
+            for name in olds:
                 if name not in listed:      # an older file of this machine's own time as the control node
                     with contextlib.suppress(FileNotFoundError):
                         os.remove(os.path.join(fleet_dir, name))
@@ -110,7 +119,7 @@ def settle(fleet_dir):
 def tidy(fleet_dir):
     """At the start of a spare: nothing here opens the network's data, on the disk or in RAM (a control node that stood
     down and was cut off in the middle of it)."""
-    for name in ("auto.key", "auto.jwe", "auto.jwe.json"):
+    for name in ("auto.key", "auto.jwe", "auto.jwe.json", selfupdate.HANDED):      # (and no update waits for its restart any more)
         with contextlib.suppress(FileNotFoundError):
             os.remove(os.path.join(fleet_dir, "control", name))
     st = storemod.Store(fleet_dir)
@@ -157,7 +166,7 @@ def unsent(fleet_dir):
 def hand(host, tgt, out, force, run):
     """The control node's machine `host` hands over: {state: handed, busy, failed or none, why}; its data into `out`."""
     names = {"dir": shlex.quote(controlsync.remote_dir(host)), "back": BACK, "force": 1 if force else 0,
-             "files": " ".join(controlsync.ON_NODE + STATE)}
+             "files": " ".join(controlsync.ON_NODE + spare.KNOWN), "stays": "|".join(n.replace(".", "[.]") for n in spare.STAYS)}
     said = run(tgt, HAND % names, None, timeout=240)
     line, _nl, data = said.partition(b"\n")
     state, _s, why = line.decode(errors="replace").partition(" ")
@@ -168,11 +177,10 @@ def hand(host, tgt, out, force, run):
 
 
 def unpack(data, out):
-    """A tar of the control node's files into `out`: the known names only."""
-    known = set(controlsync.ON_NODE + STATE)
+    """A tar of the control node's files into `out`: the network data and what goes along (spare.travels), nothing else."""
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         for info in tar:
-            if info.isfile() and info.name in known:
+            if info.isfile() and (info.name in controlsync.ON_NODE or spare.travels(info.name)):
                 path = os.path.join(out, info.name)
                 os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
                 util.write_bytes(path, tar.extractfile(info).read(), 0o600)
@@ -248,12 +256,12 @@ class Taker:
                 self.step = "Taking its newest network data"
                 source = os.path.join(tmp, "newest")
                 out = os.path.join(tmp, "out")
-                files = {n: util.read_bytes(os.path.join(out, n)) for n in controlsync.ON_NODE + STATE if os.path.isfile(os.path.join(out, n))}
+                files = laid(out)
                 try:
                     opened(source, files, password)
                 except KiwiError:
                     raise KiwiError("the newest network data does not open with this password: was it changed a moment ago?")
-            files = {n: util.read_bytes(os.path.join(source, n)) for n in controlsync.ON_NODE + STATE if os.path.isfile(os.path.join(source, n))}
+            files = laid(source)
             old = said.get("old") or got["control"]
             if old and old != self.me:
                 files[chargemod.HOLDERS] = (json.dumps({old: {"urls": said.get("urls") or [got["url"]], "at": said.get("at") or [],
@@ -327,7 +335,7 @@ def opened(net, files, password):
         util.write_bytes(path, files[spare.STATE_FILE], 0o600)
         with tarfile.open(fileobj=io.BytesIO(storemod.decrypt_file(identity, path))) as tar:
             for info in tar:
-                if info.isfile() and info.name in STATE:
+                if info.isfile() and spare.travels(info.name):
                     os.makedirs(os.path.dirname(os.path.join(net, info.name)), mode=0o700, exist_ok=True)
                     util.write_bytes(os.path.join(net, info.name), tar.extractfile(info).read(), 0o600)
     return identity

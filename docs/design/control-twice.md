@@ -65,8 +65,9 @@ Each of the two machines keeps `control/charge`: its role, a number, and whose n
   The network runs without a control node for days, so the minutes do not matter.
 - **It does not unlock disks by itself** where the control node does that (its Tang server). A machine that restarts meanwhile
   waits for its LUKS password, or asks the second Tang server ([encryption.md](encryption.md)).
-- **It is no copy of the control node's memory.** The history of status checks and finished jobs stay behind. The audit log
-  goes along.
+- **It is no copy of the control node's memory.** The history of status checks, finished jobs, install media and
+  exported personal data stay behind (`spare.STAYS`, each with its reason). Every other file of its folder goes along, the audit
+  log among them, also one that a later release adds.
 
 ## Security
 

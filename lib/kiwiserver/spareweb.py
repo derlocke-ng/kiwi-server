@@ -2,9 +2,12 @@
 
 An app of its own, not the control page's: nothing of that runs here, no timer, no job, no login. Whatever asks this
 machine for the control page gets 421, "not the control node": a machine agent then asks at its next address."""
+import hmac
 import ipaddress
 import os
+import secrets as pysecrets
 import time
+import urllib.parse
 
 import jinja2
 from fastapi import FastAPI, Form, Request
@@ -29,7 +32,7 @@ SCREEN = """{% extends "base.html" %}{% block title %}Spare control node · Kiwi
 {% if s.url %}<p class="muted">The control page: <a href="{{ s.url }}">{{ s.url }}</a></p>{% endif %}
 {% if s.ready and not s.taking %}<form method="post" action="/take" class="card"><h2>Take over</h2>
 <p>This machine becomes the control node. If {{ s.control }} answers, it hands over its newest data first and becomes the spare.</p>
-<label for="pw">Control page's password</label><input id="pw" type="password" name="password" autocomplete="current-password" required>
+<input type="hidden" name="csrf" value="{{ csrf }}"><label for="pw">Control page's password</label><input id="pw" type="password" name="password" autocomplete="current-password" required>
 {% if s.busy %}<label><input type="checkbox" name="anyway" value="1"> Take over without its newest changes</label>{% endif %}
 <p><button class="primary">Take over</button></p></form>{% endif %}{% endblock %}"""
 
@@ -56,6 +59,7 @@ def make_app(fleet_path, clock=time.time, taker=None):
     env = jinja2.Environment(loader=jinja2.DictLoader(dict(web.TEMPLATES, **{"spare.html": SCREEN})), autoescape=True)
     env.globals.update(nav=None, navitems=web.NAV, brand_name="", brand_accent="", version=VERSION, alone=True)
     app = FastAPI(title="Kiwi spare control node", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None)
+    csrf = pysecrets.token_hex(16)          # in this page's form: another page cannot read it
     lans = [ipaddress.ip_network(n, strict=False) for n in os.environ.get("KIWI_CONTROLLER_LANS", "").split()]
 
     def from_lan(request):
@@ -74,12 +78,22 @@ def make_app(fleet_path, clock=time.time, taker=None):
             return JSONResponse({"error": "on the VPN only" if taking else "not the control node"}, status_code=403 if taking else 421)
         return await call_next(request)
 
+    @app.middleware("http")
+    async def own_page_only(request: Request, call_next):
+        """What changes something comes from this page, or from a program (web.make_app, own_pages_only)."""
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            came = urllib.parse.urlsplit(request.headers.get("origin") or "").hostname
+            here = urllib.parse.urlsplit("//" + (request.headers.get("host") or "")).hostname
+            if request.headers.get("sec-fetch-site") in ("cross-site", "same-site") or (came and came != here):
+                return JSONResponse({"error": "from this page only"}, status_code=403)
+        return await call_next(request)
+
     @app.get("/healthz")
     def healthz():
         return {"ok": True, "version": VERSION, "spare": True}
 
     def screen_of(more=None, status=200):
-        return HTMLResponse(env.get_template("spare.html").render(s=dict(state(fleet_dir, clock(), taker), **(more or {}))),
+        return HTMLResponse(env.get_template("spare.html").render(csrf=csrf, s=dict(state(fleet_dir, clock(), taker), **(more or {}))),
                             status_code=status, headers={"Cache-Control": "no-store"})
 
     @app.get("/")
@@ -107,7 +121,9 @@ def make_app(fleet_path, clock=time.time, taker=None):
         return next((status for name, status in CODES.items() if util.named(e, name)), 409)
 
     @app.post("/take")
-    async def take_page(request: Request, password: str = Form(""), anyway: str = Form("")):
+    async def take_page(request: Request, password: str = Form(""), anyway: str = Form(""), token: str = Form("", alias="csrf")):
+        if not hmac.compare_digest(token.encode(), csrf.encode()):      # (or this page was opened before it started anew)
+            return screen_of({"error": "Enter the password again: this page was out of date"}, 403)
         try:
             await run_in_threadpool(take, request, password, bool(anyway))
         except KiwiError as e:
@@ -118,7 +134,9 @@ def make_app(fleet_path, clock=time.time, taker=None):
     @app.post("/api/v1/spare/take")
     async def api_take(request: Request):
         """{password, anyway}: this spare becomes the control node. 202, then GET /api/spare says each step (`taking`, `step`,
-        `error`) until the control page answers here. 403 a wrong password, 429 too many, 409 it cannot."""
+        `error`) until the control page answers here. 403 a wrong password, 429 too many, 409 it cannot, 415 not sent as JSON."""
+        if (request.headers.get("content-type") or "").partition(";")[0].strip().lower() != "application/json":
+            return JSONResponse({"error": "Content-Type: application/json"}, status_code=415)
         try:
             body = await request.json()
         except ValueError:

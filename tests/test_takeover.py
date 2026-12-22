@@ -279,6 +279,53 @@ class TestTakingOver(Two):
         self.assertEqual(takeover.unsent(self.old), [])
         self.assertTrue(self.c.locked())
 
+    KEPT = {"kiwi-phones.json": '{"annas-phone": {"seen": 1, "told": []}}', "moves.json": '{"cancelled": ["%s"]}' % ("ab" * 16),
+            "restored.json": '{"at": 1000}', "offboard.json": '[{"person": "x"}]', "a-later-release.json": "{}", "pieces/papaya/sums": "{}"}
+    STAY = {"auto.key": "x", "health.json": "{}", "handed-over.json": "{}", "spare-has": "x", "jobs/1.json": "{}", "exports/a.zip": "x"}
+
+    def on_the_spare(self):
+        """The names in control/ that the spare could bring back without the control node."""
+        got, tmp = spare.received(self.new), self.at("ram-look")
+        shutil.rmtree(tmp, ignore_errors=True)
+        takeover.opened(tmp, {n: util.read_bytes(os.path.join(got["dir"], n)) for n in controlsync.ON_NODE + (spare.STATE_FILE,)
+                              if os.path.isfile(os.path.join(got["dir"], n))}, PASSWORD)
+        top = os.path.join(tmp, "control")
+        return {os.path.relpath(os.path.join(base, n), top) for base, _d, files in os.walk(top) for n in files}
+
+    def test_what_the_control_node_knows_goes_along(self):
+        """The phones that do not know a master's new WireGuard key yet, a rekey somebody gave up, the pause of a network
+        restored from a network backup, which bundle each machine had (without it a change is applied at once, not in its window), and a file that
+        only a later release writes: all but what is named in STAYS."""
+        for name, text in dict(self.KEPT, **self.STAY).items():
+            write(os.path.join(self.old, "control", name), text)
+        write(os.path.join(self.old, "control", "roles.json.1-2.tmp"), "half")
+        self.sent()
+        there = self.on_the_spare()                     # for the day the control node is gone
+        self.assertEqual((there & set(self.KEPT), there & set(self.STAY)), (set(self.KEPT), set()))
+        self.assertFalse([n for n in there if n.endswith(".tmp")])
+        self.close_old()
+        self.assertEqual(self.take().error, "")         # and handed over by the control node itself
+        for name, text in self.KEPT.items():
+            self.assertEqual(util.read_text(os.path.join(self.new, "control", name)), text)
+        for name in list(self.STAY)[1:]:                # (auto.key: this machine makes its own)
+            self.assertFalse(os.path.exists(os.path.join(self.new, "control", name)), name)
+        c = self.control("quince")
+        self.assertEqual((c.restored(), c._given_up()), ({"at": 1000}, ["ab" * 16]))
+
+    def test_what_a_machine_knew_from_its_own_time_before_is_gone(self):
+        """quince was the control node once: a restored network it had not published then, and an offboarding that ended since."""
+        for name in ("restored.json", "offboard.json", "kiwi-phones.json"):
+            write(os.path.join(self.new, "control", name), '{"at": 1}')
+        self.sent()
+        self.close_old()
+        self.assertEqual(self.take().error, "")
+        self.assertEqual([n for n in ("restored.json", "offboard.json", "kiwi-phones.json") if os.path.exists(os.path.join(self.new, "control", n))], [])
+        self.assertTrue(os.path.isfile(os.path.join(self.new, "control", "audit.jsonl")))
+        # an update that waited for the restart of the one before starts nothing when that one is in charge again
+        write(os.path.join(self.old, "control", "handed-over.json"), '{"user": "x", "from": "1.0.0", "to": "9.9.9", "at": %d}' % time.time())
+        takeover.tidy(self.old)
+        self.assertFalse(os.path.exists(os.path.join(self.old, "control", "handed-over.json")))
+
     def test_a_wrong_password_changes_nothing_and_five_wait(self):
         self.sent()
         t = self.taker()
@@ -393,6 +440,57 @@ class TestUnderDocker(Two):
         self.assertIn("docker stop kn-control", self.did("papaya"))
         self.assertTrue(os.path.exists(self.at("papaya", "runs")))
         self.assertFalse(os.path.exists(self.at("papaya", "back")))
+
+
+class TestEveryFile(unittest.TestCase):
+    """Everything in the control node's folder (control/) goes to the spare but what spare.STAYS names. Whoever adds a file
+    decides, and writes it down: here, or there with the reason."""
+    GOES = {"audit.jsonl", "password.json", "scim.json", "controller-kinds.json", "controller-persons.json", "media-keys.json", "moved.json",
+            "phone-codes.json", "rotation-steps.json", "agents-seen.json", "waiting.json", "acks.json", "join-group.json", "first-admin.json",
+            "watch.json", "ca.pem", "kiwi-phones.json", "moves.json", "restored.json", "salt",
+            "pieces", "offboard.json", "roles.json"}
+
+    @staticmethod
+    def written():
+        """{name: module} of what the code keeps there, as it is written in the source."""
+        import re
+        found = {}
+        for name in sorted(os.listdir(os.path.join(ROOT, "lib", "kiwiserver"))):
+            if not name.endswith(".py"):
+                continue
+            text = util.read_text(os.path.join(ROOT, "lib", "kiwiserver", name))
+            here = re.findall(r"self\.dir, ([^)]+?)\)", text) if name == "control.py" else re.findall(r"self\.c\.dir, ([^)]+?)\)", text)
+            here += re.findall(r"""["']control/([a-z0-9.-]+)["']""", text) if name != "control.py" else []
+            here += re.findall(r"""os\.path\.join\((?:\w+, |\w+\.\w+, )?"control", "([a-z0-9.-]+)"\)""", text)
+            if name in ("selfupdate.py", "shape.py"):       # (they get the folder as `d`)
+                here += re.findall(r"os\.path\.join\(d, ([A-Z]+)\)", text)
+            for x in here:
+                m = re.fullmatch(r'"([\w.-]+)"(, .*)?', x) or re.fullmatch(r"([a-z0-9][a-z0-9.-]*)", x)
+                if m:
+                    found.setdefault(m.group(1), name)
+                    continue
+                m = re.fullmatch(r"(?:self\.)?([A-Z_]+)", x)       # a name of the class or the module
+                value = re.search(r'(?m)^\s*%s = "([\w.-]+)"' % m.group(1), text) if m else None
+                if value:
+                    found.setdefault(value.group(1), name)
+        return found
+
+    def test_every_file_is_decided(self):
+        found = self.written()
+        for known in ("audit.jsonl", "restored.json", "kiwi-phones.json", "moves.json", "acks.json", "charge", "remote", "handed-over.json"):
+            self.assertIn(known, found)             # (the search finds each way they are written)
+        self.assertEqual({n: w for n, w in found.items() if n not in self.GOES and n not in spare.STAYS}, {},
+                         "a new file in the control node's folder goes to the spare (add it to GOES here), or it stays there: spare.STAYS, "
+                         "with the reason")
+        self.assertEqual(self.GOES & set(spare.STAYS), set())
+        self.assertTrue(all(spare.STAYS.values()))
+
+    def test_only_plain_names_go(self):
+        for name in ("control/audit.jsonl", "control/a-later-release.json", "control/pieces/papaya/sums", ".kiwi-state.json"):
+            self.assertTrue(spare.travels(name), name)
+        for name in ("control/auto.key", "control/charge", "control/../fleet.yaml", "control/a/../../fleet.yaml", "control//x", "control/jobs/1.log", "control/.pull.age", "control/x.json.12-3.tmp",
+                     "control/", "control", "secrets/seed", "control/a b", "control/-x", "/control/audit.jsonl", "control/salt"):
+            self.assertFalse(spare.travels(name), name)         # (the salt is part of the network data)
 
 
 class TestItWaits(Two):
@@ -804,14 +902,16 @@ class TestTheSparesPage(unittest.TestCase):
             self.taken.append((password, anyway))
         self.taker = mock.Mock(start=start, state=lambda: {"taking": bool(self.taken), "step": "Asking papaya", "error": "", "busy": ""})
         self.enterContext(mock.patch.dict(os.environ, {"KIWI_CONTROLLER_LANS": ""}))
+        got = {"control": "papaya", "url": "https://control.kiwi", "at": int(time.time()), "wrong": "", "dir": self.tmp}
+        self.enterContext(mock.patch.object(spare, "received", lambda folder: got))
         self.make = lambda: serve_app(self, spareweb.make_app(os.path.join(self.tmp, "fleet.yaml"), taker=self.taker), log_level="error")[1]
         self.port = self.make()
 
-    def ask(self, method, path, body=None, kind="application/json"):
+    def ask(self, method, path, body=None, kind="application/json", head=None):
         import http.client
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         self.addCleanup(c.close)
-        c.request(method, path, body, {"Content-Type": kind})
+        c.request(method, path, body, dict({"Content-Type": kind}, **(head or {})))
         r = c.getresponse()
         return r.status, r.read().decode()
 
@@ -834,13 +934,39 @@ class TestTheSparesPage(unittest.TestCase):
     def test_on_the_page(self):
         form = "application/x-www-form-urlencoded"
         self.raises = util.NamedError("wrong-password", "wrong password")
-        status, text = self.ask("POST", "/take", "password=x", form)
+        status, text = self.ask("POST", "/take", "password=x&csrf=" + self.token(), form)
         self.assertEqual(status, 403)
         self.assertIn("Wrong password", text)
         self.raises = None
-        self.assertEqual(self.ask("POST", "/take", "password=pw&anyway=1", form)[0], 303)
+        self.assertEqual(self.ask("POST", "/take", "password=pw&anyway=1&csrf=" + self.token(), form)[0], 303)
         self.assertEqual(self.taken, [("pw", True)])
         self.assertIn("Taking over: Asking papaya", self.ask("GET", "/")[1])
+
+    def token(self):
+        import re
+        got = re.search(r'name="csrf" value="(\w{20,})"', self.ask("GET", "/")[1])
+        self.assertIsNotNone(got, "the form has no token")
+        return got.group(1)
+
+    def test_a_takeover_is_asked_for_on_its_own_page(self):
+        """As the control page: a form of its own with its token, and nothing that another page sends."""
+        form, js, own = "application/x-www-form-urlencoded", json.dumps({"password": "pw", "anyway": True}), "127.0.0.1:%d" % self.port
+        token = self.token()
+        good = "password=pw&csrf=" + token
+        for site, origin in (("cross-site", "https://news.example"), ("same-site", "https://paste.kiwi"), ("cross-site", "null"),
+                             (None, "https://news.example")):
+            head = {k: v for k, v in (("Sec-Fetch-Site", site), ("Origin", origin)) if v}
+            self.assertEqual(self.ask("POST", "/take", good, form, head)[0], 403, head)
+            self.assertEqual(self.ask("POST", "/api/spare/take", js, head=head)[0], 403, head)
+        for body in ("password=pw", "password=pw&csrf=", "password=pw&csrf=" + "0" * len(token)):
+            self.assertEqual(self.ask("POST", "/take", body, form, {"Origin": "null"})[0], 403, body)       # (a browser that names no site)
+        for kind in ("text/plain", form, "application/json-x", ""):
+            self.assertEqual(self.ask("POST", "/api/spare/take", js, kind)[0], 415, kind)
+        self.assertEqual(self.taken, [])
+        # its own page: the proxy's "no-referrer" makes the Origin of its own form "null"
+        for head in ({"Sec-Fetch-Site": "same-origin", "Origin": "null"}, {"Origin": "http://" + own}, {"Origin": "null"}, {}):
+            self.assertEqual(self.ask("POST", "/take", good, form, head)[0], 303, head)
+        self.assertEqual(self.ask("POST", "/api/spare/take", js, "application/json; charset=utf-8")[0], 202)
 
     def test_no_password_from_the_lan(self):
         """As on the control page: the page and its password on the VPN only. How it is may be read (a controller asks)."""

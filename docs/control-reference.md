@@ -683,7 +683,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/scim/token` | the SCIM API's tenant URL and its token's state: `{url, made}`, `made` being `{made, by}` or `null`. Never the token |
 | `POST /api/scim/token` | a new SCIM token: `{token, url}`, shown once; only its hash is kept. It replaces the token before; it opens `/scim/v2` and nothing else. In the audit log. `DELETE /api/scim/token` withdraws it (`{dropped}`). [SCIM](accounts.md#from-entra-id-or-okta-scim) |
 | `GET /api/spare` | on the control node: `{spare: false, machine, url, sent, words, level, why, choices}`, `sent` being when the spare last had the newest data and `choices` the machines that can be the spare. On the spare, without a token: `{spare: true, machine, control, url, at, heard, old, wrong, ready}` |
-| `POST /api/spare/take` | on the spare only, at `control-spare.<domain>`: `{password, anyway}`, the control page's password. 202 and it takes over; `GET /api/spare` there says `taking`, `step` and `error`. 403 wrong password, 429 too many tries, 409 it cannot now. `anyway`: without the newest changes |
+| `POST /api/spare/take` | on the spare only, at `control-spare.<domain>`: `{password, anyway}` as `application/json`, the control page's password. 202 and it takes over; `GET /api/spare` there says `taking`, `step` and `error`. 403 wrong password, 429 too many tries, 409 it cannot now. `anyway`: without the newest changes |
 | `GET /api/charge` | no login: `{role, number, name, acts, unsent}`: `acting` or `spare`, and whether automatic jobs run there |
 | `POST /api/charge/again` | the other control node is off: automatic jobs start on this one. `{again: true}`, or `false` when they run already |
 | `POST /api/spare` | `{machine}`: the spare control node from now on, `""` for none. Gives the state and `job`, the apply it takes |
@@ -870,7 +870,8 @@ kiwi-server control spare ~/kiwi/fleet.yaml           # which machine, and how o
 Then the app *Spare control node* (`control-spare`) runs there. A network has one at most.
 
 - **What it gets:** the secret store, the network file and the linked networks as they lie encrypted on the control node, a few
-  seconds after a change, or once the job that changes them ended. The audit log and the control page's other files go with a change too, otherwise every ten minutes. Each
+  seconds after a change, or once the job that changes them ended. What else it knows (who did what, what waits, which phones know a new
+  WireGuard key, the pause of a restored network) goes too; the audit log alone every ten minutes. Each
   minute the control node confirms that the spare has the newest.
 - **Whole or not at all:** the control node sends only what the control page's password opens. The spare checks each file's
   SHA-256 and keeps the data from before until the new data is whole. The last two are kept.
@@ -914,7 +915,7 @@ minutes later at the latest, and after it the spare, as soon as it runs again. L
 if the spare stays off for longer than 15 minutes, the old one works on, and what you change there counts as never sent once the
 spare is back.
 
-The history of status checks and finished jobs stays on the old machine. A disk that is unlocked by a Tang server on the old
+The history of status checks, finished jobs, install media and exported personal data stay on the old machine. A disk that is unlocked by a Tang server on the old
 control node waits for its LUKS password until that machine is back, unless it has a second Tang server.
 
 ### Who has the data

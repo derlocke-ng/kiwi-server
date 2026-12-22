@@ -115,6 +115,18 @@ class TestData(StoreBase):
         blob = os.path.join(spare.received(self.there)["dir"], spare.STATE_FILE)
         self.assertIn(b'{"what": "c"}', storemod.decrypt_file(self.key, blob))
 
+    def test_what_the_control_node_knows_goes_at_once(self):
+        """Who is refused, a restored network's pause: not after ten minutes. What changes all the time waits for them."""
+        self.send(1000.0)
+        write(os.path.join(self.dir, "control", "kiwi-phones.json"), '{"annas-phone": {}}')
+        self.assertEqual(self.send(1060.0), "kept")
+        for i, name in enumerate(("restored.json", "a-later-release.json")):
+            write(os.path.join(self.dir, "control", name), "{}")
+            self.assertEqual(self.send(1120.0 + 120 * i), "sent", name)
+            self.assertEqual(self.send(1180.0 + 120 * i), "kept", name)
+        os.remove(os.path.join(self.dir, "control", "restored.json"))
+        self.assertEqual(self.send(1400.0), "sent")
+
     def test_a_power_cut_at_any_step_leaves_a_whole_state(self):
         self.send()
         was = spare.received(self.there)

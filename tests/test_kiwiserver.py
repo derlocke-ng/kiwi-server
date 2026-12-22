@@ -1657,7 +1657,8 @@ class TestAdopt(Base):
         env = dict(os.environ, PATH=work + os.pathsep + os.environ["PATH"])
 
         def run(rc, update=True):
-            with mock.patch.object(cli, "UPDATE_OWN_GUARDED", "echo updated"):
+            with mock.patch.object(cli, "UPDATE_OWN_GUARDED", "echo updated"), mock.patch.object(cli, "OWN_NOTED", ":"), \
+                    mock.patch.object(cli, "OWN_LOOK", ":"):
                 r = subprocess.run(["bash", "-c", cli.self_apply(update, role="(exit %d); rc=$?; [ $rc = 0 ]" % rc)],
                                    env=env, capture_output=True, text=True)
             return r.returncode, r.stdout.split()
@@ -1672,59 +1673,100 @@ class TestAdopt(Base):
         self.assertLess(there.index("UPDATE_IMAGES"), there.index('raise KiwiError("the role script exited with'))
 
     def test_the_control_nodes_own_update_goes_back_when_the_new_page_does_not_answer(self):
-        """The unit names an exact release, so the role itself brings a newer one and restarts the page onto it: what
-        it ran is noted before the role. The page that does not answer for five minutes after it gets the image before
-        back, under the name its unit starts. An update that brought no other image waits for nothing."""
+        """The unit names an exact release, so the role itself brings a newer one and restarts the page onto it. What
+        the page ran is noted on the disk before the role; the page that does not answer on another image, five minutes
+        from its restart, gets the one before back, and its unit names that one again. The review of 22 Dec 2026: tagged
+        back under the newer release's name, the machine's own weekly update pulled the failed image again, with no
+        guard; the five minutes began after the update's backup; and a power cut before the look left nothing that
+        went back."""
         work = os.path.join(self.tmp, "guard")
-        os.makedirs(os.path.join(work, "bin"))
+        for d in ("bin", "units", "systemd"):
+            os.makedirs(os.path.join(work, d))
+        unit = os.path.join(work, "units", "kn-control.container")
         podman = ('#!/bin/bash\necho "podman $*" >> %(w)s/did\n'
                   'case "$1" in\n ps) echo kn-control ;;\n'
-                  ' inspect) case "$3" in *Image}}) cat %(w)s/image ;; *ImageName}}) echo ghcr.io/x/kiwi-server-control:2.1.0 ;; esac ;;\n'
+                  ' inspect) case "$3" in *Image}}) cat %(w)s/image ;; *ImageName}}) echo ghcr.io/x/kiwi-server-control:2.1.0 ;;\n'
+                  '   *StartedAt*) cat %(w)s/started ;; esac ;;\n'
                   ' exec) [ -e %(w)s/answers ] ;;\nesac\n' % {"w": work})
-        for name, text in (("podman", podman), ("systemctl", 'echo "systemctl $*" >> %s/did\n' % work),
+        brings = ('[ ! -e %(w)s/%(f)s ] || { cp %(w)s/%(f)s %(w)s/image; [ -e %(w)s/long-ago ] || date +%%s > %(w)s/started; %(more)s }\n')
+        for name, text in (("podman", podman), ("systemctl", 'echo "systemctl $*" >> %s/did\ncase "$1" in is-enabled|is-active) exit 1 ;; esac\n' % work),
                            ("logger", 'echo "logger $*" >> %s/did\n' % work),
-                           ("the-role", '[ ! -e %(w)s/role-brings ] || cp %(w)s/role-brings %(w)s/image\n' % {"w": work}),
-                           ("kiwi-stack-update", '[ ! -e %(w)s/update-brings ] || cp %(w)s/update-brings %(w)s/image\n' % {"w": work})):
+                           ("sleep", 'echo "sleep $*" >> %s/did\nexec /usr/bin/env -i /bin/sleep 0.3\n' % work),
+                           ("the-role", brings % {"w": work, "f": "role-brings",
+                                                  "more": "sed -i 's|^Image=.*|Image=ghcr.io/x/kiwi-server-control:2.2.0|' %s;" % unit}),
+                           ("kiwi-stack-update", brings % {"w": work, "f": "update-brings", "more": ":;"})):
             path = os.path.join(work, "bin", name)
             write(path, "#!/bin/bash\n" + text if name != "podman" else text)
             os.chmod(path, 0o755)
-        script = cli.OWN_NOTED + "\nthe-role\n" + cli.UPDATE_OWN_GUARDED.replace(cli.UPDATE_IMAGES, "kiwi-stack-update")
-        env = dict(os.environ, PATH=os.path.join(work, "bin") + os.pathsep + os.environ["PATH"], KIWI_GUARD_TRIES="2", KIWI_GUARD_WAIT="0",
-                   KIWI_QUADLET_DIR=os.path.join(work, "units"))
-        # the name its unit starts (the role wrote it), not the one its container was made with
-        write(os.path.join(work, "units", "kn-control.container"), "[Container]\nImage=ghcr.io/x/kiwi-server-control:2.2.0\nContainerName=kn-control\n")
+        guard = os.path.join(work, "bin", "kiwi-own-guard")
 
-        def run(answers, role=None, update=None):
+        def there(text):        # (as on the machine, in this test's folders)
+            return text.replace("/etc/systemd/system", work + "/systemd").replace(cli.OWN_GUARD_PATH, guard)
+        before = there(cli.OWN_NOTED + "\n{ the-role; }")
+        whole = there(cli.OWN_NOTED + "\n{ the-role; }; role=$?; " + cli.OWN_LOOK + "; { "
+                      + cli.UPDATE_OWN_GUARDED.replace(cli.UPDATE_IMAGES, "kiwi-stack-update") + "\n}")
+        note = os.path.join(work, "note")
+        env = dict(os.environ, PATH=os.path.join(work, "bin") + os.pathsep + os.environ["PATH"], KIWI_GUARD_LIMIT="2", KIWI_GUARD_STEP="1",
+                   KIWI_QUADLET_DIR=os.path.join(work, "units"), KIWI_OWN_NOTE=note)
+
+        def run(script, answers, role=None, update=None, long_ago=False):
             write(os.path.join(work, "image"), "old\n")
-            for f in ("did", "answers", "role-brings", "update-brings"):
+            write(unit, "[Container]\nImage=ghcr.io/x/kiwi-server-control:2.1.0\nContainerName=kn-control\n")
+            write(os.path.join(work, "started"), "%d\n" % (time.time() - (600 if long_ago else 0)))
+            for f in ("did", "answers", "role-brings", "update-brings", "long-ago"):
                 if os.path.exists(os.path.join(work, f)):
                     os.unlink(os.path.join(work, f))
-            if answers:
-                write(os.path.join(work, "answers"), "")
-            for f, what in (("role-brings", role), ("update-brings", update)):
-                if what:
+            for f, what in (("answers", "" if answers else None), ("role-brings", role), ("update-brings", update), ("long-ago", "" if long_ago else None)):
+                if what is not None:
                     write(os.path.join(work, f), what + "\n")
-            subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=True)
+            r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
             return util.read_text(os.path.join(work, "did"))
-        did = run(answers=True, role="new")
+
+        def named():
+            return re.search(r"^Image=.*:(\S+)$", util.read_text(unit), re.M).group(1)
+        did = run(whole, answers=True, role="new")
         self.assertIn("podman exec kn-control", did)
         self.assertNotIn("podman tag", did)                                       # the new page answers: it stays
-        did = run(answers=False, role="new")
-        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2.2.0\n", did)   # it does not: the one before, by its unit's name
-        self.assertIn("systemctl restart kn-control.service", did)
+        self.assertEqual((named(), os.path.exists(note)), ("2.2.0", False))
+        did = run(whole, answers=False, role="new")                               # it does not: the one before, and its unit names it
+        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2.1.0\n", did)
+        self.assertLess(did.index("systemctl daemon-reload\npodman tag"), did.index("systemctl restart kn-control.service"))
         self.assertIn("the one before runs again", did)
-        did = run(answers=False, update="rebuilt")                                # the same release built anew, taken by the update
-        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2.2.0\n", did)
-        did = run(answers=False)                                                  # no other image: nothing to wait for, or to put back
+        self.assertEqual((named(), os.path.exists(note)), ("2.1.0", False))
+        self.assertLess(did.index("podman tag"), did.index("kiwi-stack-update") if "kiwi-stack-update" in did else len(did))
+        did = run(whole, answers=False, role="new", long_ago=True)                # five minutes from its restart: over already
+        self.assertNotIn("sleep", did[:did.index("podman tag")])
+        did = run(whole, answers=False, update="rebuilt")                         # the same release built anew, taken by the update
+        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2.1.0\n", did)
+        self.assertNotIn("daemon-reload\npodman tag", did)                        # (its unit names what it named)
+        self.assertIn("systemctl restart kn-control.service", did)
+        did = run(whole, answers=False)                                           # no other image: nothing to wait for, or to put back
         self.assertNotIn("podman exec", did)
         self.assertNotIn("podman tag", did)
-        os.unlink(os.path.join(work, "units", "kn-control.container"))           # (no unit to read: the container's name)
-        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2.1.0\n", run(answers=False, role="new"))
-        # and in what the control node's machine runs: noted before the role, looked at after it
+        self.assertFalse(os.path.exists(note))
+        # a power cut after the role: what ran is on the disk, and the machine's start finishes the look
+        did = run(before, answers=False, role="new")
+        self.assertEqual(util.read_text(note), "kn-control old ghcr.io/x/kiwi-server-control:2.1.0\n")
+        self.assertNotIn("podman tag", did)
+        self.assertIn("systemctl enable -q kiwi-own-guard.service", did)
+        text = util.read_text(os.path.join(work, "systemd", "kiwi-own-guard.service"))
+        for line in ("ConditionPathExists=" + cli.OWN_NOTE, "ExecStart=" + guard, "WantedBy=multi-user.target", "After=network-online.target kiwi-stack.service"):
+            self.assertIn(line + "\n", text)
+        os.unlink(os.path.join(work, "did"))
+        subprocess.run([guard], env=env, check=True)
+        did = util.read_text(os.path.join(work, "did"))
+        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2.1.0\n", did)
+        self.assertEqual((named(), os.path.exists(note)), ("2.1.0", False))
+        subprocess.run([guard], env=env, check=True)                              # and no note: nothing
+        # in what the control node's machine runs: noted before the role, looked at after it however it ended, and after the update
         cmd = cli.self_apply(True, role="the-role")
-        self.assertLess(cmd.index("old=$(podman inspect"), cmd.index("the-role"))
-        self.assertLess(cmd.index("the-role"), cmd.index("kiwi-stack update"))
-        self.assertNotIn("podman inspect", cli.self_apply(False, role="the-role"))
+        look = cli.OWN_LOOK
+        self.assertLess(cmd.index("own_note\n"), cmd.index("the-role"))
+        self.assertLess(cmd.index("the-role"), cmd.index(look))
+        self.assertLess(cmd.index(look), cmd.index("kiwi-stack update"))
+        self.assertLess(cmd.index("kiwi-stack update"), cmd.rindex(look))
+        self.assertNotIn("kiwi-own-guard", cli.self_apply(False, role="the-role"))
 
     def test_ssh_config_leads_a_masters_name_to_its_public_address(self):
         """A master's name is its VPN server's address on the mesh, where no sshd answers (`ssh sorbet`
@@ -5530,7 +5572,8 @@ class TestSetup(Base):
         self.assertEqual(image(True, "quince", "2.999.0"), pinned)  # another machine's update
         # its own update with no newer release out, an older one, or nobody to ask: what any other apply sends, to
         # the byte. Two updates in a row change nothing on its machine, and nothing restarts
-        for newest in ("", VERSION, "2.0.1", "not a release"):
+        # (nor a release of the next major, which a person starts; nor a name that is more than a plain version)
+        for newest in ("", VERSION, "2.0.1", "not a release", "3.0.0", "2.999.0-rc1", "2.999.0 x"):
             self.assertEqual(sent(True, "mango", newest), sent(False, "mango"), newest)
         self.assertEqual(image(True, "mango", "2.999.0"), ["kiwi-server-control:2.999.0"])   # a newer release: that one, by its name
         self.assertNotIn(cli.CONTROL_IMAGE_MAJOR + "'", sent(True, "mango", "2.999.0"))     # never the major tag
@@ -25696,16 +25739,19 @@ class TestFirstRunPage(StoreBase):
         """The owner, 13 Dec 2026: "a system that checks for updates", "more dynamic and automated". The control node
         asks for the newest release; Home says it is out with Update network; with updates.release on it starts the
         network's update itself in its own maintenance window, once per release."""
-        from kiwiserver import pieces
+        from kiwiserver import pieces, selfupdate
         cookie, _csrf = self.made()
-        self.c.newest_release = lambda: "9.0.0"
+        major, minor, _patch = selfupdate.version(VERSION)
+        later, next_major = "%d.%d.0" % (major, minor + 1), "%d.0.0" % (major + 1)
+        self.c.newest_release = lambda: later
+        self.c.newest_major = lambda: later
         started = []
         with mock.patch.object(self.c, "start", side_effect=lambda action, hosts=(), **kw: started.append((action, list(hosts), kw.get("user"))) or "j1"):
             self.assertIsNone(self.c.release_tick(now=1000))                  # said only: release off by default
-            self.assertEqual(self.c.release_state()["newest"], "9.0.0")
+            self.assertEqual(self.c.release_state()["newest"], later)
             self.assertTrue(self.c.release_state()["newer"])
             body = self.ask("/?look=shared", cookie=cookie)[1]
-            self.assertIn("kiwi-server 9.0.0 is out", body)
+            self.assertIn("kiwi-server %s is out" % later, body)
             path = self.c.fleet_path
             util.write_text(path, fleettext.put(util.read_text(path), ["defaults", "updates", "release"], True), 0o600)
             with mock.patch.object(pieces, "window_open", return_value=False):
@@ -25718,6 +25764,43 @@ class TestFirstRunPage(StoreBase):
         self.c._release = None
         self.c.release_tick(now=10 ** 9)
         self.assertFalse(self.c.release_state()["newer"])
+        # the next major is out: said on Home, and taken by nobody but a person (no update by itself, none goes first)
+        self.c.newest_major = lambda: next_major
+        self.c._release = None
+        with mock.patch.object(self.c, "start", side_effect=AssertionError("an update by itself for the next major")), \
+                mock.patch.object(pieces, "window_open", return_value=True):
+            self.assertIsNone(self.c.release_tick(now=10 ** 9))
+        state = self.c.release_state()
+        self.assertEqual((state["newer"], state["major"]), (False, next_major))
+        body = self.ask("/?look=shared", cookie=cookie)[1]
+        self.assertIn("kiwi-server %s is out" % next_major, body)
+        self.assertIn("A new major release. Update network stays on %d.x." % major, body)
+        self.c.newest_release = lambda: next_major                               # (even when it is what the question gives)
+        self.c._release = None
+        self.c.release_tick(now=10 ** 9)
+        self.assertFalse(self.c.release_state()["newer"])
+        # nobody says which release is the newest: after the second question in a row Home says so, with since when
+        self.c.newest_release = lambda: VERSION
+        self.c._release = None
+        self.c.release_tick(now=1000.0)
+        self.c.newest_release = lambda: ""
+        for now in (1000.0 + self.c.RELEASE_EVERY, 1000.0 + 2 * self.c.RELEASE_EVERY):
+            self.assertFalse(self.c.release_state()["silent"])
+            self.c.release_tick(now=now)
+        state = self.c.release_state()
+        self.assertEqual((state["silent"], state["answered"], state["newest"]), (True, 1000.0, VERSION))
+        body = self.ask("/?look=shared", cookie=cookie)[1]
+        self.assertIn("Newest release unknown", body)
+        self.assertIn("(ghcr.io, api.github.com). Update network stays on %s." % VERSION, body)
+        self.c._release = None                                                   # never an answer since it started: the same, said so
+        self.c.release_tick(now=5000.0)
+        self.assertFalse(self.c.release_state()["silent"])
+        self.c.release_tick(now=5000.0 + 2 * self.c.RELEASE_EVERY)
+        self.assertTrue(self.c.release_state()["silent"])
+        self.assertIn("No answer since this page started", self.ask("/?look=shared", cookie=cookie)[1])
+        self.c.newest_release = lambda: VERSION                                  # an answer: gone
+        self.c.release_tick(now=5000.0 + 3 * self.c.RELEASE_EVERY)
+        self.assertFalse(self.c.release_state()["silent"])
 
     def test_a_running_job_can_be_stopped(self):
         """The research of 13 Dec 2026: a job has no time limit, and one that hung held every other job, the look and the

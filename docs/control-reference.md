@@ -1029,8 +1029,16 @@ names that one (its own machine comes last, and the page is away for a moment). 
 release is out, its unit stays as it is and the page is not restarted. `/healthz` on the control
 page says which release it runs.
 
-When the page of a newer image does not answer within five minutes after the control node
-updated itself, the control node starts the image it ran before again.
+The control node asks the registry that holds its image (`ghcr.io`) which releases there are,
+and GitHub when the registry gives no answer. It only takes a release of its own major version:
+with 3.0.0 out, a control node on 2.x stays on 2.x, and Home says that the new major release is
+out. When nobody answers the question twice in a row, Home says *Newest release unknown* and
+since when; the control node stays on its release until someone answers again.
+
+When the page does not answer within five minutes after its restart onto another image, the
+control node's machine starts the image it ran before again, and its unit names that image again.
+What the page ran is noted on the machine's disk before the update, so a machine that lost power
+in between finishes this at its next start.
 
 When a newer kiwi-server release is out, **Update network** first updates the control node
 alone, because the network's update runs with the control node's own kiwi-server: a fix to the

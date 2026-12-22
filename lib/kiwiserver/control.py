@@ -411,7 +411,10 @@ class Control:
         self._restarted_jobs()
         self.store = storemod.Store(self.fleet_dir)
         self.kiwi = kiwi_cmd or [sys.executable, "-m", "kiwiserver"]
-        self.newest_release = selfupdate.newest       # the latest kiwi-server release: Update network brings it here first
+        # the newest kiwi-server release of this one's major: Update network brings it here first. And the newest there
+        # is: a later major is said on Home, and taken by nobody but a person
+        self.newest_release = lambda: selfupdate.newest(major=selfupdate.version(VERSION)[0])
+        self.newest_major = selfupdate.newest
         self.status_minutes = status_minutes
         self.watch_seconds = watch_seconds
         self._riseup_at = 0         # when Riseup certificates were last looked at (loop)
@@ -2168,11 +2171,16 @@ class Control:
     RELEASE_EVERY = 6 * 3600        # how often the control node asks for the newest kiwi-server release
 
     def release_state(self):
-        """{running, newest, newer, asked}: the release this node runs and the newest one out (asked by release_tick)."""
+        """{running, newest, newer, major, asked, answered, silent}: the release this node runs and the newest one of
+        its major (asked by release_tick); `major`: a release of a later major that is out, else ""; `silent`: nobody
+        answered for two questions in a row, `answered` says since when (0: never since this page started)."""
         got = getattr(self, "_release", None) or {}
-        newest = got.get("newest") or ""
-        return {"running": VERSION, "newest": newest, "asked": got.get("asked", 0),
-                "newer": selfupdate.newer(VERSION, newest)}
+        newest, major = got.get("newest") or "", got.get("major") or ""
+        asked, answered = got.get("asked", 0), got.get("answered", 0)
+        return {"running": VERSION, "newest": newest, "asked": asked, "answered": answered,
+                "newer": selfupdate.takes(VERSION, newest),
+                "major": major if selfupdate.newer(VERSION, major) and not selfupdate.takes(VERSION, major) else "",
+                "silent": bool(asked) and asked - (answered or got.get("since", asked)) >= 2 * self.RELEASE_EVERY}
 
     def release_tick(self, now=None):
         """Is a newer kiwi-server release out (asked every RELEASE_EVERY)? Home says so with Update network. With
@@ -2183,7 +2191,11 @@ class Control:
         got = getattr(self, "_release", None) or {}
         if now - got.get("asked", -1e12) >= self.RELEASE_EVERY:
             newest = self.newest_release()
-            self._release = got = {"newest": newest or got.get("newest") or "", "asked": now}
+            major = self.newest_major() if newest else ""
+            # (no answer: what it knew stays, and since when nobody answers is kept: Home says so after the second time)
+            self._release = got = {"newest": newest or got.get("newest") or "", "major": major or got.get("major") or "",
+                                   "asked": now, "answered": now if newest else got.get("answered", 0),
+                                   "since": got.get("since", now)}
         state = self.release_state()
         if not state["newer"] or self.locked() or getattr(self, "_release_started", "") == state["newest"]:
             return None
@@ -3409,7 +3421,7 @@ class Control:
         me = os.environ.get("KIWI_CONTROL_HOST")    # this node last: its own apply may restart this page
         if action == "update" and not hosts and self_first and me:
             to = self.newest_release()
-            if to and selfupdate.newer(VERSION, to):
+            if to and selfupdate.takes(VERSION, to):
                 selfupdate.hand_over(self.dir, user, VERSION, to, time.time())
                 return self.start("self-update", [me], user=user, wait=wait, at=to)
         if action not in ORDERED:       # (not where the order says something: a move's machine it leaves, then where it goes)

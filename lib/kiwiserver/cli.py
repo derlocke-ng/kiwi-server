@@ -23,7 +23,7 @@ import time
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy, wgplain
 from . import machineagent as agentmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod
-from . import baseline as baselinemod, front as frontmod, masters as mastersmod, thin, windows as windowsmod, selfupdate as selfupdatemod
+from . import baseline as baselinemod, front as frontmod, masters as mastersmod, thin, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod
 from .config import TARGETS
 from .targets import armbian as armbian_t, armbian_build, coreos as coreos_t, debian as debian_t, ram as ram_t
 from .util import KiwiError
@@ -885,11 +885,20 @@ class Renderer:
         return util.read_bytes(pem) if os.path.isfile(pem) else None
 
     def control_release(self):
-        """The release the control node's own update takes: the newest there is (selfupdate.newest, as Update network
-        asks it) when that is newer than this one, else this one: also when nobody can be asked. Asked once."""
+        """The release the control node's own update takes: the newest of this release's major whose image the
+        registry has (selfupdate.newest) when that is a later one, else this one. Never the next major: a person
+        starts that. Asked once, and said in the job's log: which one it names, and when nobody could be asked (it
+        stays on this one then, which nobody saw before)."""
         if getattr(self, "_control_release", None) is None:
-            to = selfupdatemod.newest()
-            self._control_release = to if selfupdatemod.newer(VERSION, to) else VERSION
+            to = selfupdatemod.newest(major=selfupdatemod.version(VERSION)[0])
+            self._control_release = to if selfupdatemod.takes(VERSION, to) else VERSION
+            if not to:
+                util.warn("the control node's own update: nobody answered which kiwi-server release is the newest (%s): "
+                          "it stays on %s" % (selfupdatemod.ASKED, VERSION))
+            elif self._control_release != VERSION:
+                util.say("the control node's own update: kiwi-server %s is out: its page moves to it" % to)
+            else:
+                util.say("the control node's own update: kiwi-server %s is the newest release" % VERSION)
         return self._control_release
 
     def bundle(self, host, role):
@@ -4688,33 +4697,82 @@ UPDATE_IMAGES = "if [ -x /usr/local/bin/kiwi-stack ]; then /usr/local/bin/kiwi-s
 NOT_UP = 76
 # The control node updating its own machine: the page it runs on is in this update. Its unit names an exact release
 # (Renderer.bundle), so the role itself brings a newer one and restarts the page onto it; the update after it brings
-# that release built anew (the weekly build). What the page ran is noted before the role (OWN_NOTED). When it runs
-# another image after both and does not answer /healthz within five minutes, the one before is tagged back and
-# started. Nothing else is put back: the rest of the update stays. An update that brought no other image waits for
-# nothing.
-# The tag is the name its unit starts, read from the unit: a container keeps the name it was made with when an apply
-# only gave its unit another name of the same image (kiwi-stack restarts nothing then), and tagged back under that one
-# the restart started the new image again
-OWN_NOTED = r"""c=$(podman ps -a --format '{{.Names}}' 2>/dev/null | grep -- '-control$' | head -n 1)
-old=''
-if [ -n "$c" ]; then old=$(podman inspect -f '{{.Image}}' "$c" 2>/dev/null); fi"""
-UPDATE_OWN_GUARDED = r"""%(update)s
-name=''
-if [ -n "${c:-}" ]; then
-    name=$(sed -n 's/^Image=//p' "${KIWI_QUADLET_DIR:-/etc/containers/systemd}/$c.container" 2>/dev/null | head -n 1)
-    [ -n "$name" ] || name=$(podman inspect -f '{{.ImageName}}' "$c" 2>/dev/null)
-fi
-if [ -n "${c:-}" ] && [ -n "${old:-}" ] && [ -n "$name" ] && [ "$(podman inspect -f '{{.Image}}' "$c" 2>/dev/null)" != "$old" ]; then
-    ok=0
-    for _ in $(seq 1 "${KIWI_GUARD_TRIES:-30}"); do
-        sleep "${KIWI_GUARD_WAIT:-10}"
-        if podman exec "$c" python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8740/healthz', timeout=5)" >/dev/null 2>&1; then ok=1; break; fi
-    done
-    if [ "$ok" = 0 ]; then
-        podman tag "$old" "$name" && systemctl restart "$c.service" \
-            && logger -t kiwi-self-apply "the new control image did not answer in five minutes: the one before runs again"
+# that release built anew (the weekly build). kiwi-own-guard looks after the page:
+#   - Before the role, and again before the update, what the page runs is noted on the disk (OWN_NOTE: its container,
+#     its image, the name its unit starts). In the shell of kiwi-self-apply alone a power cut between the role and the
+#     look left the new page with nothing that went back.
+#   - The page that runs another image after it and does not answer /healthz gets the one before back. Five minutes
+#     from its restart, not from the end of the update's backup; one that never stays up, five minutes from the look.
+#   - Going back: its unit names the image it named before again (from a newer release: the unit says what runs, and
+#     the machine's own weekly update finds nothing newer under that name), that name points at the image before
+#     (the same release built anew took the name), and the page starts. Nothing else is put back.
+#   - kiwi-own-guard.service runs it at every start of the machine while a note is there: after a power cut the look
+#     is finished then.
+# The name is read from the unit: a container keeps the name it was made with when an apply only gave its unit another
+# name of the same image (kiwi-stack restarts nothing then).
+OWN_NOTE = "/var/lib/kiwi-server/own-update"
+OWN_GUARD_PATH = "/usr/local/sbin/kiwi-own-guard"
+OWN_GUARD = r"""#!/bin/bash
+# kiwi-own-guard (kiwi-server): the control node updated its own machine; the page that does not answer on another image
+# gets the one before back. Run by kiwi-self-apply, and by kiwi-own-guard.service at a start of the machine.
+note=${KIWI_OWN_NOTE:-""" + OWN_NOTE + r"""}
+[ -s "$note" ] || exit 0
+c='' old='' was=''
+read -r c old was < "$note" || true
+if [ -z "$c" ] || [ -z "$old" ]; then rm -f "$note"; exit 0; fi
+unit=${KIWI_QUADLET_DIR:-/etc/containers/systemd}/$c.container
+limit=${KIWI_GUARD_LIMIT:-300} step=${KIWI_GUARD_STEP:-10} began=$(date +%s)
+while :; do
+    now=$(podman inspect -f '{{.Image}}' "$c" 2>/dev/null || true)
+    # the image it had: nothing came, or it went back already (kiwi-stack's update does that for it too)
+    if [ "$now" = "$old" ]; then rm -f "$note"; exit 0; fi
+    if [ -n "$now" ] && podman exec "$c" python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8740/healthz', timeout=5)" >/dev/null 2>&1; then
+        rm -f "$note"; exit 0
     fi
-fi""" % {"update": UPDATE_IMAGES}
+    started=$(podman inspect -f '{{.State.StartedAt.Unix}}' "$c" 2>/dev/null || true)
+    case $started in ''|*[!0-9]*) started=$began ;; esac
+    t=$(date +%s)
+    if [ $((t - started)) -ge "$limit" ] || [ $((t - began)) -ge "$limit" ]; then break; fi
+    sleep "$step"
+done
+name=$(sed -n 's/^Image=//p' "$unit" 2>/dev/null | head -n 1)
+if [ -n "$was" ] && [ -n "$name" ] && [ "$was" != "$name" ]; then
+    if (umask 077; sed "s|^Image=.*|Image=$was|" "$unit" > "$unit.kiwi-new") && { sync "$unit.kiwi-new" 2>/dev/null || sync; } \
+            && mv -f "$unit.kiwi-new" "$unit"; then
+        systemctl daemon-reload
+        name=$was
+    fi
+fi
+[ -n "$name" ] || name=$(podman inspect -f '{{.ImageName}}' "$c" 2>/dev/null)
+if podman tag "$old" "$name" && systemctl restart "$c.service"; then
+    logger -t kiwi-self-apply "the new control image did not answer in five minutes: the one before runs again ($name)"
+fi
+rm -f "$note"
+"""
+OWN_GUARD_UNIT = ("[Unit]\nDescription=kiwi-server: the control node's own update, looked at after a start of the machine\n"
+                  "After=network-online.target kiwi-stack.service\nConditionPathExists=%s\n\n"
+                  "[Service]\nType=oneshot\nExecStart=%s\n\n[Install]\nWantedBy=multi-user.target\n" % (OWN_NOTE, OWN_GUARD_PATH))
+# before the role: the guard on the machine, and what the page runs noted (own_note: again before the update)
+OWN_NOTED = unitshmod.PRELUDE + r"""
+kiwi_put """ + OWN_GUARD_PATH + r""" <<'KIWI_EOF'
+""" + OWN_GUARD + r"""KIWI_EOF
+chmod 0755 """ + OWN_GUARD_PATH + r"""
+kiwi_unit kiwi-own-guard.service <<'KIWI_EOF'
+""" + OWN_GUARD_UNIT + r"""KIWI_EOF
+kiwi_reload
+kiwi_enable kiwi-own-guard.service
+own_note() {
+    local c old was note=${KIWI_OWN_NOTE:-""" + OWN_NOTE + r"""}
+    c=$(podman ps -a --format '{{.Names}}' 2>/dev/null | grep -- '-control$' | head -n 1)
+    [ -n "$c" ] || return 0
+    old=$(podman inspect -f '{{.Image}}' "$c" 2>/dev/null) || return 0
+    was=$(sed -n 's/^Image=//p' "${KIWI_QUADLET_DIR:-/etc/containers/systemd}/$c.container" 2>/dev/null | head -n 1)
+    [ -n "$old" ] || return 0
+    mkdir -p "$(dirname "$note")" && printf '%s %s %s\n' "$c" "$old" "$was" | kiwi_put "$note"
+}
+own_note"""
+OWN_LOOK = "{ [ ! -x %s ] || %s; }" % (OWN_GUARD_PATH, OWN_GUARD_PATH)
+UPDATE_OWN_GUARDED = "own_note\n%s\n%s" % (UPDATE_IMAGES, OWN_LOOK)
 
 
 def fleet_identities(fleet):
@@ -5017,8 +5075,10 @@ def self_apply(update=False, role=None, address=None):
     ended, its agent reports at once, as after any other apply (machineagent.after_apply): the page
     showed the report from before it, restarts that no longer waited among it (9 Dec 2026, the lab)."""
     body = "{ " + (role or run_role()) + "; }; role=$?; [ $role = 0 ] || role=${rc:-$role}"
-    if update:      # (what the page runs, noted before the role: the role brings a newer release itself)
-        body = OWN_NOTED + "\n" + body + "; if [ $role = 0 ] || [ $role = %d ]; then { %s\n}; fi" % (NOT_UP, UPDATE_OWN_GUARDED)
+    if update:      # (what the page runs, noted before the role, which brings a newer release itself; looked at after
+        # it however it ended, and once more after the update)
+        body = (OWN_NOTED + "\n" + body + "; " + OWN_LOOK
+                + "; if [ $role = 0 ] || [ $role = %d ]; then { %s\n}; fi" % (NOT_UP, UPDATE_OWN_GUARDED))
     body += "; [ $role != 0 ] || { [ ! -x %s ] || %s; role=$?; }" % (startermod.DONE, startermod.DONE)
     if address:             # its fixed address at home, last (address.settle does it for every other machine): a machine that
         ip, gateway, dns = address                  # came in a lost one's place had the one its router gave it (16 Dec 2026)

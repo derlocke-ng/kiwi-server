@@ -24675,8 +24675,8 @@ class TestFirstRunPage(StoreBase):
         # its first pieces: the whole role, and the agent put in place with its key
         self.assertEqual(whole(), [os.path.join(eng, "%s-%s.new" % (first["plain"], first["secret"]))])
         self.assertEqual(util.read_text(os.path.join(m, "agent-key")), key)
-        self.assertEqual(reported()["agent"], 5)       # (2: the whole role; 3: what a rotation waits for; 4: it binds its Tang
-        #                                               servers; 5: it takes the network's names)
+        self.assertEqual(reported()["agent"], 6)       # (2: the whole role; 3: what a rotation waits for; 4: it binds its Tang
+        #                                               servers; 5: it takes the network's names; 6: its neighbours at its site)
         self.assertGreaterEqual(reported()["agent"], pieces.WHOLE_AGENT)
         # and the network remembers what it has: an apply of that role script would have given it the same
         from kiwiserver import fleetstate

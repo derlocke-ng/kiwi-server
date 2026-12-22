@@ -10874,6 +10874,7 @@ def device_list(args):
     from . import machtable
     fleet, _roles, _ms = load(args)
     listed, out, quiet = build_parser().parse_args(["list", args.fleet, "--porcelain"]), io.StringIO(), util.QUIET
+    listed.output_dir = args.output_dir         # (-o, as `list` takes it)
     util.QUIET = True                           # (a line it says on the way is no JSON)
     try:
         with contextlib.redirect_stdout(out):
@@ -11127,7 +11128,7 @@ options, where a command reads them (kiwi-server <command> --help says which):
 # 1 Dec 2026, item 7). Every command still takes all seven, as before: a call that names one where it means nothing
 # runs. tests/test_cli_common.py holds each row to what the command's handler reads.
 COMMON = {
-    "output_dir": "access adopt apply build bundle check connect list move mtu netboot next old-data onion openwrt preview "
+    "output_dir": "access adopt apply build bundle check connect device list move mtu netboot next old-data onion openwrt preview "
                   "ram-watch remove render renumber script status switchover take-in update vps",
     "cache": "build desktop netboot render",
     "toolchain": "adopt apply build bundle check connect desktop doctor netboot next preview ram-watch render script "

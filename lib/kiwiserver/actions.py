@@ -83,7 +83,7 @@ ACTIONS = {
                 "--group --address --split --reuse-peer --mtu --public-key --master --ssh --qr --this-computer"),
         "remove": ("<name>", "a device off the VPN: its WireGuard key stops working (old name: enroll --remove)",
                    "--master --ssh --this-computer"),
-        "list": ("", "the devices on the VPN: VPN group, VPN address, split or full tunnel", "--porcelain"),
+        "list": ("", "the devices on the VPN: VPN group, VPN address, split or full tunnel", "--porcelain --output-dir"),
         "seen": ("<name>", "when it last shook hands with each master's VPN server", "--porcelain"),
         "qr": ("<file>", "a WireGuard config as a QR code, for the Kiwi app or the WireGuard app (old name: qr)",
                "--png --svg"),

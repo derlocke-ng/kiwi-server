@@ -110,6 +110,10 @@ FILE` the recovery key goes into a new file only you can read, never onto the
 screen. Network backups are signed with it from then on; the old recovery key
 still opens the network backups made before, and nothing after.
 
+On a controller of a network with a control node it also asks for the network password, and
+the control node puts the new key in place. It gets the key's public half, never the recovery
+key itself.
+
 ### Restore a network backup
 
 On your controller, from a file:

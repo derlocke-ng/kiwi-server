@@ -1,0 +1,54 @@
+# The app is started and walked through (tests/drills/app-walk.py): for everything that lands on main, and for a
+# pull request that changes the app, the shared look both it and the control page draw from, the walk or this file.
+# Until 22 Dec 2026 it was a job of ci.yml and ran for every pull request: seven minutes of a runner, for three pull
+# requests in four that touched none of this (in 1000 runs, 12 to 22 Dec, it failed alone 17 times, each time for a
+# pull request that did). A pull request that changes what the app calls without changing the app: start it by hand,
+#   gh workflow run app.yml --ref BRANCH
+name: app
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: ['gui/**', 'lib/kiwiserver/ui*.py', 'tests/test_app_starts.py', 'tests/drills/app-walk.py',
+            'tests/drills/app-preview.sh', 'tests/drills/madeup.py', 'tools/private-session.sh',
+            '.github/workflows/app.yml']
+  workflow_dispatch:
+
+# a newer push to a pull request's branch ends the run of the one before; a run for main has a group of its own, so
+# none of them ever waits for or ends another
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    # the app is started and walked through (tests/drills/app-walk.py). It needs libadwaita 1.6
+    # or later (its button rows and spinners), which ubuntu-latest does not have: a Fedora container
+    runs-on: ubuntu-latest
+    container:
+      image: registry.fedoraproject.org/fedora:45
+      # (privileged: the walk through a network nobody has installed yet runs real commands, in a
+      # network namespace with nothing in it; bwrap may make one only in a privileged container)
+      options: --privileged
+    steps:
+      - id: week
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      # the packages of the next step, kept for a week: from a slow mirror they took longer than the walk itself (nine minutes of 15, 17 Dec 2026)
+      - uses: actions/cache@v4
+        with:
+          path: /var/cache/libdnf5
+          key: app-dnf-45-${{ steps.week.outputs.week }}
+          # a new week starts from last week's packages: only what changed is fetched (22 Dec 2026: the mirrors hung
+          # for half an hour on a week's first run, twice, and held a release back)
+          restore-keys: app-dnf-45-
+      - name: tools
+        timeout-minutes: 20
+        # (mutter: the walk's display, a Wayland compositor without a screen; without it GTK's Broadway, whose daemon crashes now and then.
+        # bubblewrap and age: the second walk makes its network with this checkout's `init`, cut off from every network)
+        run: dnf install -y -q --setopt=keepcache=True --setopt=metadata_expire=8d git python3-gobject gtk4 libadwaita python3-pyyaml python3-jinja2 dbus-daemon dejavu-sans-fonts mutter mesa-dri-drivers bubblewrap age
+      - uses: actions/checkout@v4
+      - name: the app starts, and every place in it opens without an error
+        run: python3 -m unittest -v tests.test_app_starts
+        env:
+          KIWI_APP_TEST: must      # here "cannot be started" is a failure, not a skip

@@ -33,7 +33,7 @@ class TestRetry(unittest.TestCase):
         job = ended("restore", ["papaya"], ask={"module": "vault", "at": "2026-12-19T03:15:00Z"})
         self.assertEqual(Control.retry(job), {"hosts": ["papaya"], "skip": [], "ask":
                          "Restore vault on papaya to 2026-12-19 03:15? What it has now is replaced."})
-        self.assertIn("Restore everything on papaya to the newest snapshot?", Control.retry(ended("restore", ["papaya"], ask={}))["ask"])
+        self.assertIn("Restore everything on papaya to the newest backup?", Control.retry(ended("restore", ["papaya"], ask={}))["ask"])
 
     def test_not_what_cannot_be_asked_the_same_way(self):
         self.assertIsNone(Control.retry(ended("restore", ["papaya"])))                # from before: which app is not known

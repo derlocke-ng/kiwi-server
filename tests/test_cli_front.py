@@ -260,7 +260,8 @@ class TestNewSpellings(Home):
             self.rewrite("machine", "restart")
 
     def test_help_of_a_new_name_is_the_old_commands(self):
-        self.assertEqual(self.rewrite("machine", "restart", "--help"), ["power", "--help"])
+        self.assertEqual(self.rewrite("machine", "wake", "--help"), ["wake", "--help"])
+        self.assertEqual(self.rewrite("data", "restore", "papaya", "--help"), ["backups", "--help"])
         self.assertEqual(self.rewrite("help", "update"), ["update", "--help"])
         self.assertEqual(self.rewrite("help", "status"), ["status", "--help"])     # no network wanted for a help
 

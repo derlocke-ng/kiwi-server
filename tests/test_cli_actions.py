@@ -16,8 +16,9 @@ PARSER = cli.build_parser()
 SUBS = front._subs(PARSER)
 COMMON = {"-o", "--output-dir", "--cache", "--toolchain", "--image", "--porcelain", "--quiet", "-v", "--verbose",
           "-h", "--help"}
-# commands with an action word whose table comes with the next changes (this list ends empty)
-LATER = {"sshca", "rotate", "container", "power", "ring"}
+# commands whose action word the parser takes as any word: the handler knows its actions
+FREE = {"accounts": cli.ACCOUNT_PAGE_OPS + cli.ACCOUNT_OPS + ("where", "erase", "export", "import", "connect"),
+        "sources": ("list", "add", "update", "remove", "new")}
 
 
 def main(*words):
@@ -54,14 +55,26 @@ class TestTheTable(unittest.TestCase):
                           and a.choices), None)
             if place is not None:
                 with_word.add(name)
-        self.assertEqual(with_word - set(front.NOUNS), set(actions.ACTIONS) | LATER)
+        self.assertEqual(with_word - set(front.NOUNS), set(actions.ACTIONS) - set(FREE))
         self.assertEqual(set(actions.ACTIONS), set(actions.COMMANDS))
 
     def test_every_action_the_parser_takes_is_in_it_and_no_other(self):
         for cmd, rows in actions.ACTIONS.items():
             with self.subTest(cmd):
-                takes = set(action_place(SUBS[cmd]).choices)
-                self.assertEqual(takes, set(rows) | set(actions.OLD_NAMES.get(cmd, {})))
+                takes = set(action_place(SUBS[cmd]).choices or FREE[cmd])
+                self.assertEqual(takes, set(rows) - {""} | set(actions.OLD_NAMES.get(cmd, {})))
+                if "" in rows:              # the command alone runs: its action may be left out
+                    self.assertEqual(action_place(SUBS[cmd]).nargs, "?")
+
+    def test_the_handlers_of_free_action_words_refuse_any_other(self):
+        """accounts and sources take any word in the parser: what their handlers refuse is what FREE leaves out."""
+        import inspect
+        self.assertIn('if what not in ("list", "add", "update", "remove", "new"):', inspect.getsource(cli.cmd_sources))
+        src = inspect.getsource(cli.cmd_accounts)
+        for word in ("where", "erase", "export", "import", "connect"):
+            self.assertIn('"%s"' % word, src)
+        self.assertIn("elif what in ACCOUNT_OPS:", src)
+        self.assertIn("if what in ACCOUNT_PAGE_OPS:", src)
 
     def test_the_old_names_are_the_ones_the_parser_renames(self):
         for cmd, old in actions.OLD_NAMES.items():
@@ -91,7 +104,10 @@ class TestTheTable(unittest.TestCase):
                 usage = actions.usage(cmd, action)
                 with self.subTest(usage):
                     got = vars(PARSER.parse_args(typed(usage)))
-                    self.assertEqual(got[action_place(SUBS[cmd]).dest], action)
+                    if (cmd, action) in actions.USAGES:         # no network to it: its word stands in another place
+                        self.assertIn(action, got.values())
+                    else:
+                        self.assertEqual(got[action_place(SUBS[cmd]).dest], action or None)
                     self.assertIs(got["fn"], SUBS[cmd].get_default("fn"))
 
 
@@ -103,8 +119,8 @@ class TestHelp(unittest.TestCase):
                 self.assertEqual((rc, err), (0, ""))
                 lines = out.splitlines()
                 self.assertEqual(lines[0], "kiwi-server %s: %s" % (cmd, actions.COMMANDS[cmd][0]))
-                listed = [ln.split()[2] for ln in lines if ln.startswith("  kiwi-server %s " % cmd)]
-                self.assertEqual(listed, [a for a, row in rows.items() if row[1]])
+                listed = [ln for ln in lines if ln.startswith("  kiwi-server %s " % cmd)]
+                self.assertEqual([ln.split("  ")[1] for ln in listed], [actions.usage(cmd, a) for a, row in rows.items() if row[1]])
                 self.assertTrue(all(len(ln) <= 140 for ln in lines), [ln for ln in lines if len(ln) > 140])
                 self.assertEqual(main("help", cmd)[1], out)
                 self.assertEqual(main(cmd, "-h")[1], out)
@@ -112,7 +128,10 @@ class TestHelp(unittest.TestCase):
     def test_a_command_alone_lists_them_where_it_needs_an_action(self):
         self.assertEqual(main("secrets"), main("secrets", "--help"))
         self.assertEqual(main("vps"), main("vps", "--help"))
-        self.assertEqual(front.rewrite(["toolchain"], PARSER), ["toolchain"])       # (its action may be left out)
+        self.assertEqual(main("power"), main("power", "--help"))
+        self.assertEqual(main("accounts"), main("accounts", "--help"))
+        for alone in (["toolchain"], ["sshca", F], ["rotate", F], ["sources", F]):  # (its action may be left out)
+            self.assertEqual(front.rewrite(alone, PARSER), alone)
 
     def test_an_action_shows_its_own_options_and_no_other_actions(self):
         rc, out, err = main("secrets", "open", "--help")
@@ -129,6 +148,8 @@ class TestHelp(unittest.TestCase):
     def test_every_action_has_a_help_with_exactly_its_options(self):
         for cmd, rows in actions.ACTIONS.items():
             for action, (_args, _what, opts) in rows.items():
+                if not action:
+                    continue
                 rc, out, _err = main(cmd, action, "--help")
                 with self.subTest(cmd=cmd, action=action):
                     self.assertEqual(rc, 0)
@@ -178,6 +199,15 @@ class TestHelp(unittest.TestCase):
         self.assertEqual(main("secrets", "open", F, "--for", "1h", "-h")[1], want)
         self.assertEqual(main("client", "iso", "--help"), main("desktop", "iso", "--help"))    # (an old command name)
         self.assertEqual(main("control", "watch", F, "--help"), main("control", "events", "--help"))
+        want = main("power", "restart", "--help")[1]
+        self.assertIn("usage: kiwi-server power <network> <machine> restart [options]", want)
+        self.assertEqual(main("power", F, "papaya", "restart", "--help")[1], want)     # in its place, after the machine
+        self.assertEqual(main("power", "papaya", "restart", "-h")[1], want)
+        self.assertEqual(main("machine", "restart", "--help")[1], want)                # its new name
+        self.assertEqual(main("service", "logs", "--help"), main("container", F, "papaya", "kn-nginx", "logs", "--help"))
+        self.assertEqual(main("accounts", F, "invite", "--help"), main("accounts", "invite", "--help"))
+        self.assertIn("usage: kiwi-server sources new <folder> [options]", main("sources", "new", "--help")[1])
+        self.assertIn("kiwi-server rotate <network>  ", main("rotate", "--help")[1])   # the command alone has its line
         rc, out, _err = main("secrets", "shwo", "--help")                              # no such action: the list
         self.assertEqual((rc, out), (0, main("secrets", "--help")[1]))
 
@@ -186,6 +216,9 @@ class TestHelp(unittest.TestCase):
                       ["secrets", "show", F, "papaya", "--idle", "5m"],     # another action's option: taken as before
                       ["control", "run", F, "apply", "papaya"], ["control", "watch", F], ["client", "list", F, "--porcelain"],
                       ["control", "join", F, "https://control.papaya.home/join#abc"],
+                      ["accounts", F, "where", "anna"], ["sources", F], ["sources", "new", "/tmp/x/mods"], ["sshca", F],
+                      ["service", F, "papaya", "kn-nginx", "logs"], ["rotate", F, "ca", "--finish", "--tell"], ["rotate", F],
+                      ["power", F, "papaya", "restart", "--yes"], ["ring", F, "papaya", "window"],
                       ["ai", "models", F, "lemon"], ["device", "qr", "/tmp/x/phone.conf", "--png"], ["toolchain", "build"]):
             with self.subTest(words):
                 self.assertEqual(front.rewrite(words, PARSER), words)

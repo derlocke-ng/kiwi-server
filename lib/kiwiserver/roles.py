@@ -371,7 +371,7 @@ def window_lines():
     another root, for the tests."""
     return ["# ---- its maintenance window (fleet.yaml updates; roles.window_lines) ----------------",
             "ks_update_window() {",
-            "    local root=${KS_WINDOW_ROOT:-} path mode unit beside f reload=0 units=() u",
+            "    local root=${KS_WINDOW_ROOT:-} path mode unit beside f reload=0 units=() stamped=() u",
             "    [[ -n $root || $EUID -eq 0 ]] || return 0",
             '    for path in "${KS_WINDOW_ORDER[@]}"; do',
             '        read -r mode unit beside <<< "${KS_WINDOW_HOW[$path]:-0644 - -}"',
@@ -382,6 +382,15 @@ def window_lines():
             "        # one that could not be written: the rest waits for the next run (a unit never runs a script that is not there)",
             '        printf %s "${KS_WINDOW_FILES[$path]}" > "$f.kiwi-new" || { rm -f "$f.kiwi-new"; break; }',
             '        if [[ -f $f && $(sha256sum < "$f.kiwi-new") == "$(sha256sum < "$f")" ]]; then rm -f "$f.kiwi-new"; continue; fi',
+            "        # a timer's drop-in (kiwi-stack's weekly image update, Persistent=true): systemd counts such a timer from its",
+            "        # last run with the calendar it has now. Last run Sunday, a window set to Wednesday on a Friday: Wednesday",
+            "        # was missed, and the update started at once, at the reload, in the middle of the day (a review, 22 Dec",
+            "        # 2026; tests/drills/image-timer-systemd.sh). So the timer is stopped before systemd reads its new",
+            "        # calendar, and started again below with its stamp set to now: its next run is the next time in the window",
+            '        if [[ $path == /etc/systemd/system/*.timer.d/* && $unit != - ]] && systemctl is-active -q "$unit" 2>/dev/null; then',
+            '            systemctl stop "$unit" || true',
+            '            stamped+=("$unit")',
+            "        fi",
             "        # on the disk before it takes the old one's place: a power cut must not leave an empty unit",
             '        { chmod "$mode" "$f.kiwi-new" && { sync "$f.kiwi-new" 2>/dev/null || sync; } && mv -f "$f.kiwi-new" "$f"; } \\',
             '            || { rm -f "$f.kiwi-new"; break; }',
@@ -399,7 +408,11 @@ def window_lines():
             '            ks_say "its updates are on: its maintenance window reboots it again"',
             "        fi",
             "    fi",
-            '    for u in "${units[@]}"; do systemctl try-restart "$u" || true; done',
+            '    for u in "${stamped[@]}"; do      # (the timers stopped above)',
+            '        [[ ! -e $root/var/lib/systemd/timers/stamp-$u ]] || touch "$root/var/lib/systemd/timers/stamp-$u" || true',
+            '        systemctl start "$u" || true',
+            "    done",
+            '    for u in "${units[@]}"; do [[ " ${stamped[*]} " == *" $u "* ]] || systemctl try-restart "$u" || true; done',
             "}", ""]
 
 

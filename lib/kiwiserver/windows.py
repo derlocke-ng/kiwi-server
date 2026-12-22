@@ -471,7 +471,8 @@ def without_own_time(data, host, fleet_dir=None):
 # app restarted on a Sunday night although the window said Wednesday (the outside review of 20 Dec 2026, U4). Where the
 # fleet file chooses a window, the image update runs in it: the role's window step writes a drop-in for kiwi-stack's
 # timer (roles.window_file_lines). Where nobody chose one, and where weekly_update is set, nothing changes. Two masters
-# in use never update at the same time: they share their time in halves, the first master first.
+# in use do not start at the same time: they share their time in halves, the first master first. That keeps their
+# starts apart (IMAGES_NEED at least); it does not look whether the first one's update has ended, or whether it is back.
 IMAGES_TIMER = "/etc/systemd/system/kiwi-stack-update.timer"
 IMAGES_DROPIN = IMAGES_TIMER + ".d/10-kiwi-window.conf"
 IMAGES_NEED = 30                # minutes an image update gets: before its window ends, before the other master's begins
@@ -508,7 +509,7 @@ def images(host):
     """(systemd OnCalendar day and time, RandomizedDelaySec in minutes) for the weekly image update of a machine, or
     None: kiwi-stack's timer as it is. Inside its maintenance window, so that it has IMAGES_NEED minutes left when it
     starts last. Two masters in use whose times meet take turns within that time: the first master the first half,
-    the second the other; never both at once (docs/design/two-masters.md)."""
+    the second the other, so their starts are IMAGES_NEED minutes apart at least (docs/design/two-masters.md)."""
     slot = _images_slot(host)
     if slot is None:
         return None

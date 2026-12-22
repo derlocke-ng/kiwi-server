@@ -177,9 +177,13 @@ below on its next apply.
 - Where nobody set a window, the time stays Sunday 00:00.
 - `weekly_update` in the role's settings (**Weekly image update**) is kept
   exactly: another time, or empty for never.
-- Two masters in use never update at the same time. When their times meet, the
-  first master has the first half and the second master the second half: 00:00
-  and 01:00 on Sunday where nobody set a window.
+- Two masters in use do not start their image updates at the same time. When
+  their times meet, the first master has the first half and the second master the
+  second half: 00:00 and 01:00 on Sunday where nobody set a window. Each has 30
+  minutes at least before the other one starts; an update that takes longer than
+  its half can still meet the other one's.
+- A machine whose time changes does not catch up on a run it "missed" under the
+  new time: its next image update is the next time in the window.
 
 Every apply also brings `updates.enabled` itself, as an install would have
 set it. On Debian and Armbian, updates switched on after an install with them

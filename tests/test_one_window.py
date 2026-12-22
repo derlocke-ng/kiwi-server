@@ -115,12 +115,24 @@ class TestOneWindow(Base):
         said = self.step(text, root)
         with open(root + DROPIN) as fh:
             self.assertEqual(fh.read().splitlines()[1:], ["[Timer]", "OnCalendar=", "OnCalendar=Wed *-*-* 03:30:00", "RandomizedDelaySec=60min"])
-        self.assertEqual([x for x in said.splitlines() if x.startswith("systemctl")],
-                         ["systemctl daemon-reload", "systemctl try-restart kiwi-stack-update.timer"])
+        # the timer is persistent: stopped before systemd reads its new calendar, started after (never try-restart)
+        calls = ["systemctl is-active -q kiwi-stack-update.timer", "systemctl stop kiwi-stack-update.timer",
+                 "systemctl daemon-reload", "systemctl start kiwi-stack-update.timer"]
+        self.assertEqual([x for x in said.splitlines() if x.startswith("systemctl")], calls)
         self.assertEqual(self.step(text, root), "")                                 # as it is already: nothing done
-        # the window taken back: the drop-in that is there changes nothing any more
+        # systemd counts a persistent timer from its last run with the calendar it has now, and would start the update
+        # at once where the new time lies between that run and now (proven with a real systemd:
+        # tests/drills/image-timer-systemd.sh). Its stamp is set to now while it is stopped
+        stamp = root + "/var/lib/systemd/timers/stamp-kiwi-stack-update.timer"
+        write(stamp, "")
+        os.utime(stamp, (1000, 1000))                                               # its last run: long ago
+        self.assertEqual(self.step(text, root), "")                                 # nothing changed: its stamp is left
+        self.assertEqual(os.path.getmtime(stamp), 1000)
+        said = self.step(self.script(self.net(updates=dict(WED, time="04:00"))), root)
+        self.assertEqual([x for x in said.splitlines() if x.startswith("systemctl")], calls)
+        self.assertGreater(os.path.getmtime(stamp), __import__("time").time() - 60)
         plain = self.script(self.net())
-        self.assertIn("try-restart kiwi-stack-update.timer", self.step(plain, root))
+        self.assertIn("systemctl start kiwi-stack-update.timer", self.step(plain, root))
         with open(root + DROPIN) as fh:
             self.assertEqual(fh.read().splitlines()[1:], ["[Timer]"])
         # and where nobody ever chose one, none is made
@@ -128,6 +140,10 @@ class TestOneWindow(Base):
         write(other + TIMER, "[Timer]\n")
         self.assertEqual(self.step(plain, other), "")
         self.assertFalse(os.path.exists(other + DROPIN))
+        # a timer that never ran has no stamp: none is made (systemd makes it when the timer starts, and runs nothing)
+        self.step(text, other)
+        self.assertTrue(os.path.exists(other + DROPIN))
+        self.assertFalse(os.path.exists(other + "/var/lib/systemd/timers/stamp-kiwi-stack-update.timer"))
 
     def test_weekly_update_never_has_no_drop_in(self):
         text = self.script(self.net(updates=WED, node={"weekly_update": ""}))

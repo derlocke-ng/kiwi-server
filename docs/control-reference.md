@@ -871,7 +871,7 @@ Then the app *Spare control node* (`control-spare`) runs there. A network has on
   minute the control node confirms that the spare has the newest.
 - **Whole or not at all:** the control node sends only what the control page's password opens. The spare checks each file's
   SHA-256 and keeps the data from before until the new data is whole. The last two are kept.
-- **What it cannot do:** read any of it. It has no key, starts no job, checks no machine and sends no notification.
+- **It waits:** it has no key and reads none of the data, starts no job, checks no machine and sends no notification.
 - **Its page,** `control-spare.<domain>`, shows whose spare it is, when it last heard from the control node, and whether its data
   is damaged. *Controllers* shows the same, and why when it does not get the data.
 

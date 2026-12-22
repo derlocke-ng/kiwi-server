@@ -8611,6 +8611,7 @@ def make_app(control: Control):
                 "desk-luks-new": run("rotate-luks"),
                 "add-admin": {"href": "/controllers/admins"},
                 "admins-login": {"post": "/accounts/connect", "fields": {"name": os.environ.get("KIWI_CONTROL_HOST") or "", "note": "control-page"}},
+                "controller-roles": {"post": "/controllers/roles", "fields": {"on": rest}},
                 "password-emergency": {"post": "/controllers/password-mode", "fields": {"emergency_only": rest}},
                 "desk-save": {"post": "/desktops/%s/save" % host}, "desk-media": {"post": "/desktops/%s/media" % host},
                 "desk-media-drop": {"post": "/desktops/%s/media-drop" % host},
@@ -8836,6 +8837,34 @@ def make_app(control: Control):
             return login_page()
         try:
             control.set_password_emergency(emergency_only == "on", u)
+        except KiwiError as e:
+            return controllers_page(request, error=str(e))
+        return RedirectResponse("/controllers", status_code=303)
+
+    @app.post("/api/controllers/roles")
+    async def api_controller_roles(request: Request):
+        """{on: bool}: do roles count for the controllers (Controllers, Admins)? Off: every controller is an admin. They
+        turn on with the first controller's person, and never off without this."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if not isinstance(body, dict) or not isinstance(body.get("on"), bool):
+            return JSONResponse({"error": "a JSON object: {on: true or false}"}, status_code=400)
+        try:
+            await run_in_threadpool(control.set_roles, body["on"], who, True)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=409 if util.error_name(e) == "first-person" else 400)
+        return {"on": control.roles_on()}
+
+    @app.post("/controllers/roles")
+    def controller_roles(request: Request, on: str = Form(""), csrf: str = Form("")):
+        """The controllers' roles on or off (Controllers, Admins)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            control.set_roles(on == "on", u, any(c for _w, c in asking(request)))
         except KiwiError as e:
             return controllers_page(request, error=str(e))
         return RedirectResponse("/controllers", status_code=303)

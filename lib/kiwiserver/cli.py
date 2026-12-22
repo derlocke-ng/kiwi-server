@@ -5638,13 +5638,14 @@ def cmd_control(args):
             util.say("no controller invite is out")
         return
     if args.action == "admins":         # Controllers' Admins on the control node; --emergency on|off: the network password's use
-        got = controlsync.admins_api(fleet_dir, getattr(args, "emergency", None), key)
+        got = controlsync.admins_api(fleet_dir, getattr(args, "emergency", None), key, getattr(args, "roles", None))
         if args.porcelain:
             print(json.dumps({"admins": got}))
             return
         for p in got.get("people") or []:
             print("%-20s %s" % (p["name"], ("last login " + p["last"]) if p.get("last") else "no login yet"))
         print("network password: %s" % ("emergency only" if got.get("emergency_only") else "daily login"))
+        print("controller roles: %s" % ("on" if got.get("roles") else "off (every controller is an admin)"))
         return
     if args.action == "scim":           # the SCIM token for Entra ID and Okta (scim.py): its state, new (shown once), withdraw
         if args.link not in (None, "new", "withdraw"):
@@ -11326,6 +11327,7 @@ def build_parser():
                    help="add: everything (full tunnel) or network (split tunnel); default: full for a phone or device, split for a desktop; Kiwi sets its phone's")
     s.add_argument("--withdraw", metavar="ID", help="invites: void this controller invite (its id, as the list shows it)")
     s.add_argument("--emergency", choices=["on", "off"], help="admins: the network password for emergencies only (on), or the daily login (off)")
+    s.add_argument("--roles", choices=["on", "off"], help="admins: a controller has its person's role (on), or every one is an admin (off)")
     s.add_argument("--remove", metavar="NAME", help="controllers: remove this controller there (never the one asking, the "
                                                     "control node's own key or the recovery key)")
     s.add_argument("--person", metavar="NAME=ACCOUNT", help="controllers: whose this controller is, for the audit log: an account's "

@@ -27,7 +27,7 @@ class AdminsWordsTest(unittest.TestCase):
         a = {"state": "on", "emergency_only": True, "people": [{"name": "anna", "display": "Anna Berg", "last": "17 Dec 14:02"},
                                                                {"name": "bert", "display": "bert"}]}
         g = ui.admins_group(a)
-        self.assertEqual([r["title"] for r in g["rows"]], ["anna", "bert", "Network password"])
+        self.assertEqual([r["title"] for r in g["rows"]], ["anna", "bert", "Network password", "Controller roles"])
         self.assertEqual(g["rows"][0]["sub"], "Anna Berg · last login 17 Dec 14:02")
         self.assertEqual(g["rows"][1]["sub"], "no login yet")
         self.assertEqual(g["rows"][0]["menu"][0]["do"], "account-group:admins:off:anna")
@@ -35,9 +35,16 @@ class AdminsWordsTest(unittest.TestCase):
         self.assertEqual(g["buttons"][0]["do"], "add-admin")
         off = ui.admins_group({"state": "off"})
         self.assertEqual((off["rows"][0]["title"], off["rows"][0]["buttons"][0]["do"]), ("Account login", "admins-login:on"))
-        self.assertIsNone(off["rows"][-1]["switch"])                # the password's use only once account login is on
+        self.assertIsNone(off["rows"][-2]["switch"])                # the password's use only once account login is on
         self.assertEqual(ui.admins_group({"state": "none"})["rows"][0]["sub"], "Needs the Accounts app")
         self.assertEqual(ui.admins_group({"state": "locked"})["buttons"], [])
+        # do roles count for the controllers: a switch that asks both ways, where a network has accounts or uses them
+        roles = lambda **a: next((r for r in ui.admins_group(a)["rows"] if r["title"] == "Controller roles"), None)      # noqa: E731
+        self.assertEqual((roles(state="on", roles=True)["switch"]["do"], roles(state="on")["switch"]["do"]),
+                         ("controller-roles:off", "controller-roles:on"))
+        self.assertEqual([roles(state="on", roles=x)["switch"]["ask"][2] for x in (True, False)], ["Turn off", "Turn on"])
+        self.assertEqual((roles(state="none"), roles(state="locked", roles=True)), (None, None))
+        self.assertIsNotNone(roles(state="none", roles=True))       # (the accounts app is gone: they can still be turned off)
         place = ui.admins_add_place([{"name": "anna", "display": "Anna Berg", "admin": True},
                                      {"name": "carla", "display": "Carla Weiss", "admin": False}])
         rows = place["parts"][0]["rows"]

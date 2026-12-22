@@ -835,6 +835,18 @@ class TestMoveThroughTheNode(Moves, StoreBase):
         with self.assertRaisesRegex(KiwiError, "does not open"):
             store.decrypt_file(shown, self.c.store.file)
 
+    def test_whose_a_controller_is_goes_with_it_to_its_new_key(self):
+        """The one that asked keeps its person with its new key; those that join again are asked about anew."""
+        self.c.has_accounts, self.c.accounts_read = (lambda: True), (lambda *a: [{"name": ["anna"], "memberof": ["admins"]}])
+        self.c.store.add("lime", store.keygen(False)[1])
+        for name in ("desktop", "lime"):
+            self.c.set_person(name, "anna")
+        rec, new = store.keygen(True)[0], store.keygen(True)[1]
+        self.c._keys_move(PW, "desktop", "?", None, store.public_of(rec), store.copy_key_from(rec), {"desktop": new})
+        self.assertEqual(self.c.controller_persons(), {"desktop": "anna"})
+        self.c.store.add("lime", store.keygen(True)[1])
+        self.assertEqual([self.c.role_of(n, controller=True) for n in ("desktop", "lime")], ["admin", ""])
+
     def test_a_key_with_its_own_password_settles_at_the_next_unlock(self):
         """A background sync cannot open the new key without its password: the next unlock asks it, and
         then asks the node."""

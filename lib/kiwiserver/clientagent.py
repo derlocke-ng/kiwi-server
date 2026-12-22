@@ -2326,6 +2326,19 @@ KS_MASTERS, KS_RANGES, KS_RESOLVERS, KS_GATEWAYS, KS_MACS, KS_CHECKS = 8, 64, 8,
 KS_BYTES = 256 * 1024
 
 
+def _conf_lists(text):
+    """(ranges, DNS servers) a WireGuard config names, IPv4 only, without the ones for everything (/0)."""
+    mesh, dns = [], []
+    for line in text.splitlines():
+        key, _eq, value = line.partition("=")
+        key = key.strip().lower()
+        if key == "allowedips":
+            mesh += [v.strip() for v in value.split(",") if v.strip() and ":" not in v and not v.strip().endswith("/0")]
+        elif key == "dns":
+            dns += [v.strip() for v in value.split(",") if v.strip() and ":" not in v]
+    return mesh, dns
+
+
 def killswitch_masters(network, block, masters, gateways, checks=None):
     """kiwi-killswitch's /etc/kiwi-killswitch/network.json, version 2 (its docs/network-masters.md), for a desktop with a
     place on the VPN: the modes it may use and its default, its masters, the network's gateways. `masters`: [(name,
@@ -2360,14 +2373,7 @@ def killswitch_masters(network, block, masters, gateways, checks=None):
     for (name, conn, text, _subnet), mine in zip(masters, own):
         if mine is None:
             continue
-        mesh, dns = [], []
-        for line in text.splitlines():
-            key, _eq, value = line.partition("=")
-            key = key.strip().lower()
-            if key == "allowedips":
-                mesh += [v.strip() for v in value.split(",") if v.strip() and ":" not in v and not v.strip().endswith("/0")]
-            elif key == "dns":
-                dns += [v.strip() for v in value.split(",") if v.strip() and ":" not in v]
+        mesh, dns = _conf_lists(text)
         nets = [mine]
         for m in mesh:
             try:
@@ -2422,31 +2428,73 @@ def gateway_hosts(fleet):
     return out
 
 
-def killswitch_problems(fleet):
-    """What the network has more of than kiwi-killswitch takes in a desktop's file, in words: which list, how many, the
-    limit. The file is written all the same, with the first of each (killswitch_masters): never one it would refuse.
-    [] for a network without desktops."""
-    if not names(fleet):
+def killswitch_over(fleet):
+    """What the network has more of than kiwi-killswitch takes in a desktop's file: which list, how many, the limit, as
+    [{title, line, info, text}]: a row of Home on every surface (title, line, info), and `validate`'s sentence (text). The
+    file is written all the same, with the first of each (killswitch_masters): never one it would refuse. [] for a network
+    without desktops."""
+    desks = names(fleet)
+    if not desks:
         return []
     hosts, out = gateway_hosts(fleet), []
+
+    def over(title, n, what, most, info, text):
+        out.append({"title": title, "line": "%d %s, the kill switch takes %d" % (n, what, most), "info": info, "text": text})
     moving = {}
     for name, apps, _lan, vip in hosts:
         if "vip" in apps and vip:
             moving.setdefault(vip, []).append(name)
     n = sum(1 for _n, apps, lan, _v in hosts if "gateway" in apps and lan) + len(moving)
     if n > KS_GATEWAYS:
-        out.append("the network has %d gateways (machines with the gateway app, and moving addresses), and kiwi-killswitch "
-                   "takes %d in a desktop's file: a desktop gets the gateway it stands behind and its site's first, then "
-                   "others up to %d, and takes no other for the network's own LAN" % (n, KS_GATEWAYS, KS_GATEWAYS))
+        over("Too many gateways", n, "gateways", KS_GATEWAYS,
+             "A desktop knows its own site's gateways first. On the LAN of one left out, a master carries its Internet.",
+             "the network has %d gateways (machines with the gateway app, and moving addresses), and kiwi-killswitch "
+             "takes %d in a desktop's file: a desktop gets the gateway it stands behind and its site's first, then "
+             "others up to %d, and takes no other for the network's own LAN" % (n, KS_GATEWAYS, KS_GATEWAYS))
     for vip, held in sorted(moving.items()):
         if len(held) > KS_MACS:
-            out.append("the moving address %s is held by %d machines, and kiwi-killswitch takes %d MAC addresses at one "
-                       "gateway: a desktop's file names %d of them, and takes the address for the network's own only "
-                       "while one of those holds it" % (vip, len(held), KS_MACS, KS_MACS))
-    if len(fleet.masters() if hasattr(fleet, "masters") else []) > KS_MASTERS:
-        out.append("the network has more than %d masters in use, and kiwi-killswitch takes %d in a desktop's file"
-                   % (KS_MASTERS, KS_MASTERS))
+            over("Too many machines on %s" % vip, len(held), "machines", KS_MACS,
+                 "They share this moving address. While one that is left out holds it, a master carries a desktop's Internet there.",
+                 "the moving address %s is held by %d machines, and kiwi-killswitch takes %d MAC addresses at one "
+                 "gateway: a desktop's file names %d of them, and takes the address for the network's own only "
+                 "while one of those holds it" % (vip, len(held), KS_MACS, KS_MACS))
+    masters = fleet.masters() if hasattr(fleet, "masters") else []
+    if len(masters) > KS_MASTERS:
+        over("Too many masters in use", len(masters), "masters", KS_MASTERS, "A desktop uses the first ones only.",
+             "the network has more than %d masters in use, and kiwi-killswitch takes %d in a desktop's file"
+             % (KS_MASTERS, KS_MASTERS))
+    # what a desktop's own WireGuard config brings (its ranges: the VPN subnet and the linked networks'; its DNS servers): the
+    # desktop with the most of each. No config here (no place on the VPN, the store closed): nothing is known of it
+    most = {"ranges": (0, ""), "resolvers": (0, "")}
+    for name in sorted(desks):
+        path = vpn_conf_path(fleet, name)
+        for i, m in enumerate(masters[:2] or [None]):
+            at = path if not i else "%s@%s.conf" % (path[:-len(".conf")], m.name)
+            try:
+                mesh, dns = _conf_lists(util.read_text(at))
+            except (OSError, ValueError):
+                continue
+            try:
+                mesh = set(mesh) | ({str(fleet.mesh_of(m))} if m is not None else set())
+            except (AttributeError, KeyError, TypeError, ValueError):
+                mesh = set(mesh)
+            for key, got in (("ranges", len(mesh)), ("resolvers", len(set(dns)))):
+                most[key] = max(most[key], (got, name))
+    for key, title, what, limit, info, left in (
+            ("ranges", "Too many linked subnets", "subnets", KS_RANGES, "The kill switch knows only the first ones in its WireGuard config.",
+             "it knows only the first ones"),
+            ("resolvers", "Too many DNS servers", "DNS servers", KS_RESOLVERS, "The kill switch knows only the first ones in its WireGuard config.",
+             "it knows only the first ones")):
+        n, name = most[key]
+        if n > limit:
+            over(title, n, what, limit, info, "the desktop %s has %d %s for one master in its WireGuard config, and kiwi-killswitch takes %d: "
+                 "%s" % (name, n, what, limit, left))
     return out
+
+
+def killswitch_problems(fleet):
+    """killswitch_over's sentences, for `validate`."""
+    return [x["text"] for x in killswitch_over(fleet)]
 
 
 def gateway_checks(fleet, gateways):

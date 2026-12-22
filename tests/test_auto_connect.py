@@ -16,7 +16,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 import desktop_keys  # noqa: E402
-from kiwiserver import clientagent, machtable, ui  # noqa: E402
+from kiwiserver import clientagent, machtable, ui, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 KEY = "clientdeskkey" + "x" * 19        # what the network below makes for it (Fleet.derive_secret): its profile names it
@@ -269,6 +269,30 @@ class TestTheProfile(unittest.TestCase):
         self.assertIn("the network has 258 gateways", said[0])
         self.assertIn("kiwi-killswitch takes 256 in a desktop's file", said[0])
         self.assertIn("the moving address 10.80.0.1 is held by 17 machines, and kiwi-killswitch takes 16 MAC addresses", said[1])
+        # the same as rows of Home, on every surface: short enough, and nothing without them
+        from kiwiserver import ui
+        from test_ui import made_up_net
+        rows = clientagent.killswitch_over(f)
+        self.assertEqual([(x["title"], x["line"]) for x in rows], [
+            ("Too many gateways", "258 gateways, the kill switch takes 256"),
+            ("Too many machines on 10.80.0.1", "17 machines, the kill switch takes 16")])
+        net = made_up_net()
+        self.assertFalse([p for p in ui.home(net)["parts"] if p.get("key") == "limits"])
+        self.assertEqual(ui.home_json(net)["limits"], [])
+        net["info"] = dict(net["info"], limits=[{k: x[k] for k in ("title", "line", "info")} for x in rows])
+        part = next(p for p in ui.home(net)["parts"] if p.get("key") == "limits")
+        self.assertEqual([(r["title"], r["dot"]) for r in part["rows"]], [("Too many gateways", "warn"), ("Too many machines on 10.80.0.1", "warn")])
+        self.assertEqual(ui.home_json(net)["limits"][0]["text"], "258 gateways, the kill switch takes 256")
+        # a desktop's own config: more ranges or DNS servers than the kill switch takes were cut without a word
+        util.write_text(f.resolve_path("secrets/devices/desk.conf"), CONF_A.replace("0.0.0.0/0, ::/0", ", ".join(
+            "10.%d.%d.0/24" % (n, k) for n in range(20, 27) for k in range(10))).replace(
+                "DNS = 10.10.0.1", "DNS = " + ", ".join("10.10.0.%d" % n for n in range(1, 10))))
+        rows += [x for x in clientagent.killswitch_over(f) if x not in rows]
+        self.assertEqual([(x["title"], x["line"]) for x in rows[2:]], [
+            ("Too many linked subnets", "71 subnets, the kill switch takes 64"), ("Too many DNS servers", "9 DNS servers, the kill switch takes 8")])
+        self.assertIn("the desktop desk has 71 subnets for one master", rows[2]["text"])
+        for x in rows:
+            self.assertTrue(len(x["title"]) <= 40 and len(x["line"]) <= 60 and len(x["info"]) <= 140, x)
         f.raw["clients"] = {}                                                    # no desktops: nothing to say
         self.assertEqual(clientagent.killswitch_problems(f), [])
 

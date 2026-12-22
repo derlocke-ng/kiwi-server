@@ -1944,6 +1944,7 @@ def disk_opens(fleet, h):
 
 
 def cmd_list(args):
+    from . import clientagent as clientagentmod
     fleet, roles, ms = load(args)
     out_dir = out_dir_for(args, fleet)
     rows = []
@@ -2077,6 +2078,8 @@ def cmd_list(args):
                                              for x in fleet.module_sources],
                           # the networks linked to this one (federation.yaml): what the picture shows of them
                           "linked": linked_networks(fleet),
+                          # what the network has more of than a desktop's kill switch takes (Home says it)
+                          "limits": [{k: x[k] for k in ("title", "line", "info")} for x in clientagentmod.killswitch_over(fleet)],
                           # a part kept ready goes to its standby by itself after this many minutes (0: by hand)
                           "master_ip": master_ip, "groups": groups, "exits": exits,
                           # the masters in use, each with its range and its own address (the page and the app

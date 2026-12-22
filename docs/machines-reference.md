@@ -1047,8 +1047,9 @@ agent 44 this service did not run with Auto-connect off.
   8 DNS servers for one master, 256 gateways, 16 MAC addresses and 4 check addresses at one
   gateway, and a file of up to 256 KiB. It refuses a file with more. The file never has more: with more gateways than that, a desktop gets the gateway it
   reports from behind first, then the others of that site, then the rest up to the limit.
-  `kiwi-server validate` warns when the network has more gateways, or more machines that hold
-  one moving address, than the kill switch takes.
+  *Home* on the control page and in Kiwi Server (*Kill switch limits*) and `kiwi-server validate`
+  say when the network has more than that: gateways, machines that hold one moving address, or
+  subnets and DNS servers in a desktop's WireGuard config.
 - **The kill switch's status.** The agent reads it when the kill switch sends its D-Bus signal
   `Changed`, when the kill switch starts or stops, and every 5 minutes. It follows the signals
   with `busctl`; while that does not work, it reads the status with every look.

@@ -486,6 +486,10 @@ def home(net):
                            desc="Sent on every channel, every 15 minutes until acknowledged"))
     if n["attention"]:
         parts.append(group("Problems", problem_rows(n["attention"], True), key="problems"))
+    limits = (net.get("info") or {}).get("limits") or []        # (of the network, not of one machine: clientagent.killswitch_over)
+    if limits:
+        parts.append(group("Kill switch limits", [row(x["title"], x["line"], dot="warn", lines=0, info=x["info"]) for x in limits],
+                           desc="For this network's desktops", key="limits"))
     parts.append({"kind": "slot", "name": "next"})          # Getting started / What next: each side's own guide
     parts.append({"kind": "slot", "name": "picture", "title": "Network map",
                   "desc": "Green: up. Grey: down or not installed. Dashed: remote site."})
@@ -1162,6 +1166,7 @@ def home_json(net, picture=None):
             "carries": (by.get("masters") or {}).get("desc") or "",
             "down": [{"title": r["title"], "text": r["sub"], "machine": r["machine"], "url": r["url"]} for r in rows("down")],
             "problems": problems,
+            "limits": [{"title": r["title"], "text": r["sub"], "hint": r["info"]} for r in rows("limits")],
             "facts": [{"label": r["title"], "value": r["value"]} for r in rows("network")],
             "shortcuts": [{"to": r["go"], "title": r["title"], "text": r["sub"]} for r in rows("shortcuts")],
             "map": picture}

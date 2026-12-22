@@ -237,7 +237,7 @@ class NetworksTest(unittest.TestCase):
                 self.assertTrue(said[title]["sub"].startswith("Not installed yet: papaya"), said[title]["sub"])
             ready = next(p for p in net.json("/recovery")["place"]["parts"] if p.get("title") == "Readiness")
             self.assertEqual([(r["title"], r["sub"]) for r in ready["rows"] if "papaya" in r["title"] + r["sub"] or "sorbet" in r["title"] + r["sub"]],
-                             [("Not installed yet", "papaya and sorbet")])
+                             [("Not installed yet", "papaya and sorbet"), ("Backup not planned", "papaya")])     # (its settings, before its install)
             self.assertEqual([(r["title"], r["sub"]) for p in net.json("/unlock")["place"]["parts"] for r in p.get("rows") or []],
                              [("After a restart", "No machine is installed yet"), ("papaya", "Not installed yet"), ("sorbet", "Not installed yet")])
             self.assertEqual({b["cap"] for b in net.json("/api/home")["map"]["boxes"]}, {"not installed"})

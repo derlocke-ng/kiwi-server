@@ -272,7 +272,7 @@ class TestTakingOver(Two):
                 out[name] = {n for n in both if "server_name %s;" % n in web}
                 self.assertLessEqual(out[name], set(certs.cert_names(os.path.join(r.ca_dir(host), "hosts", host.hostname, "cert.pem"))), name)
             return leads, out
-        ready = {"control-spare.kiwi"} if os.environ.get("KIWI_SERVER_MODULES") else both       # (the stand-in module has its own name only)
+        ready = {"control-spare.kiwi"} if os.environ.get("KIWI_SERVER_MODULES", "").startswith(self.tmp) else both       # (the stand-in module has its own name only)
         leads, has = shown(self.c.fleet_path)
         self.assertEqual(leads, {"control.kiwi": "10.8.0.30", "control-spare.kiwi": "10.8.0.40"})
         self.assertEqual(has, {"papaya": {"control.kiwi"}, "quince": ready})      # (at both names while it takes over)

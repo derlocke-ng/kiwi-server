@@ -4967,16 +4967,16 @@ class Control:
             forget = {self._pin_key(host, p, kept): (p if isinstance(p, str) else ".".join(p))
                       for p, v in changes.items() if v is None and self._pin_key(host, p, kept) in kept["pins"]}
             keys = doc.apply(host, changes)
-            if forget:
-                for k in forget:
-                    kept["pins"].pop(k, None)
-                util.write_text(os.path.join(self.fleet_dir, "secrets", "pins.json"),
-                                json.dumps(kept["pins"], indent=1, sort_keys=True) + "\n", 0o600)
-                keys += [n for n in forget.values() if n not in keys]
+            keys += [n for n in forget.values() if n not in keys]
             if not keys:
                 return []
             text = doc.dump()
-            kept = False
+            # the fleet file and the pins go together, or neither: a refused save forgot a kept password before
+            # (the outside review of 20 Dec 2026, C3), and a password that did not reach the secret store stayed in the file
+            pins_path = os.path.join(self.fleet_dir, "secrets", "pins.json")
+            pins_before = util.read_text(pins_path) if os.path.isfile(pins_path) else None
+            secret = any("password" in k or "secret" in k or "token" in k or k.endswith("_key") for k in keys)
+            done = False
             try:
                 util.write_text(path, text, 0o600)
                 wrong = self._problems()
@@ -4992,15 +4992,26 @@ class Control:
                         refused.field = form.named(wrong[0], found, host)      # (a controller shows it on that field)
                         raise refused
                     util.write_text(path, text, 0o600)
-                kept = True
+                if forget:
+                    for k in forget:
+                        kept["pins"].pop(k, None)
+                    util.write_text(pins_path, json.dumps(kept["pins"], indent=1, sort_keys=True) + "\n", 0o600)
+                if secret:
+                    # a password typed into the form goes into the secret store, not the fleet file, which
+                    # computers that join keep on their disks (`secrets keep`; the same value)
+                    r = subprocess.run(list(self.kiwi) + ["secrets", "keep", self.fleet_path, "--quiet"], capture_output=True,
+                                       text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=120)
+                    if r.returncode != 0:
+                        raise KiwiError("not saved: the secret store did not take the password: %s"
+                                        % util.failed(r.stderr or r.stdout, "it gave no reason"))
+                done = True
             finally:
-                if not kept:        # whatever went wrong: the file as it was
+                if not done:        # whatever went wrong: both files as they were
                     util.write_text(path, before, 0o600)
-            if any("password" in k or "secret" in k or "token" in k or k.endswith("_key") for k in keys):
-                # a password typed into the form goes into the secret store, not the fleet file, which
-                # computers that join keep on their disks (`secrets keep`; the same value)
-                subprocess.run(list(self.kiwi) + ["secrets", "keep", self.fleet_path, "--quiet"], capture_output=True,
-                               stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=120)
+                    if pins_before is not None:
+                        util.write_text(pins_path, pins_before, 0o600)
+                    elif os.path.isfile(pins_path):
+                        os.remove(pins_path)
             self.save_fleet()
         # which settings, never what they are now: a value may be a secret
         self.audit(user, "settings changed", hosts=[host] if host else [], keys=keys)

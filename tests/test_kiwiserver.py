@@ -16795,6 +16795,22 @@ class TestControl(StoreBase):
         with self.assertRaisesRegex(KiwiError, "Maintenance window start.*HH:MM"):
             c.save_settings("a", {("updates", "time"): "25:00"})
         self.assertEqual(util.read_text(self.f.path), saved)
+        # a refused save forgets no kept password (the outside review of 20 Dec 2026, C3): the pins stay as they were
+        pins = os.path.join(c.fleet_dir, "secrets", "pins.json")
+        had = util.read_text(pins) if os.path.isfile(pins) else None
+        with mock.patch.object(c, "_kept", lambda host: {"pins": {"a.kiwi/admin/password": "kept"}, "hostname": "a.kiwi"}), \
+                mock.patch.object(c, "_pin_key", lambda host, p, kept: "a.kiwi/admin/password"):
+            with self.assertRaisesRegex(KiwiError, "Maintenance window start"):
+                c.save_settings("a", {"admin.password": None, ("updates", "time"): "25:00"})
+        self.assertEqual(util.read_text(pins) if os.path.isfile(pins) else None, had)
+        self.assertEqual(util.read_text(self.f.path), saved)
+        # a password the secret store did not take: not saved, the file as it was (it stayed in the file before)
+        busy = lambda argv, **kw: (subprocess.CompletedProcess(argv, 1, "", "the store is busy") if "keep" in argv
+                                   else real_run(argv, **kw))
+        with mock.patch.object(controlmod.subprocess, "run", busy):
+            with self.assertRaisesRegex(KiwiError, "not saved: the secret store did not take the password: the store is busy"):
+                c.save_settings("a", {"admin.password": "another-s3cr3t"})
+        self.assertEqual(util.read_text(self.f.path), saved)
         # a mistake that was there before is not this change's: the file can be put right step by step
         write(self.f.path, saved + "  b:\n    updates:\n      time: '26:00'\n")
         self.assertEqual(c.save_settings("a", {("keyboard",): "de"}), ["keyboard"])

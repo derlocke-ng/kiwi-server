@@ -4644,6 +4644,7 @@ def secrets_store(args):
             return
         if not st.is_open():
             st.unlock(st.identity(args.identity))
+        controlsync.seals(st.dir, os.path.basename(args.fleet))
         if args.key_stdin:              # the one the app showed and saw typed back
             st.new_recovery(secret=sys.stdin.readline().strip())
         else:
@@ -4655,7 +4656,8 @@ def secrets_store(args):
         try:
             share(args.fleet, "push")
         except KiwiError as e:
-            raise KiwiError("the control node still opens with the old recovery key, until the next sync (%s)" % e)
+            raise util.NamedError("recovery-not-sent", "keep both recovery keys: the new one opens the secret store of this controller, "
+                                  "and the control node still opens with the old one, until a sync with it has gone through (%s)" % e)
     elif args.action == "password":
         # optional: this computer's key in the keyring only together with a password
         sid = st.store_id()

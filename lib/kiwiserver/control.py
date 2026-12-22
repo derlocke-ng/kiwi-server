@@ -2980,6 +2980,12 @@ class Control:
                 self.save_fleet()
             if base != controlsync.node_digest(self.fleet_dir):
                 return None
+            notes = ()
+            if files["secrets.recipients"] != util.read_bytes(self.store.recipients):
+                # other keys: a power cut before the last file, and the next opening encrypts what is here for the ones listed
+                notes = (self.store.changing, self._keys_note)
+                for note in notes:
+                    util.write_text(note, "", 0o600)
             for n in controlsync.ON_NODE:
                 path = os.path.join(self.fleet_dir, n)
                 if n in files:
@@ -2987,6 +2993,8 @@ class Control:
                     util.write_bytes(path, files[n], 0o644 if n == "secrets.recipients" else 0o600)
                 elif os.path.isfile(path):
                     os.remove(path)
+            for note in notes:
+                os.remove(note)
             new = controlsync.node_digest(self.fleet_dir)
         self.audit(name, "pushed the network data")
         self.reload_if_pushed()

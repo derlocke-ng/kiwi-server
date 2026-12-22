@@ -7,7 +7,8 @@
 #
 # CHECKOUT: the kiwi-server checkout whose code is pictured (default: this one), to take the same pictures of an
 # earlier commit (an export or a worktree) with this checkout's drivers. OUT/app, OUT/app-dark, OUT/page, OUT/page-dark:
-# 01-overview, 02-machine-disk-unlock, 03-disk-unlock, 04-settings, 05-find; OUT/page-whole: the long places whole;
+# 01-overview, 02-machine-disk-unlock, 03-disk-unlock, 04-settings, 05-find, 06-activity, 07-recovery-plan, 08-help,
+# 09-runbook; OUT/page-whole: the long places whole;
 # OUT/side/NN-PLACE.png: Kiwi Server left, the page right; OUT/menu.png: the menu of both, light and dark.
 # --sheets: BEFORE and AFTER (two OUTs) side by side into OUT, one sheet per place and one of the menus.
 # KIWI_SHOTS_FIND: what is typed into Find (disk unlock). Nothing reaches a network: app-preview.sh, podman --network none.
@@ -63,7 +64,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$out/app" "$out/app-dark" "$out/page" "$out/page-dark" "$out/page-whole" "$out/side" "$work/html" "$work/page" "$work/dark" "$work/whole"
 [ "$src" -ef "$here/../.." ] || cp "$here/names-app-shots.py" "$here/shared-ui-files.py" "$src/tests/drills/"
 for t in "$HOME/.local/share/icons/Papirus" /usr/share/icons/Papirus; do [ -d "$t" ] && export KIWI_PREVIEW_ICONS=${KIWI_PREVIEW_ICONS:-$t}; done
-size=${KIWI_SHOTS_SIZE:-1280x1000}; high=${size#*x}      # (as high as the menu is long: every area in sight)
+size=${KIWI_SHOTS_SIZE:-1280x1000}; high=${size#*x}; export KIWI_SCREEN=$size      # (as high as the menu is long: every area in sight)
 find=${KIWI_SHOTS_FIND:-disk unlock}
 if [ -z "${KIWI_SHOTS_NO_APP:-}" ]; then
     KIWI_SHOTS="$out/app" KIWI_SHOTS_SIZE=$size KIWI_SHOTS_FIND=$find "$src/tests/drills/app-preview.sh" "$src/tests/drills/names-app-shots.py" \
@@ -74,6 +75,8 @@ fi
 # a machine's section by the name the checkout has for it (the old address opens it too, tests/test_place_names.py)
 sec=base:NBDE; grep -q '^    ("Disk unlock", \[' "$src/lib/kiwiserver/form.py" && sec=base:Disk%20unlock
 places="overview=/|machine-disk-unlock=/hosts/quince/settings?section=$sec|disk-unlock=/unlock|settings=/settings|find=/find?q=${find// /%20}"
+book=base:Machine%20gone; grep -q '^    ("Runbook", \[' "$src/lib/kiwiserver/form.py" && book=base:Runbook
+places="$places|activity=/activity|recovery-plan=/recovery|help=/help|runbook=/settings?section=$book"
 podman run --rm --network none -v "$src":/src:ro,z -v "$work/html":/out:z -w /src --entrypoint python3 -e PYTHONPATH=/src/lib \
     -e KIWI_SERVER_HOME=/src -e KIWI_UI=shared -e KIWI_SHOTS_NBDE=1 -e "KIWI_SHOTS_PLACES=$places" ghcr.io/derlocke-ng/kiwi-server-control:2 \
     tests/drills/shared-ui-files.py /out page >"$work/page.log" 2>&1 || { tail -n 20 "$work/page.log" >&2; exit 1; }
@@ -81,8 +84,8 @@ podman run --rm --network none -v "$src":/src:ro,z -v "$work/html":/out:z -w /sr
 python3 - "$work/html" "$work/page" "$work/dark" "$work/whole" "$find" <<'PY'
 import html, json, os, re, sys
 d, page, dark, whole, typed = sys.argv[1:6]
-names = ("overview", "machine-disk-unlock", "disk-unlock", "settings")
-texts = {n: open(os.path.join(d, "%02d-page-%s.html" % (i, n))).read() for i, n in enumerate(names, 1)}
+names = ("overview", "machine-disk-unlock", "disk-unlock", "settings", "find", "activity", "recovery-plan", "help", "runbook")
+texts = {n: open(os.path.join(d, "%02d-page-%s.html" % (i, n))).read() for i, n in enumerate(names, 1) if n != "find"}
 found = json.load(open(os.path.join(d, "05-page-find.json"))).get("found") or []
 rows = "".join('<a href="#"%s><span>%s</span><small>%s</small></a>' % (' class="first"' if not i else "", html.escape(h["title"]),
                                                                        html.escape(" · ".join(x for x in (h["kind"], h["where"]) if x)))
@@ -93,7 +96,7 @@ texts["find"] = texts["overview"].replace('<aside class="side adw-side"', '<asid
     '<div class="adw-found" role="listbox" aria-label="Found">%s</div>' % (rows or none), 1).replace(
     'placeholder="Find…  (Ctrl+K)"', 'placeholder="Find…  (Ctrl+K)" value="%s"' % html.escape(typed), 1)
 print("names-shots: Find, %r: %d found on the page" % (typed, len(found)))
-for i, n in enumerate(names + ("find",), 1):
+for i, n in enumerate(names, 1):
     name = "%02d-%s.html" % (i, n)
     open(os.path.join(page, name), "w").write(texts[n])
     open(os.path.join(dark, name), "w").write(re.sub(r"<html\b", '<html data-theme="dark"', texts[n], 1))

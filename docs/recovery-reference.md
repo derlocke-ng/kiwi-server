@@ -97,7 +97,7 @@ and one whose Tang server is on the machine you took down would stay
 Waiting for unlock.
 
 - In Kiwi Server: the machine's menu, **Rebuild…**: **Make…**, start the
-  machine, **Set it up**.
+  machine, **Set up**.
 - On the control page: the machine's page, **Rebuild…**, with the same steps
   as for its first install.
 - In a terminal, first the install media:
@@ -136,7 +136,7 @@ erased.
 
 - In Kiwi Server: the master's menu, **Rebuild…**, **Install…**
 - On the control page: the master's page, **Rebuild…**,
-  **Install it at netcup**.
+  **Install at netcup**.
 - In a terminal:
 
 ```bash
@@ -296,7 +296,7 @@ Then, on the new machine's page:
 1. **Publish the restored network** (Overview's banner): the machines follow it only
    then. First check whether an app was moved or a machine added since that
    network backup.
-2. **Set it up**, on the card *This machine takes the place of …*: it gets the
+2. **Set up**, on the card *This machine takes the place of …*: it gets the
    lost machine's name, its apps, and its data from the backups. The control page
    moves to its name on your VPN, as at the first set-up. The lost machine must
    stay switched off from then on.

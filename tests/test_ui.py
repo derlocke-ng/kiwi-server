@@ -1203,7 +1203,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual((quince["parts"][0]["kind"], quince["parts"][0]["button"]["do"]), ("banner", "run:unlock:quince"))
 
     def test_reinstall_over_the_network(self):
-        """A machine's ⋮ has Reinstall over the network…: its question names the netboot node and has a Restart it now
+        """A machine's ⋮ has Reinstall over the network…: its question names the netboot node and has a Restart now
         switch and a red Reinstall; greyed with the reason when it cannot be; then one line on top while it waits
         (until when, a quiet Cancel), when it fetched its installer, or when it did not happen (why, Reinstall…)."""
         import html
@@ -1218,7 +1218,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(quince["label"], "Netboot reinstall…")
         self.assertEqual(quince["ask"], ["Reinstall quince over the network?",
                                          "Its disk is wiped at its next network boot, and papaya installs it again.",
-                                         "Reinstall", {"name": "restart", "label": "Restart it now"}])
+                                         "Reinstall", {"name": "restart", "label": "Restart now"}])
         self.assertIn("Reinstall", uihtml.DESTRUCTIVE)
         kumquat = entry("kumquat")
         self.assertEqual((kumquat.get("off"), kumquat["line"]),
@@ -1241,7 +1241,7 @@ class PlacesTest(unittest.TestCase):
         # the page draws the question with its switch, the greyed entry with its reason
         ctx = types.SimpleNamespace(tok="", act=lambda do, label="": {"post": "/hosts/x/netboot"}, slots={}, open_details=False)
         drawn = uihtml.menu([quince, kumquat], ctx, "More")
-        self.assertIn('"Reinstall", true, {"name": "restart", "label": "Restart it now"}', html.unescape(drawn))
+        self.assertIn('"Reinstall", true, {"name": "restart", "label": "Restart now"}', html.unescape(drawn))
         self.assertIn('class="mi off"', drawn)
         self.assertEqual(drawn.count("<form"), 1)
 

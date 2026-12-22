@@ -660,7 +660,7 @@ def netboot_ask(m):
     node = (m.get("netboot") or {}).get("node") or "its netboot node"
     return ["Reinstall %s over the network?" % m["name"],
             "Its disk is wiped at its next network boot, and %s installs it again." % node,
-            "Reinstall", {"name": "restart", "label": "Restart it now"}]
+            "Reinstall", {"name": "restart", "label": "Restart now"}]
 
 
 def netboot_entry(m):

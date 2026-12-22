@@ -1570,7 +1570,7 @@ class TestAdopt(Base):
 
     def test_a_second_set_it_up_does_not_start_the_self_apply_twice(self):
         """The control node's own machine applies itself as a unit that outlives the connection. Asked
-        again while that unit runs (a second "Set it up" on the starter's page), nothing is started and
+        again while that unit runs (a second "Set up" on the starter's page), nothing is started and
         it says so; systemd refused the second unit, and the job ended as failed (20 Nov 2026)."""
         work = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, work, True)
@@ -4834,7 +4834,7 @@ class TestSetup(Base):
     def test_next_is_told_where_a_machine_on_dhcp_answers(self):
         """A machine on site whose address the router gives: nobody knows it but its owner, who says
         it (--at; the app asks for it). The same steps then: its disk's key first when it waits for
-        it at boot, the set-up when it runs. The app's Set it up ran `apply` there, which has no
+        it at boot, the set-up when it runs. The app's Set up ran `apply` there, which has no
         first step for a waiting machine (the review of 1 Dec 2026)."""
         answers = os.path.join(self.tmp, "answers.json")
         write(answers, json.dumps(self.ANSWERS))
@@ -4882,7 +4882,7 @@ class TestSetup(Base):
     def test_next_set_up_only_never_builds_or_installs(self):
         """--set-up: the machine's key and its set-up, and nothing that erases anything. With --yes alone a
         rented server that does not answer at this moment is installed anew at its hoster: the app's
-        Set it up ran exactly that, and its follow-up a minute later would have done it again (found by a
+        Set up ran exactly that, and its follow-up a minute later would have done it again (found by a
         review on 1 Dec 2026, before it was merged)."""
         answers = os.path.join(self.tmp, "answers.json")
         write(answers, json.dumps(self.ANSWERS))
@@ -18858,7 +18858,7 @@ class TestWeb(WebBase):
                       '<span class="sm">control node</span> <span class="sm">gateway</span> <span class="sm">backup server</span>',
                       '<td class="w2">Node</td>'):
             self.assertIn(words, there)
-        for words in ('<span class="grp">Access</span>', '<span class="grp">Safety</span>'):                             # the menu's groups
+        for words in ('<span class="grp">Network</span>', '<span class="grp">Recovery</span>'):                             # the menu's groups
             self.assertIn(words, body)
         self.assertIn('<a class="nav on" href="/access">', self.ask("/access")[1])
         self.assertIn('<a class="nav on" href="/settings">', self.ask("/settings")[1])
@@ -23074,7 +23074,7 @@ class TestFirstRunPage(StoreBase):
         body = self.ask("/", cookie=cookie)[1]
         self.assertIn("It is the machine this page runs on", body)
         self.assertIn("https://control.home", body)
-        self.assertNotIn("Make its install media", body)
+        self.assertNotIn("Make install media", body)
 
     def made(self):
         """A network made on the page: (cookie, csrf token)."""
@@ -23088,7 +23088,7 @@ class TestFirstRunPage(StoreBase):
         cookie, csrf = self.made()
         body = self.ask("/", cookie=cookie)[1]
         self.assertIn("Setup steps", body)
-        self.assertIn("Make its install media", body)                   # the master first
+        self.assertIn("Make install media", body)                   # the master first
         self.assertIn("Its turn comes when the master is set up", body)
         self.assertNotIn("Checking your machines", body)                # nothing to check yet
         # one more machine on site; the fleet file stays a link into memory
@@ -23121,18 +23121,18 @@ class TestFirstRunPage(StoreBase):
         # the next step is `next` for that machine; one the router gave an address is set up at the address typed
         self.assertEqual(self.c.argv("setup", ["fig"])[-4:], ["next", os.path.join(self.dir, "fleet.yaml"), "fig", "--yes"])
         # (next there too, with --set-up: a machine that waits at its first start gets its key at that
-        # address first, and nothing is ever made or installed by a button that says "Set it up")
+        # address first, and nothing is ever made or installed by a button that says "Set up")
         self.assertEqual(self.c.argv("setup", ["fig"], "192.168.1.77")[-7:],
                          ["next", os.path.join(self.dir, "fleet.yaml"), "fig", "--yes", "--set-up", "--at", "192.168.1.77"])
         self.assertEqual(self.c.argv("setup", ["fig"], only=True)[-5:],
                          ["next", os.path.join(self.dir, "fleet.yaml"), "fig", "--yes", "--set-up"])
-        # the forms that say "Set it up" ask for that; "Install it at …" and "Give it its place on the VPN" do not
+        # the forms that say "Set up" ask for that; "Install at …" and "Give it its place on the VPN" do not
         from kiwiserver import web as webmod
         self.assertEqual(webmod.STEP.count('<input type="hidden" name="only" value="1">'), 3)
         for form in webmod.STEP.split("<form ")[1:]:
             form = form.split("</form>")[0]
             if 'value="setup"' in form:
-                self.assertEqual('name="only"' in form, ">Set it up</button>" in form or ">Set it up anyway</button>" in form, form[:160])
+                self.assertEqual('name="only"' in form, ">Set up</button>" in form or ">Set up anyway</button>" in form, form[:160])
         with self.assertRaises(KiwiError):
             self.c.argv("setup", ["fig"], "not an address; rm -rf")
 
@@ -25210,11 +25210,11 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("/api/client/join/", secret)
         self.assertFalse(any("/api/client/join/" in a for a in argv))     # (the code on no command line)
         page_now = self.ask("/desktops/pentest-1", cookie=cookie)[1]
-        self.assertIn("Fetch the install media", page_now)
+        self.assertIn("Fetch install media", page_now)
         status, body, _c = self.ask("/desktops/pentest-1/media", cookie=cookie)
         self.assertEqual((status, body), (200, "an iso"))
         self.ask("/desktops/pentest-1/media-drop", {"csrf": csrf}, cookie=cookie)
-        self.assertNotIn("Fetch the install media", self.ask("/desktops/pentest-1", cookie=cookie)[1])
+        self.assertNotIn("Fetch install media", self.ask("/desktops/pentest-1", cookie=cookie)[1])
 
     def test_a_machine_reports_and_is_looked_at_without_a_login(self):
         """The agent (docs/design/scale.md): a machine's signed report is its state for the look, and
@@ -25612,7 +25612,7 @@ class TestFirstRunPage(StoreBase):
         eventually(lambda: self.c.job(jid)["state"] not in ("waiting", "running"))
         body = self.ask("/jobs/" + jid, cookie=cookie)[1]
         self.assertIn("Its best MTU is 1380. Write it sets it for %s and its master" % a, body)
-        self.assertIn('<input type="hidden" name="action" value="mtu-write"><input type="hidden" name="host" value="%s"><button class="primary">Write it</button>' % a, body)
+        self.assertIn('<input type="hidden" name="action" value="mtu-write"><input type="hidden" name="host" value="%s"><button class="primary">Write MTU</button>' % a, body)
         self.assertEqual(self.c.argv("mtu-write", [a])[-2:], [a, "--write"])
 
     def test_a_job_whose_state_cannot_be_written_still_ends(self):
@@ -26347,7 +26347,7 @@ class TestFirstRunPage(StoreBase):
         self.c.fleet_info(fresh=True)
         body = self.ask("/hosts/" + master, cookie=cookie)[1]
         found = body[body.index('id="rebuild"'):]
-        self.assertIn("Install it at netcup", found)
+        self.assertIn("Install at netcup", found)
         self.assertIn("EVERYTHING ON THAT SERVER IS ERASED", found)
         self.assertIn('name="action" value="setup"', found)
         self.assertNotIn('value="build"', found[:found.index("</details>")])
@@ -27537,7 +27537,7 @@ class TestRecovery(Base):
         rc, out, err = self.run_cli("recovery", f.path)
         self.assertEqual(rc, 0, err)
         self.assertTrue(out.startswith("Readiness\n  gap  "))
-        self.assertIn("on the control page (Recovery)", out)
+        self.assertIn("on the control page (Recovery plan)", out)
         self.assertIn("kiwi-server next fleet.yaml sorbet --yes".replace("fleet.yaml", f.path), out)
         cut = [l for l in out.splitlines() if re.match(r"    \S.{28}kiwi-server", l) and not re.match(r"    .{28} kiwi", l)]
         self.assertEqual(cut, [])                       # a label never runs into its command

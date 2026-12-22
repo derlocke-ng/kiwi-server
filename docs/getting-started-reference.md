@@ -58,7 +58,7 @@ setup and makes the network.
 
 The machine from the starter stick is the network's first machine on site: the
 first-run setup lists it as "This machine", it keeps the IP address the router
-gave it, and nothing is installed again. When the master runs, "Set it up" on
+gave it, and nothing is installed again. When the master runs, "Set up" on
 the page gives it its apps. The page then moves, like every service, onto the
 VPN: `https://control.<domain>`. Put the phone on the VPN first (with
 Kiwi, the Android app, or under Devices on the page).

@@ -57,7 +57,7 @@ Some PCs also offer new firmware (BIOS). Then the machine's page has **Install f
 
 ## More disks
 
-The installation takes one disk. To use a second one for your files, open *Settings*, *Data disks*, and press **Use it as a data disk** at the
+The installation takes one disk. To use a second one for your files, open *Settings*, *Data disks*, and press **Add data disk** at the
 disk in the list.
 
 ## Restart, rebuild, remove

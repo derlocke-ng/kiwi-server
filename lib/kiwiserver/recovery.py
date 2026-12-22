@@ -772,7 +772,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                              "once it is installed anew."
                              % names(["%s of %s on %s" % (part, a, m) for a, part, m in ready])),
                 "you": "Install it anew under the same name: make its install media, start the machine from them (its "
-                       "disk is erased), then Set it up. An app needed before that comes from the machine's newest "
+                       "disk is erased), then Set up. An app needed before that comes from the machine's newest "
                        "backup onto another machine of its kind (what came after that backup is lost). A machine that only waits for unlock at start is not "
                        "lost: Unlock disk on its page." + (" Encrypted here: %s." % names(ring_hosts) if ring_hosts else ""),
                 "how": [_how("Unlock %s" % n, "kiwi-server unlock %s %s" % (f, n), "/hosts/%s" % n, "unlock:%s" % n,
@@ -795,8 +795,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
         you.append("%s: install it again at its hosting provider, with one button. Everything on that server is erased; then it "
                    "is set up as the first time." % names(by_provider))
     if [h for h, p in at if p not in providers.PROVIDERS]:
-        you.append("Make its install media, start the server from them (at a hosting provider: upload them as an ISO), then Set "
-                   "it up.")
+        you.append("Make its install media, start the server from them (at a hosting provider: upload them as an ISO), then Set up.")
     you.append("A new server with another public IP address: change the master's address in its settings first. Your "
                "devices find it again automatically only when that address is a name you point to the new server.")
     out.append({"id": "master", "title": "Master lost", "auto": "Machines keep running, devices have no VPN",

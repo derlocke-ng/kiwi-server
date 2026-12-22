@@ -70,20 +70,20 @@ Now the network is described, and the steps lead through it, the master first. Y
 Server and in Kiwi, on *Overview* of the control page, and as `kiwi-server next` in a terminal: run it again until it says
 that every machine is set up.
 
-1. **The master at netcup**: *Install it at netcup*. Log in on the page it opens. The server is erased and installed
+1. **The master at netcup**: *Install at netcup*. Log in on the page it opens. The server is erased and installed
    without you.
-   **The master somewhere else**: *Make its install media*, then upload the file as an ISO at your hosting provider and
+   **The master somewhere else**: *Make install media*, then upload the file as an ISO at your hosting provider and
    start the server from it. It installs itself and switches itself off. Take the ISO out and start it again.
-2. **Set it up**: the step for the master, once it is on again. It takes a few minutes.
+2. **Set up**: the step for the master, once it is on again. It takes a few minutes.
 3. **This phone or computer onto the VPN.** Do it before the next step: that one moves the control page onto the VPN, and
    the step waits until a device that may open the page has connected.
    In Kiwi: the kiwi at the top left, *This phone*, *VPN*, *Add this phone*. In a browser: *Devices*, *Add smartphone or
    PC*, then open the file or the QR code it shows in the WireGuard app. In a terminal on Linux: `kiwi-server connect`.
    Leave the group at `devices` for your own one. The group `family` opens the apps, and not the control page.
    More: [Get a device onto the network](add-devices.md).
-4. **The machine on site.** From the starter stick it is installed already: *Set it up*. The control page then moves to
-   `https://control.home` (with your network's domain). Otherwise *Make its install media*, write the file to the USB stick, start
-   the machine from it, take the stick out when the machine has switched itself off, start it again, then *Set it up*.
+4. **The machine on site.** From the starter stick it is installed already: *Set up*. The control page then moves to
+   `https://control.home` (with your network's domain). Otherwise *Make install media*, write the file to the USB stick, start
+   the machine from it, take the stick out when the machine has switched itself off, start it again, then *Set up*.
 
 A step that says a machine does not answer yet is no fault: wait a minute and press it again.
 
@@ -94,8 +94,8 @@ On virtual machines with a fast connection it took about 20 minutes:
 | The starter stick, until the screen shows its setup code | 3 minutes |
 | The master's install media | 1–2 minutes |
 | The master installs itself | 4 minutes |
-| *Set it up* for the master | 5 minutes |
-| *Set it up* for the machine on site | 5 minutes |
+| *Set up* for the master | 5 minutes |
+| *Set up* for the machine on site | 5 minutes |
 | Nextcloud, until it opens for the first time | 1 minute more |
 
 ## Look at what you have

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Kiwi Server's pictures for a change of names (tests/drills/names-shots.sh puts them beside the control page's): the
 first area with the menu beside it, a machine's Settings at its disk unlock section, the network's disk unlock area,
-the settings for every machine with their sections, and Find with "disk unlock" typed.
+the settings for every machine with their sections, Find with "disk unlock" typed, Activity, the recovery plan, Help and
+the runbook's settings.
 
     KIWI_SHOTS=FOLDER KIWI_SHOTS_SIZE=1280x860 [KIWI_SHOTS_DARK=1] tests/drills/app-preview.sh tests/drills/names-app-shots.py
 
@@ -19,8 +20,10 @@ shots = runpy.run_path(os.path.join(HERE, "app-shots.py"), run_name="app_shots")
 gui, shot, settled, whole, BASE = shots["gui"], shots["shot"], shots["settled"], shots["whole"], shots["BASE"]
 sys.path.insert(0, HERE)
 import madeup  # noqa: E402
+from kiwiserver import form as formmod  # noqa: E402
 FIND = os.environ.get("KIWI_SHOTS_FIND", "disk unlock")
 SECTIONS = ("base:Disk unlock", "base:NBDE")        # a machine's section, now and before 22 Dec 2026
+RUNBOOK = ("Runbook", "Machine gone")               # the section of what happens when a machine is gone, the same way
 
 
 def with_nbde():
@@ -81,6 +84,17 @@ def script(win):
     yield from shot("05-find", win)
     win.find.set_text("")
     win.find_changed()
+    for name, scope in (("06-activity", ":activity"), ("07-recovery-plan", ":recovery"), ("08-help", ":help")):
+        win.select_scope(scope)
+        area, waited = win.area_bins[scope[1:]].get_child() if scope[1:] in win.area_bins else None, 0
+        while getattr(area, "stack", None) is not None and area.stack.get_visible_child_name() != "shared" and waited < 30000:
+            yield 300
+            waited += 300
+        yield from settled(1500)
+        yield from shot(name, win)
+    win.open_settings("defaults", next(("base:" + g for g, _f in formmod.BASE_GROUPS if g in RUNBOOK), "base:Machine"))
+    yield from settled(1500)
+    yield from shot("09-runbook", win)
 
 
 shots["script"] = script

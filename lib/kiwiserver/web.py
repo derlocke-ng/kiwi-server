@@ -460,33 +460,33 @@ STEP = """{% macro step(m, tok) %}<div class="card"><div class="row"><strong>{{ 
 {% if mv[2] %}<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="apply"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">Try again</button></form>{% endif %}
 {% elif m.phase == "invalid" %}<p class="bad">Its settings are not complete: {{ m.next }}</p>
-<div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/settings">Open its settings</a></div>
+<div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/settings">Open settings</a></div>
 {% elif m.phase == "bare" %}<p>No role yet. <span class="muted">Set it in its settings, under Role.</span></p>
-<div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/settings">Open its settings</a></div>
+<div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/settings">Open settings</a></div>
 {% elif m.again %}<p><strong>{{ not_taken_in }}</strong></p><p>{{ again_words }}</p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="adopt"><input type="hidden" name="host" value="{{ m.name }}">
-<input type="hidden" name="at" value="{{ (m.address | string).split('/')[0] }}"><button class="primary">Adopt it again</button></form>
+<input type="hidden" name="at" value="{{ (m.address | string).split('/')[0] }}"><button class="primary">Adopt again</button></form>
 {% elif m.phase == "enroll" and not m.master_ready %}<p>Its turn comes when the master is set up.</p>
 {% elif m.adopts %}<p><strong>It runs Debian already and is not adopted yet.</strong></p><p>Adopt it with the password of its login. It keeps its system and its data.</p>
-<div class="actions"><a class="btn primary" href="{{ adopt_href(m) }}">Adopt it</a></div>
+<div class="actions"><a class="btn primary" href="{{ adopt_href(m) }}">Adopt machine</a></div>
 {% elif m.phase == "enroll" %}<p>First it goes onto the network's VPN.</p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}">
-<button class="primary">Give it its VPN</button></form>
+<button class="primary">Connect to VPN</button></form>
 {% elif m.phase == "build" and m.provider %}<p>It is a rented server at {{ m.provider }}: the control node makes its install media
 and installs it there by itself. <strong>Everything on that server is erased.</strong>
 <span class="muted">The first time, the job shows a page of {{ m.provider }} to log in at.</span></p>
 <form method="post" action="/run" onsubmit="return confirm('Install {{ m.name }} at {{ m.provider }} now? EVERYTHING ON THAT SERVER IS ERASED.')">{{ tok }}
 <input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}">
-<button class="primary">Install it at {{ m.provider }}</button></form>
+<button class="primary">Install at {{ m.provider }}</button></form>
 {% elif m.phase == "build" %}<p>Next: its install media, a file of about 1 GB. <span class="muted">Making it takes a few minutes.</span></p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="build"><input type="hidden" name="host" value="{{ m.name }}">
-<button class="primary">Make its install media</button></form>
+<button class="primary">Make install media</button></form>
 {% elif m.phase == "install" and m.here and m.lost and unpublished() %}<p><strong>This machine can take the place of {{ m.name }}.</strong></p><p>{{ look_first }}</p>
 {% elif m.phase == "install" and m.here and not page_reach().ok %}{% set to = m.control_url %}
 <p><strong>First put the phone or PC you hold on the VPN.</strong></p>{% for line in reach_words(page_reach(), to).split("\\n") %}<p>{{ line }}</p>{% endfor %}
 <div class="actions"><a class="btn primary" href="/devices">Devices</a>
 <form class="inline" method="post" action="/run" onsubmit="return confirm({{ (reach_ask % to) | tojson | forceescape }})">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
-<input type="hidden" name="host" value="{{ m.name }}"><button>Set it up anyway</button></form></div>
+<input type="hidden" name="host" value="{{ m.name }}"><button>Set up anyway</button></form></div>
 {% elif m.phase == "install" and m.here %}{% if m.lost %}<p><strong>This machine takes the place of {{ m.name }}.</strong></p><p>{{ lost_words % m.name }}</p>
 {% else %}<p>It is the machine this page runs on: nothing is installed again. Setting it up
 takes a few minutes; it downloads what it runs.</p>{% endif %}
@@ -494,14 +494,14 @@ takes a few minutes; it downloads what it runs.</p>{% endif %}
 <code>{{ m.control_url }}</code>: put the phone or PC you hold on the VPN first
 (<a href="/devices">Devices</a>), and log in there again when the machine is set up.</p>
 <div class="actions"><form class="inline" method="post" action="/run" onsubmit="return confirm('{% if m.lost %}{{ lost_ask % (m.name, m.control_url) }}{% else %}Set up {{ m.name }} now? The control page moves to {{ m.control_url }}, on your VPN.{% endif %}')">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
-<input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Set it up</button></form></div>
+<input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Set up</button></form></div>
 {% elif m.phase == "install" %}{% if m.media %}<p><strong>1.</strong> Fetch its install media ({{ (m.media / 1048576) | round | int }} MB)
 {% if m.role == "master" %}and upload them as an ISO at your hosting provider (a master on site: write them to a USB stick).
 {% else %}and write them to a USB stick.{% endif %}
 <span class="muted">Fedora Media Writer and balenaEtcher write sticks. The file holds this machine's secrets: delete it
 from your computer afterwards.</span></p>
-<div class="actions"><a class="btn" href="/hosts/{{ m.name }}/media">Fetch the install media</a>
-<form class="inline" method="post" action="/hosts/{{ m.name }}/media/drop">{{ tok }}<button>Remove them from here</button></form></div>
+<div class="actions"><a class="btn" href="/hosts/{{ m.name }}/media">Fetch install media</a>
+<form class="inline" method="post" action="/hosts/{{ m.name }}/media/drop">{{ tok }}<button>Remove install media</button></form></div>
 <p><strong>2.</strong> Start the machine from {{ "them" if m.role == "master" else "the USB stick" }}. It erases its disk, installs itself and
 {{ ("powers itself off: take the " ~ ("ISO or USB stick" if m.role == "master" else "USB stick") ~ " out and power it on again") if m.on_done != "reboot" else "reboots" }}.</p>
 <p>{% if m.over_vpn %}<strong>3.</strong> {{ (over_vpn_key if m.luks_kept else over_vpn_words)[3:] }}{% else %}<strong>3.</strong> When it is on again:{% endif %}</p>{% else %}<p>Its install media are not here any more (they are kept in memory
@@ -510,8 +510,8 @@ only). When the machine is installed and on:</p>{% endif %}
 <input type="hidden" name="only" value="1"><input type="hidden" name="host" value="{{ m.name }}">{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %}
 <label for="at-{{ m.name }}">IP address{{ info("Its DHCP lease: the address your router gave it.") }}</label><p class="muted" style="margin:0 0 4px">The
 router's page lists it under the name {{ m.name }}.</p><input id="at-{{ m.name }}" name="at" required>{% endif %}
-<button class="primary"{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %} style="margin-top:8px"{% endif %}>Set it up</button></form>
-{% if not m.media %}<form class="inline" method="post" action="/hosts/{{ m.name }}/media/make">{{ tok }}<button>Make the install media again</button></form>{% endif %}</div>
+<button class="primary"{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %} style="margin-top:8px"{% endif %}>Set up</button></form>
+{% if not m.media %}<form class="inline" method="post" action="/hosts/{{ m.name }}/media/make">{{ tok }}<button>Make install media</button></form>{% endif %}</div>
 {% endif %}</div>{% endmacro %}"""
 
 # a popup menu (the owner, 8 Dec 2026): the + in the corner (areas.ADD, the same in Kiwi Server); a machine's,
@@ -827,7 +827,7 @@ did not take it off ({{ x.said }}).{{ info("It is tried again by itself, later e
 {{ "it keeps" if changed|length == 1 else "they keep" }} the old.</small></span>
 <form class="ra" method="post" action="/run-many" onsubmit="return confirm('Apply {{ changed|join(", ") }} now? Apps that changed restart for a moment.')">{{ tok }}
 <input type="hidden" name="action" value="apply">{% for h in changed %}<input type="hidden" name="host" value="{{ h }}">{% endfor %}
-<button class="primary">Apply {{ "it" if changed|length == 1 else "all " ~ changed|length }}</button></form></div>{% endif %}
+<button class="primary">Apply{{ "" if changed|length == 1 else " all " ~ changed|length }}</button></form></div>{% endif %}
 {% if newer %}<div class="row"><span class="dot warn"></span><span class="rt">A newer kiwi-server release changes {{ newer|length }} machine{{ "" if newer|length == 1 else "s" }}
 <small>{{ newer|join(", ") }}: a network update brings them.</small></span>
 <form class="ra" method="post" action="/run" onsubmit="return confirm('Update the network now? This takes a while; apps that changed restart for a moment.')">{{ tok }}
@@ -962,7 +962,7 @@ type="checkbox" name="modules" value="{{ x.name }}"><span class="part">{{ x.name
 <label for="maddr">Public IP address{{ info("The IPv4 address your hosting provider shows, like 203.0.113.7, or a dynamic DNS name for a master on site. Picked above: filled in.") }}</label><input id="maddr" name="address">
 <details><summary>More settings</summary><label for="mmname">Name{{ info("Empty: it is named after a fruit dish.") }}</label><input id="mmname" name="name"></details>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
-<div class="actions"><button class="primary">Add the master</button></div></form>
+<div class="actions"><button class="primary">Add master</button></div></form>
 <script>
 document.querySelectorAll(".lookup-m").forEach(function (box) {
   var go = box.querySelector(".hoster-go"), say = box.querySelector(".hoster-say"), list = box.querySelector(".hoster-list");
@@ -1079,8 +1079,8 @@ without your VPN. <a href="/access#tor">Onion services and client authorization<
 {% if media %}<div class="card"><p><b>Its install media</b> ({{ (media / 1048576)|round|int }} MB): write them to a USB stick (balenaEtcher,
 Rufus, GNOME Disks) and start {{ d.name }} from it. It installs its operating system on an encrypted disk (its LUKS password is asked at the install)
 and is enrolled at its first start, once, within 14 days.</p>
-<div class="actions"><a class="btn primary" href="/desktops/{{ d.name }}/media">Fetch the install media</a>
-<form class="inline" method="post" action="/desktops/{{ d.name }}/media-drop">{{ tok }}<button>Remove them from here</button></form></div></div>{% endif %}
+<div class="actions"><a class="btn primary" href="/desktops/{{ d.name }}/media">Fetch install media</a>
+<form class="inline" method="post" action="/desktops/{{ d.name }}/media-drop">{{ tok }}<button>Remove install media</button></form></div></div>{% endif %}
 {% if takes %}<div class="actions"><form class="inline" method="post" action="/desktops/{{ d.name }}/update">{{ tok }}<button title="OS update, now: rpm-ostree or apt">Update OS</button></form>
 <form class="inline" method="post" action="/desktops/{{ d.name }}/profile">{{ tok }}<button title="Reapply CA and VPN">Apply profile</button></form></div>{% endif %}
 {% from "tabs.html" import desktop_tabs %}{{ desktop_tabs(d.name, tab) }}
@@ -1408,7 +1408,7 @@ while, and when it is OK again. What everyone on your network sees without a log
 <form class="inline" method="post" action="/jobs/{{ job.id }}/again"{% if retry.ask %} onsubmit="return confirm({{ retry.ask | tojson | forceescape }})"{% endif %}>{{ tok }}<button class="primary">Retry</button></form>
 {% if retry.skip %}<form class="inline" method="post" action="/jobs/{{ job.id }}/again">{{ tok }}<input type="hidden" name="skip" value="1"><button>Skip {{ steps | selectattr("state", "equalto", "failed") | map(attribute="name") | join(", ") }}</button></form>{% endif %}
 </div>{% endif %}
-{% if write_mtu %}<div class="actions"><form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="mtu-write"><input type="hidden" name="host" value="{{ job.hosts[0] }}"><button class="primary">Write it</button></form></div>{% endif %}
+{% if write_mtu %}<div class="actions"><form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="mtu-write"><input type="hidden" name="host" value="{{ job.hosts[0] }}"><button class="primary">Write MTU</button></form></div>{% endif %}
 <p id="open" class="card" style="display:none">Open this page to go on: <a id="openlink" target="_blank" rel="noopener"></a></p>
 <details {% if (job.state == 'failed' and not steps) or job.action == 'service' %}open{% endif %}><summary>Log</summary><pre id="log"></pre>
 <p class="small"><a href="/api/jobs/{{ job.id }}/log?text=1" target="_blank" rel="noopener">Open as text</a> ·
@@ -1446,7 +1446,7 @@ its Data disks now. Apply mounts it.<form class="inline" method="post" action="/
 {% for r in disks %}<tr><td><code class="sm">{{ r.NAME }}</code></td><td>{{ r.SIZE }}</td><td>{{ r.TYPE }}</td><td>{{ r.FSTYPE or "-" }}</td>
 <td>{{ r.LABEL or "-" }}</td><td>{{ r.MOUNTPOINT or "-" }}</td>
 <td class="acts">{% if r.mounts and r.mounts.split()[0] not in set_up %}<form class="inline" method="post" action="/hosts/{{ name }}/disks">{{ tok }}
-<input type="hidden" name="line" value="{{ r.mounts }}"><button>Use it as a data disk</button></form>{% elif r.mounts %}<span class="muted small">a data disk</span>{% endif %}</td></tr>
+<input type="hidden" name="line" value="{{ r.mounts }}"><button>Add data disk</button></form>{% elif r.mounts %}<span class="muted small">a data disk</span>{% endif %}</td></tr>
 {% endfor %}</tbody></table></div>{% elif not error %}<p class="muted">It said nothing about its disks.</p>{% endif %}
 {% endblock %}""",
 
@@ -1877,7 +1877,7 @@ anything new. It still knows what it saw before; if that controller was lost or 
 {% if ca.made %}<div class="card">{% if cert %}<p class="banner ok">This certificate lets the SSH key in on every machine for {{ cert_days }} days. Save it next to the key, with
 <code>-cert.pub</code> at the end of the key's name (<code>id_ed25519-cert.pub</code> beside <code>id_ed25519.pub</code>): ssh finds it there.</p>
 <pre class="mono" id="cert" style="white-space:pre-wrap;word-break:break-all">{{ cert }}</pre>
-<button class="primary" onclick="navigator.clipboard.writeText(document.getElementById('cert').textContent);this.textContent='Copied'">Copy it</button>
+<button class="primary" onclick="navigator.clipboard.writeText(document.getElementById('cert').textContent);this.textContent='Copied'">Copy certificate</button>
 {% endif %}
 <form method="post" action="/controllers/sshca-sign">{{ tok }}
 <label for="k">SSH public key (the contents of its .pub file)</label>
@@ -1910,7 +1910,7 @@ anything new. It still knows what it saw before; if that controller was lost or 
 {% else %}No controller has to join again.{% endif %}</li>
 <li>The control page password stays the same.</li>
 <li>The secret store as it is stays beside the new one until you delete it.</li></ul>
-{% if plan.can %}<form method="post" action="/controllers/move-key">{{ tok }}<button class="primary">Show the new recovery key</button></form>
+{% if plan.can %}<form method="post" action="/controllers/move-key">{{ tok }}<button class="primary">Show recovery key</button></form>
 {% else %}<p class="banner bad">{{ plan.why }}</p>{% endif %}</div>{% endif %}{% endblock %}""",
 
     "recovery-new.html": """{% extends "base.html" %}{% set bar = {"title": "New recovery key", "back": "/controllers", "to": "Controllers"} %}{% block main %}
@@ -1922,10 +1922,10 @@ anything new. It still knows what it saw before; if that controller was lost or 
 <form method="post" action="/controllers/recovery" autocomplete="off">{{ tok }}
 <label for="rc-typed">Its last 8 characters</label><input id="rc-typed" name="typed" required minlength="8" maxlength="8" autocomplete="off">
 <label for="rc-pw">Control page password</label><input id="rc-pw" type="password" name="password" autocomplete="current-password" required>
-<button class="primary">Use it</button></form></div>
+<button class="primary">Replace key</button></form></div>
 {% else %}<div class="card"><p>The recovery key opens the network's secret store when every controller is lost. A new one replaces
 it: for one that is lost, or seen by someone.</p>
-<form method="post" action="/controllers/recovery-key">{{ tok }}<button class="primary">Show the new recovery key</button></form></div>{% endif %}
+<form method="post" action="/controllers/recovery-key">{{ tok }}<button class="primary">Show recovery key</button></form></div>{% endif %}
 {% endblock %}""",
 
     "activity.html": """{% extends "base.html" %}{% block main %}
@@ -2241,7 +2241,7 @@ TEMPLATES["addone.html"] = """{% extends "base.html" %}{% set bar = {"title": "A
 <p><a class="btn primary" id="kiwi-open" href="{{ aw.app_link(made.link, android) }}">Open in Kiwi app</a>
 <span class="muted small">on the phone itself: the same QR code as a link, which the Kiwi app opens</span></p>
 <details><summary>As a link</summary><pre id="pl">{{ made.link }}</pre>
-<button type="button" onclick="navigator.clipboard.writeText(document.getElementById('pl').textContent);this.textContent='Copied'">Copy the link</button></details>
+<button type="button" onclick="navigator.clipboard.writeText(document.getElementById('pl').textContent);this.textContent='Copied'">Copy link</button></details>
 <div class="actions"><a class="btn primary" href="/devices">Done</a><a class="btn" href="/add">Add another</a></div></div>
 {#- while its invite is out the phone has not scanned it; when it is gone the phone is a controller, or the code ran out
     or was revoked: the page asks what it lists already (/api/invites, /api/controllers), every 3 seconds, at most 16 minutes -#}
@@ -5071,7 +5071,7 @@ def make_app(control: Control):
 
     @app.api_route("/api/machines/{name}/media", methods=["GET", "HEAD"])
     async def api_machine_media(request: Request, name: str):
-        """A machine's install media (an ISO; a board's disk image), as its page's *Fetch the install media*;
+        """A machine's install media (an ISO; a board's disk image), as its page's *Fetch install media*;
         ?info=1: {state (none, building, ready), size, kind (iso, img, img.xz), file, sha256, url}."""
         return await media_get(request, name, False)
 
@@ -6723,8 +6723,8 @@ def make_app(control: Control):
 
         def job(action, **more):
             return dict({"action": action, "hosts": [name]}, **more)
-        settings = {"label": "Open its settings", "href": "/hosts/%s/settings" % name}
-        setup = {"label": "Set it up", "job": job("setup", only=True)}
+        settings = {"label": "Open settings", "href": "/hosts/%s/settings" % name}
+        setup = {"label": "Set up", "job": job("setup", only=True)}
         if m["address"] == "dhcp" and m["role"] != "master" and not m.get("over_vpn"):       # the card's field "IP address" (its DHCP lease)
             setup.update(needs=["at"], ask={"at": {"label": "IP address", "help": "The router's page lists it under the "
                                                    "name %s." % name}})
@@ -6739,24 +6739,24 @@ def make_app(control: Control):
             title, text, acts = "No role yet.", "Set it in its settings, under Role.", [settings]
         elif m.get("again"):
             title, text = NOT_TAKEN_IN, AGAIN_WORDS
-            acts = [{"label": "Adopt it again", "job": job("adopt", at=str(m["address"]).split("/")[0])}]
+            acts = [{"label": "Adopt again", "job": job("adopt", at=str(m["address"]).split("/")[0])}]
         elif ph == "enroll" and not m["master_ready"]:
             title, text, acts = "Its turn comes when the master is set up.", "", []
         elif m.get("adopts"):
             title = "It runs Debian already and is not adopted yet."
             text = "Adopt it with the password of its login. It keeps its system and its data."
-            acts = [{"label": "Adopt it", "href": adopt_href(m)}]
+            acts = [{"label": "Adopt machine", "href": adopt_href(m)}]
         elif ph == "enroll":
             title, text = "First it goes onto the network's VPN.", ""
-            acts = [{"label": "Give it its VPN", "job": job("setup")}]
+            acts = [{"label": "Connect to VPN", "job": job("setup")}]
         elif ph == "build" and p:
             title = "It is a rented server at %s: the control node makes its install media and installs it there by itself." % p
             text = "Everything on that server is erased. The first time, the job shows a page of %s to log in at." % p
-            acts = [{"label": "Install it at %s" % p, "job": job("setup"),
+            acts = [{"label": "Install at %s" % p, "job": job("setup"),
                      "confirm": "Install %s at %s now? EVERYTHING ON THAT SERVER IS ERASED." % (name, p)}]
         elif ph == "build":
             title, text = "Next: its install media, a file of about 1 GB.", "Making it takes a few minutes."
-            acts = [{"label": "Make its install media", "job": job("build")}]
+            acts = [{"label": "Make install media", "job": job("build")}]
         elif ph == "install" and m["here"] and m.get("lost") and control.restored() is not None:
             title, text, acts = "This machine can take the place of %s." % name, LOOK_FIRST, []
         elif ph == "install" and m["here"]:
@@ -6765,7 +6765,7 @@ def make_app(control: Control):
             text = ("Setting it up takes a few minutes; it downloads what it runs.\nThe control page moves then. Like every service of "
                     "your network it opens on your VPN only, at %s: put the phone or PC you hold on the VPN first "
                     "(Devices), and log in there again when the machine is set up." % to)
-            acts = [{"label": "Set it up", "job": job("setup", only=True),
+            acts = [{"label": "Set up", "job": job("setup", only=True),
                      "confirm": "Set up %s now? The control page moves to %s, on your VPN." % (name, to)},
                     {"label": "Devices", "href": "/devices"}]
             if m.get("lost"):
@@ -6777,7 +6777,7 @@ def make_app(control: Control):
             if not reach["ok"]:         # nothing could open the page there: the way onto the VPN comes first
                 title = "First put the phone or PC you hold on the VPN."
                 text = reach_words(reach, to)
-                acts = [acts[1], dict(acts[0], label="Set it up anyway", confirm=REACH_ASK % to)]
+                acts = [acts[1], dict(acts[0], label="Set up anyway", confirm=REACH_ASK % to)]
         elif ph == "install" and m["media"]:
             more["media_mb"] = mb = int(round(m["media"] / 1048576))
             master = m["role"] == "master"
@@ -6792,14 +6792,14 @@ def make_app(control: Control):
                     "powers itself off: take the %s out and power it on again" % ("ISO or USB stick" if master else "USB stick")
                     if m["on_done"] != "reboot" else "reboots"),
                 (OVER_VPN_KEY if m.get("luks_kept") else OVER_VPN) if m.get("over_vpn") else "3. When it is on again:"])
-            # Remove them from here: no route of the API drops them, so the machine's page, where the card has the button
-            acts = [{"label": "Fetch the install media", "href": "/hosts/%s/media" % name},
-                    {"label": "Remove them from here", "href": "/hosts/%s" % name}] + (
+            # Remove install media: no route of the API drops them, so the machine's page, where the card has the button
+            acts = [{"label": "Fetch install media", "href": "/hosts/%s/media" % name},
+                    {"label": "Remove install media", "href": "/hosts/%s" % name}] + (
                 [{"label": "Show LUKS password", "href": "/hosts/%s" % name}] if m.get("over_vpn") and m.get("luks_kept") else []) + [setup]
         elif ph == "install":
             title = "Its install media are not here any more (they are kept in memory only)."
             text = "When the machine is installed and on:"
-            acts = [setup, {"label": "Make the install media again", "job": job("build")}]     # /hosts/NAME/media/make: a build
+            acts = [setup, {"label": "Make install media", "job": job("build")}]     # /hosts/NAME/media/make: a build
         else:
             return None                             # set up, or a machine the fleet file no longer names
         return dict({"machine": name, "role": m["role"], "standby_of": m["standby_of"], "phase": ph, "title": title,

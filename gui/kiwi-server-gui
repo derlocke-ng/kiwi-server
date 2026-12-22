@@ -1142,10 +1142,11 @@ class Form:
             opts = [r["name"] for r in self.roles]
         inh = self.inherited(field)
         cur = self.current(field)
-        labels = list(opts)
+        words = field.get("labels") or {}      # (At boot: Automatic, not by-itself, as the control page says it)
+        labels = [words.get(o, o) for o in opts]
         if self.scope != "defaults":
-            labels = ["Every machine: %s" % inh] + labels
-        row = Adw.ComboRow(title=field["label"])
+            labels = ["Every machine: %s" % words.get(inh, inh)] + labels
+        row = whole_choice(Adw.ComboRow(title=field["label"]))
         row.set_model(Gtk.StringList.new(labels))
         if cur in opts:
             row.set_selected(opts.index(cur) + (0 if self.scope == "defaults" else 1))
@@ -1255,6 +1256,7 @@ class Form:
                                    else "docs/fleet.md")
             w = self.row_for(dict(path=path, type=f["type"], label=r["title"], help=f.get("help") or "",
                                   options=list(f.get("choices") or []), default=f.get("default"),
+                                  labels={o["value"]: o["label"] for o in f.get("options") or [] if o["value"] and "label" in o},
                                   placeholder=f.get("placeholder") or "", doc=doc))
             if f.get("error"):
                 self.mark_wrong(w, f["name"], f["error"])
@@ -2235,7 +2237,7 @@ class RebuildDialog(Adw.Dialog):
         g = Adw.PreferencesGroup()
         self.address = None
         if provider:
-            row = long_row("Install it at %s" % provider, "The Kiwi Server app makes its install media, installs it there and "
+            row = long_row("Install at %s" % provider, "The Kiwi Server app makes its install media, installs it there and "
                                                           "starts it. Everything on that server is erased.")
             row.add_suffix(self.button("Install…", self.install, provider))
             g.add(row)
@@ -2246,7 +2248,7 @@ class RebuildDialog(Adw.Dialog):
                 row.add_suffix(self.button("Back up now", lambda: (self.close(), win.spawn(
                     ["backups", win.doc.path, host, "--now"], "Backing up %s…" % host))))
                 g.add(row)
-            row = long_row("1. Make its install media", "One file of about 1 GB.")
+            row = long_row("1. Make install media", "One file of about 1 GB.")
             row.add_suffix(self.button("Make…", lambda: (self.close(), win.confirm_build(host))))
             g.add(row)
             on_done = (win.doc.get(host, ("install", "on_done")) or win.doc.get("defaults", ("install", "on_done"))
@@ -2258,8 +2260,8 @@ class RebuildDialog(Adw.Dialog):
             if st.get("address") == "dhcp" and role != "master":
                 self.address = Adw.EntryRow(title="IP address")
                 g.add(self.address)
-            row = long_row("3. Set it up", "When it is on again.")
-            row.add_suffix(self.button("Set it up", self.setup))
+            row = long_row("3. Set up", "When it is on again.")
+            row.add_suffix(self.button("Set up", self.setup))
             g.add(row)
         box.append(g)
         self.note = Gtk.Label(wrap=True, xalign=0, visible=False, css_classes=["error"])
@@ -3910,7 +3912,7 @@ class AccountsDialog(Area):
     def confirm_delete(self, name):
         d = Adw.AlertDialog(heading="Delete the account %s?" % name,
                             body="Its person can no longer log in anywhere. Their files in Nextcloud or Forgejo stay.")
-        d.add_response("cancel", "Keep it")
+        d.add_response("cancel", "Cancel")
         d.add_response("delete", "Delete")
         d.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
         d.connect("response", lambda _d, r: r == "delete" and self.act(["delete", name], "%s deleted" % name))
@@ -3992,7 +3994,7 @@ class EraseDialog(Adw.Dialog):
     def confirm(self):
         d = Adw.AlertDialog(heading="Erase %s?" % self.name,
                             body="The ticked apps delete what they keep of %s, then the account goes. This cannot be undone." % self.name)
-        d.add_response("cancel", "Keep it")
+        d.add_response("cancel", "Cancel")
         d.add_response("erase", "Erase")
         d.set_response_appearance("erase", Adw.ResponseAppearance.DESTRUCTIVE)
         d.connect("response", lambda _d, r: r == "erase" and self.erase())
@@ -4196,7 +4198,7 @@ class LockDialog(Adw.Dialog):
             lines.append("The secret store as it is stays beside the new one until you delete it.")
         dlg = Adw.AlertDialog(heading="Rekey to hybrid", body="\n\n".join(lines))
         dlg.add_response("cancel", "Cancel")
-        dlg.add_response("go", "Show the new recovery key")
+        dlg.add_response("go", "Show recovery key")
         dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
         dlg.connect("response", lambda _d, r: r == "go" and self.make_move_key(plan))
         dlg.present(self)
@@ -4256,7 +4258,7 @@ class LockDialog(Adw.Dialog):
         dlg = Adw.AlertDialog(heading="Delete old store?",
                               body="It is the secret store as it was, with its classic keys, kept on %s: the old recovery key and "
                                    "the controllers of then open it." % " and on ".join(self.old_where or ["this controller"]))
-        dlg.add_response("cancel", "Keep it")
+        dlg.add_response("cancel", "Cancel")
         dlg.add_response("delete", "Delete")
         dlg.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
         path = self.win.doc.path
@@ -4295,7 +4297,7 @@ class LockDialog(Adw.Dialog):
         box.append(typed)
         dlg.set_extra_child(box)
         dlg.add_response("cancel", "Cancel")
-        dlg.add_response("kept", "It is kept")
+        dlg.add_response("kept", "Replace key")
         dlg.set_response_appearance("kept", Adw.ResponseAppearance.SUGGESTED)
         path = self.win.doc.path
 
@@ -5486,7 +5488,7 @@ class AddMachineDialog(Adw.Dialog):
                                   subtitle="Its passwords and keys rest on an SD card that whoever takes it can read. "
                                            "Without this, the board gets none of them and is not set up.")
             g.add(plain)
-        g.add(Gtk.Label(label="Then its page shows each next step: putting it on the VPN, its %s, and Set it up once it runs."
+        g.add(Gtk.Label(label="Then its page shows each next step: putting it on the VPN, its %s, and Set up once it runs."
                         % ("disk image, written to its SD card" if board else "install media"),
                         wrap=True, xalign=0, css_classes=["dim-label"], margin_top=8))
         parts, preset, ticked = self.parts_group()
@@ -5653,7 +5655,7 @@ class AddMachineDialog(Adw.Dialog):
         g.add(name)
         g.add(Gtk.Label(label="Then its page shows its next step: its install media, or the install at the hosting provider.",
                         wrap=True, xalign=0, css_classes=["dim-label"], margin_top=8))
-        add = Gtk.Button(label="Add the master", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER, margin_top=12)
+        add = Gtk.Button(label="Add master", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER, margin_top=12)
         g.add(add)
 
         def clicked(*_):
@@ -5920,7 +5922,7 @@ class SetupWizard(Adw.Dialog):
             (more if f.get("advanced") else exp).add_row(row)
             fields["_row_" + f["id"]] = (row, f.get("when"))
         exp.add_row(more)
-        rm = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Remove it", css_classes=["flat"],
+        rm = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Remove", css_classes=["flat"],
                         valign=Gtk.Align.CENTER)
         exp.add_suffix(rm)
         entry = {"exp": exp, "fields": fields, "name": fields["name"]}
@@ -6025,7 +6027,7 @@ class SetupWizard(Adw.Dialog):
                               css_classes=["monospace", "card"], margin_top=4, margin_bottom=4)
             shown.set_margin_start(2)
             box.append(shown)
-            copy = Gtk.Button(label="Copy the key", halign=Gtk.Align.START)
+            copy = Gtk.Button(label="Copy key", halign=Gtk.Align.START)
             copy.connect("clicked", lambda b: (Gdk.Display.get_default().get_clipboard().set(key.group(0)),
                                                b.set_label("Copied")))
             box.append(copy)
@@ -6080,7 +6082,7 @@ class RecoveryKeyDialog(Adw.Dialog):
                                    "only once. If this controller is lost, it is the only way back to the secret store.",
                              wrap=True, xalign=0, css_classes=["warning"]))
         box.append(Gtk.Label(label=key, selectable=True, wrap=True, wrap_mode=2, xalign=0, css_classes=["monospace", "card"]))
-        copy = Gtk.Button(label="Copy the key", halign=Gtk.Align.START)
+        copy = Gtk.Button(label="Copy key", halign=Gtk.Align.START)
         copy.connect("clicked", lambda b: (Gdk.Display.get_default().get_clipboard().set(key), b.set_label("Copied")))
         box.append(copy)
         done = Gtk.Button(label="Written down", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER)
@@ -6140,7 +6142,7 @@ class CopyDialog(Adw.Dialog):
                                  wrap=True, xalign=0, css_classes=["dim-label", "caption"]))
         self.note = Gtk.Label(wrap=True, xalign=0, visible=False, selectable=True)
         box.append(self.note)
-        self.go = Gtk.Button(label="Restore it" if restore else "Back up", css_classes=["suggested-action", "pill"],
+        self.go = Gtk.Button(label="Restore" if restore else "Back up", css_classes=["suggested-action", "pill"],
                              halign=Gtk.Align.CENTER, sensitive=False)
         self.go.connect("clicked", lambda *_: self.run())
         box.append(self.go)
@@ -6224,7 +6226,7 @@ class CopyDialog(Adw.Dialog):
             self.note.set_css_classes(["error"])
             self.note.set_visible(True)
             self.unsigned = unsigned            # the next press opens it on purpose (restore --unsigned)
-            self.go.set_label("Open it anyway" if unsigned else "Restore it" if self.restore else "Back up")
+            self.go.set_label("Open anyway" if unsigned else "Restore" if self.restore else "Back up")
             self.go.set_sensitive(True)
             return False
         if self.restore:
@@ -6288,7 +6290,7 @@ class ControlSetupDialog(Adw.Dialog):
                              css_classes=["dim-label", "caption"]))
         self.note = Gtk.Label(wrap=True, xalign=0, visible=False, css_classes=["error"])
         box.append(self.note)
-        self.go = Gtk.Button(label="Set it up", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER,
+        self.go = Gtk.Button(label="Set up", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER,
                              sensitive=False)
         self.go.connect("clicked", lambda *_: self.start())
         box.append(self.go)
@@ -7187,7 +7189,7 @@ class DeviceDialog(Area):
                                    % name, wrap=True, xalign=0, css_classes=["dim-label", "caption"]))
         box.append(Gtk.Label(label=addone.ANDROID_VPN, wrap=True, xalign=0, css_classes=["dim-label", "caption"]))
         buttons = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
-        copy = Gtk.Button(label="Copy the link")
+        copy = Gtk.Button(label="Copy link")
         copy.connect("clicked", lambda *_: (self.get_clipboard().set(data["link"]), copy.set_label("Copied")))
         buttons.append(copy)
         app_link = addone.app_link(data["link"])        # kiwi://…: on the phone it opens Kiwi, straight into joining
@@ -7492,7 +7494,7 @@ class InviteDialog(Adw.Dialog):
                 pass
         box.append(Gtk.Label(label=link, selectable=True, wrap=True, wrap_mode=Pango.WrapMode.CHAR, xalign=0,
                              css_classes=["monospace"]))
-        copy = Gtk.Button(label="Copy the link", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER)
+        copy = Gtk.Button(label="Copy link", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER)
 
         def copied(*_):
             win.get_clipboard().set(link)
@@ -7625,6 +7627,17 @@ AREA_CLASSES = {"devices": DeviceDialog, "accounts": AccountsDialog, "access": A
                 "recovery": RecoveryDialog, "unlock": UnlockDialog, "compliance": ComplianceDialog, "activity": ActivityDialog, "modules": SourcesDialog}
 # the areas drawn here from what the last look knows (at every look), and the two that do not change with it
 AREA_DRAWN, AREA_STILL = ("services", "backups"), ("controllers", "help")
+
+
+def whole_choice(row):
+    """An AdwComboRow whose picked choice is never cut (Adwaita's own label ends after 20 characters: "Every machine:
+    Automa…"). Its list keeps Adwaita's rows, with the mark at the one picked."""
+    plain = Gtk.SignalListItemFactory()
+    plain.connect("setup", lambda _f, it: it.set_child(Gtk.Label(xalign=1)))
+    plain.connect("bind", lambda _f, it: it.get_child().set_label(it.get_item().get_string()))
+    row.set_list_factory(row.get_factory())
+    row.set_factory(plain)
+    return row
 
 
 class Window(Adw.ApplicationWindow):
@@ -8689,7 +8702,7 @@ class Window(Adw.ApplicationWindow):
             line("%s: changes not applied yet." % names,
                  "Their settings changed, or something elsewhere reaches them: a new name the DNS must know, "
                  "a public name the master hands on.",
-                 [("Apply it" if len(changed) == 1 else "Apply both" if len(changed) == 2 else "Apply all %d" % len(changed),
+                 [("Apply" if len(changed) == 1 else "Apply both" if len(changed) == 2 else "Apply all %d" % len(changed),
                    # (the control node said it: it applies them, as its page's Apply; else this computer, as it judged)
                    (lambda: self.spawn(["control", "run", self.doc.path, "apply"] + list(changed), "Applying %s…" % names))
                    if self.fleet_info.get("judged") == "control" else
@@ -9183,7 +9196,7 @@ class Window(Adw.ApplicationWindow):
         """(what to do, in a sentence; the button; what it does) for a machine that is not set up yet."""
         phase = self.phase_of(h)
         if phase == "enroll":
-            return ("It has to be put on the VPN first. The master has to be running for that.", "Connect it",
+            return ("It has to be put on the VPN first. The master has to be running for that.", "Connect to VPN",
                     lambda: self.spawn(["enroll", self.doc.path, h], "Connecting %s to the VPN…" % h))
         st = self.status.get(h) or {}
         provider, master = st.get("provider") or "", self.group_of(h) == "Masters"
@@ -9192,7 +9205,7 @@ class Window(Adw.ApplicationWindow):
             # starts it. (The guide spoke of a USB stick for every machine: the review of 1 Dec 2026.)
             return ("The Kiwi Server app installs it at %s for you: it makes the install media, installs the server from them "
                     "and starts it. Everything on that server is erased." % provider,
-                    "Install it at %s…" % provider, lambda: self.install_at(h, provider))
+                    "Install at %s…" % provider, lambda: self.install_at(h, provider))
         if phase == "build":
             return ("Make its install media: one file. " + (
                 "Your hosting provider starts the server from it (uploaded as an ISO), and it installs itself." if master else
@@ -9202,16 +9215,16 @@ class Window(Adw.ApplicationWindow):
             how = ("wait until it has rebooted by itself" if on_done == "reboot" else
                    "wait until it turns itself off. Take the install media out and power it on again")
             return ("Start the %s from the install media and %s. Then press the button." % ("server" if master else "machine", how),
-                    "Set it up", lambda: self.confirm_apply(h))
+                    "Set up", lambda: self.confirm_apply(h))
         if phase == "bare":
             return ("No role yet: choose its role in its settings (gateway node or a server). Then it "
-                    "is put on the VPN (Connect it) and set up.", "Open its settings",
+                    "is put on the VPN (Connect to VPN) and set up.", "Open settings",
                     lambda: self.open_settings(h, ""))
         errors = (self.status.get(h) or {}).get("errors") or []
         why = errors[0] if errors else "something is missing or wrong"
         if why.startswith(h + ": "):        # its own name only: "riseup: its API…" keeps who it is about
             why = why[len(h) + 2:]
-        return ("Its settings are not complete yet: %s." % why.rstrip("."), "Open its settings",
+        return ("Its settings are not complete yet: %s." % why.rstrip("."), "Open settings",
                 lambda: self.open_settings(h, ""))
 
     def guide_group(self, fresh):
@@ -9260,7 +9273,7 @@ class Window(Adw.ApplicationWindow):
         if not self.control_host():
             rows.append(("Set up control node", "A control node checks and manages everything while this "
                          "controller is off, with the control page for your phone. Give one node the control app.",
-                         "Set it up…", lambda: ControlSetupDialog(self).present(self)))
+                         "Set up…", lambda: ControlSetupDialog(self).present(self)))
         if not rows:
             return None
         g = Adw.PreferencesGroup(title="Next steps", description="Your machines run. These make the network useful and safe.")
@@ -13395,7 +13408,7 @@ class Window(Adw.ApplicationWindow):
         dlg.present(self)
 
     def first_setup(self, host, address):
-        """The first set-up of a machine, where it answers: `next … --set-up`, as the page's Set it up.
+        """The first set-up of a machine, where it answers: `next … --set-up`, as the page's Set up.
         A machine installed encrypted waits at its first start for the one-time key of its media and
         gets it first; then, or when it runs already, its role (`apply --ssh … --new-host-key`: a key
         remembered for this address is from an older install). `apply` alone, which this was, has no
@@ -13432,7 +13445,7 @@ class Window(Adw.ApplicationWindow):
         self._setup_tries = tries
         if tries[host] > 3:
             tries.pop(host, None)
-            self.toast("%s does not come up" % host, "warn", "Look at its screen, then press Set it up again.")
+            self.toast("%s does not come up" % host, "warn", "Look at its screen, then press Set up again.")
             return
         self.toast("%s starts now. Its set-up follows in a minute." % host)
         path = self.doc.path
@@ -13459,7 +13472,7 @@ class Window(Adw.ApplicationWindow):
         if not entry.get_text():
             dlg.set_body(dlg.get_body() + " Your router's list of devices shows its address.")
         dlg.add_response("cancel", "Cancel")
-        dlg.add_response("apply", "Set it up")
+        dlg.add_response("apply", "Set up")
         dlg.set_response_appearance("apply", Adw.ResponseAppearance.SUGGESTED)
         dlg.set_default_response("apply")
         dlg.set_close_response("cancel")

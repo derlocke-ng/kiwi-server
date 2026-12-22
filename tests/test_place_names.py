@@ -7,6 +7,7 @@ What came by an old word still arrives: Find answers "nbde", "defaults", "home" 
 hit for "disk unlock" and none for "hostname" with no machine in sight), a settings section opens by the address it
 had, and every route, fleet key and command stays (docs/words.md lists the ones that carry an old word)."""
 import glob
+import json
 import os
 import re
 import sys
@@ -283,7 +284,13 @@ class ThePage(unittest.TestCase):
             self.assertIn("<title>%s · Kiwi</title>" % title, body, path)
         self.assertEqual(case.ask("/audit")[:2], (303, "/activity"))    # (an older address of Activity still)
         machine = sorted(m for m in __import__("yaml").safe_load(open(case.f.path))["hosts"])[0]
-        for section in ("base:NBDE", "base:Disk unlock", "base:Disk+unlock", "base:Disk%20unlock"):
+        with open(os.path.join(case.c.run, "fleet.json"), "w") as fh:         # (what the control node lists: the machine)
+            json.dump({"domain": "home", "changed": [], "federation": [], "devices": [], "hosts": [
+                {"name": machine, "hostname": machine + ".home", "role": "node", "modules": [], "sites": [], "phase": "applied"}]}, fh)
+        stand_in, case.c.kiwi = case.c.kiwi, [os.path.join(ROOT, "bin", "kiwi-server")]
+        case.c.schema()                     # (the settings there are, from the real command: kept for the page)
+        case.c.kiwi = stand_in
+        for section in ("base:NBDE", "base:Disk+unlock", "base:Disk%20unlock"):
             status, body = case.ask("/hosts/%s/settings?section=%s" % (machine, section))
             self.assertEqual(status, 200, section)
             self.assertIn('data-sec="base:Disk unlock" class="on"', body, section)
@@ -291,7 +298,6 @@ class ThePage(unittest.TestCase):
         status, body = case.ask("/settings?section=base:Machine+gone")
         self.assertIn('data-sec="base:Runbook" class="on"', body)
         # Find as the page asks it: the old words, and a machine's own setting with no machine in sight
-        import json
         for typed, kind, title in (("nbde", "area", "Disk unlock"), ("disk unlock", "area", "Disk unlock"),
                                    ("defaults", "area", "Network settings"), ("home", "area", "Overview"),
                                    ("hostname", "setting", "Host name"), ("host name", "setting", "Host name")):

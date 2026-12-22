@@ -2111,7 +2111,7 @@ STARTS_IN = 300         # seconds a machine that was given its disk's key has to
 
 def _has_started(h, addr):
     """A machine that was just given its LUKS password starts its system: wait until that answers, so that its set-up
-    follows in the same run. (A person had to press Set it up again, at a card that still showed the first step: the
+    follows in the same run. (A person had to press Set up again, at a card that still showed the first step: the
     first-use walk, 15 Dec 2026.)"""
     util.say("%s has its LUKS password and starts; its set-up follows by itself" % h.name)
     end = time.monotonic() + STARTS_IN
@@ -5293,7 +5293,7 @@ def cmd_apply(args):
                 # the control node applies itself: the role may restart the container this runs in,
                 # so it runs as a unit of its own on the machine and outlives the connection
                 # a machine the starter stick installed takes away what the starter needed, when the role is in
-                # asked a second time while it still applies itself (a second "Set it up"): that is no error,
+                # asked a second time while it still applies itself (a second "Set up"): that is no error,
                 # the first one goes on (20 Nov 2026: "Unit kiwi-self-apply.service was already loaded")
                 at_home = addressmod.wanted(h)
                 out = remote.run(tgt, self_apply(update, address=at_home if at_home and at_home[1] else None)).decode(errors="replace")
@@ -6657,7 +6657,7 @@ def status_from_control(fleet, args):
         return None             # a machine it does not know yet, or an old word on one: asked from here
     # with the emergencies nobody has yet (Control.emergencies): the app shows them with "I have it"
     return {"hosts": rows, "from": "control", "time": when, "emergencies": seen.get("emergencies") or [],
-            "silent": seen.get("silent") or []}         # (the services that do not answer: Home's Services down)
+            "silent": seen.get("silent") or []}         # (the services that do not answer: Overview's Services down)
 
 
 # a machine's look ends: one that hangs (switched off under an open connection) is unreachable after
@@ -11502,7 +11502,7 @@ def build_parser():
                    help="its IP address right now, for a machine on site that gets its address by DHCP "
                         "(your router's page lists it); --at is its old name")
     s.add_argument("--set-up", action="store_true", dest="set_up",
-                   help="LUKS password and set-up only: no media, no provider install (Kiwi Server's Set it up); --yes alone erases an unreachable rented server")
+                   help="LUKS password and set-up only: no media, no provider install (Kiwi Server's Set up); --yes alone erases an unreachable rented server")
     s = sub("show", cmd_show); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s = sub("logins", cmd_logins); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
     s = sub("ssh-config", cmd_ssh_config); s.add_argument("fleet", metavar="network")

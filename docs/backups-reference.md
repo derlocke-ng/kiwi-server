@@ -91,7 +91,7 @@ kiwi-server secrets copy-key ~/kiwi/fleet.yaml --identity recovery.key
 An older network backup of yours has no signature; `restore … --unsigned`
 opens it (anyone could make a network backup without one, so only for one you
 know is yours). Kiwi Server says so when it meets one and has
-*Open it anyway*; the control node's first page has the tick
+*Open anyway*; the control node's first page has the tick
 *Open it without a signature*. A network backup with a wrong signature is never
 opened.
 

@@ -3280,9 +3280,9 @@ class Control:
         if action == "setup":               # a machine's next step, as `kiwi-server next` takes it
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
-            # `only` (the page's "Set it up"): the machine's key and its set-up, nothing made and nothing
+            # `only` (the page's "Set up"): the machine's key and its set-up, nothing made and nothing
             # installed (next --set-up). Without it next --yes installs a rented server anew when it does
-            # not answer at that moment: right behind "Install it at …", wrong behind "Set it up".
+            # not answer at that moment: right behind "Install at …", wrong behind "Set up".
             if at:      # it got its address from the router: the person at the page says which
                 import ipaddress
                 try:
@@ -7943,7 +7943,7 @@ class Control:
         return "devices" if "devices" in got else got[0] if got else ""
 
     def page_reach(self):
-        """Could a device open this page once it is on the VPN only (the first machine's "Set it up" moves it there)?
+        """Could a device open this page once it is on the VPN only (the first machine's "Set up" moves it there)?
         {ok, waiting: [names]}: ok when one that may open the admin pages has connected; `waiting`: those that may and
         have not yet. Without one, a person locks themselves out of a network that has no other door (the first-use
         walk, 15 Dec 2026)."""

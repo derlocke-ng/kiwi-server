@@ -104,7 +104,7 @@ The install media take one disk, the system disk (`disk`), and erase it. A
 machine with a second disk for the data says so in its settings ("Data disks"
 in Kiwi Server, the desktop app for controllers, and on the control page), or in
 the fleet file. *Disks it has*, next to Data disks, lists
-the disks the machine sees; a filesystem that is not mounted gets *Use it as a data disk*,
+the disks the machine sees; a filesystem that is not mounted gets *Add data disk*,
 which adds its line (Apply mounts it):
 
 ```yaml
@@ -828,7 +828,7 @@ clients:
 install media are made with: its operating system, keyboard, time zone and language, the disk
 it goes on (every disk, or one), whether its LUKS password is network-managed or user-set, its
 LAN (an address by DHCP, or a static IP address), a Wi-Fi it joins, and an *Admin SSH key*.
-Then its menu, *Install media*, *Make install media*, and *Fetch the install media*; write the
+Then its menu, *Install media*, *Make install media*, and *Fetch install media*; write the
 file to a USB stick. The control node makes them.
 
 **Its LUKS password.** By default it is network-managed: 16 lowercase letters and digits, the

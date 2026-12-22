@@ -30,7 +30,7 @@ Do you need one of its apps right now? Another machine can take it from the back
 
 The machines at your sites keep running and keep their data, but nothing reaches them from outside until the master is back.
 
-- **At netcup**: open the master's page, **Rebuild…**, **Install it at netcup**. Everything on that server is erased.
+- **At netcup**: open the master's page, **Rebuild…**, **Install at netcup**. Everything on that server is erased.
 - **Anywhere else**: choose **Rebuild…** and start the server from the install media it makes.
 
 The network remembers the master's VPN, so your devices and machines connect again without new codes. That works automatically if the master's address
@@ -68,7 +68,7 @@ The machines keep running and keep backing up. Only changes have to wait.
 2. Enter the address of one of your other machines, for example the rented server's, your recovery key, and the control page's password. The
    machine then fetches the newest network backup automatically. Without the password, choose **From a file…** and use the network backup you kept.
 3. Check on Overview whether all your machines are there. Then press **Publish the restored network**.
-4. Press **Set it up** on the card *This machine takes the place of …*. Never switch the lost machine on again after that.
+4. Press **Set up** on the card *This machine takes the place of …*. Never switch the lost machine on again after that.
 
 If it was stolen, rotate the keys as for a stolen controller.
 

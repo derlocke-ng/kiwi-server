@@ -791,7 +791,7 @@ def script(win):
     finally:
         win.spawn = real
     if ran != [["next", FLEET, node, "--yes", "--set-up", "--at", "192.168.1.50"]]:
-        raise RuntimeError("Set it up runs %s" % ran)
+        raise RuntimeError("Set up runs %s" % ran)
 
     at("Machines: the table")
     win.select_scope(":machines")

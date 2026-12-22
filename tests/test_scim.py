@@ -419,7 +419,7 @@ class AccountsCommandTest(unittest.TestCase):
 
         class Fleet:
             hosts = {"papaya": Host()}
-        args = mock.Mock(to=None, jabber=False, ssh=None, what="group", arg=["staff", "add"] + ["p%d" % i for i in range(120)])
+        args = mock.Mock(to=None, jabber=False, ssh=None, dry_run=False, what="group", arg=["staff", "add"] + ["p%d" % i for i in range(120)])
         with mock.patch.object(cli, "load", lambda a: (Fleet(), {"node": Role()}, None)), \
                 mock.patch.object(cli.rolesmod, "resolve_settings", lambda *a: None), \
                 mock.patch.object(cli.remote, "reach", lambda h, ssh: "kiwi@papaya"), \

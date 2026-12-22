@@ -67,8 +67,10 @@ class TestTheWay(test_kiwiserver.Base):
             key = unlock.data_key(h, "/mnt/data")
             script = self.render(h.fleet, "x")
             self.assertIn("/dev/disk/by-id/ata-A /mnt/data xfs %s\nKS_MOUNTS" % row, script)
-            for text in (key, util.b64(key), "base64 -d <<<"):
+            for text in (key, util.b64(key)):
                 self.assertNotIn(text, script, row)
+            part = script[script.index("\nks_mounts() {"):script.rindex("\nKS_MOUNTS")]      # (elsewhere a tool decodes what it is given)
+            self.assertNotIn("base64 -d", part, row)
 
     def test_the_key_file_travels_in_the_secrets_bundle(self):
         """A machine that keeps key files gets them with its pieces: a file only root may read, so in the secrets bundle

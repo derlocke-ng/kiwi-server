@@ -770,7 +770,7 @@ def key():
     from kiwiserver import cli, unlock, util
     fleet = cli.load(argparse.Namespace(fleet=FLEET))[0]
     secret = unlock.data_key(fleet.hosts[HOST], "/mnt/data")
-    check(rc == 0 and "/mnt/data xfs 1 file" in script and secret not in script and util.b64(secret) not in script and "base64 -d <<<" not in script,
+    check(rc == 0 and "/mnt/data xfs 1 file" in script and secret not in script and util.b64(secret) not in script and "base64 -d" not in script[script.index("\nks_mounts() {"):script.rindex("\nKS_MOUNTS")],
           "the role script names how the key is kept (file) and holds no key, neither plain nor in base64", "")
     rc, out = apply()
     at = vm("realpath -m /mnt/data")[1]
@@ -859,7 +859,7 @@ def tang():
           "before: encrypted, this machine's Tang servers open it, or its LUKS password", out)
     use(name)
     rc, script = kiwi("script", FLEET, HOST)
-    check(rc == 0 and re.search(r"/mnt/data2? xfs 1 tang\n", script) and "base64 -d <<<" not in script, "the role script says tang and holds no key", "")
+    check(rc == 0 and re.search(r"/mnt/data2? xfs 1 tang\n", script) and "base64 -d" not in script[script.index("\nks_mounts() {"):script.rindex("\nKS_MOUNTS")], "the role script says tang and holds no key", "")
     rc, out = apply()
     at = vm("realpath -m %s" % next(m.split()[1] for m in mounts() if name in m))[1]
     state = vm("cat /run/kiwi-server/data-disks")[1]

@@ -45,10 +45,12 @@ NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 WORD = re.compile(r"^[a-z0-9][a-z0-9.-]{0,120}(:[0-9]{1,5})?$")
 
 
-def machines(fleet, roles, records, admin=None):
+def machines(fleet, roles, records, admin=None, words=None):
     """The machines a rule can name, with their services: [{name, hostname, ip, master, services,
     admin}]. `records` are the fleet's DNS records, (address, name); `admin`: {hostname: the
-    full names of its admin pages}. `admin` in the result: the services that are admin pages."""
+    full names of its admin pages}. `admin` in the result: the services that are admin pages. A page
+    that is not named after its machine (`words`, names.words: paste.home) is listed as the others are."""
+    words = words or {}
     out = []
     for h in fleet.hosts.values():
         if h.role not in roles or not roles[h.role].stack:
@@ -57,9 +59,10 @@ def machines(fleet, roles, records, admin=None):
         if not ip:
             continue            # not on the VPN yet: nothing to reach
         tail = "." + h.hostname
+        short = lambda n: n[:-len(tail)] if n.endswith(tail) else words.get(n)      # noqa: E731
         out.append({"name": h.name, "hostname": h.hostname, "ip": ip, "master": roles[h.role].node_type == "master",
-                    "services": sorted({n[:-len(tail)] for a, n in records if a == ip and n.endswith(tail)}),
-                    "admin": sorted(n[:-len(tail)] for n in (admin or {}).get(h.hostname, []) if n.endswith(tail))})
+                    "services": sorted({short(n) for a, n in records if a == ip} - {None}),
+                    "admin": sorted({short(n) for n in (admin or {}).get(h.hostname, [])} - {None})})
     return out
 
 
@@ -516,14 +519,14 @@ def gateway_lan(lan, machines):
     return out
 
 
-def node_rules(groups, name, hostname, admin=()):
+def node_rules(groups, name, hostname, admin=(), words=None):
     """reverse-proxy's `access` for one node: which client ranges it refuses where. names:
     site -> the ranges refused there; others: the ranges refused at every site not listed.
     Two reasons to refuse. A group that reaches the node for some services only is refused
     the others. And an admin page (`admin`: their full names) is refused to every group
     that has not the admin switch, whatever else it reaches here, unless the page is named
-    for it. A page at a name that is not under the machine's (portainer.home, `names: service`) is refused the same way:
-    no rule can name it. Empty when nothing is refused."""
+    for it. `words`: {full name: word} of the pages of this node that are not named after it (names.words: a rule says
+    paste.papaya, the page is paste.home). Empty when nothing is refused."""
     limited, plain = {}, []     # range -> the services of this node it has; ranges without the admin pages
     named = {}                  # range -> the sites of this node named for it
     for g in (groups or {}).values():
@@ -541,15 +544,13 @@ def node_rules(groups, name, hostname, admin=()):
         elif mine:
             limited[str(g["subnet"])] = mine
     tail = "." + hostname
-    pages = sorted(n[:-len(tail)] for n in admin if n.endswith(tail))
+    full = {w: n for n, w in (words or {}).items()}         # a service's word -> its page's name
     names = {}
     for s in sorted(set().union(*limited.values()) if limited else set()):
-        names["%s.%s" % (s, hostname)] = sorted(r for r, has in limited.items() if s not in has)
-    for s in pages if (plain or limited) else []:
-        refused = set(r for r in plain if s not in named.get(r, ())) | set(r for r, has in limited.items() if s not in has)
-        names["%s.%s" % (s, hostname)] = sorted(refused)
-    for page in sorted(n for n in admin if not n.endswith(tail)) if (plain or limited) else []:
-        names[page] = sorted(set(plain) | set(limited))
+        names[full.get(s) or "%s.%s" % (s, hostname)] = sorted(r for r, has in limited.items() if s not in has)
+    for page in sorted(admin) if (plain or limited) else []:
+        s = page[:-len(tail)] if page.endswith(tail) else (words or {}).get(page)       # (None: no rule can name it)
+        names[page] = sorted(r for r in set(plain) | set(limited) if s is None or s not in named.get(r, ()))
     if not limited and not any(names.values()):
         return {}
     return {"names": names, "others": sorted(limited)}

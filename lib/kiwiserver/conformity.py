@@ -69,7 +69,7 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
     add("restore", "Restore tested", "open" if untested and len(untested) == len(backed) else "partly" if untested else "ok",
         "Not tested: %s" % _names(untested) if untested else "Weekly, by each machine",
         [("DSGVO", "Art. 32 (1d)"), ("BSI", "CON.3"), ("NIS2", "§30 (3)"), (CRC, "Nr. 14")],
-        "backup.restore_test: weekly restores a snapshot into a scratch folder and checks it.", "/recovery")
+        "backup.restore_test: weekly restores a backup into a scratch folder and checks it.", "/recovery")
     # what is kept and for how long
     logs, dns = privacy.days(fleet.defaults, "logs_days"), privacy.days(fleet.defaults, "dns_days")
     short = logs is not None and dns is not None and logs <= 14 and dns <= 14
@@ -155,7 +155,7 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
     stores = facts.get("stores") or []
     years = min((s["kept"].get("yearly") or 0 for s in stores), default=0)
     add("archive", "Records kept 10 years", "partly" if years >= 10 else "open",
-        "Yearly snapshots: %d years" % years if years else "No yearly snapshots",
+        "Yearly backups: %d years" % years if years else "No yearly backups",
         [("GoBD", "Rz. 107–111"), ("BSI", "OPS.1.2.2")],
         "backup-server.keep_yearly: 10. Still planned: a write-once offsite copy (S3 Object Lock) and an archive role "
         "in Paperless.", "/backups")

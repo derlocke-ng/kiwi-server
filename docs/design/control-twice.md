@@ -1,7 +1,7 @@
-# A spare control node (proposal, 22 December 2026)
+# A spare control node
 
 The owner, 18 December 2026: "I hate it when I'm somewhere and something fails and I can't do anything, just sit there and
-wait till I come home". Backlog 16. **Nothing of this is built; it waits for his yes.** It replaces the plan in
+wait till I come home". Backlog 16. **Steps 1 and 2 are built, step 3 is not.** It replaces the plan in
 [authority.md](authority.md), section 5, for a control node at home: no vote, no takeover by itself.
 
 ## Today
@@ -31,9 +31,9 @@ One more node of the network keeps the control node's work ready. A person start
    - becomes the control node in the network data, and applies it to every machine it reaches: they report to it from then on.
 5. **The old one comes back.** It asks the spare and the masters for the number before it does anything. A higher one means it
    was replaced: it runs as the spare then. Changes it had and did not send are shown, not merged by themselves.
-6. **One name.** `control.DOMAIN` leads to the control node, wherever it is. The names of today (`control.damson.internal`) go
-   on working. Kiwi, the desktops and the machines get the new name with the release that brings this; after a takeover
-   nothing has to be set on a phone.
+6. **One name.** `control.DOMAIN` leads to the control node, wherever it is, and is its only name: Kiwi, the desktops and the
+   machines use it, so after a takeover nothing has to be set on a phone. The spare's own page is `control-spare.DOMAIN`. Its
+   certificate has both names already, and the machine agents know its addresses.
 
 ## What it does not do
 
@@ -41,8 +41,8 @@ One more node of the network keeps the control node's work ready. A person start
   The network runs without a control node for days, so the minutes do not matter.
 - **It does not unlock disks by itself** where the control node does that (its Tang server). A machine that restarts meanwhile
   waits for its LUKS password, or asks the second Tang server ([encryption.md](encryption.md)).
-- **It is no copy of the control node's memory.** The history of status checks, the audit log and finished jobs stay behind.
-  The audit log is worth copying and comes with step 2.
+- **It is no copy of the control node's memory.** The history of status checks and finished jobs stay behind. The audit log
+  goes along.
 
 ## Security
 

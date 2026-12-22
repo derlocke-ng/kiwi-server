@@ -77,7 +77,7 @@ SAME = 900          # seconds: the control node's record and the machine's own o
 
 
 def _ts(s):
-    """Epoch seconds of an ISO time, with or without its offset (without, as a machine's journal has it: the network's time)."""
+    """Epoch seconds of an ISO time, with or without its offset (without one, as an old journalctl's list of starts has it: the network's time)."""
     s = str(s or "").strip()
     if not s:
         return 0.0

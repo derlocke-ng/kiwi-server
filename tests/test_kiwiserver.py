@@ -21865,6 +21865,21 @@ class TestRotate(Base):
         rolesmod.resolve_settings(self.roles[h.role], h, self.ms)
         return h.module_settings["cloud"]
 
+    def test_the_plans_days_are_the_networks(self):
+        """Stored in UTC, late in the evening there: the next day in the network's zone. The page said that one, this list the other."""
+        f = self.seed_fleet()
+        write(os.path.join(self.tmp, "secrets", "rotation.json"), json.dumps(
+            {"last": {"ssh": "2026-12-20T23:30:00+0000", "seed": "2026-12-20T23:30:00+0000"}}))
+        self.addCleanup(util.network_zone, util._network["path"])
+        with open(f.path, encoding="utf-8") as fh:
+            raw = yaml.safe_load(fh)
+        raw["defaults"]["timezone"] = "Europe/Berlin"
+        write(f.path, yaml.safe_dump(raw))
+        util.network_zone(f.path)
+        with mock.patch.object(self.rotate, "fleet_keys", lambda _f: ["secrets/id_ed25519"]):
+            said = [state for _what, state, _how in self.rotate.plan(f, (), self.ms) if state.startswith("rotated ")]
+        self.assertEqual(said, ["rotated 2026-12-21"] * 2)
+
     def test_a_new_seed_changes_what_a_restart_can_change_and_pins_the_rest(self):
         f = self.seed_fleet()
         before = self.secrets_of(f, "sh3")

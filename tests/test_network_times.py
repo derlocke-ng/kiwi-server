@@ -23,11 +23,13 @@ STAMPS = (("ai.py", "", "the benchmark's own file"),
           ("cli.py", "datetime.timezone.utc", "a machine's journal, handed on with its zone"),
           ("control.py", "%z", "the audit log, with its zone"),
           ("control.py", "%Y%m%d-%H%M%S-", "a job's id"),
+          ("control.py", 'sn["time"][:16]', "one backup's snapshots on several servers, by their minute"),
           ("pieces.py", "zone).date()", "the maintenance window, in its machine's zone"),
           ("rotate.py", "%z", "a rotation's record, with its zone"),
           ("store.py", "hybrid key", "a comment in the key's file"),
           ("util.py", "zone())", "the helper"),
-          ("kiwi-server-gui", "audit-documents", "a file name"))
+          ("kiwi-server-gui", "audit-documents", "a file name"),
+          ("kiwi-server-gui", 'sn["time"][:16]', "one backup's snapshots on several servers, by their minute"))
 
 
 class TestNetworkTimes(unittest.TestCase):
@@ -71,7 +73,7 @@ class TestNetworkTimes(unittest.TestCase):
     def test_stored_times(self):
         self.assertEqual(timeline.said_at("2026-12-20T08:32:49+0000"), "2026-12-20 21:32")
         self.assertEqual(timeline.said_at("2026-12-20T08:32:49.123456789Z", "%Y-%m-%d"), "2026-12-20")
-        self.assertEqual(timeline.said_at("2026-12-20T21:32:49"), "2026-12-20 21:32")      # a machine's journal: its own zone
+        self.assertEqual(timeline.said_at("2026-12-20T21:32:49"), "2026-12-20 21:32")      # no zone in it: the network's
         self.assertEqual((timeline.said_at(None), timeline.said_at("?")), ("", "?"))
 
     def test_the_timeline_by_the_networks_days(self):
@@ -112,7 +114,8 @@ class TestNetworkTimes(unittest.TestCase):
         """A time made with the clock of the computer it runs on (localtime, strftime without a zone), or cut out of a stored
         one: util.at and timeline.said_at are for that. What no person reads is in STAMPS, each with its reason."""
         made = re.compile(r"\blocaltime\(|\bfromtimestamp\(|\btime\.strftime\(|\btime\.ctime\(|datetime\.now\(\)|\bmktime\("
-                          r"|\[:1[069]\]\s*(?:\.|\|)\s*replace\(.T.")
+                          r"|\[:1[069]\]\s*(?:\.|\|)\s*replace\(.T.|\"\]\[:1[069]\]"
+                          r"|\b(?:at|begun|last|since|time)(?: or \"\"\))?\[:1[069]\]")
         found, used = [], set()
         for path in sorted(glob.glob(os.path.join(HERE, "lib/kiwiserver/*.py"))) + [os.path.join(HERE, "gui/kiwi-server-gui")]:
             name = os.path.basename(path)

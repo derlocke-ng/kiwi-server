@@ -1009,7 +1009,8 @@ def plan(fleet, control_ways=(), ms=None):
     if left:
         rows.append(("SSH keys of the machines", "under way: %s still on the old ones" % ", ".join(left), "rotate ssh"))
     elif fleet_keys(fleet) or sshca.exists(fleet):
-        rows.append(("SSH keys of the machines", "rotated %s" % last["ssh"][:10] if last.get("ssh") else "never rotated", "rotate ssh"))
+        rows.append(("SSH keys of the machines", "rotated %s" % timeline.said_at(last["ssh"], "%Y-%m-%d") if last.get("ssh")
+                     else "never rotated", "rotate ssh"))
     if fleet_keys(fleet):
         rows.append(("The network's SSH key on machines outside the network", "not reached by rotate ssh",
                      "by hand: the new %s into their authorized_keys" % ", ".join(k + ".pub" for k in fleet_keys(fleet))))
@@ -1024,7 +1025,7 @@ def plan(fleet, control_ways=(), ms=None):
         follow = sorted({"%s.%s" % (m, x.key) for _h, m, x in gen if getattr(x, "rotate", "")})
         stay = sorted({"%s.%s" % (m, x.key) for _h, m, x in gen if not getattr(x, "rotate", "")})
         when = ("under way: %s still on the old ones" % ", ".join(waits) if waits
-                else "rotated %s" % last["seed"][:10] if last.get("seed") else "never rotated")
+                else "rotated %s" % timeline.said_at(last["seed"], "%Y-%m-%d") if last.get("seed") else "never rotated")
         if follow:
             rows.append(("Service secrets (%d kinds)" % len(follow), when, "rotate seed"))
         admin = [x for x in stay if x.endswith(".admin_password")]

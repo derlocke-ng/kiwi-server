@@ -9,6 +9,7 @@ the time went: the ten slowest files and tests.
     python3 tests/run-parallel.py            as many processes as this computer has cores
     KIWI_TEST_JOBS=4 python3 tests/run-parallel.py
     python3 tests/run-parallel.py -k look    only tests whose name contains "look" (as unittest -k)
+    python3 tests/run-parallel.py --docs     only the tests that read the documentation (DOCS_TESTS)
 
 Exit status 0 when every test passed.
 """
@@ -26,6 +27,10 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 DOCS = os.path.join(ROOT, "docs")
+# The tests that read the documentation (docs/, a top-level *.md), by the beginning of their ids: what a pull request
+# runs that changes nothing else (--docs; ci.yml, tools/ci-docs-only.sh). A run of every test checks the list against
+# what the tests did: one that read the documentation and is not named here fails the run, and is named.
+DOCS_TESTS = ("test_docs_", "test_api_steps.TestSteps.test_the_docs_name_the_route", "test_short_texts.DocsWordsTest.")
 
 
 def tests(suite, out):
@@ -143,6 +148,9 @@ def main():
     if broken:
         print("could not be loaded: %s" % ", ".join(broken))
         return 1
+    all_of_them = len(found)
+    if "--docs" in args:
+        args, found = [a for a in args if a != "--docs"], [n for n in found if n.startswith(DOCS_TESTS)]
     args, found = chosen(args, found)
     if not found:
         print("no test's name matches")
@@ -182,6 +190,10 @@ def main():
             print("---- shard %d ----\n%s\n---- end of shard %d ----" % (i + 1, text, i + 1))
     if took:
         slowest(took, read)
+    unnamed = sorted(n for n in read if not n.startswith(DOCS_TESTS)) if len(found) == all_of_them else []
+    if unnamed:         # (a pull request that changes only documentation would not run them, and main would say so first)
+        failed += 1
+        print("read the documentation and are not in DOCS_TESTS (tests/run-parallel.py): %s" % ", ".join(unnamed))
     print("%s in %d s, %d at once" % ("FAILED" if failed else "OK", time.time() - began, len(shards)))
     return 1 if failed else 0
 

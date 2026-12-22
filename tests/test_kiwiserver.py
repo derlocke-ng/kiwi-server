@@ -18639,7 +18639,7 @@ class TestWeb(WebBase):
         mark = re.search(r'<meta name="kiwi-mark" content="([0-9a-f]{16})">', body).group(1)
         self.assertEqual(mark, self.c.changes())                             # the page says what it was made at
         self.assertIn('new EventSource("/api/v1/events")', body)
-        self.assertNotIn("kiwi-mark", self.ask("/help")[1])                  # a page without the network's state
+        self.assertNotIn('<meta name="kiwi-mark"', self.ask("/help")[1])     # a page without the network's state (it hears of a restart only)
         self.assertEqual(self.ask("/api/v1/status")[0], 200)                 # the API's first version: the same answers
         conn = http.client.HTTPConnection(self.url.split("//")[1], timeout=10)
         conn.request("GET", "/api/v1/events", headers={"Cookie": self.cookie})

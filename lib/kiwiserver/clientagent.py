@@ -13,7 +13,7 @@ import os
 import re
 import time
 
-from . import unitsh, util
+from . import machineagent, unitsh, util
 from .util import KiwiError
 
 DIR = "/etc/kiwi-client"
@@ -27,7 +27,7 @@ LIMIT = 64 * 1024
 # moves the Internet between the masters within seconds, checks the network's gateways itself, and writes kiwi-killswitch's
 # network file version 2, which lets every master's connection be up at once
 # 34: the disk its system starts from is the one bound and unbound, and a new VPN profile goes in before the old one goes
-VERSION = 36        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+VERSION = 37        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 WATCH_UNIT = "kiwi-client-watch"
@@ -127,10 +127,7 @@ d=%(dir)s
 VERSION=%(version)s
 . "$d/conf" || exit 0
 st=/var/lib/kiwi-client; mkdir -p -m 0700 "$st" 2>/dev/null
-# a second way to the control node: its LAN address (LAN_AT=NAME:443:ADDRESS), where the site's DNS does not know the
-# network's names. Taken when the name gives no connection, and kept while it works, as the machines' agent does (agent 22)
-lan_opt=()
-[ -n "${LAN_AT:-}" ] && [ -f "$st/via-lan" ] && lan_opt=(--resolve "$LAN_AT")
+''' + machineagent.WAYS.strip("\n").replace("%", "%%") + r'''
 luks() {        # the LUKS disk the system starts from (under /sysroot on Fedora Atomic, else /), and once bound the one with
     # its UUID: not the first one lsblk lists, which may be a stick or a second encrypted disk (the outside review of
     # 20 Dec 2026, L1: its slot was unbound on whatever disk came first)
@@ -1332,14 +1329,7 @@ send() {
         -H "X-Kiwi-Orders: 1" --data-binary @"$body" "$URL/api/client/report" 2>"$err"
 }
 if [ -z "$sign" ]; then out="no signature (is openssl there?)"; else
-out=$(send)
-case $out in
-    [1-5][0-9][0-9]) ;;             # an answer: the way it took works
-    *)  if [ -n "${LAN_AT:-}" ]; then           # no answer: the other way, now, and kept while it works
-            if [ -f "$st/via-lan" ]; then rm -f "$st/via-lan"; lan_opt=(); else : > "$st/via-lan"; lan_opt=(--resolve "$LAN_AT"); fi
-            out=$(send)
-        fi ;;
-esac
+by send
 # refused: the control node's reason with it (a clock that is off, a key that is not this client's);
 # not reached: curl's own (no name, no route, a certificate it does not trust)
 case $out in 200) ;; 000|"") out="000 $(tr '\n' ' ' < "$err" | cut -c1-160)" ;; *) out="$out $(head -c 160 "$resp" | tr -d '\n')" ;; esac
@@ -1482,7 +1472,7 @@ printf '%%s' "$key" > %(dir)s/key.new && mv %(dir)s/key.new %(dir)s/key
 cat > %(dir)s/conf <<'KIWI_EOF'
 URL=%(url)s
 NAME=%(name)s
-LAN_AT=%(lan)s
+AT="%(at)s"
 KIWI_EOF
 cat > %(dir)s/salt <<'KIWI_EOF'
 %(salt)s
@@ -1571,10 +1561,7 @@ def install_script(fleet, name, url, ca):
         raise KiwiError("the network's CA is not there (secrets/ca/kiwiCA.pem): render or apply once first")
     facts = FACTS % {"version": VERSION}
     script = SCRIPT % {"dir": DIR, "version": VERSION, "cil": CIL}
-    from . import machineagent
-    inst = (names(fleet).get(name) or {}).get("install") or {}
-    over = isinstance(inst, dict) and inst.get("over_vpn") is True
-    return INSTALL % {"dir": DIR, "url": url, "name": name, "lan": (machineagent.control_vpn if over else machineagent.control_lan)(fleet, url),
+    return INSTALL % {"dir": DIR, "url": url, "name": name, "at": " ".join(machineagent.addresses(fleet)),
                       "salt": salt(fleet), "ca": ca if ca.endswith("\n") else ca + "\n",
                       "facts": facts, "path": SCRIPT_PATH, "script": script, "unit": UNIT, "service": SERVICE, "timer": TIMER,
                       "watch_unit": WATCH_UNIT, "watch": WATCH}
@@ -1885,7 +1872,7 @@ def gateway_checks(fleet, gateways):
     checks a site: an address and a MAC address any LAN can copy, a certificate of the network's CA it cannot. A gateway
     without one is never taken for the network's own LAN: full tunnel goes through the masters there."""
     import ipaddress
-    from . import machineagent, unlock as unlockmod
+    from . import unlock as unlockmod
     try:
         c = machineagent.control_host(fleet)
         lan = unlockmod._lan(c) if c is not None else None

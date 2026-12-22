@@ -127,8 +127,8 @@ class TestTheMenus(unittest.TestCase):
         menu = ui.menu_lines(ui.machine_place(net, m["name"])["menu"])
         labels = [e["label"] if e else None for e in menu]
         i = labels.index("Install media")
-        self.assertEqual(labels[i:i + 3], ["Install media", "Inspect", "LUKS password…"])
-        self.assertIsNone(labels[i - 1])                                    # (a section of their own, with LUKS password…)
+        self.assertEqual(labels[i:i + 3], ["Install media", "Inspect", "Show LUKS password…"])
+        self.assertIsNone(labels[i - 1])                                    # (a section of their own, with Show LUKS password…)
         self.assertEqual(labels[-1], "Remove…")
         self.assertLess(i, labels.index("Rebuild…"))
         got = {e["label"]: e for e in menu if e}
@@ -502,7 +502,7 @@ class TestThePage(StoreBase):
     def test_install_media_made_here_and_fetched_from_here(self):
         st, body, _h = self.get("/hosts/n/install-media")
         self.assertEqual(st, 200)
-        self.assertIn("Make install media…", body)
+        self.assertIn("Make install media", body)
         self.assertIn("/dev/sda is wiped when it starts from them", body)
         self.assertIn('name="action" value="build"', body)
         st, body, _h = self.get("/hosts/b/install-media")          # no disk: no installer

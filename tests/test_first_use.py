@@ -52,6 +52,14 @@ class FirstUse(unittest.TestCase):
         self.assertNotIn("error:", said)
 
     def readiness(self):
+        """Its readiness once its machines are installed. Before that nothing of them is a gap, and nothing is well."""
+        f = config.Fleet.load(self.path)
+        rc, said = self.run_cli("recovery", self.path)
+        self.assertEqual(rc, 0, said)
+        for wrong in ("keeps data", "keeps two copies", "backs up"):
+            self.assertNotIn(wrong, said.split("Scenarios")[0])
+        self.assertRegex(said, r"not installed yet: checked once (it is|they are)")
+        cli.record_applied(f, *f.hosts)
         rc, said = self.run_cli("recovery", self.path)
         self.assertEqual(rc, 0, said)
         return " ".join(said.split("Scenarios")[0].split())
@@ -66,7 +74,7 @@ class FirstUse(unittest.TestCase):
         self.valid()
         said = self.readiness()
         self.assertNotIn("only on itself", said)
-        self.assertIn("It backs up to itself, with an offsite copy", said)
+        self.assertIn("papaya backs up every night, to itself, with an offsite copy", said)
         self.assertIn("ok Every machine with data keeps two copies of it, one of them elsewhere (3-2-1).", said)
         # and the server lets it in: it is on its own list of clients
         f = config.Fleet.load(self.path)
@@ -249,7 +257,7 @@ class FirstUse(unittest.TestCase):
         self.assertEqual(listed()["default_group"], "family")
 
     def test_the_page_moves_only_when_a_device_can_follow(self):
-        """"Set it up" of the machine the first-run page runs on moves the page onto the VPN. Until a device that may
+        """"Set up" of the machine the first-run page runs on moves the page onto the VPN. Until a device that may
         open it has connected, its card puts that first (a person locked themselves out of the new network for good)."""
         from unittest import mock
         from kiwiserver import control

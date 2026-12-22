@@ -313,14 +313,14 @@ class TestNetworksThatExist(Base):
         f = config.Fleet.load(f.path)
         blocks, words = rings.without(f, f.hosts["quince"], {"home": (f.hosts["papaya"], 7500), "house": (f.hosts["quince"], 7502)})
         self.assertEqual(blocks, {})
-        self.assertEqual((len(words), "needs 2 Tang servers" in words[1], "switched by a Tang server on quince" in words[0]), (2, True, True))
+        self.assertEqual((len(words), "needs 2 Tang servers" in words[1], "its dedicated Tang server runs on quince" in words[0]), (2, True, True))
 
     def test_one_password_after_a_power_cut(self):
         """Two machines on site unlock each other and the master: NBDE said "no machine that could unlock them is up", in red, for
         what every network with two machines on site has."""
         from kiwiserver import recovery
         first = "papaya waits for its LUKS password"
-        for more, rest in (((("quince", {}),), "then quince and sorbet auto-unlock"), ((), "then sorbet auto-unlocks")):
+        for more, rest in (((("quince", {}),), "then quince and sorbet unlock automatically"), ((), "then sorbet unlocks automatically")):
             f, got = self.network(*more)
             rings.write_plan(f, got)
             path = f.path
@@ -336,7 +336,7 @@ class TestNetworksThatExist(Base):
 
     def test_its_row(self):
         m = lambda name, **kw: dict({"name": name, "way": "by a person", "line": "Unlocked by you", "rings": []}, **kw)      # noqa: E731
-        head = lambda *ms: [r for r in ui.nbde(list(ms), None)["parts"][0]["rows"] if r["title"] == "Automated unlocking"]   # noqa: E731
+        head = lambda *ms: [r for r in ui.nbde(list(ms), None)["parts"][0]["rows"] if r["title"] == "Network unlock (NBDE)"]   # noqa: E731
         got = head(m("sorbet", could=["papaya", "quince"]), m("papaya", could=["quince"]))
         self.assertEqual(got[0]["sub"], "sorbet and papaya wait for a LUKS password at boot. papaya and quince can unlock them.")
         self.assertEqual(got[0]["buttons"][0]["do"], "run:nbde-tang:")

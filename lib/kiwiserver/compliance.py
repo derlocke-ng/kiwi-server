@@ -1,6 +1,6 @@
 """Documents for audits (docs/design/compliance.md, proposal 3): drafts of what an audit asks for,
 written from what the fleet knows. `kiwi-server compliance <fleet>`; "Documents for audits" on the
-control page's Defaults and in the app's do the same and give a zip.
+control page's Network settings and in the app's do the same and give a zip.
 
 Seven files: a note on what they are, the technical and organisational measures (GDPR Art. 32),
 the record of processing (Art. 30), the crypto concept, the backup concept, an outline of a
@@ -631,13 +631,13 @@ def checked(fleet, roles, ms):
 
 
 def _checks(fleet, facts, hosts):
-    from . import auditchain, conformity, store as storemod
+    from . import auditchain, cli, conformity, store as storemod
     st = storemod.Store.for_fleet(fleet.path)
     log = os.path.join(fleet.dir, "control", "audit.jsonl")     # (the control node's: not on a controller)
     audit = auditchain.verify(log, auditchain.key_from_seed(fleet.dir)) if os.path.isfile(log) else None
     acc = fleet.resolve_path("secrets/accounts")
     people = os.path.isdir(acc) and any(f.endswith("-control-page.json") for f in os.listdir(acc))
-    return conformity.checks(facts, hosts, fleet, pq=st.exists() and st.pq(), audit=audit, people=people)
+    return conformity.checks(facts, hosts, fleet, pq=st.exists() and st.pq(), audit=audit, people=people, new=cli.not_installed(fleet))
 
 
 def make(fleet, roles, ms, lang, now=None):

@@ -56,7 +56,7 @@ network. The control node gets no public address for this.
 1. On the control page, open **Accounts**, then **⋮** → **SCIM token…**, and press **Make token**. The token is shown once:
    copy it. Kiwi Server has the same entry.
 2. In Entra ID or Okta, set up provisioning to an on-premises SCIM app through the agent. As tenant URL, enter
-   `https://control.<machine>.<domain>/scim/v2` (the page shows it). As secret token, enter the token from step 1.
+   `https://control.<domain>/scim/v2` (the page shows it). As secret token, enter the token from step 1.
 3. The agent's computer needs a way to the control page. Either it is on the VPN in a group with the admin pages, or its
    LAN is set in the control app's settings, under **Controllers from the LAN** or **Allowed network**. It must also trust
    your network's CA, because the control page's certificate comes from it.

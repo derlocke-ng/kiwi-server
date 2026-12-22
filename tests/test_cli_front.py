@@ -59,6 +59,7 @@ OLD_SPELLINGS = [
     ["remove", F, "papaya", "--yes"],
     ["power", F, "papaya", "restart", "--yes"],
     ["power", F, "papaya", "off", "--yes"],
+    ["power", F, "papaya", "quince", "restart", "--yes"],
     ["firmware", F, "papaya", "--yes", "--only", "tok1"],
     ["netboot", F, "papaya", "--queue", "/state/netboot", "--book", "/state/book"],
     ["wake", F, "papaya"],
@@ -188,6 +189,10 @@ class TestNewSpellings(Home):
             ("machine remove %s papaya --yes" % net, ["remove", net, "papaya", "--yes"]),     # --yes: named
             ("machine restart %s papaya --yes" % net, ["power", net, "papaya", "restart", "--yes"]),
             ("machine restart /srv/b/fleet.yaml papaya", ["power", "/srv/b/fleet.yaml", "papaya", "restart"]),
+            ("machine restart papaya quince", ["power", net, "papaya", "quince", "restart"]),        # one after the other
+            ("machine restart %s papaya --yes quince" % net, ["power", net, "papaya", "quince", "restart", "--yes"]),   # (an option anywhere)
+            ("machine restart --yes %s papaya quince" % net, ["power", net, "papaya", "quince", "restart", "--yes"]),
+            ("power %s papaya quince --yes restart" % net, ["power", net, "papaya", "quince", "restart", "--yes"]),
             ("machine off papaya", ["power", net, "papaya", "off"]),
             ("machine wake papaya", ["wake", net, "papaya"]),
             ("machine history papaya --days 7", ["history", net, "papaya", "--days", "7"]),
@@ -260,7 +265,8 @@ class TestNewSpellings(Home):
             self.rewrite("machine", "restart")
 
     def test_help_of_a_new_name_is_the_old_commands(self):
-        self.assertEqual(self.rewrite("machine", "restart", "--help"), ["power", "--help"])
+        self.assertEqual(self.rewrite("machine", "wake", "--help"), ["wake", "--help"])
+        self.assertEqual(self.rewrite("data", "restore", "papaya", "--help"), ["backups", "--help"])
         self.assertEqual(self.rewrite("help", "update"), ["update", "--help"])
         self.assertEqual(self.rewrite("help", "status"), ["status", "--help"])     # no network wanted for a help
 
@@ -783,7 +789,11 @@ class TestUpdateIsUpdateNetwork(Home):
     def test_apply_update_is_as_before(self):
         argv = ["apply", F, "--update", "papaya"]
         self.assertEqual(self.rewrite(*argv), argv)
-        self.assertIs(parse(argv)["fn"], cli.cmd_apply)
+        self.assertIs(parse(argv)["fn"], cli.cmd_apply_or_preview)               # (cmd_apply, unless --dry-run asks for its preview)
+        with mock.patch.object(cli, "cmd_apply", return_value=None) as applied, mock.patch.object(cli, "cmd_plan") as preview:
+            args = PARSER.parse_args(argv)
+            args.fn(args)
+        self.assertEqual((applied.call_count, preview.call_count), (1, 0))
         self.assertEqual(self.rewrite("update"), ["update", self.net])           # the default network, as any command
 
 
@@ -811,9 +821,12 @@ class TestCompletionKnowsTheNewNames(unittest.TestCase):
     PATH = os.path.join(ROOT, "data", "bash-completion", "kiwi-server")
 
     def complete(self, *words):
-        script = ('source %s; kiwi-server() { return 1; }; COMP_WORDS=(%s); COMP_CWORD=%d; _kiwi_server; '
+        said = io.StringIO()            # what the commands and actions take: kiwi-server's own answer (completion)
+        with contextlib.redirect_stdout(said):
+            cli.main(["completion"])
+        script = ('source %s; kiwi-server() { return 1; }; _KIWI_SERVER_TABLE=%s; COMP_WORDS=(%s); COMP_CWORD=%d; _kiwi_server; '
                   'printf "%%s\\n" "${COMPREPLY[@]}"'          # (no machines asked of a kiwi-server here)
-                  % (shlex.quote(self.PATH), " ".join(shlex.quote(w) for w in words), len(words) - 1))
+                  % (shlex.quote(self.PATH), shlex.quote(said.getvalue()), " ".join(shlex.quote(w) for w in words), len(words) - 1))
         return subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout.split()
 
     def test_nouns_and_their_words(self):

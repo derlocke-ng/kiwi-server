@@ -21,7 +21,7 @@ from .util import KiwiError
 BASE_GROUPS = [
     ("Machine", [
         dict(path=("hostname",), type="string", label="Host name", scope="host",
-             help="Empty: <name>.<domain>, the domain from Defaults", default=""),
+             help="Empty: <name>.<domain>, the domain from Network settings", default=""),
         dict(path=("target",), type="enum", label="Operating system", options=[], default="ucore",
              help="What gets installed"),
         dict(path=("role",), type="enum", label="Role", options=[], default="bare",
@@ -40,7 +40,7 @@ BASE_GROUPS = [
              help="poweroff: remove the media, power on. reboot: boots the installed system (VMs, or disk first in boot order)."),
         dict(path=("asleep", "from"), type="string", label="Suspend from", scope="host", default="",
              help="HH:MM: suspend until the wake time below (RTC). Not during setup or backups. Empty: never."),
-        dict(path=("asleep", "until"), type="string", label="…until", scope="host", default="",
+        dict(path=("asleep", "until"), type="string", label="Suspend until", scope="host", default="",
              help="HH:MM: when it wakes again. Power on (Wake-on-LAN) wakes it earlier"),
         dict(path=("install", "over_vpn"), type="bool", label="Install over VPN", scope="host", default=False,
              help="No inbound access: media carry a one-time WireGuard config; setup over VPN, then removed."),
@@ -70,9 +70,9 @@ BASE_GROUPS = [
         dict(path=("admin", "ssh_password_auth"), type="bool", label="SSH passwords", default=False, help="Off: SSH takes SSH keys only, the console password is for the console. On only while a machine has no SSH key yet"),
     ]),
     ("LAN", [
-        dict(path=("network", "dhcp"), type="bool", label="DHCP", default=True, help="On: the router gives the address. Off: the static IP address below, or the next free one from the static address pool in Defaults"),
+        dict(path=("network", "dhcp"), type="bool", label="DHCP", default=True, help="On: the router gives the address. Off: the static IP address below, or the next free one from the static address pool in Network settings"),
         dict(path=("network", "address"), type="string", label="Static IP (CIDR)", default="",
-             help="192.168.1.20/24 — or leave empty and set a static address pool in Defaults"),
+             help="192.168.1.20/24 — or leave empty and set a static address pool in Network settings"),
         dict(path=("network", "gateway"), type="string", label="Default gateway", default="", help="The router's address, e.g. 192.168.1.1. Only without DHCP"),
         dict(path=("network", "dns"), type="list", label="DNS servers", default=[], help="Space separated"),
         dict(path=("network", "site"), type="string", label="Site", default="home",
@@ -81,7 +81,7 @@ BASE_GROUPS = [
              help="Empty: the first wired one"),
         dict(path=("network", "wol"), type="bool", label="Wake-on-LAN", default=False,
              help="Wake-on-LAN from another machine on its LAN. May need enabling in firmware."),
-        dict(path=("network", "mac"), type="string", label="…its MAC address", scope="host", default="",
+        dict(path=("network", "mac"), type="string", label="MAC address", scope="host", default="",
              help="Empty: learned at each apply. Only for a machine that has not been applied yet, like aa:bb:cc:dd:ee:ff"),
         dict(path=("keep_ready",), type="object", label="Warm standby", scope="host", default={},
              help="app: machine, e.g. vault: medlar. Replica every minute, manual switchover. Same machine type. Apply both."),
@@ -90,7 +90,7 @@ BASE_GROUPS = [
              doc="docs/design/lans.md"),
         dict(path=("network", "iprange"), type="string", label="Static address pool", scope="defaults", default="",
              help="192.168.1.20-192.168.1.99 — machines without a static IP address of their own get the next free one"),
-        dict(path=("network", "mask"), type="string", label="…its prefix length", scope="defaults",
+        dict(path=("network", "mask"), type="string", label="Pool prefix length", scope="defaults",
              default="", help="Empty: the smallest network covering the pool"),
     ]),
     ("OS updates", [
@@ -104,68 +104,72 @@ BASE_GROUPS = [
         dict(path=("watchdog",), type="bool", label="Hardware watchdog", default=True,
              help="Hardware watchdog: reset after a 1 min hang, 10 min in reboot."),
     ]),
-    ("Machine gone", [
+    ("Runbook", [
         dict(path=("recovery", "master", "do"), type="enum", label="Master down", options=["tell", "restart"],
              scope="defaults", default="tell",
              help="tell: alert only. restart: power-cycle at the provider (needs provider login)."),
-        dict(path=("recovery", "master", "after"), type="int", label="After (min)", scope="defaults", default=15,
-             help="How long a master must be gone before that happens"),
+        dict(path=("recovery", "master", "after"), type="int", label="Master delay (min)", scope="defaults", default=15,
+             help="How long a master must be unreachable before that happens"),
         dict(path=("recovery", "node", "do"), type="enum", label="Node down", options=["tell", "restart"],
              scope="defaults", default="tell", help="restart works for a node at a provider; one on site can only be told about"),
-        dict(path=("recovery", "node", "after"), type="int", label="After (min)", scope="defaults", default=60,
-             help="How long a node must be gone before that happens"),
-        dict(path=("recovery", "unlock"), type="bool", label="Remote unlock", scope="defaults", default=True,
-             help="On: the control node unlocks it after a restart (Tang forward or LUKS password). Off: Unlock disk."),
+        dict(path=("recovery", "node", "after"), type="int", label="Node delay (min)", scope="defaults", default=60,
+             help="How long a node must be unreachable before that happens"),
+        dict(path=("recovery", "unlock"), type="bool", label="Control node unlock", scope="defaults", default=True,
+             help="On: the control node unlocks a machine after a restart (Tang port forward or LUKS password). Off: Unlock disk."),
         dict(path=("recovery", "old_data_days"), type="int", label="Moved app data (d)", scope="defaults", default=30,
              help="Days a moved app's old data stays on the machine it left before the control node removes it; 0 keeps it."),
     ]),
-    ("NBDE", [
-        dict(path=("unlock", "rings"), type="list", label="Clevis binding", default=[],
-             help="The Tang servers its disk is bound to, by name, space separated: they unlock it at boot. "
-                  "Empty: its LUKS password or Unlock disk unlocks it",
+    # Disk unlock is the place; Network unlock (NBDE, Network-bound disk encryption: Clevis and Tang) is the automatic
+    # method (the outside review of 20 Dec 2026). The fleet keys keep their words (unlock.rings, .switch, .leash …):
+    # docs/words.md lists them. `labels`: an option's word for people; the value in the fleet file stays. `group`: a
+    # heading of its own inside the section.
+    ("Disk unlock", [
+        dict(path=("unlock", "opens"), type="enum", label="At boot", options=["by-itself", "by-a-person"],
+             labels={"by-itself": "Automatic", "by-a-person": "Manual"}, default="by-itself",
+             help="Automatic: Network unlock (NBDE) by its Tang servers. Manual: LUKS password or Unlock disk. Needs an apply.",
+             doc="docs/design/unlock.md"),
+        dict(path=("unlock", "rings"), type="list", label="Tang servers", default=[],
+             help="Its Clevis binding: the Tang servers that unlock its disk at boot, by name, space separated. "
+                  "None: its LUKS password or Unlock disk",
              doc="docs/security.md"),
-        dict(path=("unlock", "switch"), type="string", label="Switch Tang server", default="",
-             help="Own Tang server on another machine: per-machine NBDE switch and unlock window.",
-             doc="docs/design/unlock.md"),
-        dict(path=("unlock", "opens"), type="enum", label="Automated unlocking", options=["by-itself", "by-a-person"],
-             default="by-itself",
-             help="by-itself: Tang unlocks at boot. by-a-person: LUKS password or Unlock disk. Needs an apply.",
-             doc="docs/design/unlock.md"),
-        dict(path=("unlock", "window"), type="int", label="Unlock window (minutes)", default=5,
-             help="Unlock window length. Without a switch Tang server it needs initramfs SSH."),
-        dict(path=("unlock", "threshold"), type="int", label="Threshold", default=1,
-             help="How many of its Tang servers must answer: 1, any one; 2, two of them"),
+        dict(path=("unlock", "threshold"), type="int", label="Required responses", default=1,
+             help="How many of its Tang servers must answer (Clevis's threshold): 1, any one; 2, two of them"),
         dict(path=("unlock", "via"), type="map", label="Tang URLs", default={},
              help="One line per Tang server that is not on its LAN, like away=http://10.8.0.1:7501 (a machine at another site)"),
-        dict(path=("unlock", "ssh"), type="bool", label="Initramfs SSH", default=False,
-             help="Dropbear in the initramfs for Unlock disk and Kiwi. CoreOS and uCore: from the next reboot."),
-        dict(path=("unlock", "ssh_from"), type="list", label="…only from", default=[],
-             help="Addresses or networks, space separated. CoreOS only: Debian's SSH server at boot has no such limit"),
-        dict(path=("unlock", "control"), type="list", label="Store Tang servers", default=[],
-             help="Tang servers that open the control node's store at boot. Login still needs the password. Empty: opened at first login."),
-        dict(path=("unlock", "control_threshold"), type="int", label="…threshold", default=1,
+        dict(path=("unlock", "switch"), type="string", label="Dedicated Tang server", default="",
+             help="A Tang server for this machine alone, on another machine: its switch and its unlock window act on this one only.",
+             doc="docs/design/unlock.md"),
+        dict(path=("unlock", "window"), type="int", label="Unlock window (min)", default=5,
+             help="How long Network unlock stays on for one restart. Without a dedicated Tang server it needs Boot SSH."),
+        dict(path=("unlock", "ssh"), type="bool", label="Boot SSH", default=False,
+             help="Dropbear in the initramfs, for Unlock disk and Kiwi. CoreOS and uCore: from the next reboot."),
+        dict(path=("unlock", "ssh_from"), type="list", label="Allowed networks", default=[],
+             help="Boot SSH only from these addresses or networks, space separated. CoreOS only: Debian's has no such limit"),
+        dict(path=("unlock", "leash"), type="int", label="Reboot on Tang loss (min)", default=0,
+             help="Reboots into the locked state when its site's Tang servers are silent this long. 0: off; at least 5."),
+        dict(path=("unlock", "control"), type="list", label="Tang servers", group="Secret store", default=[],
+             help="Tang servers that open the control node's secret store at boot. Login still needs the password. None: opened at first login."),
+        dict(path=("unlock", "control_threshold"), type="int", label="Required responses", group="Secret store", default=1,
              help="How many of them must answer together: 1, any one of them"),
-        dict(path=("unlock", "leash"), type="int", label="Leash (minutes)", default=0,
-             help="Leash: reboots locked when its site's Tang servers are silent this long (min). 0: off; at least 5."),
     ]),
     ("Notifications", [
         dict(path=("notify", "mail", "to"), type="list", label="Mail to", scope="defaults", default=[],
              help="Who gets a mail when something has been wrong for a while, and when it is fine again. Several: with spaces"),
-        dict(path=("notify", "mail", "host"), type="string", label="Mail server", scope="defaults", default="",
+        dict(path=("notify", "mail", "host"), type="string", label="SMTP server", scope="defaults", default="",
              help="The server that sends your mail (SMTP), like smtp.example.org: your mail provider names it"),
-        dict(path=("notify", "mail", "user"), type="string", label="…its user name", scope="defaults", default="",
+        dict(path=("notify", "mail", "user"), type="string", label="SMTP user", scope="defaults", default="",
              help="What you log in to that server with, often your mail address. Empty: it takes mail without a login"),
-        dict(path=("notify", "mail", "password"), type="secret", label="…its password", scope="defaults", default="",
+        dict(path=("notify", "mail", "password"), type="secret", label="SMTP password", scope="defaults", default="",
              help="Many providers want a password made for one app, not your own"),
-        dict(path=("notify", "mail", "from"), type="string", label="…sent as", scope="defaults", default="",
+        dict(path=("notify", "mail", "from"), type="string", label="Sender", scope="defaults", default="",
              help="The sender's address. Empty: the user name"),
-        dict(path=("notify", "mail", "tls"), type="enum", label="…encryption", options=["starttls", "tls", "none"],
+        dict(path=("notify", "mail", "tls"), type="enum", label="SMTP encryption", options=["starttls", "tls", "none"],
              scope="defaults", default="starttls", help="starttls (port 587) is what most servers want; tls is port 465"),
-        dict(path=("notify", "mail", "port"), type="int", label="…port", scope="defaults", default=0,
+        dict(path=("notify", "mail", "port"), type="int", label="SMTP port", scope="defaults", default=0,
              help="0: the usual one for the encryption"),
-        dict(path=("notify", "ntfy", "url"), type="string", label="Push message (ntfy)", scope="defaults", default="",
+        dict(path=("notify", "ntfy", "url"), type="string", label="ntfy topic", scope="defaults", default="",
              help="A topic of ntfy, like https://ntfy.sh/a-name-only-you-know: the ntfy app on your phone shows what is sent there"),
-        dict(path=("notify", "ntfy", "token"), type="secret", label="…its access token", scope="defaults", default="",
+        dict(path=("notify", "ntfy", "token"), type="secret", label="ntfy token", scope="defaults", default="",
              help="Only when the topic is protected"),
         dict(path=("notify", "webhook", "url"), type="string", label="Webhook", scope="defaults", default="",
              help="An address that takes the message as JSON (title, text, level, network): an SMS gateway, a chat room"),
@@ -174,7 +178,7 @@ BASE_GROUPS = [
         dict(path=("notify", "after"), type="int", label="Alert after (min)", scope="defaults", default=10,
              help="How long something must be wrong before a notification goes out. A restart for an update is shorter"),
         dict(path=("notify", "team", "mail"), type="list", label="Alert mail", scope="defaults", default=[],
-             help="Extra incident recipients, space separated. Via the mail server above."),
+             help="Extra incident recipients, space separated. Via the SMTP server above."),
         dict(path=("notify", "team", "ntfy"), type="string", label="Alert ntfy", scope="defaults", default="",
              help="A topic of ntfy for that team"),
     ]),
@@ -215,7 +219,7 @@ BASE_GROUPS = [
         dict(path=("debian", "mirror"), type="string", label="Mirror", default="deb.debian.org", help="Where packages come from; deb.debian.org picks a near one"),
         dict(path=("debian", "partitioning"), type="enum", label="Partitioning", options=["regular", "lvm", "crypto"],
              default="lvm", help="lvm: volumes that can grow later. regular: plain partitions. crypto: LVM inside LUKS, as Encrypt does"),
-        dict(path=("debian", "encrypt"), type="bool", label="LUKS encryption", default=False, help="LUKS with a one-time password, replaced at first apply; unlocked by Tang (NBDE) or password."),
+        dict(path=("debian", "encrypt"), type="bool", label="LUKS encryption", default=False, help="LUKS with a one-time password, replaced at first apply; unlocked by its Tang servers (NBDE) or its LUKS password."),
         dict(path=("debian", "passphrase"), type="secret", label="LUKS password", default="", help="Empty: a one-time LUKS password from the network, replaced at the first apply. Set: this LUKS password stays"),
         dict(path=("debian", "packages"), type="list", label="Extra packages", default=[], help="Space separated"),
         dict(path=("debian", "proxy"), type="string", label="APT proxy", default="", help="An HTTP proxy for the installer's downloads, e.g. http://192.168.1.5:3142. Empty: none"),
@@ -291,7 +295,7 @@ def from_text(ftype, text):
 # the document
 # ---------------------------------------------------------------------------
 class Kept(str):
-    """A value kept on a machine where it equals the inherited one (Doc.set): its updates.time typed as Defaults have
+    """A value kept on a machine where it equals the inherited one (Doc.set): its updates.time typed as Network settings have
     it on a machine whose maintenance window would else move after its Tang servers' machines' (windows.py; backlog
     99). Every other value equal to the inherited one still means "inherit"."""
 
@@ -412,7 +416,8 @@ def _field(doc, host, path, spec, default):
     secret = ftype == "secret"
     cur, inh = doc.get(host, path), doc.inherited(host, path, default)
     return {"path": list(path), "name": ".".join(path), "type": ftype, "label": spec["label"], "help": spec.get("help", ""),
-            "options": _options(spec.get("options") or []), "placeholder": spec.get("placeholder", ""),
+            "options": _options(spec.get("options") or [], spec.get("labels")), "placeholder": spec.get("placeholder", ""),
+            "group": spec.get("group", ""),
             "value": None if secret else cur, "inherited": None if secret else inh, "secret": secret,
             "set": cur is not None, "inherited_set": bool(inh), "more": False,
             "default": None if secret else default, "doc": spec.get("doc", "")}
@@ -511,7 +516,7 @@ def _role_groups(doc, host, role, mods):
         on = _resolve(wanted, needs)
         kind = role.get("node_type") or "node"
         offered = [m for m in mods if kind in (mods[m].get("node_types") or [kind]) or m in on]
-        main.append({"path": [name, "modules"], "name": "%s.modules" % name, "type": "modules", "label": "Its apps",
+        main.append({"path": [name, "modules"], "name": "%s.modules" % name, "type": "modules", "label": "Apps",
                      "help": "What runs on it. An app that another one needs comes along by itself.",
                      "options": [{"value": m, "label": mods[m]["title"], "help": mods[m].get("description", ""),
                                   "on": m in on, "needs": needs.get(m) or [],
@@ -531,7 +536,8 @@ def _role_groups(doc, host, role, mods):
                       for st in mods[m]["settings"]]
             if host is not None and kind == "node":
                 fields = _open_fields(doc, host, name, m, mods[m]) + fields
-            out.append({"id": "mod:" + m, "title": mods[m]["title"], "help": mods[m].get("description", ""), "kind": "module",
+            out.append({"id": "mod:" + m, "title": mods[m]["title"], "help": mods[m].get("description", ""),
+                        "line": mods[m].get("summary") or "", "kind": "module",
                         "advanced": True, "fields": fields, "off": m not in on, "module": m})
     by_group = {}
     for st in role["settings"]:
@@ -552,7 +558,7 @@ def _role_groups(doc, host, role, mods):
 def groups(schema, targets, data, host=None, fleet_dir=None):
     """What a settings form needs for one machine (its host name) or for the defaults (None):
     the groups in the order a page shows them, the everyday ones first. Each group: id, title,
-    help, kind (base, role or module), advanced, fields. Each field: path, name (the path with
+    help (a module's `line`: the same in a few words), kind (base, role or module), advanced, fields. Each field: path, name (the path with
     dots), type, label, help, options, value (what is set here, or None), inherited (what
     counts when nothing is set here), secret."""
     doc = data if isinstance(data, Doc) else Doc(data)
@@ -594,7 +600,7 @@ def groups(schema, targets, data, host=None, fleet_dir=None):
         for g in out:
             for f in g["fields"]:
                 if e and tuple(f["path"]) == ("updates", "time"):
-                    # would its window move without a time of its own? Then the time Defaults have, typed here, is kept
+                    # would its window move without a time of its own? Then the time Network settings have, typed here, is kept
                     # (changes(): Kept), and one kept so says it
                     free = windows.without_own_time(doc.data, host, fleet_dir) if f["set"] else e
                     f["moves"] = bool(free and free["after"])
@@ -719,7 +725,7 @@ def changes(found, posted):
         if same:                    # left alone, also where the file says what it would inherit anyway
             continue
         if new is not None and new == f["inherited"] and f.get("moves"):
-            new = Kept(new)         # Defaults' time on a machine whose window would else move: kept (a choice of its own)
+            new = Kept(new)         # the network's time on a machine whose window would else move: kept (a choice of its own)
         elif new is not None and new == f["inherited"]:
             new = None              # the inherited value itself: no override
         if new is not None or f["value"] is not None:

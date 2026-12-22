@@ -132,6 +132,7 @@ class TestOlderKindOnThePage(OlderKindBase):
         self.assertEqual(sorted(config.Fleet.load(os.path.join(folder, "fleet.yaml")).hosts), ["a"])
         said = json.dumps(c.audit_tail(20))
         self.assertIn("of the older kind", said)
+        self.assertIn("every controller is an admin", said)             # (roles were never on in this network backup)
         self.assertIn("1 of its files have no place on a control node", said)      # notes/router.txt
         for secret in (PASSPHRASE, NEW, recovery, "not the passphrase"):
             self.assertNotIn(secret, said)

@@ -2433,7 +2433,9 @@ def _cut(name, start, end, keep_start=True):
 # a network restored from a network backup that has not reached the machines yet (Control.restored): said first
 RESTORED_BANNER = ("{% if restored is not none %}<div class=\"banner warn\"><strong>Restored from a network backup.</strong> The machines keep "
                    "what they run until the restored network is published: a network backup can be older than they are. "
-                   "Check first whether an app was moved or a machine was added since that network backup.<form method=\"post\" "
+                   "Check first whether an app was moved or a machine was added since that network backup."
+                   "{% if roles_off %} <strong>Roles are off in it: every controller is an admin.</strong> They are turned on under Controllers.{% endif %}"
+                   "<form method=\"post\" "
                    "action=\"/restored/publish\" onsubmit=\"return confirm('Publish the restored network? Every machine then "
                    "follows it, as after a change.')\" style=\"margin-top:8px\">{{ tok }}<button class=\"primary\">Publish the "
                    "restored network</button></form></div>{% endif %}")
@@ -8687,7 +8689,7 @@ def make_app(control: Control):
         narrow = picture(ms, len(devs), 1, (info or {}).get("linked"))
         common = dict(machines=ms, tok=tok, gone=control.gone(), leftover=control.leftover_places(), silent=silent, now=time.time(),
                       emergencies=[], changed=changed, looking=control.looking, looked=st.get("time"), alone=alone(),
-                      restored=control.restored())
+                      restored=control.restored(), roles_off=control.restored() is not None and not control.roles_on())
         # (changes not applied yet: Home's own group now, for Kiwi too; not twice)
         slots = {"notices": lambda _p: markupsafe.Markup(env.get_template("notices.html").render(**dict(common, changed=[], shared_home=True))),
                  "next": lambda _p: markupsafe.Markup(env.get_template("steps.html").render(**common)),

@@ -172,10 +172,14 @@ def join_mac(code, *parts):
 
 
 FIRST_RESERVED = ("control", "recovery", "desktop")      # the store's own ways: no controller is called so
+OWN_USERS = ("admin", "control", "recovery", "scim", "starter", "?")     # who the audit log names that is no controller
 
 
 # the account that is logged in at a shared controller, as it says with a request (web.py, bearer): for that request only
 SAID_PERSON = contextvars.ContextVar("said_person", default="")
+# (user, person): what `user` does in this block is done for `person`, whoever that controller is now (an offboarding's
+# removals and jobs: they come from the control node's loop, hours after the person who began it asked)
+DONE_FOR = contextvars.ContextVar("done_for", default=None)
 PERSON = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 
 
@@ -476,12 +480,15 @@ class Control:
         self._hoster = {}                     # the first run: a sign-in at a hoster, by its handle (hoster_start)
         self._sums = {}                       # install media's SHA-256 by path, with the size and time they were taken at
         self._ended = {}                      # account:<name> -> since when none of its logins counts (sessions_end)
+        self._stays = None                    # when the login began that changed the network password last: it stays
         self._live = {}                       # account:<name> -> its login's last use (admins_tick looks at these)
         self._admins_looked = 0
         self._accounts_kept = {}              # the Accounts page's reads: argv -> (until, answer); "down" -> (until, error)
         self._play_last = {}                  # the game page: (machine, container) -> when it was last clicked
         self._play_conf = (0, None)           # the accounts' OpenID configuration, as last asked: (until, conf)
-        self.offboard_lock = threading.RLock()  # an offboarding's steps, one at a time (offboard.py)
+        self.offboard_lock = threading.RLock()  # an offboarding's record, read and written in one piece (offboard.py)
+        self.offboard_work = threading.Lock()   # its removals and jobs, one at a time: a machine's job may hold them up
+        self._barred = None                   # (controllers, accounts) of who is being offboarded: refused (barred)
         self._audit_lock = threading.Lock()   # a line written, or the old ones dropped: one at a time
         self._audit_looked = -1e9             # when the audit log was last looked through for old lines
         self._held_out = {}                   # address -> until when it may not send the setup code (lock_out)
@@ -1471,9 +1478,10 @@ class Control:
         except (KiwiError, OSError, ValueError) as e:
             util.warn("the key for fetching the network backup was not made: %s" % e)
 
-    def change_password(self, old, new, user="admin"):
+    def change_password(self, old, new, user="admin", keep=None):
         """A new password for the page. The old one's key leaves the store: it opens nothing
-        any more, not even an older copy of the disk's files made after this."""
+        any more, not even an older copy of the disk's files made after this. The logins made with the old one
+        end; `keep`: the session token of who changes it, which stays."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         if storemod.public_of(self._password_key(old)) != self._control_key():
@@ -1482,6 +1490,8 @@ class Control:
             self.set_password(new)
             self._identity = self._password_key(new)
             self._for_the_keys_now()
+        self._ended["admin"] = int(self.clock())        # whoever is logged in with the old one: no longer
+        self._stays = (self._parts(keep) or (None, None))[1] if keep else None
         self.audit(user, "changed the control password")
         self.arm_auto()                     # the ring held the old password's key
 
@@ -1509,6 +1519,7 @@ class Control:
             self.set_password(new)
             self._identity = self._password_key(new)
             self._for_the_keys_now()
+        self._ended["admin"], self._stays = int(self.clock()), None     # (as change_password: the old password's logins end)
         self.audit("admin", "the recovery key set a new control password", address=address)
         self.arm_auto()
         return self.login(new, address)
@@ -1782,14 +1793,19 @@ class Control:
             self.audit(user, "deleted the secret store as it was before the rekey to hybrid keys")
         return gone
 
+    def rotation_state(self):
+        """What the rotations keep (rotate.py, secrets/rotation.json): what is under way and since when, when each was
+        last finished and when that one had begun. {} without one."""
+        try:
+            state = json.loads(util.read_text(os.path.join(self.fleet_dir, "secrets", "rotation.json")))
+        except (OSError, ValueError):
+            return {}
+        return state if isinstance(state, dict) else {}
+
     def rotation(self):
         """Machines still on the old SSH keys (pending) or the old seed (seed_pending), and when
         each was last replaced."""
-        path = os.path.join(self.fleet_dir, "secrets", "rotation.json")
-        try:
-            state = json.loads(util.read_text(path))
-        except (OSError, ValueError):
-            state = {}
+        state = self.rotation_state()
         names = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or []]
 
         def waits(what):
@@ -2340,7 +2356,8 @@ class Control:
         self._note_copy_login(password)
         self.audit(who, "login", address=address)
         threading.Thread(target=self.arm_auto, daemon=True).start()     # the ring, if one is named
-        return self._token("admin", int(now))
+        # (in the second the password changed: after it, or this login would have ended with the old one's)
+        return self._token("admin", max(int(now), self._ended.get("admin", -1) + 1))
 
     def open_store(self, password, who, address="?"):
         """The secret store opened with the page's password by a controller (Kiwi: POST /api/store/open), with the
@@ -2395,7 +2412,9 @@ class Control:
 
     def _has_ended(self, got):
         since = self._ended.get(got[0])
-        return since is not None and (got[1] is None or got[1] <= since)
+        if since is None or (got[0] == "admin" and got[1] is not None and got[1] == self._stays):
+            return False                # (the login of who changed the network password: change_password)
+        return got[1] is None or got[1] <= since
 
     def sessions_end(self, name, why=""):
         """An account that may not manage the network any more: its logins here end now (they were good for up to
@@ -2519,7 +2538,8 @@ class Control:
         for name, w in self._watch_load().items():
             if isinstance(w, dict) and pysecrets.compare_digest(str(w.get("sum") or ""), want):
                 k = keys.get(name)
-                if k is not None and pysecrets.compare_digest(hashlib.sha256(str(k).encode()).hexdigest(), str(w.get("key") or "")):
+                if k is not None and name not in self.barred()[0] and \
+                        pysecrets.compare_digest(hashlib.sha256(str(k).encode()).hexdigest(), str(w.get("key") or "")):
                     return name
                 return None
         return None
@@ -2624,6 +2644,12 @@ class Control:
                         "phone": bool((j.get("meta") or {}).get("bootstrap"))}
                        for j in self._joins.values() if j["expires"] >= now), key=lambda x: -x["made"])
 
+    def invite_id(self, link):
+        """The id of the invite in a link or QR code (`#join=CODE…`), as `invites_out` and `joining` give it; "" when it is
+        not out: with it the device that made a code finds the request that came with it."""
+        code = str(link or "").partition("#join=")[2].split("&")[0]
+        return (self._joins.get(hashlib.sha256(code.encode()).hexdigest()) or {}).get("id") or ""
+
     def withdraw_invite(self, invite_id, user="admin"):
         """An invite that is out, void now. A phone's one-time place on the VPN goes with it (sweep_phone_codes).
         KiwiError when there is no such invite."""
@@ -2641,6 +2667,16 @@ class Control:
         """The invites this user or controller made that are still out: void."""
         for j in [j for j in self._joins.values() if j.get("by") == who]:
             self.withdraw_invite(j["id"], "control")
+
+    def barred(self):
+        """(controllers, accounts) of the people who are being offboarded (offboard.py): refused from the moment it began.
+        A controller's key leaves the store only after the job that runs, and the accounts may not answer: neither may
+        keep them in meanwhile. Kept in memory (every request of a controller asks); offboard.py sets it with each write."""
+        if self._barred is None:
+            with self.offboard_lock:
+                if self._barred is None:
+                    self._barred = self.offboarding().barred()
+        return self._barred
 
     JOIN_BACKOFF = 900      # the longest a source of wrong codes waits before its next try is looked at
 
@@ -2682,9 +2718,24 @@ class Control:
         return got if isinstance(got, dict) else {}
 
     def person_of(self, controller):
-        """The account behind what a controller does now, or ""."""
+        """The account behind what a controller does now, or "". Never for the page's own users (the network password's
+        login is "admin": a controller of that name would lend it its person)."""
+        said = DONE_FOR.get()
+        if said and said[0] == controller:
+            return said[1]
+        if controller in OWN_USERS or str(controller).startswith("account:"):
+            return ""
         person = self.controller_persons().get(controller) or ""
         return SAID_PERSON.get() if person == self.SHARED else "" if person == self.NOBODY else person
+
+    @contextlib.contextmanager
+    def done_for(self, user, person):
+        """What `user` does in this block is done for `person` ("": nobody), in the audit log and in the jobs it starts."""
+        token = DONE_FOR.set((user, person or ""))
+        try:
+            yield
+        finally:
+            DONE_FOR.reset(token)
 
     def offboarding(self):
         """A person who managed the network leaves (offboard.py)."""
@@ -2694,10 +2745,11 @@ class Control:
     def set_person(self, controller, person, user="admin"):
         """Whose a controller is, from now on: what the audit log has of it before stays as it was."""
         person = str(person or "").strip().lower()
-        if controller not in dict(self.controllers()) or controller in ("control", "recovery"):
+        if controller not in dict(self.controllers()) or controller in OWN_USERS:
             raise util.NamedError("no-such-controller", "no such controller: %s" % controller)
         if person not in ("", self.SHARED, self.NOBODY) and not PERSON.fullmatch(person):
             raise KiwiError("a person is an account's name")
+        who = self.person_of(user)          # (before the write: a controller that changes its own person did it as the old one)
         with self.lock:
             persons = self.controller_persons()
             if persons.get(controller, "") == person:
@@ -2707,7 +2759,7 @@ class Control:
                 persons[controller] = person
             util.write_text(self._persons_file(), json.dumps(persons, sort_keys=True) + "\n", 0o600)
         self.audit(user, "%s: %s" % (controller, {"": "person not set", self.SHARED: "shared, by the account logged in",
-                                                  self.NOBODY: "nobody's"}.get(person, "%s's" % person)))
+                                                  self.NOBODY: "nobody's"}.get(person, "%s's" % person)), person=who)
 
     def join(self, code, name, key, address="?", client=""):
         """A computer joins with an invite. The invite is the owner's yes: it was made on the
@@ -2756,7 +2808,7 @@ class Control:
             return self._join_wait({"invite": invite.get("id"), "expires": invite["expires"], "meta": meta}, h, name, key,
                                    address, client)
         base, n = name, 2
-        while name in taken:
+        while name in taken or name in OWN_USERS:      # (admin: the page's login in the audit log; it gets a number too)
             name, n = "%s-%d" % (base, n), n + 1
         self._joins.pop(hit, None)              # used
         self._join_tries.pop(address, None)
@@ -2777,12 +2829,13 @@ class Control:
         meta}, or the waiting request whose code this is again (`same`: all of those)."""
         if key in dict(self.controllers()).values() or any(w["key"] == key for w in self._waiting.values()):
             return None
-        taken = set(dict(self.controllers())) | set(self._waiting)
+        taken = set(dict(self.controllers())) | set(self._waiting) | set(OWN_USERS)
         base, n = name, 2
         while name in taken:
             name, n = "%s-%d" % (base, n), n + 1
         now = self.clock()
         fp = storemod.fingerprint(key)
+        self._refused.pop(name, None)           # (an earlier no to this name was another request's)
         self._waiting[name] = {"name": name, "key": key, "fingerprint": fp, "invite": first.get("invite"), "since": int(now),
                                "from": address, "again": bool(same), "code": code, "expires": first["expires"],
                                "meta": dict(first.get("meta") or {}), "client": client}
@@ -2797,8 +2850,7 @@ class Control:
         now = self.clock()
         for name, w in list(self._waiting.items()):
             if w["expires"] < now:
-                self._waiting.pop(name, None)
-                self._refused[name] = now + 900
+                self._waiting.pop(name, None)       # (then unknown to its device: nobody said no)
                 self.audit("control", "join request not answered", host=name, hosts=[name], fingerprint=w["fingerprint"])
         self._refused = {n: t for n, t in self._refused.items() if t >= now}
 
@@ -2808,7 +2860,7 @@ class Control:
         w = self._waiting.get(name or "")
         if w is not None:
             return "waits", w["fingerprint"]
-        if (name or "") in self._refused:
+        if (name or "") in self._refused and name not in dict(self.controllers()):
             return "refused", None
         return None
 
@@ -2884,7 +2936,7 @@ class Control:
         """A token only that controller can read: encrypted to its key. None when there is no
         such controller."""
         key = dict(self.controllers()).get(name)
-        if not key:
+        if not key or name in self.barred()[0]:
             return None
         return storemod.encrypt_to(key, self._controller_token(name).encode())
 
@@ -2900,7 +2952,7 @@ class Control:
         try:
             body = base64.urlsafe_b64decode((token or "") + "=" * (-len(token or "") % 4)).decode().rsplit("|", 1)[0]
             name, expires, _nonce = body.split("|")
-            good = int(expires) >= self.clock() and name in dict(self.controllers())
+            good = int(expires) >= self.clock() and name in dict(self.controllers()) and name not in self.barred()[0]
         except ValueError:                  # (no token of ours; binascii.Error and UnicodeDecodeError are ValueErrors)
             return None
         return name if good and hmac.compare_digest(self._controller_token(name, body), token) else None
@@ -4527,6 +4579,9 @@ class Control:
         """A session for an admin who signed in with their account (its group checked by the accounts): the audit log
         names them, account:<name>. Only while the store is open."""
         if self.locked() or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", person or ""):
+            return None
+        if person in self.barred()[1]:          # being offboarded: not while the accounts have not disabled it either
+            self.audit("account:" + person, "login refused: being offboarded", address=address)
             return None
         who = "account:" + person
         if self._ended.get(who) == int(self.clock()):       # (put back within the second its logins ended)
@@ -8102,7 +8157,7 @@ class Control:
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: who may still manage the network: %s" % e)
                 try:                            # who is being offboarded: the next rotation
-                    self.offboarding().tick()
+                    self.offboarding().tick(wait=False)     # (busy with a removal: its next look)
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the offboarding under way: %s" % e)
                 try:                            # first-run's admin account, once the Accounts app is set up

@@ -661,10 +661,11 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/devices/{name}/seen` | when the device last shook hands with each master's VPN server: `{name, seen, masters}`, seconds since the epoch, `0` not yet (`null` for a master that did not answer); asked again at most every 10 s. The last step of adding a smartphone shows it live |
 | `PUT /api/devices/{name}` | `{split}`: a split tunnel (only the network through the device's VPN) or a full tunnel (everything), as *Change* in the Devices area; `{group}`: its VPN group, as *VPN group…*, *Move* (an address in that group's subnet, the same key, the tunnel as it was). Both given: the group first. Gives the same as `GET`; a device that is not there gives 404, anything else wrong 400 |
 | `DELETE /api/devices/{name}` | takes a device off the VPN (a lost phone); the master forgets its public key at once |
+| `POST /api/invite` | makes a controller invite: `{link, id}`, `id` as `GET /api/invites` lists it |
 | `GET /api/invites` | the controller invites that are out: `{invites: [{id, for, by, made, expires, phone}]}`, never a code; `phone`: a phone's QR code with its one-time VPN key |
 | `DELETE /api/invites/{id}` | revokes one, as *Revoke* on Controllers |
 | `GET /api/add` | what *Add smartphone or PC* offers: `kinds` (phone, pc), `pc_ways` (desktop, managed, vpn), `groups` (`name`, `says`: what the group may reach in the words of *Access rules*, `admin`: it reaches the admin services, `default`), `default_group`, and `vpn` (the network has a master) |
-| `POST /api/add` | adds a phone or computer, as the page's flow: `{kind, name, group, manage, traffic, vpn}` with `kind` one of `phone`, `vpn` (a PC with only its VPN), `desktop`, `managed`; `manage: true` makes it a controller; `traffic` is `everything` (full tunnel) or `network` (split tunnel), and left out each kind's own (a desktop a split tunnel, the others a full tunnel). A phone with `manage: true` gives `{link, app_link, qr, until, vpn}`: its one QR code, and the same as a `kiwi://` link ([phone-vpn.md](design/phone-vpn.md#one-qr-code)). The first one can answer 400 with the reason that the masters take the group `kiwi-join` first. `phone` and `vpn` give `{config, qr, dns_search}` (the private key inside, shown this once); `desktop` and `managed` give `{join_code}`, the enrolment code; `manage: true` on `vpn` or `desktop` adds `{invite, invite_qr}`, the controller invite. `manage` needs a group that reaches the admin services (400 with the reason); a name that is taken gives 409 |
+| `POST /api/add` | adds a phone or computer, as the page's flow: `{kind, name, group, manage, traffic, vpn}` with `kind` one of `phone`, `vpn` (a PC with only its VPN), `desktop`, `managed`; `manage: true` makes it a controller; `traffic` is `everything` (full tunnel) or `network` (split tunnel), and left out each kind's own (a desktop a split tunnel, the others a full tunnel). A phone with `manage: true` gives `{link, app_link, qr, until, vpn}`: its one QR code, and the same as a `kiwi://` link ([phone-vpn.md](design/phone-vpn.md#one-qr-code)). The first one can answer 400 with the reason that the masters take the group `kiwi-join` first. `phone` and `vpn` give `{config, qr, dns_search}` (the private key inside, shown this once); `desktop` and `managed` give `{join_code}`, the enrolment code; `manage: true` on `vpn` or `desktop` adds `{invite, invite_qr}`, the controller invite. An answer with an invite has its `id`, as `GET /api/invites` lists it. `manage` needs a group that reaches the admin services (400 with the reason); a name that is taken gives 409 |
 | `GET /api/settings?host=NAME` | the settings form of a machine, or without `host` of *Defaults*: its groups and fields as the page shows them (`name`, `type`, `label`, `value`, `inherited`, `set`, `options`, `help`); a secret field says only whether it is set |
 | `POST /api/settings` | `{host, values: {field: value}, clear: [secret fields], apply}` gives `{saved, job}`: the same checks as the page, only what changed is written, `""` puts a field back to the defaults, a module list is a list of names; with `apply: true` the machines the change reaches are applied as a job. A wrong value gives 400 with `wrong: {field: why}` |
 | `POST /api/watch` | a watch token for the controller asking (`{token}`, shown once): it reads `GET /api/watch` and nothing else, so an app can keep it outside its lock. One per controller; it ends when the controller is removed or its key changes, and with `DELETE /api/watch` |
@@ -861,31 +862,47 @@ For somebody who managed the network and leaves. In Accounts, at the person: ⋮
 **Offboard…** (Kiwi Server has the same page). It lists what ends, what is rotated and
 what is left to do by hand; nothing happens before **Offboard…** at its end.
 
-1. **Access** ends at once: the account is disabled and no longer an admin, its logins at
-   the control page end, its controllers and their VPN devices are removed, and the
-   controller invites it made are void. A controller counts as theirs when it was set under
-   Controllers, *Person…*. The person's files stay: see
+1. **Access** ends at once: the account's logins at the control page end and it cannot log
+   in there again, and the control node refuses its controllers from that moment, also
+   while a job runs. Then the account is disabled and no longer an admin, its controllers
+   and their VPN devices are removed, and the controller invites it made are void. A
+   controller's key leaves the secret store after the job that runs; until then its row
+   says *waiting*. A controller counts as theirs when it was set under Controllers,
+   *Person…*. The page lists the controllers without a person, so that you can set whose
+   they are first. The person's files stay: see
    [Erase a person everywhere](#erase-a-person-everywhere).
 2. **Rotate** renews what they could know, as jobs of the control node, one after the
    other. A restart of the control node does not stop them. What is switched on beforehand:
-   - They had a controller, or downloaded a network backup: everything. That is the SSH
-     keys, the service secrets, the Tang keys, the LUKS passwords, the CA certificate and
-     the masters' WireGuard keys.
+   - They had a controller, worked at a shared one, or downloaded a network backup:
+     everything. That is the SSH keys, the service secrets, the Tang keys, the LUKS
+     passwords, the CA certificate and the masters' WireGuard keys.
    - They had only a login at the control page: what the audit log says was shown to them,
      such as the LUKS password of one machine.
+
+   A rotation counts when it began after the offboarding did and is finished. One that
+   was under way before is finished first, and then done again: its keys were made while
+   the person could still read them. The CA certificate and a master's WireGuard key take
+   a day or longer, because every machine has to take the new one first. Their rows say
+   *under way* until then, with **Rotate keys** for who they wait for.
 3. **By hand** lists what the control node cannot change: SSH keys added to the settings,
-   the network password, an app's own admin login that was shown to them, the hosting
-   provider's API token, and shared controllers, which keep their data. **Done** ticks one
-   off.
+   the network password, the apps' own admin logins, VPN devices the person added (with
+   **Remove…**), install media and a rescue password they fetched, a login that was shown
+   to them, the hosting provider's API token, and shared controllers, which keep their
+   data. **Done** ticks one off.
 
 While it is under way, Accounts has a row for it with how much is done. A rotation that
-failed has **Retry**. The audit log records the beginning, each step and the end.
+failed, or whose job you stopped, has **Retry** and **Job**. The audit log records the
+beginning, each step and the end, and names the person who began it for every step.
+Nobody offboards themselves, and nobody changes a line of their own offboarding.
 
 `kiwi-server control offboard <fleet> NAME` lists the same; `--yes` starts it, with
 `--only ssh,luks` for some of the rotations.
 
 An app may keep somebody logged in until its own session ends. Remove their sessions in
 the app if it has to be at once.
+
+Changing the network password (Controllers, *Change the password*) ends every login that
+was made with the old one. Whoever changed it stays logged in.
 
 ## Erase a person everywhere
 
@@ -1027,7 +1044,7 @@ Server follows it: it refreshes at once instead of once a minute.
 The machine agent of every machine reports to the control node once a minute. The control
 node's answer can carry a job for it: restart, start or stop one of the machine's own containers, run
 its OS update now, or restart now what waits for its maintenance window (`held`, the page's
-*Now*). Nothing else: no command, and no container outside the machine's Compose projects.
+*Restart now*). Nothing else: no command, and no container outside the machine's Compose projects.
 The job is signed with the machine's own signing key, which only the machine and the control
 node have; the machine agent runs a job once, refuses one older than fifteen minutes, and says
 what came of it with its next report. So a machine is told without a login, also where no SSH
@@ -1107,15 +1124,15 @@ it is back.
 |---|---|
 | needs no app to restart: a name, an address, a certificate | at once |
 | a person made to that machine's own settings | at once, restarts too |
-| restarts an app as an effect of something else: another machine's change, a certificate issued anew | in the machine's maintenance window, or at once with *Now* |
+| restarts an app as an effect of something else: another machine's change, a certificate issued anew | in the machine's maintenance window, or at once with *Restart now* |
 | is the machine's first | at once |
 
 The machine's page says how it stands: it runs what the network says for it, it is fetching
-what changed, what restarts in its maintenance window (with *Now*), or what did not apply and
-why. The bundles carry the machine's whole role, not only its apps: a change to the machine's
-own operating system (its time zone, its users, its firewall, its update policy) runs its role
-from the bundles, and kiwi-stack and the machine agent itself come along with every release. A
-change to one app alone runs only its Compose project.
+what changed, what restarts in its maintenance window (with *Restart now*), or what did not
+apply and why. The bundles carry the machine's whole role, not only its apps: a change to the
+machine's own operating system (its time zone, its users, its firewall, its update policy) runs
+its role from the bundles, and kiwi-stack and the machine agent itself come along with every
+release. A change to one app alone runs only its Compose project.
 
 An apply that fails leaves the machine on what it ran before, and after three tries it waits
 for new bundles; *Try again* on its page has it try once more. Such a machine is not listed

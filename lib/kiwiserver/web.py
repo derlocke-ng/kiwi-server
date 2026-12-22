@@ -801,7 +801,7 @@ nodes, then your phone{% endif %}.</p>{% endif %}{% endblock %}""",
 <span class="badge {{ x.level }}">{{ x.words }}</span></a>{% endfor %}</div>
 {% if carries %}<p class="small" style="margin:-8px 0 0">{{ carries }}.</p>{% endif %}{% endif %}
 {#- what wants a look, as Kiwi Server's: one boxed list, a row each with its dot, what it is, and the buttons on the right -#}
-{% set heed = (gone or []) or (leftover or []) or silent or emergencies or changed or newer or (not shared_home and machines|selectattr("engine")|rejectattr("engine.state", "equalto", "current")|list) %}
+{% set heed = (gone or []) or (leftover or []) or silent or emergencies or changed or newer or (not shared_home and machines|selectattr("engine")|rejectattr("engine.state", "in", ["current", "held"])|list) %}
 {% if emergencies %}<span id="emergencies"></span>{% endif %}{% if heed %}<div class="list">
 {% for e in gone %}<div class="row"><span class="dot {{ "warn" if e.kind in ["waiting", "restarted", "unlocked"] else "bad" }}"></span>
 <span class="rt">{{ e.host }}<small>{{ e.text }}.</small>
@@ -832,9 +832,9 @@ did not take it off ({{ x.said }}).{{ info("It is tried again by itself, later e
 <small>{{ newer|join(", ") }}: a network update brings them.</small></span>
 <form class="ra" method="post" action="/run" onsubmit="return confirm('Update the network now? This takes a while; apps that changed restart for a moment.')">{{ tok }}
 <input type="hidden" name="action" value="update"><button>Update network</button></form></div>{% endif %}
-{% for m in machines if m.engine and m.engine.state != "current" and not shared_home %}<div class="row"><span class="dot {{ "bad" if m.engine.state == "failed" else "warn" }}"></span>
+{% for m in machines if m.engine and m.engine.state not in ["current", "held"] and not shared_home %}<div class="row"><span class="dot {{ "bad" if m.engine.state == "failed" else "" }}"></span>
 <span class="rt">{{ m.name }}<small>{{ engine_words(m.engine) }}</small></span>
-<span class="ra">{% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now" onsubmit="return confirm('Restart {{ m.engine.held|join(", ") }} on {{ m.name }} now?')">{{ tok }}<button class="primary">Now</button></form>{% else %}{% if m.engine.state == "failed" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/again">{{ tok }}<button>Try again</button></form>{% endif %}<a class="btn" href="/hosts/{{ m.name }}">Open</a>{% endif %}</span></div>{% endfor %}
+<span class="ra">{% if m.engine.state == "failed" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/again">{{ tok }}<button>Try again</button></form>{% endif %}<a class="btn" href="/hosts/{{ m.name }}">Open</a></span></div>{% endfor %}
 </div>{% endif %}
 {% set todo = machines|selectattr("problems")|list %}{% if todo %}<h2>Problems</h2><div class="list">
 {% for m in todo %}{% for p in m.problems %}<div class="row"><span class="dot {{ p.level }}"></span>
@@ -1193,8 +1193,8 @@ control node remembers that address.</span></p>
 <span>{{ kind(m.role, m.standby_of) }}{% for t in m.tags %} · {{ t }}{% endfor %}{% if m.facts.os %} · {{ m.facts.os }}{% endif %}</span></p>
 {% if chips %}<div class="chips">{% for c in chips %}<span class="chip {{ c.level }}">{{ c.text }}</span>{% endfor %}</div>{% endif %}{% endif %}
 {% if m.waiting %}<p class="banner warn">An apply did not reach this machine. It gets it by itself as soon as it answers again; nothing to do here.</p>{% endif %}
-{% if m.engine %}<p class="banner {{ "bad" if m.engine.state == "failed" else "warn" if m.engine.state != "current" else "" }}">{{ engine_words(m.engine) }}
-{% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now">{{ tok }}<button>Now</button></form>{% endif %}
+{% if m.engine and not (ui_hero and (m.engine.state == "held" or tab == "overview" and m.engine.state != "current")) %}<p class="banner {{ "bad" if m.engine.state == "failed" else "" }}">{{ engine_words(m.engine) }}
+{% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now">{{ tok }}<button>Restart now</button></form>{% endif %}
 {% if m.engine.state == "failed" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/again">{{ tok }}<button>Try again</button></form>{% endif %}</p>{% endif %}
 {% if ui_tabs %}{{ ui_tabs }}{% else %}{% from "tabs.html" import machine_tabs %}{{ machine_tabs(m.name, tab) }}{% endif %}
 {% if tab == "overview" and ui_body %}<div class="adw-col adw-ov">{{ ui_body|replace("<!--kiwi:details-->", overview_details())|replace("<!--kiwi:extras-->", overview_extras())|replace("<!--kiwi:next-step-->", overview_step()) }}</div>
@@ -7087,9 +7087,9 @@ def make_app(control: Control):
         return shared_place(request, "/accounts", uimod.offboard_place(v), said=said)
 
     def offboard_begin(name, chosen, who):
-        """Their access now; the first rotation starts with the look right after it (offboard.py)."""
+        """Their access now; the keys out of the store and the first rotation with the look right after it (offboard.py)."""
         control.offboarding().begin(name, chosen, who)
-        control.offboarding().tick()
+        control.offboarding().soon()
 
     @app.get("/accounts/offboard/{name}")
     def offboard_get(request: Request, name: str):
@@ -7118,7 +7118,7 @@ def make_app(control: Control):
             return login_page()
         try:
             control.offboarding().mark(name, key, what, u)
-            control.offboarding().tick()
+            control.offboarding().soon()
         except KiwiError as e:
             return offboard_page(request, name, said=str(e))
         if not control.offboarding().under_way(name.strip().lower()):       # the last line of it: back to the list
@@ -7149,7 +7149,7 @@ def make_app(control: Control):
                 offboard_begin(name, body["rotate"], who)
             elif body.get("what"):
                 rec = o.mark(name, str(body.get("key") or ""), str(body["what"]), who)
-                o.tick()
+                o.soon()
                 if not o.under_way(rec["name"]):
                     return {"name": rec["name"], "record": None, "ended": True}
             return o.view(name)
@@ -7496,6 +7496,8 @@ def make_app(control: Control):
             out["dns_search"] = split_domains() if made.get("split") else ""
         if made.get("invite"):
             out["invite_qr"] = control.qr_svg(made["invite"])
+        if made.get("link") or made.get("invite"):          # GET /api/controllers/waiting names it: "this is your code"
+            out["id"] = control.invite_id(made.get("link") or made.get("invite"))
         return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
     # the computers that manage the network, as the Computers page lists them: names and the page's words, no keys
@@ -8621,6 +8623,7 @@ def make_app(control: Control):
                 "account-offboard": {"href": "/accounts/offboard/%s" % host},
                 "account-offboard-go": {"post": "/accounts/offboard/%s" % host},
                 "offboard-retry": offboard("retry"), "offboard-skip": offboard("skip"), "offboard-done": offboard("done"),
+                "offboard-job": {"href": "/jobs/%s" % rest},
                 "account-erase": {"post": "/accounts/erase/list", "fields": {"name": host} if host else {}},
                 "account-group": dict({"post": "/accounts/" + rest.split(":")[0], "fields": {"name": host, "note": rest.split(":")[1] if ":" in rest else ""}},
                                       **({"confirm": "Make %s an admin? An admin of Forgejo, Nextcloud and Immich from the next login there." % host}
@@ -9045,7 +9048,8 @@ def make_app(control: Control):
             if what == "password":
                 if new != again:
                     raise KiwiError("the two new passwords are not the same")
-                control.change_password(old, new, u)
+                # (the logins made with the old password end; this one, when it is one of them, stays)
+                control.change_password(old, new, u, keep=request.cookies.get(COOKIE) if u == "admin" else None)
                 return controllers_page(request, changed=True)
         except KiwiError as e:
             return controllers_page(request, error=str(e))
@@ -9463,7 +9467,8 @@ def make_app(control: Control):
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
         try:
-            return {"link": control.new_invite(base_url(request), who)}
+            link = control.new_invite(base_url(request), who)
+            return {"link": link, "id": control.invite_id(link)}      # (id: GET /api/controllers/waiting names it)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=409)
 

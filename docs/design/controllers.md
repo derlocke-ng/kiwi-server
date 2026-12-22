@@ -168,16 +168,29 @@ The owner, 18 December 2026: remove an admin's account and controllers, and rota
 `offboard.py`, on the control node:
 
 - **What they could know is worked out.** A controller holds the network's data, so having had one means all of
-  it. Without one it is what the audit log says was shown to them. The switches start out that way; the person
-  who offboards decides.
-- **Access first, in the request itself**; the rotations then as jobs, one at a time, from the control node's
-  loop. The state is `offboard.json` there: a step whose job the control node's own restart cut is started
-  again, three times at most. A step that fails holds up no other.
-- **Not oneself**, neither by login nor from one's own controller.
+  it: one set as theirs, one that is gone since (the audit log names them at it), a shared one they worked at.
+  Without one it is what the audit log says was shown to them. The switches start out that way; the person who
+  offboards decides. Controllers without a person are listed: one of them may be theirs.
+- **Access ends with the record's write.** From then on the control node refuses their controllers (`Control.barred`:
+  token, challenge, watch token) and their account's login, and their logins are over. The keys leave the store and
+  the accounts disable them in a thread of their own: a key waits for the job that runs, and no click waits for
+  that. The record's lock is never held over anything slow; a second lock lets one tick work at a time.
+- **A rotation is done when the rotations' state says so**: one that began after the offboarding did, and is
+  finished (`rotate.times`; the state keeps when a finished one had begun). A job's `ok` says less. A rotation
+  that was under way before is only finished by it, with keys from before: it is started once more. A CA and a
+  WireGuard key are only begun by it: the step is `begun` until the control node finished them. One rotation job
+  at a time, over all open offboardings; a rotation finished since both left does for both.
+- The state is `offboard.json` there: a step whose job the control node's own restart cut is started again,
+  three times at most; a job a person stopped is not. A step that fails holds up no other. An account that was
+  deleted meanwhile is done.
+- **Not oneself**, neither by login nor from one's own controller, for the beginning and for every word on a line.
+- **Who did it**: the removals and jobs carry the person who began it (`Control.done_for`), also from the control
+  node's loop. The page's own users (`admin`, `account:…`) have no person, and no controller is called `admin`.
 - API: `POST /api/accounts/offboard/NAME` with `{}` (what it would do, or how far it is), `{"rotate": [keys]}`
   (begin) or `{"key", "what": "retry"|"skip"|"done"}`; `GET /api/accounts/offboard` lists the open ones.
-- Not covered: sessions that are still open inside the apps, and what a person wrote down or copied by other
-  means. The page says what is left to do by hand.
+- Not covered: sessions that are still open inside the apps, a desktop's LUKS password between the job and its
+  agent's next report (the job makes the new one, the agent gives it to the disk), and what a person wrote down
+  or copied by other means. The page says what is left to do by hand.
 
 ## Scopes: what a site controller holds
 

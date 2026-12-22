@@ -64,11 +64,20 @@ def main():
         with open(os.path.join(out, "%02d-%s.html" % (n, name)), "w") as fh:
             fh.write(body)
         print("wrote %02d-%s.html (%d)" % (n, name, code), flush=True)
+    c.store.add("thinkpad", storemod.keygen(c.store.pq())[1])           # (nobody was asked whose it is: listed)
+    c.audit("account:carla", "added the device carlas-ipad")
+    os.makedirs(os.path.join(c.fleet_dir, "secrets", "devices"), exist_ok=True)
+    with open(os.path.join(c.fleet_dir, "secrets", "devices", "carlas-ipad.conf"), "w") as fh:
+        fh.write("[Interface]\n")
     save(1, "offboard", "/accounts/offboard/carla")
     o = offboard.Offboarding(c)
-    o.begin("carla", ["ssh", "seed", "ring:home", "luks", "wireguard:papaya"], "account:anna")
-    for state in ("ok", "failed"):
-        jobs[o.tick()[0]]["state"] = state
+    o.begin("carla", ["ssh", "seed", "ring:home", "luks", "ca", "wireguard:papaya"], "account:anna")
+    now = time.strftime("%Y-%m-%dT%H:%M:%S")
+    jobs[o.tick()[0]]["state"] = "ok"
+    with open(os.path.join(c.fleet_dir, "secrets", "rotation.json"), "w") as fh:
+        # what the jobs leave (rotate.py): the SSH keys rotated from the beginning to the end, a CA under way since before
+        json.dump({"last": {"ssh": now}, "began": {"ssh": now}, "ca": {"begun": "2026-12-01T10:00:00"}}, fh)
+    jobs[o.tick()[0]]["state"] = "failed"
     o.tick()
     save(2, "offboarding", "/accounts/offboard/carla")
     save(3, "accounts", "/accounts")

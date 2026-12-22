@@ -16,6 +16,7 @@ into RAM, as secrets/ is. What a job prints and what the machines said last stay
 """
 import base64
 import contextlib
+import contextvars
 import datetime
 import hashlib
 import hmac
@@ -31,7 +32,7 @@ import threading
 import time
 import yaml
 
-from . import VERSION, iso as isomod, partmove, selfupdate, store as storemod, thin, util
+from . import VERSION, iso as isomod, partmove, selfupdate, spare, store as storemod, thin, util
 from .util import KiwiError
 
 HOST = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -171,6 +172,11 @@ def join_mac(code, *parts):
 
 
 FIRST_RESERVED = ("control", "recovery", "desktop")      # the store's own ways: no controller is called so
+
+
+# the account that is logged in at a shared controller, as it says with a request (web.py, bearer): for that request only
+SAID_PERSON = contextvars.ContextVar("said_person", default="")
+PERSON = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 
 
 def first_controller_problems(controller, combined):
@@ -399,9 +405,17 @@ class Control:
         self.dir = os.path.join(self.fleet_dir, "control")          # on disk: the salt, the audit log, the sync stamp
         os.makedirs(self.dir, mode=0o700, exist_ok=True)
         base = os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm"      # in RAM: job logs, the last look
-        self.run = run_dir or os.path.join(base, "kiwi-control-%s" % hashlib.sha256(self.fleet_path.encode()).hexdigest()[:12])
+        mine = "kiwi-control-%s" % hashlib.sha256(self.fleet_path.encode()).hexdigest()[:12]
+        self.run = run_dir or os.path.join(base, mine)
         self.jobs_dir = os.path.join(self.run, "jobs")
         os.makedirs(self.jobs_dir, mode=0o700, exist_ok=True)
+        # a job's log: written here, whole (this container's own memory, with its limit). What is kept of it, LOG_KEPT
+        # bytes at most, also lies in the machine's own memory where the container has it bound (KIWI_STORE_RAM, as the
+        # open store), so that it outlives a restart of the control service, which ends every update of the network (22
+        # Dec 2026). Never on a disk: it can hold what a machine printed
+        keep = os.environ.get("KIWI_STORE_RAM")
+        self.logs_dir = os.path.join(keep, mine, "logs") if keep else self.jobs_dir
+        self._kept_logs = {}                  # a job that runs: its id -> what is kept of its log so far (_mirror)
         self._restarted_jobs()
         self.store = storemod.Store(self.fleet_dir)
         self.kiwi = kiwi_cmd or [sys.executable, "-m", "kiwiserver"]
@@ -416,6 +430,9 @@ class Control:
         self._procs = {}                      # a running job's id -> its process (Stop: control.stop)
         self._stopped = {}                    # a job's id -> who stopped it
         self._unwritten = {}                  # a job's id -> its state, when its file could not be written (RAM full)
+        self._queue = []                      # the jobs that wait for their turn, in their order (docs/design/jobs.md)
+        self._going = {}                      # a job past the queue, until its end: its id -> its machines, or EVERY
+        self._turns = threading.Condition()   # for both: the queue moves when a job ends, is stopped or is asked for
         self.look_lock = threading.Lock()     # one look at a time; it does not wait for a job (refresh_status)
         self._busy = None                     # the machines the running job works on; EVERY: all of them
         self._retrying = set()                # machines whose waiting apply this node started and that has not ended
@@ -437,6 +454,7 @@ class Control:
         self._pieces_failed = -1e9            # when a making of them failed last (time.monotonic)
         self._orders_lock = threading.Lock()  # orders.json
         self._down_lock = threading.Lock()    # _down
+        self._down_from_jobs()
         self._coming = set()                  # machines a look after their report is under way for
         self._reads = {}                      # what a `--porcelain` read worked out, until the fleet changes (_read_once)
         self._gen = 0                         # counted up with every job that ends: nothing kept outlives one
@@ -468,6 +486,7 @@ class Control:
         self._joined = ""                     # a starter: the network whose control node took it in
         self._joining = ""                    # ... and the one taking it in right now (its slow SSH step)
         self._hoster = {}                     # the first run: a sign-in at a hoster, by its handle (hoster_start)
+        self._spare = {}                      # the spare control node as it answered last (spare_tick)
         self._sums = {}                       # install media's SHA-256 by path, with the size and time they were taken at
         self._ended = {}                      # account:<name> -> since when none of its logins counts (sessions_end)
         self._live = {}                       # account:<name> -> its login's last use (admins_tick looks at these)
@@ -2039,7 +2058,7 @@ class Control:
         after the line: read whole, a line at a time.)"""
         found = ""
         try:
-            with open(os.path.join(self.jobs_dir, meta["id"] + ".log"), errors="replace") as fh:
+            with open(self._log_path(meta["id"]), errors="replace") as fh:
                 for line in fh:
                     if line.startswith(start):
                         found = line
@@ -2618,6 +2637,12 @@ class Control:
                         "phone": bool((j.get("meta") or {}).get("bootstrap"))}
                        for j in self._joins.values() if j["expires"] >= now), key=lambda x: -x["made"])
 
+    def invite_id(self, link):
+        """The id of the invite in a link or QR code (`#join=CODE…`), as `invites_out` and `joining` give it; "" when it is
+        not out: with it the device that made a code finds the request that came with it."""
+        code = str(link or "").partition("#join=")[2].split("&")[0]
+        return (self._joins.get(hashlib.sha256(code.encode()).hexdigest()) or {}).get("id") or ""
+
     def withdraw_invite(self, invite_id, user="admin"):
         """An invite that is out, void now. A phone's one-time place on the VPN goes with it (sweep_phone_codes).
         KiwiError when there is no such invite."""
@@ -2652,6 +2677,46 @@ class Control:
             kinds[name] = kind
         os.makedirs(self.dir, exist_ok=True)
         util.write_text(self._kinds_file(), json.dumps(kinds, sort_keys=True) + "\n", 0o600)
+
+    # ---- whose a controller is (backlog 184, step 4; the owner, 19 Dec 2026: "it just says pixel 10a did it, not who";
+    # "better for compliance") -------------------------------------------------------------------------------------------
+    # A phone or a laptop usually has one person, a company's computer several: an account, "*" (shared: the account that
+    # is logged in there, which it says with each request) or "-" (nobody: its own name, as before; asked no more).
+    SHARED, NOBODY = "*", "-"
+
+    def _persons_file(self):
+        return os.path.join(self.dir, "controller-persons.json")
+
+    def controller_persons(self):
+        """{controller: account, "*" or "-"}; one that nobody was asked about yet is not in it."""
+        try:
+            got = json.loads(util.read_text(self._persons_file()))
+        except (OSError, ValueError):
+            return {}
+        return got if isinstance(got, dict) else {}
+
+    def person_of(self, controller):
+        """The account behind what a controller does now, or ""."""
+        person = self.controller_persons().get(controller) or ""
+        return SAID_PERSON.get() if person == self.SHARED else "" if person == self.NOBODY else person
+
+    def set_person(self, controller, person, user="admin"):
+        """Whose a controller is, from now on: what the audit log has of it before stays as it was."""
+        person = str(person or "").strip().lower()
+        if controller not in dict(self.controllers()) or controller in ("control", "recovery"):
+            raise util.NamedError("no-such-controller", "no such controller: %s" % controller)
+        if person not in ("", self.SHARED, self.NOBODY) and not PERSON.fullmatch(person):
+            raise KiwiError("a person is an account's name")
+        with self.lock:
+            persons = self.controller_persons()
+            if persons.get(controller, "") == person:
+                return
+            persons.pop(controller, None)
+            if person:
+                persons[controller] = person
+            util.write_text(self._persons_file(), json.dumps(persons, sort_keys=True) + "\n", 0o600)
+        self.audit(user, "%s: %s" % (controller, {"": "person not set", self.SHARED: "shared, by the account logged in",
+                                                  self.NOBODY: "nobody's"}.get(person, "%s's" % person)))
 
     def join(self, code, name, key, address="?", client=""):
         """A computer joins with an invite. The invite is the owner's yes: it was made on the
@@ -2727,6 +2792,7 @@ class Control:
             name, n = "%s-%d" % (base, n), n + 1
         now = self.clock()
         fp = storemod.fingerprint(key)
+        self._refused.pop(name, None)           # (an earlier no to this name was another request's)
         self._waiting[name] = {"name": name, "key": key, "fingerprint": fp, "invite": first.get("invite"), "since": int(now),
                                "from": address, "again": bool(same), "code": code, "expires": first["expires"],
                                "meta": dict(first.get("meta") or {}), "client": client}
@@ -2741,8 +2807,7 @@ class Control:
         now = self.clock()
         for name, w in list(self._waiting.items()):
             if w["expires"] < now:
-                self._waiting.pop(name, None)
-                self._refused[name] = now + 900
+                self._waiting.pop(name, None)       # (then unknown to its device: nobody said no)
                 self.audit("control", "join request not answered", host=name, hosts=[name], fingerprint=w["fingerprint"])
         self._refused = {n: t for n, t in self._refused.items() if t >= now}
 
@@ -2752,7 +2817,7 @@ class Control:
         w = self._waiting.get(name or "")
         if w is not None:
             return "waits", w["fingerprint"]
-        if (name or "") in self._refused:
+        if (name or "") in self._refused and name not in dict(self.controllers()):
             return "refused", None
         return None
 
@@ -2814,6 +2879,9 @@ class Control:
             self._for_the_keys_now()
             if name in self.controller_kinds():
                 self.note_kind(name)
+            persons = self.controller_persons()
+            if persons.pop(name, None):         # (another one that gets this name is asked about anew)
+                util.write_text(self._persons_file(), json.dumps(persons, sort_keys=True) + "\n", 0o600)
         self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Recovery: "
                          "A controller was lost or stolen)" % name)
         try:                            # its SSH key leaves every boot system too (the unlock kit)
@@ -2903,8 +2971,13 @@ class Control:
     AUDIT_LOOK_EVERY = 3600     # seconds: how often a written line also looks for lines older than privacy.audit_days
 
     def audit(self, user, what, **more):
-        """A line into the audit log, chained to the one before and signed while the store is open (auditchain.py)."""
+        """A line into the audit log, chained to the one before and signed while the store is open (auditchain.py).
+        `person`: the account behind the controller `user`; not given: whose it is now."""
         from . import auditchain
+        if more.get("person") is None:
+            more["person"] = self.person_of(user)
+        if not more["person"]:
+            del more["person"]
         line = dict({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "user": user, "what": what}, **more)
         path = os.path.join(self.dir, "audit.jsonl")
         with self._audit_lock:
@@ -2958,10 +3031,10 @@ class Control:
             self.audit(name, what, hosts=[machine], when=when, **({"way": way} if way == "lan" or way in machines else {}),
                        **({"result": "failed"} if what != "disk unlocked" else {}))
             if what == "disk unlocked":
-                self._unlocked(machine, int(at), name)
+                self._unlocked(machine, int(at), self.person_of(name) or name)
                 if machine == os.environ.get("KIWI_CONTROL_HOST"):      # (this node was down itself: its restart's job is kept on disk)
                     for j in self._kept_restarts(machine, int(at)):
-                        self._job_note(j["id"], "unlocked", {"at": int(at), "by": name}, "", at)
+                        self._job_note(j["id"], "unlocked", {"at": int(at), "by": self.person_of(name) or name}, "", at)
         return taken, ignored + max(0, len(items) - self.UNLOCKS_MOST)
 
     def _audit_days(self):
@@ -3227,7 +3300,7 @@ class Control:
             if module and not MODULE.match(module):
                 raise KiwiError("not an app's name: %r" % module)
             if at and not WHEN.match(at):
-                raise KiwiError("not a snapshot's time: %r" % at)
+                raise KiwiError("not a backup's time: %r" % at)
             return (list(self.kiwi) + ["backups", self.fleet_path, hosts[0]] + ([module] if module else [])
                     + ["--restore"] + (["--at", at] if at else []))
         if action == "remove":              # a machine leaves the network for good
@@ -3359,8 +3432,9 @@ class Control:
         argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why, job=jid)
         if action == "update":                  # its machines, in its order: each one's History says so, and how it went
             hosts = [a for a in argv[argv.index("--update") + 1:] if not a.startswith("-")]    # (not its options)
-        meta = {"id": jid, "action": action, "hosts": list(hosts), "user": user,
+        meta = {"id": jid, "action": action, "hosts": list(hosts), "user": user, "person": self.person_of(user),
                 "state": "waiting", "started": None, "ended": None, "rc": None,
+                "asked": self.clock(), "priority": "control" if user in self.OWN else "person",
                 # all else it was asked for (an app, a snapshot's time, set up but never install): Retry asks for the same
                 "ask": {k: v for k, v in (("at", at.strip()), ("module", module.strip()), ("only", bool(only))) if v}}
         if action in ("netboot", "old-data"):   # reinstall (restart: now) or cancel; the part: what its state and History say
@@ -3388,10 +3462,157 @@ class Control:
             with contextlib.suppress(OSError, ValueError):
                 self._keep(meta)
         t = threading.Thread(target=self._run, args=(meta, argv, secret), daemon=True)
-        t.start()
+        me = self._enqueue(meta, t)             # (before its thread runs: its place is the one it was asked at)
+        try:
+            t.start()
+        except RuntimeError:                    # (no thread to be had: it holds nobody up)
+            with self._turns:
+                if me in self._queue:
+                    self._queue.remove(me)
+            raise
         if wait:
             t.join()
         return jid
+
+    # ---- the queue (docs/design/jobs.md): which waiting job is next -------------------------------------------------
+    OWN = ("control", "riseup", "certificate", "runbook")       # who the control node's own jobs are asked by: after a person's
+    QUEUE_TICK = 5          # seconds between two looks of a waiting job at what it waits for
+
+    def _enqueue(self, meta, thread=None):
+        """A job into the queue, at its place: after the jobs of its priority that were asked before it; a person's before
+        the control node's own. One that waits for nothing (FREE) is never in it."""
+        if meta["action"] in self.FREE and meta.get("hosts"):
+            return None
+        me = {"id": meta["id"], "machines": self._machines_of(meta), "thread": thread,
+              "at": (meta.get("priority") == "control", meta.get("asked") or 0)}
+        with self._turns:
+            self._queue.insert(len([q for q in self._queue if q["at"] <= me["at"]]), me)
+        return me
+
+    @staticmethod
+    def _clash(a, b):
+        return a is EVERY or b is EVERY or bool(a & b)
+
+    def _before(self, me):
+        """How many jobs a waiting one waits for: the ones past the queue that work on its machines, and the ones before
+        it in the queue that do (it passes jobs on other machines, never one it would hold up). Called with _turns held."""
+        ahead = self._queue[:self._queue.index(me)]
+        return len([1 for m in self._going.values() if self._clash(m, me["machines"])]) \
+            + len([1 for q in ahead if self._clash(q["machines"], me["machines"])])
+
+    @contextlib.contextmanager
+    def _turn(self, meta):
+        """A job waits here for its turn and has it until it ends. While it waits, its entry says how many are before it
+        (`position`, `waits`). Stopped while it waits, it leaves the queue at once and never had a turn."""
+        with self._turns:
+            me = next((q for q in self._queue if q["id"] == meta["id"]), None)
+        if me is None:                          # (FREE: beside everything)
+            yield
+            return
+        said = None
+        masters = []
+        if meta["action"] in self.GOING:        # the masters in use, when there are two (asked before the queue is held)
+            from . import machtable
+            masters = [m["name"] for m in machtable.masters_in_use(self.fleet_info() or {})]
+        with self._turns:
+            while meta["id"] not in self._stopped:
+                # (a job whose thread died before its turn holds nobody up)
+                self._queue[:] = [q for q in self._queue if q is me or q["thread"] is None or q["thread"].ident is None or q["thread"].is_alive()]
+                n = self._before(me)
+                hold, refused = ("", "") if n else self._other_master(meta, me, masters)
+                if refused:                     # the hold ended without what it waited for: nothing is done (_run says why)
+                    meta["refused"] = refused
+                    break
+                if not n and not hold:
+                    self._going[meta["id"]] = me["machines"]
+                    # from now: the other master's restart waits for this one (a job of several machines takes each
+                    # down at its own turn, and says so then)
+                    if meta["action"] in self.GOING and len(meta["hosts"]) == 1:
+                        self._goes_down(meta["hosts"][0], self.GOING[meta["action"]], by=meta.get("person") or meta["user"], job=meta["id"])
+                    if me.get("came"):          # its command asks the master it waited for before it goes (careful.master_back)
+                        meta["waited_for"] = sorted(me["came"])
+                    break
+                now = "%d job%s before it" % (n, "" if n == 1 else "s") if n else hold
+                if now != said:
+                    said = now
+                    meta.update(position=n, waits=now)
+                    self._write(meta)
+                self._turns.wait(self.QUEUE_TICK)
+            self._queue.remove(me)
+            self._turns.notify_all()
+        for k in ("position", "waits"):
+            meta.pop(k, None)
+        try:
+            yield
+        finally:
+            with self._turns:
+                self._going.pop(meta["id"], None)
+                self._turns.notify_all()
+
+    def _other_master(self, meta, me, masters):
+        """The hold of a job that takes a master in use down (a restart, a power-off) while the other one is down on
+        purpose and coming back: (words, "") while it waits, until that one has reported from another boot; never both
+        away at once (docs/design/two-masters.md). ("", why) when that one is not back after the time a planned restart
+        may take: this job fails with `why` and nothing is done. Asked again then, it goes: the other one's restart is
+        a fault by now, and a person decides. A restart that did not happen after all (its job failed or was stopped)
+        ends the hold. ("", "") for any other job. Called with _turns held."""
+        if meta["action"] not in self.GOING or not set(meta["hosts"]) & set(masters):
+            return "", ""
+        from . import watchdog
+        now, waits, late = self.clock(), [], []
+        with self._down_lock:
+            down = {n: dict(e) for n, e in self._down.items()}
+        held = me.setdefault("held", {})        # the other master -> (since when it is down, the boot it went down from)
+        for m in masters:
+            if m in meta["hosts"]:
+                continue
+            e = down.get(m)
+            if e and e["why"] != "poweroff" and now - e["at"] <= watchdog.PLANNED_WAIT:
+                held[m] = (e["at"], e["boot"])
+                waits.append(m)
+            elif m in held:                     # no longer down on purpose
+                at, boot = held[m]
+                if (self._boots.get(m) != boot) if boot else self._reported_at.get(m, 0) > at + 60:
+                    del held[m]                 # it reported from another boot: back, as far as this node hears
+                    me.setdefault("came", set()).add(m)
+                elif now - at <= watchdog.PLANNED_WAIT:
+                    del held[m]                 # its restart did not happen (its job failed or was stopped): it is up
+                else:
+                    late.append(m)              # its time ran out
+        if waits:
+            return "until %s is back" % " and ".join(waits), ""
+        if late:
+            mine = ", ".join(h for h in meta["hosts"] if h in masters)
+            return "", ("%s is not %s: %s is not back from its restart after %d minutes, and %s carries the network alone. "
+                        "Asked again, it is done" % (mine, "restarted" if meta["action"] == "reboot" else "switched off",
+                                                     " and ".join(late), watchdog.PLANNED_WAIT // 60, mine))
+        return "", ""
+
+    def _down_from_jobs(self):
+        """At start: the machines a kept job restarted that have not reported since are down on purpose still (down()):
+        this node's restart forgot them, and the other master's restart went ahead (docs/design/jobs.md)."""
+        from . import watchdog
+        d = os.path.join(self.dir, "jobs")
+        for f in sorted(os.listdir(d))[-20:] if os.path.isdir(d) else []:
+            with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
+                j = json.loads(util.read_text(os.path.join(d, f)))
+                if j.get("action") == "reboot" and j.get("state") == "ok" and not j.get("back") \
+                        and 0 <= time.time() - float(j["ended"]) < watchdog.PLANNED_WAIT:
+                    for h in j.get("hosts") or []:
+                        if h != os.environ.get("KIWI_CONTROL_HOST"):        # (its own restart: it is back, _restarted_jobs)
+                            self._down[h] = {"why": "reboot", "by": j.get("person") or j.get("user") or "", "job": j["id"],
+                                             "at": int(self.clock() - (time.time() - float(j["ended"]))), "boot": None}
+
+    def queue(self):
+        """The waiting jobs in their order: [{id, action, hosts, user, person, priority, asked, position, waits}]."""
+        with self._turns:
+            ids = [q["id"] for q in self._queue]
+        out = []
+        for jid in ids:
+            j = self.job(jid) or {}
+            if j.get("state") == "waiting":
+                out.append({k: j.get(k) for k in ("id", "action", "hosts", "user", "person", "priority", "asked", "position", "waits")})
+        return out
 
     @contextlib.contextmanager
     def _working_on(self, meta):
@@ -3418,7 +3639,12 @@ class Control:
         than its machines (a removal, a rotation, a restore), has the node to itself."""
         me = os.environ.get("KIWI_CONTROL_HOST")    # its own apply restarts this page, and every job with it
         if meta.get("hosts") and meta["action"] in self.SIDE_BY_SIDE and not (me in meta["hosts"] and meta["action"] == "apply"):
-            return set(meta["hosts"])
+            mine = set(meta["hosts"])
+            if meta["action"] == "reboot" and len(mine) > 1:    # a master among several has its turn later: until then the
+                from . import machtable                         # other one is not taken down by another job either
+                masters = {m["name"] for m in machtable.masters_in_use(self.fleet_info() or {})}
+                mine |= masters if mine & masters else set()
+            return mine
         return EVERY
 
     # the jobs that only talk to one machine that waits or is off, and change nothing the others read: beside everything,
@@ -3443,15 +3669,22 @@ class Control:
         if meta["id"] in self._stopped:         # stopped while it waited for another job: not begun at all
             refuse = "stopped by %s before it began" % self._stopped[meta["id"]]
         free = meta["action"] in self.FREE and bool(meta.get("hosts"))
-        with (contextlib.nullcontext() if free else self.lock if mine is EVERY else self.lock.machines(mine)), \
+        # its turn in the queue, then the lock (which what changes the network's data holds too); one stopped while it
+        # waited takes neither and ends at once
+        with self._turn(meta), \
+                (contextlib.nullcontext() if free or meta["id"] in self._stopped or meta.get("refused")
+                 else self.lock if mine is EVERY else self.lock.machines(mine)), \
                 self._working_on(meta):
+            refuse = refuse or meta.pop("refused", None)        # (a hold that ended without what it waited for: _turn)
             meta.update(state="running", started=self.clock())
             self._write(meta)
             going = meta["action"] in self.GOING and len(meta["hosts"]) == 1      # (of several each at its turn: _told_down)
             if going and not refuse:
                 for h in meta["hosts"]:
-                    self._goes_down(h, self.GOING[meta["action"]], by=meta["user"], job=meta["id"])
+                    self._goes_down(h, self.GOING[meta["action"]], by=meta.get("person") or meta["user"], job=meta["id"])
             log = os.path.join(self.jobs_dir, meta["id"] + ".log")
+            from . import jobsummary
+            self._kept_logs[meta["id"]] = {"at": 0, "kept": jobsummary.Kept(self.LOG_KEPT), "lock": threading.Lock()}
             env = self._env()
             # a log that cannot be written (the RAM disk full, the research of 13 Dec 2026): the job ends as failed and
             # says so, never "running" for ever with its thread gone
@@ -3464,11 +3697,17 @@ class Control:
                         else:
                             if going and os.environ.get("KIWI_CONTROL_HOST") in meta["hosts"]:
                                 time.sleep(self.TOLD_BEFORE)    # (the streams look every second: each open app is told first)
+                            if meta["user"] == "control":   # nobody asked for it: no master is "asked for by itself"
+                                env["KIWI_CONTROL_OWN"] = "1"   # in it (careful.py: the other master is looked at)
+                            if meta.get("waited_for"):      # the master its restart waited for: asked before it goes (cmd_power)
+                                env["KIWI_WAITED_FOR"] = " ".join(meta["waited_for"])
                             # its own process group: Stop ends it and whatever it started (ssh, age), not this node
                             proc = subprocess.Popen(argv, stdout=fh, stderr=subprocess.STDOUT, env=env, cwd=self.fleet_dir,
                                                     stdin=subprocess.PIPE if secret is not None else subprocess.DEVNULL,
                                                     start_new_session=True)
                             self._procs[meta["id"]] = proc
+                            if self.logs_dir != self.jobs_dir:      # what is kept of its log, while it runs
+                                threading.Thread(target=self._mirroring, args=(meta["id"], proc), daemon=True).start()
                             if meta["id"] in self._stopped:     # stopped while it was being started
                                 import signal
                                 with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -3490,6 +3729,7 @@ class Control:
                 util.warn("control: job %s: its log could not be written: %s" % (meta["id"], e))
                 meta["error"] = "its log could not be written here: %s" % e.strerror if e.strerror else str(e)
                 rc = 125
+            self._mirror(meta["id"], last=True)     # (now: an apply of this node's own machine restarts it in a moment)
             if rc != 0:             # it did not go down after all
                 with self._down_lock:
                     for h in [h for h, e in self._down.items() if e["job"] == meta["id"]]:
@@ -3503,7 +3743,7 @@ class Control:
                 if meta["action"] == "unlock" and rc == 0:
                     with contextlib.suppress(OSError, ValueError):
                         for h in meta["hosts"]:
-                            self._unlocked(h, self.clock(), meta["user"])
+                            self._unlocked(h, self.clock(), meta.get("person") or meta["user"])
                 if meta["action"] == "remove" and rc == 0:      # gone from the last look before the job says done:
                     try:                                        # a page that reads "ok" never sees it half there
                         self._forget_in_status(meta["hosts"])
@@ -3551,9 +3791,9 @@ class Control:
                 for res, names in (("ok", [h for h in meta["hosts"] if h not in failed]),
                                    ("failed", [h for h in meta["hosts"] if h in failed])):
                     if names:
-                        self.audit(meta["user"], meta["action"], hosts=names, job=meta["id"], result=res)
+                        self.audit(meta["user"], meta["action"], hosts=names, job=meta["id"], result=res, person=meta.get("person"))
             else:
-                self.audit(meta["user"], meta["action"], hosts=meta["hosts"], job=meta["id"], result=meta["state"],
+                self.audit(meta["user"], meta["action"], hosts=meta["hosts"], job=meta["id"], result=meta["state"], person=meta.get("person"),
                            **(why if meta["state"] == "failed" else {}),
                            **(self._erase_said(meta) if meta["action"] == "erase" else {}),
                            **(self._export_said(meta) if meta["action"] == "export" else {}),
@@ -3581,7 +3821,7 @@ class Control:
         """What an erase did, from its last words (`accounts erase` prints them as JSON): the account's
         name and the parts by name, erased, kept, failed and left to their admin page. {} without."""
         try:
-            with open(os.path.join(self.jobs_dir, meta["id"] + ".log")) as fh:
+            with open(self._log_path(meta["id"])) as fh:
                 lines = fh.read()[-20000:].splitlines()
         except OSError:
             return {}
@@ -3599,7 +3839,7 @@ class Control:
         """What an export took, from its last words (`accounts export` prints them as JSON): the account's name and
         the parts by name, taken, empty, failed and left out. Never the file's name, never the password. {} without."""
         try:
-            with open(os.path.join(self.jobs_dir, meta["id"] + ".log")) as fh:
+            with open(self._log_path(meta["id"])) as fh:
                 lines = fh.read()[-20000:].splitlines()
         except OSError:
             return {}
@@ -3624,7 +3864,7 @@ class Control:
     def _failed_hosts(self, meta):
         """The machines a job of several names as failed (`failed: a, b`, its last words), or None."""
         try:
-            with open(os.path.join(self.jobs_dir, meta["id"] + ".log")) as fh:
+            with open(self._log_path(meta["id"])) as fh:
                 tail = fh.read()[-2000:]
         except OSError:
             return None
@@ -3874,6 +4114,94 @@ class Control:
             self.audit(user, "access rules changed", who=names)
             self.fleet_info(fresh=True)
         return names
+
+    # ---- the spare control node (spare.py, docs/design/control-twice.md) ---------------
+    SPARE_EVERY = 60        # seconds between two words to the spare; a change of the network data goes within SPARE_LOOK
+    SPARE_LOOK = 5
+
+    def spare_name(self):
+        """The spare control node's machine, or ""."""
+        if self.locked():
+            return ""
+        return next((h["name"] for h in (self.fleet_info() or {}).get("hosts") or [] if spare.MODULE in (h.get("modules") or [])), "")
+
+    def spare_state(self):
+        """{machine, url, sent, none, why, words, level, choices}: the spare as the page, the API and Kiwi Server say it."""
+        info = self.fleet_info() or {}
+        name, got = self.spare_name(), dict(self._spare)
+        if got.get("machine") != name:
+            got = {}
+        out = {"spare": False, "machine": name, "url": info.get("spare_url") or "", "sent": got.get("sent") or 0,
+               "none": got.get("did") == "none", "why": got.get("why") or "", "choices": info.get("spare_choices") or []}
+        out["level"], out["words"] = spare.said(out, self.clock()) if name else ("", "")
+        return out
+
+    def set_spare(self, name, user="admin"):
+        """Which machine is the spare ("": none), into the fleet file; the machines it concerns are applied. The job's id,
+        None when nothing changed."""
+        was = self.spare_name()
+        if name == was:
+            return None
+        with self.lock:
+            r = subprocess.run(list(self.kiwi) + ["control", "spare", self.fleet_path, name or "off", "--porcelain"], capture_output=True,
+                               text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
+            if r.returncode:
+                raise KiwiError(util.failed(r.stderr, "not saved"))
+            self.save_fleet()
+        self.audit(user, "the spare control node is %s" % (name or "none"), hosts=[n for n in (name, was) if n])
+        self.fleet_info(fresh=True)
+        return self.start("apply", [n for n in (name, was) if n], user=user)
+
+    def spare_tick(self):
+        """The network data to the spare, and its word that it has it (spare.send). What the page's own key does not open is
+        not sent: nobody could take over with it."""
+        name = self.spare_name()
+        if not name:
+            self._spare = {}
+            return
+        work = os.path.join(self.run, "spare")
+        os.makedirs(work, mode=0o700, exist_ok=True)
+        got = {}
+        try:
+            spare.stage(self.fleet_dir, work, self._key(), self.clock())
+            r = subprocess.run(list(self.kiwi) + ["control", "spare-send", self.fleet_path, "--dir", work], capture_output=True,
+                               text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=600)
+            got = json.loads(r.stdout) if r.returncode == 0 else {"why": util.failed(r.stderr, "it was not asked", 200)}
+        except (KiwiError, OSError, ValueError, subprocess.SubprocessError) as e:
+            got = {"why": (str(e).splitlines() or ["?"])[-1][:200]}
+        before = self._spare if self._spare.get("machine") == name else {}
+        now = {"machine": name, "did": got.get("did") or "", "why": str(got.get("why") or ""), "sent": before.get("sent") or 0}
+        if got.get("did") in ("kept", "sent"):
+            now["sent"] = int(self.clock())
+        if now["why"] and not before.get("why"):
+            util.warn("control: the spare control node %s: %s" % (name, now["why"]))
+        self._spare = now
+
+    def spare_loop(self, stop):
+        """The spare's own timer: the look at the machines may take minutes, and a change should not wait for it."""
+        seen, at = None, 0
+        while not stop.wait(self.SPARE_LOOK):
+            try:
+                if self.locked():
+                    continue
+                mark = self._rev_disk()
+                if mark != seen or time.monotonic() - at >= self.SPARE_EVERY:
+                    seen, at = mark, time.monotonic()
+                    self.spare_tick()
+            except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                util.warn("control: the spare control node: %s" % e)
+
+    def _rev_disk(self):
+        """The encrypted network data on this disk, by time and size."""
+        from . import controlsync
+        out = []
+        for name in controlsync.ON_NODE:
+            try:
+                st = os.stat(os.path.join(self.fleet_dir, name))
+                out.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                out.append(None)
+        return out
 
     # ---- hidden services ---------------------------------------------------------------
     # ---- a part to another machine, and its standby (partmove.py, partstandby.py) ------
@@ -4360,10 +4688,9 @@ class Control:
         return got if got.get("client") and got.get("secret") and got.get("issuer") else None
 
     def admin_back(self):
-        """Where the accounts send an admin back to: the control page's own name (control.<its machine's name>)."""
-        me = os.environ.get("KIWI_CONTROL_HOST") or ""
-        hn = next((h.get("hostname") for h in (self.fleet_info() or {}).get("hosts") or [] if h.get("name") == me), "")
-        return "https://control.%s/login/back" % hn if hn else ""
+        """Where the accounts send an admin back to: the control page's own address."""
+        at = next((h.get("control_url") for h in (self.fleet_info() or {}).get("hosts") or [] if h.get("control_url")), "")
+        return at + "/login/back" if at else ""
 
     def admins(self):
         """Controllers' Admins (ui.admins_group): the accounts in the control page's admin group with their last login here,
@@ -4617,7 +4944,7 @@ class Control:
         network.address), for a controller's second way when the VPN is away."""
         from . import config, machineagent as agent
         fleet = config.Fleet.load(self.fleet_path)
-        url = agent.url(fleet, None) or ""
+        url = agent.url(fleet, self._modules()) or ""
         name = url.split("://", 1)[-1].split("/", 1)[0]
         me = fleet.hosts.get(os.environ.get("KIWI_CONTROL_HOST") or "") or agent.control_host(fleet)
         net = (me.cfg.get("network") or {}) if me is not None else {}
@@ -5199,7 +5526,7 @@ class Control:
         path = os.path.join(self.jobs_dir, jid + ".json")
         if os.path.isfile(path):
             meta = json.loads(util.read_text(path))
-            if self._summed(meta):
+            if self._summed(meta) and not (meta.get("ended") and meta.get("summary")):      # (kept: its log was cut)
                 meta["summary"] = self.summary(meta)
             return meta
         kept = os.path.join(self.dir, "jobs", jid + ".json")
@@ -5222,7 +5549,7 @@ class Control:
                     # how far it came, while its log is still in RAM (a restart of the container, not of the machine):
                     # the summary kept before was the one from its start (research, 13 Dec 2026)
                     with contextlib.suppress(OSError, ValueError, KeyError):
-                        if self._summed(meta) and os.path.isfile(os.path.join(self.jobs_dir, meta["id"] + ".log")):
+                        if self._summed(meta) and os.path.isfile(self._log_path(meta["id"])):
                             meta["summary"] = self.summary(meta)
                     util.write_text(p, json.dumps(meta), 0o600)
                     cut.append(meta)
@@ -5249,8 +5576,6 @@ class Control:
         """The job's exit code. One that said nothing for QUIET_LIMIT seconds hangs (the research of 13 Dec 2026: a hung
         job held every other one, the look and the RAM masters' watch, and only a console ended it): it is stopped as
         Stop stops it, by the control node, and the next job goes on."""
-        if meta["action"] in self.QUIET_FREE:
-            return proc.wait()
         several = meta["action"] == "reboot" and len(meta["hosts"]) > 1
         told = set()
         while True:
@@ -5259,9 +5584,11 @@ class Control:
             except subprocess.TimeoutExpired:
                 rc = None
             if several:
-                self._told_down(meta, log, told)
+                self._told_down(meta, told)
             if rc is not None:
                 return rc
+            if meta["action"] in self.QUIET_FREE:
+                continue
             try:
                 quiet = time.time() - os.stat(log).st_mtime
             except OSError:
@@ -5292,7 +5619,7 @@ class Control:
         ask, said = job.get("ask") or {}, ""
         if action == "restore":
             said = "Restore %s on %s to %s? What it has now is replaced." % (
-                ask.get("module") or "everything", hosts[0] if hosts else "?", ask["at"][:16].replace("T", " ") if ask.get("at") else "the newest snapshot")
+                ask.get("module") or "everything", hosts[0] if hosts else "?", ask["at"][:16].replace("T", " ") if ask.get("at") else "the newest backup")
         elif action == "remove":
             said = "Remove %s from the network for good?" % (hosts[0] if hosts else "?")
         elif action == "reboot" and len(hosts) == 1 and steps:      # (one alone is restarted without a look at the others)
@@ -5326,6 +5653,8 @@ class Control:
             # not begun: it never will (Kiwi offers Stop while a job waits too); _run sees it before it starts anything,
             # and right after (a Stop in the instant between "running" and its process: CI, 13 Dec 2026)
             self._stopped[jid] = user
+            with self._turns:                   # (out of the queue at once: docs/design/jobs.md)
+                self._turns.notify_all()
             late = self._procs.get(jid)         # registered meanwhile, past _run's own look: signalled here
             if late is not None and late.poll() is None:
                 import signal
@@ -5357,7 +5686,7 @@ class Control:
     def summary(self, meta):
         from . import jobsummary
         try:
-            with open(os.path.join(self.jobs_dir, meta["id"] + ".log"), errors="replace") as fh:
+            with open(self._log_path(meta["id"]), errors="replace") as fh:
                 lines = fh.read().splitlines()
         except OSError:
             lines = []
@@ -5375,15 +5704,70 @@ class Control:
                 os.remove(os.path.join(d, old))
         return kept
 
+    def _log_path(self, jid):
+        """Where a job's log is read: as its job wrote it, whole, while this node's own memory has it; else what is kept
+        of it in the machine's (after a restart of the control service). One file where the two are one place."""
+        live = os.path.join(self.jobs_dir, jid + ".log")
+        return live if self.logs_dir == self.jobs_dir or os.path.isfile(live) else os.path.join(self.logs_dir, jid + ".log")
+
+    LOG_KEPT = 2 << 20      # bytes of a job's log kept in the machine's memory: an update of 60 machines fits whole
+    MIRROR_TICK = 2         # seconds between two looks at a running job's log for what is kept of it
+    MIRROR_READ = 4 << 20   # bytes read at one look: of a job that wrote more since the last one, only the end
+
+    def _mirroring(self, jid, proc):
+        while proc.poll() is None:
+            self._mirror(jid)
+            time.sleep(self.MIRROR_TICK)
+
+    def _mirror(self, jid, last=False):
+        """What is kept of a job's log in the machine's own memory, brought up to its log: LOG_KEPT bytes at most, ever
+        (jobsummary.Kept: its start, its end, and how each machine went). The log itself stays in this container's
+        memory and has that one's limit, so one that runs away never takes the memory the open store lies in. `last`:
+        its job ended. Never a job's failure: what cannot be written is said once."""
+        st = self._kept_logs.pop(jid, None) if last else self._kept_logs.get(jid)
+        if st is None or self.logs_dir == self.jobs_dir:
+            return
+        with st["lock"]:
+            data = b""
+            try:
+                with open(os.path.join(self.jobs_dir, jid + ".log"), "rb") as fh:
+                    size = os.fstat(fh.fileno()).st_size
+                    if size - st["at"] > self.MIRROR_READ:
+                        st["kept"].skip(size - self.MIRROR_READ - st["at"])
+                        st["at"] = size - self.MIRROR_READ
+                    fh.seek(st["at"])
+                    data = fh.read(size - st["at"])
+            except OSError:
+                pass
+            if not data and not (last and not st.get("written")):
+                return
+            st["kept"].add(data)
+            st["at"] += len(data)
+            path = os.path.join(self.logs_dir, jid + ".log")
+            try:
+                for d in (os.path.dirname(self.logs_dir), self.logs_dir):
+                    os.makedirs(d, mode=0o700, exist_ok=True)
+                with open(os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as fh:
+                    fh.write(st["kept"].text())
+                os.replace(path + ".new", path)
+                st["written"] = True
+            except OSError as e:
+                if not st.get("said"):
+                    st["said"] = True
+                    util.warn("control: job %s: its log is not kept beyond a restart of this service: %s" % (jid, e.strerror or e))
+
     def log(self, jid, offset=0):
-        path = os.path.join(self.jobs_dir, jid + ".log")
+        path = self._log_path(jid)
         job = self.job(jid)
         if not job or not os.path.isfile(path):
-            # a job's log is in memory only (it can hold what a machine printed) and goes with a restart of this node: the
-            # page showed nothing then (the owner, 20 Dec 2026), now what is kept of it
+            # a job's log is in memory only (it can hold what a machine printed) and goes with a restart of this node's
+            # machine, or of its service where the machine's memory is not bound in: the page showed nothing then (the owner,
+            # 20 Dec 2026), now what is kept of it
             text = self._log_gone(job) if job and not offset and job.get("ended") else ""
             return text, offset + len(text.encode())
         with open(path, "rb") as fh:
+            if offset > os.fstat(fh.fileno()).st_size:      # (a reader from before a restart: what is kept is shorter)
+                return "", offset
             fh.seek(offset)
             data = fh.read()
         return data.decode(errors="replace"), offset + len(data)
@@ -5423,9 +5807,26 @@ class Control:
         for jid in names[self.KEEP_JOBS:]:
             if jid in self._procs or (self.job(jid) or {}).get("state") in ("waiting", "running"):
                 continue
-            for ext in (".json", ".log"):
+            for path in (os.path.join(self.jobs_dir, jid + ".json"), os.path.join(self.jobs_dir, jid + ".log"),
+                         os.path.join(self.logs_dir, jid + ".log")):
                 with contextlib.suppress(OSError):
-                    os.remove(os.path.join(self.jobs_dir, jid + ext))
+                    os.remove(path)
+        if self.logs_dir == self.jobs_dir:
+            return
+        # the logs in the machine's own memory outlive this folder (a restart of the control service): one goes with its
+        # job's entry, here or among the ended ones kept on the disk (_keep)
+        try:
+            # (first: a job has its entry before its log. With what a cut-off write left behind: NAME.log.new)
+            logs = [f for f in os.listdir(self.logs_dir) if f.endswith((".log", ".log.new"))]
+            kept = os.path.join(self.dir, "jobs")
+            known = set(self._unwritten) | set(self._procs) | {
+                f[:-5] for d in (self.jobs_dir, kept) if os.path.isdir(d) for f in os.listdir(d) if f.endswith(".json")}
+        except OSError:
+            return
+        for f in logs:
+            if f.split(".log")[0] not in known:
+                with contextlib.suppress(OSError):
+                    os.remove(os.path.join(self.logs_dir, f))
 
     def not_taken_in(self):
         """The machines whose last task was to take them in from the starter stick, and it failed: they wait for that again, not
@@ -5513,10 +5914,12 @@ class Control:
         the job are in it. A try this node made by itself counts; the last one gives up. The control
         node's own machine applies itself detached (cli.cmd_apply): it has its role then, and says
         so instead of "applied" (8 Dec 2026: each Apply of it from the page started three more)."""
-        with open(os.path.join(self.jobs_dir, meta["id"] + ".log"), errors="replace") as fh:
+        with open(self._log_path(meta["id"]), errors="replace") as fh:
             said = fh.read()
         done = set(re.findall(r"^:: (\S+): (?:applied\s*$|applying itself, detached\b|it is applying itself already\b)", said, re.M))
-        away = set(re.findall(r"^(?:warning: |:: )(\S+) is (?:unreachable|asleep): skipped", said, re.M))
+        # (a master left alone because the other one is not well did not fail: no try of its own is counted)
+        kept = set(re.findall(r"^(?:warning: |:: )(\S+) is the only master left: skipped", said, re.M))
+        away = set(re.findall(r"^(?:warning: |:: )(\S+) is (?:unreachable|asleep|the only master left): skipped", said, re.M))
         names = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or []]
         wanted = [h for h in (meta.get("hosts") or names) if h in names]
         data = self.waiting()
@@ -5537,7 +5940,7 @@ class Control:
                 continue                    # meanwhile (applied by a person, or given up): it stays out
             e = data.get(h) or {"since": int(self.clock()), "tries": 0, "user": meta.get("user") or "",
                                 "action": "update" if meta["action"] == "update" else "apply"}
-            if own:
+            if own and h not in kept:
                 e["tries"] = int(e.get("tries") or 0) + 1
             if e["tries"] >= self.RETRIES:
                 data.pop(h, None)
@@ -5559,6 +5962,12 @@ class Control:
         with self._book:                    # two looks at once must not both start a try for one machine
             back = [h for h in sorted(data) if (rows.get(h) or {}).get("state") in ("ok", "warn", "bad")
                     and h not in self._retrying and busy is not EVERY and h not in (busy or ())]
+            # two masters in use: one waits while the other does not answer (it carries everyone: never both away at once);
+            # when that one is back both go in one job, one after the other (careful.py)
+            # (the other one answering is not enough: with something wrong on it, it may carry nobody)
+            masters = self._masters()
+            back = [h for h in back if h not in masters
+                    or all((rows.get(m) or {}).get("state") in ("ok", "warn") for m in masters if m != h)]
             if not back:
                 return None
             self._retrying |= set(back)
@@ -5574,6 +5983,11 @@ class Control:
                     self._retrying -= set(mine)
                 util.warn("control: the waiting %s was not started: %s" % ("applies" if action == "apply" else "update", e))
         return jid
+
+    def _masters(self):
+        """The names of the masters in use when the network has two (docs/design/two-masters.md); [] with one."""
+        from . import machtable
+        return [m["name"] for m in machtable.masters_in_use(self.fleet_info() or {})]
 
     # ---- the machines' own reports (machineagent.py) -----------------------------------------
     @property
@@ -6972,14 +7386,14 @@ class Control:
     TOLD_BEFORE = 5         # seconds between telling the open apps and pages that this node itself goes, and its going
     TOLD_TICK = 2           # seconds between two looks for the machine whose turn it is, when several restart (careful.TOLD waits for it)
 
-    def _told_down(self, meta, log, told):
+    def _told_down(self, meta, told):
         """Several machines restart one after the other: each goes down on purpose from the moment its job says so."""
-        with contextlib.suppress(OSError), open(log, errors="replace") as fh:
+        with contextlib.suppress(OSError), open(self._log_path(meta["id"]), errors="replace") as fh:
             for line in fh:
                 name = line.strip()[3:-len(": rebooting")] if line.startswith(":: ") and line.rstrip().endswith(": rebooting") else ""
                 if name in meta["hosts"] and name not in told:
                     told.add(name)
-                    self._goes_down(name, self.GOING[meta["action"]], by=meta["user"])
+                    self._goes_down(name, self.GOING[meta["action"]], by=meta.get("person") or meta["user"])
 
     def _goes_down(self, name, why, by="", boot=None, job=None):
         """A machine goes down on purpose, from now on: `by` who started it, when that is known. What a job said first stays
@@ -6997,6 +7411,9 @@ class Control:
             back = e if e and (boot != e["boot"] if e["boot"] else self.clock() - e["at"] > 60) else None
             if back:
                 del self._down[name]
+        if back:
+            with self._turns:               # (a job that waits for this machine: the other master's restart)
+                self._turns.notify_all()
         if back and back.get("job"):
             self._job_back(back["job"])
 
@@ -7016,10 +7433,10 @@ class Control:
                 if meta.get("ended") and not meta.get(key):
                     util.write_text(p, json.dumps(dict(meta, **{key: value})), 0o600)
                     new = True
-        log = os.path.join(self.jobs_dir, jid + ".log")
-        if new and os.path.isfile(log):
-            with contextlib.suppress(OSError), open(log, "a") as fh:
-                fh.write("%s  %s\n" % (self._clock(at), line))
+        for log in {os.path.join(d, jid + ".log") for d in (self.jobs_dir, self.logs_dir)} if new else ():
+            if os.path.isfile(log):
+                with contextlib.suppress(OSError), open(log, "a") as fh:
+                    fh.write("%s  %s\n" % (self._clock(at), line))
 
     def down(self):
         """[{name, why, by, at, control, unlock}]: the machines that are down, or about to go, on purpose (the owner, 19 Dec

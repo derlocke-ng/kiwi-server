@@ -78,20 +78,14 @@ class TestWaiting(unittest.TestCase):
                     fh.write("#!/bin/sh\n%s\n" % body)
                 os.chmod(os.path.join(tmp, name), 0o755)
 
-            def say(stack, script=careful.VERIFY_SCRIPT):
-                return subprocess.run(["sh", "-c", "NAMES=\n" + script], env={"PATH": tmp + ":/usr/bin:/bin", "STACK": stack},
+            def say(stack):
+                return subprocess.run(["sh", "-c", "NAMES=\n" + careful.VERIFY_SCRIPT], env={"PATH": tmp + ":/usr/bin:/bin", "STACK": stack},
                                       capture_output=True, text=True).stdout.splitlines()
             self.assertEqual(say("ActiveState=inactive Job=7938"), ["bad", "busy kiwi-stack "])
             self.assertEqual(say("ActiveState=activating Job=7938"), ["bad", "busy kiwi-stack "])
             self.assertEqual(say("ActiveState=active Job="), ["bad", "busy "])
             self.assertEqual(say("ActiveState=inactive Job="), ["bad", "busy "])            # (a machine without a stack)
             self.assertEqual(say("ActiveState=failed Job="), ["bad kiwi-stack:failed", "busy "])
-            # started, and its VPN server is not there (it ends again and again): a master is not up without it
-            must = "MUST='vpn-server pihole'\n" + careful.VERIFY_SCRIPT
-            self.assertEqual(say("ActiveState=active Job=", must), ["bad vpn-server:missing pihole:missing", "busy "])
-            with open(os.path.join(tmp, "podman"), "w") as fh:
-                fh.write("#!/bin/sh\n[ \"$*\" != 'ps --format {{.Names}}' ] || printf 'kn-vpn-server\\nkn-pihole-x\\n'\n")
-            self.assertEqual(say("ActiveState=active Job=", must), ["bad pihole:missing", "busy "])
 
 
 if __name__ == "__main__":

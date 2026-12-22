@@ -37,10 +37,10 @@ class Machines:
     goes down DOWN seconds after its reboot began, and is back when it is unlocked (`unlocked`: {name: seconds after that})."""
     DOWN = 40
 
-    def __init__(self, *hosts, off=(), stays=(), silent=(), sick=None, unlocked=None):
+    def __init__(self, *hosts, off=(), stays=(), silent=(), sick=None, unlocked=None, poor=""):
         self.hosts, self.off, self.stays, self.silent = list(hosts), set(off), set(stays), set(silent)
         self.unlocked, self.down_at, self.guards = unlocked or {}, {}, {}
-        self.sick = sick or (lambda name, boots: "")
+        self.sick, self.poor = sick or (lambda name, boots: ""), poor           # `poor`: a master whose VPN server is not up
         self.boots, self.rebooted, self.now, self.slept = {h.name: 1 for h in hosts}, [], 0.0, []
 
     def reach(self, h, ssh=None):
@@ -77,6 +77,10 @@ class Machines:
             return b"boot-%d\n" % self.boots[tgt]
         if "NAMES=" in script:
             return ("bad %s\n" % self.sick(tgt, self.boots[tgt])).encode()
+        if script == careful.HEARD_SCRIPT:
+            return b"started boot-%d\nheard peer=\n" % self.boots[tgt]
+        if careful.BACK_SCRIPT in script:
+            return ("bad%s\nstarted boot-%d\nshook 1\n" % (" vpn-server:down" if tgt == self.poor else "", self.boots[tgt])).encode()
         if script == "true":
             return b""
         self.guards[tgt] = self.now
@@ -120,14 +124,19 @@ class TestOneAfterTheOther(unittest.TestCase):
         m = Machines(host("sorbet", "master"), host("compote", "master"), off=["compote"])
         said, err = m.go()
         self.assertEqual(m.rebooted, [])
-        self.assertIn("sorbet: not rebooted: compote is not up, and the network has no other master", said)
+        self.assertIn("sorbet: not rebooted: compote is unreachable, and sorbet carries the network alone", said)
         self.assertIn("not rebooted: sorbet", err)
         self.assertIn("were unreachable and skipped: compote", err)
         # two in RAM: nobody waits for the first (the control node sets it up again), so the second stays up
-        m = Machines(host("sorbet", "master", "coreos-ram"), host("compote", "master", "coreos-ram"))
+        m = Machines(host("sorbet", "master", "coreos-ram"), host("compote", "master", "coreos-ram"), poor="sorbet")
         said, err = m.go()
         self.assertEqual(m.rebooted, ["sorbet"])
-        self.assertIn("compote: not rebooted: sorbet is not up", said)
+        self.assertIn("compote: not rebooted: sorbet is not well (its VPN server is not up), and compote carries the network alone", said)
+        # one that was sent down a moment ago still answers, and well: it is the boot id that says so
+        m = Machines(host("sorbet", "master", person=True), host("compote", "master", person=True))
+        said, err = m.go()
+        self.assertEqual(m.rebooted, ["sorbet"])
+        self.assertIn("compote: not rebooted: sorbet is not back from its reboot, and compote carries the network alone", said)
         # the network's only one: it may
         m = Machines(host("sorbet", "master"), host("mango"))
         self.assertEqual(m.go()[1], "")
@@ -202,6 +211,8 @@ class TestOneAfterTheOther(unittest.TestCase):
         for name, body in (("systemctl", 'echo "$STACK" | tr " " "\\n"'),
                            ("podman", 'case "$*" in "ps --format {{.Names}}") [ -z "$UP" ] || printf "kn-vpn-server\\nkn-pihole\\n" ;; '
                                       '"ps --filter health=starting"*) [ "$UP" != starting ] || echo kn-vpn-server ;; '
+                                      '*"wg show interfaces") echo wg0 ;; *latest-handshakes) echo "wg0 peer= $(date +%s)" ;; '
+                                      'inspect*) echo "$AT" ;; *pi.hole*) echo 10.8.0.1 ;; '
                                       '*curl*) printf 200 ;; esac'),
                            ("curl", "printf 000; exit 7")):
             write(os.path.join(d, name), "#!/bin/sh\n%s\n" % body)
@@ -210,7 +221,7 @@ class TestOneAfterTheOther(unittest.TestCase):
 
         class Starts(Machines):
             def run(self, tgt, script, *a, **kw):
-                if "NAMES=" not in script:
+                if "NAMES=" not in script and "$rt" not in script:
                     if "systemctl reboot" in script:
                         took[tgt] = self.now
                     return super().run(tgt, script, *a, **kw)
@@ -218,23 +229,43 @@ class TestOneAfterTheOther(unittest.TestCase):
                 stack, up = (("ActiveState=inactive Job=212", "") if for_ < 60 else ("ActiveState=activating Job=212", "") if for_ < 90 else
                              ("ActiveState=active Job=", "starting") if for_ < 110 else ("ActiveState=active Job=", "yes"))
                 return subprocess.run(["sh", "-c", script], capture_output=True,
-                                      env={"PATH": d + ":" + os.environ["PATH"], "STACK": stack, "UP": up}).stdout
+                                      env={"PATH": d + ":" + os.environ["PATH"], "STACK": stack, "UP": up, "AT": str(took.get(tgt))}).stdout
         m = Starts(host("sorbet", "master", modules=["vpn-server", "dns"]), host("compote", "master", modules=["vpn-server", "dns"]))
         said, err = m.go()
         self.assertEqual((m.rebooted, err), (["sorbet", "compote"], ""), said)
         self.assertGreaterEqual(took["compote"] - took["sorbet"], 110)
         # the other one was rebooted by somebody a moment ago, and has not started its containers either
-        m = Starts(host("sorbet", "master"), host("compote", "master"))
+        m = Starts(host("sorbet", "master", modules=["vpn-server", "dns"]), host("compote", "master", modules=["vpn-server", "dns"]))
         took.clear()
         took["compote"] = -30
         said, err = m.go()
         self.assertEqual(m.rebooted, ["compote"], said)
-        self.assertIn("sorbet: not rebooted: compote is not up", said)
+        self.assertIn("sorbet: not rebooted: compote is not well (its VPN server is not up, its Pi-hole does not run), and sorbet "
+                      "carries the network alone", said)
         # one whose VPN server ends again and again: nothing starts and nothing is unhealthy, and it carries nothing
-        m = Machines(host("sorbet", "master"), host("compote", "master"), sick=lambda n, boots: "vpn-server:missing" if n == "compote" else "")
+        m = Machines(host("sorbet", "master"), host("compote", "master"), poor="compote")
         with mock.patch.object(m, "asked", lambda: m.hosts[:1]):
             said, err = m.go()
         self.assertEqual(m.rebooted, [], said)
+
+    def test_a_master_that_was_not_well_before_leaves_the_other_one_up(self):
+        """What was not well before does not stop the ones after it; the other master still goes only when this one carries."""
+        m = Machines(host("sorbet", "master", modules=["vpn-server", "dns"]), host("compote", "master", modules=["vpn-server", "dns"]),
+                     host("mango"), poor="compote")
+        with mock.patch.object(m, "asked", lambda: [m.hosts[1], m.hosts[0]]):
+            said, err = m.go()
+        self.assertEqual(m.rebooted, ["compote"], said)
+        self.assertIn("compote: back from its reboot", said)
+        self.assertIn("sorbet: not rebooted: compote is not well (its VPN server is not up)", said)
+
+    def test_the_only_master_is_up_before_the_next_goes(self):
+        m = Machines(host("sorbet", "master", modules=["vpn-server", "dns"]), host("mango"))
+        m.poor = ""
+        run = m.run
+        with mock.patch.object(m, "run", lambda tgt, script, *a, **kw: b"bad vpn-server:down\nstarted -\nshook 0\n"
+                               if careful.BACK_SCRIPT in script and m.boots[tgt] > 1 else run(tgt, script, *a, **kw)):
+            said, err = m.go()
+        self.assertIn("sorbet is back from its reboot, and not well: its VPN server is not up. Stopped here.", err)
 
 
 class TestTheJob(unittest.TestCase):
@@ -246,17 +277,17 @@ class TestTheJob(unittest.TestCase):
 
     def test_its_log_says_how_far_it_is(self):
         self.assertEqual(self.steps(self.LOG[:2]), [("mango", "running"), ("sorbet", "waiting"), ("lychee", "waiting"), ("papaya", "waiting")])
-        more = self.LOG + ["warning: sorbet: not rebooted: compote is not up, and the network has no other master", ":: lychee: rebooting",
+        more = self.LOG + ["warning: sorbet: not rebooted: compote is unreachable, and sorbet carries the network alone", ":: lychee: rebooting",
                            ":: lychee: not waited for: its disk opens only when someone unlocks it", ":: papaya: rebooting"]
         self.assertEqual(self.steps(more), [("mango", "ok"), ("sorbet", "failed"), ("lychee", "ok"), ("papaya", "running")])
 
     def test_retry_goes_on_with_the_rest(self):
         summary = jobsummary.summarize(["mango", "sorbet"], [":: one after the other, each asked before the next: mango, sorbet"] + self.LOG[1:] + [
-            "warning: sorbet: not rebooted: compote is not up, and the network has no other master", "error: not rebooted: sorbet"], "failed")
+            "warning: sorbet: not rebooted: compote is unreachable, and sorbet carries the network alone", "error: not rebooted: sorbet"], "failed")
         job = {"action": "reboot", "hosts": ["mango", "sorbet"], "state": "failed", "ask": {}, "summary": summary}
         got = Control.retry(job)
         self.assertEqual(got["hosts"], ["sorbet"])              # alone it goes without a look at the other: asked first
-        self.assertEqual(got["ask"], "Reboot sorbet now? Last time: compote is not up, and the network has no other master.")
+        self.assertEqual(got["ask"], "Reboot sorbet now? Last time: compote is unreachable, and sorbet carries the network alone.")
         summary = jobsummary.summarize(["apple", "mango", "quince"], [":: one after the other, each asked before the next: apple, mango, quince",
                                                                       ":: apple: rebooting", "error: apple failed: not back. Stopped here. Not touched: mango, quince"], "failed")
         got = Control.retry(dict(job, hosts=["apple", "mango", "quince"], summary=summary))
@@ -311,6 +342,7 @@ class TestAnUpdateThatReboots(Base):
         with mock.patch.object(remote, "run", lambda *a, **k: b""), mock.patch.object(remote, "answering", lambda h: remote.target(h)), \
                 mock.patch.object(remote, "run_apart", tk.apart(lambda *a, **k: 0)), mock.patch.object(connect, "resolves", lambda n, s: True), \
                 mock.patch.object(careful, "network_names", lambda r: ["cloud.sh3.kiwi"]), mock.patch.object(careful, "answers", answers), \
+                mock.patch.object(careful, "master_back", lambda *a, **k: []), \
                 mock.patch.object(careful, "needs_restart", lambda *a, **k: (True, "boot-1")), \
                 mock.patch.object(careful, "kept_from_restart", lambda *a, **k: ""), \
                 mock.patch.object(careful, "restart_and_wait", lambda h, *a, **k: asked.append((h.name, "rebooted"))):
@@ -341,6 +373,14 @@ class TestTheControlNode(WebBase):
         self.assertEqual([s["name"] for s in job["summary"]["steps"]], [a, b])
         with self.assertRaisesRegex(KiwiError, "which machine"):
             self.c.start("poweroff", [a, b], user="x")
+
+    def test_the_other_master_waits_for_one_among_several(self):
+        """Its turn comes in the middle of the job: the other one's own restart, begun meanwhile, took both away at once."""
+        info = {"masters": [{"name": "gate"}, {"name": "sorbet"}]}
+        with mock.patch.object(self.c, "fleet_info", lambda *a, **kw: info):
+            for action, hosts, mine in (("reboot", ["gate", "quince"], {"gate", "sorbet", "quince"}), ("reboot", ["gate"], {"gate"}),
+                                        ("reboot", ["mango", "quince"], {"mango", "quince"}), ("status", ["gate", "quince"], {"gate", "quince"})):
+                self.assertEqual(self.c._machines_of({"action": action, "hosts": hosts}), mine)
 
     def test_the_page_and_the_api_take_several(self):
         a, b = self.names

@@ -20,7 +20,7 @@ VERBS = {"disk unlocked": "Unlocked the disk", "disk password refused": "LUKS pa
          "backup": "Backed up the network", "watch": "Checked for rebooted masters", "save": "Backed up",
          "update": "Updated", "self-update": "Updated the control node", "vps-restart": "Restarted at its hosting provider", "vps-snapshot": "Took a server snapshot of", "boot-keys": "Wrote the boot systems' SSH keys", "rotate": "Rotated the SSH keys", "setup": "Set up", "build": "Made the install media", "desk-build": "Made the install media", "desk-joined": "Removed the one-time VPN key of",
          "restore": "Restored data", "unlock": "Unlocked", "remove": "Removed", "rotate-seed": "Rotated the service secrets",
-         "tell-test": "Sent a test notification", "start-new": "Backed up without restoring", "backup-to": "Set where backups go:", "prune": "Removed old snapshots",
+         "tell-test": "Sent a test notification", "start-new": "Backed up without restoring", "backup-to": "Set where backups go:", "prune": "Removed old backups",
          "doctor": "Checked the tools of the control node", "adopt": "Adopted", "service": "Restarted, stopped or started a container, or chose its image",
          "reboot": "Rebooted", "poweroff": "Powered off", "firmware": "Installed firmware updates",
          "firmware-now": "Installed firmware updates and rebooted", "wake": "Powered on", "move": "Moved an app", "move-gone": "Moved an app from an unreachable machine", "switch": "Switched over to a warm standby",
@@ -57,7 +57,7 @@ DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "ch
         "ring-window": "Opening an unlock window:",
         "move": "Moving an app between", "move-gone": "Moving an app from its newest backup, between", "switch": "Switching over to its warm standby, from",
         "old-data": "Removing old data",
-        "start-new": "Backing up without restoring:", "backup-to": "Setting where backups go:", "prune": "Removing old snapshots on",
+        "start-new": "Backing up without restoring:", "backup-to": "Setting where backups go:", "prune": "Removing old backups on",
         "doctor": "Checking the tools of this machine", "service": "Restarting, stopping or starting a container on",
         "erase": "Erasing a person everywhere", "export": "Exporting a person's data",
         "netboot": "Preparing a reinstall over the network of",
@@ -123,7 +123,7 @@ def _logged(e):
     a = e.get("what") or ""
     if a == "netboot" and e.get("netboot") == "cancel":
         a = "netboot-cancel"
-    who = person(e.get("user"))
+    who = str(e.get("person") or "") or person(e.get("user"))       # (whose the controller is; which one: `device`)
     if e.get("address"):
         who = "%s (%s)" % (who, e["address"]) if who else e["address"]
     what = VERBS.get(a, a)
@@ -137,7 +137,8 @@ def _logged(e):
         what += " · %s" % ("over the LAN" if e["way"] == "lan" else "through %s" % e["way"])
     return {"time": at or "", "ts": _ts(at), "what": what, "who": who, "part": e.get("part") or "",
             "kind": KIND_OF.get(a, "task"), "state": e.get("result") or "", "detail": str(e.get("error") or "")[:200],
-            "job": str(e.get("job") or ""), "source": "control", "action": a, "hosts": _machines(e.get("hosts"))}
+            "job": str(e.get("job") or ""), "source": "control", "action": a, "hosts": _machines(e.get("hosts")),
+            "device": str(e.get("user") or "") if e.get("person") else ""}
 
 
 def _machines(hosts):
@@ -172,7 +173,8 @@ def _job(j):
         a = "netboot-cancel"
     when = j.get("started") or j.get("id") or ""
     doing = (j.get("state") or "") in ("running", "waiting")
-    return {"time": when, "ts": _ts(when), "what": (DOING if doing else VERBS).get(a, a), "who": person(j.get("user")),
+    return {"time": when, "ts": _ts(when), "what": (DOING if doing else VERBS).get(a, a), "who": str(j.get("person") or "") or person(j.get("user")),
+            "device": str(j.get("user") or "") if j.get("person") else "",
             "kind": KIND_OF.get(a, "task"), "state": j.get("state") or "", "detail": "", "job": j.get("id") or "",
             "source": "control", "action": a, "hosts": _machines(j.get("hosts"))}
 

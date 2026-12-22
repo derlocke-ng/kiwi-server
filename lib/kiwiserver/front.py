@@ -12,6 +12,7 @@ import json
 import os
 import sys
 
+from . import actions as actionsmod
 from . import util
 from .util import KiwiError, NamedError
 
@@ -48,9 +49,9 @@ NOUNS = {
     ),
     "data": (
         ("backup", "<machine> [app...]", "back up now", "backups --now"),
-        ("snapshots", "<machine> [app...]", "its snapshots", "backups"),
-        ("restore", "<machine> [app...]", "restore from its snapshots", "backups --restore"),
-        ("prune", "[machine...]", "old snapshots off the backup servers", "prune"),
+        ("snapshots", "<machine> [app...]", "its backups", "backups"),
+        ("restore", "<machine> [app...]", "restore from its backups", "backups --restore"),
+        ("prune", "[machine...]", "old backups off the backup servers", "prune"),
     ),
     "network": (
         ("backup", "[machine...]", "the network backup, to its nodes", "backup"),
@@ -250,17 +251,22 @@ READS = {
     "renumber": lambda g, d: True,                  # a preview only
     "render": lambda g, d: True,                    # role scripts into the output folder here, no machine touched
     "script": lambda g, d: True,                    # prints a machine's script
-    "next": lambda g, d: "yes" not in d,            # without --yes it asks before each step itself
+    "next": lambda g, d: "dry_run" in d or "yes" not in d,          # without --yes it asks before each step itself
     "ssh-config": lambda g, d: "write" not in d,    # prints; --write writes ~/.ssh/config.d
     "mtu": lambda g, d: "write" not in d,           # measures; --write changes the fleet file
     "backups": lambda g, d: not d & {"now", "new", "restore", "from_offsite"},   # the snapshots' list
-    "prune": lambda g, d: "dry_run" in d and "every" not in d,                    # says what would go
+    "prune": lambda g, d: "dry_run" in d,           # says what would go
     "runbook": lambda g, d: "dry_run" in d,         # says what it would do
-    "power": lambda g, d: "yes" not in d,           # without --yes it only says what it means
-    "move": lambda g, d: "yes" not in d,            # without --yes: the plan
-    "switchover": lambda g, d: "yes" not in d,      # without --yes: the preview
-    "firmware": lambda g, d: "yes" not in d,        # without --yes: which updates fwupd offers
-    "netboot": lambda g, d: not d & {"yes", "restart", "cancel", "out", "queue", "book"},    # what it would do
+    # --dry-run only says, on every command that has it, also with --yes (cli.main)
+    "power": lambda g, d: "dry_run" in d or "yes" not in d,         # without --yes it only says what it means
+    "move": lambda g, d: "dry_run" in d or "yes" not in d,          # without --yes: the plan
+    "switchover": lambda g, d: "dry_run" in d or "yes" not in d,    # without --yes: the preview
+    "firmware": lambda g, d: "dry_run" in d or "yes" not in d,      # without --yes: which updates fwupd offers
+    "netboot": lambda g, d: not d & {"yes", "restart", "cancel", "out", "queue", "book"}     # what it would do
+                            or ("dry_run" in d and not d & {"restart", "cancel", "out", "queue", "book"}),
+    "remove": lambda g, d: "dry_run" in d,          # says that it would leave
+    "apply": lambda g, d: "dry_run" in d,           # the preview
+    "update": lambda g, d: "dry_run" in d,          # the preview
     "rotate": lambda g, d: not g,                   # without a kind: what is due
     "sshca": lambda g, d: not g,                    # without an action: shows the SSH CA
     "unlock": lambda g, d: not g and not d & {"boot_keys", "accept_boot_key", "window", "manual", "boot_key"},  # = nbde
@@ -270,18 +276,18 @@ READS = {
     "access": lambda g, d: not g and not d & {"new", "add", "remove", "lan", "exit", "peers", "internet", "admin"},
     "sources": lambda g, d: (g or ["list"])[0] == "list",               # list (--check asks the repositories)
     "secrets": lambda g, d: g[:1] in (["show"], ["status"]),            # prints a password, the store's state
-    "vps": lambda g, d: g[:1] in (["list"], ["probe"]) or (g[:1] == ["snapshots"] and "delete" not in d),
+    "vps": lambda g, d: "dry_run" in d or g[:1] in (["list"], ["probe"]) or (g[:1] == ["snapshots"] and "delete" not in d),
     "desktop": lambda g, d: g[:1] == ["list"],
-    "device": lambda g, d: g[:1] == ["seen"],       # its last handshake
+    "device": lambda g, d: g[:1] in (["seen"], ["list"]),           # its last handshake; the devices' list
     "container": lambda g, d: g[-1:] == ["logs"],   # a container's log
     "ai": lambda g, d: g[:1] in (["key"], ["models"]) or (g[:1] == ["connect"] and "apply" not in d),
-    "accounts": lambda g, d: g[:1] in (["list"], ["requests"], ["where"]),
+    "accounts": lambda g, d: "dry_run" in d or g[:1] in (["list"], ["requests"], ["where"]),
     "control": lambda g, d: (g[:1] in (["diff"], ["requests"], ["activity"], ["orders"], ["events"], ["watch"])
                              or (g[:1] == ["invites"] and "withdraw" not in d)
                              or (g[:1] == ["controllers"] and "remove" not in d)),
 }
 # every form of these changes something: a machine, the network's data, a key, this computer, a file of it
-ASKS = {"add", "remove", "apply", "update", "build", "ca", "openwrt", "serve", "adopt", "take-in", "ram-watch", "connect",
+ASKS = {"add", "build", "ca", "openwrt", "serve", "adopt", "take-in", "ram-watch", "connect",
         "enroll", "backup", "wake", "ring", "notify", "bundle",
         "old-data"}         # (the control node's job: a moved app's old data off the machine it left)
 
@@ -396,6 +402,24 @@ def network_slot(sub):
     return None, False
 
 
+def _action_slot(sub):
+    """(where the action word stands among a command's positionals, whether it must be given)."""
+    places = [a for a in sub._actions if not a.option_strings]
+    return next(((k, a.nargs is None) for k, a in enumerate(places) if a.dest in ("action", "what", "state")), (None, False))
+
+
+def action_word(words, sub):
+    """The action word in `words` (words[0] is a command that takes one), by its place among the positionals, with
+    the network named or left out; None when it is not there."""
+    at, _needed = _action_slot(sub)
+    slot, _optional = network_slot(sub)
+    pos, _dests = scan(words, sub)
+    given = [words[i] for i in pos]
+    if slot is not None and slot < at and not (len(given) > slot and is_network(given[slot])):
+        at -= 1                         # the network was left out: everything after its place stands one earlier
+    return given[at] if len(given) > at else None
+
+
 def with_network(words, parser, said=None):
     """`words` with the default network put in where the network was left out; unchanged when one is named. `said`:
     the command as it was typed (machine restart), for what is said of it."""
@@ -469,6 +493,15 @@ def rewrite(words, parser):
     if head == "device" and any(w.startswith("--th") and THIS_COMPUTER.startswith(w) for w in rest):
         return _this_computer(rest, parser)
     helping = "-h" in rest or "--help" in rest
+    sub = _subs(parser).get(head)
+    cmd = sub.prog.split()[-1] if sub is not None else None     # (an old name is its command: client, desktop)
+    if cmd in actionsmod.ACTIONS and (helping or (not rest and _action_slot(sub)[1])):
+        given = [rest[i - 1] for i in scan([head] + rest, sub)[0]]
+        # (in its place; else the first word that is one: `power off --help` without its machine)
+        name = actionsmod.name_of(cmd, action_word([head] + rest, sub)) or next(filter(None, (
+            actionsmod.name_of(cmd, w) for w in given)), None)
+        print(actionsmod.action_help(sub, cmd, name) if name else actionsmod.command_help(cmd))
+        raise Answered(0)
     if head in NOUNS:
         verb = rest[0] if rest and not rest[0].startswith("-") else None
         if verb is None and (helping or not rest):
@@ -482,8 +515,8 @@ def rewrite(words, parser):
         old = [cmd] + rest[1:]
     else:
         return _machines_together(with_network(list(words), parser), parser)
-    if helping:
-        return [cmd] + [w for w in old[1:] if w in ("-h", "--help")]
+    if helping:                         # (machine restart: the help of power's restart)
+        return rewrite([cmd] + ([put[1]] if put else []) + [w for w in old[1:] if w in ("-h", "--help")], parser)
     old = with_network(_flags_in(old, flags), parser, said="%s %s" % (head, rest[0]))
     if put:
         index, word = put

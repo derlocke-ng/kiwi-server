@@ -2,7 +2,7 @@
 
 It runs the control node's container (the module control-spare), which waits. The control node sends it what changed as it
 lies on its own disk: the secret store, fleet.yaml and federation.yaml encrypted, and the small files of its control
-folder (STATE) encrypted for the same keys. Nothing on the spare opens any of it; the control page's password does.
+folder (all but STAYS) encrypted for the same keys. Nothing on the spare opens any of it; the control page's password does.
 
 On the spare, in <docker_dir>/kn-control:
 
@@ -29,15 +29,44 @@ FOLDER = "spare"
 ABOUT = "about.json"
 SUMS = "SUMS"
 STATE_FILE = "state.age"
-# what the control node knows besides the network's settings: who did what, what waits, who asked for what
-STATE = (".kiwi-state.json",) + tuple("control/" + n for n in (
-    "audit.jsonl", "password.json", "scim.json", "controller-kinds.json", "controller-persons.json", "media-keys.json",
-    "moved.json", "phone-codes.json", "rotation-steps.json", "agents-seen.json", "waiting.json", "acks.json", "join-group.json",
-    "first-admin.json", "watch.json", "ca.pem"))
-STATE_EVERY = 600       # seconds: the audit log grows all the time; with a change of the network's settings it goes at once
+# What the control node knows besides the network's settings (who did what, what waits, who is refused) goes along: these two and
+# every file in its folder control/ and the folders there, also one that only a later release writes. But not these, because:
+KNOWN = (".kiwi-state.json", ".kiwi-state-times.json")
+STAYS = {
+    "auto.key": "opens the store at boot, on this machine alone", "auto.jwe": "opens the store at boot, on this machine alone",
+    "auto.jwe.json": "opens the store at boot, on this machine alone",
+    "charge": "each machine's own role", "spares.json": "who has this machine's data", "spare-has": "what this machine's spare has",
+    "health.json": "the history of status checks", "jobs": "jobs end with the machine that ran them",
+    "handed-over.json": "an update that waits for this machine's own restart", "own-update.said": "what happened to this machine's own update",
+    "exports": "personal data for one download", "netboot": "install media, made again when asked for",
+    "netboot-said.json": "about the install media here",
+    "synced": "a controller's push to this machine", "synced-folder": "a controller's", "folder": "a controller's", "remote": "a controller's",
+    "base.age": "a controller's", "state-out.json": "a controller's", "state-handed": "a controller's",
+    "move-pending.json": "a controller's", "move-push.json": "a controller's",
+}
+SLOW = ("control/audit.jsonl", "control/kiwi-phones.json")      # they change all the time: every STATE_EVERY seconds, or with the rest
+STATE_EVERY = 600
 OLD = 300               # seconds without a word from the control node after which the spare says so
 NEEDED = ("secrets.age", "secrets.recipients", "fleet.yaml.age", "control/salt")
 DIGEST = re.compile(r"[0-9a-f]{64}")
+PLAIN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+
+
+def travels(name):
+    """Does the file `name` (its path in the network folder) go along beside the network data?"""
+    folder, *path = name.split("/")
+    return name in KNOWN or (folder == "control" and bool(path) and all(PLAIN_NAME.fullmatch(x) for x in path)
+                             and not name.endswith((".tmp", ".new")) and path[0] not in STAYS and name not in controlsync.ON_NODE)
+
+
+def state_names(folder):
+    """The files in the network folder `folder` that go along beside the network data."""
+    names = list(KNOWN)
+    for base, dirs, files in os.walk(os.path.join(folder, "control")):
+        at = os.path.relpath(base, folder)
+        dirs[:] = sorted(d for d in dirs if at != "control" or d not in STAYS)
+        names += [os.path.join(at, n) for n in sorted(files)]
+    return [n for n in names if travels(n) and os.path.isfile(os.path.join(folder, n)) and not os.path.islink(os.path.join(folder, n))]
 
 
 def _has(host, module):
@@ -112,8 +141,8 @@ def _read(folder, names):
 
 
 def state_blob(fleet_dir, recipients, work, fresh=False, now=None):
-    """STATE's files as one encrypted file, kept in `work` (RAM): made again when they changed, at most every
-    STATE_EVERY seconds unless `fresh`."""
+    """The files of state_names as one encrypted file, kept in `work` (RAM): made again when they changed; for the SLOW ones
+    alone at most every STATE_EVERY seconds unless `fresh`."""
     kept, note = os.path.join(work, STATE_FILE), os.path.join(work, "state.json")
     now = time.time() if now is None else now
     try:
@@ -121,16 +150,18 @@ def state_blob(fleet_dir, recipients, work, fresh=False, now=None):
     except (OSError, ValueError):
         was = {}
     keys = hashlib.sha256(util.read_bytes(recipients)).hexdigest()
-    if was.get("keys") == keys and not fresh and 0 <= now - float(was.get("at") or 0) < STATE_EVERY:
+    files = _read(fleet_dir, state_names(fleet_dir))
+    quick = hashlib.sha256(_tar({n: v for n, v in files.items() if n not in SLOW})).hexdigest()
+    if was.get("keys") == keys and was.get("quick") == quick and not fresh and 0 <= now - float(was.get("at") or 0) < STATE_EVERY:
         return util.read_bytes(kept)
-    plain = _tar(_read(fleet_dir, STATE))
+    plain = _tar(files)
     is_now = hashlib.sha256(plain).hexdigest()
     if was.get("keys") == keys and was.get("sha256") == is_now:
         return util.read_bytes(kept)
     os.makedirs(work, mode=0o700, exist_ok=True)
     blob = storemod.encrypt_bytes(recipients, plain)
     util.write_bytes(kept, blob, 0o600)
-    util.write_text(note, json.dumps({"keys": keys, "sha256": is_now, "at": now}) + "\n", 0o600)
+    util.write_text(note, json.dumps({"keys": keys, "sha256": is_now, "quick": quick, "at": now}) + "\n", 0o600)
     return blob
 
 
@@ -163,6 +194,7 @@ def _sums(files):
 # On the spare's machine, as root. Asked each minute: does it have this state, whole? Then the control node's word that it is
 # the newest goes in (stdin); else "want", and PUT brings it
 TICK = r'''cd %(dir)s 2>/dev/null || { echo none; exit 0; }
+if grep -qs '"role": "acting"' control/charge; then cat > /dev/null; echo acting; exit 0; fi
 umask 077
 n=$(cat spare/now 2>/dev/null)
 if [ "$n" = %(digest)s ] && (cd "spare/$n" && sha256sum -c --status SUMS) 2>/dev/null; then
@@ -170,7 +202,7 @@ if [ "$n" = %(digest)s ] && (cd "spare/$n" && sha256sum -c --status SUMS) 2>/dev
 else
     cat > /dev/null; echo want
 fi'''
-PUT = r'''set -e; umask 077; cd %(dir)s; install -d -m 0700 spare; rm -rf spare/.in; mkdir spare/.in
+PUT = r'''set -e; umask 077; cd %(dir)s; ! grep -qs '"role": "acting"' control/charge; install -d -m 0700 spare; rm -rf spare/.in; mkdir spare/.in
 tar -xz --no-same-owner -C spare/.in; mv spare/.in/about.json spare/about.new
 (cd spare/.in && sha256sum -c --status SUMS)
 [ "$(sha256sum < spare/.in/SUMS | cut -d' ' -f1)" = %(digest)s ]
@@ -201,17 +233,23 @@ def stage(fleet_dir, work, identity=None, now=None, files=None):
     return digest
 
 
-def send(host, tgt, work, url="", me="", now=None, run=remote.run):
-    """What `stage` laid out to the spare `host`, when it does not have it. "kept" (it had it), "sent", or "none": its
-    container is not there yet."""
+def net_digest(folder):
+    """What the network data in `folder` is, without the audit log and what else changes all the time: to tell whether the
+    spare has the last change."""
+    return hashlib.sha256(_sums(_read(folder, controlsync.ON_NODE))).hexdigest()
+
+
+def send(host, tgt, work, url="", me="", now=None, run=remote.run, number=0):
+    """What `stage` laid out to the spare `host`, when it does not have it. "kept" (it had it), "sent", "none": its
+    container is not there yet, or "acting": it is a control node by its own file (charge.py)."""
     out = os.path.join(work, "out")
     files = {os.path.relpath(os.path.join(base, f), out): util.read_bytes(os.path.join(base, f)) for base, _d, fs in os.walk(out) for f in fs}
     digest = hashlib.sha256(files[SUMS]).hexdigest()
-    about = json.dumps({"control": me, "spare": host.name, "url": url, "digest": digest,
+    about = json.dumps({"control": me, "spare": host.name, "url": url, "digest": digest, "number": int(number),
                         "at": int(time.time() if now is None else now)}).encode() + b"\n"
     names = {"dir": shlex.quote(controlsync.remote_dir(host)), "digest": digest}
     said = run(tgt, TICK % names, about, timeout=60).decode().split()
-    if said[:1] in (["none"], ["kept"]):
+    if said[:1] in (["none"], ["kept"], ["acting"]):
         return said[0]
     if run(tgt, PUT % names, controlsync.pack(dict(files, **{ABOUT: about})), timeout=300).decode().split()[-1:] != ["kept"]:
         raise KiwiError("%s did not take the network data" % host.name)
@@ -232,7 +270,7 @@ def received(fleet_dir):
         about = about if isinstance(about, dict) else {}
     except (OSError, ValueError):
         about = {}
-    out = {"control": str(about.get("control") or ""), "url": str(about.get("url") or ""), "digest": digest,
+    out = {"control": str(about.get("control") or ""), "url": str(about.get("url") or ""), "digest": digest, "number": int(about.get("number") or 0),
            "at": int(about.get("at") or 0) if about.get("digest") == digest else 0, "dir": os.path.join(folder, digest)}
     return dict(out, wrong=wrong(out["dir"], digest))
 
@@ -270,11 +308,50 @@ def heard(at, now=None):
     return "%d s ago" % s
 
 
+# The spare's data goes from a machine that is the spare no more; a control node keeps its own
+FORGET = r'''cd %(dir)s 2>/dev/null || { echo gone; exit 0; }
+if grep -qs '"role": "acting"' control/charge; then echo acting; exit 0; fi
+rm -rf spare && sync -f . && echo gone'''
+
+
+def swapped(raw, fleet, old, new):
+    """The fleet file's data once `new` is the control node: it has the app with its settings, and `old` is the spare
+    ("" or a machine that is gone: there is none)."""
+    data = copy.deepcopy(raw)
+    was, now = fleet.hosts.get(old), fleet.hosts[new]
+    there = data["hosts"][new].setdefault(now.role, {})
+    mods = [str(x) for x in there.get("modules") or now.modules or []]
+    settings = None
+    if was is not None and old != new:
+        block = data["hosts"][old].setdefault(was.role, {})
+        theirs = [str(x) for x in block.get("modules") or was.modules or []]
+        block["modules"] = [m for m in theirs if m not in ("control", MODULE)] + [MODULE]
+        settings = block.pop("control", None)
+        block.pop(MODULE, None)
+    there["modules"] = [m for m in mods if m not in ("control", MODULE)] + ["control"]
+    there.pop(MODULE, None)
+    if settings is not None:
+        there["control"] = settings
+
+    def named(x):           # a rule that names the page by its machine (access.py)
+        if isinstance(x, dict):
+            return {k: named(v) for k, v in x.items()}
+        if isinstance(x, list):
+            return [named(v) for v in x]
+        return "control." + new if x == "control." + old else x
+    return named(data)
+
+
 def said(state, now=None):
     """What the control node says of its spare, ("", "warn" or "bad", words). `state`: Control.spare_state()."""
     sent = "network data sent %s" % heard(state.get("sent"), now) if state.get("sent") else "no network data sent yet"
+    if state.get("unsent"):
+        sent += "; it keeps changes of %s that never came here" % ", ".join(
+            time.strftime("%d %b %H:%M", time.localtime(t)) for t in state["unsent"][:3])
     if state.get("why"):
         return "bad" if not state.get("sent") else "warn", "%s: %s" % (state["why"], sent)
     if state.get("none"):
         return "warn", "not set up yet"
+    if state.get("acting"):
+        return "warn", "it still acts as the control node: %s" % sent
     return "", sent

@@ -3168,17 +3168,31 @@ def controller_person_place(name, now, people, phone=False):
 SPARE_INFO = "A second machine that can become the control node. It gets the network data, encrypted, and does nothing with it."
 
 
+GONE_ASK = ("Is the other machine off?", "Automatic jobs then start here. Only when it is off or gone: two control nodes must not act at once.",
+            "It is off")
+TAKE_INFO = "The spare becomes the control node. The control node before becomes the spare when it is back."
+
+
 def spare_parts(s):
     """Controllers' Spare control node (docs/design/control-twice.md): which machine, and how old its network data is.
-    `s`: Control.spare_state(); None where there is no control node to ask."""
+    `s`: Control.spare_state(); None where there is no control node to ask. `silent`: the control node does not answer and
+    its spare does (cli.control_spare): Take over."""
     if not s or not (s.get("machine") or s.get("choices")):
         return []
+    held = [group("Automatic jobs", [row("Paused", s["holds"], lines=0, dot="warn", mark=("spare", "paused"),
+                                         buttons=[button("Other is off…", "spare-gone", "", GONE_ASK)])])] if s.get("holds") else []
+    if s.get("silent"):
+        fields = [{"kind": "password", "name": "password", "label": "Control page password", "required": True, "autocomplete": "current-password"}]
+        return [group("Spare control node", [row(s["machine"], s.get("words") or "", lines=0, dot=s.get("level") or "", mark=("spare", s["machine"]),
+                                                 buttons=[button("Open its page", s["url"])] if s.get("url") else [])], info=SPARE_INFO)] + (
+            [{"kind": "form", "title": "Take over", "key": "take-over", "do": "spare-take", "info": TAKE_INFO,
+              "submit": button("Take over", "spare-take", "suggested"), "fields": fields}] if s.get("ready") else [])
     now, options = s.get("machine") or "", [(x, x) for x in s.get("choices") or []]
     if now and now not in dict(options):
         options.append((now, now))
     rows = [row(now, s.get("words") or "", lines=0, dot=s.get("level") or "", mark=("spare", now),
                 buttons=[button("Open its page", s["url"])] if s.get("url") else [])] if now else []
-    return ([group("Spare control node", rows, info=SPARE_INFO)] if rows else []) + [
+    return held + ([group("Spare control node", rows, info=SPARE_INFO)] if rows else []) + [
         {"kind": "form", "title": "" if rows else "Spare control node", "key": "spare", "do": "spare-set", "info": "" if rows else SPARE_INFO,
          "submit": button("Save", "spare-set"),
          "fields": [{"name": "machine", "label": "Machine", "kind": "choice", "options": [("", "None")] + options, "value": now}]}]

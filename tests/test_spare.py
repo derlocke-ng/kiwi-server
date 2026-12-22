@@ -116,6 +116,18 @@ class TestData(StoreBase):
         blob = os.path.join(spare.received(self.there)["dir"], spare.STATE_FILE)
         self.assertIn(b'{"what": "c"}', storemod.decrypt_file(self.key, blob))
 
+    def test_what_the_control_node_knows_goes_at_once(self):
+        """Who is refused, a restored network's pause: not after ten minutes. What changes all the time waits for them."""
+        self.send(1000.0)
+        write(os.path.join(self.dir, "control", "kiwi-phones.json"), '{"annas-phone": {}}')
+        self.assertEqual(self.send(1060.0), "kept")
+        for i, name in enumerate(("restored.json", "a-later-release.json")):
+            write(os.path.join(self.dir, "control", name), "{}")
+            self.assertEqual(self.send(1120.0 + 120 * i), "sent", name)
+            self.assertEqual(self.send(1180.0 + 120 * i), "kept", name)
+        os.remove(os.path.join(self.dir, "control", "restored.json"))
+        self.assertEqual(self.send(1400.0), "sent")
+
     def test_a_power_cut_at_any_step_leaves_a_whole_state(self):
         self.send()
         was = spare.received(self.there)
@@ -183,7 +195,7 @@ class TestData(StoreBase):
             if "spare-send" not in argv:
                 return real(argv, **kw)
             asked.append(argv)
-            self.assertTrue(os.path.isfile(os.path.join(argv[-1], "out", spare.SUMS)))
+            self.assertTrue(os.path.isfile(os.path.join(argv[argv.index("--dir") + 1], "out", spare.SUMS)))
             return subprocess.CompletedProcess(argv, 0, json.dumps(said[len(asked) - 1]), "")
         with mock.patch.object(self.c, "fleet_info", lambda fresh=False: info), mock.patch.object(controlmod.subprocess, "run", run):
             self.assertEqual(self.c.spare_state()["words"], "no network data sent yet")
@@ -466,7 +478,7 @@ class TestPage(unittest.TestCase):
         from kiwiserver import spareweb
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        _server, self.port = serve_app(self, spareweb.make_app(self.tmp, clock=lambda: 5000.0), log_level="error")
+        _server, self.port = serve_app(self, spareweb.make_app(os.path.join(self.tmp, "fleet.yaml"), clock=lambda: 5000.0), log_level="error")
 
     def ask(self, method, path, body=None):
         import http.client

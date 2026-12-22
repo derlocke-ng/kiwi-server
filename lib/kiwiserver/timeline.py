@@ -161,10 +161,13 @@ def _logged(e):
         who = "%s (%s)" % (who, e["address"]) if who else "From %s" % e["address"]
     said = None if a in VERBS else auditwords.said(e)
     what, detail = said["title"] if said else VERBS.get(a, a[:1].upper() + a[1:]), str(e.get("error") or "")[:200]
+    info = (said or {}).get("info") or ""
     if a in SSH and e.get("user") == "SSH key" and e.get("key"):    # (nobody's name: which key it was)
         detail = "Key %s" % e["key"]
+        info = detail + "."
     if a == "ssh sudo" and len(e.get("parts") or []) > 3:
         detail = "; ".join(x for x in (detail, ", ".join(e["parts"])) if x)
+        info = ("%s Programs: %s." % (info, ", ".join(e["parts"]))).strip()
     if a == "ssh sudo" and e.get("parts"):
         what += " · %s%s" % (", ".join(e["parts"][:3]), " +%d" % (len(e["parts"]) - 3) if len(e["parts"]) > 3 else "")
     elif e.get("part"):
@@ -180,7 +183,7 @@ def _logged(e):
     return {"time": at or "", "ts": _ts(at), "what": what, "who": who, "part": e.get("part") or "",
             "kind": KIND_OF.get(a, "task"), "state": e.get("result") or "", "detail": detail,
             "job": str(e.get("job") or ""), "source": "control", "action": a, "hosts": _machines(e.get("hosts")),
-            "line": (said or {}).get("line") or "", "info": (said or {}).get("info") or "", "named": bool(said and said["named"]),
+            "line": (said or {}).get("line") or "", "info": info, "named": bool(said and said["named"]),
             "device": str(e.get("user") or "") if e.get("person") else ""}
 
 

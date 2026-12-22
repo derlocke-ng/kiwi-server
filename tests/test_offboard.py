@@ -579,7 +579,7 @@ class OffboardTest(WebBase):
         o.tick()
         step = next(s for s in o.under_way("carla")["steps"] if s["key"] == "luks")
         self.assertEqual(step["state"], "failed")
-        self.assertRegex(step["error"], r"carlas-laptop.*%d days" % offboard.DESK_DAYS)
+        self.assertRegex(step["error"], r"%d days: carlas-laptop\." % offboard.DESK_DAYS)
         # Retry waits again: the new one is made already, and no machine gets a third
         self.assertEqual(self.call("annas-pixel", {"key": "luks", "what": "retry"})[0], 200)
         self.assertEqual((self.states()["luks"], len(self.jobs)), ("begun", 2))

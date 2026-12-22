@@ -180,6 +180,8 @@ class FoldTest(unittest.TestCase):
                                 ("SSH logins left out · more than 60 in an hour: the rest is in its journal", "control", "10:05")})
         sudo = next(r for r in timeline.merge([], [], log) if r["action"] == "ssh sudo")
         self.assertEqual(sudo["detail"], "vi, systemctl, bash, less")            # what the row has no room for: every program
+        shown = next(r for p in ui.audit_log([sudo])["parts"] for r in p.get("rows") or [] if r["title"].startswith("Ran with sudo"))
+        self.assertIn("Programs: vi, systemctl, bash, less.", shown["info"])
 
     def test_every_address_and_every_key_is_shown(self):
         """`SSH key`, `password` and `network SSH key` are nobody's name: each address is a row, and each key."""

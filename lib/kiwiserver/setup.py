@@ -1146,7 +1146,8 @@ def make(answers, fleet_dir):
     else:
         ssh_key = a["admin_key"]
     # the network's SSH CA (sshca.py), from the start: a login at a machine says with its certificate who it is
-    # (sshlogins.py), and a machine is known at a new address. The machines trust it with their first apply
+    # (sshlogins.py), and a machine is known at a new address (trust, once the fleet file is written). The machines
+    # trust it with their first apply
     ca = os.path.join(fleet_dir, "secrets", "ssh_ca")
     if not os.path.isfile(ca):
         os.makedirs(os.path.dirname(ca), mode=0o700, exist_ok=True)
@@ -1294,6 +1295,14 @@ def write(path, data):
             "# kiwi-server list says what each machine needs next. Docs: README.md, docs/modules.md\n")
     import yaml
     util.write_text(path, head + yaml.safe_dump(data, sort_keys=False, default_flow_style=False), 0o600)
+
+
+def trust(path):
+    """The line that lets ssh believe the new network's SSH CA, into its known_hosts (sshca.trust, as a rotation and
+    an apply write it). After `write`: the line names the machines of the fleet file at `path`."""
+    from . import sshca
+    fleet = config.Fleet.load(path)
+    sshca.trust(fleet, fleet.resolve_path("secrets/known_hosts"))
 
 
 def next_steps(fleet_path):

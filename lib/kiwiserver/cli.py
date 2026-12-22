@@ -1547,6 +1547,7 @@ def cmd_init(args):
             util.write_bytes(keep, util.read_bytes(token), 0o600)
             os.remove(token)
         setupmod.write(dest, data)
+        setupmod.trust(dest)
         util.say("wrote %s%s" % (dest, "".join(", %s" % os.path.relpath(p, fleet_dir) for p in made)))
         if not args.no_store and answers.get("store", True):
             st = store.Store.for_fleet(dest)

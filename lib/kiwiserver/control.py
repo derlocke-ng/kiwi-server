@@ -488,7 +488,8 @@ class Control:
         self.offboard_lock = threading.RLock()  # an offboarding's record, read and written in one piece (offboard.py)
         self.offboard_work = threading.Lock()   # its removals and jobs, one at a time: a machine's job may hold them up
         self._barred = None                   # (controllers, accounts) of who is being offboarded: refused (barred)
-        self._ssh_seen = {}                   # an SSH login as the audit log has it -> when it was written last (ssh_logins)
+        self._ssh_seen = {}                   # machine -> the SSH logins its reports wrote in the last hour (ssh_logins)
+        self._ssh_said = {}                   # (machine, what) -> when "ssh logins left out" was written for it
         self._ssh_here = None                 # this node's own addresses (sshlogins.local_addresses), looked up once
         self._audit_lock = threading.Lock()   # a line written, or the old ones dropped: one at a time
         self._audit_looked = -1e9             # when the audit log was last looked through for old lines
@@ -750,6 +751,7 @@ class Control:
             try:
                 data, _made = setupmod.make(answers, tmp)
                 setupmod.write(os.path.join(tmp, "fleet.yaml"), data)
+                setupmod.trust(os.path.join(tmp, "fleet.yaml"))
                 _first_ca(tmp, data)
                 if login:                       # the hoster's login is the network's now, sealed with its secrets
                     keep = os.path.join(tmp, providers.get(answers["master_where"]).token_file())
@@ -6921,17 +6923,19 @@ class Control:
         last = self._reported_at.get(name, 0)
         from . import pieces
         engine = pieces.said(body)
+        if b"kiwi-login " in body:
+            # before a report is left out as too soon: that one is answered as taken too, and the agent goes on in its
+            # journal after the logins it told. What quick reports write is bounded by sshlogins.MOST_AN_HOUR
+            try:
+                self.ssh_logins(name, body)
+            except (KiwiError, OSError, ValueError) as e:
+                util.warn("control: the SSH logins %s told: %s" % (name, e))
         # it reports every minute; more often is nothing to keep, unless it says other pieces than before:
         # a machine that just applied some says so at once (docs/design/engine.md)
         if self.clock() - last < 10 and engine == self._engine_said.get(name):
             return None
         self._engine_said[name] = engine
         self._reported_at[name] = self.clock()
-        if b"kiwi-login " in body:       # (a report that is left out as too soon is left out whole)
-            try:
-                self.ssh_logins(name, body)
-            except (KiwiError, OSError, ValueError) as e:
-                util.warn("control: the SSH logins %s told: %s" % (name, e))
         self._note_runs(name, engine)
         self._note_role_failed(name, body)
         os.makedirs(self.reports_dir, mode=0o700, exist_ok=True)
@@ -6983,8 +6987,9 @@ class Control:
     def ssh_logins(self, name, body):
         """The SSH logins and the sudo runs a machine's report tells (sshlogins.py), into the audit log with who it was:
         `ssh login` and `ssh sudo`, the machine in `hosts`, the program in `part`. Not the control node's own, not the
-        accounts of an app (another user than the machine's admin and root), and the same one once in an hour. A machine
-        is the only witness of its logins: it writes sshlogins.MOST_AN_HOUR entries an hour, then one that says more
+        accounts of an app (another user than the machine's admin and root). The same one once in an hour, by when the
+        logins were (the machine's clock): one that could not report for days brings them all at once. A machine is the
+        only witness of its logins: its reports write sshlogins.MOST_AN_HOUR entries an hour, then one that says more
         came. How many entries were written."""
         from . import sshlogins
         found = sshlogins.parse(body)
@@ -7008,23 +7013,33 @@ class Control:
                 if a:
                     devices[str(a)] = d["name"]
         now, written = self.clock(), 0
-        self._ssh_seen = {k: t for k, t in self._ssh_seen.items() if now - t < sshlogins.EVERY}
+        # what this machine's reports wrote in the last hour: [(the login as the audit log has it, when it was, when written)]
+        wrote = [w for w in self._ssh_seen.get(name) or [] if now - w[2] < sshlogins.EVERY]
+        self._ssh_seen[name] = wrote
+        self._ssh_said = {k: t for k, t in self._ssh_said.items() if now - t < sshlogins.EVERY}
+
+        def left_out(what, why):        # once an hour for a machine
+            if (name, what) not in self._ssh_said:
+                self._ssh_said[(name, what)] = now
+                self.audit("control", "ssh logins left out", hosts=[name], part=why)
         for x in found:
+            if x["kind"] == "lost":
+                left_out("lost", sshlogins.LOST)
+                continue
             if (admin and x["user"] not in (admin, "root")) or sshlogins.own(x, mine, keys):
                 continue
             user, person, how = sshlogins.who(x, controllers, persons, devices, keys, self.SHARED, self.NOBODY, OWN_USERS)
-            same = (name, x["kind"], x["program"], x["user"], user, person, x["address"], how, x["key"])
-            if same in self._ssh_seen:
+            same = (x["kind"], x["program"], x["user"], user, person, x["address"], how, x["key"])
+            real = now - 30 * 86400 <= x["at"] <= now + 300     # (when it happened, by the machine's clock, if that can be)
+            at = x["at"] if real else now
+            if any(w[0] == same and abs(at - w[1]) < sshlogins.EVERY for w in wrote):
                 continue
-            if sum(1 for k in self._ssh_seen if k[0] == name) >= sshlogins.MOST_AN_HOUR:
-                if (name, "more") not in self._ssh_seen:
-                    self._ssh_seen[(name, "more")] = now
-                    self.audit("control", "ssh logins left out", hosts=[name],
-                               part="more than %d in an hour: the rest is in its journal" % sshlogins.MOST_AN_HOUR)
+            if len(wrote) >= sshlogins.MOST_AN_HOUR:
+                left_out("more", "more than %d in an hour: the rest is in its journal" % sshlogins.MOST_AN_HOUR)
                 break
-            self._ssh_seen[same] = now
+            wrote.append((same, at, now))
             more = {"hosts": [name], "address": x["address"], "person": person, "how": how, "as": x["user"]}
-            if now - 30 * 86400 <= x["at"] <= now + 300:        # (when it happened, by the machine's clock, if that can be)
+            if real:
                 more["when"] = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(x["at"]))
             if x["key"]:
                 more["key"] = x["key"]

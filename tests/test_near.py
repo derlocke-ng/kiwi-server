@@ -334,7 +334,7 @@ class TestAgentTakesItsNeighbours(unittest.TestCase):
     def test_it_reports_where_the_machines_at_its_site_reach_it(self):
         self.run_agent()
         sent = self.read("report")
-        self.assertIn("kiwi-engine agent 6\n", sent)
+        self.assertIn("kiwi-engine agent 8\n", sent)
         self.assertNotIn("kiwi-engine site", sent)                                    # no mesh app that listens: nothing said
         write(os.path.join(self.t, "run/site"), "port 51830\nkumquat master\nnashi direct\nnot a line of it\n../x direct\n")
         self.run_agent()

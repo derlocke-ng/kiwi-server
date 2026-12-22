@@ -11,7 +11,7 @@ who uses an onion address. This page lists each of them with what happens to it.
 | What | Where it lives | At a new seed |
 |---|---|---|
 | Service secrets with `rotate: restart` | in the machine's files | new with the machine's apply |
-| Service secrets with a command (`rotate: {in, run}`) | in the app's database too | changed there first, then in the files. One that does not work keeps its value. One that has several steps, of which only the first ones worked, keeps the machine waiting: the next call tries it again |
+| Service secrets with a command (`rotate: {in, run}`) | in the app's database too | changed there first, then in the files. One that does not work keeps its value until [`--again`](#the-ones-that-kept-their-value). One that has several steps, of which only the first ones worked, keeps the machine waiting: the next call tries it again |
 | Service secrets without either | in the app | keep their value; `kiwi-server rotate NETWORK` lists them |
 | A machine's report key | on the machine | new with its apply. Until then its reports are refused and say why. SSH does not depend on it, so the apply always gets there |
 | The key that signs the control node's answers to a desktop | on the desktop | its next profile brings the new one ([below](#a-desktop)); its answers are signed with the one it has until then |
@@ -73,6 +73,16 @@ keys* names the machines that wait until then.
 Two calls at the same time make one new seed: the second one goes on with the first one's. A call
 says which seed it is to replace (`--asked`, set by the page when the button is pressed). One that
 waited behind another finds that seed replaced and ends, so *Rotate* pressed twice rotates once.
+
+## The ones that kept their value
+
+A database password is changed in the database, so its app has to run. Where it did not, the
+password keeps its value and the rotation ends without it. `kiwi-server rotate NETWORK seed --again`
+changes only these, without another new seed: per machine, the machine is noted (`seed_again` in
+`secrets/rotation.json`), the passwords are changed where they live, the machine is applied, and the
+note goes. After a power cut between the change and the apply, or an apply that failed, the next
+`--again` applies that machine. Offboarding does not count the service secrets as done before no
+machine is left ([controllers.md](controllers.md)); its **Retry** is this command.
 
 ## A desktop
 

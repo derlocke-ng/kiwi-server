@@ -11,6 +11,7 @@ clear; it opens all of it into RAM with its password (control.py). Not output/, 
 node's own control/ files.
 """
 import base64
+import contextlib
 import hashlib
 import http.client
 import io
@@ -584,6 +585,19 @@ def controllers_api(fleet_dir, remove=None, key=None, person=None):
     return out.get("controllers") or []
 
 
+def offboard_api(fleet_dir, name, body=None, key=None):
+    """Offboarding as the control node has it (POST /api/accounts/offboard/NAME): {} asks, {"rotate": [...]} begins it,
+    {"key", "what"} is a word on one line. Without a name: {"open": [...]}, who is being offboarded."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = (api.call("POST", "/api/accounts/offboard/%s" % urllib.parse.quote(str(name), safe=""), body or {}) if name
+                   else api.call("GET", "/api/accounts/offboard"))
+    if status in (404, 405) and "error" not in out:
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date first")
+    if status != 200:
+        raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    return out
+
+
 def admins_api(fleet_dir, emergency=None, key=None):
     """Controllers' Admins as the control node has them (GET /api/controllers, `admins`); with `emergency` ("on"/"off")
     the network password is set to emergencies only, or back to the daily login, first."""
@@ -881,8 +895,11 @@ KEYS_NOTE = os.path.join("control", "keys-change")      # there while the networ
 
 
 def _blobs(fleet_dir, fleet_name, st):
-    if os.path.exists(st.changing):         # (closed, else its sync had finished it: the other side would get a list and a store that do not fit)
-        raise KiwiError("a change of the secret store's keys was cut off here: %s first" % util.do("open the secret store", "kiwi-server secrets open"))
+    with st.settled():          # (else the other side would get a list and a store that do not fit)
+        return _blobs_now(fleet_dir, fleet_name, st)
+
+
+def _blobs_now(fleet_dir, fleet_name, st):
     blobs = {}
     for name in PLAIN:
         path = _local(fleet_dir, fleet_name, name)
@@ -907,7 +924,7 @@ def seal(fleet_dir, fleet_name, st):
         path = _local(fleet_dir, fleet_name, name)
         if os.path.isfile(path) and os.path.isfile(path + ".age"):
             util.write_bytes(path + ".age", storemod.encrypt_bytes(st.recipients, util.read_bytes(path)), 0o600)
-    if os.path.exists(os.path.join(fleet_dir, KEYS_NOTE)):
+    with contextlib.suppress(FileNotFoundError):
         os.remove(os.path.join(fleet_dir, KEYS_NOTE))
 
 

@@ -1,6 +1,10 @@
 # The control module's image (container/Containerfile.control): kiwi-server with its web
-# pages. Pushed to GHCR as ghcr.io/<owner>/kiwi-server-control:<version> and :<major> when
-# main changes; a pull request only builds it (amd64).
+# pages. Pushed to GHCR as ghcr.io/<owner>/kiwi-server-control:
+#   :<version> and :<major>  by the commit that brings a new VERSION to main (a release), and by no other
+#   :main                    by every change of main
+#   :<major>                 also once a week, the newest release's code on that week's Debian packages
+# A pull request only builds it (amd64). Until 22 Dec 2026 every merge pushed :<version> and :<major>: control nodes,
+# which follow :<major>, got code that was in no release (the outside review of 20 Dec 2026, R1).
 name: control image
 
 on:
@@ -11,6 +15,8 @@ on:
   pull_request:
     paths: ['lib/kiwiserver/web.py', 'lib/kiwiserver/control.py', 'container/Containerfile.control',
             '.github/workflows/control-image.yml']
+  schedule:
+    - cron: '17 19 * * 6'     # Saturdays, before the machines' weekly image update (Sunday, 00:00 by default)
   workflow_dispatch:
 
 permissions:
@@ -21,12 +27,20 @@ jobs:
   image:
     runs-on: ubuntu-latest
     steps:
+      - id: at                # the weekly run: the newest release, never main
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "ref=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" -q .tag_name)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.at.outputs.ref || github.sha }}
+          fetch-depth: 2      # the commit before, on main: did this one bring a new VERSION?
       - id: v
-        run: |
-          v=$(sed -n 's/^VERSION=//p' kiwi.manifest)
-          echo "version=$v" >> "$GITHUB_OUTPUT"
-          echo "major=${v%%.*}" >> "$GITHUB_OUTPUT"
+        env:
+          EVENT: ${{ github.event_name }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/kiwi-server-control
+        run: bash tools/control-image-tags.sh >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -41,8 +55,9 @@ jobs:
           file: container/Containerfile.control
           platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
           push: ${{ github.event_name != 'pull_request' }}
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/kiwi-server-control:${{ steps.v.outputs.version }}
-            ghcr.io/${{ github.repository_owner }}/kiwi-server-control:${{ steps.v.outputs.major }}
+          tags: ${{ steps.v.outputs.tags }}
+          labels: org.opencontainers.image.revision=${{ steps.v.outputs.revision }}
+          pull: true
+          no-cache: ${{ github.event_name == 'schedule' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

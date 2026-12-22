@@ -4,7 +4,7 @@ module:
   name: immich
   title: Photos (Immich)
   summary: "Photos and videos from your phones"
-  version: 1.4.0
+  version: 1.5.0
   description: "Immich, photos and videos from your phone, behind the reverse proxy at immich.<hostname>"
   category: productivity
   node_types: [node]
@@ -45,7 +45,7 @@ derived:
   library_path: "{{ library_dir or docker_dir ~ '/' ~ container_prefix ~ '-immich/library' }}"
 
 storage:
-  volumes: [immich_db, immich_model_cache]
+  volumes: [immich_db, immich_model_cache, immich_cache]
   bind_mounts:
     - { host: "{{ library_path }}", type: dir, required: true }
     - { each: external_dirs, type: dir }
@@ -156,16 +156,16 @@ settings:
     default: {}
   - key: image
     group: Advanced
-    help: "The container image of the Immich server, pinned by tag. Change it to try another version or to pin a newer one."
-    default: ghcr.io/immich-app/immich-server:v3
+    help: "The container image of the Immich server, pinned by its major version. Immich cannot go back to an older version once a newer one has opened its database: only a backup from before does. A phone needs an Immich app of version 3 or newer."
+    default: ghcr.io/immich-app/immich-server:v4
   - key: ml_image
     group: Advanced
     help: "The container image of Immich's machine learning, pinned by tag. Change it to try another version or to pin a newer one. Keep it at the same version as the server."
-    default: ghcr.io/immich-app/immich-machine-learning:v3
+    default: ghcr.io/immich-app/immich-machine-learning:v4
   - key: db_image
     group: Advanced
-    help: "The container image of Immich's database, its own PostgreSQL build, pinned by tag. Change it to try another version or to pin a newer one. A new PostgreSQL major version cannot open the old one's data."
-    default: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0
+    help: "The container image of Immich's database, its own PostgreSQL build, pinned by tag. One that ends in -upgrade takes the data of an older major version along and keeps the old copy for 14 days; it stays, for a backup from before. An older major version cannot open a newer one's data."
+    default: ghcr.io/immich-app/postgres:19-vectorchord1.5.0-upgrade
   - key: redis_image
     group: Advanced
     help: "The container image of Immich's job queue, Valkey (a Redis), pinned by tag. Change it to try another version or to pin a newer one."

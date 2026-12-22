@@ -338,6 +338,32 @@ class PlacesTest(unittest.TestCase):
         m["luks_kept"] = False
         self.assertNotIn("machine:luks:%s" % m["name"], [e["do"] for e in ui.machine_place(net, m["name"])["menu"]])
 
+    def test_a_machine_that_is_not_installed_has_nothing_to_reboot(self):
+        """Its ⋮ offered Reboot, Power off, Apply again and Update, and each ended in a failed job (a review, 22 Dec 2026)."""
+        net = made_up_net(checked=1)
+        runs = ["reboot", "poweroff", "apply", "update", "mtu"]
+        installed = net["machines"][1]
+        for m, has in ((installed, True), (dict(installed, new=True, state="new", ok=False, answered=False, phase="install", pending=""), False)):
+            m["role"] = "node"
+            place = ui.machine_place(dict(net, machines=[m]), m["name"])
+            keys = [e["do"].split(":")[1] for e in place["menu"]]
+            self.assertEqual([k for k in runs if k in keys], runs if has else [])
+            for k in ("media", "inspect", "netboot", "rebuild", "remove"):
+                self.assertIn(k, keys)
+            rows = [r for p in place["parts"] if p.get("title") == "Actions" for r in p["rows"]]
+            why = [r["sub"] for r in rows if r["title"].startswith("Reboot")]
+            self.assertEqual(why, [] if has else ["Not installed yet: its Next step comes first"])
+            note = next(p["text"] for p in place["parts"] if p["kind"] == "note")
+            self.assertEqual(note.startswith("Reboot, Power off and more"), has, note)
+
+    def test_never_installed_is_one_that_never_answered(self):
+        """A look it did not answer is no answer; a machine that waits for its LUKS password is installed."""
+        for said, seen, applied, new in ((None, 0, 0, True), ({"ok": False, "state": "down"}, 0, 0, True), ({"ok": True}, 0, 0, False),
+                                         ({"ok": False}, 5, 0, False), ({"ok": False}, 0, 5, False), ({"ok": False, "locked": True}, 0, 0, False),
+                                         ({"ok": False, "stage": "waits"}, 0, 0, False)):
+            self.assertEqual(ui.not_installed("install", said, seen, applied), new, (said, seen, applied))
+        self.assertFalse(ui.not_installed("applied", None, 0, 0))
+
     def test_power_on_apply_over_ip_and_reboot_now_are_shared_rows(self):
         """The research of 13 Dec 2026 (D7): Power on, Apply over IP address and Install and reboot now were the page's
         own HTML; Kiwi had none of them. Shared rows now; Apply over IP address a form with its `at` on the page's side."""

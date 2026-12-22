@@ -177,6 +177,15 @@ def for_side(parts, side):
 
 
 # ---- a machine, as both sides know it ----
+def not_installed(phase, said, seen, applied):
+    """Never set up yet: nothing was applied to it and it never answered (`said`: the last look at it, `seen`: its last
+    answer; a look it did not answer is none). A wrong setting (phase invalid) does not make an installed machine one, nor
+    is it one that waits at its first start for its LUKS password."""
+    said = said or {}
+    waits = bool(said.get("locked")) or said.get("stage") == "waits" or any(p.get("key") == "boot-key" for p in said.get("problems") or [])
+    return not said.get("ok") and not waits and not seen and not applied and phase in FRESH + ("invalid",)
+
+
 def machine(name, listed, said, now=None, saved_after=False, changed=(), last_seen=0, locked=False):
     """One machine from the listing (`list --porcelain`: role, modules, phase, applied …) and the last look at it
     (`status --porcelain`: state, ok, facts, problems …): the fields every place reads."""
@@ -187,9 +196,7 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
     except (TypeError, ValueError):
         applied = 0
     ok = bool(said.get("ok")) if said else False
-    # never installed: nothing answered, ever. Not one that waits at its first start for its LUKS password: that is said
-    waits = bool(said.get("locked")) or said.get("stage") == "waits" or any(p.get("key") == "boot-key" for p in said.get("problems") or [])
-    new = not ok and not waits and not last_seen and not applied and phase in FRESH + ("invalid",)
+    new = not_installed(phase, said, last_seen, applied)
     whole = any(((src.get("engine") or {}).get("whole")) for src in (listed, said))
     state = "new" if new else "bad" if phase == "invalid" else (said.get("state") or "unknown") if said else "unknown"
     problems = [dict(p, text=e) for e in listed.get("errors") or [] for p in (settings_problem(name),)][:1] if phase == "invalid" and not new else []
@@ -610,6 +617,14 @@ def as_line(bits, most=TEXT_LIMITS["line"]):
     return " · ".join(out)
 
 
+def machine_menu(m):
+    """The entries of areas.MACHINE_MENU this machine has: an app's side and the page's offer the same ones."""
+    return [e for e in areas.MACHINE_MENU
+            if (e[0] != "mtu" or m["role"] == "node") and (e[0] not in ("vps-restart", "vps-server") or m.get("provider"))
+            and (e[0] not in ("luks", "luks-new") or m.get("luks_kept"))
+            and not (m["new"] and e[0] in areas.MACHINE_MENU_INSTALLED)]
+
+
 def machine_place(net, name, tab="overview"):
     m = next(x for x in net["machines"] if x["name"] == name)
     locked = net.get("locked")
@@ -626,9 +641,7 @@ def machine_place(net, name, tab="overview"):
                       for key, label, line, sec, _entries in areas.MACHINE_SUBMENUS] +
                      [dict({"label": label, "line": line, "do": "machine:%s:%s" % (key, name), "section": sec},
                            **(netboot_entry(m) if key == "netboot" else {}))
-                      for key, label, line, sec in areas.MACHINE_MENU
-                      if (key != "mtu" or m["role"] == "node") and (key not in ("vps-restart", "vps-server") or m.get("provider"))
-                      and (key not in ("luks", "luks-new") or m.get("luks_kept"))],
+                      for key, label, line, sec in machine_menu(m)],
              "hero": hero, "tab": tab,
              "tabs": [{"key": k, "title": t, "icon": i, "to": "/hosts/%s?tab=%s" % (name, k)} for k, t, i in TABS],
              "parts": machine_overview(m, first) if tab == "overview" else machine_services(m, net) if tab == "services" else
@@ -842,8 +855,10 @@ def machine_overview(m, first=""):
         if fw.get("needs_restart"):     # the same, and it reboots at once to finish them
             rows.append(row("Install and reboot now…", "Finishes them, its apps stop meanwhile",
                             go="firmware-now:%s" % name, act=True))
+    if m["new"]:
+        rows.append(row("Reboot, Power off, Update", "Not installed yet: its Next step comes first", off=True))
     parts.append(group("Actions", rows))
-    menu = [label.rstrip("…") for _k, label, _l, _s in areas.MACHINE_MENU]
+    menu = [label.rstrip("…") for _k, label, _l, _s in machine_menu(m)]
     parts.append({"kind": "note", "text": "%s and more: under ⋮ at the top." % ", ".join(menu[:2])})
     parts.append({"kind": "fold", "title": "System",
                   "parts": [{"kind": "slot", "name": "details"}]})

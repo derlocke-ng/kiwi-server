@@ -13078,21 +13078,20 @@ class Window(Adw.ApplicationWindow):
         name = self.current_scope
         if not self.is_host():
             return []
-        live = self.live.get(name) or {}
-        answers = bool(live.get("ok"))
+        m = self.ui_machine(name)
+        answers = bool(m["ok"])
         then = {"reboot": (lambda: self.power_ask(name, "restart", "Reboot")) if answers else None,
                 "poweroff": (lambda: self.power_ask(name, "off", "Power off")) if answers else None,
-                "mtu": (lambda: self.spawn(["mtu", self.doc.path, name], "Measuring %s's MTU…" % name))
-                if self.value_of(name, "role", "bare") == "node" else False,
+                "mtu": lambda: self.spawn(["mtu", self.doc.path, name], "Measuring %s's MTU…" % name),
                 "apply": lambda: self.confirm_apply(name),
                 "update": lambda: self.update_ticked([name]),
-                "vps-restart": (lambda: self.vps_restart_ask(name)) if (self.status.get(name) or {}).get("provider") else False,
-                "vps-server": (lambda: ServerDialog(self, name).present(self)) if (self.status.get(name) or {}).get("provider") else False,
-                "luks": (lambda: self.show_luks(name)) if (self.status.get(name) or {}).get("luks_kept") else False,
-                "luks-new": ((lambda: self.luks_new_ask(name)) if answers else None) if (self.status.get(name) or {}).get("luks_kept") else False,
+                "vps-restart": lambda: self.vps_restart_ask(name),
+                "vps-server": lambda: ServerDialog(self, name).present(self),
+                "luks": lambda: self.show_luks(name),
+                "luks-new": (lambda: self.luks_new_ask(name)) if answers else None,
                 "rebuild": lambda: RebuildDialog(self, name).present(self),
                 "remove": self.remove_host_dialog}
-        reinstall = uimod.netboot_entry(self.ui_machine(name))
+        reinstall = uimod.netboot_entry(m)
         then["netboot"] = None if reinstall.get("off") else (lambda: self.netboot_ask(name))
         why = {"netboot": reinstall["line"]} if reinstall.get("off") else {}
         act = lambda action: (lambda: self.activate_action(action, None))    # noqa: E731
@@ -13101,7 +13100,7 @@ class Window(Adw.ApplicationWindow):
         made = [(sec, (None, name, line, [name] + [(None, label, "", act("win.%s-host" % k)) for k, label in entries]))
                 for _key, name, line, sec, entries in areasmod.MACHINE_SUBMENUS]
         made += [(sec, (None, label, line if then[key] is not None else why.get(key) or "It does not answer now", then[key]))
-                 for key, label, line, sec in areasmod.MACHINE_MENU if then[key] is not False]
+                 for key, label, line, sec in uimod.machine_menu(m)]
         out, last = [], None
         for sec, entry in sorted(made, key=lambda x: x[0]):
             if last is not None and sec != last:

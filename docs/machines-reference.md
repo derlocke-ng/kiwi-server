@@ -698,8 +698,8 @@ kiwi-server client install fleet.yaml desk --here
 `--vpn` puts it on the VPN (`--group` its group; `--full` makes it a full tunnel: everything
 through the VPN, not only the network). With a control node, `client add` adds it there and
 prints its enrolment code, once (`--porcelain`: as JSON). `client invite --code` prints the enrolment code
-instead of the command. `install --here` puts the machine agent on the computer you run it on
-(`sudo` asks for your password); `--ssh USER@ADDRESS` puts it on another one.
+instead of the command. `install --here` enrols the computer you run it on and puts the machine
+agent on it (`sudo` asks for your password); `--ssh USER@ADDRESS` does it on another one.
 `client invite fleet.yaml NAME` prints the one-time enrolment command, as the control page shows
 it. `client list` shows the desktops with their last report. `client remove` takes a desktop out
 of the fleet file and off the VPN.

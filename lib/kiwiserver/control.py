@@ -2624,6 +2624,12 @@ class Control:
                         "phone": bool((j.get("meta") or {}).get("bootstrap"))}
                        for j in self._joins.values() if j["expires"] >= now), key=lambda x: -x["made"])
 
+    def invite_id(self, link):
+        """The id of the invite in a link or QR code (`#join=CODE…`), as `invites_out` and `joining` give it; "" when it is
+        not out: with it the device that made a code finds the request that came with it."""
+        code = str(link or "").partition("#join=")[2].split("&")[0]
+        return (self._joins.get(hashlib.sha256(code.encode()).hexdigest()) or {}).get("id") or ""
+
     def withdraw_invite(self, invite_id, user="admin"):
         """An invite that is out, void now. A phone's one-time place on the VPN goes with it (sweep_phone_codes).
         KiwiError when there is no such invite."""
@@ -2773,6 +2779,7 @@ class Control:
             name, n = "%s-%d" % (base, n), n + 1
         now = self.clock()
         fp = storemod.fingerprint(key)
+        self._refused.pop(name, None)           # (an earlier no to this name was another request's)
         self._waiting[name] = {"name": name, "key": key, "fingerprint": fp, "invite": first.get("invite"), "since": int(now),
                                "from": address, "again": bool(same), "code": code, "expires": first["expires"],
                                "meta": dict(first.get("meta") or {}), "client": client}
@@ -2787,8 +2794,7 @@ class Control:
         now = self.clock()
         for name, w in list(self._waiting.items()):
             if w["expires"] < now:
-                self._waiting.pop(name, None)
-                self._refused[name] = now + 900
+                self._waiting.pop(name, None)       # (then unknown to its device: nobody said no)
                 self.audit("control", "join request not answered", host=name, hosts=[name], fingerprint=w["fingerprint"])
         self._refused = {n: t for n, t in self._refused.items() if t >= now}
 
@@ -2798,7 +2804,7 @@ class Control:
         w = self._waiting.get(name or "")
         if w is not None:
             return "waits", w["fingerprint"]
-        if (name or "") in self._refused:
+        if (name or "") in self._refused and name not in dict(self.controllers()):
             return "refused", None
         return None
 

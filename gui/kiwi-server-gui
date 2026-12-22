@@ -3521,7 +3521,7 @@ class AccountsDialog(Area):
     # module's title, these words only where the module's spec is not known
     CONNECTABLE = (("git", "Forgejo (git)"), ("cloud", "Nextcloud (files)"), ("paperless", "Paperless (documents)"),
                    ("vault", "Vaultwarden (passwords)"), ("immich", "Immich (photos)"), ("control", "Game page (play)"),
-                   ("control-page", "Control page (admins)"))
+                   ("control-page", "Control page"))
 
     def __init__(self, win):
         super().__init__(title="Accounts", content_width=660, content_height=720)

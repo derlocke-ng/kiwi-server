@@ -7122,7 +7122,7 @@ def make_app(control: Control):
         id_host = uimod.accounts_host(info.get("hosts"))
         now = time.time()
         # each named by its module's title, as Kiwi Server names them; the control node's is its game page
-        connectable = [{"host": h["name"], "module": m, "label": {"control": "Game page (play)", "control-page": "Control page (admins)"}.get(
+        connectable = [{"host": h["name"], "module": m, "label": {"control": "Game page (play)", "control-page": "Control page"}.get(
                             m) or titlesmod.title(m),
                         "connected": os.path.isfile(os.path.join(control.fleet_dir, "secrets", "accounts", "%s-%s.json" % (h["name"], m)))}
                        for h in info.get("hosts") or [] for m in uimod.SSO_MODULES

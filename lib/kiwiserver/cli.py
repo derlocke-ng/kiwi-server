@@ -23,7 +23,7 @@ import time
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy, wgplain
 from . import machineagent as agentmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod
-from . import baseline as baselinemod, front as frontmod, masters as mastersmod, thin, windows as windowsmod
+from . import baseline as baselinemod, front as frontmod, masters as mastersmod, may, thin, windows as windowsmod
 from .config import TARGETS
 from .targets import armbian as armbian_t, armbian_build, coreos as coreos_t, debian as debian_t, ram as ram_t
 from .util import KiwiError
@@ -6016,8 +6016,9 @@ CONNECTABLE = {"git": ("Forgejo", lambda s, h: s.get("git_hostname") or "git." +
                "control-page": ("Control page", lambda s, h: "control." + h.hostname, "/login/back")}
 # the services that send a PKCE challenge themselves: Kanidm keeps checking it for them
 PKCE = {"immich", "control", "control-page"}
-# the services only one group of the accounts may use: the setting that names it, and its default
-GROUPED = {"control": ("play_group", "games"), "control-page": ("admin_group", "admins")}
+# the services only some groups of the accounts may use: the setting that names the group, and the default. The control
+# page: every group with a role (may.py); what each may do there is its gate's (accounts module 1.6.0)
+GROUPED = {"control": ("play_group", "games"), "control-page": ("", ",".join(may.GROUPS))}
 # a single sign-on that is not a module of its own: the module it belongs to
 SSO_MODULE = {"control-page": "control"}
 
@@ -6139,7 +6140,6 @@ def cmd_accounts(args):
 def accounts_role(h, ssh, rest):
     """`accounts NETWORK role NAME admin|operator|viewer|none`: the account into that role's group (may.GROUPS), then out
     of the others. In this order: cut off in the middle it has the higher role still, and the same again ends it."""
-    from . import may
     want = rest[1] if len(rest) == 2 else ""
     if want not in may.ROLES + ("none",):
         raise KiwiError("accounts NETWORK role NAME admin|operator|viewer|none")

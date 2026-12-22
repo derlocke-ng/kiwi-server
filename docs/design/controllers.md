@@ -221,8 +221,8 @@ Built: the table, the gate and its test; the roles of the three groups (`Control
 their person, `roles.json`, `/api/me`. An account gets its role under its ⋮ in Accounts (*Make admin…*, *Make operator*,
 *Make viewer*, *Take role away*), with `kiwi-server accounts NETWORK role NAME admin|operator|viewer|none` or `POST
 /api/accounts {"op": "role", "name", "note": the role}`: into that role's group first, then out of the others.
-To build: the control page's sign-in for all three groups (the accounts app 1.6.0: until then Kanidm
-lets only `admins` through to it, and an operator works with a controller).
+The control page's sign-in lets all three groups in (the accounts app 1.6.0; where it was connected
+before: `kiwi-server accounts NETWORK connect MACHINE control-page` once more).
 
 ### What is not offered
 

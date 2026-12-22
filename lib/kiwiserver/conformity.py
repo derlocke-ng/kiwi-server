@@ -121,7 +121,7 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
     add("people", "Logins by person", ("ok" if acc and acc.get("second_factor") else "partly") if people else "open",
         "Admins by their account" if people else "The control page has one password",
         [("NIS2", "§30 (10)"), ("GoBD", "Rz. 111"), (CRC, "Nr. 9")],
-        "Accounts, Single sign-on, Control page (admins): each admin logs in with their account, the audit log names them.",
+        "Accounts, Single sign-on, Control page: each admin logs in with their account, the audit log names them.",
         "/accounts")
     days = privacy.days(fleet.defaults, "audit_days")
     kept = "%d days" % days if days else "for good"

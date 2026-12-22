@@ -23938,6 +23938,7 @@ class TestFirstRunPage(StoreBase):
             self.c.logins(master)
 
     def test_a_part_is_brought_back_from_a_snapshot(self):
+        from kiwiserver import ui as uimod
         cookie, csrf = self.made()
         fleet = os.path.join(self.dir, "fleet.yaml")
         said = {"servers": [
@@ -23950,8 +23951,16 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(list(snaps["parts"]), ["cloud", "vault"])
         self.assertEqual(snaps["parts"]["vault"][0], ("2026-11-13T02:10:05Z", ["lychee"]))        # newest first
         self.assertEqual(snaps["missed"], ["backup.fig.home"])
-        body = self.ask("/backups/papaya", cookie=cookie)[1]
-        self.assertIn("2026-11-13 02:10", body)
+        catalogue = {"modules": [{"name": "cloud", "title": "Files (Nextcloud)"}]}
+        with mock.patch.object(self.c, "schema", side_effect=KiwiError("no answer")):           # (no catalogue: its name)
+            self.assertIn("<h2>cloud</h2>", self.ask("/backups/papaya", cookie=cookie)[1])
+        with mock.patch.object(self.c, "schema", return_value=catalogue):
+            body = self.ask("/backups/papaya", cookie=cookie)[1]
+        self.assertIn(uimod.local_time("2026-11-13T02:10:05Z"), body)          # (as Kiwi Server has it: the page said UTC)
+        with mock.patch.object(util, "zone", return_value=util.zone_named("Pacific/Auckland")), \
+                mock.patch.object(self.c, "schema", return_value=catalogue):                    # (13 h ahead there in November)
+            self.assertIn("Fri 13 Nov 15:10", self.ask("/backups/papaya", cookie=cookie)[1])
+        self.assertRegex(body, r'<h2 title="cloud">[^<]*Nextcloud')         # (an app by its name)
         self.assertIn("Nothing found on backup.fig.home", body)
         self.assertIn("What it has now is replaced", body)
         self.assertEqual(self.c.argv("restore", ["papaya"], "2026-11-12T02:10:01Z", "vault")[-6:],
@@ -27562,8 +27571,16 @@ class TestRecovery(Base):
         papaya = {"network": {"address": "192.168.2.30/24"}, "role": "node", "unlock": {"rings": ["infra"]},
                   "node": dict(node, modules=["vpn-client", "reverse-proxy", "vault", "backup"],
                                backup={"servers": ["https://backup.lychee.kiwi", "https://backup.friend.kiwi"]})}
-        rep, checks = self.report(self.network(friend=friend, papaya=papaya))
+        f = self.network(friend=friend, papaya=papaya)
+        self.assertIsNone(self.report(f)[1]["copies"]["ok"])               # two addresses in the settings are no copies yet
+        copies = [{"server": "backup.%s.kiwi" % n, "last": 1, "age": 3600} for n in ("lychee", "friend")]
+        seen = {"time": time.time(), "hosts": [{"host": "papaya", "ok": True, "facts": {"backup": {"last": 1, "age": 3600, "copies": copies}}}]}
+        rep, checks = self.report(f, seen)
         self.assertIs(checks["copies"]["ok"], True, checks["copies"]["text"])
+        copies[1]["age"] = 9 * 86400
+        rep, checks = self.report(f, seen)
+        self.assertIs(checks["copies"]["ok"], False)
+        self.assertIn("no copy from the last 36 hours: papaya on friend.", checks["copies"]["text"])
 
     def test_a_fleet_under_home_is_written_as_typed_and_the_tilde_left_unquoted(self):
         home = os.path.expanduser("~")
@@ -27924,6 +27941,12 @@ class TestRecovery(Base):
         self.assertRegex(gone["page"], r"^/hosts/[a-z]+\?tab=services#move$")
         self.assertTrue(gone["app"].startswith("move:"))
         self.assertNotIn("rebuild:sorbet", rebuild)                 # the master has its own case
+        # a site lost: only a machine with backups gets its data back, and a rented master still runs (its step said "New
+        # install media, data from its backups" of every machine: installed anew for nothing)
+        lost = {h["app"]: h["line"] for h in by["home"]["how"] if (h["app"] or "").startswith("rebuild:")}
+        self.assertEqual({n: lost["rebuild:" + n] for n in ("sorbet", "papaya", "quince")}, {
+            "sorbet": "Only if it is lost too: it stands elsewhere", "papaya": "New install media, starts empty: its backups were there too",
+            "quince": "New install media, starts empty: no backups"})
         self.assertEqual([h["app"] for h in ways(by["computer"])], [None, "rotate"])
         self.assertNotIn("offsite", by["computer"]["you"])                  # no offsite copy here: nothing to say of it
         # an offsite copy: the lost controller knew its login, which only its provider changes (the recovery audit, G9)

@@ -1,6 +1,7 @@
 """One definition of a place (lib/kiwiserver/ui.py), drawn by Kiwi Server and by the control page (uihtml.py): the
 places from the made-up network say what Kiwi Server says, every `do` has a way on each side or is the other side's,
 and the page draws them (KIWI_UI=shared) with the same groups, rows and buttons."""
+import datetime
 import json
 import os
 import re
@@ -623,21 +624,21 @@ class PlacesTest(unittest.TestCase):
         place = ui.backups(made_up_net())
         groups = [p["title"] for p in place["parts"] if p["kind"] == "group"]
         self.assertEqual(groups[0], "Network backup")
-        # every machine in one list with its ⓘ once (the UX review of 8 Dec 2026): Back up now beside it, Restore… under ⋮
+        # every machine in one list with its ⓘ once (the UX review of 8 Dec 2026): Back up now beside it, and
+        # Restore… (the owner, 22 Dec 2026: "give Restore its own button"; it was behind ⋮)
         self.assertEqual(groups, ["Network backup", "Machines", "Backup servers"])
         rows = next(p for p in place["parts"] if p.get("title") == "Machines")["rows"]
         quince = next(r for r in rows if r["title"] == "quince")
-        self.assertEqual([b["label"] for b in quince["buttons"]], ["Back up now"])
-        self.assertEqual(quince["menu"][0]["label"], "Restore…")
+        self.assertEqual([(b["label"], b["do"]) for b in quince["buttons"]], [("Back up now", "backup-now:quince"), ("Restore…", "snapshots:quince")])
         # then where else it could back up to (backlog 114), each with its question; four at most
-        more = quince["menu"][1:]
+        more = quince["menu"]
         self.assertTrue(1 <= len(more) <= 4, more)
         self.assertTrue(all(e["label"].startswith("Back up to ") and e["do"].endswith(":quince") and e["ask"] for e in more), more)
         self.assertEqual(sum(1 for p in place["parts"] if p.get("info")), 3)
         # where they are kept is a list of its own: whose backups, the space left, and the way to the offsite copy
         kept = next(p for p in place["parts"] if p.get("title") == "Backup servers")["rows"]
         self.assertEqual([r["title"] for r in kept], ["papaya", "Offsite copy of papaya", "lychee", "Offsite copy of lychee"])
-        self.assertEqual(kept[0]["sub"], "For lychee, kumquat\n590.0 GiB free")
+        self.assertEqual(kept[0]["sub"], "Backups of lychee, kumquat\n590.0 GiB free")
         self.assertEqual([(b["label"], b["do"]) for r in kept for b in r["buttons"]], [
             ("Prune now", "prune:papaya"), ("Change…", "/hosts/papaya?tab=settings&section=mod:backup-server"),
             ("Prune now", "prune:lychee"), ("Set up…", "/hosts/lychee?tab=settings&section=mod:backup-server")])
@@ -1037,7 +1038,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(stored[-1]["sub"], "Nightly at 05:30 to dav.offsite.example")
         none = both("lychee")[1]["rows"][-1]
         self.assertEqual((none["sub"], none["buttons"][0]["label"], none["buttons"][0]["do"]),
-                         ("None yet: a WebDAV or SFTP account", "Set up…", "/hosts/lychee?tab=settings&section=mod:backup-server"))
+                         ("None yet: it takes a WebDAV or SFTP account", "Set up…", "/hosts/lychee?tab=settings&section=mod:backup-server"))
         # one that stores nobody's: its own only, and nothing of a standby where none is kept ready
         self.assertEqual([p.get("title") for p in ui.machine_backups(next(m for m in net["machines"] if m["name"] == "quince"), net)
                           if p["kind"] == "group"], ["Backups of quince", "Move app"])
@@ -1073,6 +1074,12 @@ class PlacesTest(unittest.TestCase):
             walk(place, place.get("key"))
         self.assertEqual(found, [])
 
+    def test_the_time_of_a_backup_has_its_year_when_that_is_another(self):
+        now = datetime.datetime(2026, 12, 22, 12).timestamp()
+        self.assertEqual(ui.local_time("2026-11-10T19:01:07.123456789", now), "Tue 10 Nov 19:01")
+        self.assertEqual(ui.local_time("2025-11-10T19:01:07", now), "Mon 10 Nov 2025 19:01")
+        self.assertEqual(ui.local_time("no time at all, no", now), "no time at all, ")
+
     def test_an_age_has_no_zero_and_a_backup_says_where_it_went(self):
         """The owner, 22 Dec 2026: "Backup 5 h 0 min ago" and "lychee 5 h 0 min ago" under it."""
         self.assertEqual([ui.duration(s) for s in (40, 300, 5 * 3600, 5 * 3600 + 720, 3 * 86400, 3 * 86400 + 3600)],
@@ -1084,6 +1091,16 @@ class PlacesTest(unittest.TestCase):
         m = next(x for x in made_up_net()["machines"] if x["name"] == "papaya")
         self.assertEqual([(r["title"], r["sub"]) for r in ui.backup_rows(m)], [("Backup 5 h ago", "To lychee")])
         self.assertEqual(ui.backup_rows(m, listed=True)[0]["sub"], "Backup 5 h ago to lychee")
+        # Restore… where there is something to restore; no ⋮ where nothing is in it, and its place stays empty
+        never = dict(m, facts=dict(m["facts"], backup={"last": None, "age": None, "copies": [], "held": ""}))
+        rebuilt = dict(m, facts=dict(m["facts"], backup={"last": None, "age": None, "copies": [], "held": "papaya was rebuilt"}))
+        for machine, has in ((m, ["Back up now", "Restore…"]), (never, ["Back up now"]), (rebuilt, ["Back up now", "Restore…"])):
+            r = ui.backup_rows(machine, listed=True)[0]
+            self.assertEqual(([b["label"] for b in r["buttons"]], r["menu"], r["gap"]), (has, [], True))
+        # a late one says so in words, not only with its red dot; none yet is no "Backup never"
+        for age, last, says in ((3 * 86400 + 3600, 1, "Late: last backup 3 d 1 h ago"), (None, None, "No backup yet")):
+            old = dict(m, facts=dict(m["facts"], backup=dict(m["facts"]["backup"], age=age, last=last, copies=[])))
+            self.assertEqual((ui.backup_rows(old, listed=True)[0]["sub"], ui.backup_rows(old, listed=True)[0]["dot"]), (says, "bad"))
 
     def test_an_apps_settings_keep_their_own_headings(self):
         """A backup server's offsite fields stood in one row of thirteen, after the rare ones (the owner, 19 Dec 2026): what

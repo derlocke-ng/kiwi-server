@@ -12349,6 +12349,7 @@ def build_parser():
     s = sub("recovery", recoverymod.cmd); s.add_argument("fleet", metavar="network")
     s.add_argument("--status", metavar="FILE", help="what status --porcelain said last: then it also says how old each machine's last backup is")
     s = sub("compliance", compliancemod.cmd); s.add_argument("fleet", metavar="network")
+    s.add_argument("--status", metavar="FILE", help="what status --porcelain said last: what the machines have to prove counts only with it")
     s.add_argument("--lang", choices=compliancemod.LANGS, help="German (de, the default) or English (en)")
     s.add_argument("--out", metavar="DIR", help="the folder the documents go into (default ./pruefunterlagen, or ./audit-documents in English)")
     s.add_argument("--zip", metavar="FILE", help="one zip file instead of a folder; - for stdout")

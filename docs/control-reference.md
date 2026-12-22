@@ -1054,7 +1054,8 @@ asks to be erased (GDPR Art. 17).
    | Forgejo | the user, and the organisations they own alone | deletes the user with their repositories, and those organisations with theirs |
    | XMPP | an address of that name, one row for each XMPP name | deletes the address with its contacts and stored messages |
    | XMPP's sign-up page | a request of that name | deletes the request |
-   | Vaultwarden | not asked | its admin page lists and deletes users |
+   | Vaultwarden | not asked: *by hand* | its admin page lists and deletes users |
+   | OpenCloud, Firefox Sync, 2FAuth, PrivateBin, the Nostr relay, BTCPay | not asked: *by hand* | a person looks in the app itself |
 
 2. What the accounts app made is ticked. These kinds are not:
    - **kept: retention duty**: Paperless always, and Nextcloud when its company
@@ -1069,9 +1070,10 @@ asks to be erased (GDPR Art. 17).
      first, or tick it to delete them too. When the organisations change after
      the list, the tick no longer counts and the user is kept.
 3. Below the list the page says what goes, that it cannot be undone, and how long
-   the backups keep it: as long as the backup servers keep them (*Months to
-   keep*, six by default). Old backups go when [`kiwi-server prune`](backups-reference.md#pruning)
-   runs.
+   the backups keep it: the longest of the backup servers' days, weeks, months and
+   years to keep (six months by default), and 30 days longer at an offsite place.
+   Old backups go when [`kiwi-server prune`](backups-reference.md#pruning) runs. Where
+   *Prune backups* is off, the page says that there is no end.
 4. *Erase* runs a job. Each ticked app deletes what it keeps, then the account
    goes. When an app fails or does not answer, the account stays and the job says
    where. Erase again when that app answers. An XMPP app that does not

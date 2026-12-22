@@ -233,6 +233,24 @@ def run_cli_then(cli, args, done, timeout=120):
     threading.Thread(target=work, daemon=True).start()
 
 
+def last_look(win):
+    """What the machines said at the last look, as `status --porcelain` says it, or None before the first."""
+    return {"hosts": list(win.live.values()), "time": win.checked} if win.live else None
+
+
+def run_cli_looked(cli, args, looked):
+    """run_cli with `looked` (last_look) as --status FILE: a report judges by what the machines said, not by the settings alone."""
+    if not looked:
+        return run_cli(cli, args)
+    fd, tmp = tempfile.mkstemp(prefix="kiwi-status-", suffix=".json", dir=GLib.get_user_runtime_dir())
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(looked, fh)
+        return run_cli(cli, args + ["--status", tmp])
+    finally:
+        os.remove(tmp)
+
+
 def machine_chips(phase, modules, facts, applied=None, now=None):
     """One look at a machine, part by part, as the chips on its page on the control node (web.py,
     machine_chips; a test holds the two to the same rules): set up or not, its last apply that
@@ -1332,7 +1350,12 @@ class Form:
                     win.toast("Saved: drafts for your data protection officer, tax advisor or security officer")
                 else:
                     win.alert("Nothing was written", ((err or out).strip().replace("error: ", "").splitlines() or ["?"])[-1])
-            run_cli_then(win.cli, ["compliance", win.doc.path, "--lang", lang, "--zip", dest], done)
+            looked = last_look(win)
+
+            def work():
+                got = run_cli_looked(win.cli, ["compliance", win.doc.path, "--lang", lang, "--zip", dest], looked)
+                GLib.idle_add(lambda: (done(*got), False)[1])
+            threading.Thread(target=work, daemon=True).start()
         dlg.save(win, None, chosen)
 
     def folded(self, title, subtitle, fields, settings=False):
@@ -1991,6 +2014,7 @@ class ComplianceDialog(Area):
     def __init__(self, win):
         super().__init__(title="Compliance", content_width=660, content_height=680)
         self.win = win
+        self.looked = last_look(win)
         self.status = Adw.StatusPage(title="Checking the network…", child=Adw.Spinner())
         self.stack = Gtk.Stack()
         self.stack.add_named(self.status, "wait")
@@ -2000,7 +2024,7 @@ class ComplianceDialog(Area):
         threading.Thread(target=self.load, daemon=True).start()
 
     def load(self):
-        rc, out, err = run_cli(self.win.cli, ["compliance", self.win.doc.path, "--checks"])
+        rc, out, err = run_cli_looked(self.win.cli, ["compliance", self.win.doc.path, "--checks"], self.looked)
         try:
             got = json.loads(out.strip().splitlines()[-1]) if rc == 0 and out.strip() else None
         except (ValueError, IndexError):
@@ -2130,8 +2154,7 @@ class RecoveryDialog(Area):
     def __init__(self, win):
         super().__init__(title="Recovery plan", content_width=680, content_height=720)
         self.win = win
-        # what the machines said at the last look: how old each one's backup is
-        self.looked = {"hosts": list(win.live.values()), "time": win.checked} if win.live else None
+        self.looked = last_look(win)        # how old each one's backup is
         self.page = Adw.PreferencesPage()
         self.status = Adw.StatusPage(title="Loading…", child=Adw.Spinner())
         self.stack = Gtk.Stack()
@@ -2143,18 +2166,7 @@ class RecoveryDialog(Area):
         threading.Thread(target=self.load, daemon=True).start()
 
     def load(self):
-        import tempfile
-        args, tmp = ["recovery", self.win.doc.path, "--porcelain"], None
-        try:
-            if self.looked:
-                fd, tmp = tempfile.mkstemp(prefix="kiwi-status-", suffix=".json", dir=GLib.get_user_runtime_dir())
-                with os.fdopen(fd, "w") as fh:
-                    json.dump(self.looked, fh)
-                args += ["--status", tmp]
-            rc, out, err = run_cli(self.win.cli, args)
-        finally:
-            if tmp and os.path.exists(tmp):
-                os.remove(tmp)
+        rc, out, err = run_cli_looked(self.win.cli, ["recovery", self.win.doc.path, "--porcelain"], self.looked)
         try:
             data = json.loads(out) if rc == 0 else None
         except ValueError:
@@ -4032,7 +4044,7 @@ class EraseDialog(Adw.Dialog):
         anything = any(r.get("found") or r.get("error") for r in rows)
         page = Adw.PreferencesPage()
         g = Adw.PreferencesGroup(title="What each app keeps of %s" % self.name,
-                                 description="The ticked apps delete it, then the account goes." if anything
+                                 description="The ticked apps delete it, then the account goes. Where nothing was asked, a person does it." if anything
                                  else "No app knows %s." % self.name)
         for r in rows:
             if r.get("error"):
@@ -4052,6 +4064,8 @@ class EraseDialog(Adw.Dialog):
                 word, tip = self.WHY[r["why"]]
                 row.add_suffix(Gtk.Label(label=word, css_classes=["dim-label"]))
                 row.add_suffix(help_button(tip))
+            if r.get("why") == "by hand":
+                row.add_suffix(Gtk.Label(label="by hand", css_classes=["dim-label"]))
             g.add(row)
         page.add(g)
         if anything:
@@ -4059,7 +4073,7 @@ class EraseDialog(Adw.Dialog):
             failing = ["%s on %s" % (r["label"], r["machine"]) for r in rows if r.get("error") and r.get("blocks")]
             text = ("It deletes what the ticked apps keep of %s, and the account. This cannot be undone. %s "
                     "The audit log keeps the account's name and what was done." % (
-                        self.name, "The backups keep it until they age out: %s (the backup settings)." % b["text"]
+                        self.name, "The backups keep it until they are pruned: %s (the backup settings)." % b["text"]
                         if b.get("text") else "No backup holds it."))
             if failing:
                 text += " %s did not answer: the account stays until they do." % ", ".join(failing)
@@ -4089,8 +4103,8 @@ class EraseDialog(Adw.Dialog):
             except (ValueError, StopIteration):
                 said = {}
             if rc == 0:
-                n = len(said.get("erased") or [])
-                self.win.toast("%s is erased: %d app%s" % (self.name, n, "" if n == 1 else "s"))
+                n, left = len(said.get("erased") or []), len(said.get("by_hand") or [])
+                self.win.toast("%s: erased in %d app%s%s" % (self.name, n, "" if n == 1 else "s", ", %d left to do by hand" % left if left else ""))
             else:
                 why = ", ".join(said.get("failed") or []) or (err.strip().splitlines() or ["not done"])[-1].replace("error: ", "")
                 self.win.toast("Not erased everywhere: %s" % why)
@@ -4623,13 +4637,7 @@ def size_kib(kib):
 
 
 def local_time(iso):
-    """restic's time (nanoseconds, an offset) as the network's 'Tue 10 Nov 19:01'."""
-    try:
-        import datetime
-        t = datetime.datetime.fromisoformat(re.sub(r"(\.\d+)", "", iso).replace("Z", "+00:00"))
-        return timed(t.timestamp(), "%a %d %b %H:%M")
-    except ValueError:
-        return iso[:16]
+    return uimod.local_time(iso)
 
 
 def duration(seconds):
@@ -10789,7 +10797,7 @@ class Window(Adw.ApplicationWindow):
                                  description="Its settings and its keys: what sets every machine up again.")
         self.go_row(g, "Network backup", "To the backup servers", "Back up now",
                     lambda: self.activate_action("win.backup-now", None))
-        self.go_row(g, "Backup to file", "Encrypted file, store offsite", "Back up…",
+        self.go_row(g, "Backup to file", "An encrypted file to keep somewhere else", "Back up…",
                     lambda: CopyDialog(self).present(self))
         self.go_row(g, "Restore network", "on this controller, from such a file", "Restore…",
                     lambda: CopyDialog(self, restore=True).present(self))

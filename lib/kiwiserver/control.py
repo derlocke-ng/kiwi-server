@@ -1163,10 +1163,12 @@ class Control:
         import json as jsonmod
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
+        look = self._last_look()
+        at = os.path.getmtime(look[1]) if look else 0
         kept = getattr(self, "_conformity", None)
-        if kept and time.time() - kept[0] < 300:
+        if kept and time.time() - kept[0] < 300 and kept[2] == at:          # (a new look at the machines counts at once)
             return kept[1]
-        argv = list(self.kiwi) + ["compliance", self.fleet_path, "--checks"]
+        argv = list(self.kiwi) + ["compliance", self.fleet_path, "--checks"] + look
         try:
             with self.lock:
                 r = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir,
@@ -1177,8 +1179,13 @@ class Control:
             got = jsonmod.loads(r.stdout.decode(errors="replace").strip().splitlines()[-1])
         except (ValueError, IndexError):
             raise util.failed(r.stderr.decode(errors="replace"), "no answer", 200)
-        self._conformity = (time.time(), got)
+        self._conformity = (time.time(), got, at)
         return got
+
+    def _last_look(self):
+        """["--status", FILE] with what the machines said last, or [] before the first look."""
+        looked = os.path.join(self.run, "status.json")
+        return ["--status", looked] if os.path.isfile(looked) else []
 
     def audit_documents(self, lang, user="admin"):
         """(file name, bytes) of the documents for audits as a zip (`kiwi-server compliance`,
@@ -1189,7 +1196,7 @@ class Control:
             raise KiwiError("the secret store is closed: log in")
         if lang not in compliance.LANGS:
             raise KiwiError("the documents are written in %s, not %r" % (" or ".join(compliance.LANGS), lang))
-        argv = list(self.kiwi) + ["compliance", self.fleet_path, "--lang", lang, "--zip", "-"]
+        argv = list(self.kiwi) + ["compliance", self.fleet_path, "--lang", lang, "--zip", "-"] + self._last_look()
         try:
             with self.lock:                   # after the running job, as a copy: it may be changing the fleet
                 r = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir,
@@ -4893,10 +4900,7 @@ class Control:
         look when there was one. Reads only what is here; asks no machine."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        argv = list(self.kiwi) + ["recovery", self.fleet_path, "--porcelain"]
-        looked = os.path.join(self.run, "status.json")
-        if os.path.isfile(looked):
-            argv += ["--status", looked]
+        argv = list(self.kiwi) + ["recovery", self.fleet_path, "--porcelain"] + self._last_look()
         try:
             r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir,
                                env=self._env(), timeout=120)

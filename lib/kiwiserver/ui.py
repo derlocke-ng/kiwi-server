@@ -700,6 +700,14 @@ def clock_at(t, now=None):
     return util.at(t) if util.local(now).date() == util.local(t).date() else "tomorrow " + util.at(t)
 
 
+def local_time(iso, now=None):
+    """restic's time (nanoseconds, an offset) in the network's time zone, 'Tue 10 Nov 19:01', with its year when that is not this one."""
+    if not timeline._ts(iso):
+        return iso[:16]
+    this_year = util.at(time.time() if now is None else now, "%Y")
+    return timeline.said_at(iso, "%a %d %b %H:%M" if timeline.said_at(iso, "%Y") == this_year else "%a %d %b %Y %H:%M")
+
+
 def netboot_banner(m, now=None):
     """A machine's reinstall over the network in one line, with its one step: it waits on its netboot node (a quiet
     Cancel), its installer is being made, it fetched it, or it did not happen (why; Reinstall… when it can)."""
@@ -1251,13 +1259,14 @@ def backups(net):
     """Backups as Kiwi Server has them: the network backup first, then each machine's backups in a group of its own
     (its last backup and where its copies are, a rebuilt machine that waits, a backup server's repository), then the
     machines nothing is backed up on."""
-    rows = [go_row("Network backup", "To the backup servers", "Back up now", "backup-now"),
-            go_row("Backup to file", "Encrypted file, store offsite", "Back up…", "backup-file"),
+    rows = [go_row("Network backup", "Its settings and keys, to the backup servers", "Back up now", "backup-now"),
+            go_row("Backup to file", "An encrypted file to keep somewhere else", "Back up…", "backup-file"),
             dict(go_row("Restore network", "on this controller, from such a file", "Restore…", "restore"), where="app"),
-            row("Restore network", "New control node or Kiwi Server", where="page")]
+            row("Restore network", "On a new control node, or in Kiwi Server", where="page")]
     parts = [group("Network backup", rows, info="Network settings and keys. Backup plus recovery key restore the network; keep it offsite. Only the recovery key decrypts it.")]
     # every machine in one list, its ⓘ once (the UX review of 8 Dec 2026: a group, an ⓘ and two buttons per machine):
-    # its last backup with Back up now beside it and Restore… under its ⋮ (the row opens it too); a rebuilt machine that
+    # its last backup with Back up now and Restore… beside it (the owner, 22 Dec 2026: "give Restore its own button";
+    # the row opens it too), and under its ⋮ where else it could back up to; a rebuilt machine that
     # waits and a backup server's repository below it; a machine nothing is backed up on opens its apps
     rows, plain, waiting, servers = [], [], net.get("locked"), []
     for m in net["machines"]:
@@ -1284,7 +1293,7 @@ def backups(net):
     if servers:                 # where they are kept: apart from whose they are (the owner, 19 Dec 2026)
         parts.append(group("Backup servers", [r for m in servers for r in server_rows(m, net)], desc="Where the backups are kept",
                            info=STORED_INFO, link="modules/backup-server/module.yaml", key="servers"))
-    parts.append({"kind": "note", "text": "A file: its service's own trash or versions first. A lost machine: rebuild it."})
+    parts.append({"kind": "note", "text": "One file is missing? Look in the app's own trash first. Something else is lost:", "links": [("Recovery plan", "/recovery")]})
     return {"key": "backups", "title": "Backups", "sub": "", "parts": parts}
 
 
@@ -1334,12 +1343,14 @@ def backup_rows(m, listed=False, places=()):
         copies = copies_to(b)
         level = "bad" if last == "never" or (b.get("age") or 0) > 129600 else None
         if listed:
-            said = "Backup %s%s" % (last, " t" + copies[1:] if copies else "")
-            rows.append(row(name, said if len(said) <= TEXT_LIMITS["sub"] else "Backup %s" % last,
+            late = "Late: last backup" if level and last != "never" else "Backup"      # (the red dot in words)
+            said = "No backup yet" if last == "never" else "%s %s%s" % (late, last, " t" + copies[1:] if copies else "")
+            rows.append(row(name, said if len(said) <= TEXT_LIMITS["sub"] else "%s %s" % (late, last),
                             info=info_of(copies) if len(said) > TEXT_LIMITS["sub"] else "", dot=level or "ok",
-                            buttons=[button("Back up now", "backup-now:%s" % name)], go="snapshots:%s" % name, mark=("backup", name),
-                            menu=[{"label": "Restore…", "line": "Its backups: an app back as it was then", "do": "snapshots:%s" % name}]
-                            + list(places)))
+                            # (nothing to restore before its first backup; a rebuilt one that waits has its old ones)
+                            buttons=[button("Back up now", "backup-now:%s" % name)]
+                            + ([button("Restore…", "snapshots:%s" % name)] if last != "never" or b.get("held") else []),
+                            go="snapshots:%s" % name, mark=("backup", name), menu=list(places), gap=True))
         else:
             rows.append(row("Backup %s" % last, copies, dot=level,
                             buttons=[button("Back up now", "backup-now:%s" % name), button("Restore…", "snapshots:%s" % name, "flat")]))
@@ -1359,7 +1370,7 @@ def offsite_row(m, title="Offsite copy"):
     """A backup server's copy of all its repositories at another place, and the way to its settings (the owner, 19 Dec
     2026: "where can I set the remote URL?")."""
     o = m.get("offsite") or {}
-    return row(title, "Nightly at %s to %s" % (o.get("time") or "05:30", o["place"]) if o.get("place") else "None yet: a WebDAV or SFTP account",
+    return row(title, "Nightly at %s to %s" % (o.get("time") or "05:30", o["place"]) if o.get("place") else "None yet: it takes a WebDAV or SFTP account",
                buttons=[button("Change…" if o.get("place") else "Set up…", "/hosts/%s?tab=settings&section=mod:backup-server" % m["name"])],
                mark=("offsite", m["name"]))
 
@@ -1382,7 +1393,7 @@ def server_rows(m, net):
     if store:
         free = "%s free" % size_kib(store.get("free_kib") or 0)
         clients = [_client(r, net)[0] for r in store.get("repos") or []]
-        who = "For %s" % (facts.listed(clients, 45 - len(free)) or "no machine yet")
+        who = "Backups of %s" % (facts.listed(clients, 38 - len(free)) or "no machine yet")
         rows.append(row(name, who + "\n" + free, info=info_of(", ".join(clients)) if " more" in who else "", dot="ok", buttons=[_prune(name)], go="/hosts/%s?tab=backups" % name,
                         mark=("server", name)))
     return rows + ([offsite_row(m, "Offsite copy of %s" % name)] if m.get("offsite") is not None else [])
@@ -1620,7 +1631,7 @@ def recovery(rep, error="", now=None):
     desc = ("%d gap%s, each with what to do" % (gaps, "" if gaps == 1 else "s") if gaps else "No gaps found") \
         + (" · checked %s ago" % short(now - rep["looked"]) if rep.get("looked") else "")
     parts = [group("Readiness", rows, desc=desc, link="docs/recovery.md",
-                   info="Restore readiness and scenarios. ? = unknown from here.")]
+                   info="Could this network be restored? A triangle is a gap. A question mark is your choice, or cannot be told from here.")]
     cases = []
     for k in rep["cases"]:
         inner = [row("Automatic", k["auto"], info=info_of(k.get("more")), property=True, lines=0)]
@@ -1640,7 +1651,7 @@ def recovery(rep, error="", now=None):
             else:
                 inner.append(row(h["label"], h.get("line") or "", info=info_of(h.get("info")), buttons=[button(label, do)], lines=0))
         cases.append(row(k["title"], expand=inner, mark=("case", k["id"])))
-    parts.append(group("Scenarios", cases, desc="Automatic and manual steps"))
+    parts.append(group("Scenarios", cases, desc="What happens automatically, and what you do"))
     return {"key": "recovery", "title": "Recovery plan", "sub": "", "parts": parts}
 
 

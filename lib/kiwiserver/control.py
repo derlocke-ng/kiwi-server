@@ -489,6 +489,8 @@ class Control:
         self.offboard_lock = threading.RLock()  # an offboarding's record, read and written in one piece (offboard.py)
         self.offboard_work = threading.Lock()   # its removals and jobs, one at a time: a machine's job may hold them up
         self._barred = None                   # (controllers, accounts) of who is being offboarded: refused (barred)
+        self._ssh_seen = {}                   # an SSH login as the audit log has it -> when it was written last (ssh_logins)
+        self._ssh_here = None                 # this node's own addresses (sshlogins.local_addresses), looked up once
         self._audit_lock = threading.Lock()   # a line written, or the old ones dropped: one at a time
         self._audit_looked = -1e9             # when the audit log was last looked through for old lines
         self._held_out = {}                   # address -> until when it may not send the setup code (lock_out)
@@ -6907,6 +6909,11 @@ class Control:
                                                                  "halt": "it stops"}.get(reason, "it stops"),
                                                           " (%s)" % said[:120] if said else ""), host=name)
             return None
+        if b"kiwi-login " in body:       # (before a report is left out as too soon: its agent tells each login once)
+            try:
+                self.ssh_logins(name, body)
+            except (KiwiError, OSError, ValueError) as e:
+                util.warn("control: the SSH logins %s told: %s" % (name, e))
         last = self._reported_at.get(name, 0)
         from . import pieces
         engine = pieces.said(body)
@@ -6942,6 +6949,78 @@ class Control:
             # it is back (or started anew): look at it now, from its report, and give it what waited
             threading.Thread(target=self._back, args=(name,), daemon=True).start()
         return None
+
+    # ---- SSH logins by person (sshlogins.py; backlog 184, step 3) ---------------------------------------------------
+    def _ssh_keys(self):
+        """{fingerprint: its name} of the SSH keys the machines let in (admin.ssh_keys): "" for the network's own (and
+        the one before, while a rotation runs), else what its line calls it. Kept while the fleet's files stay."""
+        from . import config, rotate, sshlogins
+
+        def read():
+            fleet = config.Fleet.load(self.fleet_path)
+            keys = {}
+            for k in rotate.fleet_keys(fleet):
+                for pub in (k + ".pub", k + rotate.OLD + ".pub"):
+                    with contextlib.suppress(OSError):
+                        keys[sshlogins.fingerprint(util.read_text(fleet.resolve_path(pub)))] = ""
+            for k in rotate.other_keys(fleet):
+                with contextlib.suppress(OSError):
+                    line = k if config.is_ssh_key(k) else util.read_text(fleet.resolve_path(k))
+                    keys[sshlogins.fingerprint(line)] = " ".join(line.split()[2:])[:60] or os.path.basename(k)[:60]
+            keys.pop("", None)
+            return keys
+        return self._read_once("ssh-keys", read)
+
+    def ssh_logins(self, name, body):
+        """The SSH logins and the sudo runs a machine's report tells (sshlogins.py), into the audit log with who it was:
+        `ssh login` and `ssh sudo`, the machine in `hosts`, the program in `part`. Not the control node's own, not the
+        accounts of an app (another user than the machine's admin and root), and the same one once in an hour. How many
+        entries were written."""
+        from . import sshlogins
+        found = sshlogins.parse(body)
+        if not found:
+            return 0
+        hosts = {h.get("name"): h for h in (self.fleet_info() or {}).get("hosts") or []}
+        admin = str((hosts.get(name) or {}).get("admin_user") or "")
+        me = hosts.get(os.environ.get("KIWI_CONTROL_HOST") or "") or {}
+        if self._ssh_here is None:
+            self._ssh_here = sshlogins.local_addresses()
+        mine = {str(a) for a in [me.get("vpn_ip"), me.get("address")] + [p.get("address") for p in me.get("places") or []]
+                if a and a != "dhcp"} | self._ssh_here
+        try:
+            keys = self._ssh_keys()
+        except (KiwiError, OSError, ValueError):
+            keys = {}               # (the fleet file cannot be read just now: named by certificate and address alone)
+        controllers = {n for n, _k in self.controllers()} - {"control", "recovery"}
+        persons, devices = self.controller_persons(), {}
+        for d in self.device_rows():
+            for a in [d.get("address")] + [p.get("address") for p in d.get("places") or []]:
+                if a:
+                    devices[str(a)] = d["name"]
+        now, written = self.clock(), 0
+        self._ssh_seen = {k: t for k, t in self._ssh_seen.items() if now - t < sshlogins.EVERY}
+        for x in found:
+            if (admin and x["user"] not in (admin, "root")) or sshlogins.own(x, mine, keys):
+                continue
+            user, person, how = sshlogins.who(x, controllers, persons, devices, keys, self.SHARED, self.NOBODY)
+            same = (name, x["kind"], x["program"], x["user"], user, person, x["address"], how)
+            if same in self._ssh_seen:
+                continue
+            self._ssh_seen[same] = now
+            more = {"hosts": [name], "address": x["address"], "person": person, "how": how, "as": x["user"]}
+            if now - 30 * 86400 <= x["at"] <= now + 300:        # (when it happened, by the machine's clock, if that can be)
+                more["when"] = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(x["at"]))
+            if x["key"]:
+                more["key"] = x["key"]
+            if x["id"]:
+                more["id"] = x["id"]
+            if x["kind"] == "sudo":
+                more["part"] = x["program"]
+            elif x["user"] == "root":
+                more["part"] = "as root"
+            self.audit(user, "ssh sudo" if x["kind"] == "sudo" else "ssh login", **more)
+            written += 1
+        return written
 
     def _host_key_seen(self, name, body):
         """A report whose SSH host key is not the one its pieces' host certificate is for (a machine installed anew,

@@ -1355,8 +1355,7 @@ def load(args, need_roles=True):
         raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open %s" % typed_path(args.fleet),
                               page=util.STORE_CLOSED)
     fleet = config.Fleet.load(args.fleet)
-    keys = fleet_identities(fleet)
-    remote.configure(fleet.resolve_path("secrets/known_hosts"), keys, [sshca.own_certificate(fleet, k) for k in keys])
+    ssh_configure(fleet)
     if st.exists() and st.is_open() and not getattr(args, "porcelain", False):
         store.touch(st, args.fleet)     # in use: it locks itself the idle time from now (the app's looks do not count)
         store.keep_open(st, args.fleet)     # and stays open while this command runs (a long pull outlived 30m)
@@ -1365,6 +1364,14 @@ def load(args, need_roles=True):
     if ms is not None:
         namesmod.assign(fleet, ms)      # names by service: in memory, before anything renders or lists
     return fleet, roles, ms
+
+
+def ssh_configure(fleet):
+    """ssh as this network's commands use it (remote.py): its known_hosts, its own SSH keys, and with each key the
+    certificate that says who uses it here (sshca.own_certificate), so that the machines' logs and the control node's
+    audit log name the controller and not only the key."""
+    keys = fleet_identities(fleet)
+    remote.configure(fleet.resolve_path("secrets/known_hosts"), keys, [sshca.own_certificate(fleet, k) for k in keys])
 
 
 def modset(fleet=None):
@@ -2958,6 +2965,19 @@ def cmd_ssh_config(args):
     if not included:
         util.say("ssh reads it once the first line of %s is: Include config.d/*" % typed_path(main_config))
     util.say("then: ssh %s" % sorted(fleet.hosts)[0])
+
+
+def cmd_ssh(args):
+    """`ssh FLEET MACHINE [COMMAND …]`: a shell on a machine, or one command there, as kiwi-server reaches it: the network's
+    SSH host keys and SSH key, and the certificate that names this controller and who is logged in at it. So the
+    control node's audit log says who logged in (sshlogins.py), which plain `ssh` with the network's key does not."""
+    fleet, _roles, _ms = load(args)
+    h = fleet.select([args.host])[0]
+    argv = ["ssh"] + remote.ssh_opts() + [remote.reach(h)] + list(args.command)
+    try:
+        os.execvp("ssh", argv)
+    except FileNotFoundError:
+        raise KiwiError("ssh is not installed")
 
 
 def cmd_logins(args):
@@ -8172,7 +8192,7 @@ def cmd_rotate(args):
             share(args.fleet, "push")
         if not hosts:
             return
-        remote.configure(fleet.resolve_path("secrets/known_hosts"), fleet_identities(fleet))
+        ssh_configure(fleet)
         st, left = store.Store.for_fleet(fleet.path), []
         for h in hosts:
             try:
@@ -8206,7 +8226,7 @@ def cmd_rotate(args):
         if sum(bool(x) for x in (args.switch, args.finish, args.back, args.cancel)) > 1:
             raise KiwiError("one of --switch, --finish, --back, --cancel")
         if args.switch or args.back:
-            remote.configure(fleet.resolve_path("secrets/known_hosts"), fleet_identities(fleet))
+            ssh_configure(fleet)
         waits = _rotation_waits(args, fleet, "wireguard", args.hosts[0]) if args.finish else []
         master = fleet.hosts.get(args.hosts[0])
         window = piecesmod.window_words(piecesmod.window_of(master.updates())) if master is not None else ""
@@ -8245,7 +8265,7 @@ def cmd_rotate(args):
             raise SystemExit(1)
         return
     rotate.begin(fleet, args.why or "")
-    remote.configure(fleet.resolve_path("secrets/known_hosts"), fleet_identities(fleet))    # the old keys too
+    ssh_configure(fleet)        # the old keys too
     # the others first: a control node that knows both keys keeps reaching every machine
     # while they change (found: one that did not learned new host keys meanwhile, and its
     # copy and this one had both changed)
@@ -11045,6 +11065,7 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
                                                 Clevis policy (old name: client)
   kiwi-server logins <network> [machine...]     the services to log in to: address, user name and password
   kiwi-server ssh-config <network> [--write]    ssh's own configuration for the machines: `ssh papaya` with the network's SSH key
+  kiwi-server ssh <network> <machine> [command...]   a shell on a machine; the audit log names who logged in
   kiwi-server secrets show <network> <machine> [setting]
                                                 print a machine's password (no setting: their names)
   kiwi-server secrets init|open|close|status <network>
@@ -11220,6 +11241,8 @@ def build_parser():
     s = sub("logins", cmd_logins); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
     s = sub("ssh-config", cmd_ssh_config); s.add_argument("fleet", metavar="network")
     s.add_argument("--write", action="store_true", help="into ~/.ssh/config.d/ instead of printing it")
+    s = sub("ssh", cmd_ssh); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
+    s.add_argument("command", nargs=argparse.REMAINDER, help="a command to run there instead of a shell")
     for name, fn in (("render", cmd_render), ("build", cmd_build)):
         s = sub(name, fn); s.add_argument("fleet", nargs="?" if name == "build" else None, metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
         s.add_argument("--bare", action="store_true",

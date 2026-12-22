@@ -81,7 +81,9 @@ def sign(fleet, pubkey, identity, principals, days, host=False):
         return util.read_text(os.path.join(d, "key-cert.pub"))
 
 
-WHO = "kiwi:"               # a certificate's identity: WHO and the controller's name, "control" for the control node
+# a certificate's identity: WHO and the controller's name ("control" for the control node), then / and the account that is
+# logged in at that computer: it counts where the controller is shared (Control.set_person), as with its requests
+WHO = "kiwi:"
 OWN_HOURS = 24
 
 
@@ -92,9 +94,11 @@ def me(fleet):
         return "control"
     from . import controlsync
     try:
-        return str((controlsync.remote_of(os.path.dirname(os.path.abspath(fleet.path))) or {}).get("name") or "")
+        name = str((controlsync.remote_of(os.path.dirname(os.path.abspath(fleet.path))) or {}).get("name") or "")
     except (OSError, ValueError):
         return ""
+    account = controlsync.logged_in() if name else ""
+    return "%s/%s" % (name, account) if account else name
 
 
 def own_certificate(fleet, identity):

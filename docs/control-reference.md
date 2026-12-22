@@ -601,6 +601,10 @@ The audit log, jobs and planned restarts then name the person, and the controlle
 behind the ⓘ. Entries from before keep the controller's name. On the command line:
 `kiwi-server control controllers <fleet> --person NAME=ACCOUNT` (or `shared`, `nobody`).
 
+**SSH logins.** The audit log also records who logged in to a machine by SSH and which
+programs they ran there with `sudo` (*Logged in by SSH*, *Ran with sudo*), named the same
+way: see [SSH logins in the audit log](security-reference.md#ssh-logins-in-the-audit-log).
+
 **What a controller asks the control node.** A controller logs in with its controller
 key (`POST /api/controller/hello`: the control node sends a challenge only that key
 opens, and the answer is a token) and then sends `Authorization: Bearer <token>`:

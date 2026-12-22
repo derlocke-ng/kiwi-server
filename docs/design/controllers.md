@@ -202,6 +202,29 @@ The owner, 18 December 2026: remove an admin's account and controllers, and rota
 - Not covered: sessions that are still open inside the apps, and what a person wrote down or copied by other
   means. The page says what is left to do by hand.
 
+## SSH logins by person (22 December 2026)
+
+Backlog 184, step 3. Every controller holds the network's SSH key, so sshd on a machine logged one key for
+everybody, and the logins and sudo runs stayed in each machine's journal.
+
+- **The machine tells.** Its agent (agent 6, `machineagent.py`, `logins`) reads the journal from a cursor it moves
+  only when the control node took the report: `kiwi-login in TIME USER ADDRESS METHOD FINGERPRINT|- [ID]` and
+  `kiwi-login sudo TIME PROGRAM USER ADDRESS METHOD FINGERPRINT|- [ID]`. A sudo run is found through its login's
+  session, a program once per session, only at a terminal. Root logins with a forced command are left out.
+- **The certificate names.** `sshca.own_certificate` signs the network's SSH key with the SSH CA for one day, in
+  RAM, with the identity `kiwi:CONTROLLER/ACCOUNT` (`kiwi:control` on the control node). Every ssh of a command
+  carries it (`cli.ssh_configure`), and `kiwi-server ssh` gives a person's own shell the same.
+- **The control node writes** (`sshlogins.py`, `Control.ssh_logins`, before a report is left out as too soon):
+  `ssh login` and `ssh sudo` with the machine, the address, `how`, the key's fingerprint and the identity. Who,
+  the first that fits: the certificate's controller with its person (the account in the identity counts only where
+  the controller is shared); the device at that VPN address; the name of an `admin.ssh_keys` key; the network's
+  SSH key; any other key; a password. A controller that is none any more is named as its certificate says, with
+  no person. The same login once an hour.
+- **Left out**: `kiwi:control`, the network's key without a certificate from the control node's own addresses, and
+  other users than the machine's admin and root.
+- **Limits.** The SSH CA is every controller's: the name is what kiwi-server says of itself, no proof. A network
+  without an SSH CA has no names, only addresses and keys.
+
 ## Scopes: what a site controller holds
 
 Not the network's secret store. Its own, with only its machines' secrets:

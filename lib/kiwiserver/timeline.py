@@ -32,7 +32,7 @@ VERBS = {"disk unlocked": "Unlocked the disk", "disk password refused": "LUKS pa
          "ring-on": "Turned automated unlocking on:", "ring-window": "Opened an unlock window:",
          "erase": "Erased a person everywhere", "netboot": "Started a reinstall over the network",
          "netboot-cancel": "Cancelled a reinstall over the network", "export": "Exported a person's data",
-         "ai-load": "Loaded a model on"}
+         "ai-load": "Loaded a model on", "ssh login": "Logged in by SSH", "ssh sudo": "Ran with sudo"}
 # what failed, as one word for the thing (kiwi2, 13 Dec 2026: a failed update read "Updated", and the owner read it as
 # nothing happened); others keep their word and the mark that says it did not work
 FAILED = {"update": "Update failed", "self-update": "Control node update failed", "apply": "Apply failed", "backup": "Backup of the network failed", "save": "Backup failed",
@@ -69,7 +69,8 @@ KIND_OF = {"apply": "change", "setup": "change", "restore": "change", "move": "c
            "self-update": "update",
            "backup": "backup", "save": "backup", "prune": "backup", "start-new": "backup", "backup-to": "change", "reboot": "start", "wake": "start",
            "poweroff": "start", "unlock": "start", "disk unlocked": "start", "disk password refused": "start", "boot key differs": "start", "erase": "change", "firmware": "update", "firmware-now": "update",
-           "netboot": "change", "netboot-cancel": "change", "ai-load": "change"}
+           "netboot": "change", "netboot-cancel": "change", "ai-load": "change",
+           "ssh login": "task", "ssh sudo": "task"}     # (somebody at a machine: no change of the network's own)
 FILTERS = (("all", "All"), ("changes", "Changes"), ("backups", "Backups"), ("problems", "Problems"))
 SAME = 900          # seconds: the control node's record and the machine's own of one thing
 

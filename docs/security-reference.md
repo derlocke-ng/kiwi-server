@@ -468,6 +468,35 @@ change them on the machine that runs them.
   - `admin.ssh_keys` keep working beside it; the remote unlock at boot keeps its
     own SSH key.
 
+### SSH logins in the audit log
+
+Every controller holds the network's SSH key, so a machine's own log says only that this
+key logged in. The network therefore records SSH logins centrally:
+
+- Each machine's agent reads its journal once a minute and tells the control node who
+  logged in by SSH since its last report, and which programs they ran with `sudo` at a
+  terminal. Logins with a forced command (backups, standbys) are left out.
+- The control node writes them into its audit log as *Logged in by SSH* and *Ran with
+  sudo*, with the machine, the address the login came from, and who it was. The same
+  login is one entry per hour.
+- **Who it was.** With an SSH CA, kiwi-server logs in with a certificate that is valid
+  for one day and names the controller and the account logged in at that computer. The
+  audit log then shows the controller's person (Controllers, *Person…*), with the
+  controller behind the ⓘ. Without a certificate it names the device with that address
+  on the VPN, else the name of the SSH key from `admin.ssh_keys`, else *network SSH key*,
+  *SSH key* or *password*.
+- `kiwi-server ssh <fleet> <machine>` opens a shell with that certificate, so your own
+  logins are named too. Plain `ssh` with the network's key is named by the VPN device it
+  comes from, when it comes from one.
+- Left out: the control node's own logins (its jobs and checks), and logins of other
+  users than the machine's admin user and `root`, such as the accounts of an SFTP app.
+
+**Limits.** The certificate is signed with the network's SSH CA, and every
+controller holds that CA. It tells people apart who use kiwi-server as it is. It is no
+proof against an admin who wants to hide: they can sign any name, or stop the agent on a
+machine where they are `root`. Without an SSH CA no login carries a name, and the control
+node's own logins are told from others by its addresses only.
+
 ## TLS
 
 Every service of a machine goes through its reverse proxy (nginx). The proxy holds the

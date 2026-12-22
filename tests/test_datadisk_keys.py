@@ -25,7 +25,7 @@ from kiwiserver.util import KiwiError  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PW, OLD = "the-machines-password", "the-password-before"
-TOOLS = ("cryptsetup", "clevis", "blkid", "findfs", "wipefs", "mkfs.xfs", "mkfs.ext4", "findmnt", "mount", "umount", "systemctl", "udevadm", "curl", "blockdev", "dd", "chattr")
+TOOLS = ("cryptsetup", "clevis", "clevis-luks-unlock", "blkid", "findfs", "wipefs", "mkfs.xfs", "mkfs.ext4", "findmnt", "mount", "umount", "systemctl", "udevadm", "curl", "blockdev", "dd", "chattr")
 URL = "http://192.168.1.10:7500"
 TREE = {"t": 1, "pins": {"tang": [{"url": URL, "adv": {"keys": []}}]}}
 
@@ -695,6 +695,7 @@ class TestInstalledAnew(OnTheMachine):
         self.put(a={"slots": [PW], "fs": "xfs", "clevis": {"1": {"cfg": "{}", "key": "k"}}})
         real = util.read_text(os.path.join(self.t, "bin", "clevis"))
         self.drop("clevis")
+        self.drop("clevis-luks-unlock")
         write(os.path.join(self.t, "clevis"), real)
         os.makedirs(os.path.join(self.t, "only"))
         for tool in ("sh", "bash", "cat", "tr", "sed", "awk", "grep", "realpath", "install", "chmod", "mv", "rm", "mkdir", "rmdir", "ls", "sync", "tee",

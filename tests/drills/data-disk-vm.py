@@ -188,6 +188,13 @@ def make_fleet(system):
         f.write("allowed: [%s]\n" % HOST)
 
 
+def record_console():
+    """The VM's console into a file of ours, from its start (the socket is qemu's)."""
+    on("cd %s && { nohup python3 -c 'import socket,sys,time\ns=socket.socket(socket.AF_UNIX)\nfor i in range(50):\n    try: s.connect(sys.argv[1]); break\n"
+       "    except OSError: time.sleep(0.2)\nf=open(sys.argv[2],\"ab\")\nwhile True:\n    d=s.recv(4096)\n    if not d: break\n    f.write(d); f.flush()' "
+       "%s/serial %s/console.log & } >/dev/null 2>&1 </dev/null" % (D, D, D))      # (the braces: a shell left behind would hold this SSH session)
+
+
 def up(system):
     if system not in ("debian13", "debian12", "coreos"):
         raise SystemExit("up debian13 | debian12 | coreos")
@@ -234,10 +241,7 @@ def up(system):
                  % (D, image, VM, D, disks, seed, MAC, D), 600)
     if rc != 0:
         raise SystemExit("the VM: " + out[-800:])
-    # its console, recorded from its start into a file of ours (the socket is qemu's)
-    on("cd %s && { nohup python3 -c 'import socket,sys,time\ns=socket.socket(socket.AF_UNIX)\nfor i in range(50):\n    try: s.connect(sys.argv[1]); break\n"
-       "    except OSError: time.sleep(0.2)\nf=open(sys.argv[2],\"ab\")\nwhile True:\n    d=s.recv(4096)\n    if not d: break\n    f.write(d); f.flush()' "
-       "%s/serial %s/console.log & } >/dev/null 2>&1 </dev/null" % (D, D, D))      # (the braces: a shell left behind would hold this SSH session)
+    record_console()
     say("the VM %s (%s, 3 GB, %d extra disks) is started on %s" % (VM, system, len(DISKS), VMHOST))
     address = [None]
     try:

@@ -3020,7 +3020,7 @@ def once_of(place, shown):
     return place
 
 
-ROLE_WORDS = (("admin", "Make admin…", "Does everything on the control page"),
+ROLE_MENU = (("admin", "Make admin…", "Does everything on the control page"),
               ("operator", "Make operator", "Starts jobs and updates"),
               ("viewer", "Make viewer", "Sees the network, changes nothing"),
               ("none", "Take role away", "No login to the control page"))
@@ -3030,7 +3030,7 @@ def role_menu(p):
     """An account's role on the control page (may.GROUPS), under its ⋮: the ones it does not have. Asked first where
     somebody becomes an admin, or is none any more."""
     has, out = p.get("role") or "none", []
-    for role, label, line in ROLE_WORDS:
+    for role, label, line in ROLE_MENU:
         if role == has:
             continue
         e = {"label": label, "line": line, "do": "account-role:%s:%s" % (role, p["name"])}

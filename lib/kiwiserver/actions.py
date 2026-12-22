@@ -156,6 +156,7 @@ ACTIONS = {
                   "--dry-run --to --ssh"),
         "member": ("<group> <name> on|off", "whether the account is in a group", "--dry-run --to --ssh"),
         "members": ("<group>", "who is in a group, as JSON", "--to --ssh"),
+        "role": ("<name> admin|operator|viewer|none", "the account's role on the control page", "--dry-run --to --ssh"),
         "jabber": ("<name> on|off", "whether XMPP takes this account", "--dry-run --to --ssh"),
         "desktop": ("<name> on|off", "whether it may log in to the managed desktops", "--dry-run --to --ssh"),
         "invite": ("", "an invite code for the sign-up page", "--uses --days --note --jabber --dry-run --to --ssh"),

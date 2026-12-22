@@ -31,6 +31,8 @@ words.
 | back up now, or bring something back | **Backups** |
 | know what to do when something is lost | **Recovery** |
 | see who changed what | **Audit log** |
+| add or remove a computer or phone that manages the network | **Controllers** ([Controllers](controllers.md)) |
+| check that every name of the network answers | **Services**, **Check names** |
 
 ## When something is wrong
 

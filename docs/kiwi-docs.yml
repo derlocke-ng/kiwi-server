@@ -20,6 +20,7 @@ pages:
   - examples.md: Example setups
   - gui.md: Kiwi Server, the Linux app
   - control.md: The control page
+  - controllers.md: Controllers
   - fleet.md: The fleet file
   - roles.md: Roles and modules
   - network.md: The network

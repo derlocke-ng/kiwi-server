@@ -2071,7 +2071,8 @@ DESK_TABS = (("overview", "Overview", "computer-symbolic"), ("settings", "Settin
              ("history", "Jobs", "document-open-recent-symbolic"))
 TUNNEL_WORDS = {"full": "Full tunnel", "split": "Split tunnel", "off": "Off"}
 # (the classic drawings of the page and of Kiwi Server say the same)
-TUNNEL_INFO = "Full tunnel: all its traffic leaves through the network's masters, so everyone has their addresses."
+TUNNEL_INFO = ("Full tunnel: its Internet leaves through a master. On the LAN of a gateway node the gateway carries it, with that "
+               "site's address.")
 TUNNEL_CHOICE_INFO = "If you allow the choice again later, the desktop returns to what the person had chosen last."
 TUNNEL_OWN_INFO = "Full or split is only the default its config was made with. Its person sets the tunnel on the desktop."
 ORDER_WORDS = {"update": "OS update", "profile": "Apply profile", "restart": "Restart", "enforce": "Enforce again"}
@@ -2265,7 +2266,7 @@ def desktop_settings(v):
     inner = [group("This desktop", rows, desc="Save, then Apply profile brings it to the desktop.")]
     from . import clientagent
     if managed:
-        tunnel, choice = clientagent.tunnel_of(block)
+        tunnel, choice = clientagent.tunnel_shown(block)
         inner.append(group("Tunnel", [
             field("Traffic", "tunnel", "choice", tunnel, options=[(k, TUNNEL_WORDS[k]) for k in machtable.TUNNELS], info=TUNNEL_INFO),
             field("User choice", "tunnel_choice", "switch", choice, sub="The person may change it", info=TUNNEL_CHOICE_INFO)],
@@ -2328,7 +2329,10 @@ def desktop_changes(block, inst, typed, network_rings=()):
         settings["auto"] = "auto_connect" in typed
     from . import clientagent
     if managed and "tunnel" in typed:       # (the tunnel's form was shown: a switch off is not in it)
-        tunnel, choice = clientagent.tunnel_of(dict(block, kind="managed"))
+        try:
+            tunnel, choice = clientagent.tunnel_of(dict(block, kind="managed"))
+        except util.KiwiError:                   # (a value nobody knows, by hand: whatever is sent replaces it)
+            tunnel, choice = None, None
         if str(typed["tunnel"]) != tunnel:
             settings["tunnel"] = str(typed["tunnel"])
         if ("tunnel_choice" in typed) != choice:

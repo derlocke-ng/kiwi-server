@@ -113,7 +113,9 @@ fi
 # reason (its status's network_error); one older than this agent needs (agent 39; the first two: 40). A managed desktop's
 # agent installs and updates it itself (ks_job), and says why it could not (agent 45)
 why=$([ -s /var/lib/kiwi-client/ks.why ] && printf ': %%s' "$(head -c 160 /var/lib/kiwi-client/ks.why | tr -cd ' -~')")
-if [ "$(cat /var/lib/kiwi-client/kind 2>/dev/null)" = managed ] && [ -s /var/lib/kiwi-client/ks.json ] && [ ! -x /usr/local/sbin/kiwi-killswitchd ]; then
+half=   # (its installer failed or was cut after some of its files)
+if [ ! -e /var/lib/kiwi-client/ks.old ] && { [ -e /var/lib/kiwi-client/ks.going ] || { [ -n "$why" ] && [ ! -e /var/lib/kiwi-client/ks.ok ]; }; }; then half=1; fi
+if [ "$(cat /var/lib/kiwi-client/kind 2>/dev/null)" = managed ] && [ -s /var/lib/kiwi-client/ks.json ] && { [ ! -x /usr/local/sbin/kiwi-killswitchd ] || [ -n "$half" ]; }; then
     echo "killswitch missing$why"
 elif [ -e /var/lib/kiwi-client/ks.stopped ]; then echo "killswitch stopped"         # (its service does not run: agent 44)
 elif [ -s /var/lib/kiwi-client/ks.error ]; then echo "killswitch refused $(head -c 160 /var/lib/kiwi-client/ks.error | tr -cd ' -~')"
@@ -260,8 +262,17 @@ if [ "${1:-}" = apps ]; then            # a managed computer's apps as its profi
     exit 0
 fi
 ks_gui() {      # kiwi-killswitch's installer puts its app and its Quick Settings switch here for everybody while this file is there: made
-    # before root's kiwi installs or updates it (its own word, 22 Dec 2026; older releases than 0.5.0 take no notice)
-    [ -f /etc/kiwi-killswitch/gui-for-all ] || { mkdir -p -m 0755 /etc/kiwi-killswitch; : > /etc/kiwi-killswitch/gui-for-all; chmod 0644 /etc/kiwi-killswitch/gui-for-all; }
+    # before root's kiwi installs or updates it (its own word, 22 Dec 2026; older releases than 0.5.0 take no notice). Noted when
+    # it is this agent's (ks.gui): any admin may make that file, and theirs stays
+    [ -f /etc/kiwi-killswitch/gui-for-all ] && return 0
+    mkdir -p -m 0755 /etc/kiwi-killswitch; : > "$st/ks.gui"; : > /etc/kiwi-killswitch/gui-for-all; chmod 0644 /etc/kiwi-killswitch/gui-for-all
+}
+ks_gui_off() {  # the file goes again, when this agent made it
+    [ ! -e "$st/ks.gui" ] || rm -f /etc/kiwi-killswitch/gui-for-all "$st/ks.gui"
+}
+going() {       # FILE: an installer starts: noted on the disk with this boot, until it has ended well. One that failed or was cut (a power
+    # cut, a restart) left some of its files, the first of them the program itself: that it is there says nothing
+    cat /proc/sys/kernel/random/boot_id > "$st/$1" 2>/dev/null; sync -f "$st/$1" 2>/dev/null
 }
 if [ "${1:-}" = ks-install ]; then
     # a managed computer's kiwi-killswitch from its signed release, or a newer one when the one here is too old (ks_job
@@ -287,7 +298,9 @@ if [ "${1:-}" = ks-install ]; then
         say "its kill switch waits: $(cat "$st/ks.why"). Tried again in $again"
         exit 1
     }
-    if [ ! -x /usr/local/bin/kiwi ]; then
+    # (its timer's units are its installer's last files; kiwi.going: that one did not end)
+    if [ ! -x /usr/local/bin/kiwi ] || [ ! -e /etc/systemd/system/kiwi-updater-root.timer ] || [ -e "$st/kiwi.going" ]; then
+        going kiwi.going
         if [ -f /usr/share/kiwi-updater/install.sh ]; then
             bash /usr/share/kiwi-updater/install.sh install --with-system=timer --from-copy > "$out" 2>&1 < /dev/null \
                 || fail "kiwi did not install from the copy in the OS image"
@@ -309,6 +322,7 @@ if [ "${1:-}" = ks-install ]; then
             bash "$tmp/src/install.sh" install --with-system=timer --from-copy > "$out" 2>&1 < /dev/null || fail "kiwi $tag did not install"
         fi
         : > "$out"; [ -x /usr/local/bin/kiwi ] || fail "kiwi is not there after its install"
+        rm -f "$st/kiwi.going"
         say "kiwi (kiwi-updater) is installed for root, with root's own update timer"
     fi
     # its release key pinned before the first install: root's kiwi then takes no release signed with another key, and none
@@ -320,14 +334,16 @@ if [ "${1:-}" = ks-install ]; then
             && mv -f /etc/kiwi-updater/signers/kiwi-killswitch.new /etc/kiwi-updater/signers/kiwi-killswitch
     fi
     # (by root itself, never through `kiwi` as a person: without a terminal that takes pkexec, and fails)
-    ks_gui
-    what=install; [ -x /usr/local/sbin/kiwi-killswitchd ] && what=update
-    /usr/local/bin/kiwi "$what" --system --signed-only kiwi-killswitch > "$out" 2>&1 < /dev/null || fail "kiwi-killswitch did not $what"
+    # Always `install`: it updates one that is there, and `update` does nothing for one kiwi has no record of (an install that was cut)
+    ks_gui; going ks.going
+    /usr/local/bin/kiwi install --system --signed-only kiwi-killswitch > "$out" 2>&1 < /dev/null || fail "kiwi-killswitch did not install"
     : > "$out"; [ -x /usr/local/sbin/kiwi-killswitchd ] || fail "kiwi-killswitch is not there after its install"
     v=$(kiwi-killswitch status 2>/dev/null | sed -n 's/^version = //p' | head -n 1 | tr -cd '0-9.')
-    ks_new "$v" || fail "its newest release${v:+, $v,} is older than $(ks_needs)"
-    rm -f "$st/ks.why"
-    say "kiwi-killswitch $v is on this computer, from its signed release (kiwi $what)"
+    [ -n "$v" ] || fail "kiwi-killswitch does not answer after its install"
+    rm -f "$st/ks.going"                    # (its installer ended well, whatever its version)
+    ks_new "$v" || fail "its newest release, $v, is older than $(ks_needs)"
+    : > "$st/ks.ok"; rm -f "$st/ks.why"
+    say "kiwi-killswitch $v is on this computer, from its signed release"
     exit 0
 fi
 if [ "${1:-}" = now ]; then             # report now, not with the next minute (the app's Refresh)
@@ -356,7 +372,7 @@ if [ "${1:-}" = leave ]; then
         ls "$f"/kiwi-*.pem >/dev/null 2>&1 || continue
         rm -f "$f"/kiwi-*.pem; grep -q '"[^"]*/policies/kiwi-[a-z0-9-]*\.pem"\]}' "$f/policies.json" 2>/dev/null && rm -f "$f/policies.json"
     done
-    rm -f /etc/kiwi-killswitch/gui-for-all
+    ks_gui_off
     if [ -f /etc/dconf/db/local.d/40-kiwi-killswitch ]; then rm -f /etc/dconf/db/local.d/40-kiwi-killswitch; dconf update 2>/dev/null; fi
     if [ -e "$st/tailscale.off" ] && systemctl unmask -q tailscaled.service 2>/dev/null; then echo "Tailscale is no longer masked (not started)"; fi
     rm -f /etc/default/grub.d/kiwi-clevis.cfg
@@ -666,7 +682,7 @@ ks_shell() {    # no|yes: on a managed computer kiwi-killswitch's app and its sw
     # network sets itself counts. A person with a list of their own (one switched on or off) keeps theirs
     local f=/etc/dconf/db/local.d/40-kiwi-killswitch uuid=kiwi-killswitch@kiwi-network.eu have want
     if [ "$1" = no ]; then
-        rm -f /etc/kiwi-killswitch/gui-for-all "$st/ks.shell"
+        ks_gui_off; rm -f "$st/ks.shell"
         [ ! -f "$f" ] || { rm -f "$f"; dconf update 2>/dev/null; }
         return 0
     fi
@@ -787,10 +803,10 @@ ks_now() {      # STAT: the kill switch's status (GetStatus, by its own command)
 }
 ks_key() { sed -n "s/^$1 = //p" | head -n 1; }                      # KEY: its value in the kill switch's status (stdin)
 mode_of() {     # the mode that counts now, from STAT: the kill switch's (full, network, own, off: its person's pick, or the network's
-    # on a managed computer). Without a kill switch here: how this computer was added (its profile: full, or network for
-    # split). Nothing while a kill switch that is here does not say
+    # on a managed computer). Without a kill switch here: how this computer was added, or what the network set (its profile: full, off, or
+    # network for split). Nothing while a kill switch that is here does not say
     if [ -x /usr/local/sbin/kiwi-killswitchd ]; then printf '%%s\n' "$STAT" | ks_key network_mode
-    elif [ "$(cat "$st/vpn.mode" 2>/dev/null)" = full ]; then echo full
+    elif m=$(cat "$st/vpn.mode" 2>/dev/null) && { [ "$m" = full ] || [ "$m" = off ]; }; then echo "$m"
     else echo network; fi
 }
 boot_now() { cat /proc/sys/kernel/random/boot_id 2>/dev/null; }
@@ -1786,9 +1802,14 @@ apps_job() {    # its apps, last and apart: a download keeps neither its VPN nor
 }
 ks_job() {      # a managed computer with the network's file and no kiwi-killswitch, or one too old: installed or updated apart from
     # the report (ks-install). Once an hour while it does not work (10 minutes after it could not fetch kiwi), and its report says why (ks.why)
-    [ "$(cat "$st/kind" 2>/dev/null)" = managed ] && [ -s "$st/ks.json" ] || { rm -f "$st/ks.why" "$st/ks.tried"; return 0; }
+    # Done is what answered (ks.ok: it stays while root stopped it, whose way out that is) with no installer that did not end well
+    # (ks.going, kiwi.going). After a restart in the middle of one at once, not an hour later
+    [ "$(cat "$st/kind" 2>/dev/null)" = managed ] && [ -s "$st/ks.json" ] || { rm -f "$st/ks.why" "$st/ks.tried" "$st/ks.going"; return 0; }
     ks_shell yes
-    if [ -x /usr/local/sbin/kiwi-killswitchd ] && [ ! -e "$st/ks.old" ]; then [ ! -e "$st/ks.ok" ] || rm -f "$st/ks.why"; return 0; fi
+    if [ -x /usr/local/sbin/kiwi-killswitchd ] && [ -e "$st/ks.ok" ] && [ ! -e "$st/ks.old" ] && [ ! -e "$st/ks.going" ] && [ ! -e "$st/kiwi.going" ]; then
+        rm -f "$st/ks.why"; return 0
+    fi
+    for g in ks.going kiwi.going; do [ ! -e "$st/$g" ] || [ -s "$st/ks.why" ] || [ "$(cat "$st/$g")" = "$(boot_now)" ] || rm -f "$st/ks.tried"; done
     [ -z "$(find "$st/ks.tried" -mmin -60 2>/dev/null)" ] || return 0
     : > "$st/ks.tried"
     systemd-run --quiet --collect --unit=kiwi-client-killswitch "$0" ks-install >/dev/null 2>&1
@@ -2110,9 +2131,13 @@ def tunnel_words(row, block):
     mode = facts.get("network_mode")
     if not mode:
         return ""
-    words, policy = TUNNEL_WORDS[mode], tunnel_of(block)
+    words, policy = TUNNEL_WORDS[mode], tunnel_shown(block)
     if policy is None:
         return words + ", set by its person"
+    if TUNNEL_WORDS[mode] != TUNNEL_WORDS[policy[0]] and not (policy[1] and mode in ("full", "network")):
+        # (not what the network set: root's panic there, or settings its profile did not bring yet)
+        here = " on the computer itself" if str(facts.get("killswitch") or "").startswith("aside") else ""
+        return "%s%s, the network set %s" % (words, here, TUNNEL_WORDS[policy[0]].lower())
     if not policy[1]:
         return words + ", set by the network"
     if facts.get("network_choice"):
@@ -2294,6 +2319,26 @@ def tunnel_of(block):
     if choice not in (True, False):
         raise KiwiError("tunnel_choice: true or false")
     return tunnel, choice and tunnel != "off"
+
+
+def tunnel_shown(block):
+    """tunnel_of for a page: a value nobody knows (written by hand; `validate` refuses it) shows as the default, so that the
+    desktop's Settings can still be opened and saved."""
+    try:
+        return tunnel_of(block)
+    except KiwiError:
+        return "full", False
+
+
+def tunnel_problems(clients):
+    """What is wrong with the desktops' `tunnel` and `tunnel_choice` in the fleet file, for `validate`: [words]."""
+    out = []
+    for name, block in clients.items() if isinstance(clients, dict) else ():
+        try:
+            tunnel_of(block if isinstance(block, dict) else {})
+        except KiwiError as e:
+            out.append("clients.%s.%s" % (name, e))
+    return out
 
 
 def _ks_modes(block, conf_text):
@@ -2742,11 +2787,9 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agen
         data = util.read_bytes(first)
         full = any(re.match(r"\s*AllowedIPs\s*=.*\b0\.0\.0\.0/0", line) for line in data.decode(errors="replace").splitlines())
         policy = tunnel_of(names(fleet).get(name))      # (managed: the network's, whatever its config was made with)
-        if policy and policy[0] != "off":
-            full = policy[0] == "full"
         if order:
             data = with_range(data, fleet.mesh_of(order[0]))
-        lines += ["vpn " + base64.b64encode(data).decode(), "vpn_mode " + ("full" if full else "split"),
+        lines += ["vpn " + base64.b64encode(data).decode(), "vpn_mode " + (policy[0] if policy else "full" if full else "split"),
                   "search " + ",".join(["~" + domain] + ["~" + d for d in sorted(set(linked)) if d and d != domain])]
     if len(every) > 1:          # the second master in use: its own connection (docs/design/two-masters.md)
         conf_b = at(order[1])

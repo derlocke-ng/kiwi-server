@@ -373,8 +373,9 @@ def seed_begin(fleet, ms, why=""):
 def in_place(fleet, h, tgt, roles, ms, say=util.say, run=None, keep=lambda: None):
     """This machine's pinned secrets whose module says how they are changed where they live
     (`rotate: {in, run}`): the new value ($NEW; the one before is in $OLD) is set there, then the pin goes and the next apply
-    brings the files. One that does not work keeps its pin, so nothing breaks; the next run
-    tries again (the command sets the same value). `keep` writes the open secret store to the disk: a power cut after it
+    brings the files. The command ends with 0 only when the new value works in the app. One that does not work runs a second
+    time (it sets the same value; the connection may have broken off after the change), then keeps its pin, so nothing
+    breaks; the next run tries again. `keep` writes the open secret store to the disk: a power cut after it
     brings no old value back beside the new one in the database."""
     from kiwimodules import modules as modmod
     from kiwimodules.machine import derive_secret
@@ -396,9 +397,13 @@ def in_place(fleet, h, tgt, roles, ms, say=util.say, run=None, keep=lambda: None
                 container = step.get("name") or "%s-%s" % (prefix, step["in"])
                 script = "IFS= read -r NEW; IFS= read -r OLD; export NEW OLD; exec %s exec -e NEW -e OLD %s sh -c %s" % (
                     shlex.quote(runtime), shlex.quote(container), shlex.quote(step["run"]))
-                run(tgt, script, ("%s\n%s\n" % (new, pins[key])).encode())    # on stdin: never on a command line or in sudo's log
+                values = ("%s\n%s\n" % (new, pins[key])).encode()     # on stdin: never on a command line or in sudo's log
+                try:
+                    run(tgt, script, values)
+                except KiwiError:
+                    run(tgt, script, values)
         except KiwiError as e:
-            say("%s: %s.%s keeps its value (changing it did not work: %s)" % (h.name, module, s.key, str(e)[-160:]))
+            say("%s: %s.%s keeps its value (not changed: %s)" % (h.name, module, s.key, str(e)[-160:]))
             continue
         fleet.change_pins(lambda p, key=key: p.pop(key, None))
         keep()

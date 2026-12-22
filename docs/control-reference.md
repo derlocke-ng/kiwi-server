@@ -759,9 +759,10 @@ rotation is under way.
    downloader passwords). Those containers restart; some ask you to log in
    again. A password that an app keeps itself is changed there first
    when its module knows how: the databases of Immich, Paperless, Nextcloud and Firefox
-   Sync, and the admin's password in Nextcloud, Immich, Paperless and BTCPay, unless you
-   gave that admin a password of your own in the app. The others keep their value
-   (`secrets/pins.json`): change the admin passwords of OpenCloud, Portainer and
+   Sync, and the admin's password in Nextcloud, Immich and Paperless, unless you
+   gave that admin a password of your own in the app. The value from before goes only
+   when the new one works in the app. The others keep their value
+   (`secrets/pins.json`): change the admin passwords of BTCPay, OpenCloud, Portainer and
    Unsloth Studio in the app. So do the keys that encrypt an app's data or the backups.
    Desktops take a new LUKS password, where the network keeps it, while they
    are on; one that is off takes it when it is back, and the page names it until

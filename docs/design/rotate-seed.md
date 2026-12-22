@@ -11,8 +11,8 @@ who uses an onion address. This page lists each of them with what happens to it.
 | What | Where it lives | At a new seed |
 |---|---|---|
 | Service secrets with `rotate: restart` | in the machine's files | new with the machine's apply |
-| Service secrets with a command (`rotate: {in, run}`) | in the app's database too | changed there first, then in the files. One that does not work keeps its value |
-| The generated password of an app's admin, with such a command | in the app | changed there while the admin still has it. A password a person gave the admin stays theirs |
+| Service secrets with a command (`rotate: {in, run}`) | in the app's database too | changed there first, then in the files. The command ends well only when the new value works in the app. One that does not work runs a second time, then keeps its value |
+| The generated password of an app's admin, with such a command | in the app | changed there while the admin still has it. With a password a person gave the admin, or an admin with another name or address, nothing changes, and the rotation says so |
 | Service secrets without either | in the app | keep their value; `kiwi-server rotate NETWORK` lists them |
 | Keys that encrypt an app's data or the backups | in the app's settings | keep their value: a new one could not read what is there |
 | A machine's report key | on the machine | new with its apply. Until then its reports are refused and say why. SSH does not depend on it, so the apply always gets there |

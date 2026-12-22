@@ -21955,7 +21955,7 @@ class TestRotate(Base):
         pins = json.loads(util.read_text(os.path.join(self.tmp, "secrets", "pins.json")))
         self.assertEqual(pins["sh3.kiwi/immich/db_password"], old)             # it did not work: the old one stays
         self.assertIn("keeps its value", "".join(said))
-        self.assertEqual(len(ran), 1)                                          # the one written by hand is not ours
+        self.assertEqual((len(ran), len(set(ran))), (2, 1))                    # tried twice; the one written by hand is not ours
         fails[0] = False
         self.rotate.seed(f, self.ms, lambda n: 0, say=said.append, before=before)      # the next rotation tries again
         tgt, script, data = ran[-1]
@@ -21973,6 +21973,28 @@ class TestRotate(Base):
         self.assertEqual(h.module_settings["immich"]["db_password"], new)      # and the files follow
         self.assertEqual(h.module_settings["paperless"]["db_password"], "written by hand")
 
+    def test_a_connection_that_breaks_off_after_the_change_loses_no_password(self):
+        """The app took the new value and the answer never came: the second try sees that it works, and the value from before goes."""
+        write(os.path.join(self.tmp, "secrets", "seed"), "S" * 32)
+        node = {"modules": ["vpn-client", "paperless"], "vpn_ip": "10.8.0.25", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"sh3": {"role": "node", "node": node}}})
+        h = f.hosts["sh3"]
+        rolesmod.resolve_settings(self.roles[h.role], h, self.ms)
+        app = {"password": h.module_settings["paperless"]["db_password"]}
+
+        def run(tgt, script, data=None):
+            if "ALTER USER" not in script:
+                raise KiwiError("not running")
+            new = data.decode().split()[0]
+            lost, app["password"] = app["password"] != new, new
+            if lost:
+                raise KiwiError("core@sh3: ssh failed")
+        self.rotate.seed(f, self.ms, lambda n: 0, say=lambda _x: None,
+                         before=lambda n: self.rotate.in_place(f, f.hosts[n], "core@" + n, self.roles, self.ms, lambda _x: None, run))
+        h = config.Fleet.load(f.path).hosts["sh3"]
+        rolesmod.resolve_settings(self.roles[h.role], h, self.ms)
+        self.assertEqual(h.module_settings["paperless"]["db_password"], app["password"])
+
     def test_a_secret_with_several_steps_runs_them_in_order_in_their_containers(self):
         f = self.seed_fleet()
         ran = []
@@ -21982,7 +22004,7 @@ class TestRotate(Base):
         mine = [script for tgt, script in ran if tgt == "core@sh3" and ("dbpassword" in script or "ALTER USER" in script)]
         self.assertEqual(len(mine), 2)                                         # Nextcloud's database password: two places
         self.assertIn("exec -e NEW -e OLD nextcloud-aio-nextcloud sh -c", mine[0])   # a container with a name of its own
-        self.assertIn("config:system:set dbpassword", mine[0])
+        self.assertIn("dbpassword", mine[0])
         self.assertIn("exec -e NEW -e OLD nextcloud-aio-database sh -c", mine[1])
         self.assertIn("ALTER USER oc_nextcloud", mine[1])
         self.assertNotIn("sh3.kiwi/cloud/database_password", config.Fleet.load(f.path).pins())

@@ -441,13 +441,19 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(backup, "_openssl", lambda *a: b"noise, no gzip"):     # (once in 256: past openssl's check)
             self.assertEqual(self.raised(backup.restore, b"Salted__x", "not it", "/nonexistent"), "passphrase-wrong")
 
+    def test_not_itself(self):
+        """Admin here of a shared controller, asked by that controller."""
+        node = types.SimpleNamespace(SHARED="*", controllers=lambda: [("lime", "age1lime")], controller_persons=lambda: {"lime": "*"})
+        self.assertEqual(self.raised(controlmod.Control.set_admin_here, node, "lime", True, "lime", asked_by="lime"), "not-itself")
+
     def test_first_person(self):
         """A controller that would be no admin itself once roles count: the first person, and Controller roles on."""
         whose = {"controllers": {}}
         node = types.SimpleNamespace(
             SHARED="*", NOBODY="-", lock=contextlib.nullcontext(), controllers=lambda: [("lime", "age1lime"), ("pixel", "age1pixel")],
             has_accounts=lambda: True, roles_on=lambda whose=None: False, _roles_known=lambda: None, _whose=lambda: whose,
-            controller_persons=lambda whose=None: {}, account_role={"anna": "admin", "olga": "operator"}.get)
+            controller_persons=lambda whose=None: {}, account_role={"anna": "admin", "olga": "operator"}.get,
+            _key_sums=lambda: {"lime": "1", "pixel": "2"}, _follow_now=lambda: None)
         node._stays_admin = types.MethodType(controlmod.Control._stays_admin, node)
         for controller, person in (("pixel", "olga"), ("pixel", "anna"), ("lime", "olga"), ("lime", "*")):
             self.assertEqual(self.raised(controlmod.Control.set_person, node, controller, person, "lime", True), "first-person")

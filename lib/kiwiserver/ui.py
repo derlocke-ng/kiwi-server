@@ -2069,7 +2069,7 @@ DESK_TABS = (("overview", "Overview", "computer-symbolic"), ("settings", "Settin
 TUNNEL_WORDS = {"full": "Full tunnel", "split": "Split tunnel", "off": "Off"}
 # (the classic drawings of the page and of Kiwi Server say the same)
 TUNNEL_INFO = "Full tunnel: all its traffic leaves through the network's masters, so everyone has their addresses."
-TUNNEL_CHOICE_INFO = "Its person picks full or split tunnel in the kill switch, nothing else. Off: only an admin changes it."
+TUNNEL_CHOICE_INFO = "If you allow the choice again later, the desktop returns to what the person had chosen last."
 TUNNEL_OWN_INFO = "Full or split is only the default its config was made with. Its person sets the tunnel on the desktop."
 ORDER_WORDS = {"update": "OS update", "profile": "Apply profile", "restart": "Restart"}
 

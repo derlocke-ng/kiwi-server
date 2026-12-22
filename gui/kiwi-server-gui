@@ -6446,9 +6446,9 @@ class DeviceDialog(Area):
         for b in self.traffic_info:
             self.traffic.add_suffix(b)
         self.form.add(self.traffic)
-        self.may_change = Adw.SwitchRow(title=addone.MAY_CHANGE)        # a phone that manages the network: an admin says so
-        self.may_change.add_suffix(info_button(addone.MAY_CHANGE_INFO))
-        self.form.add(self.may_change)
+        self.tunnel_choice = Adw.SwitchRow(title=addone.TUNNEL_CHOICE)        # a phone that manages the network: an admin says so
+        self.tunnel_choice.add_suffix(info_button(addone.TUNNEL_CHOICE_INFO))
+        self.form.add(self.tunnel_choice)
         self.set_groups()
         self.note = Gtk.Label(wrap=True, xalign=0, visible=False, css_classes=["error"])
         form_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
@@ -6586,7 +6586,7 @@ class DeviceDialog(Area):
         phone = self.form_kind == "phone"
         self.traffic_info[0].set_visible(not phone)
         self.traffic_info[1].set_visible(phone)
-        self.may_change.set_visible(phone and self.manage.get_active())
+        self.tunnel_choice.set_visible(phone and self.manage.get_active())
 
     def set_groups(self):
         """The VPN's groups into Group, each with what it may reach (the Access rules page's words), with the one
@@ -7149,7 +7149,7 @@ class DeviceDialog(Area):
         if self.form_kind == "phone" and manage:        # one QR code, made by the control node: its invite and VPN
             args = ["control", "add", self.win.doc.path, "phone", name, "--manage", "--porcelain"] + (["--group", group] if group else []) + [
                 "--traffic", "network" if self.traffic.get_selected() == 1 else "everything",
-                "--may-change", "on" if self.may_change.get_active() else "off"]
+                "--tunnel-choice", "on" if self.tunnel_choice.get_active() else "off"]
 
             def made():
                 rc, out, err = run_cli(self.win.cli, args, timeout=300)
@@ -11343,7 +11343,7 @@ class Window(Adw.ApplicationWindow):
             "device-qr": lambda: self.area_do("devices", lambda a: a.done(0, "", host)),
             "device-tunnel": lambda: self.area_do("devices", lambda a: a.ask_change(host, a.everything(
                 os.path.join(self.doc.dir, "secrets", "devices", host + ".conf")))),
-            "device-may": lambda: self.spawn(["control", "device", path, host, "--may-change", rest.split(":")[0]], "Changing %s…" % host),
+            "device-choice": lambda: self.spawn(["control", "device", path, host, "--tunnel-choice", rest.split(":")[0]], "Changing %s…" % host),
             "device-remove": lambda: self.area_do("devices", lambda a: a.ask_remove(host)),
             # its VPN group: a page of its own in Devices; its Move (there, and on a desktop's Settings)
             "device-group": lambda: self.area_do("devices", lambda a: a.group_page(host)),

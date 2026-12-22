@@ -105,7 +105,7 @@ class OwnDeviceTest(WebBase):
         self.assertEqual(self.call("POST", "/api/devices", "lime", {"name": "laptop", "group": "family"})[0], 200)
         for method, path, body in (("GET", "/api/devices/laptop", None), ("GET", "/api/devices/nothing", None), ("DELETE", "/api/devices/laptop", None),
                                    ("DELETE", "/api/devices/viks-phone", None), ("DELETE", "/api/devices/laptop-join", None),
-                                   ("PUT", "/api/devices/viks-phone", {"split": True}), ("PUT", "/api/devices/viks-phone", {"may_change": True}),
+                                   ("PUT", "/api/devices/viks-phone", {"split": True}), ("PUT", "/api/devices/viks-phone", {"tunnel_choice": True}),
                                    ("PUT", "/api/devices/viks-phone", {"group": "admins"}), ("PUT", "/api/devices/laptop", {"split": True})):
             self.assertEqual(self.call(method, path, "viks-phone", body), self.REFUSED, (method, path, body))
         self.assertEqual(self.c.devices(), ["laptop", "viks-phone"])
@@ -121,14 +121,14 @@ class OwnDeviceTest(WebBase):
             self.assertEqual(e.exception.code, 403)
 
     def test_the_admin_says_whether_the_person_may_change_the_tunnel(self):
-        self.join(split=True, may_change=True)
+        self.join(split=True, tunnel_choice=True)
         got = self.make("viks-phone", split=False)[1]
         self.assertEqual((got["split"], got["may_split"]), (False, True))                           # the person's choice
         status, got = self.call("PUT", "/api/devices/viks-phone", "viks-phone", {"split": True})
         self.assertEqual((status, got["split"], got["may_split"]), (200, True, True))
-        for body in ({"split": True, "group": "admins"}, {"split": True, "may_change": True}):
+        for body in ({"split": True, "group": "admins"}, {"split": True, "tunnel_choice": True}):
             self.assertEqual(self.call("PUT", "/api/devices/viks-phone", "viks-phone", body), self.REFUSED)
-        status, got = self.call("PUT", "/api/devices/viks-phone", "lime", {"may_change": False, "split": False})     # the admin, later
+        status, got = self.call("PUT", "/api/devices/viks-phone", "lime", {"tunnel_choice": False, "split": False})     # the admin, later
         self.assertEqual((status, got["split"], got["may_split"]), (200, False, True))              # (an admin's: always)
         self.assertEqual(self.c.own_device("viks-phone")["tunnel"], "full")
         self.assertEqual(self.call("PUT", "/api/devices/viks-phone", "viks-phone", {"split": True}), self.REFUSED)
@@ -136,13 +136,13 @@ class OwnDeviceTest(WebBase):
         self.assertIn("viks-phone: the person may not change its tunnel", [e["what"] for e in self.c.audit_tail(6)])
         # the same from the page's row, and what the row says
         row = next(r for r in self.c.device_rows() if r["name"] == "viks-phone")
-        self.assertIs(row["may_change"], False)
-        self.assertIn("device-may:on:viks-phone", [m["do"] for m in ui.device_row(row)["menu"]])
+        self.assertIs(row["tunnel_choice"], False)
+        self.assertIn("device-choice:on:viks-phone", [m["do"] for m in ui.device_row(row)["menu"]])
         csrf = self.c.csrf(self.cookie.split("=", 1)[1])
-        self.assertEqual(self.ask("/devices/may-change", {"name": "viks-phone", "on": "on", "csrf": csrf}), (303, "/devices"))
-        self.assertIs(next(r for r in self.c.device_rows() if r["name"] == "viks-phone")["may_change"], True)
-        self.assertEqual(self.call("PUT", "/api/devices/nothing", "lime", {"may_change": True})[0], 404)
-        self.assertEqual(self.call("PUT", "/api/devices/viks-phone", "lime", {"may_change": "yes"})[0], 400)
+        self.assertEqual(self.ask("/devices/tunnel-choice", {"name": "viks-phone", "on": "on", "csrf": csrf}), (303, "/devices"))
+        self.assertIs(next(r for r in self.c.device_rows() if r["name"] == "viks-phone")["tunnel_choice"], True)
+        self.assertEqual(self.call("PUT", "/api/devices/nothing", "lime", {"tunnel_choice": True})[0], 404)
+        self.assertEqual(self.call("PUT", "/api/devices/viks-phone", "lime", {"tunnel_choice": "yes"})[0], 400)
 
     def test_an_admins_own_phone_chooses(self):
         self.join("annas-phone", "anna")
@@ -212,7 +212,7 @@ class OwnDeviceTest(WebBase):
         self.assertEqual(self.c.own_device(name)["group"], "family")                            # (a person set keeps it)
         folder = os.path.join(self.c.fleet_dir, "secrets", "devices")
         self.make(name)
-        self.assertEqual(machtable.device_rows(folder, [name], {})[0]["may_change"], False)     # (Kiwi Server reads the same)
+        self.assertEqual(machtable.device_rows(folder, [name], {})[0]["tunnel_choice"], False)     # (Kiwi Server reads the same)
         self.c.remove(name)
         self.assertIsNone(self.c.own_device(name))
 

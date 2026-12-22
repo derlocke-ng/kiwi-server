@@ -2224,7 +2224,7 @@ g.addEventListener("change",function(){if(!touched)m.checked=g.selectedOptions[0
 # Add a phone or computer: what it is, then only what that kind needs (addone.py, the owner 8 Dec 2026)
 TEMPLATES["addone.html"] = """{% extends "base.html" %}{% set bar = {"title": "Add device", "back": "/devices", "to": "Devices"} %}{% block main %}{% from "addbits.html" import group_field, traffic_field, manage_field, qr_steps, pick_script with context %}
 <style>.addone .pair{display:flex;gap:18px;flex-wrap:wrap}.addone .pair .check{margin:2px 0}
-.addone:not(:has(input.manage:checked)) .may-change{display:none}.qr.big svg{width:320px;height:320px}</style>
+.addone:not(:has(input.manage:checked)) .tunnel-choice{display:none}.qr.big svg{width:320px;height:320px}</style>
 <ol class="steps"><li class="{{ "on" if not kind }}">{{ aw.ASK.kind }}</li>{% if kind == "pc" %}<li class="{{ "on" if not way }}">{{ aw.ASK.way }}</li>{% endif %}
 <li class="{{ "on" if (kind == "phone" or way) and not made }}">{{ aw.ASK.what }}</li><li class="{{ "on" if made }}">QR code</li></ol>
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
@@ -2275,7 +2275,7 @@ A computer that is on your VPN already and should manage the network too: <a hre
 {{ group_field(groups, pick) }}
 {{ manage_field(manage_on, aw.MANAGE_INFO_PHONE) }}
 {{ traffic_field(says=aw.TUNNEL_INFO_PHONE) }}
-<label class="check may-change"><input type="checkbox" name="may_change" value="yes"><span>{{ aw.MAY_CHANGE }}{{ info(aw.MAY_CHANGE_INFO) }}</span></label>
+<label class="check tunnel-choice"><input type="checkbox" name="tunnel_choice" value="yes"><span>{{ aw.TUNNEL_CHOICE }}{{ info(aw.TUNNEL_CHOICE_INFO) }}</span></label>
 {% if alone %}<p class="muted small">No master yet: it joins on your Wi-Fi.</p>{% endif %}
 <div class="actions"><button class="primary">Make QR code</button></div></form>{{ pick_script() }}
 {% elif way in ("desktop", "managed") %}<p class="muted"><a href="/add">PC or laptop</a> · <a href="/add?kind=pc">{{ way_title }}</a></p>
@@ -2487,7 +2487,7 @@ reaches it): rotating its Tang keys does (Controllers, <a href="/controllers#los
 # what the pages call things
 KIND = machtable.KIND
 # a device's row for a controller (GET /api/devices): what control.device_rows() reads, never its key or config
-DEVICE_FIELDS = ("name", "address", "group", "master", "site", "split", "places", "internet", "own_key", "may_change")
+DEVICE_FIELDS = ("name", "address", "group", "master", "site", "split", "places", "internet", "own_key", "tunnel_choice")
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable", "unknown": "Pending"}
 JOBWORD = {"waiting": "waiting", "running": "running", "ok": "done", "failed": "failed", "stopped": "stopped"}
 FRESH = ("enroll", "build", "install", "invalid", "bare")      # a machine's phases before it is set up
@@ -4580,7 +4580,7 @@ def make_app(control: Control):
         try:
             made = await run_in_threadpool(control.add_one, what, name, group, form.get("manage") == "yes",
                                            str(form.get("traffic") or "") or None, u, base_url(request),
-                                           may_change=form.get("may_change") == "yes")
+                                           tunnel_choice=form.get("tunnel_choice") == "yes")
         except KiwiError as e:
             return add_one_page(request, kind=kind, way=way, error=str(e), name=name, group=group)
         if made.get("config") and wgeasy.own_key(made["config"]):
@@ -7400,8 +7400,8 @@ def make_app(control: Control):
                     return devices_page(request, own=wgeasy.OWN_KEY % name, through=through)
                 return devices_page(request, config=config, shown=name, qr=markupsafe.Markup(control.qr_svg(config or "")),
                                     dns_domains=split_domains(), through=through)
-            if what == "may-change":            # may its person change its tunnel (a controller's own phone)
-                control.set_may_change(name, on == "on", u)
+            if what == "tunnel-choice":            # may its person change its tunnel (a controller's own phone)
+                control.set_tunnel_choice(name, on == "on", u)
                 return RedirectResponse("/devices", status_code=303)
             if what == "group":                 # into another VPN group (its page's Move): an address there, the same key
                 config = control.set_device_group(name, group.strip(), u)
@@ -7512,7 +7512,7 @@ def make_app(control: Control):
 
     @app.post("/api/add")
     async def api_add(request: Request):
-        """{kind, name, group, manage, traffic, vpn, may_change} -> what Add a phone or computer gives (control.add_one):
+        """{kind, name, group, manage, traffic, vpn, tunnel_choice} -> what Add a phone or computer gives (control.add_one):
         kind phone + manage: {link, qr, until, vpn}: the one QR code for the Kiwi app (addone.phone_link);
         kind phone or vpn: {config, qr, dns_search} (its private key inside: shown once); kind desktop or managed:
         {join_code}; with manage on vpn or desktop also {invite, invite_qr}. `traffic`: everything (the default) or
@@ -7527,7 +7527,7 @@ def make_app(control: Control):
             made = await run_in_threadpool(control.add_one, str(body.get("kind") or ""), str(body.get("name") or ""),
                                            str(body.get("group") or ""), body.get("manage") is True,
                                            str(body.get("traffic") or "") or None, who, base_url(request),
-                                           vpn=body.get("vpn") is not False, may_change=body.get("may_change") is True)
+                                           vpn=body.get("vpn") is not False, tunnel_choice=body.get("tunnel_choice") is True)
         except KiwiError as e:
             taken = util.named(e, "device-exists", "exists already") or util.named(e, "computer-exists", "manages the network already")
             return JSONResponse({"error": str(e)}, status_code=409 if taken else 400)
@@ -7664,7 +7664,7 @@ def make_app(control: Control):
 
     @app.put("/api/devices/{name}")
     async def api_device_change(request: Request, name: str):
-        """{split}, {group} or {may_change}, or more of them -> {name, config, split, sum, may_split}: `may_change`, the person of
+        """{split}, {group} or {tunnel_choice}, or more of them -> {name, config, split, sum, may_split}: `tunnel_choice`, the person of
         a phone that is a controller may change its tunnel (an admin's to say). `split`, only the network through the device's VPN
         (true) or everything (false), as the Devices page's Split tunnel… and Full tunnel…; `group`, its VPN group, as its
         VPN group page's Move: an address in that group's range, the same key, split or full as it was (both given: the
@@ -7676,18 +7676,18 @@ def make_app(control: Control):
             body = await request.json()
         except ValueError:
             body = None
-        if not isinstance(body, dict) or not ({"split", "group", "may_change"} & set(body)) \
-                or ("may_change" in body and not isinstance(body["may_change"], bool)) \
+        if not isinstance(body, dict) or not ({"split", "group", "tunnel_choice"} & set(body)) \
+                or ("tunnel_choice" in body and not isinstance(body["tunnel_choice"], bool)) \
                 or ("split" in body and not isinstance(body["split"], bool)) \
                 or ("group" in body and not (isinstance(body["group"], str) and body["group"].strip())):
-            return JSONResponse({"error": "a JSON object: {split: true or false}, {group: a VPN group's name} or {may_change: true or false}"},
+            return JSONResponse({"error": "a JSON object: {split: true or false}, {group: a VPN group's name} or {tunnel_choice: true or false}"},
                                 status_code=400)
         name = name.strip().lower()
         if not allowed(request, "settings") and set(body) != {"split"}:     # (its own phone: the tunnel and nothing else)
             raise Refused("settings", role(request))
         try:
-            if "may_change" in body:
-                control.set_may_change(name, body["may_change"], who)
+            if "tunnel_choice" in body:
+                control.set_tunnel_choice(name, body["tunnel_choice"], who)
             if "group" in body:
                 control.set_device_group(name, body["group"].strip(), who)
             if "split" in body:
@@ -8654,7 +8654,7 @@ def make_app(control: Control):
                 "lock": {"post": "/lock", "confirm": "Close the secret store? Automation stops until the next login."},
                 "source-update": {"post": "/modules/update", "fields": {"name": host}},
                 "source-remove": {"post": "/modules/remove", "fields": {"name": host}},
-                "device-may": {"post": "/devices/may-change", "fields": {"name": host, "on": rest.split(":")[0]}},
+                "device-choice": {"post": "/devices/tunnel-choice", "fields": {"name": host, "on": rest.split(":")[0]}},
                 "device-tunnel": {"post": "/devices/through", "fields": {"name": host}},
                 # its VPN group: a page of its own; its Move (a desktop's on its Settings, back there with what happened)
                 "device-group": {"href": "/devices/%s/group" % host},

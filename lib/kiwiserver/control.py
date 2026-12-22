@@ -3295,6 +3295,8 @@ class Control:
             return list(self.kiwi) + ["rotate", self.fleet_path, "wireguard", module] + (["--" + at] if at else []) + auto
         if action in ("rotate", "rotate-seed"):
             argv = list(self.kiwi) + ["rotate", self.fleet_path, "ssh" if action == "rotate" else "seed"]
+            if action == "rotate-seed" and at == "again":       # (the secrets that kept their value, tried again: no new seed)
+                return argv + ["--again"]
             for h in hosts:                 # left out: gone for good, or about to be installed anew
                 argv += ["--waive", h]
             return argv

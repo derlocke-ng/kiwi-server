@@ -2941,7 +2941,7 @@ def _offboard_state(name, rec):
             buttons.append(button("Rotate", "offboard-retry:" + tag))
         if s.get("job") and s["state"] in ("running", "failed"):
             buttons.append(button("Job", "offboard-job:" + s["job"], "flat"))
-        if s["state"] in ("failed", "waiting", "begun") and kindof != "account" and s.get("with") not in going:
+        if s["state"] in ("failed", "waiting", "begun") and kindof != "account" and (s.get("with") not in going or s.get("pins")):
             menu.append({"label": "Skip", "line": "It stays as it is", "do": "offboard-skip:" + tag})
         whole = "Desktops that wait: %s" % ", ".join(s.get("waits") or []) if s["state"] == "begun" else s.get("error")
         return row(s["title"], sub, pills=[(said, kind)], buttons=buttons, menu=menu, info=info_of(whole) if rest else "")

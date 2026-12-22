@@ -8229,9 +8229,10 @@ def cmd_rotate(args):
         if n not in fleet.hosts:
             raise KiwiError("no such machine: %s" % n)
     if args.action == "seed":
-        rotate.seed_begin(fleet, ms, args.why or "")
-        if share(args.fleet, "push"):       # the others first, as with the keys
-            util.say("the other controllers and the control node know the new seed")
+        if not args.again:
+            rotate.seed_begin(fleet, ms, args.why or "")
+            if share(args.fleet, "push"):       # the others first, as with the keys
+                util.say("the other controllers and the control node know the new seed")
 
         def apply(name):
             return main(["apply", args.fleet, name])
@@ -8241,7 +8242,8 @@ def cmd_rotate(args):
                 rotate.in_place(fleet, h, remote.reach(h), roles, ms)
             except KiwiError:
                 pass                    # not reachable: the apply says so
-        left = rotate.seed(fleet, ms, apply, args.hosts, args.waive or (), args.why or "", before=before)
+        left = rotate.seed_again(fleet, ms, apply, before, args.hosts) if args.again else \
+            rotate.seed(fleet, ms, apply, args.hosts, args.waive or (), args.why or "", before=before)
         if share(args.fleet, "push"):
             util.say("the other controllers and the control node have the result")
         if left:
@@ -11592,6 +11594,8 @@ def build_parser():
     s.add_argument("--why", help="a note for the audit log, e.g. laptop lost")
     s.add_argument("--anew", metavar="MACHINES", help="luks: on these (a,b), a new LUKS password that waits from a run cut "
                                                       "off is finished, then replaced by another (offboarding)")
+    s.add_argument("--again", action="store_true", help="seed: no new seed; the secrets that kept their value at the last one "
+                                                         "(their app did not run) are tried again")
     s.add_argument("--key-type", choices=("rsa4096", "ecdsa-p384", "ecdsa-p256", "ed25519"),
                    help="ca: the new CA's kind of key (default: tls.ca_key, else rsa4096). Browsers and Android take RSA and ECDSA only")
     s.add_argument("--finish", action="store_true", help="ca, wireguard: the rotation is done; the old CA or the announcement goes")

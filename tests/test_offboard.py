@@ -455,6 +455,50 @@ class OffboardTest(WebBase):
         self.c.clients, self.c.desk_password = (lambda: [{"name": "carlas-laptop"}]), (lambda n: "on-record")
         self.c.desks_behind = lambda names: [n for n in names if n in self.behind]
 
+    def test_1_a_secret_that_kept_its_value_fails_the_service_secrets(self):
+        """A new seed is one half: a database password is changed in the database. Where that did not work (its container
+        does not run) the secret still is the one the person knew, though the rotation is finished."""
+        self.disks()
+        stuck = [("fig", "immich.db_password"), ("olive", "paperless.db_password")]
+        self.enterContext(mock.patch.object(rotate, "stuck", lambda *_a: list(stuck)))
+        self.assertEqual(self.call("annas-pixel", {"rotate": ["seed", "luks"]})[0], 200)
+        o = offboard.Offboarding(self.c)
+        step = lambda: next(s for s in o.under_way("carla")["steps"] if s["key"] == "seed")     # noqa: E731
+        self.done("j1")
+        o.tick()
+        self.assertEqual((step()["state"], step()["error"]), ("failed", "Still the old value: fig immich, olive paperless"))
+        row = next(r for p in ui.offboard_place(o.view("carla"))["parts"] for r in p["rows"] if r["title"] == "Service secrets")
+        self.assertEqual((row["sub"], [b["label"] for b in row["buttons"]], [m["label"] for m in row["menu"]]),
+                         ("Still the old value: fig immich, olive paperless", ["Retry", "Job"], ["Skip"]))
+        # the seed is new: the desktops' LUKS passwords derive from it and do not wait for a database
+        self.assertEqual([j["action"] for j in self.jobs.values()], ["rotate-seed", "rotate-luks"])
+        self.done("j2")
+        o.tick()
+        # Retry: these alone, without another new seed
+        self.assertEqual(self.call("annas-pixel", {"key": "seed", "what": "retry"})[0], 200)
+        self.assertEqual((self.jobs["j3"]["action"], self.jobs["j3"]["at"]), ("rotate-seed", "again"))
+        self.assertEqual(self.c.argv("rotate-seed", at="again")[-3:], [self.c.fleet_path, "seed", "--again"])
+        del stuck[0]                                        # one of them worked: the job says 1, the row says which is left
+        self.jobs["j3"]["state"] = "failed"
+        o.tick()
+        self.assertEqual((step()["state"], step()["error"]), ("failed", "Still the old value: olive paperless"))
+        self.assertEqual(self.call("annas-pixel", {"key": "seed", "what": "retry"})[0], 200)
+        self.assertEqual(self.jobs["j4"]["at"], "again")
+        stuck.clear()
+        self.jobs["j4"]["state"] = "ok"
+        o.tick()
+        self.assertEqual((step()["state"], step()["error"], len(self.jobs)), ("ok", "", 4))
+
+    def test_1_an_app_that_is_gone_for_good_can_be_left_out(self):
+        self.disks()
+        self.enterContext(mock.patch.object(rotate, "stuck", lambda *_a: [("fig", "immich.db_password")]))
+        self.assertEqual(self.call("annas-pixel", {"rotate": ["seed", "luks"]})[0], 200)
+        o = offboard.Offboarding(self.c)
+        self.done("j1")
+        o.tick()
+        self.assertEqual(self.call("annas-pixel", {"key": "seed", "what": "skip"})[0], 200)
+        self.assertEqual((self.states()["seed"], self.states()["luks"]), ("skipped", "running"))
+
     def test_1_a_desktops_luks_password_is_done_when_its_disk_has_it(self):
         """The job only makes a desktop's new LUKS password; its agent gives it to the disk with its next report. Until
         that report the old one opens the disk."""

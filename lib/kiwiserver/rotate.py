@@ -380,6 +380,37 @@ def in_place(fleet, h, tgt, roles, ms, say=util.say, run=None):
     return changed
 
 
+def stuck(fleet, ms):
+    """[(machine, module.setting)]: the secrets that are changed where they live and still have their value from before a new
+    seed (in_place did not work, or the machine was left out). While a rotation is under way: the ones to come too."""
+    pins = fleet.pins()
+    by_host = {h.hostname: h for h in fleet.hosts.values()}
+    return [(by_host[n].name, "%s.%s" % (m, s.key)) for n, m, s in generated(fleet, ms)
+            if getattr(s, "rotate", "") == "exec" and "%s/%s/%s" % (n, m, s.key) in pins
+            and not ((by_host[n].role_settings_raw or {}).get(m) or {}).get(s.key)]     # (written in the fleet file: not ours)
+
+
+def seed_again(fleet, ms, apply, before, names=(), say=util.say):
+    """The secrets that kept their value at the last new seed (stuck), tried again on their machines: `before(name)` changes
+    them where they live, `apply(name)` brings the files. No new seed. The machines that are not through: with a secret
+    that still has its old value, or without the files of a new one."""
+    if load(fleet).get("seed"):
+        raise KiwiError("a rotation of the service secrets is under way: run it to its end first (rotate seed)")
+    todo, behind = stuck(fleet, ms), []
+    if not todo:
+        say("every service secret follows the seed: nothing to try again")
+    for n in [n for n in fleet.hosts if n in [m for m, _s in todo] and (not names or n in names)]:
+        was = [s for m, s in stuck(fleet, ms) if m == n]
+        before(n)
+        if [s for m, s in stuck(fleet, ms) if m == n] != was and apply(n) != 0:
+            behind.append(n)
+            say("%s: its service secrets are changed, its files are not: apply it" % n)
+    left = stuck(fleet, ms)
+    if left:
+        say("still the old value: %s. Run this again when their apps run" % ", ".join("%s %s" % x for x in left))
+    return list(dict.fromkeys([n for n, _s in left] + behind))
+
+
 def seed(fleet, ms, apply, names=(), waive=(), why="", say=util.say, before=None):
     """The machines take the new seed: `apply(name)` is an apply of that machine, 0 when it
     worked; `before(name)` runs ahead of it. Returns the machines that still wait."""

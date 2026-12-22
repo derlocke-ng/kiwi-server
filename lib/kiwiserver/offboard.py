@@ -303,6 +303,16 @@ class Offboarding:
         return (under is not None, under is not None and under == was_open,
                 under is None and done is not None and done != was_done and done[0] != was_open)
 
+    def _stuck(self):
+        """The service secrets that still have their value from before the seed of now (rotate.stuck), as "machine app"; None
+        when the network's data cannot be read just now."""
+        from . import cli, config, rotate
+        try:
+            fleet = config.Fleet.load(self.c.fleet_path)
+            return list(dict.fromkeys("%s %s" % (n, s.partition(".")[0]) for n, s in rotate.stuck(fleet, cli.modset(fleet))))
+        except (KiwiError, OSError, ValueError, KeyError):
+            return None
+
     def _barred_self(self, user):
         """Is who asks being offboarded themselves? (Two admins at each other: both refused everywhere, neither's ever ends.)"""
         accounts = self.barred()[1]
@@ -482,6 +492,8 @@ class Offboarding:
                         continue
                     if job.get("state") == "ok":
                         self._settle(rec, s)
+                    elif job.get("state") == "failed" and s.get("pins") and self._stuck():    # (tried again: which ones are left)
+                        self._settle(rec, s)
                     elif job.get("state") in ("failed", "stopped"):         # (stopped by a person: not started again unasked)
                         s.update(state="failed", at=int(self.c.clock()), error="Stopped" if job["state"] == "stopped" else "See its job")
                     elif s.get("tries", 1) < TRIES:             # cut by this node's restart (an update): again
@@ -523,6 +535,14 @@ class Offboarding:
         mine = s["state"] == "begun" and not s.get("older")     # one begun for this offboarding was under way
         if under and kind in LONG:      # one from before (`older`) ends first, then a new one is begun
             s.update(state="begun", older=older, error="")
+        elif new and kind == "seed":
+            # a new seed is one half: a secret that lives in an app's database keeps its value when it could not be changed there
+            left = self._stuck()
+            if left is None:
+                s.update(state="begun", older=False)
+            else:
+                s.update(state="failed" if left else "ok", at=now, older=False, pins=left,
+                         error="Still the old value: %s" % ", ".join(left) if left else "")
         elif new:
             s.update(state="ok", at=now, error="", older=False)
         elif mine:                      # neither under way nor finished: a person took it back (Rotate keys)
@@ -540,15 +560,21 @@ class Offboarding:
             for s in [s for s in (rec or {}).get("steps") or [] if s["state"] == "waiting" and s["key"].partition(":")[0] in JOBS]:
                 kind, _c, what = s["key"].partition(":")
                 action, goes = JOBS[kind]
-                first = [t for t in rec["steps"] if t.get("with") == s["key"] and t["state"] != "ok"]
-                if first:               # (the service secrets before the desktops' LUKS passwords, which derive from them)
+                first = [t for t in rec["steps"] if t.get("with") == s["key"] and t["state"] != "ok" and not t.get("pins")]
+                if first:               # (a new seed before the desktops' LUKS passwords, which derive from it)
                     continue
                 if kind == "luks" and s.get("made"):        # made already (Retry): waited for anew, no third password
                     s.update(state="begun", made=int(self.c.clock()), error="")
                     self._write(rec)
                     continue
                 under, older, new = self._since(rec, s["key"]) if kind != "luks" else (False, False, False)
-                if new:                 # rotated since they left (another one's offboarding, a person under Rotate keys): that is it
+                again = ""
+                if new and kind == "seed":      # (the seed is new; what kept its value is tried again, without another seed)
+                    left = self._stuck()
+                    if left is None:
+                        continue
+                    s["pins"], again = left, "again" if left else ""
+                if new and not again:   # rotated since they left (another one's offboarding, a person under Rotate keys): that is it
                     s.update(state="ok", at=int(self.c.clock()), error="")
                     self._write(rec)
                     continue
@@ -560,7 +586,7 @@ class Offboarding:
                     with self.c.done_for(rec["by"], rec.get("person")):
                         # (luks: the machines whose new one waited when they left: not gone on with, luks.renew)
                         jid = self.c.start(action, s.get("hosts") or [] if goes == "hosts" else [], user=rec["by"],
-                                           module=what if goes == "module" else "", at=",".join(s.get("anew") or []))
+                                           module=what if goes == "module" else "", at=again or ",".join(s.get("anew") or []))
                 except (KiwiError, OSError, ValueError) as e:
                     s.update(state="failed", at=int(self.c.clock()), error=str(e)[:300])
                     self._write(rec)
@@ -605,7 +631,7 @@ class Offboarding:
                 if s is None or (what == "skip" and key == "account"):
                     raise KiwiError("this step cannot be changed now")
                 other = next((t for t in rec["steps"] if t["key"] == s.get("with")), None)
-                if what == "skip" and other is not None and other["state"] != "skipped":
+                if what == "skip" and other is not None and other["state"] != "skipped" and not s.get("pins"):
                     raise KiwiError("%s: skip %s first" % (TIED, other["title"]))
                 s.update(state="waiting" if what == "retry" else "skipped", error="", tries=0, again=0, older=False)
                 for t in rec["steps"] if what == "retry" else ():       # (and what it goes with, when that was left out)

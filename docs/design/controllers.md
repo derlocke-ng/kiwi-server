@@ -85,8 +85,8 @@ need more than a name there.
 ## Whose a controller is (22 December 2026)
 
 The owner, 19 December 2026: a phone or a laptop usually has one person, a company's computer can have
-several, and the audit log only said which controller it was. Each controller has a person, kept on the
-control node (`controller-persons.json`: names only):
+several, and the audit log only said which controller it was. Each controller has a person, kept in the secret
+store beside the controllers' keys (`secrets/controllers.json`: names, and the sum of the key each entry is about):
 
 - an account of the network;
 - `*`, shared: a computer says with each request who is logged in there (`X-Kiwi-Person`). The control node
@@ -96,7 +96,13 @@ control node (`controller-persons.json`: names only):
 An audit entry and a job keep both, `user` (the controller) and `person`; entries from before are not
 changed. `GET /api/controllers` has `person` for each, `POST /api/controllers/NAME/person` {"person"} sets
 it, `GET /api/jobs` has `person`, and `by` of a planned restart is the person where there is one. A
-controller that is removed loses its person: another one that gets the name is asked about anew.
+controller that is removed loses its person: another one that gets the name is asked about anew, also when the
+first one left the store another way (an entry counts only for the key it was made for; a rekey takes it along).
+
+In the store, it goes where the controllers' keys go: into the network backup, to a restored control node, to the
+other controllers. The control node keeps a copy in its own folder (`controller-persons.json`) for while the store
+is closed. A record that cannot be read is never taken for "nobody has a person": no controller has a role then,
+and the network password logs in.
 Still to build in Kiwi: `person` of a job instead of its `user`.
 
 ## Roles (22 December 2026)
@@ -143,15 +149,21 @@ order without a rule, and for a rule without a route.
 - **Admin here**, a switch per shared controller (its Person place): on, the account it names has its own role in
   full. For a workstation that admins share: the admin who turns it on takes that computer's word for who sits
   there. Off when a controller becomes shared; set by an admin on the control page or from another controller,
-  never by the controller it is for; in the audit log. Kept on the control node (`controller-admin-here.json`:
-  names only); gone when the controller gets another person or is removed. `GET /api/controllers` has
+  never by the controller it is for; in the audit log. Kept in the same record; gone when the controller gets another person or is removed. `GET /api/controllers` has
   `admin_here` for a shared one, `POST /api/controllers/NAME/admin-here` {"on": true|false} sets it (409 for the
   controller itself), `kiwi-server control controllers NETWORK --admin-here NAME=on|off` on the command line.
-- A controller without a person (not set, or nobody): admin while no controller of the network has a person, as
-  before. Once one has: no role, until an admin sets its person. A controller without a person cannot set the
-  first one (it would lock itself out): that is done on the control page.
+- A controller without a person (not set, or nobody): none, once roles count for the controllers.
+- **Roles count for the controllers** from the first person on, in a network with the accounts app, and stay on
+  whatever happens to the controllers with a person: `"roles": true` in the same record. **Controller roles** under
+  Admins turns them off and on (`POST /api/controllers/roles` {"on"}, `kiwi-server control admins NETWORK --roles
+  on|off`), an admin's, in the audit log. Off, or never on: every controller is an admin. A controller cannot turn
+  them on when it would be no admin itself then (it would lock itself out): that is done on the control page. A
+  network without the accounts app has nothing that gives a role: a person set there is for the audit log only.
 - The accounts do not answer: the roles as last read count (`control/roles.json`: names and roles), also after a
-  restart. Read anew every ten minutes while a person is at work, and at once after a change made here.
+  restart; a viewer's and an operator's for twelve hours, an admin's until they answer. Read anew every ten minutes
+  while a person is at work, every hour else, and at once after a change made here. Twelve hours, and no rule that
+  keeps an operator from the accounts' machine: there are many ways to cut it off (its router, a master, its power),
+  and an operator who may restart everything else is who mends it at night.
 - The last admin: the network password logs in as an admin whenever no admin account could (none in `admins`,
   or the accounts do not answer), also with "emergency only" on.
 
@@ -170,8 +182,8 @@ the least role that may}`; a bare 403 or 401 is an ended login. A place's `acts`
 - A controller reaches the control page from a VPN group that opens the admin pages, so it reaches the other
   apps' admin pages too. Those ask for their own logins, which an operator or viewer is not shown.
 - A job's log is what the machine printed. An app that prints a password into its log shows it to who reads logs.
-- A role changed at the accounts app directly counts up to ten minutes late; while the accounts do not answer,
-  until they do.
+- A role changed at the accounts app directly counts up to ten minutes late while that person is at work, up to an
+  hour late when nobody was; while the accounts do not answer, a viewer or operator keeps it twelve hours at most.
 
 Built: the table, the gate and its test; the roles of the three groups (`Control.role_of`), the controllers' by
 their person, `roles.json`, `/api/me`. An account gets into `operators` or `viewers` with `kiwi-server accounts

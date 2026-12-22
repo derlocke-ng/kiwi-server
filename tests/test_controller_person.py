@@ -16,7 +16,7 @@ from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
 from kiwiserver import controlsync, store as storemod, timeline, ui, util  # noqa: E402
 
 PEOPLE = [{"name": ["anna"], "displayname": ["Anna Berg"], "memberof": ["admins@id.papaya.example"]},
-          {"name": ["bert"], "displayname": ["bert"], "memberof": []}]
+          {"name": ["bert"], "displayname": ["bert"], "memberof": ["operators@id.papaya.example"]}]
 
 
 class WordsTest(unittest.TestCase):
@@ -118,7 +118,8 @@ class PersonTest(WebBase):
         self.assertEqual((status, {c["name"]: c.get("person") for c in out["controllers"]}["pixel"]), (200, "anna"))
         self.assertEqual(self.last(), [("lime", "anna", "pixel: anna's")])
         self.c.audit("pixel", "after")
-        self.assertEqual(self.last(4), [("pixel", "anna", "after"), ("lime", "anna", "pixel: anna's"), ("admin", None, "lime: anna's"),
+        self.assertEqual(self.last(5), [("pixel", "anna", "after"), ("lime", "anna", "pixel: anna's"),
+                                        ("admin", None, "controllers' roles on"), ("admin", None, "lime: anna's"),
                                         ("pixel", None, "before")])
         jid = self.c.start("status", [], user="pixel", wait=True)
         self.assertEqual((self.c.job(jid)["user"], self.c.job(jid)["person"]), ("pixel", "anna"))

@@ -224,6 +224,7 @@ ROUTES.update(_routes(
     # (the list of admins carries the first admin's password link for a day: the whole area)
     "GET:/controllers GET:/controllers/admins GET:/controllers/lost GET:/controllers/move GET:/controllers/recovery",
     "GET:/controllers/{name}/person POST:/controllers/{what} POST:/controllers/password-mode GET:/api/controllers",
+    "POST:/controllers/roles POST:/api/controllers/roles",
     "POST:/api/controllers/password GET:/api/controllers/waiting POST:/api/controllers/waiting/{name}",
     "DELETE:/api/controllers/{name} POST:/api/controllers/{name}/person POST:/api/controllers/{name}/admin-here",
     "POST:/api/control/password",

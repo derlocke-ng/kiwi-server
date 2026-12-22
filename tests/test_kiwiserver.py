@@ -7329,17 +7329,17 @@ class TestFirstPushRemembersTheRightWay(unittest.TestCase):
         (_s1, desk), (lime_secret, lime) = store.keygen(), store.keygen()
         util.write_text(os.path.join(d, "secrets.recipients"), "# who can open secrets.age\n# store: 0123456789abcdef\n"
                         "# desktop (its secret key is in the keyring)\n%s\n# lime (that computer's)\n%s\n" % (desk, lime), 0o644)
-        host = mock.Mock(hostname="damson.home")
+        page = "https://control.home"
         with mock.patch.object(store, "keyring_key", lambda sid: lime_secret if sid == "0123456789abcdef" else None):
-            controlsync.remember(d, host)
-        self.assertEqual(controlsync.remote_of(d), {"url": "https://control.damson.home", "name": "lime", "store": "0123456789abcdef"})
+            controlsync.remember(d, page)
+        self.assertEqual(controlsync.remote_of(d), {"url": page, "name": "lime", "store": "0123456789abcdef"})
         # a computer that holds none of the ways' keys is remembered as nothing: it stays with SSH
         os.remove(os.path.join(d, controlsync.REMOTE))
         with mock.patch.object(store, "keyring_key", lambda sid: None):
-            controlsync.remember(d, host)
+            controlsync.remember(d, page)
         self.assertIsNone(controlsync.remote_of(d))
         # an --identity given to the push is the key that counts
-        controlsync.remember(d, host, lime_secret)
+        controlsync.remember(d, page, lime_secret)
         self.assertEqual(controlsync.remote_of(d)["name"], "lime")
 
 
@@ -13478,8 +13478,8 @@ class TestControlPageSignIn(Base):
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = cli.main(["accounts", f.path, "connect", "id1", "control-page"])
         self.assertEqual(rc in (0, None), True, err.getvalue())
-        self.assertIn("oauth control-page-id1 'Control page on id1' https://control.id1.kiwi "
-                      "https://control.id1.kiwi/login/back --pkce --group admins", sent[0])
+        self.assertIn("oauth control-page-id1 'Control page on id1' https://control.kiwi "
+                      "https://control.kiwi/login/back --pkce --group admins", sent[0])
         self.assertTrue(os.path.isfile(cli.accounts_file(config.Fleet.load(f.path), "id1", "control-page")))
 
 

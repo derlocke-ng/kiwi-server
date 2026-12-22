@@ -10,7 +10,8 @@ import unittest
 from unittest import mock
 
 from kiwiserver import backup, cli, fleetstate, partmove, remote
-from test_kiwiserver import Base, TestManage, have, write
+import test_kiwiserver as tk
+from test_kiwiserver import Base, have, write
 
 UTC = datetime.timezone.utc
 NOW = datetime.datetime(2026, 12, 22, 3, 0, tzinfo=UTC)
@@ -192,7 +193,7 @@ class TestWithRestic(Base):
 
         def prune(*more):
             with mock.patch.object(remote, "run", here):
-                rc, out, err = TestManage.run_cli(self, "prune", f.path, *more)
+                rc, out, err = tk.TestManage.run_cli(self, "prune", f.path, *more)
             self.assertEqual(rc, 0, err)
             return out + err
         self.assertIn("quince.kiwi: 15 snapshots kept, 0 removed", prune())     # nobody knows of a move: as restic alone
@@ -228,7 +229,7 @@ class TestWithRestic(Base):
             "lime": {"role": "node", "node": dict(node, vpn_ip="10.8.0.11", **app)}}})
         cli.change_state(f, lambda s: partmove.note_move(s, "cloud", "quince", "lime", ago(219)))
         with mock.patch.object(remote, "run", answer):
-            rc, out, err = TestManage.run_cli(self, "prune", f.path)
+            rc, out, err = tk.TestManage.run_cli(self, "prune", f.path)
         self.assertIn("quince.kiwi: 14 snapshots kept, 0 removed", out + err)
         self.assertIn("cloud's backups on lime could not be read", out + err)
 

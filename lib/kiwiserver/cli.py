@@ -5303,18 +5303,33 @@ def cmd_apply(args):
                 failed.append(h.name)
             util.error(e, h.name + ": ")
 
-    away = []
+    away, alone = [], []
     if getattr(args, "careful", False) and not args.ssh and not args.no_run:
         # one machine after the other, the least important first, each asked before the next; the first
         # that fails stops it (careful.py)
         from . import careful as carefulmod
         todo = carefulmod.order(fleet, roles, [h for h in hosts if h.name in scripts], r, me=os.environ.get("KIWI_CONTROL_HOST"))
         util.say("one after the other, each asked before the next: %s" % ", ".join(h.name for h in todo))
+        # two masters in use: one after the other, the second only when the first is back, never both away (careful.py)
+        in_use = fleet.masters() if len(fleet.masters()) > 1 else []
+        state = {}                      # a master in use this apply took or found away: why it is not well, "" when it is
+
+        def look(m):                    # one it has not taken: is it there, and well, now?
+            try:
+                tgt = remote.reach(m)
+                remote.run(tgt, "true")
+            except KiwiError:
+                return "is unreachable"
+            bad = carefulmod.master_back(m, tgt, carefulmod.heard(m, tgt), wait=0)
+            return "is not well (%s)" % ", ".join(bad) if bad else ""
         for i, h in enumerate(todo):
             left = ", ".join(x.name for x in todo[i + 1:]) or "none"
+            mine = h.name in [m.name for m in in_use]
             try:                        # a machine that does not answer is left out: nothing changes there
                 remote.run(remote.reach(h), "true")
             except KiwiError as e:
+                if mine:
+                    state[h.name] = "is unreachable"
                 if asleepmod.now_asleep(h) or h.cfg.get("on_demand"):
                     # off as it should be (its sleep window, or it runs on demand): no failure of the update (research,
                     # 13 Dec 2026: one such machine made every update end "failed"); the control node brings it its
@@ -5324,6 +5339,18 @@ def cmd_apply(args):
                 away.append(h.name)
                 util.warn("%s is unreachable: skipped, nothing changed there (%s)" % (h.name, str(e).splitlines()[-1][:120]))
                 continue
+            # the other master is away or not well: this one carries everyone and is left alone. Asked for by itself, it
+            # is applied all the same (docs/design/two-masters.md): that is a person's word, never the control node's
+            # own job for a master whose update waited (KIWI_CONTROL_OWN, control._run)
+            alone_asked = len(todo) == 1 and os.environ.get("KIWI_CONTROL_OWN") != "1"
+            gone = carefulmod.other_masters_gone(h, in_use, state, look) if mine and not alone_asked else {}
+            if gone:
+                alone.append(h.name)
+                util.warn("%s is the only master left: skipped, nothing changed there (%s; it gets its update when %s back and well)"
+                          % (h.name, ", ".join("%s %s" % (n, why) for n, why in sorted(gone.items())),
+                             " and ".join(sorted(gone)) + (" is" if len(gone) == 1 else " are")))
+                continue
+            before, began = (carefulmod.heard(h, remote.reach(h)), time.time()) if mine else (None, 0)
             asked, master = carefulmod.to_ask(r, roles, h)        # (a standby master: its containers only)
             silent = []
             if master:
@@ -5382,6 +5409,18 @@ def cmd_apply(args):
                                         % (h.name, ", ".join(dict.fromkeys(bad)), left))
                     util.say("%s: back from its reboot, its disk unlocked%s, its services and containers well" % (
                         h.name, ", its %s" % util.count(len(ports), "Tang server answers", "Tang servers answer") if ports else ""))
+            if mine:
+                # before the other master's turn: its VPN server and its Pi-hole are back, it no longer says that it
+                # stops (kiwi-stack's ks_leave), its peers shook hands with it again, and it reported to the control node
+                state[h.name] = "is not back"       # (until it is: whatever ends this, the other one is left alone)
+                bad = carefulmod.master_back(h, remote.reach(h), before)
+                if not bad and not carefulmod.reported_since(os.environ.get("KIWI_AGENT_REPORTS"), h.name, began):
+                    bad = ["it has not reported to the control node since"]
+                if bad:
+                    raise KiwiError("%s is applied, and %s. Stopped here. Not touched: %s" % (h.name, "; ".join(bad), left))
+                state[h.name] = ""
+                util.say("%s: its VPN server and its Pi-hole are back%s" % (
+                    h.name, ", %s shook hands with it" % util.count(len(before[1]), "peer", "peers") if before[1] else ""))
         hosts_waves = []
     else:
         hosts_waves = apply_waves(fleet, roles, [h for h in hosts if h.name in scripts])
@@ -5409,8 +5448,9 @@ def cmd_apply(args):
                      util.do("Apply on Home", "kiwi-server apply %s --changed" % shown_path(fleet.path))))
     if failed:
         raise KiwiError("failed: %s" % ", ".join(failed))
-    if away:
-        raise KiwiError("were unreachable and skipped: %s" % ", ".join(away))
+    if away or alone:
+        raise KiwiError("; ".join(([("were unreachable and skipped: %s" % ", ".join(away))] if away else [])
+                                  + ([("left alone as the only master: %s" % ", ".join(alone))] if alone else [])))
 
 
 def at_once(n, asked=None):

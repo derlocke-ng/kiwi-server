@@ -276,6 +276,16 @@ fails is noticed after 15 seconds of silence; one that stops for an update need 
   left behind).
 - **Never both.** An apply takes one master after the other, and leaves the second one alone while the first is away or not
   well: it carries everyone then. Applied by itself, it is applied.
+- **Update network** (`apply --careful`, 22 December 2026, `careful.py`). Before a master's turn the other one is asked:
+  unreachable or not well, and this one is skipped as the only master left. After a master's apply and its restart, the
+  next machine waits until it is back: its VPN server's interface is up, its Pi-hole answers, `_kiwi-leaving.DOMAIN` is no
+  longer answered, the peers that shook hands with it before do so again when its VPN server was started anew (150
+  seconds; who has not by then has left, and when nobody has the update stops), and its machine agent reported to the
+  control node. A master skipped waits in the control node's book of applies (`waiting.json`, on its disk); the control
+  node starts its update when the other master answers with nothing wrong in its look, as one job that takes them in
+  turn. "Asked for by itself" is a person's word: the control node's own job (`KIWI_CONTROL_OWN`) looks at the other
+  master also when it names one machine, and a master it leaves alone then has no failed try counted. The checks ask
+  the runtime the master's stack runs under, podman or docker.
 - **A restart from the page** (22 December 2026, the job queue). A restart or a power-off of a master in use waits
   in the queue while the other master is down on purpose and coming back (a restart somebody asked for, its own word
   before it went): "until crumble is back". It starts when that one has reported from another boot. When it has not

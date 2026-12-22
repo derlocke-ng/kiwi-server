@@ -15,7 +15,7 @@ _ORDER = re.compile(r"^one after the other, each asked before the next: (.+)$")
 _SENDING = re.compile(r"^([a-z0-9-]+): sending the role script")
 _OK = re.compile(r"^([a-z0-9-]+): (?:its \d+ services? answers?|it has no service to ask|back from its reboot)")
 _REBOOTING = re.compile(r"^([a-z0-9-]+): its OS update waits for a reboot")
-_SKIPPED = re.compile(r"^([a-z0-9-]+) is (unreachable|asleep): skipped, nothing changed there(?: \((.*)\))?")
+_SKIPPED = re.compile(r"^([a-z0-9-]+) is (unreachable|asleep|the only master left): skipped, nothing changed there(?: \((.*)\))?")
 _STOPPED = re.compile(r"^([a-z0-9-]+) (failed|is applied, and|is back from its reboot, and)(.*?)\.?\s*Stopped here\.? Not touched: (.+?)\.?$",
                       re.I)
 _FAILED_LIST = re.compile(r"failed: ([a-z0-9, -]+)\s*$")

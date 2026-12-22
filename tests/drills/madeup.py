@@ -378,6 +378,8 @@ def answers():
             first.update(ok=False, state="down", problems=[{"level": "bad", "text": "It does not answer.", "key": "unreachable"}],
                          facts={})
     return ({"domain": "example", "mesh": "10.9.0.0/24", "master_ip": "10.9.0.1", "groups": dict(GROUPS), "exits": {}, "default_group": "family",
+             # (KIWI_SHOTS_PUBLIC=1: with the accounts for people from outside too)
+             "accounts_at": dict({"accounts": "id.papaya.example"}, **({"accounts-public": "id.example.org"} if os.environ.get("KIWI_SHOTS_PUBLIC") else {})),
              "hosts": hosts, "module_sources": sources,
              # a newer kiwi-server release has steps for these two, and nothing else changed (the overview's quiet line)
              "changed": [], "newer_release": ["kumquat", "lime"],

@@ -3081,10 +3081,11 @@ def accounts(v, now=None):
     site = v.get("id_host") or ""
     waiting = list(v.get("waiting") or [])
     jwaiting = list((j or {}).get("waiting") or [])
+    at = [h for h, some in ((site, waiting or jwaiting), ((pub or {}).get("id_host"), pwaiting)) if h and some]
     if waiting or jwaiting or pwaiting:     # (only when someone waits: no "Nobody is waiting" section)
         parts.append(group("Waiting for you", [r for kind, some in (("", waiting), ("xmpp", jwaiting), ("public", pwaiting)) if some
                                                for r in _requests(some, kind, now)],
-                           desc="They signed up at %s/join and wait for your answer." % site if site else "",
+                           desc="They signed up%s and wait for your answer." % (" at %s/join" % at[0] if len(at) == 1 else "") if at else "",
                            info="Accept creates the account; the user sets a password via the reset link shown with their request code. No email.", link="docs/roles-reference.md#accounts"))
     rows = []
     for p in people:

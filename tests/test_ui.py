@@ -986,6 +986,10 @@ class PlacesTest(unittest.TestCase):
         self.assertIn("https://id.example.org/join", [e["do"] for e in place["menu"]])
         self.assertEqual(ui.account_new_place("public")["parts"][0]["do"], "account-new:public")
         self.assertEqual(ui.invite_place("public")["parts"][0]["do"], "invite-make:public")
+        # (where they signed up is named when all of them did so at one page)
+        only = ui.accounts(made_up_accounts(public=pub, waiting=[], jabber=None))["parts"][0]
+        self.assertEqual([by["Waiting for you"]["desc"], only["desc"]], ["They signed up and wait for your answer.",
+                                                                         "They signed up at id.example.org/join and wait for your answer."])
         # without the network's own accounts: only what is there
         alone = ui.accounts({"available": False, "public": dict(pub, waiting=[], error="no answer")})
         self.assertEqual([p.get("title") for p in alone["parts"]], [None, "Public accounts", "Public invite codes", "Single sign-on: 0 of 1 services"]

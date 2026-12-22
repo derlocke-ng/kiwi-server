@@ -2680,9 +2680,9 @@ class Control:
         """(controllers, accounts) of the people who are being offboarded (offboard.py): refused from the moment it began.
         A controller's key leaves the store only after the job that runs, and the accounts may not answer: neither may
         keep them in meanwhile. Kept in memory (every request of a controller asks); offboard.py sets it with each write."""
-        if self._barred is None:
-            with self.offboard_lock:
-                if self._barred is None:
+        if getattr(self, "_barred", None) is None:          # (getattr: a Control made without its files, as some tests do)
+            with getattr(self, "offboard_lock", None) or threading.RLock():
+                if getattr(self, "_barred", None) is None:
                     self._barred = self.offboarding().barred()
         return self._barred
 

@@ -14,7 +14,7 @@ import re
 
 import markupsafe
 
-from . import areas, ui
+from . import areas, power, ui
 
 
 def esc(text):
@@ -308,12 +308,14 @@ def table(p, ctx):
     # (GNOME HIG's selection mode, the UX review of 8 Dec 2026: the bar comes up at the foot when something is ticked)
     bar_html = ('<div class="adw-mbar" hidden><span id="mn" class="dim" data-hint="%s">%s</span><span id="mbm">%s</span><span id="mbd" hidden>%s</span></div>' % (
         esc(bar["hint"]), esc(bar["hint"]),
-        "".join('<button class="adw-btn" form="mt" name="action" value="%s" title="%s" disabled%s>%s</button>' % (
+        "".join('<button class="adw-btn" form="mt" name="action" value="%s" title="%s" disabled%s%s>%s</button>' % (
             esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""),
-            asks(["Apply to the ticked machines now?", "Apps that changed restart for a moment.", "Apply"])
-            if b["do"] == "ticked:apply" else "", esc(b["label"])) for b in bar["machines"]),
-        "".join('<button class="adw-btn" form="mt" name="action" value="%s" title="%s">%s</button>' % (
-            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""), esc(b["label"])) for b in bar["desktops"])))
+            asks(["Apply to the ticked machines now?", "Apps that changed restart for a moment.", "Apply"]
+                 if b["do"] == "ticked:apply" else b.get("ask")),
+            ' data-several="%s"' % esc(_js([power.ONE, power.EACH, power.WAITS, power.CONTROL])) if b["do"] == "ticked:reboot" else "",
+            esc(b["label"])) for b in bar["machines"]),
+        "".join('<button class="adw-btn" form="mt" name="action" value="%s" title="%s"%s>%s</button>' % (
+            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""), asks(b.get("ask")), esc(b["label"])) for b in bar["desktops"]))) if bar else ""
     hide = " ".join("hide-%s-%s" % (w, k) for w, keys in p["hide"].items() for k in keys)
     sites = []
     for g in p["groups"]:
@@ -328,8 +330,9 @@ def table(p, ctx):
         rows = []
         for r in g["rows"]:
             a = ctx.act(r["go"], r["name"]) or {}
-            tick = ('<input type="checkbox" name="%s" value="%s" aria-label="Tick %s" onclick="mtn()"%s>' % (
-                "desk" if r.get("desk") else "host", esc(r["name"]), esc(r["name"]), "" if r["tick"] else " disabled"))
+            tick = ('<input type="checkbox" name="%s" value="%s" aria-label="Tick %s" onclick="mtn()"%s%s%s>' % (
+                "desk" if r.get("desk") else "host", esc(r["name"]), esc(r["name"]), " data-waits" if r.get("waits") else "",
+                " data-control" if r.get("control") else "", "" if r["tick"] else " disabled"))
             who = '<span class="c-name"><span class="n1"><a class="heading" href="%s">%s</a>%s</span><span class="caption dim">%s</span></span>' % (
                 esc(a.get("href") or "#"), esc(r["name"]), ('<span class="caption dim">%s</span>' % esc(" · ".join(r["tags"]))) if r["tags"] else "",
                 esc(r["sub"]))
@@ -681,7 +684,11 @@ TABLE_JS = """<script>function mtn(){var t=document.getElementById('mt');if(!t)r
 d=t.querySelectorAll('input[name=desk]:checked').length,n=document.getElementById('mn'),said=[m?m+(m==1?' machine':' machines'):'',d?d+(d==1?' desktop':' desktops'):''].filter(Boolean);
 n.textContent=said.length?said.join(' and ')+' ticked:':n.dataset.hint;n.className=said.length?'heading':'dim';
 document.querySelectorAll('#mbm button').forEach(function(b){b.disabled=!m});document.getElementById('mbd').hidden=!d;
-var bar=document.querySelector('.adw-mbar');if(bar)bar.hidden=!(m||d)}
+var bar=document.querySelector('.adw-mbar');if(bar)bar.hidden=!(m||d);
+var r=document.querySelector('[data-several]');if(!r||!m)return;
+var w=JSON.parse(r.dataset.several),of=function(q){return Array.prototype.map.call(t.querySelectorAll('input[name=host]'+q+':checked'),function(x){return x.value})},
+a=of(''),p=of('[data-waits]'),b=[w[a.length>1?1:0].replace('%s',a.join(', '))];if(p.length)b.push(w[2].replace('%s',p.join(', ')));
+if(of('[data-control]').length)b.push(w[3]);r.dataset.ask=JSON.stringify([a.length>1?'Reboot '+a.length+' machines?':'Reboot '+a[0]+'?',b.join(' '),'Reboot',true])}
 function mtall(b){b.closest('.adw-table').querySelectorAll('input[name=host]:not([disabled]),input[name=desk]').forEach(function(x){x.checked=b.checked});mtn()}
 mtn()</script>"""
 

@@ -14,6 +14,8 @@ import re
 import time
 from datetime import datetime, timedelta
 
+from . import auditwords
+
 # what the control node's actions are called, as the page and the app say them (done, not doing)
 VERBS = {"disk unlocked": "Unlocked the disk", "disk password refused": "LUKS password refused at boot",
          "boot key differs": "Boot system with another SSH key: nothing sent", "restarted unasked": "Restarted, and nobody had asked for it", "login": "Login", "login failed": "Login failed", "opened the secret store": "Store opened", "status": "Checked", "plan": "Previewed", "apply": "Applied", "check": "Checked the names",
@@ -153,9 +155,12 @@ def _logged(e):
     if a == "netboot" and e.get("netboot") == "cancel":
         a = "netboot-cancel"
     who = str(e.get("person") or "") or person(e.get("user"))       # (whose the controller is; which one: `device`)
+    if who == "?":              # (a device nobody knows yet: from where it asked)
+        who = ""
     if e.get("address"):
-        who = "%s (%s)" % (who, e["address"]) if who else e["address"]
-    what, detail = VERBS.get(a, a), str(e.get("error") or "")[:200]
+        who = "%s (%s)" % (who, e["address"]) if who else "From %s" % e["address"]
+    said = None if a in VERBS else auditwords.said(e)
+    what, detail = said["title"] if said else VERBS.get(a, a[:1].upper() + a[1:]), str(e.get("error") or "")[:200]
     if a in SSH and e.get("user") == "SSH key" and e.get("key"):    # (nobody's name: which key it was)
         detail = "Key %s" % e["key"]
     if a == "ssh sudo" and len(e.get("parts") or []) > 3:
@@ -175,6 +180,7 @@ def _logged(e):
     return {"time": at or "", "ts": _ts(at), "what": what, "who": who, "part": e.get("part") or "",
             "kind": KIND_OF.get(a, "task"), "state": e.get("result") or "", "detail": detail,
             "job": str(e.get("job") or ""), "source": "control", "action": a, "hosts": _machines(e.get("hosts")),
+            "line": (said or {}).get("line") or "", "info": (said or {}).get("info") or "", "named": bool(said and said["named"]),
             "device": str(e.get("user") or "") if e.get("person") else ""}
 
 

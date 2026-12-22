@@ -18,29 +18,59 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - id: week
+        run: echo "week=$(date -u +%G-%V)-$ImageOS" >> "$GITHUB_OUTPUT"
+      # the packages of the next step, kept for a week as the app's are: Ubuntu's mirror for GitHub's runners sends at
+      # 17 kB/s now and then, and 8 of 259 runs (18 to 22 Dec 2026) spent two to 21 minutes fetching these 21 MB
+      - uses: actions/cache@v4
+        with:
+          path: ~/apt-archives/*.deb
+          key: check-apt-${{ steps.week.outputs.week }}
+          restore-keys: check-apt-
       - name: tools
         run: |
+          mkdir -p ~/apt-archives/partial
+          keep=(-o Dir::Cache::Archives="$HOME/apt-archives" -o APT::Keep-Downloaded-Packages=true)
           sudo apt-get update -q
           # (systemd-journal-remote: the SSH logins' test makes a journal file with it and reads it with the real journalctl)
-          sudo apt-get install -y -q shellcheck xorriso cpio python3-yaml python3-jinja2 docker-compose-v2 age python3-fastapi python3-uvicorn python3-multipart qrencode systemd-journal-remote
+          sudo apt-get install -y -q "${keep[@]}" shellcheck xorriso cpio python3-yaml python3-jinja2 docker-compose-v2 age python3-fastapi python3-uvicorn python3-multipart qrencode restic systemd-journal-remote
+          sudo apt-get autoclean -q "${keep[@]}"         # (a version the mirror no longer has leaves the kept ones)
           # out of the project's own image: GitHub's release downloads kept answering 504
           docker create --name butane quay.io/coreos/butane:release
           sudo docker cp butane:/usr/local/bin/butane /usr/local/bin/butane
           docker rm butane
+      - id: what
+        name: only documentation?
+        # a pull request that changes nothing but docs/ and top-level *.md (tools/ci-docs-only.sh): the tests that read
+        # them and the version, no more. Its label full-ci or "[full ci]" in its title asks for everything; what lands on
+        # main always gets everything
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: echo "docs_only=$(bash tools/ci-docs-only.sh)" >> "$GITHUB_OUTPUT"
       - name: shellcheck
+        if: steps.what.outputs.docs_only != 'true'
         run: |
           shellcheck -S warning bin/kiwi-server install.sh data/bash-completion/kiwi-server \
-            tests/cli.sh tools/vendor.sh
+            tests/cli.sh tools/vendor.sh tools/ci-docs-only.sh
           shellcheck -S warning -s bash roles/common/lib.sh roles/common/kiwi-stack roles/*/apply.sh tests/check-version.sh
       - name: python compiles
+        if: steps.what.outputs.docs_only != 'true'
         run: python3 -m py_compile gui/kiwi-server-gui lib/kiwiserver/*.py lib/kiwiserver/targets/*.py lib/kiwimodules/*.py tests/*.py
       - name: version agrees everywhere
         run: bash tests/check-version.sh
       - name: the tree carries the pinned kiwi-modules and kiwi-stack releases
+        if: steps.what.outputs.docs_only != 'true'
         run: bash tools/vendor.sh --check
       - name: unit tests (rendered scripts are shellchecked, Butane validated, Debian ISO rebuilt on a mock)
-        run: python3 tests/run-parallel.py       # several at once: nine minutes one after the other
+        if: steps.what.outputs.docs_only != 'true'
+        run: python3 tests/run-parallel.py       # several at once: 27 minutes one after the other (22 Dec 2026)
+      - name: the tests that read the documentation (a pull request that changes nothing else)
+        if: steps.what.outputs.docs_only == 'true'
+        run: python3 tests/run-parallel.py --docs
       - name: cli smoke test
+        if: steps.what.outputs.docs_only != 'true'
         run: bash tests/cli.sh
 
   post-quantum:
@@ -50,7 +80,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - id: what
+        name: only documentation?
+        # (as in check: the tests that read the documentation ran there, and read the same in this image)
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: echo "docs_only=$(bash tools/ci-docs-only.sh)" >> "$GITHUB_OUTPUT"
       - name: unit tests in the control image, cut off from every network
+        if: steps.what.outputs.docs_only != 'true'
         run: |
           docker run --rm --network none -v "$PWD:/src" -w /src -e KIWI_TEST_PQ=must \
             --entrypoint python3 ghcr.io/derlocke-ng/kiwi-server-control:2 tests/run-parallel.py

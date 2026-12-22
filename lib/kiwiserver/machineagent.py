@@ -146,9 +146,9 @@ fetch() {       # KIND CHECKSUM FILE: one piece from the control node, signed fo
     told=$(tr -d '\r' < "$out.head" | sed -n 's/^[Xx]-[Kk]iwi-[Ss]ign: *//p' | tail -n 1)
     have=$(sig < "$out.got")
     if [ -z "$told" ] || [ "$told" != "$have" ]; then engine_said="the $kind piece is not signed by the control node"; return 1; fi
-    if [ "$kind" = secret ]; then
+    if [ "$kind" = secret ] || [ "$kind" = near ]; then
         openssl enc -d -aes-256-ctr -pbkdf2 -md sha256 -iter 10000 -pass "file:$d/key" -in "$out.got" -out "$out" 2>/dev/null \
-            || { engine_said="the secrets bundle did not open"; return 1; }
+            || { engine_said="the $kind piece did not open"; return 1; }
     else
         mv -f "$out.got" "$out"
     fi
@@ -314,8 +314,8 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
             echo "$plain $secret" > "$eng/current.new" && mv -f "$eng/current.new" "$eng/current"
             rm -f "$eng/failed"
             for x in "$eng"/*/; do      # the folder it runs and the one before, for a way back; older ones go
-                x=${x%/}               # (names: the network's zone, zone_take)
-                case ${x##*/} in "$plain-$secret"|"$prev"|names) ;; *) rm -rf "$x" ;; esac
+                x=${x%/}               # (names: the network's zone, zone_take; site: its neighbours, near_take)
+                case ${x##*/} in "$plain-$secret"|"$prev"|names|site) ;; *) rm -rf "$x" ;; esac
             done
             logger -t kiwi-agent "runs the pieces $plain $secret"
         else
@@ -364,6 +364,39 @@ zone_take() {
         if [ -s "$z/zone.tsv" ]; then mv -f "$z/zone.tsv" "$z/zone.prev.tsv"; fi
         mv -f "$z/zone.new" "$z/zone.tsv"
         logger -t kiwi-agent "takes the network's names $sum"
+        return 0
+    done < "$1"
+}
+# ---- its neighbours (docs/design/one-address.md, near.py): the machines that report from the same site, which the mesh
+# app makes its WireGuard peers at their LAN addresses. The control node's answer names them, the line "near SUM AT
+# SIGNATURE" (SUM "-": none). Fetched as its secrets are (sealed with this machine's key: each line holds the pair's
+# pre-shared key), checked against SUM, and kept where the mesh app reads it ($eng/site/peers, root's alone). Written
+# beside it and moved over it: a power cut leaves the one before or the new one, never half of one
+near_take() {
+    local kind sum at sign want now z=$eng/site engine_said=""
+    while read -r kind sum at sign; do
+        [ "$kind" = near ] || continue
+        case $sum in -) ;; ""|*[!0-9a-f]*) continue ;; esac
+        case $at in ""|*[!0-9]*) continue ;; esac
+        want=$(printf 'near\n%s\n%s\n%s' "$NAME" "$sum" "$at" | sig)
+        if [ -z "$want" ] || [ "$want" != "$sign" ]; then logger -t kiwi-agent "its neighbours are not signed by the control node: left"; return 0; fi
+        now=$(date +%s)
+        if [ $((now - at)) -gt 900 ] || [ $((at - now)) -gt 300 ]; then return 0; fi
+        if [ "$sum" = - ]; then
+            if [ -e "$z/peers" ]; then rm -f "$z/peers"; logger -t kiwi-agent "no neighbour at its site any more"; fi
+            return 0
+        fi
+        [ -s "$z/peers" ] && [ "$(sha256sum < "$z/peers" | cut -d' ' -f1)" = "$sum" ] && return 0       # it has them
+        mkdir -p "$eng" "$z" 2>/dev/null; chmod 0700 "$eng" "$z" 2>/dev/null
+        if ! (umask 077; fetch near "$sum" "$z/peers.new"); then
+            rm -f "$z"/peers.new*
+            logger -t kiwi-agent "its neighbours did not come: again with the next report"
+            return 0
+        fi
+        rm -f "$z/peers.new.got" "$z/peers.new.head"; chmod 0600 "$z/peers.new"
+        sync "$z/peers.new" 2>/dev/null
+        mv -f "$z/peers.new" "$z/peers"
+        logger -t kiwi-agent "takes its neighbours at this site ($(grep -c . "$z/peers"))"
         return 0
     done < "$1"
 }
@@ -675,13 +708,24 @@ else
     [ -s "$st/told" ] && cat "$st/told" >> "$body"
     # the pieces it runs, and the ones that did not apply (agent 2: it runs the whole role its pieces bring; agent 3:
     # it says what a rotation of the CA or a master's WireGuard key waits for; agent 4: it binds its disk to the Tang
-    # servers its pieces name; agent 5: it takes the network's names, and says which zone it holds; agent 8: it says who logged in by SSH)
+    # servers its pieces name; agent 5: it takes the network's names, and says which zone it holds; agent 6: it says
+    # where the machines at its site reach it, and takes its neighbours; agent 8: it says who logged in by SSH)
     echo "kiwi-engine agent 8" >> "$body"
     (logins) >> "$body" 2>/dev/null || true
     (rot_says) >> "$body" 2>/dev/null || true
     [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"
     [ -s "$eng/names/zone.tsv" ] && echo "kiwi-engine names $(sha256sum < "$eng/names/zone.tsv" | cut -d' ' -f1)" >> "$body"
     [ -s "$eng/failed" ] && echo "kiwi-engine failed $(cat "$eng/failed")" >> "$body"
+    # where the machines at its site reach it (its mesh app listens for them: kiwi-modules' mesh.sh writes the port and how
+    # each neighbour is reached now): the port, and the address it has in its LAN now, DHCP included
+    ms=${KIWI_MESH_STATE:-/run/kiwi-mesh/site}
+    if [ -s "$ms" ]; then
+        sp=$(sed -n 's/^port \([0-9][0-9]*\)$/\1/p' "$ms" | head -n 1)
+        sd=$(ip -4 route show default table main 2>/dev/null | awk '$1 == "default" {for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
+        sa=$([ -n "$sd" ] && ip -4 -o addr show dev "$sd" scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4; exit}')
+        [ -n "$sp" ] && [ -n "$sa" ] && echo "kiwi-engine site $sp $sa" >> "$body"
+        sed -n 's/^\([A-Za-z0-9][A-Za-z0-9-]*\) \(direct\|master\)$/kiwi-engine near \1 \2/p' "$ms" | head -n 64 >> "$body"
+    fi
     [ -s "$pending" ] && echo "kiwi-engine held $(tr '\n' ' ' < "$pending")" >> "$body"
     # a netboot node: the installers it holds, whose went lately, what it could not take
     if [ -f "$st/netboot" ]; then
@@ -712,6 +756,7 @@ if [ "$out" = 200 ]; then
     zone_take "$resp"   # a master or a site's gateway: the network's names
     engine "$resp"      # (a machine from its install media has no kiwi-stack yet: its first pieces bring the role)
     zone_view           # and its view of them, as its pieces say
+    near_take "$resp"   # the machines at its site, for the mesh app's direct connections
     opener_take "$resp" # a machine whose disk the control node opens at boot: it is there for it
     netboot "$resp"     # a netboot node: the installers that wait for its LAN's machines
     (ssh_cert) || true  # its SSH host certificate, as its pieces bring it
@@ -973,6 +1018,12 @@ def vpn_address(host):
         return str(ipaddress.ip_address(str((host.role_settings or {}).get("vpn_ip") or remote._mesh_address(host) or "").split("/")[0]))
     except ValueError:
         return ""
+
+
+def places(host):
+    """Where a machine answers: its fixed LAN address and its VPN one."""
+    lan = lan_address(host)
+    return [a for a in (str(lan.ip) if lan is not None else "", vpn_address(host)) if a]
 
 
 def addresses(fleet, host=None):

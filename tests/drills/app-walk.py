@@ -252,6 +252,12 @@ def script(win):
                         yield 150
                         said += [x.get_label() or "" for x in walk(m.get_popover()) if isinstance(x, Gtk.Label)]
                         m.popdown()
+                if key == "access":                             # a group's devices are behind its ⓘ
+                    for b in [x for x in walk(area) if isinstance(x, Gtk.MenuButton) and x.has_css_class("ks-help") and x.get_mapped()]:
+                        b.popup()
+                        yield 60
+                        said += [x.get_label() or "" for x in walk(b.get_popover()) if isinstance(x, Gtk.Label)]
+                        b.popdown()
                 for word in {"accounts": ("The accounts" if gui.CLASSIC_UI else "Accounts", "anna", "Sign-up requests" if gui.CLASSIC_UI else "Waiting for you", "emil"),
                              "access": ("family", "guests", "kiwi2", "annas-phone"),
                              "devices": ("Desktops", "annas-laptop", "reporting · Bluefin 43 · VPN kiwi-home · encrypted, bound to Tang servers",
@@ -574,6 +580,14 @@ def script(win):
                            % (node, win.form.only.get_active(), getattr(picked, "ks_name", None),
                               len([x for x in fields() if not x.get_visible()])))
     win.discard_changes()                       # (the time zone set for the look)
+    if not FRESH:
+        at("the controller invites from elsewhere")     # (the act opened a dialog that was gone: a NameError)
+        win.select_scope(gui.FLEET)
+        yield from settled(400)
+        win.ui_action("invites")()
+        yield from settled(600)
+        if win.pages.get_visible_child_name() != "controllers":
+            raise RuntimeError("the act invites leads to %r" % win.pages.get_visible_child_name())
     yield from settled(400)
     win.host_stack.set_visible_child_name("overview")
 

@@ -94,7 +94,7 @@ ACTIONS = {
                  "--force --keep --dir --to --ssh --by-ssh --identity"),
         "pull": ("", "the control node's network data to this controller",
                  "--force --keep --dir --to --ssh --by-ssh --identity"),
-        "diff": ("", "the network data here against the control node's", "--to --ssh --identity --porcelain"),
+        "diff": ("", "the network data here against the control node's", "--to --ssh --identity --porcelain --unsent"),
         "join": ("[link]", "Join as controller, with a controller invite from the control page",
                  "--name --address --identity --dir --force"),
         "invite": ("", "a controller invite for one more controller: it works once, for fifteen minutes",
@@ -123,9 +123,13 @@ ACTIONS = {
         "accept": ("<name>", "that controller may open the network data (a synced folder)", "--dir"),
         "deny": ("<name>", "that controller is denied (a synced folder)", "--dir"),
         "spare": ("[machine|off]", "the spare control node: which machine it is and how old its data is; set or end it",
-                  "--identity --porcelain"),
+                  "--identity --porcelain --gone"),
         "offboard": ("[name]", "a person leaves: access ends, keys are rotated (without --yes: only listed)",
                      "--yes --dry-run --only --mark --identity --porcelain"),
+        "take-over": ("", "the spare becomes the control node, with the control page's password (a person's step)",
+                      "--force --identity"),
+        "charge": ("register|look|hand|undo|finish|swap|forget", "the control node's own steps of a takeover",
+                   "--name --force --dir --ssh"),
         "spare-send": ("", "the control node's own step: its data to the spare, every minute", ""),
     },
     "desktop": {
@@ -211,7 +215,7 @@ ACTIONS = {
     },
     "power": {
         "off": ("", "power it off (without --yes: only say what that means)", "--yes --dry-run --ssh --porcelain"),
-        "restart": ("", "reboot it (without --yes: only say what that means)", "--yes --dry-run --ssh --porcelain"),
+        "restart": ("", "reboot it, or several in turn (without --yes: only say what that means)", "--yes --dry-run --ssh --porcelain"),
     },
     "ring": {
         "off": ("", "automated unlocking off: its Tang server is stopped", ""),

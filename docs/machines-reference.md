@@ -163,7 +163,9 @@ machines).
 `updates.days: []` means any day; `updates.enabled: false` turns all of it
 off. Every apply brings a changed window to the machine: its reboot timer (or
 Zincati's settings) and the script that reboots it are written anew, and the
-timer is off while updates are. An older machine gets the current reboot rules
+timer is off while updates are. A window moved to an earlier day of the week
+does not reboot the machine when the change arrives: its next reboot is in the
+next window. An older machine gets the current reboot rules
 below on its next apply.
 
 **The apps' images** are updated once a week by a timer of their own
@@ -720,7 +722,8 @@ with that CA certificate; polkit asks for the password of the desktop's user. A 
 once, within a day. kiwi-server need not be on the desktop. A new code: the desktop's page, its
 menu, *Enrolment code*.
 
-**Or from a controller:**
+**Or from a controller** that is joined to the control node (`install` and `invite` get the enrolment there;
+elsewhere they say that it has to join first):
 
 ```bash
 kiwi-server client add fleet.yaml desk --vpn
@@ -731,8 +734,8 @@ kiwi-server client install fleet.yaml desk --here
 `--vpn` puts it on the VPN (`--group` its group; `--full` makes it a full tunnel: everything
 through the VPN, not only the network). With a control node, `client add` adds it there and
 prints its enrolment code, once (`--porcelain`: as JSON). `client invite --code` prints the enrolment code
-instead of the command. `install --here` puts the machine agent on the computer you run it on
-(`sudo` asks for your password); `--ssh USER@ADDRESS` puts it on another one.
+instead of the command. `install --here` enrols the computer you run it on and puts the machine
+agent on it (`sudo` asks for your password); `--ssh USER@ADDRESS` does it on another one.
 `client invite fleet.yaml NAME` prints the one-time enrolment command, as the control page shows
 it. `client list` shows the desktops with their last report. `client remove` takes a desktop out
 of the fleet file and off the VPN.

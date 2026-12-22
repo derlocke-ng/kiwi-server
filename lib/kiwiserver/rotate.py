@@ -304,9 +304,17 @@ def kept(fleet, ms):
     module.setting]). An admin password is changed in the app itself; the others have no step yet."""
     if not fleet.has_seed():
         return [], []
-    stay = sorted({"%s.%s" % (m, x.key) for _h, m, x in generated(fleet, ms) if not getattr(x, "rotate", "")})
+    stay = sorted({"%s.%s" % (m, x.key) for _h, m, x in generated(fleet, ms) if not getattr(x, "rotate", "")}
+                  | {"%s.%s" % (m, x.key) for _h, m, x, _e in generated_each(fleet, ms)})
     return ([x.split(".")[0] for x in stay if x.endswith(".admin_password")],
             [x for x in stay if not x.endswith(".admin_password")])
+
+
+def generated_each(fleet, ms):
+    """[(hostname, module, setting, entry)]: the generated secrets that are one for each entry of another setting (a game
+    server's password). The people who use them have them: they keep their value at a new seed."""
+    return [(h.hostname, m, s, entry) for h in fleet.hosts.values() for m in h.modules for s in ms.get(m).settings
+            if s.generate_each and not s.generate_hash_of for entry in ((h.role_settings_raw or {}).get(m) or {}).get(s.generate_each) or []]
 
 
 def seed_pending(fleet, state=None):
@@ -314,41 +322,93 @@ def seed_pending(fleet, state=None):
     return [n for n in fleet.hosts if n not in seed["done"]] if seed else []
 
 
+def seed_desktops(pins, desktops):
+    """The desktops for which a LUKS password or the key of their answers from before a new seed is still kept
+    (secrets/pins.json): each takes the new ones while it is on, nobody has to do anything (docs/design/rotate-seed.md)."""
+    had = {k.split("/")[2] for k in pins if k.startswith(".old-key/desktop/")} | {k.split("/")[0] for k in pins if k.split("/")[1:2] == ["client-disk"]}
+    return [n for n in desktops if n in had]
+
+
+def _kept(fleet, ms):
+    """{pin: value}: what derives from the seed and lives where a machine's new files do not change it, or with somebody
+    who is not here now (docs/design/rotate-seed.md lists each with what happens to it)."""
+    from . import clientagent, machineagent, onion
+    out = {}
+    for hostname, module, s in generated(fleet, ms):
+        # all but the ones a restart alone changes: one that is changed where it lives keeps its value until that has
+        # worked on its machine (in_place)
+        if getattr(s, "rotate", "") != "restart":
+            out["%s/%s/%s" % (hostname, module, s.key)] = fleet.derive_secret(hostname, module, s.key)
+    for hostname, module, s, entry in generated_each(fleet, ms):
+        out["%s/%s/%s/%s" % (hostname, module, s.key, entry)] = fleet.derive_secret(hostname, module, s.key, entry)
+    was = fleet.seed_id()
+    for h in fleet.hosts.values():
+        out[".old-key/machine/%s/%s" % (h.hostname, was)] = machineagent.key(fleet, h)
+        for _dev, at, _fmt, _enc in config.mounts_of(h.cfg):        # what opens the LUKS of its data disks
+            out["%s/disk/%s" % (h.hostname, at)] = fleet.derive_secret(h.hostname, "disk", at)
+        vip = str(((h.role_settings_raw or {}).get("vip") or {}).get("address") or "").split("/")[0]
+        if vip:             # two machines share it: with two passwords both would hold the virtual IP
+            out["%s/vip/password" % vip] = fleet.derive_secret(vip, "vip", "password")
+        out.update(onion.kept(fleet, h))
+    out["box/salt"] = fleet.derive_secret("box", "salt")
+    for name, block in clientagent.names(fleet).items():
+        out[".old-key/desktop/%s/%s" % (name, was)] = clientagent.answers_key(fleet, name)
+        if clientagent.disk_by_network(block):
+            out.update(clientagent.disk_kept(fleet, name))
+    return out
+
+
 def seed_begin(fleet, ms, why=""):
-    """A new seed. Before: what does not follow it is pinned to the value it has. The old
-    seed stays beside it (.old) until every machine has changed, as a way back."""
+    """A new seed. Before: what does not follow it is pinned to the value it has (_kept). The old seed stays beside it (.old)
+    until every machine has changed, as a way back. Cut off anywhere, the next call goes on: with the pins alone and with
+    the rotation noted nothing has changed yet; the seed changes in one step; the desktops' next LUKS passwords after it."""
+    from . import auditchain, clientagent
     from kiwimodules.machine import seed_id
     state = load(fleet)
-    if state.get("seed"):
-        return state
-    _put_back(fleet.resolve_path("secrets/seed"))
+    begun = state.get("seed")
     if not fleet.has_seed():
         raise KiwiError("this network has no seed: no secret of it is generated")
-    pins = fleet.pins()
-    for hostname, module, s in generated(fleet, ms):
-        key = "%s/%s/%s" % (hostname, module, s.key)
-        if getattr(s, "rotate", "") == "restart":
-            pins.pop(key, None)         # pinned by an older release that could not change it yet
-        # all but the ones a restart alone changes: one that is changed where it lives keeps
-        # its value until that has worked on its machine (in_place)
-        if getattr(s, "rotate", "") != "restart" and key not in pins:
-            pins[key] = fleet.derive_secret(hostname, module, s.key)
-    util.write_text(fleet.resolve_path(PINS), json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)
     path = fleet.resolve_path("secrets/seed")
-    old = util.read_bytes(path)
-    was = seed_id(old)
-    util.write_bytes(path + OLD, old, 0o600)
-    util.write_bytes(path, os.urandom(32), 0o600)       # at no moment none: the next command would make one
-    state["seed"] = {"started": time.strftime("%Y-%m-%dT%H:%M:%S"), "why": why, "from": was, "done": []}
-    _save(fleet, state)
+    if not begun or fleet.seed_id() == begun["from"]:
+        old = util.read_bytes(path)
+        kept, signed = _kept(fleet, ms), auditchain.key_of(old).hex()
+        follow = ["%s/%s/%s" % (h, m, s.key) for h, m, s in generated(fleet, ms) if getattr(s, "rotate", "") == "restart"]
+
+        def keep(pins):
+            for k in follow:
+                pins.pop(k, None)           # pinned by an older release that could not change it yet
+            for k, v in kept.items():
+                pins.setdefault(k, v)
+            log = [k for k in pins if k.startswith(".audit/")]
+            if signed not in [pins[k] for k in log]:
+                pins[".audit/%03d" % len(log)] = signed     # what the audit log's lines until now are signed with
+        fleet.change_pins(keep)
+        if not begun:
+            was = seed_id(old)
+            state["seed"] = {"started": time.strftime("%Y-%m-%dT%H:%M:%S"), "why": why, "from": was, "done": []}
+            _save(fleet, state)
+        util.write_bytes(path + OLD, old, 0o600)
+        util.write_bytes(path, os.urandom(32), 0o600)       # at no moment none: the next command would make one
+    now = fleet.seed_id()
+
+    def desktops(pins):             # each its next LUKS password, from the new seed: the step and the seed it is of in one
+        if pins.get(".luks/seed") != now:
+            for k in [k for k in pins if k.startswith(".enrol/")]:      # an enrolment that is not through yet starts anew
+                del pins[k]
+            for name, block in clientagent.names(fleet).items():
+                if clientagent.disk_by_network(block):
+                    pins[".luks/desktop/%s" % name] = str(clientagent.disk_step(fleet, name) + 1)
+            pins[".luks/seed"] = now
+    fleet.change_pins(desktops)
     return state
 
 
-def in_place(fleet, h, tgt, roles, ms, say=util.say, run=None):
+def in_place(fleet, h, tgt, roles, ms, say=util.say, run=None, keep=lambda: None):
     """This machine's pinned secrets whose module says how they are changed where they live
     (`rotate: {in, run}`): the new value is set there, then the pin goes and the next apply
     brings the files. One that does not work keeps its pin, so nothing breaks; the next run
-    tries again (the command sets the same value)."""
+    tries again (the command sets the same value). `keep` writes the open secret store to the disk: a power cut after it
+    brings no old value back beside the new one in the database."""
     from kiwimodules import modules as modmod
     from kiwimodules.machine import derive_secret
     run = run or remote.run
@@ -373,16 +433,33 @@ def in_place(fleet, h, tgt, roles, ms, say=util.say, run=None):
         except KiwiError as e:
             say("%s: %s.%s keeps its value (changing it did not work: %s)" % (h.name, module, s.key, str(e)[-160:]))
             continue
-        del pins[key]
-        util.write_text(fleet.resolve_path(PINS), json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)
+        fleet.change_pins(lambda p, key=key: p.pop(key, None))
+        keep()
         changed.append("%s.%s" % (module, s.key))
         say("%s: %s.%s is changed where it lives" % (h.name, module, s.key))
     return changed
 
 
-def seed(fleet, ms, apply, names=(), waive=(), why="", say=util.say, before=None):
+def seed_kept_words(fleet):
+    """What is left when every machine runs with a new seed, said once at the end: [line]."""
+    from . import clientagent, onion
+    out = []
+    desks = seed_desktops(fleet.pins(), clientagent.names(fleet))
+    if desks:
+        out.append("the desktops take their new LUKS passwords while they are on: %s" % ", ".join(desks))
+    if any(onion.services_raw(h) for h in fleet.hosts.values()):
+        out.append("onion services keep their addresses and client keys; a new one: kiwi-server onion <network> SERVICE.MACHINE "
+                   "--new-address")
+    if any(config.mounts_of(h.cfg) for h in fleet.hosts.values()):
+        out.append("the LUKS keys of the machines' data disks stay as they are")
+    out.append("install media and network backups made before this have the secrets from before: make new ones")
+    return out
+
+
+def seed(fleet, ms, apply, names=(), waive=(), why="", say=util.say, before=None, keep=lambda: None):
     """The machines take the new seed: `apply(name)` is an apply of that machine, 0 when it
-    worked; `before(name)` runs ahead of it. Returns the machines that still wait."""
+    worked; `before(name)` runs ahead of it; `keep` writes the open secret store to the disk, first of all before
+    a machine or desktop hears of the new seed. Returns the machines that still wait."""
     state = seed_begin(fleet, ms, why)
     for n in list(names) + list(waive):
         if n not in fleet.hosts:
@@ -392,6 +469,7 @@ def seed(fleet, ms, apply, names=(), waive=(), why="", say=util.say, before=None
             state["seed"]["done"].append(n)
             say("%s: skipped (its next apply brings the new service secrets)" % n)
     _save(fleet, state)
+    keep()
     todo = [n for n in (names or seed_pending(fleet, state)) if n not in state["seed"]["done"]]
     me = os.environ.get("KIWI_CONTROL_HOST")        # this node last: its apply may restart what runs this
     for n in [x for x in todo if x != me] + [x for x in todo if x == me]:
@@ -402,6 +480,7 @@ def seed(fleet, ms, apply, names=(), waive=(), why="", say=util.say, before=None
             continue
         state["seed"]["done"].append(n)
         _save(fleet, state)
+        keep()
         say("%s: runs with the new service secrets" % n)
     left = seed_pending(fleet, state)
     if left:
@@ -415,7 +494,10 @@ def seed(fleet, ms, apply, names=(), waive=(), why="", say=util.say, before=None
         state["last"]["seed_from"] = state["seed"]["from"]
         state["seed"] = None
         _save(fleet, state)
+        keep()
         say("every machine runs with the new service secrets; the old seed is gone")
+        for line in seed_kept_words(fleet):
+            say(line)
     return left
 
 
@@ -584,6 +666,7 @@ def overview(fleet):
     """What Rotate keys shows without a control node, from the network's folder (the control node's own, with who each
     step waits for: Control.rotation): the machines still on old keys, when each was last done, the CA and the masters
     whose VPN server the network keeps (secrets/wg-easy/MASTER.json)."""
+    from . import clientagent
     state = load(fleet)
     last = state.get("last") or {}
     named = sorted({str(r) for h in fleet.hosts.values() for r in (h.cfg.get("unlock") or {}).get("rings") or []} - {"operator"})
@@ -600,7 +683,7 @@ def overview(fleet):
             e = (state.get("wireguard") or {}).get(m) or {}
             masters.append({"name": m, "begun": e.get("begun"), "switched": e.get("switched"), "last": last.get("wireguard:" + m)})
     return {"pending": pending(fleet, state), "last": last.get("ssh"), "seed_pending": seed_pending(fleet, state),
-            "seed_last": last.get("seed"),
+            "seed_last": last.get("seed"), "seed_desktops": seed_desktops(fleet.pins(), clientagent.names(fleet)),
             "rings": [{"name": r, "pending": ring_pending(fleet, r, state), "under_way": bool((state.get("rings") or {}).get(r)),
                        "last": last.get("ring:" + r)} for r in named],
             "ca": ca, "wireguard": masters}
@@ -1037,6 +1120,7 @@ def waits_words(waits):
 def plan(fleet, control_ways=(), ms=None):
     """[(what, state, how)]: what a computer that managed this network could read, and how
     each is replaced."""
+    from . import clientagent, onion
     state = load(fleet)
     last = state.get("last") or {}
     rows = []
@@ -1061,6 +1145,14 @@ def plan(fleet, control_ways=(), ms=None):
                 else "rotated %s" % last["seed"][:10] if last.get("seed") else "never rotated")
         if follow:
             rows.append(("Service secrets (%d kinds)" % len(follow), when, "rotate seed"))
+        desks = seed_desktops(fleet.pins(), clientagent.names(fleet))
+        if desks:
+            rows.append(("LUKS passwords of the desktops", "from before the rotation: %s" % ", ".join(desks),
+                         "each desktop takes the new ones while it is on"))
+        if any(config.mounts_of(h.cfg) for h in fleet.hosts.values()):
+            rows.append(("LUKS keys of the machines' data disks", "kept as they are", "not built yet"))
+        if any(onion.services_raw(h) for h in fleet.hosts.values()):
+            rows.append(("Onion addresses and client keys", "kept as they are", "onion <network> SERVICE.MACHINE --new-address"))
         admin, rest = kept(fleet, ms)
         if admin:
             rows.append(("Admin logins of the apps (%d)" % len(admin), "kept as they are",
@@ -1081,8 +1173,12 @@ def plan(fleet, control_ways=(), ms=None):
                 "rotated %s" % last["wireguard:" + m][:10] if last.get("wireguard:" + m) else "never rotated")
         rows.append(("The WireGuard key of the master %s" % m, when, "rotate wireguard %s" % m))
     from . import unlock as unlockmod
+
+    def resolved(h):            # (done before; a machine whose settings do not resolve yet serves nothing)
+        if "tang" in (h.modules or []) and "tang" not in (h.module_settings or {}):
+            raise KiwiError("%s: its settings do not resolve yet" % h.name)
     try:
-        served = sorted(r for r, (srv, _p) in unlockmod.ring_servers(fleet, lambda x: None).items()
+        served = sorted(r for r, (srv, _p) in unlockmod.ring_servers(fleet, resolved).items()
                         if not isinstance(srv, unlockmod.OperatorRing))
     except KiwiError:
         served = []

@@ -267,7 +267,7 @@ class LinkedNetworksPageWordsTest(StoreBase):
     def test_what_is_wrong_is_said_without_the_files_path_or_a_command(self):
         self.network()
         body = self.page("/federation/card", {"card": "something else", "csrf": self.csrf()})[1]
-        self.assertIn("not a link file", body)
+        self.assertIn("Not a link file", body)
         self.assertNotIn("kiwi-server link", body)
         self.linked()
         body = self.page("/federation", {"csrf": self.csrf(), "share.kiwi2": "", "from.kiwi2": "10.99.0.0/24"})[1]
@@ -657,7 +657,7 @@ class RemoveAgainTest(StoreBase):
         csrf = re.search(r'name="csrf" value="([^"]+)"', self.page("/devices")[1]).group(1)
         status, body, _c = self.page("/devices/remove", {"csrf": csrf, "name": "lost-phone"})
         self.assertEqual(status, 200, body)
-        self.assertIn('<p class="banner bad">%s</p>' % htmlmod.escape(words), body)
+        self.assertIn('<p class="banner bad" role="alert">%s</p>' % htmlmod.escape(words), body)
         self.assertRegex(body, r'<form class="inline" method="post" action="/devices/remove"><input type="hidden" name="csrf" '
                                r'value="[^"]+"><input type="hidden" name="name" value="lost-phone"><button class="primary">'
                                r'Remove again</button></form>')

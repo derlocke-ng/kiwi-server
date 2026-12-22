@@ -845,7 +845,7 @@ class Form:
             only = False
         for s in sections:
             page, any_group = self.stack.get_child_by_name(s.ks_name), s.ks_name in self.todo      # (not built: not hidden)
-            if s.ks_name == "parts":        # "Add or remove…": there when the machine has a list of its own, as on
+            if s.ks_name == "parts":        # "Add or remove": there when the machine has a list of its own, as on
                 s.set_visible(not only or own_parts)    # the page; its groups are its own search's to show and hide
                 continue
             for g in [x for x in below(page) if isinstance(x, Adw.PreferencesGroup)]:
@@ -7488,19 +7488,6 @@ class ComputerJoinDialog(Adw.Dialog):
         return False
 
 
-def in_plain_words(text):
-    """What a problem line means and what to do, before the technical words."""
-    low = text.lower()
-    for key, plain in (
-            ("unreachable", "Unreachable. Is it powered on and online, and is this controller on your VPN?"),
-            ("waiting for unlock", "Its disk is encrypted and waits to be unlocked after a reboot."),
-            ("waiting for a reboot", "It installed OS updates and reboots by itself in its maintenance window. Nothing to do."),
-            ("not running", "A container on it stopped. Apply usually brings it back.")):
-        if key in low:
-            return "%s  (%s)" % (plain, text)
-    return text
-
-
 def likely_folder():
     """A folder something already syncs on this computer, with kiwi in it."""
     for base in ("~/Nextcloud", "~/Syncthing", "~/Sync", "~/Dropbox"):
@@ -9437,6 +9424,7 @@ class Window(Adw.ApplicationWindow):
             gone = [p for p in live.get("problems") or [] if p.get("key") == key and p.get("level") == "warn"]
             live["problems"] = [p for p in live["problems"] if p not in gone]
             live.setdefault("notes", []).extend("muted: " + p["text"] for p in gone)
+            live.setdefault("details", []).extend(uimod.muted(p) for p in gone)
             levels = {p.get("level") for p in live["problems"]}
             live["state"] = "bad" if "bad" in levels else "warn" if "warn" in levels else "ok"
         self.mark_dirty()
@@ -9463,8 +9451,8 @@ class Window(Adw.ApplicationWindow):
     def attention_group(self, items, with_host):
         g = Adw.PreferencesGroup(title="Problems")
         for host, level, raw in items:
-            text = in_plain_words(raw)
             p = self.problem(host, raw)
+            text = uimod.in_words(p, "app") if p else raw
             hint = p.get("hint") or ""
             # the whole of it, and what to do on a line of its own (text from the machines: no markup)
             row = Adw.ActionRow(use_markup=False, title=host if with_host else text, title_lines=3, subtitle_lines=0,
@@ -9534,6 +9522,7 @@ class Window(Adw.ApplicationWindow):
         for label, tip, then, style in (
                 ("Check now", "A status check of the ticked machines", self.poll, None),
                 ("Preview", "Shows what Apply would change on the ticked machines. Changes nothing.", self.preview_ticked, None),
+                ("Reboot", "The ticked machines restart one after the other", self.reboot_ticked, None),
                 ("Apply", "Sets the ticked machines up the way the settings say now", self.apply_ticked, None)):
             b = Gtk.Button(label=label, tooltip_text=tip, css_classes=[style] if style else [])
             b.connect("clicked", lambda _b, then=then: then())
@@ -10419,7 +10408,7 @@ class Window(Adw.ApplicationWindow):
         said = [x for x in ("%d machine%s" % (n, "" if n == 1 else "s") if n else "",
                             "%d desktop%s" % (d, "" if d == 1 else "s") if d else "") if x]
         self.m_bar_label.set_label(" and ".join(said) + " ticked:" if said else
-                                   "Tick machines to check, preview or apply several at once, desktops to update them:")
+                                   "Tick machines to check, preview, reboot or apply several at once, desktops to update them:")
         self.m_bar_label.set_css_classes(["heading"] if said else ["dim-label"])
         for b in self.m_bar_buttons:
             b.set_sensitive(bool(n))
@@ -10453,6 +10442,12 @@ class Window(Adw.ApplicationWindow):
         dlg.connect("response", lambda _d, r: r == "update" and self.spawn(
             ["apply", self.doc.path, "--update", "--careful", "--reboot"] + names, "Updating %s…" % ", ".join(names)))
         dlg.present(self)
+
+    def reboot_ticked(self):
+        """The ticked machines restarted one after the other (power.several's question), on the control node where there is one."""
+        names = sorted(self.ticked)
+        if names and self.ensure_saved():
+            self.power_ask(names, "restart", "Reboot")
 
     def apply_ticked(self):
         names = sorted(self.ticked)
@@ -10775,7 +10770,7 @@ class Window(Adw.ApplicationWindow):
                 b.set_title(h)
                 parts.append(b)
         if len(parts) == 1 and self.doc.hosts():
-            parts.append(caption("No machine is backed up yet: a machine backs up when it has the app Backup client "
+            parts.append(caption("No backups yet: a machine backs up when it has the app Backup client "
                                  "and another one has the app Backup server." if self.live else "Asking the machines…"))
             parts[-1].set_wrap(True)
             parts[-1].set_ellipsize(0)
@@ -10903,18 +10898,18 @@ class Window(Adw.ApplicationWindow):
                 said = (err.strip().replace("error: ", "").splitlines() or ["the control node did not answer"])[-1]
                 if told(err, said, "not-joined", "join it first"):
                     said = ""               # no control node: the names this copy's secret store opens with
-                invites, admins, spare = [], None, None
+                rc, out, _err = run_cli(self.cli, ["control", "spare", path, "--porcelain"], timeout=120)
+                try:                        # (also while the control node does not answer: its spare is asked then)
+                    spare = json.loads(out) if rc == 0 else None
+                except ValueError:
+                    spare = None
+                invites, admins = [], None
                 if rows is not None:
                     rc, out, _err = run_cli(self.cli, ["control", "admins", path, "--porcelain"], timeout=120)
                     try:
                         admins = json.loads(out).get("admins") if rc == 0 else None
                     except (ValueError, AttributeError):
                         admins = None
-                    rc, out, _err = run_cli(self.cli, ["control", "spare", path, "--porcelain"], timeout=120)
-                    try:
-                        spare = json.loads(out) if rc == 0 else None
-                    except ValueError:
-                        spare = None
                     rc, out, _err = run_cli(self.cli, ["control", "invites", path, "--porcelain"], timeout=120)
                     try:
                         invites = (json.loads(out).get("invites") or []) if rc == 0 else []
@@ -11348,7 +11343,8 @@ class Window(Adw.ApplicationWindow):
             "luks": lambda: self.show_luks(host),
             "ack": lambda: self.spawn(["control", "ack", path, rest], "Telling the control node…"),
             "protect": self.protect, "connect": self.connect_dialog, "store": self.toggle_store,
-            "add-controller": self.move_dialog, "invites": lambda: InvitesDialog(self).present(self),
+            "add-controller": self.move_dialog,
+            "invites": lambda: self.select_scope(":controllers"),       # (they are a group there)
             "folder": lambda: FolderDialog(self).present(self), "control-setup": lambda: ControlSetupDialog(self).present(self),
             "sync": lambda: self.sync(True), "diff": lambda: self.activate_action("win.diff", None),
             "store-dialog": lambda: LockDialog(self).present(self),
@@ -11393,6 +11389,11 @@ class Window(Adw.ApplicationWindow):
                                            setattr(self, "_controllers_asked", False)),
             "spare-set": lambda typed: (self.spawn(["control", "spare", path, str((typed or {}).get("machine") or "") or "off"],
                                                    "Setting the spare control node…"), setattr(self, "_controllers_asked", False)),
+            "spare-gone": lambda: (self.spawn(["control", "spare", path, "--gone"], "Starting automatic jobs…"),
+                                   setattr(self, "_controllers_asked", False)),
+            "spare-take": lambda typed: (self.spawn(["control", "take-over", path], "The spare control node takes over…",
+                                                    secret=str((typed or {}).get("password") or "")),
+                                         setattr(self, "_controllers_asked", False)),
             "admins-login": lambda: self.spawn(["accounts", path, "connect", (getattr(self, "_admins", None) or ("", {}))[1].get("control_host") or "",
                                                 "control-page"], "Turning on account login…"),
             "desk-luks-new": lambda: self.spawn(["rotate", path, "luks", host], "Giving a new LUKS password to %s…" % host),
@@ -11425,7 +11426,7 @@ class Window(Adw.ApplicationWindow):
                                             "%s backs up to %s from now on…" % (host, rest.split(":")[0])),
             "prune": lambda: self.spawn(["prune", path, host], "Pruning %s…" % host),
             "ticked": lambda: {"status": self.poll, "plan": self.preview_ticked, "apply": self.apply_ticked,
-                               "update": self.update_ticked,
+                               "update": self.update_ticked, "reboot": self.reboot_ticked,
                                "desk-update": lambda: self.desk_order(sorted(self.ticked_desks), "update"),
                                "desk-restart": lambda: self.desk_order(sorted(self.ticked_desks), "restart"),
                                "desk-profile": lambda: self.desk_order(sorted(self.ticked_desks), "profile")}[rest]()}
@@ -12096,7 +12097,8 @@ class Window(Adw.ApplicationWindow):
         picture = self.picture()
         if picture:
             linked = Adw.PreferencesGroup(title="Network map", description="Every machine holds a link to the master. "
-                                          "A green line: the machine answers; a grey, broken one: it does not. Dashed: over "
+                                          "A green line: the machine answers; a grey, broken one: it does not, or is not "
+                                          "installed. Dashed: over "
                                           "the Internet, from another site. Violet dots: what a linked network may reach here; "
                                           "in violet below it, what it opens to you. Point at one to see its lines.")
             linked.add(Gtk.Frame(child=picture, css_classes=["card", "ks-picture"]))
@@ -12299,18 +12301,8 @@ class Window(Adw.ApplicationWindow):
         self.host_columns["overview"].show(parts)
 
     def stops_group(self, name):
-        """What this machine's stop does to its parts (`kiwi-server parts`): one sentence, and one per part."""
-        row_of = self.status.get(name) or {}
-        g = Adw.PreferencesGroup(title="Runbook", description=row_of.get("stops") or "")
-        for r in row_of.get("runbook") or []:       # what happens in which case, as the runbook says
-            g.add(plain_row(r.get("sentence") or "", "The runbook: defaults.runbook in the fleet file"))
-        each = Adw.ExpanderRow(title="Each app", subtitle="Changed in the fleet file: defaults.parts (need)")
-        for r in row_of.get("parts_table") or []:
-            line = Adw.ActionRow(title=r.get("part") or "", subtitle=(r.get("sentence") or "").split(": ", 1)[-1])
-            line.set_subtitle_lines(3)
-            each.add_row(line)
-        g.add(each)
-        return g
+        """What this machine's stop does to its parts and what is done in which case, as the page has it."""
+        return self.ui_draw([uimod.group("Runbook", uimod.runbook_rows(name, self.status.get(name) or {}))], {})[0]
 
     def move_group(self, name):
         """A part of this machine to another machine (`kiwi-server move`), and the parts another machine
@@ -12427,8 +12419,12 @@ class Window(Adw.ApplicationWindow):
         dlg.present(self)
 
     def power_ask(self, name, act, label):
+        """`name`: a machine, or several to restart one after the other."""
+        names = [name] if isinstance(name, str) else list(name)
+        what = names[0] if len(names) == 1 else "%d machines" % len(names)
+
         def work():
-            rc, out, err = run_cli(self.cli, ["power", self.doc.path, name, act, "--porcelain"])
+            rc, out, err = run_cli(self.cli, ["power", self.doc.path] + names + [act, "--porcelain"])
             try:
                 words = json.loads(out)["what"] if rc == 0 else None
             except (ValueError, KeyError):
@@ -12439,13 +12435,14 @@ class Window(Adw.ApplicationWindow):
             if words is None:
                 self.alert("Not possible", (err or "no answer").strip().replace("error: ", ""))
                 return False
-            dlg = Adw.AlertDialog(heading="%s %s?" % (label, name), body=" ".join(words))
+            dlg = Adw.AlertDialog(heading="%s %s?" % (label, what), body=" ".join(words))
             dlg.add_response("cancel", "Cancel")
             dlg.add_response("go", label)
             dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
             dlg.set_close_response("cancel")
             dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
-                ["power", self.doc.path, name, act, "--yes"], "%s %s…" % ("Rebooting" if act == "restart" else "Powering off", name)))
+                ["power", self.doc.path] + names + [act, "--yes"],
+                "%s %s…" % ("Rebooting" if act == "restart" else "Powering off", ", ".join(names))))
             dlg.present(self)
             return False
         threading.Thread(target=work, daemon=True).start()
@@ -13054,7 +13051,7 @@ class Window(Adw.ApplicationWindow):
             self.live = {}
         elif live:
             now = time.time()
-            before = {(h, p["text"]) for h, a in self.live.items() for p in a.get("problems") or []}
+            before = {(h, p["text"]): p for h, a in self.live.items() for p in a.get("problems") or []}
             self.live = {h["host"]: h for h in live["hosts"]}
             self.emergencies = live.get("emergencies") or []       # from the control node's look (Control.emergencies)
             self.silent = live.get("silent") or []                 # its services that do not answer (Home: Services down)
@@ -13062,11 +13059,11 @@ class Window(Adw.ApplicationWindow):
                 for h, a in self.live.items():
                     for p in a.get("problems") or []:
                         if (h, p["text"]) not in before:
-                            self.remember("%s: %s" % (h, in_plain_words(p["text"])), p.get("level") or "warn", p.get("hint") or "")
+                            self.remember("%s: %s" % (h, uimod.in_words(p, "app")), p.get("level") or "warn", p.get("hint") or "")
                 now_seen = {(h, p["text"]) for h, a in self.live.items() for p in a.get("problems") or []}
-                for h, text in sorted(before - now_seen):
+                for h, text in sorted(set(before) - now_seen):
                     if h in self.live:
-                        self.remember("%s: OK again: %s" % (h, in_plain_words(text)), "ok")
+                        self.remember("%s: OK again: %s" % (h, uimod.problem_words(before[h, text], "app")[0]), "ok")
             self.last_seen.update({h: now for h, a in self.live.items() if a["ok"]})
             self.checked = now
         self.update_rows()

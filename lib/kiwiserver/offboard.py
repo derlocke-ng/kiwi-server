@@ -6,7 +6,8 @@ What they could know is worked out, not asked. A controller holds the network's 
 audit log says which LUKS passwords and logins were shown to somebody without one. What only a person can change (an app's
 own admin password, the hosting provider's token) is listed, with its Done.
 
-The state is offboard.json in the control node's folder: names, steps and times, no secret. A restart goes on where it was."""
+The state is offboard.json in the control node's folder: names, steps and times, no secret. A restart goes on where it was,
+and so does the spare control node that took over: the file goes there too. The one that was replaced does nothing more."""
 import contextlib
 import json
 import os
@@ -313,11 +314,24 @@ class Offboarding:
         if user == "account:" + name or self.c.person_of(user) == name:
             raise KiwiError("This is you: another admin offboards %s." % name)
 
+    def _held(self, asked=False):
+        """Why this machine goes on with nothing: another one is the control node now, or may be (charge.py); "" when it does.
+        `asked`: a person's click here, which counts as any job a person starts does: also while nobody confirms this
+        control node, never once another one took over."""
+        return self.c.charge.holds() if not asked or self.c.charge.over is not None else ""
+
+    def _in_charge(self):
+        """A person's word is taken here, or KiwiError: the record of a control node that was replaced counts nowhere."""
+        why = self._held(asked=True)
+        if why:
+            raise util.NamedError("not-in-charge", why)
+
     # ---- doing it -------------------------------------------------------------------------
     def begin(self, name, chosen, user="admin"):
         """Ends the person's access now, and keeps what is to be rotated (`chosen`: the steps' keys) for tick. From the
         record's write on their controllers and their account are refused here (Control.barred) and their logins are
         over; the keys leave the store and the accounts disable them with the next tick (soon)."""
+        self._in_charge()
         v = self.view(name)
         name = v["name"]
         if v["record"]:
@@ -370,12 +384,12 @@ class Offboarding:
                                  if os.path.isfile(os.path.join(self.c.fleet_dir, "secrets", "luks", "%s.renew" % h))]
             self._write(rec)
 
-    def cut(self):
+    def cut(self, asked=False):
         """The VPN devices that wait for their removal, taken off the masters' VPN servers once more (Control.device_cut).
         With every look of the control node's loop: the device stays in the VPN server's own file until it is removed
         from the network's data, and the server loads that file again when it changes or starts anew, which puts the key
         back. Takes no lock, so no job is waited for. Each step says what the last cut found (`cut`)."""
-        if self.c.locked():
+        if self.c.locked() or self._held(asked):
             return
         for rec in self.under_way():
             for s in [s for s in rec["steps"] if s["key"].startswith("device:") and s["state"] in ("waiting", "failed")]:
@@ -393,23 +407,26 @@ class Offboarding:
 
     def _soon(self):
         try:
-            self.tick()
+            self.tick(asked=True)
         except Exception as e:      # noqa: BLE001 -- said; the control node's loop takes it up again
             util.warn("control: the offboarding under way: %s" % e)
 
-    def tick(self, wait=True):
+    def tick(self, wait=True, asked=False):
         """One look: what is left of each one's access removed, the job that runs asked for its end, the next one started,
         one rotation at a time over all of them. Called by the control node's loop (`wait` False: another tick is at
-        work, its next look does it) and after a person's word; the ids of the jobs started."""
+        work, its next look does it) and after a person's word (`asked`); the ids of the jobs started. Only on the machine
+        that is the control node now (_held): the spare that took over goes on with it, the one before does not."""
         started = []
-        if self.c.locked() or not self.c.offboard_work.acquire(blocking=wait):
+        if self.c.locked() or self._held(asked) or not self.c.offboard_work.acquire(blocking=wait):
             return started
         try:
             for rec in self.under_way():
                 self._snapshot(rec["name"])
             for rec in self.under_way():
-                self._access(rec)
+                self._access(rec, asked)
                 self._looked(rec["name"])
+            if self._held(asked):       # (a removal may have waited for a long job: another machine took over meanwhile)
+                return started
             busy = any(s["state"] == "running" for rec in self.under_way() for s in rec["steps"])
             for rec in self.under_way():
                 jid = None if busy else self._start(rec["name"])
@@ -430,11 +447,11 @@ class Offboarding:
                 s.update(change)
                 self._write(rec)
 
-    def _access(self, rec):
+    def _access(self, rec, asked=False):
         """The account, the controllers and their VPN devices; each on its own, so that one that fails holds up no other.
         Outside the record's lock: a controller's key leaves the store after the job that runs. A VPN device is taken
         off the masters' VPN servers before anything waits, and again with every look of the loop (cut)."""
-        self.cut()
+        self.cut(asked)
         for s in [s for s in rec["steps"] if s["state"] == "waiting" and s["key"].partition(":")[0] in ACCESS]:
             kind, _c, what = s["key"].partition(":")
             try:
@@ -584,6 +601,7 @@ class Offboarding:
         """A person's word on one line: `retry` or `skip` a step that failed or waits, `done` for what only a person changes.
         Never the person's own (what is left of their access may still reach this)."""
         name = str(name or "").strip().lower()
+        self._in_charge()
         self._not_oneself(name, user)
         if self._barred_self(user):
             raise KiwiError("You are being offboarded yourself.")

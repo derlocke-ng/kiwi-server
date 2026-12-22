@@ -380,6 +380,8 @@ class Api:
             time.sleep(wait)                # too many ask at this moment: it knows us all the same
         if code == 429:
             raise util.NamedError("control-node-silent", "the control node at %s is busy: try again in a moment" % self.u.netloc)
+        if code == 421:
+            raise util.NamedError("not-in-charge", "the machine at %s is not the control node now" % self.u.netloc)
         if code != 200 or "challenge" not in out:
             raise util.NamedError("unknown-controller", "the control node does not know a controller called %s (not accepted yet, "
                                   "or removed)" % name)
@@ -471,16 +473,39 @@ def api_for(fleet_dir, key=None, timeout=None):
         api.login(r["name"], key, os.path.join(fleet_dir, "control"))
     except KiwiError as e:
         # a computer at home that is not on the VPN: the name does not open, the machine's address at
-        # home does. Its certificate is still checked against the fleet's CA, for the same name
-        home = None if r.get("address") or not util.named(e, "control-node-silent", "does not answer") \
-            else home_address(fleet_dir)
-        if not home:
+        # home does. Its certificate is still checked against the fleet's CA, for the same name. The spare control node may
+        # have taken over, and the name leads there only once the masters are applied (control-twice.md)
+        if not (util.named(e, "control-node-silent", "does not answer") or util.named(e, "not-in-charge", "is not the control node now")):
             raise
-        api = Api(r["url"], ca if os.path.isfile(ca) else None, home)
-        api.timeout = timeout or api.timeout
-        api.login(r["name"], key, os.path.join(fleet_dir, "control"))
-        util.note("the control node answers at its LAN address (%s): this controller is not on the VPN" % home)
+        for address in elsewhere(fleet_dir):
+            api = Api(r["url"], ca if os.path.isfile(ca) else None, address)
+            try:
+                status, said = api.call("GET", "/api/charge", timeout=8)        # (a machine that is off costs seconds)
+                if address == r.get("address") or status != 200 or said.get("role") != "acting":
+                    continue
+                api.timeout = timeout or api.timeout
+                api.login(r["name"], key, os.path.join(fleet_dir, "control"))
+            except KiwiError:
+                continue
+            if util.named(e, "control-node-silent", "does not answer") and address == home_address(fleet_dir):
+                util.note("the control node answers at its LAN address (%s): this controller is not on the VPN" % address)
+            else:
+                util.note("the control node answers at %s: its name does not lead there" % address)
+            return api, key
+        raise
     return api, key
+
+
+def elsewhere(fleet_dir):
+    """Where the control node may answer besides its name: at its machine's addresses, then at its spare's. [] when the
+    network file here cannot be read."""
+    from . import config, machineagent, spare
+    try:
+        fleet = config.Fleet.load(next(p for p in (os.path.join(fleet_dir, f) for f in ("fleet.yaml", "fleet.yml")) if os.path.isfile(p)))
+        out = [a for h in (machineagent.control_host(fleet), spare.machine(fleet)) if h is not None for a in machineagent.places(h)]
+    except (StopIteration, OSError, ValueError, KeyError, TypeError, AttributeError, KiwiError):
+        return []
+    return list(dict.fromkeys(out))
 
 
 def home_address(fleet_dir):
@@ -600,6 +625,45 @@ def scim_api(fleet_dir, what=None, key=None):
         return out
     status, state = api.call("GET", "/api/scim/token")
     return dict(state if status == 200 and isinstance(state, dict) else {}, **({"token": out["token"]} if out.get("token") else {}))
+
+
+def spare_way(fleet_dir, url, at):
+    """The spare control node's own page (spareweb.py): by its name, else at one of its addresses `at`."""
+    ca = os.path.join(fleet_dir, CA)
+    for address in [None] + list(at):
+        api = Api(url, ca if os.path.isfile(ca) else None, address)
+        try:
+            status, got = api.call("GET", "/api/spare", timeout=8)
+        except KiwiError:
+            continue
+        if status == 200 and got.get("spare"):
+            return api
+    raise util.NamedError("spare-silent", "the spare control node does not answer at %s" % url)
+
+
+def spare_says(api):
+    """{taking, step, error, busy, …} of a spare; {} once it is the control node (its page asks who is there, or starts)."""
+    try:
+        status, got = api.call("GET", "/api/spare", timeout=20)
+    except KiwiError:
+        return {}
+    return got if status == 200 and got.get("spare") else {}
+
+
+def take_over(api, password, anyway=False):
+    """The spare takes over, in the background there. KiwiError: why it does not."""
+    status, got = api.call("POST", "/api/spare/take", {"password": password, "anyway": bool(anyway)}, timeout=120)
+    if status != 202:
+        raise KiwiError((got or {}).get("error") or "the spare control node refused (%d)" % status)
+
+
+def gone_api(fleet_dir, key=None):
+    """A person says that the other control node is off (POST /api/charge/again): True when this one had waited."""
+    api, _key = api_for(fleet_dir, key, timeout=180)
+    status, out = api.call("POST", "/api/charge/again", {})
+    if status != 200:
+        raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    return bool(out.get("again"))
 
 
 def spare_api(fleet_dir, machine=None, key=None):
@@ -1286,6 +1350,28 @@ def client_invite_api(fleet_dir, name, key=None, hours=None, link=False, code=Fa
             raise KiwiError("the control node is too old to make enrolment codes: update it (its machine's page, Update)")
         return out["code"]
     return out.get("link") if link and out.get("link") else out["command"]
+
+
+def client_script_api(fleet_dir, name, key=None):
+    """The install script of a desktop that is enrolled from here (`kiwi-server desktop install`): an enrolment code of its own,
+    used at once. It carries that code's one-time key: it goes to `sh` on the desktop's stdin and lies on no disk."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("POST", "/api/client/invite", {"name": name})
+    code = str((out or {}).get("code") or "").rsplit("/", 1)[-1] if isinstance(out, dict) else ""
+    if status != 200 or not code:
+        raise KiwiError("the control node refused: %s" % ((out or {}).get("error") if isinstance(out, dict) and out.get("error") else status))
+    conn = api._connection()
+    try:
+        conn.request("GET", (api.u.path or "") + "/api/client/join/" + code, headers={"Host": api.u.netloc})
+        r = conn.getresponse()
+        script = r.read().decode("utf-8", "replace")
+    except (OSError, ssl.SSLError) as e:
+        raise util.NamedError("control-node-silent", "the control node at %s does not answer: %s" % (api.u.netloc, e))
+    finally:
+        conn.close()
+    if r.status != 200:
+        raise KiwiError("the control node refused: %s" % script.strip()[:200])
+    return script
 
 
 def clients_api(fleet_dir, key=None):

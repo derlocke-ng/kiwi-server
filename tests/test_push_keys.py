@@ -1,0 +1,228 @@
+"""Who opens the network's data after a push or a restore (Control.replace, docs/design/controllers.md): the control node's key and
+the recovery key open it and log in as an admin whatever anybody's role is, so neither comes in by a push, and no name has two."""
+import base64
+import hashlib
+import io
+import json
+import os
+import re
+import sys
+import unittest
+import urllib.error
+import urllib.request
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+
+from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
+from kiwiserver import backup, config, control as controlmod, controlsync, store as storemod, util  # noqa: E402
+
+NEW = "the new node's password"
+
+
+@unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
+class PushKeysTest(WebBase):
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.secret, mine = storemod.keygen(self.c.store.pq())
+        self.recovery, public = storemod.keygen(self.c.store.pq())
+        with self.c.lock:
+            self.c.store.take_recovery(public, storemod.copy_key_from(self.recovery))
+        self.c.store.add("lime", mine)
+        self.c.has_accounts = lambda: True
+        self.c._roles_put({"anna": {"admins"}, "olga": {"operators"}})
+        self.c.look = lambda *a, **kw: None
+        self.c.lock_store()                     # (the fleet file rests encrypted, as on a node)
+        util.write_bytes(self.c.fleet_path + ".age", storemod.encrypt_bytes(self.c.store.recipients, util.read_bytes(self.c.fleet_path)), 0o600)
+        os.remove(self.c.fleet_path)
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+        self.c.set_person("lime", "anna")
+
+    def call(self, method, path, body=None, who="lime", token=None):
+        req = urllib.request.Request(self.url + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"Authorization": "Bearer " + (token or self.c._controller_token(who)), "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read())
+
+    def push(self, change, store=None):
+        """What an admin's controller can send: every file encrypted for the list `change` makes of the node's. `store`: a
+        change of the files in the secret store."""
+        rev, files = self.c.export()
+        text = change(files["secrets.recipients"].decode())
+        there = os.path.join(self.tmp, "recipients")
+        util.write_text(there, text)
+        out = dict(files, **{"secrets.recipients": text.encode()})
+        for n in files:
+            if n.endswith(".age"):
+                util.write_bytes(os.path.join(self.tmp, "one.age"), files[n])
+                plain = storemod.decrypt_file(self.secret, os.path.join(self.tmp, "one.age"))
+                if store and n == "secrets.age":
+                    tree = os.path.join(self.tmp, "tree")
+                    storemod.extract(plain, tree)
+                    store(tree)
+                    plain = storemod.snapshot(tree)
+                try:
+                    out[n] = storemod.encrypt_bytes(there, plain)
+                except util.KiwiError:          # (age itself refuses that list: sent as it was)
+                    pass
+        return self.call("PUT", "/api/fleet", {"base": rev, "files": {n: base64.b64encode(b).decode() for n, b in out.items()}})
+
+    def said(self, n=12):
+        return [e["what"] for e in self.c.audit_tail(n)]
+
+    def test_a_push_brings_no_second_key_for_a_kept_name(self):
+        hidden, public = storemod.keygen(self.c.store.pq())
+        other = storemod.keygen(self.c.store.pq())[1]
+        ways, before = self.c.store.ways(), self.c.export()[0]
+        at = lambda name: r"(?m)^(# %s \([^\n]*\n)\S+$" % name                                # noqa: E731
+        lists = {
+            "a second recovery key": lambda t: t + "# recovery\n%s\n" % public,
+            "...in other words": lambda t: t + "# recovery (kept by the owner)\n%s\n" % public,
+            "...before the first": lambda t: t.replace("# recovery", "# recovery\n%s\n# recovery" % public, 1),
+            "a second control key": lambda t: t + "# control\n%s\n" % public,
+            "another control key": lambda t: re.sub(at("control"), r"\g<1>" + public, t),
+            "another recovery key": lambda t: re.sub(at("recovery"), r"\g<1>" + public, t),
+            "no control key": lambda t: re.sub(at("control") + r"\n", "", t),
+            "no recovery key": lambda t: re.sub(at("recovery") + r"\n", "", t),
+            "a name twice": lambda t: t + "# fig (x)\n%s\n# fig (y)\n%s\n" % (public, other),
+            "a key twice": lambda t: t + "# fig (x)\n%s\n# plum (y)\n%s\n" % (public, public),
+            "an SSH key": lambda t: t + "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ7v3v9wXk0cVbOkm1pJcQmP2hVx1rYw7q8mXK1b9d3e\n",
+            "a key with a space before it": lambda t: t + "# fig (x)\n %s\n" % public,
+        }
+        for what, change in lists.items():
+            with self.subTest(what):
+                self.assertNotEqual(change(util.read_text(self.c.store.recipients)), util.read_text(self.c.store.recipients))
+                status, got = self.push(change)
+                self.assertEqual(status, 400, got)
+                self.assertRegex(got["error"], "nothing was taken|not one a secret store writes|twice")
+                self.assertEqual((self.c.store.ways(), self.c.export()[0]), (ways, before))
+        self.assertNotIn("pushed the network data", self.said())
+        self.assertRaises(util.KiwiError, storemod.decrypt_file, hidden, self.c.store.file)
+
+    def test_an_ordinary_push_is_taken_and_the_audit_log_says_what_changed(self):
+        public = storemod.keygen(self.c.store.pq())[1]
+
+        def whose(tree):
+            path = os.path.join(tree, "controllers.json")
+            got = json.loads(util.read_text(path))
+            got["controllers"]["fig"] = {"person": "olga", "keys": [hashlib.sha256(public.encode()).hexdigest()]}
+            util.write_text(path, json.dumps(got))
+        self.assertEqual(self.push(lambda t: t)[0], 200)
+        self.assertNotIn("new controller key", json.dumps(self.said()))
+        self.assertEqual(self.push(lambda t: t + "# fig (its secret key is in that controller's keyring)\n%s\n" % public, whose)[0], 200)
+        self.assertEqual(dict(self.c.controllers())["fig"], public)
+        self.assertEqual(self.c.controller_persons(), {"lime": "anna", "fig": "olga"})
+        for line in ("pushed the network data", "the pushed network data has a new controller key: fig", "fig: olga's"):
+            self.assertIn(line, self.said())
+        self.assertEqual({e["user"] for e in self.c.audit_tail(12) if "fig" in e["what"]}, {"lime"})
+        gone = r"(?m)^# fig \([^\n]*\n\S+\n"
+        self.assertEqual(self.push(lambda t: re.sub(gone, "", t))[0], 200)
+        self.assertIn("the pushed network data no longer has the controller fig", self.said())
+
+    def test_a_new_recovery_key_goes_its_own_way(self):
+        secret, public = storemod.keygen(self.c.store.pq())
+        body = {"password": "not the password", "recovery": public, "copy_key": storemod.copy_key_from(secret)}
+        self.assertEqual(self.call("POST", "/api/store/recovery", body)[0], 400)
+        self.assertIn("a new recovery key refused: the password is not right", self.said())
+        for bad in ({"recovery": "age1nothing"}, {"copy_key": "x"}, {"recovery": dict(self.c.store.ways())["lime"]}):
+            self.assertEqual(self.call("POST", "/api/store/recovery", dict(body, password=self.PW, **bad))[0], 400, bad)
+        self.assertEqual(dict(self.c.store.ways())["recovery"], storemod.public_of(self.recovery))
+        # the command line's part, with a controller's login
+        api = controlsync.Api(self.url)
+        api.token = self.c._controller_token("lime")
+        with mock.patch.object(controlsync, "api_for", lambda d, key=None: (api, "key")), mock.patch.object(controlsync, "pull_api") as pulled:
+            with self.assertRaisesRegex(util.KiwiError, "the old recovery key is still the one"):
+                controlsync.recovery_api(self.tmp, "fleet.yaml", "wrong", secret)
+            pulled.assert_not_called()
+            controlsync.recovery_api(self.tmp, "fleet.yaml", self.PW, secret)
+        pulled.assert_called_once()
+        self.assertEqual([n for n, _k in self.c.store.ways()].count("recovery"), 1)
+        self.assertEqual(dict(self.c.store.ways())["recovery"], public)
+        self.assertEqual(self.said(1), ["a new recovery key"])
+        self.assertTrue(storemod.decrypt_file(secret, self.c.store.file))
+        self.assertRaises(util.KiwiError, storemod.decrypt_file, self.recovery, self.c.store.file)
+        self.assertIsNone(backup.check_signature(backup.read_copy(self.c.network_copy()[1])[0], secret))
+        self.c._roles_put({"anna": {"operators"}})                   # an admin's, as every way to the secret store
+        self.assertEqual(self.call("POST", "/api/store/recovery", dict(body, password=self.PW)), (403, {"error": "role", "needs": "admin"}))
+
+    def test_the_command_line_hands_it_to_the_control_node(self):
+        path = os.path.join(self.tmp, "joined", "fleet.yaml")
+        os.makedirs(os.path.dirname(path))
+        with mock.patch.object(controlsync, "remote_of", lambda d: {"url": "x", "name": "lime", "store": "s"}), \
+                mock.patch.object(controlsync, "recovery_api") as sent, mock.patch.object(storemod.Store, "exists", lambda s: True), \
+                mock.patch.object(storemod.Store, "pq", lambda s: storemod.is_pq(self.recovery)), \
+                mock.patch.object(sys, "stdin", io.StringIO(self.recovery + "\nthe password\n")):
+            rc, _out, err = self.run_cli("secrets", "recovery", path, "--key-stdin")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(sent.call_args[0][1:], ("fleet.yaml", "the password", self.recovery))
+
+    def test_a_network_backup_with_a_name_twice_comes_back_with_one(self):
+        """Made while the list had a second recovery key: whoever restores it with the real one gets that one alone."""
+        hidden, public = storemod.keygen(self.c.store.pq())
+        self.c.store._set_ways([("recovery", public)] + self.c.store.ways(), self.c.store.store_id())
+        with self.c.lock:
+            self.c._for_the_keys_now()
+        copy = self.c.network_copy()[1]
+        self.assertEqual([n for n, _k in self.c.store.ways()].count("recovery"), 2)
+        folder = os.path.join(self.tmp, "node")
+        new = controlmod.Control(os.path.join(folder, "fleet.yaml"), run_dir=os.path.join(self.tmp, "ram2"), kiwi_cmd=[sys.executable, "-c", "print('ran')"])
+        new.restore_run(new.setup_code(), NEW, copy, self.recovery, address="10.0.0.5")
+        self.assertEqual(sorted(n for n, _k in new.store.ways()), ["control", "lime", "recovery"])
+        self.assertEqual(dict(new.store.ways())["recovery"], storemod.public_of(self.recovery))
+        self.assertIn("the network backup had two keys for recovery: one is left", [e["what"] for e in new.audit_tail(12)])
+        for name in (new.store.file, new.fleet_path + ".age"):
+            self.assertRaises(util.KiwiError, storemod.decrypt_file, hidden, name)
+            self.assertTrue(storemod.decrypt_file(self.recovery, name))
+        # ...and on a computer
+        with open(os.path.join(self.tmp, "copy.tar"), "wb") as fh:
+            fh.write(copy)
+        util.write_text(os.path.join(self.tmp, "key"), self.recovery + "\n", 0o600)
+        self.c.lock_store()
+        shut = os.path.join(self.tmp, "there")
+        with mock.patch.dict(os.environ, XDG_RUNTIME_DIR=os.path.join(self.tmp, "run3")):
+            os.makedirs(os.environ["XDG_RUNTIME_DIR"])
+            rc, _out, err = self.run_cli("restore", os.path.join(self.tmp, "copy.tar"), "--into", shut, "--recovery-file", os.path.join(self.tmp, "key"))
+            self.assertEqual(rc, 0, err)
+            self.assertIn("had two keys for recovery", err)
+            self.assertEqual([n for n, _k in storemod.Store(shut).ways()].count("recovery"), 1)
+            self.assertEqual(sorted(config.Fleet.load(os.path.join(shut, "fleet.yaml")).hosts), ["a"])
+
+    def test_a_list_with_a_name_twice_is_put_right(self):
+        """A copy put there over SSH, which nothing checks: the next step that follows the roles leaves one key for each name."""
+        hidden, public = storemod.keygen(self.c.store.pq())
+        for name in ("control", "recovery"):
+            mine = dict(self.c.store.ways())
+            self.c.store._set_ways(self.c.store.ways() + [(name, public)], self.c.store.store_id())
+            with self.c.lock:
+                self.c._for_the_keys_now()
+            self.assertTrue(storemod.decrypt_file(hidden, self.c.store.file))
+            self.c.keys_follow()
+            self.assertEqual(dict(self.c.store.ways()), mine)
+            for path in (self.c.store.file, self.c.fleet_path + ".age"):
+                self.assertRaises(util.KiwiError, storemod.decrypt_file, hidden, path)
+            self.assertIn("the secret store had two keys for %s: one is left" % name, self.said())
+        self.c.lock_store()
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+
+    def test_the_record_of_the_persons_gives_no_kept_name_a_key(self):
+        public = storemod.keygen(self.c.store.pq())[1]
+        with self.c.lock:
+            self.c._whose_put(lambda got: got["controllers"].update(recovery={"key": public, "keys": [self.c._key_sum(public)]}))
+        self.assertNotEqual(dict(self.c.controllers())["recovery"], public)
+        ways = [w for w in self.c.store.ways() if w[0] != "recovery"]
+        with mock.patch.object(self.c.store, "ways", lambda: ways):
+            self.assertNotIn("recovery", dict(self.c.controllers()))
+
+    def test_the_recovery_key_is_told_by_its_whole_name(self):
+        text = "# recovery-pc (its secret key is in that controller's keyring)\nage1first\n# recovery (kept by the owner)\nage1second\n"
+        self.assertEqual(storemod.recovery_public(text), "age1second")
+
+
+if __name__ == "__main__":
+    unittest.main()

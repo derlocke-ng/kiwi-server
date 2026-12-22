@@ -1618,6 +1618,17 @@ def trade_state(fleet_dir, api):
     return True
 
 
+def recovery_api(fleet_dir, fleet_name, password, recovery, key=None):
+    """A new recovery key through the control node: it gets the public half, the copy key and the network password, never the
+    recovery key itself. Then this copy takes the node's."""
+    api, key = api_for(fleet_dir, key)
+    status, out = api.call("POST", "/api/store/recovery", {"password": password or "", "recovery": storemod.public_of(recovery),
+                                                            "copy_key": storemod.copy_key_from(recovery)})
+    if status != 200:
+        raise KiwiError("%s: the old recovery key is still the one" % _said(status, out))
+    pull_api(fleet_dir, fleet_name, key=key)
+
+
 def push_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
     if settle_pending(fleet_dir, fleet_name):
         return 0
@@ -1655,7 +1666,7 @@ def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None)
     if status == 409:
         raise KiwiError("the control node's network data changed just now: %s again" % util.do("Sync now", "kiwi-server control push"))
     if status != 200:
-        raise KiwiError("the control node did not take the push (%d)" % status)
+        raise KiwiError("the control node did not take the push (%s)" % _said(status, out))
     _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), out["revision"])
     _save_base(fleet_dir, fleet_name, st, _key)
     return len(blobs), api

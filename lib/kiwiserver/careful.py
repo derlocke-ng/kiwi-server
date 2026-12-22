@@ -44,12 +44,19 @@ done
 # and its services that have a health check: one that says it is not well (one still starting is not)
 rt=podman; command -v podman >/dev/null 2>&1 || rt=docker
 for c in $($rt ps --filter health=unhealthy --format '{{.Names}}' 2>/dev/null); do bad="$bad $c:unhealthy"; done
+# a machine answers SSH before kiwi-stack.service has its turn at boot (its job waits, then it is activating): no container is
+# there that could be unwell, and a master was taken for up without its VPN server (a review, 22 Dec 2026)
+stack=
+case $(systemctl show -p ActiveState -p Job kiwi-stack.service 2>/dev/null) in
+    *Job=[1-9]*|*ActiveState=activating*) stack=kiwi-stack ;;
+    *ActiveState=failed*) bad="$bad kiwi-stack:failed" ;;
+esac
 echo "bad$bad"
 # what is not settled yet, and no fault: waited for (an update went on to the next machine while this one restored an
 # app from its backup, and gave up on one that had every right to start for ten minutes: a review, 20 Dec 2026)
 busy=$($rt ps --filter health=starting --format '{{.Names}}' 2>/dev/null | tr '\n' ' ')
 pid=$(cat /run/kiwi-stack/restoring 2>/dev/null); case $pid in ''|*[!0-9]*) ;; *) kill -0 "$pid" 2>/dev/null && busy="restore $busy" ;; esac
-echo "busy $busy"
+echo "busy ${stack:+$stack }$busy"
 '''
 
 # stdin: nothing. NAMES: every site of the network. Asked on a master through its Pi-hole, which
@@ -80,6 +87,12 @@ RINGS_SCRIPT = r'''
 bad=
 for p in $PORTS; do curl -sf -o /dev/null --max-time 5 "http://127.0.0.1:$p/adv" || bad="$bad ring:$p"; done
 echo "bad$bad"
+'''
+DOWN = 300          # seconds a machine gets to go down, until its Tang servers answer no more
+# stdin: nothing. URLS: Tang servers of machines that go down. Prints the ones that still answer this machine
+STILL_SCRIPT = r'''
+for u in $URLS; do curl -sf -o /dev/null --max-time 3 "$u/adv" && echo "$u"; done
+true
 '''
 
 
@@ -161,7 +174,8 @@ def master_back(host, tgt, before, run=remote.run, wait=WAIT, grace=GRACE, sleep
         except (KiwiError, OSError) as e:
             bad, shook, need = ["%s does not answer (%s)" % (host.name, str(e).splitlines()[-1][:80])], 0, len(keys)
         else:
-            bad = [BACK_WORDS.get(b, b) for b in (_said(out, "bad") or ("?" if "bad" not in out else "")).split()]
+            bad = [BACK_WORDS.get(b, b) for b in (_said(out, "bad") or ("?" if "bad" not in out else "")).split()
+                   if not (b.startswith("dns:") and getattr(host, "modules", None) and "dns" not in host.modules)]     # (one without a Pi-hole)
             shook = int(_said(out, "shook")) if _said(out, "shook").isdigit() else 0
             # its VPN server was not started anew: every session is the one from before
             need = 0 if started and started != "-" and _said(out, "started") == started else len(keys)
@@ -179,6 +193,17 @@ def master_back(host, tgt, before, run=remote.run, wait=WAIT, grace=GRACE, sleep
             told = True
             say("%s: waiting for its peers to shake hands with it again (%d of %d), %d seconds at most" % (host.name, shook, need, grace))
         sleep(5)
+
+
+def look(host, run=remote.run, reach=remote.reach):
+    """Why a master in use does not carry the network now, "" when it does: asked before the other one's turn."""
+    try:
+        tgt = reach(host)
+        run(tgt, "true")
+    except KiwiError:
+        return "is unreachable"
+    bad = master_back(host, tgt, ("", []), run=run, wait=0)
+    return "is not well (%s)" % ", ".join(bad) if bad else ""
 
 
 def reported_since(folder, name, since, wait=WAIT, sleep=time.sleep, clock=time.time):
@@ -223,14 +248,21 @@ def needs_restart(host, tgt, run=remote.run):
     return (bool(out) and out[0] == "needs"), (out[1] if len(out) > 1 else "")
 
 
-def ring_ports(host):
-    """The ports of the rings this machine serves (the tang part's rings)."""
+def _rings(host):
+    """{ring: port} of the rings this machine serves (the tang part's rings)."""
     if "tang" not in (host.modules or []):
-        return []
+        return {}
     rings = (((host.role_settings_raw or {}).get("tang") or {}).get("rings")) or {"infra": "7500"}
-    return [str(p) for p in rings.values()] if isinstance(rings, dict) else []
+    return {str(r): str(p) for r, p in rings.items()} if isinstance(rings, dict) else {}
 
 
+def ring_ports(host):
+    """The ports of the rings this machine serves."""
+    return list(_rings(host).values())
+
+
+PERSON = "its disk opens only when someone unlocks it"
+FORWARDED = "it waits at boot for a Tang server forwarded to it"
 GUARDS_SCRIPT = ("[ -x %(key)s ] && ! %(key)s >/dev/null && echo key-only; "
                  "if [ -x %(rings)s ]; then %(rings)s >/dev/null 2>&1 || echo rings-silent; fi; echo asked")
 
@@ -241,13 +273,12 @@ def kept_from_restart(host, tgt=None, run=remote.run):
     window does not restart it then either (unlock's key-only and rings-answer guards); the update restarted it past
     them (kiwi2, 13 Dec 2026: Update network rebooted crumble-b, which waited at boot for its LUKS password)."""
     from . import unlock
-    person = "its disk opens only when someone unlocks it"
     # (forwarded() counts rings against the threshold, so a machine without any ring "waits for one": only where it has
     # rings. 2.347.1 asked it of every machine, and no machine without a Tang server was rebooted, unencrypted ones too)
     if unlock.wanted(host) and unlock.forwarded(host) and not unlock.opened_unasked(host):
-        return "it waits at boot for a Tang server forwarded to it"
+        return FORWARDED
     if unlock._way(host).startswith("by a person") and not (unlock.ssh_only(host) and unlock.opened_unasked(host)):
-        return person
+        return PERSON
     if tgt is None:
         return ""
     # and the machine itself: the guards its own maintenance window obeys (unlock.INSTALL_KEY_ONLY: a disk with its
@@ -257,16 +288,16 @@ def kept_from_restart(host, tgt=None, run=remote.run):
     except (KiwiError, OSError):
         return "it did not say whether it can unlock by itself"
     if "key-only" in said:
-        return person
+        return PERSON
     if "rings-silent" in said:
         return "the Tang servers that open its disk do not answer now"
     return ""
 
 
-def restart_and_wait(host, reach, boot, run=remote.run, wait=BACK, sleep=time.sleep, clock=time.monotonic):
+def restart_and_wait(host, reach, boot, run=remote.run, wait=BACK, sleep=time.sleep, clock=time.monotonic, script=REBOOT_SCRIPT):
     """Restart the machine and wait until it answers with another boot id: its disk opened (by its rings, or
     its LUKS password typed). KiwiError when it is not back within `wait` seconds."""
-    run(reach(), REBOOT_SCRIPT)
+    run(reach(), script)
     end = clock() + wait
     sleep(20)
     while True:
@@ -381,3 +412,162 @@ def answers(host, tgt, names, run=remote.run, wait=WAIT, sleep=time.sleep, clock
         elif now >= end:
             return bad + ["%s:%s" % (b, "running" if b == "restore" else "starting") for b in busy]
         sleep(5)
+
+
+def unwell(host, tgt, asked, every=(), peers=("", ()), wait=WAIT, **how):
+    """What is not well on a machine that is back from its reboot: its sites (`asked`) and containers, the Tang servers it
+    runs, and on a master its VPN server and its Pi-hole (master_back; `peers`: heard before its reboot) and the network's
+    sites (`every`), its own among them, through its Pi-hole. [] when nothing. `how`: answers' run, sleep and clock."""
+    ports = ring_ports(host)
+    master = "vpn-server" in (host.modules or []) and not getattr(host, "standby_of", None)
+    return list(dict.fromkeys(
+        answers(host, tgt, asked, wait=wait, **how)
+        + (answers(host, tgt, [], wait=wait, script="PORTS=%s\n%s" % (" ".join(ports), RINGS_SCRIPT), **how) if ports else [])
+        + (master_back(host, tgt, peers, wait=wait, **how) if master else [])
+        + (answers(host, tgt, list(every), wait=wait, script=MESH_SCRIPT, **how) if every else [])))
+
+
+# Several machines rebooted by hand (`power NETWORK MACHINES restart`; the owner, 20 Dec 2026: "would be nice to restart multiple
+# machines"), one after the other as an update takes them, the next when the one before is back and well. The ones nobody can
+# wait for come at the end: a disk that needs a person, and a master in RAM, which the control node sets up again.
+IN_RAM = "it starts empty, and the control node sets it up again"
+OWN = "the control page is back with it"
+TOLD = 8            # seconds between saying that the control node itself goes and its reboot (Control.TOLD_BEFORE)
+
+
+def _which(bad):
+    """The site, container or Tang server of an entry of `unwell` ("vault.quince.home:502", "kn-vault:unhealthy", "ring:7500")."""
+    return bad if bad.startswith("ring:") else bad.rsplit(":", 1)[0]
+
+
+def _not_waited(host, run, reach):
+    """Why nobody waits until this machine is back from its reboot, or ""."""
+    if host.target == "coreos-ram":
+        return IN_RAM
+    try:
+        why = kept_from_restart(host, reach(host), run=run)
+    except KiwiError:
+        return ""                       # (unreachable: its turn says so)
+    return why if why in (PERSON, FORWARDED) else ""
+
+
+def _back(host, boot, run, reach):
+    """Is a machine nobody waited for there again, with another boot id than before its reboot?"""
+    try:
+        now = run(reach(host), "cat /proc/sys/kernel/random/boot_id").decode(errors="replace").strip()
+    except (KiwiError, OSError):
+        return False
+    return bool(now) and now != boot
+
+
+def _opener_gone(host, tgt, gone, run=remote.run, reach=remote.reach, sleep=time.sleep, clock=time.monotonic):
+    """Why this machine must stay up after the ones before it that nobody waited for (`gone`: {name: (host, its boot id)}), or
+    "": without their Tang servers its disk would not open. Else it returns when those answer no more: such a machine serves
+    them for some seconds after its reboot began, and the guards asked next would count on them (a review, 22 Dec 2026: the
+    control node went down after the machine that opens it, which waited for its LUKS password)."""
+    from . import unlock
+    serve, end, told = {n: x for n, x in gone.items() if _rings(x[0])}, clock() + DOWN, False
+    while True:
+        serve = {n: x for n, x in serve.items() if not _back(*x, run, reach)}       # (unlocked meanwhile: there again)
+        if not serve:
+            return ""
+        opens = [str(r) for r in host.cfg["unlock"]["rings"]] if unlock.wanted(host) else []
+        lost = {r: n for n, (h, _boot) in serve.items() for r in _rings(h) if r in opens}
+        if lost and len([r for r in opens if r not in lost]) < int(host.cfg["unlock"].get("threshold") or 1):
+            who = sorted(set(lost.values()))
+            return "its disk opens with the Tang server of %s, which %s" % (
+                " and ".join(who), "is not back from its reboot" if len(who) == 1 else "are not back from their reboot")
+        urls = {}
+        for n, (h, _boot) in serve.items():
+            for ring, port in _rings(h).items():
+                try:
+                    at = unlock.url(host, ring, h, int(port))
+                except KiwiError:
+                    continue                    # (it does not reach that one at boot: it opens nothing of it)
+                if not at.startswith("http://127.0.0.1:"):      # (forwarded at boot: here that is the machine itself)
+                    urls[at] = n
+        try:
+            still = run(tgt, "URLS=%s\n%s" % (shlex.quote(" ".join(urls)), STILL_SCRIPT)).decode(errors="replace").split() if urls else []
+        except (KiwiError, OSError):
+            return ""                           # (its guards say so)
+        if not still:
+            return ""
+        who = " and ".join(sorted({urls.get(u, u) for u in still}))
+        if clock() >= end:
+            return "the Tang server of %s still answers %d minutes after its reboot began: did it go down?" % (who, DOWN // 60)
+        if not told:
+            told = True
+            util.say("%s: waiting until the Tang server of %s is off" % (host.name, who))
+        sleep(5)
+
+
+def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.reach, sleep=time.sleep, holds=holds,
+           clock=time.monotonic):
+    """The machines rebooted one after the other. Of two masters in use one goes only while the other is well (look), as in a
+    careful apply. KiwiError at the first that is not back or not well (the ones after it are not touched), and at the end
+    for those left out."""
+    import os
+    from . import asleep, power
+    reason = power.GOING_DOWN % "'restarted by kiwi-server power'"
+    how = {"run": run, "sleep": sleep, "clock": clock}
+    todo = [(h, OWN if h.name == me else _not_waited(h, run, reach)) for h in order(fleet, roles, hosts, renderer, holds=holds, me=me)]
+    todo.sort(key=lambda x: 2 if x[0].name == me else 1 if x[1] else 0)         # (stable: each group stays in its order)
+    util.say("one after the other, each asked before the next: %s" % ", ".join(h.name for h, _why in todo))
+    masters, gone, away, kept = fleet.masters(), {}, [], []
+
+    def other(m):                       # (one that was just sent down answers for some seconds more)
+        return "is not back from its reboot" if m.name in gone and not _back(*gone[m.name], run, reach) else look(m, run, reach)
+    for i, (h, why) in enumerate(todo):
+        left = ", ".join(x.name for x, _why in todo[i + 1:]) or "none"
+        try:
+            tgt = reach(h)
+            run(tgt, "true")
+        except KiwiError as e:
+            if asleep.now_asleep(h) or h.cfg.get("on_demand"):
+                util.say("%s is asleep: skipped, nothing changed there" % h.name)
+                continue
+            away.append(h.name)
+            util.warn("%s is unreachable: skipped, nothing changed there (%s)" % (h.name, str(e).splitlines()[-1][:120]))
+            continue
+        others = other_masters_gone(h, masters, {}, other)
+        if others:
+            no = "%s, and %s carries the network alone" % (", ".join("%s %s" % x for x in sorted(others.items())), h.name)
+        elif why and h.name != me:
+            no = ""                     # (known: it waits, and the question before said so)
+        else:
+            no = kept_from_restart(h) or _opener_gone(h, tgt, gone, reach=reach, **how) or kept_from_restart(h, tgt, run=run)
+            no = "" if h.name == me and no in (PERSON, FORWARDED) else no
+        if no:
+            kept.append(h.name)
+            util.warn("%s: not rebooted: %s" % (h.name, no))
+            continue
+        if why:
+            util.say("%s: rebooting" % h.name)
+            util.say("%s: not waited for: %s" % (h.name, why))
+            gone[h.name] = (h, needs_restart(h, tgt, run=run)[1])
+            if h.name == me:
+                sleep(TOLD)
+            run(tgt, reason + REBOOT_SCRIPT)
+            continue
+        # what was not well before it does not stop the ones after it
+        asked, master = to_ask(renderer, roles, h)
+        every = network_names(renderer) if master else []
+        before = {_which(b) for b in unwell(h, tgt, asked, every, wait=0, **how)}
+        asked, every = [n for n in asked if n not in before], [n for n in every if n not in before]
+        boot, in_use = needs_restart(h, tgt, run=run)[1], h.name in [m.name for m in masters]
+        peers, began = heard(h, tgt, run) if in_use else ("", ()), time.time()
+        util.say("%s: rebooting" % h.name)
+        try:
+            restart_and_wait(h, lambda h=h: reach(h), boot, script=reason + REBOOT_SCRIPT, **how)
+        except KiwiError as e:
+            raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (h.name, e, left))
+        bad = [b for b in unwell(h, reach(h), asked, every, peers, **how) if _which(b) not in before]
+        if in_use and not bad and not reported_since(os.environ.get("KIWI_AGENT_REPORTS"), h.name, began, sleep=sleep):
+            bad = ["it has not reported to the control node since"]
+        if bad:
+            raise KiwiError("%s is back from its reboot, and not well: %s. Stopped here. Not touched: %s" % (h.name, ", ".join(bad), left))
+        util.say("%s: back from its reboot, its services and containers well%s"
+                 % (h.name, " (not well before it either, not asked: %s)" % ", ".join(sorted(before)) if before else ""))
+    if away or kept:
+        raise KiwiError("; ".join((["were unreachable and skipped: %s" % ", ".join(away)] if away else [])
+                                  + (["not rebooted: %s" % ", ".join(kept)] if kept else [])))

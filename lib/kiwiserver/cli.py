@@ -11337,9 +11337,8 @@ def build_parser():
                                                     "control node's own key or the recovery key)")
     s.add_argument("--person", metavar="NAME=ACCOUNT", help="controllers: whose this controller is, for the audit log: an account's "
                                                             "name, shared (whoever is logged in there) or nobody")
-    s.add_argument("--admin-here", metavar="NAME=on|off", help="controllers: whether an account logged in at this shared controller "
-                                                               "has its own role in full (on) or is an operator at most (off, "
-                                                               "as it starts); set from another controller")
+    s.add_argument("--admin-here", metavar="NAME=on|off", help="controllers: an account at this shared controller keeps its own role "
+                                                               "(on) or is operator at most (off); set from another one")
     s.add_argument("--part", metavar="NAME", help="run: the app (move, switch), the container or the Tang server the job is for")
     s.add_argument("--action", "--at", dest="at", metavar="WHAT",
                    help="run: what to do with it (container: restart, stop, start, go-back, forget) or a snapshot's time (restore); "

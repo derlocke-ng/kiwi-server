@@ -749,6 +749,12 @@ class WhoHasWhichRoleTest(WebBase):
         self.assertEqual(self.get("/api/settings", token("lime", "olga")), (403, {"error": "role", "needs": "admin"}))
         self.assertEqual(self.get("/api/fleet", token("lime")), (403, {"error": "role", "needs": "admin"}))
         self.assertEqual(self.c.role_of("lime", controller=True, watch=True), "viewer")     # (its watch token names nobody)
+        # its own page of itself: said, no switch; another's has the switch
+        for who, said, words in (("lime", "anna", "On. Set on another controller"), ("pixel", "", 'role="switch" aria-checked="true"')):
+            with urllib.request.urlopen(urllib.request.Request(self.url + "/controllers/lime/person", headers=token(who, said)), timeout=20) as r:
+                body = r.read().decode()
+            self.assertIn(words, body)
+            self.assertEqual('role="switch"' in body, who == "pixel")
         # never by itself, also as an admin there, also with the page's form
         self.assertEqual(switch("lime", "lime", False, "anna")[0], 409)
         self.assertEqual(switch("lime", "lime", True, "anna")[0], 409)

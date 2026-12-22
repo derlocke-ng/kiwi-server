@@ -11577,7 +11577,7 @@ class Window(Adw.ApplicationWindow):
         then = self.ui_action(sw["do"], r["title"]) if sw else None
         if then is not None:
             w = Gtk.Switch(active=bool(sw.get("on")), valign=Gtk.Align.CENTER, tooltip_text=sw.get("tip") or None)
-            w.connect("notify::active", lambda s, _p, on=bool(sw.get("on")): s.get_active() != on and then())
+            w.connect("notify::active", lambda s, _p, on=bool(sw.get("on")), then=then: s.get_active() != on and then())
             row.add_suffix(w)
         mark = r.get("mark") or (None, None)
         if mark[0]:                         # (what a walk finds the row by: row.ks_controller = its name)

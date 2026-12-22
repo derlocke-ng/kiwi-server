@@ -445,6 +445,17 @@ def script(win):
         win.update_changes()
         yield 200
 
+    at("a shared row's switch does what it says")   # (until 22 Dec 2026 it did nothing: its handler was gone by the click)
+    did, real = [], win.ui_action
+    win.ui_action = lambda do, *_a, **_kw: (lambda: did.append(do))
+    try:
+        row = win.ui_row({"title": "A switch", "switch": {"on": False, "do": "nothing:on"}})
+    finally:
+        win.ui_action = real
+    next(x for x in walk(row) if isinstance(x, Gtk.Switch)).set_active(True)
+    if did != ["nothing:on"]:
+        raise RuntimeError("a row's switch did %s" % did)
+
     if FRESH:           # Access rules with something to switch (the made-up network's file cannot be read by the real command)
         at("Access rules: a change, and the window's bar")
         win.select_scope(":access")

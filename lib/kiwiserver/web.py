@@ -8880,7 +8880,8 @@ def make_app(control: Control):
         if c is None:
             return RedirectResponse("/controllers", status_code=303)
         return shared_place(request, "/controllers", uimod.controller_person_place(
-            c["name"], c["person"], control.admins().get("all") or [], phone=c["kind"] == "phone", admin_here=c.get("admin_here")))
+            c["name"], c["person"], control.admins().get("all") or [], phone=c["kind"] == "phone", admin_here=c.get("admin_here"),
+            mine=c["name"] in [w for w, by_key in asking(request) if by_key]))
 
     @app.get("/controllers/recovery")
     def recovery_get(request: Request):

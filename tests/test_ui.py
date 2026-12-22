@@ -590,7 +590,7 @@ class PlacesTest(unittest.TestCase):
         groups = [p["title"] for p in place["parts"] if p["kind"] == "group"]
         self.assertEqual(groups[0], "Network backup")
         # every machine in one list with its ⓘ once (the UX review of 8 Dec 2026): Back up now beside it, Restore… under ⋮
-        self.assertEqual(groups, ["Network backup", "Machines"])
+        self.assertEqual(groups, ["Network backup", "Machines", "Backup servers"])
         rows = next(p for p in place["parts"] if p.get("title") == "Machines")["rows"]
         quince = next(r for r in rows if r["title"] == "quince")
         self.assertEqual([b["label"] for b in quince["buttons"]], ["Back up now"])
@@ -599,7 +599,14 @@ class PlacesTest(unittest.TestCase):
         more = quince["menu"][1:]
         self.assertTrue(1 <= len(more) <= 4, more)
         self.assertTrue(all(e["label"].startswith("Back up to ") and e["do"].endswith(":quince") and e["ask"] for e in more), more)
-        self.assertEqual(sum(1 for p in place["parts"] if p.get("info")), 2)
+        self.assertEqual(sum(1 for p in place["parts"] if p.get("info")), 3)
+        # where they are kept is a list of its own: whose backups, the space left, and the way to the offsite copy
+        kept = next(p for p in place["parts"] if p.get("title") == "Backup servers")["rows"]
+        self.assertEqual([r["title"] for r in kept], ["papaya", "Offsite copy of papaya", "lychee", "Offsite copy of lychee"])
+        self.assertEqual(kept[0]["sub"], "For lychee, kumquat\n590.0 GiB free")
+        self.assertEqual([(b["label"], b["do"]) for r in kept for b in r["buttons"]], [
+            ("Prune now", "prune:papaya"), ("Change…", "/hosts/papaya?tab=settings&section=mod:backup-server"),
+            ("Prune now", "prune:lychee"), ("Set up…", "/hosts/lychee?tab=settings&section=mod:backup-server")])
         page = [r["title"] for r in ui.for_side(place["parts"], "page")[0]["rows"]]
         self.assertEqual(page, ["Network backup", "Backup to file", "Restore network"])
 
@@ -728,7 +735,7 @@ class PlacesTest(unittest.TestCase):
         pages = made_up_settings("quince")["parts"][0]
         keys = [it.get("heading") or it["key"] for it in pages["items"] if not it.get("off")]
         self.assertEqual(keys[:3], ["This machine", "base:Machine", "role"])
-        self.assertEqual(keys[keys.index("Its apps"):], ["Its apps", "parts", "mod:cloud", "mod:vault"])
+        self.assertEqual(keys[keys.index("Apps"):], ["Apps", "parts", "mod:cloud", "mod:vault"])
         self.assertIn("base:Advanced", keys)
         self.assertTrue(next(it for it in pages["items"] if it.get("key") == "mod:games")["off"])     # (the page shows it when ticked)
         machine = next(it for it in pages["items"] if it.get("key") == "base:Machine")["parts"][0]["rows"]
@@ -748,7 +755,7 @@ class PlacesTest(unittest.TestCase):
         # only what it sets itself: the rest hidden, and the sections left empty
         only = made_up_settings("quince", only=True)["parts"][0]
         self.assertEqual([it.get("heading") or it["key"] for it in only["items"]],
-                         ["This machine", "base:Machine", "role", "base:LAN", "Its apps", "mod:cloud"])
+                         ["This machine", "base:Machine", "role", "base:LAN", "Apps", "mod:cloud"])
         # what was typed wrong: its section is the one shown
         self.assertEqual(made_up_settings("quince", wrong={"network.dhcp": "yes or no"})["parts"][0]["at"], "base:LAN")
         # for every machine: Notifications with its test and the status page; Documents for audits
@@ -971,14 +978,76 @@ class PlacesTest(unittest.TestCase):
             self.assertEqual([e["label"] for e in first["menu"]][-1], "Log")
             self.assertTrue(first["menu"][0]["do"].startswith("container:restart:"))
         backups = ui.machine_place(made_up_tabs(net, m["name"]), m["name"], "backups")["parts"]
-        self.assertEqual(backups[0]["title"], "Backups")
+        self.assertEqual(backups[0]["title"], "Backups of %s" % m["name"])
         if m["ok"]:
             standby = next(p for p in backups if p.get("title") == "Warm standby")
-            self.assertEqual(standby["rows"][1]["buttons"][0]["do"], "switch:cloud:%s" % m["name"])
+            self.assertEqual(standby["rows"][0]["buttons"][0]["do"], "switch:cloud:%s" % m["name"])
             move = next(p for p in backups if p["kind"] == "form")
             self.assertEqual((move["where"], move["do"]), ("page", "move-plan:%s" % m["name"]))
         fresh = dict(m, new=True, sites={}, logins=[], facts={})
         self.assertEqual(ui.machine_services(fresh, net)[-1]["title"], "No services")
+
+    def test_a_backup_server_tells_its_own_backups_from_those_it_stores(self):
+        """The owner, 19 Dec 2026, on a backup server's Backups page: "whose backups are these?", Move app's two lists taken
+        for backup targets, and no way from there to the offsite copy's address."""
+        net = made_up_net()
+        both = lambda n, side="page": ui.for_side(ui.machine_place(made_up_tabs(net, n), n, "backups")["parts"], side)   # noqa: E731
+        for side in ("page", "app"):
+            parts = both("papaya", side)
+            self.assertEqual([p["title"] for p in parts if p.get("title")], ["Backups of papaya", "Stored on papaya", "Move app", "Warm standby"])
+            self.assertTrue(next(p for p in parts if p.get("title") == "Move app")["desc"].startswith("To another machine"))
+        stored = both("papaya")[1]["rows"]
+        self.assertEqual([r["title"] for r in stored], ["lychee", "kumquat", "Free space", "Offsite copy"])
+        self.assertEqual((stored[0]["sub"], stored[0]["go"]), ("2.1 GiB · 34 backups", "/hosts/lychee?tab=backups"))
+        self.assertEqual(stored[-1]["sub"], "Nightly at 05:30 to dav.offsite.example")
+        none = both("lychee")[1]["rows"][-1]
+        self.assertEqual((none["sub"], none["buttons"][0]["label"], none["buttons"][0]["do"]),
+                         ("None yet: a WebDAV or SFTP account", "Set up…", "/hosts/lychee?tab=settings&section=mod:backup-server"))
+        # one that stores nobody's: its own only, and nothing of a standby where none is kept ready
+        self.assertEqual([p.get("title") for p in ui.machine_backups(next(m for m in net["machines"] if m["name"] == "quince"), net)
+                          if p["kind"] == "group"], ["Backups of quince", "Move app"])
+
+    def test_the_list_says_where_an_offsite_copy_goes_and_never_its_account(self):
+        import types
+        from kiwiserver import cli
+        h = lambda apps, **a: types.SimpleNamespace(modules=apps, module_settings={"backup-server": a})     # noqa: E731
+        self.assertIsNone(cli.offsite_listed(h(["cloud"], offsite_url="https://dav.example/kiwi")))
+        self.assertEqual(cli.offsite_listed(h(["backup-server"])), {"place": "", "time": "05:30"})
+        self.assertEqual(cli.offsite_listed(h(["backup-server"], offsite_url="sftp://u1:pw@box.example:23/kiwi", offsite_time="06:00",
+                                              offsite_user="u1", offsite_password="pw")), {"place": "box.example", "time": "06:00"})
+        self.assertEqual(cli.offsite_listed(h(["backup-server"], offsite_url="https://[broken/"))["place"], "")
+
+    def test_no_text_says_snapshot_for_a_backup(self):
+        """One word for one thing (the owner, 19 Dec 2026: "We are calling it backups. Now it is called snapshots"). A
+        hosting provider's image of a server's disk is its server snapshot."""
+        found = []
+
+        def walk(x, where):
+            if isinstance(x, dict):
+                for k, v in x.items():
+                    if k in ("title", "sub", "desc", "info", "label", "line", "text", "tip", "hint", "help") and isinstance(v, str) \
+                            and re.search(r"(?<!server )snapshot", v, re.I):
+                        found.append((where, v))
+                    if k == "ask" and v:
+                        found.extend((where, w) for w in v if isinstance(w, str) and re.search(r"(?<!server )snapshot", w, re.I))
+                    walk(v, where)
+            elif isinstance(x, (list, tuple)):
+                for v in x:
+                    walk(v, where)
+        for place, _sides in places():
+            walk(place, place.get("key"))
+        self.assertEqual(found, [])
+
+    def test_an_apps_settings_keep_their_own_headings(self):
+        """A backup server's offsite fields stood in one row of thirteen, after the rare ones (the owner, 19 Dec 2026): what
+        a module groups under a heading is a group of its own, in the module's order; More last."""
+        import copy
+        schema = copy.deepcopy(SCHEMA)
+        schema["modules"][0]["settings"][1:1] = [{"key": "url", "type": "string", "label": "Offsite URL", "group": "Offsite copy"}]
+        pages = ui.settings(form.groups(schema, ["ucore"], copy.deepcopy(FLEET), "quince"), "quince")["parts"][0]
+        cloud = next(it for it in pages["items"] if it.get("key") == "mod:cloud")["parts"]
+        self.assertEqual([(p["title"], [r["title"] for r in p["rows"]]) for p in cloud[:3]],
+                         [("Files (Nextcloud)", ["Host name"]), ("Offsite copy", ["Offsite URL"]), ("", ["More"])])
 
     def test_a_vpn_group_is_changed_with_a_step_of_its_own(self):
         """The owner, 18 Dec 2026: a device's and a desktop's VPN group changed, as their traffic is. A device's on a page of

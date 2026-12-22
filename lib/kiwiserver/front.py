@@ -48,9 +48,9 @@ NOUNS = {
     ),
     "data": (
         ("backup", "<machine> [app...]", "back up now", "backups --now"),
-        ("snapshots", "<machine> [app...]", "its snapshots", "backups"),
-        ("restore", "<machine> [app...]", "restore from its snapshots", "backups --restore"),
-        ("prune", "[machine...]", "old snapshots off the backup servers", "prune"),
+        ("snapshots", "<machine> [app...]", "its backups", "backups"),
+        ("restore", "<machine> [app...]", "restore from its backups", "backups --restore"),
+        ("prune", "[machine...]", "old backups off the backup servers", "prune"),
     ),
     "network": (
         ("backup", "[machine...]", "the network backup, to its nodes", "backup"),

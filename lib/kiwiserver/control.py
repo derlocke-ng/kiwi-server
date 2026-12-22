@@ -3227,7 +3227,7 @@ class Control:
             if module and not MODULE.match(module):
                 raise KiwiError("not an app's name: %r" % module)
             if at and not WHEN.match(at):
-                raise KiwiError("not a snapshot's time: %r" % at)
+                raise KiwiError("not a backup's time: %r" % at)
             return (list(self.kiwi) + ["backups", self.fleet_path, hosts[0]] + ([module] if module else [])
                     + ["--restore"] + (["--at", at] if at else []))
         if action == "remove":              # a machine leaves the network for good
@@ -5280,7 +5280,7 @@ class Control:
         ask, said = job.get("ask") or {}, ""
         if action == "restore":
             said = "Restore %s on %s to %s? What it has now is replaced." % (
-                ask.get("module") or "everything", hosts[0] if hosts else "?", ask["at"][:16].replace("T", " ") if ask.get("at") else "the newest snapshot")
+                ask.get("module") or "everything", hosts[0] if hosts else "?", ask["at"][:16].replace("T", " ") if ask.get("at") else "the newest backup")
         elif action == "remove":
             said = "Remove %s from the network for good?" % (hosts[0] if hosts else "?")
         return {"hosts": hosts, "skip": skip, "ask": said}

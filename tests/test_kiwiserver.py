@@ -9769,7 +9769,7 @@ class TestPrune(Base):
         self.assertEqual(calls[0][0], "core@store.kiwi")
         self.assertIn("/home/user/docker/kn-backup-server/data/papaya.kiwi:/repo", calls[0][1])
         self.assertEqual(calls[0][2], (f.derive_secret("papaya.kiwi", "backup", "repo_password") + "\n").encode())
-        self.assertIn("3 snapshots kept, 3 removed, freed 3 blobs / 1.5 MiB", out + err)
+        self.assertIn("3 backups kept, 3 removed, freed 3 blobs / 1.5 MiB", out + err)
         self.assertIn("elsewhere.kiwi is not a machine of this network", out + err)
         self.assertNotIn(calls[0][2].decode().strip(), out + err)
 
@@ -14938,7 +14938,7 @@ peers=4 3
                                             "backup_repo=sorbet.home 122880 12 0\n" % week_kib))
         state, problems, notes = assessed(1048576)           # 1 GB a week: 50 weeks
         self.assertEqual((state, problems), ("ok", []))
-        self.assertIn("backups here: papaya.home 2 GB in 34 snapshots, sorbet.home 120 MB in 12 snapshots; "
+        self.assertIn("backups here: papaya.home 2 GB in 34 backups, sorbet.home 120 MB in 12 backups; "
                       "50 GB free, about 50 weeks at last week's rate", notes)
         state, problems, _ = assessed(10 * 1048576)          # 10 GB a week: 35 days
         self.assertEqual(state, "ok")

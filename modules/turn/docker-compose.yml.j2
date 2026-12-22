@@ -12,6 +12,8 @@ services:
       start_period: 30s
     # the host's own network: the relay ports are the host's, and its address is the one coturn tells the browsers
     network_mode: host
+    # root reads its file and is given up right after (proc-user=nobody there)
+    user: "0:0"
     command: "-c /etc/coturn/turnserver.conf"
     restart: unless-stopped
     # an update that leaves it unwell goes back to the image it had (kiwi-stack): it keeps no data to migrate

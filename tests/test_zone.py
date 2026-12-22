@@ -801,7 +801,7 @@ class TestAgentTakesTheZone(unittest.TestCase):
         views = self.read("views").splitlines()                         # (the order's report again, at once: twice)
         self.assertEqual(set(views), {"names " + took})
         self.assertIn("takes the network's names %s" % one, self.read("logged"))
-        self.assertIn("kiwi-engine agent 6", self.read("reported").splitlines())
+        self.assertIn("kiwi-engine agent 9", self.read("reported").splitlines())
         # the next report says which zone it holds; the same zone is not fetched again. Its view is asked for at every
         # report (a gateway answers in the range of a master that answers now: backlog 4, 18 Dec 2026)
         self.run_agent()

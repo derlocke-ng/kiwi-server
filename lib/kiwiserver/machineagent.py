@@ -623,8 +623,9 @@ else
     # the pieces it runs, and the ones that did not apply (agent 2: it runs the whole role its pieces bring; agent 3:
     # it says what a rotation of the CA or a master's WireGuard key waits for; agent 4: it binds its disk to the Tang
     # servers its pieces name; agent 5: it takes the network's names, and says which zone it holds; agent 6: it says
-    # where the machines at its site reach it, and takes its neighbours)
-    echo "kiwi-engine agent 6" >> "$body"
+    # where the machines at its site reach it, and takes its neighbours; agent 9: it reports to the control page's address
+    # before while a new one does not take its reports)
+    echo "kiwi-engine agent 9" >> "$body"
     (rot_says) >> "$body" 2>/dev/null || true
     [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"
     [ -s "$eng/names/zone.tsv" ] && echo "kiwi-engine names $(sha256sum < "$eng/names/zone.tsv" | cut -d' ' -f1)" >> "$body"
@@ -657,9 +658,23 @@ send() {
         -H "Content-Type: text/plain" -H "X-Kiwi-Host: $NAME" -H "X-Kiwi-Time: $now" -H "X-Kiwi-Boot: $boot" \
         -H "X-Kiwi-Sign: $sign" -H "X-Kiwi-Orders: 1" -H "X-Kiwi-Engine: 1" --data-binary @"$body" "$URL/api/report" 2>&1 | tail -1
 }
-if [ -z "$sign" ]; then out="no signature (is openssl there?)"; else
-by send
+# The control page's name changed (control_hostname): the control node may be applied last, and its web server does not serve
+# the new name until then. The address that took the last report is kept ($st/url), and while the new one does not take a
+# report the one before gets it, checked against the same CA; the new one is asked first each time, and counts once it took one
+before=$(cat "$st/url" 2>/dev/null)
+case $before in https://*[!A-Za-z0-9.:-]*|https://) before= ;; https://*) ;; *) before= ;; esac
+if [ -z "$sign" ]; then out="no signature (is openssl there?)"
+elif [ -n "$before" ] && [ "$before" != "$URL" ]; then
+    now_url=$URL first=000
+    [ -n "${quick:-}" ] || { by send; first=$out; }     # (going down: seconds are left, for the one that answered a minute ago)
+    if [ "$first" != 200 ]; then
+        URL=$before; way "$at"; by send
+        [ "$out" = 200 ] || [ -n "${quick:-}" ] || { URL=$now_url; way "$at"; out=$first; }
+    fi
+else
+    by send
 fi
+if [ "$out" = 200 ] && [ "$URL" != "$before" ]; then printf '%s\n' "$URL" > "$st/url.new" && mv -f "$st/url.new" "$st/url"; fi
 [ "${1:-}" = last ] && { logger -t kiwi-agent "last report to $URL ($(cut -d' ' -f2- "$body")): $out"; exit 0; }
 if [ "$out" = 200 ]; then
     : > "$st/told"                  # it has them
@@ -686,7 +701,7 @@ if [ "$out" = 200 ]; then
         case $0 in */kiwi-agent) exec 9>&-; KIWI_AGENT_AGAIN=1 exec "$0" ;; esac
     fi
 fi
-[ "$out" = "$(cat "${KIWI_AGENT_RUN:-/run}/kiwi-agent.last" 2>/dev/null)" ] || { logger -t kiwi-agent "report to $URL: $out"; echo "$out" > "${KIWI_AGENT_RUN:-/run}/kiwi-agent.last"; }
+[ "$URL: $out" = "$(cat "${KIWI_AGENT_RUN:-/run}/kiwi-agent.last" 2>/dev/null)" ] || { logger -t kiwi-agent "report to $URL: $out"; echo "$URL: $out" > "${KIWI_AGENT_RUN:-/run}/kiwi-agent.last"; }
 '''
 SERVICE = ("[Unit]\nDescription=kiwi-server: tell the control node how this machine is\nAfter=network-online.target\n\n"
            "[Service]\nType=oneshot\nExecStart=%s\n" % SCRIPT_PATH)

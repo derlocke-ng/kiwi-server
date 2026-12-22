@@ -30,6 +30,7 @@ import tempfile
 import sys
 import threading
 import time
+import urllib.parse
 import yaml
 
 from . import VERSION, charge as chargemod, iso as isomod, partmove, selfupdate, spare, store as storemod, thin, util
@@ -439,6 +440,7 @@ class Control:
         self._book = threading.Lock()         # for _retrying
         self._boots = {}                      # machine -> the boot its last report came from
         self._reported_at = {}                # machine -> when its last report was taken
+        self._reported_to = {}                # machine -> (the name of this page it reported to, since when) (reported_to)
         self._down = {}                       # machine -> {why, by, at, boot, job}: it goes down on purpose (down())
         self._down_person = {}                # (machine, at) -> whether its disk then waits for a person
         self._engine_said = {}                # machine -> what its last kept report said of its pieces (pieces.said)
@@ -5760,7 +5762,7 @@ class Control:
                 if os.path.exists(path):
                     os.remove(path)
             if not desktops:
-                for kept in (self._boots, self._reported_at, self._engine_said, self._host_keys_asked, self._noted,
+                for kept in (self._boots, self._reported_at, self._reported_to, self._engine_said, self._host_keys_asked, self._noted,
                              self._names_held):
                     kept.pop(n, None)
                 self._keep_held(n, False)
@@ -7676,6 +7678,24 @@ class Control:
             threading.Thread(target=self._back, args=(name,), daemon=True).start()
         return None
 
+    OLD_ADDRESS = 900           # seconds a machine reports to the address before until that is said: longer than a run takes
+
+    def reported_to(self, name, address):
+        """A machine's report was taken at this name of the control page (the request's Host)."""
+        address = (urllib.parse.urlsplit("//" + (address or "")).hostname or "")[:253]
+        if (self._reported_to.get(name) or ("",))[0] != address:
+            self._reported_to[name] = (address, self.clock())
+
+    def old_address(self, name):
+        """The control page's address before, where this machine still reports to it (machineagent.py): the new name
+        (control_hostname) does not take its reports. "" for none, and for the minutes until this node is applied too."""
+        got, since = self._reported_to.get(name) or ("", 0)
+        if not got or self.clock() - since < self.OLD_ADDRESS:
+            return ""
+        page = next((h["control_url"] for h in (self.fleet_info() or {}).get("hosts") or [] if h.get("control_url")), "")
+        now = urllib.parse.urlsplit(page).hostname
+        return got if now and got != now else ""
+
     def _host_key_seen(self, name, body):
         """A report whose SSH host key is not the one its pieces' host certificate is for (a machine installed anew,
         or the first report since the network got an SSH CA): its pieces are made again, with a certificate for it."""
@@ -8010,6 +8030,12 @@ class Control:
                         continue
                     row["seen"] = self.clock()                      # (looked at; `answered`: when it last said something)
                     row["answered"] = row["seen"] if row.get("ok") else (rows.get(row["host"]) or {}).get("answered") or 0
+                    old = self.old_address(row["host"])
+                    if old:
+                        said = "reports to %s, the control page's address before" % old
+                        row["notes"] = list(row.get("notes") or []) + [said]
+                        if said not in ((rows.get(row["host"]) or {}).get("notes") or []):
+                            self.audit("control", "still " + said, host=row["host"], hosts=[row["host"]])
                     rows[row["host"]] = row
                     seen.append(row["host"])
                     if row["host"] not in order:

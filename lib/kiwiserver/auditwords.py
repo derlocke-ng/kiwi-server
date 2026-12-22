@@ -162,6 +162,8 @@ WORDS = (
     (r"the restored network knows no controller's person: .*", "Persons not known", "Set each controller's person again"),
     (r"login refused: no role", "Login refused", "The account has no role"),
     (r"(.+): admin here (on|off)", "Admin here {1}", "On the controller {0}"),
+    (r"(.+) opens the secret store: .*", "Store key added", "{0}: an admin's controller"),
+    (r"(.+) does not open the secret store any more: .*", "Store key removed", "{0}: not an admin's controller", "What it saw before, it knows."),
     (r"(.+): (.+)'s", "Controller {0}", "Belongs to {1}"),          # (last: whose a controller is, two names)
 )
 _WORDS = tuple((re.compile(w[0], re.S), w[1], w[2], w[3] if len(w) > 3 else "") for w in WORDS)

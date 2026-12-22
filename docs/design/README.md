@@ -35,7 +35,6 @@ today is in the [documentation](../README.md).
 | [Encrypted disks by default](encryption.md) | every operating system encrypted, and how each disk unlocks at boot |
 | [Disk unlock](unlock.md) | network unlock (NBDE) and the other ways a disk unlocks at boot, Tang servers and openers, one picture for the page and the apps |
 | [A security key opens the secret store](security-key.md) | a FIDO2 security key beside the network password (proposal) |
-| [NBDE](unlock.md) | the ways a disk unlocks at boot, Tang servers and openers, one picture for the page and the apps |
 | [Unlock from Kiwi](unlock-kit.md) | the unlock kit: how a phone sends a waiting machine its LUKS password when the control node is the one that waits |
 | [The control page, Kiwi Server and Kiwi as server management](ui.md) | the Machines table by site, a machine's story and states, one name per thing, speed, Kiwi Server on the shared kit |
 | [Many machines, and apps that move](scale.md) | why not Ansible or one cluster, what 2.259 built, machines that report in, names by service, moving an app, warm standby and failover, site controllers |

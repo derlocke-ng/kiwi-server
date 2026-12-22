@@ -77,7 +77,6 @@ pages:
   - design/encryption.md: "Design: encrypted disks by default"
   - design/unlock.md: "Design: disk unlock (NBDE)"
   - design/security-key.md: "Design: a security key opens the secret store (a proposal)"
-  - design/unlock.md: "Design: NBDE"
   - design/unlock-kit.md: "Design: unlock from Kiwi"
   - design/one-address.md: "Design: one address per machine, and a name while it waits at boot"
   - design/ipv6.md: "Design: IPv6 in the network (a proposal)"

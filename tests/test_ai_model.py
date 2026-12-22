@@ -487,7 +487,7 @@ class TestTheRow(unittest.TestCase):
         failed["facts"]["ai"]["said"] = {"age": 5, "ok": False, "what": "failed", "text": TIEL + ":UD-Q4_K_S did not load (500: no room)"}
         note = ui.machine_services(failed, {})
         note = note[[p.get("key") for p in note].index("ai-model") + 1]
-        self.assertEqual((note["kind"], note["text"]), ("note", "Not loaded after its last start (500: no room)."))
+        self.assertEqual([(r["title"], r["sub"], r["info"]) for r in note["rows"]], [("Not loaded", "After its last start", "500: no room.")])
         failed["facts"]["ai"]["said"] = {"age": 5, "ok": False, "what": "refused", "text": "Studio refused its API key (ai.studio_key)"}
         notes = [p["text"] for p in ui.machine_services(failed, {}) if p["kind"] == "note"]
         self.assertEqual(notes, ["Studio refused its API key. Make a new one on its page."])

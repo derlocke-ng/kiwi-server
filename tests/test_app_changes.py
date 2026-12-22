@@ -19,7 +19,7 @@ os.environ["KIWI_SERVER_HOME"] = ROOT           # (this checkout's roles and mod
 
 import yaml  # noqa: E402
 
-from kiwiserver import cli, config, controlsync, form, machtable, modules as modmod, roles as rolesmod, util  # noqa: E402
+from kiwiserver import cli, config, controlsync, form, machtable, modules as modmod, roles as rolesmod, ui, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 TARGETS = list(config.TARGETS)
@@ -835,7 +835,7 @@ class TestAppSaveOnNode(SaveOnNodeBase):
 
     def test_a_mute_waits_for_a_save_under_way(self):
         """Review of #743: a Mute during the wait for the control node started a second save."""
-        leave_out = window_part("leave_out", self.ns)
+        leave_out = window_part("leave_out", dict(self.ns, uimod=ui))
         win = self.window(lambda d: None)
         win.doc.dirty, win.saving, win.writing = False, True, lambda: ""
         leave_out(win, "papaya", "clock")
@@ -891,7 +891,7 @@ class TestSavedThere(SaveOnNodeBase):
             self.assertEqual(bool(gone), goes_on, saved)
 
     def test_a_mute_saved_there_counts(self):
-        leave_out = window_part("leave_out", self.ns)
+        leave_out = window_part("leave_out", dict(self.ns, uimod=ui))
         win = self.window(lambda d: None)
         win.doc.dirty, win.writing = False, lambda: ""
         win.live = {"papaya": {"problems": [{"key": "clock", "level": "warn", "text": "its clock is off"}], "state": "warn"}}

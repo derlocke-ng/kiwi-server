@@ -26,7 +26,7 @@ today is in the [documentation](../README.md).
 | [Data disks](disks.md) | data disks picked from what a machine reports, no RAID, the apps' data on them. Decided; a machine shows its disks since 2.344.0, the rest not built |
 | [Controllers](controllers.md) | several controllers managing one network: join, sync, rotation |
 | [Local first](local-first.md) | the LAN cache, network installs |
-| [A spare control node](control-twice.md) | a second machine with the control node's data, which a person makes the control node. The name and the spare are built, taking over is not |
+| [A spare control node](control-twice.md) | a second machine with the control node's data, which a person makes the control node when the first one is lost. Built |
 | [A standby master](standby.md) | the same master on a second machine, which takes over when the first is gone |
 | [A local AI](ai.md) | the `ai` module: Unsloth Studio on a machine with a graphics card, or llama.cpp alone on one without |
 | [Encrypted disks by default](encryption.md) | every operating system encrypted, and how each disk unlocks at boot |

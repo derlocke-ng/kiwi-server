@@ -12,6 +12,7 @@ today is in the [documentation](../README.md).
 | [Two masters, both in use](two-masters.md) | two masters with their own VPN subnets and exits; the network stays up when one is down. Built (2.336.0), tried in the lab |
 | [The phone's VPN in Kiwi](phone-vpn.md) | Kiwi, the Android app, switches the VPN by network, takes what goes through it from the page, moves the Internet to the other master |
 | [GDPR, GoBD and security rules](compliance.md) | what companies and public bodies need, what is there, what to build (proposal) |
+| [A firewall of our own](firewall.md) | what each group, device and app may reach, inside and on the Internet, as one list of rules at the masters, the gateways and the machines (proposal) |
 | [LAN groups and VLANs](lans.md) | a subnet or VLAN at a site given what it may reach |
 | [Autonomy and recovery](recovery.md) | what runs by itself when something breaks, and what is planned |
 | [Desktops and Kiwi Agent](clients.md) | desktops, laptops and pentest systems known and kept by the network. Built (2.329.0 to 2.336.0) |

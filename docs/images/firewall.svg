@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 672" font-family="system-ui, sans-serif" font-size="13">
+  <rect width="760" height="672" fill="#fff"/>
+  <text x="380" y="26" text-anchor="middle" font-size="16" font-weight="700">What a connection meets on its way</text>
+  <!-- the device and its VPN -->
+  <rect x="24" y="118" width="142" height="62" rx="8" fill="#f7f8fa" stroke="#667"/>
+  <text x="95" y="144" text-anchor="middle" font-weight="700">annas-laptop</text>
+  <text x="95" y="164" text-anchor="middle" fill="#555">VPN group staff</text>
+  <line x1="166" y1="149" x2="236" y2="149" stroke="#2f6db5" stroke-width="3"/>
+  <text x="201" y="140" text-anchor="middle" fill="#2f6db5" font-weight="700">VPN</text>
+  <text x="201" y="168" text-anchor="middle" fill="#2f6db5" font-size="11">full tunnel</text>
+  <!-- the master -->
+  <rect x="236" y="46" width="330" height="206" rx="8" fill="#e8f1fb" stroke="#2f6db5" stroke-width="2"/>
+  <text x="401" y="68" text-anchor="middle" font-weight="700">Master A and Master B, the same rules</text>
+  <rect x="250" y="80" width="302" height="40" rx="5" fill="#fff" stroke="#7a9cc6"/>
+  <text x="401" y="97" text-anchor="middle" font-size="12">Name server: answers names, blocks its lists,</text>
+  <text x="401" y="113" text-anchor="middle" font-size="12">gives the rules the addresses of a name</text>
+  <rect x="250" y="130" width="302" height="40" rx="5" fill="#fff" stroke="#d9730d" stroke-width="1.5"/>
+  <text x="401" y="147" text-anchor="middle" font-size="12" font-weight="700">Always open</text>
+  <text x="401" y="163" text-anchor="middle" font-size="12">names, the control page, the admins' SSH</text>
+  <rect x="250" y="176" width="302" height="26" rx="5" fill="#d9730d"/>
+  <text x="401" y="194" text-anchor="middle" fill="#fff" font-weight="700">The rules: the first that fits counts</text>
+  <rect x="250" y="208" width="302" height="26" rx="5" fill="#fff" stroke="#d9730d" stroke-width="1.5"/>
+  <text x="401" y="226" text-anchor="middle" font-size="12" font-weight="700">No rule fits: blocked</text>
+  <!-- allowed: inside and outside -->
+  <g stroke="#2f6db5" stroke-width="1.8" fill="none">
+    <line x1="566" y1="160" x2="620" y2="104"/><line x1="566" y1="176" x2="620" y2="200"/>
+  </g>
+  <rect x="620" y="70" width="120" height="62" rx="8" fill="#f7f8fa" stroke="#667"/>
+  <text x="680" y="96" text-anchor="middle" font-weight="700">a machine</text>
+  <text x="680" y="116" text-anchor="middle" fill="#555">cloud, files</text>
+  <rect x="620" y="168" width="120" height="62" rx="8" fill="#eef4fb" stroke="#7a9cc6"/>
+  <text x="680" y="194" text-anchor="middle" font-weight="700">Internet</text>
+  <text x="680" y="214" text-anchor="middle" fill="#555" font-size="12">as 203.0.113.1</text>
+  <!-- blocked -->
+  <line x1="401" y1="252" x2="401" y2="280" stroke="#d9730d" stroke-width="2.5"/>
+  <rect x="212" y="280" width="378" height="56" rx="8" fill="#fbf6ee" stroke="#d9b98a"/>
+  <text x="401" y="303" text-anchor="middle" font-weight="700">Blocked: an error at once, a line in the log</text>
+  <text x="401" y="323" text-anchor="middle" fill="#555" font-size="12">device, destination, rule, how often; 7 days, on the master</text>
+  <!-- the ways out -->
+  <text x="380" y="378" text-anchor="middle" font-size="16" font-weight="700">Where the rules act</text>
+  <rect x="620" y="396" width="120" height="232" rx="8" fill="#eef4fb" stroke="#7a9cc6"/>
+  <text x="680" y="516" text-anchor="middle" font-weight="700">Internet</text>
+  <g stroke="#2f6db5" stroke-width="1.8" fill="none">
+    <line x1="236" y1="419" x2="276" y2="419"/><line x1="236" y1="480" x2="276" y2="480"/><line x1="236" y1="541" x2="276" y2="541"/>
+    <line x1="476" y1="419" x2="620" y2="419"/><line x1="476" y1="480" x2="620" y2="480"/><line x1="476" y1="541" x2="620" y2="541"/>
+  </g>
+  <line x1="236" y1="603" x2="620" y2="603" stroke="#888" stroke-width="1.8" stroke-dasharray="2 5"/>
+  <g fill="#f7f8fa" stroke="#667">
+    <rect x="24" y="396" width="212" height="46" rx="8"/><rect x="24" y="457" width="212" height="46" rx="8"/>
+    <rect x="24" y="518" width="212" height="46" rx="8"/><rect x="24" y="580" width="212" height="46" rx="8"/>
+  </g>
+  <g text-anchor="middle" font-weight="700">
+    <text x="130" y="415">a laptop or phone</text><text x="130" y="476">a printer in the office</text>
+    <text x="130" y="537">an app's containers</text><text x="130" y="599">a laptop, split tunnel</text>
+  </g>
+  <g text-anchor="middle" fill="#555" font-size="12">
+    <text x="130" y="433">full tunnel</text><text x="130" y="494">without a VPN</text>
+    <text x="130" y="555">on a machine</text><text x="130" y="617">its Internet goes directly</text>
+  </g>
+  <g fill="#d9730d">
+    <rect x="276" y="398" width="200" height="42" rx="6"/><rect x="276" y="459" width="200" height="42" rx="6"/><rect x="276" y="520" width="200" height="42" rx="6"/>
+  </g>
+  <g text-anchor="middle" fill="#fff" font-weight="700">
+    <text x="376" y="416">the masters</text><text x="376" y="477">the site's gateway</text><text x="376" y="538">the machine</text>
+  </g>
+  <g text-anchor="middle" fill="#fff" font-size="12">
+    <text x="376" y="432">rules per VPN group and device</text><text x="376" y="493">rules per LAN group</text><text x="376" y="554">rules per app</text>
+  </g>
+  <rect x="488" y="471" width="120" height="18" fill="#fff"/><text x="548" y="484" text-anchor="middle" fill="#2f6db5" font-size="12">through a master</text>
+  <rect x="488" y="525" width="120" height="32" fill="#fff"/><text x="548" y="538" text-anchor="middle" fill="#2f6db5" font-size="12">by its own line or</text>
+  <text x="548" y="553" text-anchor="middle" fill="#2f6db5" font-size="12">through a master</text>
+  <rect x="308" y="593" width="238" height="20" fill="#fff"/>
+  <text x="427" y="607" text-anchor="middle" fill="#555">passes no master: no rule applies</text>
+  <text x="736" y="656" text-anchor="end" fill="#777" font-size="11">Proposal, 22 December 2026</text>
+</svg>

@@ -14,13 +14,15 @@ import re
 import time
 from datetime import datetime, timedelta
 
+from . import auditwords
+
 # what the control node's actions are called, as the page and the app say them (done, not doing)
 VERBS = {"disk unlocked": "Unlocked the disk", "disk password refused": "LUKS password refused at boot",
          "boot key differs": "Boot system with another SSH key: nothing sent", "restarted unasked": "Restarted, and nobody had asked for it", "login": "Login", "login failed": "Login failed", "opened the secret store": "Store opened", "status": "Checked", "plan": "Previewed", "apply": "Applied", "check": "Checked the names",
          "backup": "Backed up the network", "watch": "Checked for rebooted masters", "save": "Backed up",
          "update": "Updated", "self-update": "Updated the control node", "vps-restart": "Restarted at its hosting provider", "vps-snapshot": "Took a server snapshot of", "boot-keys": "Wrote the boot systems' SSH keys", "rotate": "Rotated the SSH keys", "setup": "Set up", "build": "Made the install media", "desk-build": "Made the install media", "desk-joined": "Removed the one-time VPN key of",
          "restore": "Restored data", "unlock": "Unlocked", "remove": "Removed", "rotate-seed": "Rotated the service secrets",
-         "tell-test": "Sent a test notification", "start-new": "Backed up without restoring", "backup-to": "Set where backups go:", "prune": "Removed old snapshots",
+         "tell-test": "Sent a test notification", "start-new": "Backed up without restoring", "backup-to": "Set where backups go:", "prune": "Removed old backups",
          "doctor": "Checked the tools of the control node", "adopt": "Adopted", "service": "Restarted, stopped or started a container, or chose its image",
          "reboot": "Rebooted", "poweroff": "Powered off", "firmware": "Installed firmware updates",
          "firmware-now": "Installed firmware updates and rebooted", "wake": "Powered on", "move": "Moved an app", "move-gone": "Moved an app from an unreachable machine", "switch": "Switched over to a warm standby",
@@ -57,7 +59,7 @@ DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "ch
         "ring-window": "Opening an unlock window:",
         "move": "Moving an app between", "move-gone": "Moving an app from its newest backup, between", "switch": "Switching over to its warm standby, from",
         "old-data": "Removing old data",
-        "start-new": "Backing up without restoring:", "backup-to": "Setting where backups go:", "prune": "Removing old snapshots on",
+        "start-new": "Backing up without restoring:", "backup-to": "Setting where backups go:", "prune": "Removing old backups on",
         "doctor": "Checking the tools of this machine", "service": "Restarting, stopping or starting a container on",
         "erase": "Erasing a person everywhere", "export": "Exporting a person's data",
         "netboot": "Preparing a reinstall over the network of",
@@ -124,9 +126,12 @@ def _logged(e):
     if a == "netboot" and e.get("netboot") == "cancel":
         a = "netboot-cancel"
     who = str(e.get("person") or "") or person(e.get("user"))       # (whose the controller is; which one: `device`)
+    if who == "?":              # (a device nobody knows yet: from where it asked)
+        who = ""
     if e.get("address"):
-        who = "%s (%s)" % (who, e["address"]) if who else e["address"]
-    what = VERBS.get(a, a)
+        who = "%s (%s)" % (who, e["address"]) if who else "From %s" % e["address"]
+    said = None if a in VERBS else auditwords.said(e)
+    what = said["title"] if said else VERBS.get(a, a[:1].upper() + a[1:])
     if e.get("part"):
         what += " · %s" % e["part"]
     if a in ("erase", "export") and e.get("name"):      # whom: the account's name, nothing more of the person
@@ -138,6 +143,7 @@ def _logged(e):
     return {"time": at or "", "ts": _ts(at), "what": what, "who": who, "part": e.get("part") or "",
             "kind": KIND_OF.get(a, "task"), "state": e.get("result") or "", "detail": str(e.get("error") or "")[:200],
             "job": str(e.get("job") or ""), "source": "control", "action": a, "hosts": _machines(e.get("hosts")),
+            "line": (said or {}).get("line") or "", "info": (said or {}).get("info") or "", "named": bool(said and said["named"]),
             "device": str(e.get("user") or "") if e.get("person") else ""}
 
 

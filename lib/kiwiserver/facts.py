@@ -448,6 +448,33 @@ def why_words(why):
     return re.sub(r"\bimage name\b|\bimage\b", "version", why)
 
 
+def reason(why):
+    """kiwi-stack's reason why an update did not hold, as a problem's line; None: none of its own."""
+    low = str(why or "").lower()
+    return ("It reported unhealthy after the update" if "unhealthy" in low else "It did not start after the update"
+            if re.search(r"not running|did not start|stopped|exited", low) else None)
+
+
+def disk_word(mount):
+    """A mounted disk as a person says it: the system disk, or a data disk by its name."""
+    if mount in ("/", "/var", "/sysroot"):
+        return "System disk"
+    name = str(mount).rstrip("/").rsplit("/", 1)[-1]
+    return "Data disk" + ("" if name in ("", "data") else " " + name)
+
+
+def server_word(name):
+    """A backup server by its machine's name: backup.lychee.example -> lychee."""
+    name = str(name or "")
+    return name.split(".")[1] if name.startswith("backup.") and "." in name[7:] else name
+
+
+def name_line(name, more=""):
+    """A web address in a line, with what follows it; a longer one without its domain."""
+    name = str(name or "")
+    return (name if len(name + more) <= 50 else name.split(".")[0]) + more
+
+
 def went_back_of(value):
     """The went_back line of the probe as [{name, ref, new, old, when, kind, why}], at most WENT_BACK_MOST: names, image
     names, IDs and times of the plain characters they are made of only, WHY's words cut short; a line that is not such a
@@ -498,9 +525,14 @@ def parse(data, local_now=None):
     silenced = []                   # what kiwi-stack keeps out of its log: [{name, since, message}]
     tang_keys = {}                  # the Tang servers it runs: {ring: [thumbprints of their signing keys]}
     bypath = {}                     # /dev/NAME -> its by-path name
+    near = {}                       # the machines at its site: {name: "direct" or "master"} (near.py; its agent's lines)
     for line in data.splitlines():
         key, sep, value = line.partition("=")
         if not sep:
+            if line.startswith("kiwi-engine near "):
+                words = line.split()
+                if len(words) == 4 and words[3] in ("direct", "master"):
+                    near[words[2][:63]] = words[3]
             continue
         if key == "disk":
             parts = value.split()
@@ -608,6 +640,7 @@ def parse(data, local_now=None):
         "os": raw.get("os", ""),
         "box": raw.get("box", ""),
         "mac": raw.get("mac", ""),
+        **({"near": near} if near else {}),     # how it reaches the machines at its site (docs/design/one-address.md)
         "place": raw.get("place", "")[:16],     # its router's card, summed (machtable.where)
         "here": raw.get("here", "")[:16],       # its own card, summed: the router of what stands behind it
         # (and its router's card unsummed, from a machine without the agent: place_from_raw sums it and drops it)
@@ -744,11 +777,11 @@ HINTS = {
     "update-missed": "Its containers keep running on the images they have. The machine tries again by itself; "
                      "Update network does it now.",
     "went-back": "Next update tries newer versions. Try again after a fix.",
-    "image-kept": "See its log. Go back: previous version. Keep: if it needs time or a fix.",
+    "image-kept": "See its log. Go back: previous version. Keep: if it needs time.",
     "image-moved": "Restart now to roll back, else at the next reboot.",
     "crash-loop": "Its log says why it stops: a setting, a full disk or its data.",
     "disk-full": "Remove what is not needed there, or give the machine a bigger disk.",
-    "backup-store-full": "Prune removes old snapshots; or give the backup server more space.",
+    "backup-store-full": "Prune removes old backups; or give the backup server more space.",
     "memory": "Fewer apps on it, or more memory.",
     "clock": "Apply the machine: its time service is set up again.",
     "clock-back": "It passes automatically at the time named. Sooner: restart the VPN at the other end (the master's VPN server, or this machine's VPN client).",
@@ -845,13 +878,87 @@ CRASH_LOOP = 3       # restarts in ten minutes that make a crash loop
 BACKUP_JOBS = {"kn-backup.service": "its backup", "kn-backup-test.service": "its restore test", "offsite": "its offsite copy"}
 
 
+# What a problem is called and the line under it: two texts, each written for its place, never one cut in two (the owner,
+# 22 Dec 2026). The title three words at most, the line one fact; {who}: the app or container. `text` is the sentence of
+# the command line and of messages.
+WORDS = {
+    "unreachable": ("Unreachable", "Check power and network"),
+    "locked": ("Waits for unlock", "Its disk is locked"),
+    "boot-key": ("Unknown boot key", "Check it before you unlock the disk"),
+    "role-failed": ("Apply failed", "Its last apply stopped half way"),
+    "not-applied": ("Not applied yet", "Apply sets it up"),
+    "service": ("{who} stopped", "Its container does not run"),
+    "unhealthy": ("{who} unhealthy", "Its health check fails"),
+    "tunnel": ("No VPN tunnel", "Its VPN client has no connection"),
+    "failed-units": ("Failed units", ""),
+    "update-missed": ("Apps not updated", "Tried again in 6 h"),
+    "went-back": ("{who} rolled back", "The update failed"),
+    "image-kept": ("{who} update failed", "The earlier version is kept"),
+    "image-moved": ("{who} rolls back", "At its next restart"),
+    "secureboot-ca": ("Secure Boot certificate", "Microsoft's 2023 certificate is missing"),
+    "crash-loop": ("Crash loop", ""),
+    "disk-full": ("Disk almost full", ""),
+    "backup-store-full": ("Backup space low", ""),
+    "memory": ("Memory low", ""),
+    "clock": ("Clock not synchronised", "Its time service gets no answer"),
+    "clock-back": ("Clock set back", ""),
+    "restart-held": ("Reboot postponed", "It waits for the next maintenance window"),
+    "restart-held-backup": ("Reboot postponed", ""),
+    "os-held": ("OS update failed", ""),
+    "reboot-waits": ("Reboot overdue", ""),
+    "restore-broke": ("{who} stays down", "Its restore broke off"),
+    "backups-held": ("Backups on hold", "Restore, or back up without restoring"),
+    "backup-none": ("No backup yet", "None has succeeded so far"),
+    "backup-old": ("Backup too old", ""),
+    "copy-old": ("Copy too old", ""),
+    "restore-test": ("Restore test failed", ""),
+    "certificate": ("Certificate expires", ""),
+    "standby-old": ("Replica too old", ""),
+    "disk-plain": ("Disk not encrypted", "Readable by whoever has it"),
+    "data-disk-plain": ("Data disk unencrypted", "Readable by whoever takes it"),
+    "swap-plain": ("Swap not encrypted", "Memory can land on the disk in the clear"),
+    "rings-bind": ("Tang binding waits", "Bound to its former Tang servers"),
+    "rebuilt": ("Being installed", ""),             # (lifecycle.story's own words)
+}
+
+
+def problem(level, text, key, line=None, who="", title=None, **more):
+    """One problem: {level, key, text (a sentence), title, line, hint, actions}. `who`: the app or container it is about."""
+    a, b = WORDS[key]
+    return dict({"level": level, "text": text, "key": key, "title": title or a.format(who=who).strip(), "line": b if line is None else line,
+                 "hint": HINTS.get(key, ""), "actions": actions(key)}, **more)
+
+
+class Note(str):
+    """A machine's note: a sentence (the command line, messages), and what the places show: a title, a line, an ⓘ.
+    `shown` False: another part of the page says it already."""
+
+    def __new__(cls, text, title, line="", info="", shown=True):
+        n = str.__new__(cls, text)
+        n.title, n.line, n.info, n.shown = title, line, info, shown
+        return n
+
+
+def details(notes):
+    """The notes as rows of a machine's page: [{title, line, info}]."""
+    return [{"title": n.title, "line": n.line, "info": n.info} for n in notes if isinstance(n, Note) and n.shown]
+
+
+def listed(names, most=50):
+    """Names in one line of at most `most` characters: all of them, or the first ones "and 3 more"."""
+    names = [str(n) for n in names if n]
+    for n in range(len(names), 0, -1):
+        said = ", ".join(names[:n]) + (" and %d more" % (len(names) - n) if n < len(names) else "")
+        if len(said) <= most:
+            return said
+    return str(len(names)) if names else ""
+
+
 def assess(f, quiet=(), now=None):
-    """(state, problems, notes). state: ok, warn or bad; a problem is {level, text, key, hint}.
+    """(state, problems, notes). state: ok, warn or bad; a problem is problem()'s, a note a Note.
     `quiet`: the keys of warnings this machine leaves out (QUIETABLE): they become notes."""
-    bad = lambda text, key: {"level": "bad", "text": text, "key": key, "hint": HINTS.get(key, ""),     # noqa: E731
-                             "actions": actions(key)}
-    warn = lambda text, key: {"level": "warn", "text": text, "key": key, "hint": HINTS.get(key, ""),   # noqa: E731
-                              "actions": actions(key)}
+    bad = lambda text, key, line=None, **kw: problem("bad", text, key, line, **kw)        # noqa: E731
+    warn = lambda text, key, line=None, **kw: problem("warn", text, key, line, **kw)      # noqa: E731
     problems, notes = [], []
     booting = 0 < f.get("uptime", 0) < BOOTING
     if f.get("role_failed"):
@@ -860,31 +967,35 @@ def assess(f, quiet=(), now=None):
         problems.append(warn("no role has been applied here yet", "not-applied"))
     for s in f.get("services", []):
         if s.get("asleep"):
-            notes.append("its Tang server %s is off: automated unlocking is off" % s["name"].split("-tang-", 1)[-1] if s["state"] == "switched-off"
-                         else "%s is idle until a player comes" % s["name"])
+            ring, who = s["name"].split("-tang-", 1)[-1], part_word(s["name"])
+            notes.append(Note("its Tang server %s is off: automated unlocking is off" % ring, "Tang server %s off" % ring, "Automated unlocking is off")
+                         if s["state"] == "switched-off" else Note("%s is idle until a player comes" % s["name"], "%s idle" % who, "Starts for a player"))
         elif s["stack"] and not s["running"]:
             if booting and s["state"] in ("inactive", "activating", "created", "missing"):
-                notes.append("%s has not started yet: the machine just booted" % s["name"])
+                notes.append(Note("%s has not started yet: the machine just booted" % s["name"], "%s starting" % part_word(s["name"]), "The machine just booted"))
             else:
-                problems.append(dict(bad("%s is not running (%s)" % (s["name"], s["state"]), "service"), target=s["name"]))
+                problems.append(bad("%s is not running (%s)" % (s["name"], s["state"]), "service", who=part_word(s["name"]), target=s["name"]))
         elif s["health"] == "unhealthy":
-            problems.append(dict(warn("%s reports unhealthy" % s["name"], "unhealthy"), target=s["name"]))
+            problems.append(warn("%s reports unhealthy" % s["name"], "unhealthy", who=part_word(s["name"]), target=s["name"]))
         elif s["health"] == "starting":
-            notes.append("%s is still starting" % s["name"])
+            notes.append(Note("%s is still starting" % s["name"], "%s starting" % part_word(s["name"]), "Its health check runs"))
     t = f.get("tunnel")
     if t and t["running"]:
         if not t["mtu"]:
             problems.append(bad("the VPN client %s has no tunnel" % t["container"], "tunnel"))
         if not t["forward"]:
-            problems.append(bad("the VPN client %s does not forward: the machines and devices behind it have no internet" % t["container"], "tunnel"))
+            problems.append(bad("the VPN client %s does not forward: the machines and devices behind it have no internet" % t["container"], "tunnel",
+                                "No internet for what is behind it", title="VPN not forwarding"))
     if f.get("failed_units"):
-        problems.append(warn("failed units: %s" % ", ".join(f["failed_units"]), "failed-units"))
+        problems.append(warn("failed units: %s" % ", ".join(f["failed_units"]), "failed-units", listed(f["failed_units"])))
     # an update of its apps that did not finish (the research of 13 Dec 2026: a postponed one was told to nobody)
     if f.get("update_missed"):
         problems.append(warn("apps not updated: %s (a full disk; tried again in 6 h)"
-                             % ", ".join(i.rsplit("/", 1)[-1] for i in f["update_missed"]), "update-missed"))
+                             % ", ".join(i.rsplit("/", 1)[-1] for i in f["update_missed"]), "update-missed",
+                             "The disk is full. Tried again in 6 h"))
     elif f.get("update_postponed"):
-        problems.append(warn("apps not updated: a registry did not answer (tried again in 6 h)", "update-missed"))
+        problems.append(warn("apps not updated: a registry did not answer (tried again in 6 h)", "update-missed",
+                             "A registry did not answer. Tried again in 6 h"))
     # a container its update did not leave well (kiwi-stack 0.9.63): back on its earlier image, not well on the new one
     # with the earlier one kept, or on its way back at its next start. The buttons name the container (CONTAINER only).
     # One row per container (backlog 109): its report that it is down or unhealthy goes into the note's row, the note's
@@ -897,19 +1008,20 @@ def assess(f, quiet=(), now=None):
         who, short = n["name"], part_word(n["name"])
         why = " (%s)" % why_words(n["why"]) if n.get("why") else ""
         if n["kind"] == "back":
-            p = warn("%s rolled back: update failed%s" % (short, why), "went-back")
+            p = warn("%s rolled back: update failed%s" % (short, why), "went-back", reason(n["why"]))
             p["hint"] += " Its new image: %s." % n["new"][:12]
         elif n["kind"] == "kept":
-            p = bad("%s failing after update; previous version kept%s" % (short, why), "image-kept")
+            p = bad("%s failing after update; previous version kept%s" % (short, why), "image-kept", reason(n["why"]))
             p["hint"] += " Its earlier image: %s." % n["old"][:12]
             if who not in running:          # (down: Keep would let go of the one way back)
                 p["actions"] = [a for a in p["actions"] if not a.get("keep")]
         else:
             by = re.fullmatch(r"podman put the name back for (k[nm]-[a-z0-9-]+)", n.get("why") or "")
             p = warn("%s: rollback on restart%s"
-                     % (short, ", as %s did (they run the same version)" % part_word(by.group(1)) if by else ""), "image-moved")
+                     % (short, ", as %s did (they run the same version)" % part_word(by.group(1)) if by else ""), "image-moved",
+                     "At its next restart, as %s did" % part_word(by.group(1)) if by else None)
             p["hint"] += " Its earlier image: %s." % n["old"][:12]
-        p.update(container=who, who=short)
+        p.update(container=who, who=short, title=WORDS[p["key"]][0].format(who=short))
         if CONTAINER.match(who):
             p["target"] = who
         else:
@@ -918,6 +1030,7 @@ def assess(f, quiet=(), now=None):
         if report:
             problems.remove(report)
             if report["key"] == "service":
+                p["line"] = "Its container does not run"
                 p["text"] += "; now it is stopped%s" % (re.search(r" \([^()]*\)$", report["text"]) or [""])[0]
             elif n["kind"] != "kept":           # (kept: "not well on its new image" says it already)
                 p["text"] += "; now it reports unhealthy"
@@ -935,130 +1048,163 @@ def assess(f, quiet=(), now=None):
     if loops:
         # restarted again and again by systemd or docker: it does not stay up (a setting, a disk, its data)
         problems.append(warn("%s: restarted again and again in the last ten minutes, it does not stay up" % (
-            ", ".join("%s (%d times)" % (s, n) for n, s in loops)), "crash-loop"))
+            ", ".join("%s (%d times)" % (s, n) for n, s in loops)), "crash-loop",
+            listed("%s %d×" % (part_word(s), n) for n, s in loops)))
     for d in f.get("disks", []):
         used = d["used"] / d["size"] if d["size"] else 0
         if used >= .85:
-            problems.append((bad if used >= .95 else warn)("%s is %d%% full" % (d["mount"], used * 100), "disk-full"))
+            problems.append((bad if used >= .95 else warn)("%s is %d%% full" % (d["mount"], used * 100), "disk-full",
+                                                           "%s: %d %% used" % (disk_word(d["mount"]), used * 100)))
     if f.get("disks"):
-        notes.append("disk " + ", ".join("%s %d%% of %s" % (d["mount"], 100 * d["used"] / d["size"], human(d["size"]))
-                                         for d in f["disks"] if d["size"]))
+        sizes = [(d["mount"], 100 * d["used"] / d["size"], human(d["size"])) for d in f["disks"] if d["size"]]
+        notes.append(Note("disk " + ", ".join("%s %d%% of %s" % x for x in sizes), "Disk space",
+                          listed("%s %d %% of %s" % ((disk_word(m),) + tuple(x)) for m, *x in sizes)))
     st = f.get("backup_store")
     if st:
         repos = st["repos"]
         week = sum(r["week_kib"] for r in repos)
         days = st["free_kib"] / (week / 7) if week else None
-        notes.append("backups here: %s; %s free%s" % (
-            ", ".join("%s %s in %s" % (r["client"], human(r["kib"]), util.count(r["snapshots"], "snapshot")) for r in repos) or "none yet",
-            human(st["free_kib"]), ", about %s at last week's rate" % lasts(days) if days is not None else ""))
+        notes.append(Note("backups here: %s; %s free%s" % (
+            ", ".join("%s %s in %s" % (r["client"], human(r["kib"]), util.count(r["snapshots"], "backup")) for r in repos) or "none yet",
+            human(st["free_kib"]), ", about %s at last week's rate" % lasts(days) if days is not None else ""), "Backups here", shown=False))
         if days is not None and days < BACKUP_FULL_SOON:
             problems.append((bad if days < 7 else warn)(
-                "the backups fill %s in about %s at last week's rate" % (st["mount"], lasts(days)), "backup-store-full"))
+                "the backups fill %s in about %s at last week's rate" % (st["mount"], lasts(days)), "backup-store-full",
+                "Full in about %s" % lasts(days)))
     m = f.get("memory") or {}
     if m.get("total") and m["available"] / m["total"] < .05:
-        problems.append(warn("only %d MiB of memory free" % (m["available"] / 1024), "memory"))
+        problems.append(warn("only %d MiB of memory free" % (m["available"] / 1024), "memory", "%d MiB free" % (m["available"] / 1024)))
     if f.get("os") and not f.get("clock_synced"):
         problems.append(warn("the clock is not synchronised", "clock"))
     if abs(f.get("skew", 0)) > 30:
-        problems.append(warn("the clock is %+d s off from this computer's" % f["skew"], "clock"))
+        problems.append(warn("the clock is %+d s off from this computer's" % f["skew"], "clock", "%+d s" % f["skew"], title="Clock is off"))
     now = int(now if now is not None else time.time())
     back = f.get("clock_back")         # its times: this computer's (the machine says how long ago, by its uptime)
     if back and now < back["at"] + back["by"] + CLOCK_MARGIN:
         # WireGuard refuses handshakes dated before the last one it took: until the time has caught up
         problems.append(warn("its clock was set back %s at %s: until %s the VPN's other ends may refuse it"
                              % (lasts_s(back["by"]), time.strftime("%H:%M", time.localtime(back["at"])),
-                                time.strftime("%H:%M", time.localtime(back["at"] + back["by"]))), "clock-back"))
+                                time.strftime("%H:%M", time.localtime(back["at"] + back["by"]))), "clock-back",
+                             "The VPN may refuse it until %s" % time.strftime("%H:%M", time.localtime(back["at"] + back["by"]))))
     frag = f.get("fragmented")
     if frag and now - frag["at"] < FRAGMENT_SHOWN:
-        notes.append("fragmented packets here (%d, last at %s): a tunnel's MTU is larger than its path carries; "
-                     "Measure the MTU, under the machine's ⋮, measures it" % (frag["count"], time.strftime("%H:%M", time.localtime(frag["at"]))))
+        last = time.strftime("%H:%M", time.localtime(frag["at"]))
+        notes.append(Note("fragmented packets here (%d, last at %s): a tunnel's MTU is larger than its path carries; "
+                          "Measure the MTU, under the machine's ⋮, measures it" % (frag["count"], last), "Fragmented packets",
+                          "%d, last at %s" % (frag["count"], last), "A tunnel's MTU is larger than its path carries. Measure MTU is under ⋮."))
     held = f.get("restart_held")
     job = BACKUP_JOBS.get(re.sub(r"^.*-backup-offsite\.service$", "offsite", str((held or {}).get("who") or "")))
     if held and f.get("reboot") and job:    # its own backup job ran through the window: the next one does not wait for it
         problems.append(warn("its reboot in the maintenance window was held back: %s ran through the window" % job,
-                             "restart-held-backup"))
+                             "restart-held-backup", "%s ran through the window" % (job[:1].upper() + job[1:])))
     elif held and f.get("reboot"):      # never silent: who held its window's restart back, while the update still waits
         problems.append(warn("its reboot in the maintenance window was held back until the window's end by %s: the update "
                              "waits for the next window" % (held.get("who") or "a lock"), "restart-held"))
     if f.get("os_held"):
         problems.append(warn("an OS update failed: the image before it runs again, and OS updates wait until %s"
-                             % time.strftime("%d %b", time.localtime(f["os_held"] + 7 * 86400)), "os-held"))
+                             % time.strftime("%d %b", time.localtime(f["os_held"] + 7 * 86400)), "os-held",
+                             "Rolled back. No OS updates until %s" % time.strftime("%d %b", time.localtime(f["os_held"] + 7 * 86400))))
     if f.get("reboot") and (f.get("reboot_age") or 0) >= REBOOT_WAITS:
         # weeks: its window did not take it (a guard, a lock, no window); the research of 13 Dec 2026: only a note
-        problems.append(warn("an update has waited %d days for a reboot" % (f["reboot_age"] // 86400), "reboot-waits"))
+        problems.append(warn("an update has waited %d days for a reboot" % (f["reboot_age"] // 86400), "reboot-waits",
+                             "An update has waited %d days" % (f["reboot_age"] // 86400)))
     elif f.get("reboot"):
-        notes.append("an update is waiting for a reboot")
+        notes.append(Note("an update is waiting for a reboot", "Reboot pending", "An update waits for it"))
     if f.get("firmware"):
-        notes.append("%s: %s" % (util.count(len(f["firmware"]), "firmware update"), firmware.listed(f["firmware"])))
+        notes.append(Note("%s: %s" % (util.count(len(f["firmware"]), "firmware update"), firmware.listed(f["firmware"])),
+                          "Firmware updates", listed(u["name"] for u in f["firmware"])))
     if f.get("banned"):
-        notes.append("fail2ban keeps %d %s out right now" % (f["banned"], "address" if f["banned"] == 1 else "addresses"))
+        notes.append(Note("fail2ban keeps %d %s out right now" % (f["banned"], "address" if f["banned"] == 1 else "addresses"),
+                          "Fail2ban", "%s blocked now" % util.count(f["banned"], "address", "addresses")))
     if f.get("vip"):
-        notes.append("%s the virtual IP %s" % ("holds" if f["vip"]["holds"] else "waits for", f["vip"]["address"]))
+        notes.append(Note("%s the virtual IP %s" % ("holds" if f["vip"]["holds"] else "waits for", f["vip"]["address"]),
+                          "Virtual IP", "%s %s" % ("Holds" if f["vip"]["holds"] else "Waits for", f["vip"]["address"])))
+    if f.get("near"):               # the machines at its site: reached directly, or through a master while the LAN does not carry it
+        direct = sorted(n for n, way in f["near"].items() if way == "direct")
+        through = sorted(n for n, way in f["near"].items() if way != "direct")
+        if direct:
+            notes.append(Note("direct connection to %s" % ", ".join(direct), "Direct connection", "To %s" % listed(direct)))
+        if through:
+            notes.append(Note("through a master to %s at its site: no answer on the LAN" % ", ".join(through),
+                              "Through a master", "To %s: no answer on the LAN" % listed(through)))
     for a in f.get("runbook") or []:     # what its runbook did by itself, as the admins wrote it (the last hour)
-        notes.append("the runbook, %s: %s" % (time.strftime("%H:%M", time.localtime(a["at"])), a["what"]))
+        at, what = time.strftime("%H:%M", time.localtime(a["at"])), str(a["what"])
+        notes.append(Note("the runbook, %s: %s" % (at, what), "Runbook, %s" % at, *((what,) if len(what) <= 50 else ("An act ran", what))))
     b = f.get("backup")
     for part in (b or {}).get("not_back") or []:
-        problems.append(bad("%s stays down: its restore broke off" % part, "restore-broke"))
+        problems.append(bad("%s stays down: its restore broke off" % part, "restore-broke", who=part))
     if b:
         if b.get("held"):
             problems.append(warn("backups are held: %s" % b["held"], "backups-held"))
         elif not b["last"]:
             # the first run follows the first apply: late only once the machine has been up a while
-            (notes.append("no backup yet") if booting else problems.append(warn("no backup has succeeded yet", "backup-none")))
+            (notes.append(Note("no backup yet", "Backup", "None yet")) if booting else problems.append(warn("no backup has succeeded yet", "backup-none")))
         elif b["age"] is not None and b["age"] > BACKUP_BAD:
-            problems.append(bad("backup %d days old" % (b["age"] / 86400), "backup-old"))
+            problems.append(bad("backup %d days old" % (b["age"] / 86400), "backup-old", "The last one was %d days ago" % (b["age"] / 86400)))
         elif b["age"] is not None and b["age"] > BACKUP_LATE:
-            problems.append(warn("backup %d hours old" % (b["age"] / 3600), "backup-old"))
+            problems.append(warn("backup %d hours old" % (b["age"] / 3600), "backup-old", "The last one was %d h ago" % (b["age"] / 3600)))
         elif b["age"] is not None:
-            notes.append("last backup %d h ago" % (b["age"] / 3600))
+            notes.append(Note("last backup %d h ago" % (b["age"] / 3600), "Backup", "%d h ago" % (b["age"] / 3600), shown=False))
         copies = b.get("copies") or []
         if len(copies) > 1:
-            notes.append("copies: " + ", ".join("%s %s" % (c["server"], "%d h ago" % (c["age"] / 3600) if c["age"] is not None else "never")
-                                              for c in copies))
+            each = [(c["server"], "%d h ago" % (c["age"] / 3600) if c["age"] is not None else "never") for c in copies]
+            notes.append(Note("copies: " + ", ".join("%s %s" % x for x in each), "Backup copies",
+                              listed("%s %s" % (server_word(n), ago) for n, ago in each)))
         for c in copies:
             if c["age"] is not None and c["age"] > BACKUP_LATE and b["age"] is not None and b["age"] <= BACKUP_LATE:
-                problems.append(warn("the last backup to %s is %d hours old" % (c["server"], c["age"] / 3600), "copy-old"))
+                problems.append(warn("the last backup to %s is %d hours old" % (c["server"], c["age"] / 3600), "copy-old",
+                                     "Last to %s %d h ago" % (server_word(c["server"]), c["age"] / 3600)))
         # the restore test (backup.restore_test): a part whose last test failed may not come back
         tests = b.get("tests") or []
         for t in tests:
             if t.get("untested"):       # no room to test: not a fault of the backups
-                notes.append("restore test of %s not run%s" % (t["part"], ": " + t["why"] if t["why"] else ""))
+                notes.append(Note("restore test of %s not run%s" % (t["part"], ": " + t["why"] if t["why"] else ""),
+                                  "Restore test", "Not run for %s" % t["part"], "No room for it on the disk."))
             elif not t["ok"]:
                 problems.append(warn("the restore test of %s failed%s" % (t["part"], ": " + t["why"] if t["why"] else ""),
-                                     "restore-test"))
+                                     "restore-test", "Of %s" % t["part"]))
         done = [t for t in tests if t["age"] is not None]
         if done and all(t["ok"] or t.get("untested") for t in tests):
-            notes.append("restore last tested %s ago" % lasts_s(min(t["age"] for t in done)))
+            ago = lasts_s(min(t["age"] for t in done))
+            notes.append(Note("restore last tested %s ago" % ago, "Restore test", "OK, %s ago" % ago))
     for c in f.get("certificates", []):
         days = int(c["left"] / 86400)
         if c["left"] < CERTIFICATE_BAD:
-            problems.append(bad("the certificate of %s %s" % (c["name"], "has expired" if c["left"] < 0 else "expires in %s" % util.count(days, "day")), "certificate"))
+            problems.append(bad("the certificate of %s %s" % (c["name"], "has expired" if c["left"] < 0 else "expires in %s" % util.count(days, "day")), "certificate",
+                                *((name_line(c["name"]),) if c["left"] < 0 else (name_line(c["name"], ", in %s" % util.count(days, "day")),)),
+                                title="Certificate expired" if c["left"] < 0 else None))
         elif c["left"] < CERTIFICATE_LATE:
-            problems.append(warn("the certificate of %s expires in %s: it should have been renewed" % (c["name"], util.count(days, "day")), "certificate"))
+            problems.append(warn("the certificate of %s expires in %s: it should have been renewed" % (c["name"], util.count(days, "day")), "certificate",
+                                 name_line(c["name"], ", in %s" % util.count(days, "day"))))
     for k in f.get("standby") or []:
         # (partstandby.PULL: fifty times the pause, an hour at most)
         every = min(3600, k.get("pause", 0) // 20)
         if every > 60:
-            notes.append("its replica of %s (warm standby) is fetched every %s: %s stands still for %s each time" % (
-                k["part"], lasts_s(every), k["part"], lasts_s(k["pause"] // 1000)))
+            notes.append(Note("its replica of %s (warm standby) is fetched every %s: %s stands still for %s each time" % (
+                k["part"], lasts_s(every), k["part"], lasts_s(k["pause"] // 1000)), "Replica of %s" % k["part"], "Fetched every %s" % lasts_s(every),
+                "%s stands still for %s each time." % (k["part"], lasts_s(k["pause"] // 1000))))
         # a copy that is not fresh is what a switch by itself would start with
         if k["age"] is None:
-            problems.append(warn("no replica yet of %s, its warm standby%s" % (k["part"], ": " + k["said"] if k["said"] else ""), "standby-old"))
+            problems.append(warn("no replica yet of %s, its warm standby%s" % (k["part"], ": " + k["said"] if k["said"] else ""), "standby-old",
+                                 "Warm standby of %s" % k["part"], title="No replica yet"))
         elif k["age"] > max(STANDBY_LATE, every + 300):
             problems.append(warn("its replica of %s (warm standby) is %s old%s" % (
-                k["part"], lasts_s(k["age"]), ": " + k["said"] if k["said"] else ""), "standby-old"))
+                k["part"], lasts_s(k["age"]), ": " + k["said"] if k["said"] else ""), "standby-old",
+                "%s, fetched %s ago" % (k["part"], lasts_s(k["age"]))))
     for o in f.get("onion") or []:
         if not o["ok"]:
-            notes.append("the onion service %s did not answer through Tor at the last status check" % o["service"])
+            notes.append(Note("the onion service %s did not answer through Tor at the last status check" % o["service"],
+                              "Onion service", "%s did not answer through Tor" % o["service"]))
     if f.get("certificates"):
-        notes.append("certificates good for %d days" % int(min(c["left"] for c in f["certificates"]) / 86400))
+        good = int(min(c["left"] for c in f["certificates"]) / 86400)
+        notes.append(Note("certificates good for %d days" % good, "Certificates", "Valid for %s" % util.count(good, "day")))
     encryption = f.get("encryption")
     if encryption == "none":    # encrypted is the default: a machine without it says so, every time
         problems.append(warn("disk not encrypted: readable by whoever has it", "disk-plain"))
     elif encryption == "key":
-        notes.append("the disk unlocks only with a typed LUKS password")
+        notes.append(Note("the disk unlocks only with a typed LUKS password", "Disk encryption", "Unlocks with its LUKS password only"))
     elif encryption == "ram":
-        notes.append("in RAM only: nothing stays on a disk")
+        notes.append(Note("in RAM only: nothing stays on a disk", "Runs in memory", "Nothing stays on a disk"))
     swap = str(f.get("swap") or "")
     if encryption not in (None, "", "none") and swap.startswith("plain"):
         # (an encrypted disk with a swap beside it in the clear: what is in memory, passwords among it, can land there)
@@ -1072,11 +1218,12 @@ def assess(f, quiet=(), now=None):
         n = f["plain_data_disks"]
         problems.append(warn("%s not encrypted: whoever takes %s can read everything on %s"
                              % ("a data disk is" if n == 1 else "%d data disks are" % n, "it" if n == 1 else "them",
-                                "it" if n == 1 else "them"), "data-disk-plain"))
+                                "it" if n == 1 else "them"), "data-disk-plain",
+                             None if n == 1 else "%d disks: readable by whoever takes them" % n))
     kept = []
     for p in problems:      # what this machine leaves out on purpose stays visible, as a note
         if p["level"] == "warn" and p["key"] in quiet:
-            notes.append("muted: " + p["text"])
+            notes.append(Note("muted: " + p["text"], "Muted: %s" % p["title"], p["line"]))
         else:
             kept.append(p)
     problems = kept

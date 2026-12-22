@@ -845,7 +845,7 @@ class Form:
             only = False
         for s in sections:
             page, any_group = self.stack.get_child_by_name(s.ks_name), s.ks_name in self.todo      # (not built: not hidden)
-            if s.ks_name == "parts":        # "Add or remove…": there when the machine has a list of its own, as on
+            if s.ks_name == "parts":        # "Add or remove": there when the machine has a list of its own, as on
                 s.set_visible(not only or own_parts)    # the page; its groups are its own search's to show and hide
                 continue
             for g in [x for x in below(page) if isinstance(x, Adw.PreferencesGroup)]:
@@ -1760,7 +1760,7 @@ class SnapshotsDialog(Adw.Dialog):
     """What the backup servers keep of one machine, a module per group, each time with Restore."""
 
     def __init__(self, win, host):
-        super().__init__(title="Snapshots of %s" % host, content_width=620, content_height=640)
+        super().__init__(title="Backups of %s" % host, content_width=620, content_height=640)
         self.win, self.host = win, host
         self.page = Adw.PreferencesPage()
         self.status = Adw.StatusPage(title="Loading backups…", child=Adw.Spinner())
@@ -1807,7 +1807,7 @@ class SnapshotsDialog(Adw.Dialog):
                 g.add(row)
             self.page.add(g)
         if not times:
-            self.status.set_title("No snapshots yet")
+            self.status.set_title("No backups yet")
             self.status.set_child(None)
             return False
         self.stack.set_visible_child_name("list")
@@ -3382,7 +3382,7 @@ class ActivityDialog(Area):
              "update": "Updated the network", "rotate": "Rotated the SSH keys", "setup": "Set up",
              "build": "Made the install media of", "restore": "Restored on", "unlock": "Unlocked", "remove": "Removed",
              "rotate-seed": "Rotated the service secrets", "tell-test": "Sent a test notification",
-             "start-new": "Backed up without restoring", "backup-to": "Set where backups go:", "prune": "Removed old snapshots on",
+             "start-new": "Backed up without restoring", "backup-to": "Set where backups go:", "prune": "Removed old backups on",
              "doctor": "Checked the build tools of the control node", "adopt": "Adopted",
              "service": "Restarted, stopped or started a container, or chose its image, on", "reboot": "Rebooted", "poweroff": "Powered off", "wake": "Powered on",
              "firmware": "Installed firmware updates on", "firmware-now": "Installed firmware updates and rebooted",
@@ -4361,7 +4361,7 @@ class MoveDialog(Adw.Dialog):
     would happen (the plan, and what stands in its way), then the move."""
 
     def __init__(self, win, host, gone=False):
-        super().__init__(title="Move an app of %s" % host, content_width=620, content_height=560)
+        super().__init__(title="Move app of %s" % host, content_width=620, content_height=560)
         self.win, self.host = win, host
         mine = win.status.get(host) or {}
         self.parts = [p for p in mine.get("modules") or []]
@@ -4372,11 +4372,10 @@ class MoveDialog(Adw.Dialog):
         page = Adw.PreferencesPage()
         g = Adw.PreferencesGroup()
         self.part = Adw.ComboRow(title="App", model=Gtk.StringList.new(self.parts))
-        self.to = Adw.ComboRow(title="To the machine", model=Gtk.StringList.new(self.targets))
+        self.to = Adw.ComboRow(title="Destination", model=Gtk.StringList.new(self.targets))
         g.add(self.part)
         g.add(self.to)
-        self.gone = Adw.SwitchRow(title="%s is lost" % host, active=gone,
-                                  subtitle="The app comes from its newest snapshot; what came after that snapshot is lost")
+        self.gone = Adw.SwitchRow(title="Use last backup", active=gone, subtitle="Only if %s is lost: later changes are gone" % host)
         g.add(self.gone)
         see = Adw.ButtonRow(title="Preview")
         see.connect("activated", lambda *_: self.plan())
@@ -4385,7 +4384,7 @@ class MoveDialog(Adw.Dialog):
         self.out = Gtk.Label(xalign=0, wrap=True, selectable=True, margin_top=6, margin_bottom=6, margin_start=12, margin_end=12)
         g2 = Adw.PreferencesGroup()
         g2.add(self.out)
-        self.go = Adw.ButtonRow(title="Move it", sensitive=False, css_classes=["suggested-action"])
+        self.go = Adw.ButtonRow(title="Move app", sensitive=False, css_classes=["suggested-action"])
         self.go.connect("activated", lambda *_: self.move())
         g2.add(self.go)
         page.add(g2)
@@ -4550,14 +4549,7 @@ def local_time(iso):
 
 
 def duration(seconds):
-    s = int(seconds)
-    if s < 90:
-        return "%d s" % s
-    if s < 3600:
-        return "%d min" % (s / 60)
-    if s < 86400:
-        return "%d h %d min" % (s / 3600, s % 3600 / 60)
-    return "%d d %d h" % (s / 86400, s % 86400 / 3600)
+    return uimod.duration(seconds)
 
 
 def size(kib):
@@ -7416,19 +7408,6 @@ class ComputerJoinDialog(Adw.Dialog):
         return False
 
 
-def in_plain_words(text):
-    """What a problem line means and what to do, before the technical words."""
-    low = text.lower()
-    for key, plain in (
-            ("unreachable", "Unreachable. Is it powered on and online, and is this controller on your VPN?"),
-            ("waiting for unlock", "Its disk is encrypted and waits to be unlocked after a reboot."),
-            ("waiting for a reboot", "It installed OS updates and reboots by itself in its maintenance window. Nothing to do."),
-            ("not running", "A container on it stopped. Apply usually brings it back.")):
-        if key in low:
-            return "%s  (%s)" % (plain, text)
-    return text
-
-
 def likely_folder():
     """A folder something already syncs on this computer, with kiwi in it."""
     for base in ("~/Nextcloud", "~/Syncthing", "~/Sync", "~/Dropbox"):
@@ -9365,6 +9344,7 @@ class Window(Adw.ApplicationWindow):
             gone = [p for p in live.get("problems") or [] if p.get("key") == key and p.get("level") == "warn"]
             live["problems"] = [p for p in live["problems"] if p not in gone]
             live.setdefault("notes", []).extend("muted: " + p["text"] for p in gone)
+            live.setdefault("details", []).extend(uimod.muted(p) for p in gone)
             levels = {p.get("level") for p in live["problems"]}
             live["state"] = "bad" if "bad" in levels else "warn" if "warn" in levels else "ok"
         self.mark_dirty()
@@ -9391,8 +9371,8 @@ class Window(Adw.ApplicationWindow):
     def attention_group(self, items, with_host):
         g = Adw.PreferencesGroup(title="Problems")
         for host, level, raw in items:
-            text = in_plain_words(raw)
             p = self.problem(host, raw)
+            text = uimod.in_words(p, "app") if p else raw
             hint = p.get("hint") or ""
             # the whole of it, and what to do on a line of its own (text from the machines: no markup)
             row = Adw.ActionRow(use_markup=False, title=host if with_host else text, title_lines=3, subtitle_lines=0,
@@ -10481,7 +10461,7 @@ class Window(Adw.ApplicationWindow):
                         # (found by "back up" and by "save")
                         out.append(("action", "Back up %s now" % h, "backs up its data now", lambda h=h: self.spawn(
                             ["backups", self.doc.path, h, "--now"], "Backing up %s…" % h)))
-                        out.append(("action", "Restore %s…" % h, "its snapshots",
+                        out.append(("action", "Restore %s…" % h, "its backups",
                                     lambda h=h: SnapshotsDialog(self, h).present(self)))
             labels = site_labels(st)
             for site in st.get("sites") or []:
@@ -10703,8 +10683,8 @@ class Window(Adw.ApplicationWindow):
                 b.set_title(h)
                 parts.append(b)
         if len(parts) == 1 and self.doc.hosts():
-            parts.append(caption("No machine is backed up yet: a machine backs up when it has the app Backup and "
-                                 "another one has the app Backup server." if self.live else "Asking the machines…"))
+            parts.append(caption("No backups yet: a machine backs up when it has the app Backup client "
+                                 "and another one has the app Backup server." if self.live else "Asking the machines…"))
             parts[-1].set_wrap(True)
             parts[-1].set_ellipsize(0)
         return parts
@@ -11736,7 +11716,7 @@ class Window(Adw.ApplicationWindow):
     def ui_form(self, p):
         """A form of kiwiserver.ui: a group of entry rows (a choice: a combo row) and its button, which hands what was typed
         to its `do`, after its question where the button has one (as the page's form)."""
-        g = Adw.PreferencesGroup(title=p.get("title") or "")
+        g = Adw.PreferencesGroup(title=p.get("title") or "", description=p.get("desc") or None)
         if p.get("info"):
             g.set_header_suffix(info_button(p["info"], DOCS + p["link"] if p.get("link") else None))
         typed = {}
@@ -12035,7 +12015,8 @@ class Window(Adw.ApplicationWindow):
         picture = self.picture()
         if picture:
             linked = Adw.PreferencesGroup(title="Network map", description="Every machine holds a link to the master. "
-                                          "A green line: the machine answers; a grey, broken one: it does not. Dashed: over "
+                                          "A green line: the machine answers; a grey, broken one: it does not, or is not "
+                                          "installed. Dashed: over "
                                           "the Internet, from another site. Violet dots: what a linked network may reach here; "
                                           "in violet below it, what it opens to you. Point at one to see its lines.")
             linked.add(Gtk.Frame(child=picture, css_classes=["card", "ks-picture"]))
@@ -12168,8 +12149,8 @@ class Window(Adw.ApplicationWindow):
                      if g is not None]
             if not parts:
                 parts = [Adw.StatusPage(icon_name="drive-harddisk-symbolic", title="No backups",
-                                        description="A machine backs up when it has the app Backup and another "
-                                                    "machine has the app Backup server.")]
+                                        description="A machine backs up when it has the app Backup client and "
+                                                    "another machine has the app Backup server.")]
             return self.host_columns["backups"].show(parts)
         if not CLASSIC_UI:
             self.netboot_of(name)           # (its reinstall over the network: asked now and then while it is looked at)
@@ -12238,18 +12219,8 @@ class Window(Adw.ApplicationWindow):
         self.host_columns["overview"].show(parts)
 
     def stops_group(self, name):
-        """What this machine's stop does to its parts (`kiwi-server parts`): one sentence, and one per part."""
-        row_of = self.status.get(name) or {}
-        g = Adw.PreferencesGroup(title="Runbook", description=row_of.get("stops") or "")
-        for r in row_of.get("runbook") or []:       # what happens in which case, as the runbook says
-            g.add(plain_row(r.get("sentence") or "", "The runbook: defaults.runbook in the fleet file"))
-        each = Adw.ExpanderRow(title="Each app", subtitle="Changed in the fleet file: defaults.parts (need)")
-        for r in row_of.get("parts_table") or []:
-            line = Adw.ActionRow(title=r.get("part") or "", subtitle=(r.get("sentence") or "").split(": ", 1)[-1])
-            line.set_subtitle_lines(3)
-            each.add_row(line)
-        g.add(each)
-        return g
+        """What this machine's stop does to its parts and what is done in which case, as the page has it."""
+        return self.ui_draw([uimod.group("Runbook", uimod.runbook_rows(name, self.status.get(name) or {}))], {})[0]
 
     def move_group(self, name):
         """A part of this machine to another machine (`kiwi-server move`), and the parts another machine
@@ -12427,16 +12398,14 @@ class Window(Adw.ApplicationWindow):
         if not b and not store:
             return None
         g = Adw.PreferencesGroup(title="Backups")
-        g.set_header_suffix(help_button("Nightly per-app backups. Restore lists snapshots.",
+        g.set_header_suffix(help_button(uimod.BACKUP_INFO,
                                         DOCS + "modules/backup/module.yaml"))
         if b:
             last = "%s ago" % duration(b["age"]) if b.get("last") and b.get("age") is not None else "never"
-            copies = ", ".join("%s %s ago" % (c["server"].split(".")[1] if c["server"].startswith("backup.") else c["server"],
-                                              duration(c["age"])) for c in b.get("copies") or [] if c.get("age") is not None)
-            row = plain_row("Last backup: %s" % last, copies)
+            row = plain_row("Last backup: %s" % last, uimod.copies_to(b))
             row.add_suffix(self.action_button("Back up now", ["backups", self.doc.path, name, "--now"],
                                               "Backing up %s…" % name))
-            snaps = Gtk.Button(label="Snapshots", valign=Gtk.Align.CENTER, css_classes=["flat"])
+            snaps = Gtk.Button(label="Restore…", valign=Gtk.Align.CENTER, css_classes=["flat"])
             snaps.connect("clicked", lambda *_: SnapshotsDialog(self, name).present(self))
             row.add_suffix(snaps)
             g.add(row)
@@ -12444,10 +12413,10 @@ class Window(Adw.ApplicationWindow):
                 row = plain_row("Rebuilt: waiting", b["held"])
                 row.add_suffix(self.action_button(
                     "Restore all", ["backups", self.doc.path, name, "--restore"], "Restoring %s…" % name,
-                    ("Restore everything?", "Every app of %s comes back from its newest snapshot." % name, "Restore")))
+                    ("Restore everything?", "Every app of %s comes back from its newest backup." % name, "Restore")))
                 row.add_suffix(self.action_button(
                     "Back up without restoring", ["backups", self.doc.path, name, "--new"], "Backing up %s…" % name,
-                    ("Back up without restoring?", "%s keeps what it has now and backs that up; the old snapshots stay "
+                    ("Back up without restoring?", "%s keeps what it has now and backs that up; the old backups stay "
                      "until pruned." % name, "Back up without restoring")))
                 g.add(row)
         if store:
@@ -12995,7 +12964,7 @@ class Window(Adw.ApplicationWindow):
             self.live = {}
         elif live:
             now = time.time()
-            before = {(h, p["text"]) for h, a in self.live.items() for p in a.get("problems") or []}
+            before = {(h, p["text"]): p for h, a in self.live.items() for p in a.get("problems") or []}
             self.live = {h["host"]: h for h in live["hosts"]}
             self.emergencies = live.get("emergencies") or []       # from the control node's look (Control.emergencies)
             self.silent = live.get("silent") or []                 # its services that do not answer (Home: Services down)
@@ -13003,11 +12972,11 @@ class Window(Adw.ApplicationWindow):
                 for h, a in self.live.items():
                     for p in a.get("problems") or []:
                         if (h, p["text"]) not in before:
-                            self.remember("%s: %s" % (h, in_plain_words(p["text"])), p.get("level") or "warn", p.get("hint") or "")
+                            self.remember("%s: %s" % (h, uimod.in_words(p, "app")), p.get("level") or "warn", p.get("hint") or "")
                 now_seen = {(h, p["text"]) for h, a in self.live.items() for p in a.get("problems") or []}
-                for h, text in sorted(before - now_seen):
+                for h, text in sorted(set(before) - now_seen):
                     if h in self.live:
-                        self.remember("%s: OK again: %s" % (h, in_plain_words(text)), "ok")
+                        self.remember("%s: OK again: %s" % (h, uimod.problem_words(before[h, text], "app")[0]), "ok")
             self.last_seen.update({h: now for h, a in self.live.items() if a["ok"]})
             self.checked = now
         self.update_rows()

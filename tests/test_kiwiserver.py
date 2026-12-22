@@ -1675,7 +1675,7 @@ class TestAdopt(Base):
         os.makedirs(os.path.join(work, "bin"))
         podman = ('#!/bin/bash\necho "podman $*" >> %(w)s/did\n'
                   'case "$1" in\n ps) echo kn-control ;;\n'
-                  ' inspect) case "$3" in *Image}}) cat %(w)s/image ;; *ImageName}}) echo ghcr.io/x/kiwi-server-control:2 ;; esac ;;\n'
+                  ' inspect) case "$3" in *Image}}) cat %(w)s/image ;; *ImageName}}) echo ghcr.io/x/kiwi-server-control:2.1.0 ;; esac ;;\n'
                   ' exec) [ -e %(w)s/answers ] ;;\nesac\n' % {"w": work})
         for name, text in (("podman", podman), ("systemctl", 'echo "systemctl $*" >> %s/did\n' % work),
                            ("logger", 'echo "logger $*" >> %s/did\n' % work),
@@ -1684,7 +1684,11 @@ class TestAdopt(Base):
             write(path, "#!/bin/bash\n" + text if name != "podman" else text)
             os.chmod(path, 0o755)
         script = cli.UPDATE_OWN_GUARDED.replace(cli.UPDATE_IMAGES, "kiwi-stack-update")
-        env = dict(os.environ, PATH=os.path.join(work, "bin") + os.pathsep + os.environ["PATH"], KIWI_GUARD_TRIES="2", KIWI_GUARD_WAIT="0")
+        env = dict(os.environ, PATH=os.path.join(work, "bin") + os.pathsep + os.environ["PATH"], KIWI_GUARD_TRIES="2", KIWI_GUARD_WAIT="0",
+                   KIWI_QUADLET_DIR=os.path.join(work, "units"))
+        # the name its unit starts, not the one its container was made with: an apply that only gave the unit another
+        # name of the same image restarts nothing (kiwi-stack), and the container keeps the name it had
+        write(os.path.join(work, "units", "kn-control.container"), "[Container]\nImage=ghcr.io/x/kiwi-server-control:2\nContainerName=kn-control\n")
 
         def run(answers):
             write(os.path.join(work, "image"), "old\n")
@@ -1698,9 +1702,11 @@ class TestAdopt(Base):
         did = run(answers=True)
         self.assertNotIn("podman tag", did)                                       # the new page answers: it stays
         did = run(answers=False)
-        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2", did)     # it does not: the one before
+        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2\n", did)   # it does not: the one before, by its unit's name
         self.assertIn("systemctl restart kn-control.service", did)
         self.assertIn("the one before runs again", did)
+        os.unlink(os.path.join(work, "units", "kn-control.container"))           # (no unit to read: the container's name)
+        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2.1.0\n", run(answers=False))
 
     def test_ssh_config_leads_a_masters_name_to_its_public_address(self):
         """A master's name is its VPN server's address on the mesh, where no sshd answers (`ssh sorbet`
@@ -6086,7 +6092,8 @@ class TestSshCa(Base):
         from kiwiserver import machineagent
         self.assertIn("ssh_cert() {", machineagent.SCRIPT)
         # its files reach the disk before they take the old ones' place (a power cut left an agent of 0 bytes, XFS)
-        self.assertIn("kiwi_sync %(path)s.new && mv -f %(path)s.new %(path)s", machineagent.INSTALL)
+        self.assertIn("kiwi_put %(path)s 0755", machineagent.INSTALL)
+        self.assertIn('kiwi_sync "$1.new" && mv -f "$1.new" "$1"', machineagent.INSTALL)      # (kiwi_put: on the disk first)
         self.assertIn("kiwi_put %(dir)s/facts.sh", machineagent.INSTALL)
         self.assertNotIn("cat > %(dir)s/", machineagent.INSTALL)
         from kiwiserver import unitsh
@@ -8580,8 +8587,13 @@ class TestCompletion(unittest.TestCase):
     PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "bash-completion", "kiwi-server")
 
     def complete(self, *words):
-        script = ('source %s; COMP_WORDS=(%s); COMP_CWORD=%d; _kiwi_server; printf "%%s\\n" "${COMPREPLY[@]}"'
-                  % (shlex.quote(self.PATH), " ".join(shlex.quote(w) for w in words), len(words) - 1))
+        # what the commands and actions take is kiwi-server's to say (`kiwi-server completion`): this checkout's answer
+        from kiwiserver import cli as climod
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            climod.main(["completion"])
+        script = ('source %s; _KIWI_SERVER_TABLE=%s; COMP_WORDS=(%s); COMP_CWORD=%d; _kiwi_server; printf "%%s\\n" "${COMPREPLY[@]}"'
+                  % (shlex.quote(self.PATH), shlex.quote(said.getvalue()), " ".join(shlex.quote(w) for w in words), len(words) - 1))
         return subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout.split()
 
     def test_every_command_of_the_help(self):
@@ -8608,7 +8620,8 @@ class TestCompletion(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")                                   # not the whole help
 
     def test_rotate_offers_its_kinds(self):
-        self.assertEqual(self.complete("kiwi-server", "rotate", "fleet.yaml", ""), ["ssh", "seed", "ring", "ca", "wireguard"])
+        self.assertEqual(self.complete("kiwi-server", "rotate", "fleet.yaml", ""),
+                         ["ssh", "seed", "ring", "ca", "wireguard", "vpn-key", "luks"])
 
 
 class TestMovePlan(Base):
@@ -9016,15 +9029,16 @@ class TestStory(Base):
             rc, out, err = TestManage.run_cli(self, "status", f.path, "--porcelain")
             row = json.loads(out)["hosts"][0]
             self.assertEqual(row["stage"], "installing")
-            self.assertEqual([p["key"] for p in row["problems"]], ["rebuilt", "unreachable"])
+            self.assertEqual([p["key"] for p in row["problems"]], ["rebuilt"])          # (not "check power" beside it)
             self.assertEqual([a["label"] for a in row["problems"][0]["actions"]], ["Unlock disk", "NBDE", "Recovery"])
-            self.assertEqual(row["problems"][1]["actions"], [{"label": "Recovery", "page": "/recovery", "app": "recovery"}])
-            self.assertNotIn("If it stays away", row["problems"][1]["hint"])           # the link says it now
             rc, out, err = TestManage.run_cli(self, "status", f.path)
             self.assertIn("! Its install media were made", out)
             os.remove(os.path.join(media, "x.iso"))                                    # no media: only unreachable
             rc, out, err = TestManage.run_cli(self, "status", f.path, "--porcelain")
-            self.assertEqual([p["key"] for p in json.loads(out)["hosts"][0]["problems"]], ["unreachable"])
+            gone = json.loads(out)["hosts"][0]["problems"]
+            self.assertEqual([(p["key"], p["actions"]) for p in gone],
+                             [("unreachable", [{"label": "Recovery", "page": "/recovery", "app": "recovery"}])])
+            self.assertNotIn("If it stays away", gone[0]["hint"])                      # the link says it now
 
 
 class TestNames(Base):
@@ -9275,13 +9289,12 @@ class TestForm(Base):
 
     def test_the_apps_chips_follow_the_pages_rules(self):
         """A machine's chips (set up, last apply, backup, fullest disk) are worked out twice: on the
-        page (web.machine_chips) and in the app, which imports nothing of kiwi-server. Same input,
-        same chips at the same level."""
+        page (web.machine_chips) and in the app. Same input, same chips at the same level."""
         import ast
-        from kiwiserver import web
+        from kiwiserver import ui, web
         with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
             tree = ast.parse(fh.read())
-        ns = {"time": time}
+        ns = {"time": time, "uimod": ui}
         for fn in ("duration", "machine_chips"):
             node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == fn)
             exec(compile(ast.Module([node], []), "kiwi-server-gui", "exec"), ns)
@@ -9775,7 +9788,7 @@ class TestPrune(Base):
         self.assertEqual(calls[0][0], "core@store.kiwi")
         self.assertIn("/home/user/docker/kn-backup-server/data/papaya.kiwi:/repo", calls[0][1])
         self.assertEqual(calls[0][2], (f.derive_secret("papaya.kiwi", "backup", "repo_password") + "\n").encode())
-        self.assertIn("3 snapshots kept, 3 removed, freed 3 blobs / 1.5 MiB", out + err)
+        self.assertIn("3 backups kept, 3 removed, freed 3 blobs / 1.5 MiB", out + err)
         self.assertIn("elsewhere.kiwi is not a machine of this network", out + err)
         self.assertNotIn(calls[0][2].decode().strip(), out + err)
 
@@ -14944,7 +14957,7 @@ peers=4 3
                                             "backup_repo=sorbet.home 122880 12 0\n" % week_kib))
         state, problems, notes = assessed(1048576)           # 1 GB a week: 50 weeks
         self.assertEqual((state, problems), ("ok", []))
-        self.assertIn("backups here: papaya.home 2 GB in 34 snapshots, sorbet.home 120 MB in 12 snapshots; "
+        self.assertIn("backups here: papaya.home 2 GB in 34 backups, sorbet.home 120 MB in 12 backups; "
                       "50 GB free, about 50 weeks at last week's rate", notes)
         state, problems, _ = assessed(10 * 1048576)          # 10 GB a week: 35 days
         self.assertEqual(state, "ok")
@@ -15037,8 +15050,8 @@ peers=4 3
 
     def test_the_disk_is_reported_as_it_is(self):
         state, problems, _n = self.assessed("luks=none")[1]
-        self.assertIn({"level": "warn", "text": "disk not encrypted: readable by whoever has it",
-                       "key": "disk-plain", "hint": facts.HINTS["disk-plain"], "actions": []}, problems)
+        self.assertIn({"level": "warn", "text": "disk not encrypted: readable by whoever has it", "title": "Disk not encrypted",
+                       "line": "Readable by whoever has it", "key": "disk-plain", "hint": facts.HINTS["disk-plain"], "actions": []}, problems)
         self.assertIn("mute this warning", problems[0]["hint"])           # and what to do about it
         self.assertEqual(state, "warn")
         # left out on purpose (the machine's `quiet`): a note then, and the machine is fine
@@ -15831,10 +15844,15 @@ class TestCli(Base):
     def test_every_command_has_its_own_help(self):
         rc, out, err = self.run_cli("device", "-h")
         self.assertEqual(rc, 0, err)
-        self.assertIn("kiwi-server device add|remove <network> <name>", out)
+        self.assertIn("kiwi-server device add <network> <name>", out)       # its actions, a line each (actions.py)
+        self.assertEqual(out.count("kiwi-server init [fleet.yaml]"), 0)   # not the whole usage, twice
+        rc, out, err = self.run_cli("device", "add", "-h")                  # and each action its own options
+        self.assertEqual(rc, 0, err)
         self.assertIn("--group", out)
         self.assertIn("--split", out)
-        self.assertEqual(out.count("kiwi-server init [fleet.yaml]"), 0)   # not the whole usage, twice
+        rc, out, err = self.run_cli("status", "-h")                         # a command without actions: its own line
+        self.assertIn("usage: kiwi-server status <network> [machine...] [options]", out)
+        self.assertEqual(out.count("kiwi-server init [fleet.yaml]"), 0)
 
     def test_generated_secrets_do_not_depend_on_the_role_name(self):
         a = self.fleet({"defaults": self.base_defaults(), "hosts": {"sh3": {"role": "node", "node": self.node_cloud(preset="cloud")}}})
@@ -20234,10 +20252,10 @@ if args[0] == "enroll":
             self.addCleanup(p.stop)
         return tok, info, now
 
-    def fetch(self, path, form):
+    def fetch(self, path, form, **headers):
         """(status, headers, body) of a form posted with this session: for what ask() does not show, the headers."""
         req = urllib.request.Request(self.url + path, data=urllib.parse.urlencode(form).encode(),
-                                     headers={"Cookie": self.cookie, "Origin": "null"})
+                                     headers=dict({"Cookie": self.cookie, "Origin": "null"}, **headers))
         with urllib.request.urlopen(req) as r:
             return r.status, r.headers, r.read().decode()
 
@@ -20484,6 +20502,13 @@ if args[0] == "enroll":
         link = html.unescape(re.search(r'<pre id="pl">([^<]+)</pre>', body).group(1))
         app = html.unescape(re.search(r'<a class="btn primary" id="kiwi-open" href="([^"]+)">Open in Kiwi app</a>', body).group(1))
         self.assertEqual(app, "kiwi://" + link.split("://", 1)[1])     # the QR's text, the scheme kiwi://
+        # a browser on Android: Kiwi's package named, so no other app takes the code; the part after the # as `f`
+        app = addone.app_link(link, android=True)
+        host, _, rest = app[len("intent://"):].partition("/?f=")
+        f, _, end = rest.partition("#")
+        self.assertEqual(end, "Intent;scheme=kiwi;package=io.github.derlocke_ng.kiwi;end")
+        self.assertEqual("%s/#%s" % (host, urllib.parse.unquote(f)), link.split("://", 1)[1])
+        self.assertNotRegex(f, "[&#;+=]")
         got = addone.read_phone_link(link)
         self.assertEqual((got["name"], got["group"]), ("annas-pixel", "admins"))
         self.assertEqual(got["code"].rsplit(".", 1)[1], hashlib.sha256(self.c.ca_pem().encode()).hexdigest()[:32])  # the CA's
@@ -20521,7 +20546,9 @@ if args[0] == "enroll":
         self.assertNotIn("annas-pixel-join", self.c._phone_codes())
         self.assertIn("the one-time VPN key annas-pixel-join is off the VPN", [e["what"] for e in self.c.audit_tail(5)])
         # a code never scanned: its place goes with the invite; a code withdrawn: at once; a try that broke off is used again
-        self.ask("/add/phone", {"name": "bens-pixel", "group": "admins", "manage": "yes", "csrf": tok})
+        body = self.fetch("/add/phone", {"name": "bens-pixel", "group": "admins", "manage": "yes", "csrf": tok},
+                          **{"User-Agent": "Mozilla/5.0 (Linux; Android 16; Mobile)"})[2]
+        self.assertRegex(body, r'id="kiwi-open" href="intent://[^"/]+/\?f=join%3D[^"]+;package=io\.github\.derlocke_ng\.kiwi;end"')
         now[0] += 901
         self.assertEqual(self.c.sweep_phone_codes(), ["bens-pixel-join", "test-pixel-join"])
         # a note is forgotten only while it is the one that was due and no master has the place
@@ -24659,8 +24686,8 @@ class TestFirstRunPage(StoreBase):
         # its first pieces: the whole role, and the agent put in place with its key
         self.assertEqual(whole(), [os.path.join(eng, "%s-%s.new" % (first["plain"], first["secret"]))])
         self.assertEqual(util.read_text(os.path.join(m, "agent-key")), key)
-        self.assertEqual(reported()["agent"], 5)       # (2: the whole role; 3: what a rotation waits for; 4: it binds its Tang
-        #                                               servers; 5: it takes the network's names)
+        self.assertEqual(reported()["agent"], 6)       # (2: the whole role; 3: what a rotation waits for; 4: it binds its Tang
+        #                                               servers; 5: it takes the network's names; 6: its neighbours at its site)
         self.assertGreaterEqual(reported()["agent"], pieces.WHOLE_AGENT)
         # and the network remembers what it has: an apply of that role script would have given it the same
         from kiwiserver import fleetstate
@@ -25054,7 +25081,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(config.Fleet.load(self.c.fleet_path).raw["clients"]["pentest-1"] or {}, {})
         csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
         status, page, _ = self.ask("/devices/computer-update", {"csrf": csrf, "name": "pentest-1"}, cookie=cookie)
-        self.assertIn("the system&#39;s update starts", page)
+        self.assertIn("updates its OS within a minute.", page)
         self.assertEqual(self.c.orders("pentest-1")[-1]["what"], "update")
         # a computer without kiwi-server joins by a one-time command: the CA travels with it, the key
         # comes once, through the pipe into sudo sh
@@ -26253,18 +26280,28 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(status, 200)
         self.assertIn("<h1>Recovery</h1>", body)
         self.assertIn('<span class="dot warn"></span>No network backup has been made yet', body)
-        self.assertRegex(body, r"keeps data \([a-z, -]+\) and has no backup")     # the node of a new network
+        self.assertIn("are not installed yet: checked once they are", body)
+        # its node has no backup in the plan: said before the first apply, with the way there, and as no gap yet
+        self.assertIn('<span class="dot "></span>%s will keep data, and no other machine is set to back it up' % self.node(), body)
+        self.assertIn("Give it the backup app and a backup server before the first apply.", body)
+        self.assertNotIn("and has no backup", body)
         self.assertIn("Only the control node opens the secret store, besides the recovery key", body)
         self.assertIn('<span class="dot "></span>Recovery key unverified', body)     # grey: cannot tell
         node, master = self.node(), next(n for n, h in self.data()["hosts"].items() if h["role"] == "master")
-        for link in ("/backups/network.tar", "/devices", "/controllers", "/hosts/%s#rebuild" % node,
-                     "/hosts/%s#rebuild" % master):
+        for link in ("/backups/network.tar", "/devices", "/controllers"):
             self.assertIn('href="%s"' % link, body)
+        self.assertNotIn("#rebuild", body)                          # (nothing to rebuild before the first apply)
         self.assertNotIn("In a terminal", body)                     # buttons and the app, never a command (7 Dec 2026)
         self.assertNotRegex(body, r"kiwi-server (?!app\b)[a-z-]+ ")
         self.assertIn("<em>Restore network…</em>", body)  # what only the app does: named
         self.assertIn('href="/recovery"', self.ask("/", cookie=cookie)[1])       # a tile on Home
         self.assertIn('href="/recovery"', self.ask("/help", cookie=cookie)[1])
+        cli.record_applied(config.Fleet.load(self.c.fleet_path), node, master)      # both there: each has its rebuild, and its gap
+        self.c._reads.clear()                                       # (as the job that applies them does at its end)
+        body = self.ask("/recovery", cookie=cookie)[1]
+        for name in (node, master):
+            self.assertIn('href="/hosts/%s#rebuild"' % name, body)
+        self.assertRegex(body, r"keeps data \([a-z, -]+\) and has no backup")
         # what it can tell from the last look: how old a machine's backup is
         self.c.kiwi = [sys.executable, "-c", "import sys; print(sys.argv[1:])"]
         with self.assertRaises(KiwiError):
@@ -26338,7 +26375,8 @@ class TestRecovery(Base):
         units.start()
         self.addCleanup(units.stop)
 
-    def network(self, **change):
+    def network(self, installed=True, **change):
+        """`installed`: every machine had its first apply."""
         node = {"vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}
         d = self.base_defaults(network={"dhcp": False, "gateway": "192.168.2.1", "dns": ["9.9.9.9"]})
         hosts = {
@@ -26352,10 +26390,15 @@ class TestRecovery(Base):
             "quince": {"network": {"dhcp": True}, "role": "node", "node": dict(node, modules=["vpn-client", "reverse-proxy", "vault"])}}
         for name, block in change.items():
             hosts[name] = block
-        return self.fleet({"defaults": d, "hosts": hosts})
+        f = self.fleet({"defaults": d, "hosts": hosts})
+        if installed:
+            cli.record_applied(f, *f.hosts)
+        else:
+            cli.change_state(f, lambda state: state.pop("applied", None))
+        return f
 
     def report(self, f, status=None, now=None):
-        rep = recovery.report(f, self.roles, self.ms, status, "fleet.yaml", now=now)
+        rep = recovery.report(f, self.roles, self.ms, status, "fleet.yaml", now=now, new=cli.not_installed(f, status))
         return rep, {c["id"]: c for c in rep["checks"]}
 
     def test_with_two_masters_the_control_node_has_a_place_on_each(self):
@@ -26366,7 +26409,7 @@ class TestRecovery(Base):
         ctl = dict(quince, node=dict(quince["node"], modules=["vpn-client", "reverse-proxy", "control"]))
         _rep, checks = self.report(self.network(quince=ctl, **{"sorbet-b": second}))
         self.assertEqual(checks["control-places:quince"],
-                         {"id": "control-places:quince", "ok": False,
+                         {"id": "control-places:quince", "ok": False, "title": "Control page", "line": "Only on the VPN of sorbet", "info": "",
                           "text": "quince, the control node, is on the VPN of sorbet only: when sorbet is unreachable, desktops, "
                                   "devices and people's browsers lose the control page.",
                           "fix": "Give quince the `mesh` app instead of `vpn-client`, so it is on the VPN of sorbet-b too.", "do": []})
@@ -26868,7 +26911,7 @@ class TestRecovery(Base):
         net = self.network()
         pap = net.raw["hosts"]["papaya"]
         bad = dict(pap["node"], vault=dict(pap["node"].get("vault") or {}, from_a_later_release=1))
-        f = self.network(papaya=dict(pap, node=bad))
+        f = self.network(papaya=dict(pap, node=bad), installed=False)
 
         def apply(*more):
             out, err = io.StringIO(), io.StringIO()
@@ -27114,16 +27157,18 @@ class TestRecovery(Base):
         rep, checks = self.report(f)
         oks = [c["ok"] for c in rep["checks"]]
         self.assertEqual(oks, sorted(oks, key=lambda o: {False: 0, None: 1, True: 2}[o]))      # gaps first
-        self.assertIs(checks["copy"]["ok"], False)                  # never made
+        self.assertIsNone(checks["copy"]["ok"])                     # none noted here
+        self.assertIs(self.report(self.network(installed=False))[1]["copy"]["ok"], False)        # never made
         self.assertEqual([d["do"] for d in checks["copy"]["do"]], ["backup-now", "backup-file"])     # buttons, no command
         self.assertIs(checks["data:quince"]["ok"], False)           # data, no backup
         self.assertIn("vault", checks["data:quince"]["text"])
         self.assertIs(checks["data:lychee"]["ok"], False)           # the ring keys are data too
-        self.assertIsNone(checks["data:papaya"]["ok"])              # set to back up, not set up yet
+        self.assertIs(checks["data:papaya"]["ok"], True)            # set to back up every night
         self.assertNotIn("data:sorbet", checks)                     # tor's state is made anew; the VPN state the fleet keeps
         self.assertIs(checks["keys"]["ok"], False)                  # no store, no recovery key
         self.assertIsNone(checks["recovery-key"]["ok"])
-        self.assertTrue(all(set(c) == {"id", "ok", "text", "fix", "do"} for c in rep["checks"]))
+        self.assertTrue(all(set(c) == {"id", "ok", "title", "line", "info", "text", "fix", "do"} for c in rep["checks"]))
+        self.assertTrue(all(c["title"] and c["line"] for c in rep["checks"]))
 
     def test_the_copy_is_noted_where_and_when_backup_stored_it(self):
         f = self.network()
@@ -27294,7 +27339,7 @@ class TestRecovery(Base):
         # no third machine on site: nothing to set up, so no gap (a first network said "2 gaps"; the lab, 16 Dec 2026)
         self.assertIsNone(checks["unlock:papaya"]["ok"])
         self.assertIn("If lychee is lost, papaya waits for its LUKS password", checks["unlock:papaya"]["text"])
-        self.assertIn("One more machine on site", checks["unlock:papaya"]["fix"])
+        self.assertIn("One more encrypted machine on site", checks["unlock:papaya"]["fix"])
         far = {"network": {"address": "192.168.2.31/24", "site": "friend"}, "role": "node",
                "node": {"vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}, "modules": ["vpn-client", "reverse-proxy"]}}
         self.assertIsNone(self.report(self.network(quince=far))[1]["unlock:papaya"]["ok"])      # (one at another place is not at home)
@@ -27386,11 +27431,8 @@ class TestRecovery(Base):
     def test_the_master_its_vpn_state_its_reinstall_and_a_master_in_memory(self):
         f = self.network()
         _r, checks = self.report(f)
-        self.assertIsNone(checks["master-vpn:sorbet"]["ok"])        # not set up yet
         self.assertIs(checks["master-install:sorbet"]["ok"], True)
         self.assertIn("at netcup", checks["master-install:sorbet"]["text"])
-        cli.record_applied(f, "sorbet")
-        _r, checks = self.report(f)
         self.assertIs(checks["master-vpn:sorbet"]["ok"], False)
         self.assertEqual(checks["master-vpn:sorbet"]["do"], [{"label": "Apply", "do": "apply:sorbet"}])
         write(f.resolve_path("secrets/wg-easy/sorbet.json"), '{"server": {"privateKey": "K"}}')
@@ -27398,8 +27440,9 @@ class TestRecovery(Base):
         self.assertIs(checks["master-vpn:sorbet"]["ok"], True)
         master = next(k for k in rep["cases"] if k["id"] == "master")
         self.assertIn("no new codes", master["by_itself"])
-        self.assertEqual(master["how"][0]["label"], "Install sorbet again at netcup")
-        self.assertEqual(master["how"][0]["command"], "kiwi-server next fleet.yaml sorbet --yes")
+        self.assertEqual([(h["label"], h["line"]) for h in master["how"]],
+                         [("New IP address", "Change it in the master's settings first"), ("Rebuild sorbet", "At netcup, with one button")])
+        self.assertEqual(master["how"][1]["command"], "kiwi-server next fleet.yaml sorbet --yes")
         # in memory: its role comes back after a restart only when something watches it
         f = self.network(sorbet={"role": "master", "target": "coreos-ram", "master": self.master()})
         _r, checks = self.report(f)
@@ -27427,12 +27470,15 @@ class TestRecovery(Base):
         rep, _c = self.report(f)
         self.assertEqual([k["id"] for k in rep["cases"]], ["data", "machine", "master", "device", "stolen", "computer", "network", "home"])
         for k in rep["cases"]:
-            self.assertEqual(set(k), {"id", "title", "by_itself", "you", "how"})
-            self.assertTrue(k["title"] and k["by_itself"] and k["you"])
+            self.assertEqual(set(k), {"id", "title", "auto", "more", "by_itself", "you", "how"})
+            self.assertTrue(k["title"] and k["auto"] and k["by_itself"] and k["you"])
             for h in k["how"]:
-                self.assertEqual(set(h), {"label", "command", "page", "app"})
+                self.assertEqual(set(h), {"label", "line", "info", "command", "page", "app"})
         by = {k["id"]: k for k in rep["cases"]}
-        self.assertEqual([(h["page"], h["app"]) for h in by["data"]["how"]], [("/backups/papaya", "snapshots:papaya")])
+        # (a step without a button is a person's own: "look in the app's own trash first")
+        ways = lambda k: [h for h in k["how"] if h["page"] or h["command"]]         # noqa: E731
+        self.assertEqual([(h["page"], h["app"]) for h in ways(by["data"])], [("/backups/papaya", "snapshots:papaya")])
+        self.assertEqual([h["label"] for h in by["data"]["how"]], ["One file", "Restore on papaya"])
         rebuild = {h["app"]: h for h in by["machine"]["how"]}
         self.assertEqual(rebuild["rebuild:lychee"]["command"],
                          "kiwi-server build fleet.yaml lychee\nkiwi-server next fleet.yaml lychee --yes")
@@ -27446,12 +27492,12 @@ class TestRecovery(Base):
         self.assertIn("Warm standby on a second machine: vault of papaya on lychee. That replica is for a switchover while its "
                       "machine runs", machine["by_itself"])
         self.assertFalse(any("switch" in (h["command"] or "") for h in machine["how"]))     # not from a dead machine
-        gone = next(h for h in machine["how"] if h["command"].endswith("--gone"))   # per machine with backups: a button
+        gone = next(h for h in ways(machine) if h["command"].endswith("--gone"))   # per machine with backups: a button
         self.assertRegex(gone["command"], r"^kiwi-server move fleet\.yaml <app> [a-z]+ <other machine> --gone$")
         self.assertRegex(gone["page"], r"^/hosts/[a-z]+\?tab=services#move$")
         self.assertTrue(gone["app"].startswith("move:"))
         self.assertNotIn("rebuild:sorbet", rebuild)                 # the master has its own case
-        self.assertEqual([h["app"] for h in by["computer"]["how"]], [None, "rotate"])
+        self.assertEqual([h["app"] for h in ways(by["computer"])], [None, "rotate"])
         self.assertNotIn("offsite", by["computer"]["you"])                  # no offsite copy here: nothing to say of it
         # an offsite copy: the lost controller knew its login, which only its provider changes (the recovery audit, G9)
         lychee = f.raw["hosts"]["lychee"]
@@ -27462,15 +27508,46 @@ class TestRecovery(Base):
         computer = next(k for k in self.report(off)[0]["cases"] if k["id"] == "computer")
         self.assertIn("It also knew the login of the offsite copy of lychee: change that password at the offsite host",
                       computer["you"])
-        self.assertEqual(computer["how"][-1], {"label": "Offsite password of lychee", "command": "",
-                                               "page": "/hosts/lychee?tab=settings&section=mod:backup-server", "app": None})
-        self.assertEqual([h["app"] for h in by["network"]["how"]], ["restore-copy", "copy"])
+        last = computer["how"][-1]
+        self.assertEqual((last["label"], last["line"], last["page"]), (
+            "Offsite password, lychee", "Change it at the offsite host first", "/hosts/lychee?tab=settings&section=mod:backup-server"))
+        self.assertEqual([h["app"] for h in by["network"]["how"]], ["restore-copy", None, "copy"])
         # a whole home: the master, the machine with the backups, the others
-        self.assertEqual([h["label"] for h in by["home"]["how"]][:3], ["Restore network", "1. sorbet", "2. lychee"])
+        self.assertEqual([h["label"] for h in by["home"]["how"]][:4], ["Restore network", "New connection", "1. sorbet", "2. lychee"])
         # the copy noted on a machine on site: the restore fetches it from there
         recovery.record_copy(f, ["lychee"])
         rep, _c = self.report(f)
         self.assertIn("restore --ssh core@192.168.2.61", next(k for k in rep["cases"] if k["id"] == "network")["how"][0]["command"])
+
+    def test_a_machine_that_is_not_installed_yet_is_no_gap(self):
+        """Nothing is lost with it, and nothing of it is proven: one line names the machines, and what the others need
+        of them is said as it is now."""
+        f = self.network(installed=False)
+        _r, checks = self.report(f)
+        self.assertEqual([k for k in checks if ":" in k], [])               # no check of a machine
+        self.assertEqual((checks["new"]["ok"], checks["new"]["title"]), (None, "Not installed yet"))
+        for n in ("papaya", "lychee", "quince", "sorbet"):
+            self.assertIn(n, checks["new"]["text"])
+        # what the settings leave open for their data is known before the first apply: said, with the way there
+        self.assertEqual((checks["plan"]["ok"], checks["plan"]["title"], checks["plan"]["line"]), (None, "Backup not planned", "lychee, quince"))
+        self.assertEqual(checks["plan"]["do"], [{"label": "Machines", "do": "/machines?q=state:new"}])
+        cli.record_applied(f, "sorbet", "papaya")                           # (lychee runs the Tang server of papaya)
+        rep, checks = self.report(f)
+        self.assertEqual({k.split(":")[1] for k in checks if ":" in k} - {"sorbet", "papaya"}, set())
+        self.assertEqual(checks["unlock:papaya"]["line"], "Automatic once lychee is installed")
+        cli.record_applied(f, "lychee")
+        _r, checks = self.report(f)
+        self.assertEqual(checks["plan"]["do"], [{"label": "Apps…", "do": "/hosts/quince?tab=settings&section=parts"}])     # one left: right there
+        cli.change_state(f, lambda state: state["applied"].pop("lychee"))
+        rows = {r["name"]: r for r in unlock.picture(f, self.roles, self.ms, new=cli.not_installed(f))}
+        self.assertEqual((rows["lychee"]["line"], rows["papaya"]["line"]), ("Not installed yet", "Manual until lychee is installed"))
+        self.assertFalse(rows["lychee"].get("serves"))
+        # it answered a status check: it is there, whoever applied it
+        self.assertEqual(cli.not_installed(f, {"hosts": [{"host": "quince", "ok": True}, {"host": "lychee", "ok": False}]}), ["lychee"])
+        cli.record_applied(f, "quince")                                     # there, and still without one: a gap of its own now
+        _r, checks = self.report(f)
+        self.assertEqual(checks["plan"]["line"], "lychee")
+        self.assertIs(checks["data:quince"]["ok"], False)
 
     def test_the_command_says_it_short_and_as_json(self):
         f = self.network()
@@ -27485,7 +27562,7 @@ class TestRecovery(Base):
         self.assertIn("kiwi-server next fleet.yaml sorbet --yes".replace("fleet.yaml", f.path), out)
         cut = [l for l in out.splitlines() if re.match(r"    \S.{28}kiwi-server", l) and not re.match(r"    .{28} kiwi", l)]
         self.assertEqual(cut, [])                       # a label never runs into its command
-        self.assertRegex(out, r"\n    papaya's app onto another machine, from its newest backup\n {33}kiwi-server move ")
+        self.assertRegex(out, r"\n    Move papaya's apps: from its newest backup to another machine\n {33}kiwi-server move ")
         status = os.path.join(self.tmp, "status.json")
         write(status, json.dumps({"hosts": [{"host": "papaya", "ok": False, "facts": {}}]}))
         rc, out, err = self.run_cli("recovery", f.path, "--status", status, "--porcelain")

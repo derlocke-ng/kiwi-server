@@ -2,6 +2,7 @@
 on its disk, whole or not at all, says how old it is, and does nothing with it."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,7 +17,7 @@ from test_kiwiserver import StoreBase, have, _have_web, serve_app, write  # noqa
 import test_api_link  # noqa: E402
 from test_control_name import Net  # noqa: E402
 
-from kiwiserver import cli, control as controlmod, controlsync, machineagent as agent, modules as modmod, names, spare, store as storemod, ui, util  # noqa: E402
+from kiwiserver import VERSION, cli, control as controlmod, controlsync, machineagent as agent, modules as modmod, names, roles as rolesmod, spare, store as storemod, ui, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 PASSWORD = "seven words for a test only"
@@ -325,6 +326,27 @@ class TestNetwork(Net):
         self.assertEqual(where["control-spare.kiwi"], {"10.8.0.40"})
         self.assertIn("control.kiwi", r._names[f.hosts["quince"].hostname])
         self.assertEqual(spare.url(f, self.ms), "https://control-spare.kiwi")
+
+    def test_its_unit_names_the_release_of_the_control_node(self):
+        """It opens the control node's data at a takeover: the major tag moved with its machine's weekly update, and it ran
+        another release. A newer release alone is no change of the network, as for the control node's machine."""
+        f, prints = self.with_spare(), []
+        for release, updating in ((VERSION, False), (VERSION, True), ("2.9999.0", False)):
+            r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
+            r.updating = updating
+            with mock.patch.object(cli, "VERSION", release), mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "papaya"}):
+                script = r.script(f.hosts["quince"])[0]
+            text = script.decode() if isinstance(script, bytes) else script
+            self.assertEqual(set(re.findall(r"kiwi-server-control:[0-9.]+", text)), {"kiwi-server-control:" + release}, updating)
+            prints.append(rolesmod.data_print_of(script))
+        self.assertEqual(len(set(prints)), 1)
+        self.assertTrue(prints[0])
+
+    def test_an_image_somebody_set_stays(self):
+        f = self.net(quince={"role": "node", "network": {"dhcp": False, "address": "192.168.1.40/24"},
+                             "node": self.node("10.8.0.40", "control-spare", **{"control-spare": {"image": "registry.example.net/control:mine"}})})
+        script = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms).script(f.hosts["quince"])[0]
+        self.assertIn("registry.example.net/control:mine", script.decode() if isinstance(script, bytes) else script)
 
     def test_an_agent_asks_the_spare_after_the_control_node(self):
         f = self.with_spare()

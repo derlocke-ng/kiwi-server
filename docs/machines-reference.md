@@ -163,8 +163,29 @@ machines).
 `updates.days: []` means any day; `updates.enabled: false` turns all of it
 off. Every apply brings a changed window to the machine: its reboot timer (or
 Zincati's settings) and the script that reboots it are written anew, and the
-timer is off while updates are. An older machine gets the current reboot rules
+timer is off while updates are. A window moved to an earlier day of the week
+does not reboot the machine when the change arrives: its next reboot is in the
+next window. An older machine gets the current reboot rules
 below on its next apply.
+
+**The apps' images** are updated once a week by a timer of their own
+(`kiwi-stack update`: pull, restart what changed, prune). Its usual time is Sunday
+00:00, each machine at its own fixed time within the two hours after.
+
+- Where the network file sets a maintenance window (`updates.days` or
+  `updates.time`, in Defaults or for the machine), the image update runs inside
+  that window: on its first day, from its start, and so that 30 minutes are left
+  when it starts last. A window for every day gives Sunday.
+- Where nobody set a window, the time stays Sunday 00:00.
+- `weekly_update` in the role's settings (**Weekly image update**) is kept
+  exactly: another time, or empty for never.
+- Two masters in use do not start their image updates at the same time. When
+  their times meet, the first master has the first half and the second master the
+  second half: 00:00 and 01:00 on Sunday where nobody set a window. Each has 30
+  minutes at least before the other one starts; an update that takes longer than
+  its half can still meet the other one's.
+- A machine whose time changes does not catch up on a run it "missed" under the
+  new time: its next image update is the next time in the window.
 
 Every apply also brings `updates.enabled` itself, as an install would have
 set it. On Debian and Armbian, updates switched on after an install with them
@@ -394,6 +415,14 @@ machine waits until it is back: answering with a new boot, its disk unlocked by 
 servers, the Tang servers it runs answering, its services and containers healthy. A machine not
 back within 15 minutes stops it; it may wait for its LUKS password (`kiwi-server unlock`).
 **Update network** on the control page runs `apply --update --careful --reboot` over every machine.
+
+With two masters in use, a careful apply never takes both away at once. The second master's turn
+comes only when the first is back: its VPN server is up, its Pi-hole answers and no longer says
+that it stops, the peers connected before have shaken hands with it again (they get 150 seconds;
+one that has left by then is not waited for), and it has reported to the control node. If it is
+not back, the apply stops there. A master is skipped while the other master is unreachable or
+not back: it carries the network alone. The control node updates it once both answer again and
+the other one has nothing wrong. A master that you name alone in an apply is applied in any case.
 
 Kiwi Server's **Apply** offers them along; the control page has **Save and apply** in the
 settings and **Apply all** on Home under "Changes not applied yet". Kiwi Server has the same

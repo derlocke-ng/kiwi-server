@@ -483,7 +483,14 @@ class TestChecks(Base):
     def test_each_measure_says_what_holds_and_which_rules_it_serves(self):
         from kiwiserver import conformity, ui
         fleet, roles, ms = self.load()
+        # nothing installed yet: no gap, and no proof either (the outside review of 20 Dec 2026: "ok" without facts)
+        new = compliance.checked(fleet, roles, ms)
+        state = {c["key"]: (c["state"], c["line"].split(":")[0]) for c in new["checks"]}
+        for key in ("disks", "backups", "offsite", "restore", "tls", "hostfw", "updates"):
+            self.assertEqual(state[key], ("unknown", "Not installed yet"), key)
+        cli.record_applied(fleet, *fleet.hosts)
         got = compliance.checked(fleet, roles, ms)
+        self.assertLess(new["score"]["BSI"][0], got["score"]["BSI"][0])         # (not counted as met)
         by = {c["key"]: c for c in got["checks"]}
         for key in ("disks", "store", "backups", "restore", "logs", "tls", "pq", "access", "2fa", "people", "audit",
                     "erase", "docs", "processors", "archive", "updates", "incident", "security", "vpn", "firewall", "hostfw"):
@@ -491,7 +498,7 @@ class TestChecks(Base):
         for c in got["checks"]:
             self.assertIn(c["state"], ("ok", "partly", "open"), c["key"])
             self.assertTrue(c["rules"] and all(f in conformity.FAMILIES for f, _w in c["rules"]), c["key"])
-            limits = getattr(ui, "TEXT_LIMITS", {"title": 40, "sub": 60, "info": 240})
+            limits = getattr(ui, "TEXT_LIMITS", {"title": 40, "sub": 60, "info": 140})
             self.assertLessEqual(len(c["title"]), limits["title"], c["title"])
             self.assertLessEqual(len(c["line"]), limits["sub"], c["line"])
             self.assertLessEqual(len(c["info"]), limits["info"], c["info"])

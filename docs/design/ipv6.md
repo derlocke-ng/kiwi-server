@@ -77,7 +77,9 @@ AAAA record with the master's public IPv6 address, once its ports answer there.
 
 - A master has one public IPv6 address beside its IPv4 one, and its name (`wg_host`) has A and AAAA.
   A master whose hosting provider gives no IPv6 has no AAAA; everything inside stays as above.
-- The stack network has IPv6, so podman hands the published ports on for both (measured).
+- The stack network has IPv6, so podman hands the published ports on for both (measured). The machine's
+  own firewall opens a port for both families already (`lib/kiwiserver/baseline.py:212`, firewalld
+  in `roles/common/lib.sh:437-438`).
 - Machines, desktops and Kiwi resolve the master's name themselves today. They take IPv6 where the
   place has it, and IPv4 when no handshake comes within 5 s. The plain WireGuard app takes what its
   system resolves.
@@ -219,7 +221,9 @@ advertisement.
 | 4. Gateways | the site's /64, the advertisement, the report of other routers, the filter on managed machines, the LAN table | M |
 | 5. Linked networks | the link over IPv6, the translation deleted | M |
 
-Each step is proven in namespaces first, then on the test network.
+Each step is proven in namespaces first, then on the test network. There is no switch: a master without
+a public IPv6 address has no AAAA record, an exit without IPv6 answers "no route", and a place without
+IPv6 reaches the masters over IPv4.
 
 ## To decide
 

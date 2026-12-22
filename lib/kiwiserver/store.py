@@ -1100,9 +1100,14 @@ class Store:
         blob = encrypt_bytes(self.recipients, data, " the secret store")
         tmp = util.tmp_name(self.file)
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(blob)
-        util.settle(tmp, self.file)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(blob)
+            util.settle(tmp, self.file)
+        except BaseException:           # on a full disk the half-written file would hold the last room: what comes next must fit
+            with contextlib.suppress(OSError):
+                os.remove(tmp)
+            raise
         if os.path.isdir(self.runtime()):
             self._remember_file()
 

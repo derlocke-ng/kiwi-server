@@ -1313,6 +1313,18 @@ class TestStoreMovePage(Cuts, Moves, WebBase):
         self.c = self.control()
         self.assertEqual(self.one_key_opens_all(old, new, "a full disk", reset=False), old)
 
+    def test_a_store_that_could_not_be_written_leaves_nothing_behind(self):
+        """A disk that is really full fails in the middle of the file: its half would keep the old list of keys from being
+        written back."""
+        st, before = self.c.store, util.read_bytes(self.c.store.file)
+        for where in ("settle", "fdopen"):
+            wrong = OSError(28, "No space left on device")
+            with (mock.patch.object(store.util, "settle", side_effect=wrong) if where == "settle" else
+                  mock.patch.object(store.os, "fdopen", side_effect=wrong)), self.assertRaisesRegex(OSError, "No space left"):
+                st._encrypt(b"new")
+            self.assertEqual([n for n in os.listdir(os.path.dirname(st.file)) if n.endswith(".tmp")], [], where)
+            self.assertEqual(util.read_bytes(st.file), before)
+
     def test_a_full_disk_after_the_store_says_to_keep_both_recovery_keys(self):
         old, new = self.with_a_recovery_key(), self.c.recovery_key()
         with mock.patch.object(self.c, "save_fleet", side_effect=OSError(28, "No space left on device")), \

@@ -1044,7 +1044,7 @@ release; when GitHub does not answer, the update runs as before.
   removal, a rotation, a restore, a network backup) runs alone, and so does an apply
   to the machine the control page runs on, because it restarts the page.
 - **Jobs that wait are in a queue.** They start in the order asked. A job you start goes before
-  the jobs the control node starts by itself (a backup, a prune, a waiting apply). A job passes
+  the control node's own jobs (a backup, a prune, a waiting apply). A job passes
   jobs on other machines, but never one that needs the same machine. Unlock, power on and a
   restart at the hosting provider never wait. A waiting job's page says how many jobs are
   before it, and **Stop** takes it out of the queue before it begins.

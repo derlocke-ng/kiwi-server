@@ -22835,14 +22835,15 @@ class TestFirstRunPage(StoreBase):
         status, where, _c = self.ask("/machines/add-master", {"address": "203.0.113.7", "name": "trifle", "csrf": csrf},
                                      cookie=cookie)
         self.assertEqual((status, where.split("?")[0]), (303, "/hosts/trifle"))
-        self.assertIn("trifle is added. Its next step is below.", self.ask(where, cookie=cookie)[1])
+        status, home, _c = self.ask(where, cookie=cookie)       # (this test's list of machines does not know it: Home says it)
+        self.assertIn("trifle is added. Its next step is below.", self.ask(home, cookie=cookie)[1])
         hosts = yaml.safe_load(util.read_text(os.path.join(self.dir, "fleet.yaml")))["hosts"]
         self.assertEqual(hosts["trifle"]["master"]["vpn-server"]["wg_host"], "203.0.113.7")
         self.assertIs(hosts["mango"]["node"]["vpn"], True)
         self.assertEqual(hosts["mango"]["node"]["modules"][0], "vpn-client")
         self.assertEqual(self.c.audit_tail(1)[0]["what"], "master added")
-        self.assertIn("this network has a master already", self.ask(
-            "/machines/add-master", {"address": "203.0.113.8", "csrf": csrf}, cookie=cookie)[1].replace("+", " "))
+        status, where, _c = self.ask("/machines/add-master", {"address": "203.0.113.8", "csrf": csrf}, cookie=cookie)
+        self.assertIn("this network has a master already", self.ask(where, cookie=cookie)[1])
 
 
     def test_add_a_machine_is_one_flow_on_the_toolset(self):
@@ -22980,7 +22981,8 @@ class TestFirstRunPage(StoreBase):
         status, where, _c = self.ask("/machines/add-master", {"hoster": out["handle"], "provider_server": "7", "name": "trifle",
                                                                "csrf": csrf}, cookie=cookie)
         self.assertEqual((status, where.split("?")[0]), (303, "/hosts/trifle"))
-        self.assertIn("trifle is added. Its next step is below.", self.ask(where, cookie=cookie)[1])
+        status, home, _c = self.ask(where, cookie=cookie)       # (this test's list of machines does not know it: Home says it)
+        self.assertIn("trifle is added. Its next step is below.", self.ask(home, cookie=cookie)[1])
         hosts = yaml.safe_load(util.read_text(os.path.join(self.dir, "fleet.yaml")))["hosts"]
         self.assertEqual(hosts["trifle"]["vps"], {"provider": "netcup", "server": 7})
         self.assertEqual(hosts["trifle"]["master"]["vpn-server"]["wg_host"], "203.0.113.9")     # the server's address
@@ -23091,7 +23093,7 @@ class TestFirstRunPage(StoreBase):
         # one more machine on site; the fleet file stays a link into memory
         status, where, _ = self.ask("/machines/add", {"csrf": csrf, "preset": "gateway", "address": "192.168.1.31", "name": "fig"},
                                     cookie=cookie)
-        self.assertEqual((status, where), (303, "/hosts/fig"))
+        self.assertEqual((status, where.split("?answer=")[0]), (303, "/hosts/fig"))
         self.assertTrue(os.path.islink(os.path.join(self.dir, "fleet.yaml")))
         self.assertNotIn("fleet.yaml.tmp", os.listdir(self.dir))
         fig = config.Fleet.load(os.path.join(self.dir, "fleet.yaml")).hosts["fig"]
@@ -23100,8 +23102,8 @@ class TestFirstRunPage(StoreBase):
         self.c.lock_store()                                             # and it rests encrypted with the new machine
         self.assertTrue(self.c.login(self.PW))
         self.assertIn("fig", config.Fleet.load(os.path.join(self.dir, "fleet.yaml")).hosts)
-        self.assertIn("An+address+looks+like", self.ask("/machines/add", {"csrf": csrf, "preset": "cloud", "address": "x"},
-                                                        cookie=cookie)[1])
+        status, where, _ = self.ask("/machines/add", {"csrf": csrf, "preset": "cloud", "address": "x"}, cookie=cookie)
+        self.assertIn("An address looks like", self.ask(where, cookie=cookie)[1])
         # the router's address is asked for only while no machine names it (here the first run's machines do)
         self.assertNotIn("Default gateway", self.ask("/machines", cookie=cookie)[1])
         # install media: made in memory, fetched by someone who is logged in, removed
@@ -23222,7 +23224,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn('name="line" value="LABEL=data /mnt/data"', body)
         self.assertEqual(self.ask("/hosts/%s/disks" % node, {"line": "LABEL=data /mnt/data", "csrf": "x"}, cookie)[:2], (303, "/login"))
         status, where, _ = self.ask("/hosts/%s/disks" % node, {"line": "/dev/sda /mnt/x", "csrf": csrf}, cookie)
-        self.assertIn("not%20added", where)                                   # not a line it offered
+        self.assertIn('class="banner bad" role="alert">', self.ask(where, cookie=cookie)[1])      # not a line it offered
         status, where, _ = self.ask("/hosts/%s/disks" % node, {"line": "LABEL=data /mnt/data", "csrf": csrf}, cookie)
         self.assertEqual(status, 303, where)
         self.c.kiwi = real
@@ -23483,8 +23485,8 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(status, 200)
         self.assertIn("Not saved: domain", body)
         self.assertEqual(util.read_text(os.path.join(self.dir, "fleet.yaml")), text)
-        self.assertEqual(self.ask("/machines/add", {"csrf": _csrf, "preset": "cloud", "name": "fig"}, cookie=cookie)[:2],
-                         (303, "/hosts/fig"))                                               # a machine can still be added
+        status, where, _ = self.ask("/machines/add", {"csrf": _csrf, "preset": "cloud", "name": "fig"}, cookie=cookie)
+        self.assertEqual((status, where.split("?answer=")[0]), (303, "/hosts/fig"))           # a machine can still be added
         self.at_rest()
 
     def test_the_accounts_page_asks_an_absent_accounts_machine_once(self):
@@ -23773,7 +23775,7 @@ class TestFirstRunPage(StoreBase):
                  "apps.family": "on", "peers.family": "on", "internet.family": "on"}
         status, where, _ = self.ask("/access", dict(shown, **{"s.guests.%s.cloud" % node: "on", "new": "kids", "new_as": "apps"}),
                                     cookie=cookie)
-        self.assertEqual((status, where), (303, "/access?saved=kids%2C%20guests"))
+        self.assertEqual((status, where.split("&answer=")[0]), (303, "/access?saved=1"))
         data = self.data()       # a new network's groups live in the defaults, in its own mesh (2.215.0)
         self.assertNotIn("groups", (data["hosts"][master].get("master") or {}).get("vpn-server") or {})
         groups = data["defaults"]["master"]["vpn-server"]["groups"]
@@ -23784,13 +23786,14 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(groups["devices"]["reach"], ["all"])
         self.assertTrue(os.path.islink(path))                           # still a link into memory
         self.assertIn("access rules changed", str(self.c.audit_tail(3)))
-        body = self.ask("/access?saved=kids%2C%20guests", cookie=cookie)[1]
+        body = self.ask(where, cookie=cookie)[1]
         self.assertIn("Saved: kids, guests", body)
         self.assertIn("Now: cloud.%s." % node, body)
         # nothing changed: nothing written; a name that is none is said and nothing is kept of it
         shown.update({"apps.kids": "on", "peers.kids": "on", "internet.kids": "on"})
         status, where, _ = self.ask("/access", dict(shown, **{"s.guests.%s.cloud" % node: "on"}), cookie=cookie)
-        self.assertEqual((status, where), (303, "/access"))
+        self.assertEqual((status, where.split("&answer=")[0]), (303, "/access?saved=0"))
+        self.assertIn("Nothing was changed.", self.ask(where, cookie=cookie)[1])
         body = self.ask("/access", dict(shown, **{"p.guests": "grape:22"}), cookie=cookie)[1]
         self.assertIn("no machine called grape", body)
         self.assertEqual(self.data()["defaults"]["master"]["vpn-server"]["groups"]["guests"]["reach"], ["cloud.%s" % node])
@@ -23824,7 +23827,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn('name="new" value="cloud.%s"' % node, self.ask("/access", cookie=cookie)[1])
         status, where, _ = self.ask("/onion", {"csrf": csrf, "new": "cloud.%s" % node}, cookie=cookie)       # a new address
         self.assertEqual(status, 303)
-        self.assertIn("at its new address", urllib.parse.unquote(where))
+        self.assertIn("at its new address", self.ask(where.split("#")[0], cookie=cookie)[1])
         after = re.search(r"http://([a-z2-7]{56}\.onion)", self.ask("/access", cookie=cookie)[1]).group(1)
         self.assertNotEqual(after, before)
         self.assertEqual(self.data()["hosts"][node]["node"]["onion"], {"services": {"cloud": {"clients": ["anna"], "round": 2}}})
@@ -23850,7 +23853,7 @@ class TestFirstRunPage(StoreBase):
         status, body, _ = self.ask("/recover", {"recovery": "AGE-SECRET-KEY-1NOTTHEONE", "password": new, "again": new})
         self.assertIn("not this network", body)
         status, where, _ = self.ask("/recover", {"recovery": recovery.lower(), "password": new, "again": new})
-        self.assertEqual((status, where), (303, "/"))
+        self.assertEqual((status, where.split("?answer=")[0]), (303, "/"))
         self.assertFalse(self.c.locked())
         self.c.lock_store()
         self.assertIsNone(self.c.login(self.PW))                       # the old password opens nothing
@@ -24109,8 +24112,9 @@ class TestFirstRunPage(StoreBase):
         csrf = re.search(r'name="csrf" value="([^"]+)"', self.ask("/", cookie=cookie)[1]).group(1)
         fleet = os.path.join(self.dir, "fleet.yaml")
         # no machine is set up yet: said on the Backups page, with the other way to a copy
-        status, body, _c = self.ask("/run", {"action": "backup", "csrf": csrf}, cookie=cookie)
-        self.assertEqual(status, 200)
+        status, where, _c = self.ask("/run", {"action": "backup", "csrf": csrf}, cookie=cookie)
+        self.assertEqual((status, where.split("?")[0]), (303, "/backups"))
+        body = self.ask(where, cookie=cookie)[1]
         self.assertIn("No backup was made: no machine is set up yet", body)
         self.assertIn("Download network backup", body)
         # once machines are set up, the copy goes to them, by name
@@ -24806,7 +24810,7 @@ class TestFirstRunPage(StoreBase):
         self.assertNotIn("maintenance window", home)
         self.assertNotIn("Not applied", home)
         status, where, _c = self.ask("/hosts/%s/now" % name, {"csrf": csrf}, cookie=cookie)
-        self.assertEqual((status, where), (303, "/hosts/" + name))
+        self.assertEqual((status, where.split("?answer=")[0]), (303, "/hosts/" + name))
         tick()
         self.assertFalse(os.path.exists(pending))
         self.assertEqual(self.c.engine()[name]["state"], "current")
@@ -24848,7 +24852,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("What changed did not apply here (tried 3 times)", body)
         self.assertIn('action="/hosts/%s/again"' % name, body)
         status, where, _c = self.ask("/hosts/%s/again" % name, {"csrf": csrf}, cookie=cookie)
-        self.assertEqual((status, where), (303, "/hosts/" + name))
+        self.assertEqual((status, where.split("?answer=")[0]), (303, "/hosts/" + name))
         tick()
         self.assertEqual(reported()["failed"]["tries"], 1)      # tried again (and failed again: it still ends with 1)
         os.remove(os.path.join(m, "rc"))
@@ -26166,7 +26170,7 @@ class TestFirstRunPage(StoreBase):
         for back, to in (("/hosts/%s?tab=backups" % node, "/hosts/%s?tab=backups" % node), ("//elsewhere.example/x", "/"),
                          ("https://elsewhere.example/", "/"), ("/\\elsewhere.example", "/"), ("", "/")):
             status, where, _ = self.ask("/refresh", {"csrf": csrf, "back": back}, cookie=cookie)
-            self.assertEqual((status, where), (303, to), back)
+            self.assertEqual((status, where.split("answer=")[0].rstrip("?&")), (303, to), back)
         self.assertNotIn('<header class="hb">', self.ask("/login")[1])       # no bar before the login
 
     def test_controllers_is_one_list_with_add_controller_in_its_heading(self):
@@ -27545,7 +27549,7 @@ class TestRecovery(Base):
         for n in ("papaya", "lychee", "quince", "sorbet"):
             self.assertIn(n, checks["new"]["text"])
         # what the settings leave open for their data is known before the first apply: said, with the way there
-        self.assertEqual((checks["plan"]["ok"], checks["plan"]["title"], checks["plan"]["line"]), (None, "No backup planned", "lychee, quince"))
+        self.assertEqual((checks["plan"]["ok"], checks["plan"]["title"], checks["plan"]["line"]), (None, "Backup not planned", "lychee, quince"))
         self.assertEqual(checks["plan"]["do"], [{"label": "Machines", "do": "/machines?q=state:new"}])
         cli.record_applied(f, "sorbet", "papaya")                           # (lychee runs the Tang server of papaya)
         rep, checks = self.report(f)

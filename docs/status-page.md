@@ -21,18 +21,18 @@ give it a public name for the status page. Nothing about your machines, games or
 
 ## Get told when something is wrong
 
-Open **Defaults** on the control page and fill in one or more of these under *Notifications*:
+Open **Network settings** on the control page and fill in one or more of these under *Notifications*:
 
 | Field | What it does |
 |---|---|
-| *Mail to*, *Mail server* | sends an email. Your mail provider tells you the server's name |
-| *Push message (ntfy)* | shows a message on your phone, with the free app [ntfy](https://ntfy.sh). Choose a topic name that nobody can guess |
+| *Mail to*, *SMTP server* | sends an email. Your mail provider tells you the server's name |
+| *ntfy topic* | shows a message on your phone, with the free app [ntfy](https://ntfy.sh). Choose a topic name that nobody can guess |
 | *Webhook* | sends the message to another program, such as a chat room or an SMS service |
 
 Press **Send test notification** to try it.
 
 You hear about something once it has been wrong for ten minutes, and again when it is well. If a machine that others depend on is
-unreachable, you hear after two minutes, and then every 15 minutes until someone presses **Acknowledge** on Home or in the message.
+unreachable, you hear after two minutes, and then every 15 minutes until someone presses **Acknowledge** on Overview or in the message.
 
 ### When the control node itself is off
 

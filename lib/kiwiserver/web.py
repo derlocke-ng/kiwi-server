@@ -460,33 +460,33 @@ STEP = """{% macro step(m, tok) %}<div class="card"><div class="row"><strong>{{ 
 {% if mv[2] %}<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="apply"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">Try again</button></form>{% endif %}
 {% elif m.phase == "invalid" %}<p class="bad">Its settings are not complete: {{ m.next }}</p>
-<div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/settings">Open its settings</a></div>
+<div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/settings">Open settings</a></div>
 {% elif m.phase == "bare" %}<p>No role yet. <span class="muted">Set it in its settings, under Role.</span></p>
-<div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/settings">Open its settings</a></div>
+<div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/settings">Open settings</a></div>
 {% elif m.again %}<p><strong>{{ not_taken_in }}</strong></p><p>{{ again_words }}</p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="adopt"><input type="hidden" name="host" value="{{ m.name }}">
-<input type="hidden" name="at" value="{{ (m.address | string).split('/')[0] }}"><button class="primary">Adopt it again</button></form>
+<input type="hidden" name="at" value="{{ (m.address | string).split('/')[0] }}"><button class="primary">Adopt again</button></form>
 {% elif m.phase == "enroll" and not m.master_ready %}<p>Its turn comes when the master is set up.</p>
 {% elif m.adopts %}<p><strong>It runs Debian already and is not adopted yet.</strong></p><p>Adopt it with the password of its login. It keeps its system and its data.</p>
-<div class="actions"><a class="btn primary" href="{{ adopt_href(m) }}">Adopt it</a></div>
+<div class="actions"><a class="btn primary" href="{{ adopt_href(m) }}">Adopt machine</a></div>
 {% elif m.phase == "enroll" %}<p>First it goes onto the network's VPN.</p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}">
-<button class="primary">Give it its VPN</button></form>
+<button class="primary">Connect to VPN</button></form>
 {% elif m.phase == "build" and m.provider %}<p>It is a rented server at {{ m.provider }}: the control node makes its install media
 and installs it there by itself. <strong>Everything on that server is erased.</strong>
 <span class="muted">The first time, the job shows a page of {{ m.provider }} to log in at.</span></p>
 <form method="post" action="/run" onsubmit="return confirm('Install {{ m.name }} at {{ m.provider }} now? EVERYTHING ON THAT SERVER IS ERASED.')">{{ tok }}
 <input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}">
-<button class="primary">Install it at {{ m.provider }}</button></form>
+<button class="primary">Install at {{ m.provider }}</button></form>
 {% elif m.phase == "build" %}<p>Next: its install media, a file of about 1 GB. <span class="muted">Making it takes a few minutes.</span></p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="build"><input type="hidden" name="host" value="{{ m.name }}">
-<button class="primary">Make its install media</button></form>
+<button class="primary">Make install media</button></form>
 {% elif m.phase == "install" and m.here and m.lost and unpublished() %}<p><strong>This machine can take the place of {{ m.name }}.</strong></p><p>{{ look_first }}</p>
 {% elif m.phase == "install" and m.here and not page_reach().ok %}{% set to = m.control_url %}
 <p><strong>First put the phone or PC you hold on the VPN.</strong></p>{% for line in reach_words(page_reach(), to).split("\\n") %}<p>{{ line }}</p>{% endfor %}
 <div class="actions"><a class="btn primary" href="/devices">Devices</a>
 <form class="inline" method="post" action="/run" onsubmit="return confirm({{ (reach_ask % to) | tojson | forceescape }})">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
-<input type="hidden" name="host" value="{{ m.name }}"><button>Set it up anyway</button></form></div>
+<input type="hidden" name="host" value="{{ m.name }}"><button>Set up anyway</button></form></div>
 {% elif m.phase == "install" and m.here %}{% if m.lost %}<p><strong>This machine takes the place of {{ m.name }}.</strong></p><p>{{ lost_words % m.name }}</p>
 {% else %}<p>It is the machine this page runs on: nothing is installed again. Setting it up
 takes a few minutes; it downloads what it runs.</p>{% endif %}
@@ -494,24 +494,24 @@ takes a few minutes; it downloads what it runs.</p>{% endif %}
 <code>{{ m.control_url }}</code>: put the phone or PC you hold on the VPN first
 (<a href="/devices">Devices</a>), and log in there again when the machine is set up.</p>
 <div class="actions"><form class="inline" method="post" action="/run" onsubmit="return confirm('{% if m.lost %}{{ lost_ask % (m.name, m.control_url) }}{% else %}Set up {{ m.name }} now? The control page moves to {{ m.control_url }}, on your VPN.{% endif %}')">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
-<input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Set it up</button></form></div>
+<input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Set up</button></form></div>
 {% elif m.phase == "install" %}{% if m.media %}<p><strong>1.</strong> Fetch its install media ({{ (m.media / 1048576) | round | int }} MB)
 {% if m.role == "master" %}and upload them as an ISO at your hosting provider (a master on site: write them to a USB stick).
 {% else %}and write them to a USB stick.{% endif %}
 <span class="muted">Fedora Media Writer and balenaEtcher write sticks. The file holds this machine's secrets: delete it
 from your computer afterwards.</span></p>
-<div class="actions"><a class="btn" href="/hosts/{{ m.name }}/media">Fetch the install media</a>
-<form class="inline" method="post" action="/hosts/{{ m.name }}/media/drop">{{ tok }}<button>Remove them from here</button></form></div>
+<div class="actions"><a class="btn" href="/hosts/{{ m.name }}/media">Fetch install media</a>
+<form class="inline" method="post" action="/hosts/{{ m.name }}/media/drop">{{ tok }}<button>Remove install media</button></form></div>
 <p><strong>2.</strong> Start the machine from {{ "them" if m.role == "master" else "the USB stick" }}. It erases its disk, installs itself and
 {{ ("powers itself off: take the " ~ ("ISO or USB stick" if m.role == "master" else "USB stick") ~ " out and power it on again") if m.on_done != "reboot" else "reboots" }}.</p>
 <p>{% if m.over_vpn %}<strong>3.</strong> {{ (over_vpn_key if m.luks_kept else over_vpn_words)[3:] }}{% else %}<strong>3.</strong> When it is on again:{% endif %}</p>{% else %}<p>Its install media are not here any more (they are kept in memory
 only). When the machine is installed and on:</p>{% endif %}
-<div class="actions">{% if m.media and m.over_vpn and m.luks_kept %}<a class="btn" href="/hosts/{{ m.name }}">Show its LUKS password</a> {% endif %}<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup">
+<div class="actions">{% if m.media and m.over_vpn and m.luks_kept %}<a class="btn" href="/hosts/{{ m.name }}">Show LUKS password</a> {% endif %}<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup">
 <input type="hidden" name="only" value="1"><input type="hidden" name="host" value="{{ m.name }}">{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %}
 <label for="at-{{ m.name }}">IP address{{ info("Its DHCP lease: the address your router gave it.") }}</label><p class="muted" style="margin:0 0 4px">The
 router's page lists it under the name {{ m.name }}.</p><input id="at-{{ m.name }}" name="at" required>{% endif %}
-<button class="primary"{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %} style="margin-top:8px"{% endif %}>Set it up</button></form>
-{% if not m.media %}<form class="inline" method="post" action="/hosts/{{ m.name }}/media/make">{{ tok }}<button>Make the install media again</button></form>{% endif %}</div>
+<button class="primary"{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %} style="margin-top:8px"{% endif %}>Set up</button></form>
+{% if not m.media %}<form class="inline" method="post" action="/hosts/{{ m.name }}/media/make">{{ tok }}<button>Make install media</button></form>{% endif %}</div>
 {% endif %}</div>{% endmacro %}"""
 
 # a popup menu (the owner, 8 Dec 2026): the + in the corner (areas.ADD, the same in Kiwi Server); a machine's,
@@ -661,7 +661,7 @@ the secret store after every reboot of this machine.</p>
 <input id="pw" type="password" name="password" autocomplete="new-password">
 {% if errors.get("password") %}<p class="bad">{{ errors.password }}</p>{% endif %}
 <label for="pw2">The password again</label><input id="pw2" type="password" name="again" autocomplete="new-password">
-<div class="actions"><button class="primary">Start the network</button></div>{% endif %}
+<div class="actions"><button class="primary">Start network</button></div>{% endif %}
 </div>{% endfor %}</form>
 <script>
 (function () {
@@ -779,8 +779,8 @@ nodes, then your phone{% endif %}.</p>{% endif %}{% endblock %}""",
 <input id="pw" type="password" name="password" autocomplete="new-password">
 <label for="pw2">The password again</label><input id="pw2" type="password" name="again" autocomplete="new-password">
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
-<div class="actions"><button class="primary">Set the password and log in</button></div></form>{% endblock %}""",
-    "index.html": """{% extends "base.html" %}{% set bar = {"title": "Home", "sub": checked_line(looked, looking),
+<div class="actions"><button class="primary">Set password</button></div></form>{% endblock %}""",
+    "index.html": """{% extends "base.html" %}{% set bar = {"title": "Overview", "sub": checked_line(looked, looking),
 "tip": ("Checked " ~ ago(looked) ~ " ago. A status check runs every ten minutes by itself.") if looked else ""} %}{% block main %}
 {% set bad = machines|selectattr("state", "in", ["bad", "down"])|list %}{% set warn = machines|selectattr("state", "equalto", "warn")|list %}
 {% set running = machines|rejectattr("phase", "in", ["enroll", "build", "install", "invalid", "bare"])|list %}
@@ -827,7 +827,7 @@ did not take it off ({{ x.said }}).{{ info("It is tried again by itself, later e
 {{ "it keeps" if changed|length == 1 else "they keep" }} the old.</small></span>
 <form class="ra" method="post" action="/run-many" onsubmit="return confirm('Apply {{ changed|join(", ") }} now? Apps that changed restart for a moment.')">{{ tok }}
 <input type="hidden" name="action" value="apply">{% for h in changed %}<input type="hidden" name="host" value="{{ h }}">{% endfor %}
-<button class="primary">Apply {{ "it" if changed|length == 1 else "all " ~ changed|length }}</button></form></div>{% endif %}
+<button class="primary">Apply{{ "" if changed|length == 1 else " all " ~ changed|length }}</button></form></div>{% endif %}
 {% if newer %}<div class="row"><span class="dot warn"></span><span class="rt">A newer kiwi-server release changes {{ newer|length }} machine{{ "" if newer|length == 1 else "s" }}
 <small>{{ newer|join(", ") }}: a network update brings them.</small></span>
 <form class="ra" method="post" action="/run" onsubmit="return confirm('Update the network now? This takes a while; apps that changed restart for a moment.')">{{ tok }}
@@ -904,11 +904,11 @@ document.getElementById('mn').textContent=[m?m+(m==1?' machine':' machines'):'',
 
 {% if running %}<h2>Network update</h2><div class="card"><p>Brings every machine to your network's current settings and the
 newest versions of its apps, one machine after the other. <span class="muted">Apps that changed restart for a
-moment. Do it now and then, and after changing Defaults.</span></p>
+moment. Do it now and then, and after changing Network settings.</span></p>
 <form method="post" action="/run" onsubmit="return confirm('Update the network now? This takes a while; apps that changed restart for a moment.')">{{ tok }}
 <input type="hidden" name="action" value="update"><button class="primary">Update network</button></form></div>{% endif %}
 
-<p class="muted"><a href="/settings">Defaults</a>: time zone, OS updates and what else they share.</p>
+<p class="muted"><a href="/settings">Network settings</a>: time zone, OS updates and what else the machines share.</p>
 {% endblock %}""",
     "add.html": """{% extends "base.html" %}{% set bar = {"title": "Add machine", "back": "/machines", "to": "Machines"} %}{% block main %}
 {% macro picker() %}<label>Apps</label><p class="muted small" style="margin:0 0 6px">Preset
@@ -952,7 +952,7 @@ type="checkbox" name="modules" value="{{ x.name }}"><span class="part">{{ x.name
 {% if w.key == "debian" %}<input type="hidden" name="target" value="debian">{% else %}<label for="target">Operating system</label><select id="target" name="target"><option value="ucore">uCore (updates itself, rolls back)</option>
 <option value="debian">Debian 13</option></select></details>{% endif %}
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
-<div class="actions"><button class="primary">Add it</button></div></form>
+<div class="actions"><button class="primary">Add machine</button></div></form>
 {% elif w.form == "master" %}<form method="post" action="/machines/add-master" class="card">{{ tok }}<input type="hidden" name="way" value="{{ w.key }}">
 {% if w.key == "netcup" %}{% for p, pname in hosters.items() %}<div class="lookup-m" data-provider="{{ p }}" data-name="{{ pname }}">
 <label>A server at {{ pname }}</label><p class="muted" style="margin:0 0 4px">Pick it after logging in. It is erased.</p>
@@ -963,7 +963,7 @@ type="checkbox" name="modules" value="{{ x.name }}"><span class="part">{{ x.name
 <label for="maddr">Public IP address{{ info("The IPv4 address your hosting provider shows, like 203.0.113.7, or a dynamic DNS name for a master on site. Picked above: filled in.") }}</label><input id="maddr" name="address">
 <details><summary>More settings</summary><label for="mmname">Name{{ info("Empty: it is named after a fruit dish.") }}</label><input id="mmname" name="name"></details>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
-<div class="actions"><button class="primary">Add the master</button></div></form>
+<div class="actions"><button class="primary">Add master</button></div></form>
 <script>
 document.querySelectorAll(".lookup-m").forEach(function (box) {
   var go = box.querySelector(".hoster-go"), say = box.querySelector(".hoster-say"), list = box.querySelector(".hoster-list");
@@ -998,7 +998,7 @@ document.querySelectorAll(".lookup-m").forEach(function (box) {
 {{ group_field(group_rows, default_group, "cg") }}{% if group_rows %}<p class="muted small" style="margin:2px 0 0">A pentest system: a group of its own, out to the Internet and nothing on site.</p>{% endif %}
 {{ traffic_field("network") }}
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
-<div class="actions"><button class="primary">Add it</button></div></form>
+<div class="actions"><button class="primary">Add desktop</button></div></form>
 {% elif w.form == "board" %}<form method="post" action="/machines/board" class="card">{{ tok }}
 <label for="b_board">Board{{ info("Its name at dl.armbian.com.") }}</label>
 <input id="b_board" name="board" list="boards" placeholder="odroidm1" required><datalist id="boards">{% for x in boards %}<option value="{{ x }}">{% endfor %}</datalist>
@@ -1009,13 +1009,13 @@ document.querySelectorAll(".lookup-m").forEach(function (box) {
 <label class="check"><input type="checkbox" name="plain" value="1"><span>SD card not encrypted{{ info("Tick to accept it: the disk image made here is not encrypted, so its passwords and keys rest on an SD card or eMMC that whoever takes it can read. Without the tick, the board gets none of them and is not set up.") }}</span></label>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 
-<div class="actions"><button class="primary">Add it</button></div></form>
+<div class="actions"><button class="primary">Add machine</button></div></form>
 {% elif w.form == "router" %}<form method="post" action="/machines/router" class="card">{{ tok }}
 <label for="r_name">Name</label><input id="r_name" name="name" value="router" required>
 <label for="r_address">IP address</label><input id="r_address" name="address" placeholder="192.168.1.1" required>
 <label for="r_password">Root password</label><input id="r_password" name="password" type="password" autocomplete="new-password" required>
 <p class="muted small" style="margin:2px 0 0">Used once to run its script there, kept nowhere.</p>
-<label>Traffic through the VPN{{ info(aw.TRAFFIC_INFO) }}</label>
+<label>VPN traffic{{ info(aw.TRAFFIC_INFO) }}</label>
 <label class="check"><input type="radio" name="full" value="yes"><span>Full tunnel</span></label>
 <label class="check"><input type="radio" name="full" value="no" checked><span>Split tunnel</span></label>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
@@ -1026,14 +1026,14 @@ document.querySelectorAll(".lookup-m").forEach(function (box) {
 <label for="s_name">Name{{ info("Empty: the master's name with -b.") }}</label><input id="s_name" name="name">
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 
-<div class="actions"><button class="primary">Add it</button></div></form>
+<div class="actions"><button class="primary">Add machine</button></div></form>
 {% elif w.form == "bare" %}<form method="post" action="/machines/bare" class="card">{{ tok }}
 <label for="x_name">Name{{ info("Empty: it is named after a fruit.") }}</label><input id="x_name" name="name">
 <label for="x_target">Operating system</label><select id="x_target" name="target"><option value="ucore">uCore (updates itself, rolls back)</option>
 <option value="debian">Debian 13</option></select>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <p class="muted small">Then its page shows its install media; its role later, in its settings.</p>
-<div class="actions"><button class="primary">Add it</button></div></form>
+<div class="actions"><button class="primary">Add machine</button></div></form>
 {% endif %}
 {% endif %}
 <script>document.querySelectorAll("select.startfrom").forEach(function(s){function tick(){var on=(s.selectedOptions[0].dataset.mods||"").split(" ");
@@ -1080,8 +1080,8 @@ without your VPN. <a href="/access#tor">Onion services and client authorization<
 {% if media %}<div class="card"><p><b>Its install media</b> ({{ (media / 1048576)|round|int }} MB): write them to a USB stick (balenaEtcher,
 Rufus, GNOME Disks) and start {{ d.name }} from it. It installs its operating system on an encrypted disk (its LUKS password is asked at the install)
 and is enrolled at its first start, once, within 14 days.</p>
-<div class="actions"><a class="btn primary" href="/desktops/{{ d.name }}/media">Fetch the install media</a>
-<form class="inline" method="post" action="/desktops/{{ d.name }}/media-drop">{{ tok }}<button>Remove them from here</button></form></div></div>{% endif %}
+<div class="actions"><a class="btn primary" href="/desktops/{{ d.name }}/media">Fetch install media</a>
+<form class="inline" method="post" action="/desktops/{{ d.name }}/media-drop">{{ tok }}<button>Remove install media</button></form></div></div>{% endif %}
 {% if takes %}<div class="actions"><form class="inline" method="post" action="/desktops/{{ d.name }}/update">{{ tok }}<button title="OS update, now: rpm-ostree or apt">Update OS</button></form>
 <form class="inline" method="post" action="/desktops/{{ d.name }}/profile">{{ tok }}<button title="Reapply CA and VPN">Apply profile</button></form></div>{% endif %}
 {% from "tabs.html" import desktop_tabs %}{{ desktop_tabs(d.name, tab) }}
@@ -1093,7 +1093,7 @@ and is enrolled at its first start, once, within 14 days.</p>
 <dt>VM host</dt><dd>{{ box_of or ("bare metal" if f.box else "-") }}</dd>
 <dt>VPN</dt><dd>{% if f.vpn %}{{ f.vpn | map(attribute="link") | join(", ") }}{% else %}none{% endif %}</dd>
 {% if exit_master %}<dt>Exit{{ info("Full tunnel: all its traffic goes through the VPN and out through the master its group exits by (the first master, unless the group names another), and through the other while that one is unreachable. Its machine agent moves it.") }}</dt><dd>through {{ exit_master }}</dd>{% endif %}
-<dt>Disk</dt><dd>{% if f.crypt %}encrypted{% if f.clevis %}, NBDE: bound to the network's Tang servers{% else %}, LUKS password only{% endif %}{% elif f.crypt == 0 %}not encrypted{% else %}-{% endif %}</dd>
+<dt>Disk</dt><dd>{% if f.crypt %}encrypted{% if f.clevis %}, network unlock (NBDE): bound to the network's Tang servers{% else %}, LUKS password only{% endif %}{% elif f.crypt == 0 %}not encrypted{% else %}-{% endif %}</dd>
 {% set u = f.updates %}<dt>OS updates</dt><dd>{{ "-" if not u else "one staged, applied at the next reboot" if u == "staged" else "none waiting" if u in ("none-staged", "0") else u ~ " waiting" }}</dd>
 <dt>Machine agent</dt><dd>{% if f.agent %}version {{ f.agent }}{% if not takes %} (takes no jobs: a new enrolment code renews it){% endif %}{% else %}-{% endif %}</dd>
 <dt>Profile</dt><dd>{{ f.profile or "-" }}</dd></dl></div>
@@ -1107,7 +1107,7 @@ no admins on it. The next Apply profile brings it.</p></form>
 <label for="ks_mode">Mode</label><select id="ks_mode" name="mode">
 {% for m in ("full", "network", "off") %}<option value="{{ m }}"{% if (ks_mode or "full") == m %} selected{% endif %}>{{ ksw[m] }}</option>{% endfor %}</select>
 {% else %}<p class="muted">Its person picks it on the desktop: full tunnel, split tunnel or off. It started with {{ (ksw.get(ks_added) or ks_added)|lower }}, as it was added.</p>{% endif %}
-<h3>Disk</h3>{% if rings %}<p class="muted small">Clevis binding (NBDE): bound to these Tang servers of the network, and its LUKS password at its console:</p>
+<h3>Disk</h3>{% if rings %}<p class="muted small">Network unlock (NBDE): its Clevis binding to these Tang servers of the network, and its LUKS password at its console:</p>
 {% for r in rings %}<label class="inline"><input type="checkbox" name="rings" value="{{ r }}"{% if r in desk_rings %} checked{% endif %}> {{ r }}</label> {% endfor %}
 <input type="hidden" name="rings_shown" value="1">{% else %}<p class="muted">LUKS password only: the network has no Tang server.</p>{% endif %}
 <div class="actions"><button class="primary">Save</button></div></form></div>
@@ -1121,7 +1121,7 @@ no admins on it. The next Apply profile brings it.</p></form>
 <h3>Disk</h3>
 <label class="check"><input type="radio" name="disk" value="all"{% if inst.disk == "all" %} checked{% endif %}><span>Wipe every disk; the operating system goes on the first</span></label>
 <label class="check"><input type="radio" name="disk" value="one"{% if inst.disk != "all" %} checked{% endif %}><span>Only this disk: <input name="disk_path" value="{{ inst.disk if inst.disk != "all" else "" }}" placeholder="/dev/nvme0n1" size="22"></span></label>
-<label class="check"><input type="radio" name="disk_key" value="network"{% if inst.disk_key == "network" %} checked{% endif %}><span>LUKS password: network-managed{{ info("The network makes it and keeps it; it is on the desktop's Overview. Its Tang servers unlock the disk by themselves (NBDE).") }}</span></label>
+<label class="check"><input type="radio" name="disk_key" value="network"{% if inst.disk_key == "network" %} checked{% endif %}><span>LUKS password: network-managed{{ info("The network makes it and keeps it; it is on the desktop's Overview. Its Tang servers unlock the disk at boot (network unlock, NBDE).") }}</span></label>
 <label class="check"><input type="radio" name="disk_key" value="own"{% if inst.disk_key == "own" %} checked{% endif %}><span>LUKS password: user-set{{ info("Its person sets it at the install. The Tang servers unlock the disk once Kiwi Agent binds it (Bind).") }}</span></label>
 <h3>LAN</h3>
 <label class="check"><input type="radio" name="net" value="dhcp"{% if inst.network == "dhcp" %} checked{% endif %}><span>DHCP</span></label>
@@ -1257,7 +1257,7 @@ control node remembers that address.</span></p>
 stopped until you start it or the machine reboots.</p>
 <div class="scroll"><table class="tbl"><thead><tr><th>Container</th><th>State</th><th></th></tr></thead><tbody>
 {% for s in m.facts.services %}<tr><td><b>{{ s.name }}</b>{% if s.image %}<br><span class="sm">{{ s.image.split("/")[-1] }}</span>{% endif %}</td>
-<td>{% if s.state == "switched-off" %}<span class="badge" title="Automated unlocking is off (NBDE)">off</span>{% elif s.asleep %}<span class="badge" title="Nobody played for a while; it starts when someone joins">idle</span>{% else %}
+<td>{% if s.state == "switched-off" %}<span class="badge" title="Network unlock is off">off</span>{% elif s.asleep %}<span class="badge" title="Nobody played for a while; it starts when someone joins">idle</span>{% else %}
 <span class="badge {{ 'ok' if s.running and s.health != 'unhealthy' else 'bad' }}">{{ s.health or s.state }}</span>{% endif %}
 {% if not s.stack %}<br><span class="sm">not of its Compose project</span>{% endif %}</td>
 <td>{% if s.stack %}{% for act, label in (("restart", "Restart"), ("stop", "Stop"), ("start", "Start"), ("logs", "Log")) %}
@@ -1322,19 +1322,19 @@ and what {{ m.name }} itself remembers of the last 30 days.</p>
 {% endif %}{% if tab == "overview" %}{% if not ui_body %}{{ overview_details() }}{% endif %}{% endif %}
 {% if ui_hero %}</div>{% endif %}{% endblock %}""",
     "settings.html": """{% extends "base.html" %}{% set bar = {"title": "Settings of " + host, "back": "/hosts/" + host, "to": host} if host
-else {"title": "Defaults", "sub": "What every machine takes unless it sets its own"} %}{% block main %}
-{% macro field(f) %}{% set id = "f-" + f.name %}<div class="q{{ ' wide' if f.type in ('modules', 'list', 'lines', 'map', 'text', 'object') }}">
+else {"title": "Network settings", "sub": "What every machine takes unless it sets its own"} %}{% block main %}
+{% macro field(f, under="") %}{% set id = "f-" + f.name %}<div class="q{{ ' wide' if f.type in ('modules', 'list', 'lines', 'map', 'text', 'object') }}">
 {% if f.type == "modules" %}<label>{{ f.label }}</label><p class="muted" style="margin:0 0 4px">{{ f.help }}</p>
 <input type="hidden" name="shown:{{ f.name }}" value="1">
 {% for o in f.options %}<label class="check"><input type="checkbox" name="f:{{ f.name }}" value="{{ o.value }}" onchange="var g=document.querySelector('[data-module=&quot;{{ o.value }}&quot;]');if(g){g.hidden=!this.checked;if(this.checked)g.open=true}"
 {%- if ((o.value in typed[f.name]) if f.name in typed else o.on) %} checked{% endif %}><span>{{ o.label }}
 <span class="muted small">{{ o.help }}{% if o.needs %} (needs {{ o.needs|join(", ") }}){% endif %}</span></span></label>{% endfor %}
 {% else %}{% set long = f.help and f.help|length > 100 %}{#- a long help behind its ⓘ, as Kiwi Server's ? beside a setting -#}
-<label for="{{ id }}">{{ f.label }}{% if long %}{{ info(f.help) }}{% endif %}{% if host and f.set and not f.secret %} <span class="chip">set here</span>{% endif %}</label>
+<label for="{{ id }}">{% if under %}{{ under }}: {% endif %}{{ f.label }}{% if long %}{{ info(f.help) }}{% endif %}{% if host and f.set and not f.secret %} <span class="chip">set here</span>{% endif %}</label>
 {% if f.help and not long %}<p class="muted" style="margin:0 0 4px">{{ f.help }}</p>{% endif %}
 {% if host and f.name == "mounts" %}<p style="margin:0 0 6px"><a class="btn small" href="/hosts/{{ host }}/disks">Disks</a></p>{% endif %}
 {% if f.secret %}<input id="{{ id }}" type="password" name="f:{{ f.name }}" autocomplete="new-password"
-placeholder="{{ "set; leave empty to keep it" if f.set else "set in Defaults; leave empty to keep it" if f.inherited_set else "" }}">
+placeholder="{{ "set; leave empty to keep it" if f.set else "set in Network settings; leave empty to keep it" if f.inherited_set else "" }}">
 {% if f.set %}<label class="check"><input type="checkbox" name="clear:{{ f.name }}" value="1"><span>Remove it</span></label>{% endif %}
 {% elif f.type in ("bool", "enum") %}{% set now = typed[f.name] if f.name in typed else yesno(f.value) if f.type == "bool" else (f.value or "") %}
 {% set usual = yesno(f.inherited) if f.type == "bool" else f.inherited %}
@@ -1347,7 +1347,7 @@ placeholder="{{ "set; leave empty to keep it" if f.set else "set in Defaults; le
 {% else %}<input id="{{ id }}" name="f:{{ f.name }}" value="{{ typed[f.name] if f.name in typed else to_text(f.type, f.value) }}"
 {%- if f.type == "int" %} inputmode="numeric"{% endif %} placeholder="{{ to_text(f.type, f.inherited) or (f.placeholder and "e.g. " + f.placeholder) }}">
 {% endif %}{% endif %}{% if host and f.set and not f.secret and f.type != "modules" %}<label class="check"><input type="checkbox"
-name="reset:{{ f.name }}" value="1"><span>From Defaults{% set as_all = yesno(f.inherited) if f.type == "bool" else to_text(f.type, f.inherited) %}{% if as_all %} ({{ as_all|truncate(60) }}){% endif %}</span></label>{% endif %}
+name="reset:{{ f.name }}" value="1"><span>From Network settings{% set as_all = yesno(f.inherited) if f.type == "bool" else to_text(f.type, f.inherited) %}{% if as_all %} ({{ as_all|truncate(60) }}){% endif %}</span></label>{% endif %}
 {% if wrong.get(f.name) %}<p class="bad">{{ wrong[f.name] }}</p>{% endif %}</div>{% endmacro %}
 {% if host %}{% from "tabs.html" import machine_tabs %}{{ machine_tabs(host, "settings") }}{% endif %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
@@ -1360,7 +1360,7 @@ name="reset:{{ f.name }}" value="1"><span>From Defaults{% set as_all = yesno(f.i
 <input type="hidden" name="action" value="update"><button class="primary">Update network</button></form>
 {% elif saved == "1" %}<p class="banner ok">Saved. Every machine gets it when it is set up.</p>
 {% elif saved %}<p class="banner warn">Nothing was changed.</p>{% elif warning %}<p class="banner warn">{{ warning[:1]|upper }}{{ warning[1:] }}</p>{% endif %}
-{% if groups %}<p class="muted">{% if host %}What you leave empty comes from Defaults; the grey text says what that is.
+{% if groups %}<p class="muted">{% if host %}What you leave empty comes from Network settings; the grey text says what that is.
 {% else %}What a machine does not set for itself, it takes from here.{% endif %} Only what you change is saved.</p>
 {% if host %}<p class="small">{% if only %}<a href="/hosts/{{ host }}/settings">Every setting</a> · <b>Only what {{ host }} sets itself</b>
 {% else %}<b>Every setting</b> · <a href="/hosts/{{ host }}/settings?only=set">Only what {{ host }} sets itself</a>{% endif %}</p>{% endif %}
@@ -1371,7 +1371,8 @@ name="reset:{{ f.name }}" value="1"><span>From Defaults{% set as_all = yesno(f.i
 {% if g.help %}<p class="muted in">{{ g.help }}</p>{% endif %}
 {% else %}<section id="s-{{ g.id|replace(':', '-') }}" style="scroll-margin-top:64px"><h2>{{ g.title }}</h2>
 {% if g.help %}<p class="muted">{{ g.help }}</p>{% endif %}<div class="list">{% endif %}
-{% for f in g.fields if not f.more and (not only or f.set) %}{{ field(f) }}{% else %}{% if not more %}<div class="row"><span class="rt muted">{{ "Nothing set here." if only else "Nothing to set: it is on or off." }}</span></div>{% endif %}{% endfor %}
+{#- (a base section's own heading, form.BASE_GROUPS' `group`: said before the label here, "Secret store: Tang servers") -#}
+{% for f in g.fields if not f.more and (not only or f.set) %}{{ field(f, f.group if g.kind == "base" else "") }}{% else %}{% if not more %}<div class="row"><span class="rt muted">{{ "Nothing set here." if only else "Nothing to set: it is on or off." }}</span></div>{% endif %}{% endfor %}
 {% if more %}<details{% if more|selectattr("name", "in", touched)|list %} open{% endif %}><summary>More settings</summary>
 {% for f in more %}{{ field(f) }}{% endfor %}</details>{% endif %}
 {% if g.advanced %}</details>{% if not (loop.nextitem and loop.nextitem.advanced) %}</div>{% endif %}{% else %}</div></section>{% endif %}{% endfor %}
@@ -1408,7 +1409,7 @@ while, and when it is OK again. What everyone on your network sees without a log
 <form class="inline" method="post" action="/jobs/{{ job.id }}/again"{% if retry.ask %} onsubmit="return confirm({{ retry.ask | tojson | forceescape }})"{% endif %}>{{ tok }}<button class="primary">Retry</button></form>
 {% if retry.skip %}<form class="inline" method="post" action="/jobs/{{ job.id }}/again">{{ tok }}<input type="hidden" name="skip" value="1"><button>Skip {{ steps | selectattr("state", "equalto", "failed") | map(attribute="name") | join(", ") }}</button></form>{% endif %}
 </div>{% endif %}
-{% if write_mtu %}<div class="actions"><form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="mtu-write"><input type="hidden" name="host" value="{{ job.hosts[0] }}"><button class="primary">Write it</button></form></div>{% endif %}
+{% if write_mtu %}<div class="actions"><form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="mtu-write"><input type="hidden" name="host" value="{{ job.hosts[0] }}"><button class="primary">Write MTU</button></form></div>{% endif %}
 <p id="open" class="card" style="display:none">Open this page to go on: <a id="openlink" target="_blank" rel="noopener"></a></p>
 <details {% if (job.state == 'failed' and not steps) or job.action == 'service' %}open{% endif %}><summary>Log</summary><pre id="log"></pre>
 <p class="small"><a href="/api/jobs/{{ job.id }}/log?text=1" target="_blank" rel="noopener">Open as text</a> ·
@@ -1446,21 +1447,21 @@ its Data disks now. Apply mounts it.<form class="inline" method="post" action="/
 {% for r in disks %}<tr><td><code class="sm">{{ r.NAME }}</code></td><td>{{ r.SIZE }}</td><td>{{ r.TYPE }}</td><td>{{ r.FSTYPE or "-" }}</td>
 <td>{{ r.LABEL or "-" }}</td><td>{{ r.MOUNTPOINT or "-" }}</td>
 <td class="acts">{% if r.mounts and r.mounts.split()[0] not in set_up %}<form class="inline" method="post" action="/hosts/{{ name }}/disks">{{ tok }}
-<input type="hidden" name="line" value="{{ r.mounts }}"><button>Use it as a data disk</button></form>{% elif r.mounts %}<span class="muted small">a data disk</span>{% endif %}</td></tr>
+<input type="hidden" name="line" value="{{ r.mounts }}"><button>Add data disk</button></form>{% elif r.mounts %}<span class="muted small">a data disk</span>{% endif %}</td></tr>
 {% endfor %}</tbody></table></div>{% elif not error %}<p class="muted">It said nothing about its disks.</p>{% endif %}
 {% endblock %}""",
 
     "move.html": """{% extends "base.html" %}{% set bar = {"title": "Move " ~ ptitle(plan.part), "back": "/hosts/" ~ src ~ "?tab=services#move", "to": src} %}{% block main %}
 <p class="muted">From {{ src }}{% if gone %} (lost: from its last backup){% endif %} to {{ dst }}{% if plan.name %}. It stays <b>{{ plan.name }}</b>{% endif %}.</p>
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
-{% if plan.stops %}<div class="banner warn">It cannot be done as things are.</div>
+{% if plan.stops %}<div class="banner warn">Move blocked</div>
 <ul>{% for x in plan.stops %}<li>{{ x }}</li>{% endfor %}</ul>
-{% else %}<h2>What happens</h2><ol>{% for x in plan.steps %}<li>{{ x }}</li>{% endfor %}</ol>
+{% else %}<h2>Plan</h2><ol>{% for x in plan.steps %}<li>{{ x }}</li>{% endfor %}</ol>
 {% for n in plan.notes %}<p class="muted small">{{ n | capitalize }}.</p>{% endfor %}
 <div class="actions"><form class="inline" method="post" action="/hosts/{{ src }}/move"
 onsubmit="return confirm('Move {{ plan.part }} from {{ src }} to {{ dst }} now? It is away for the minutes the move takes.')">{{ tok }}
 <input type="hidden" name="part" value="{{ plan.part }}"><input type="hidden" name="to" value="{{ dst }}">
-{% if gone %}<input type="hidden" name="gone" value="1">{% endif %}<button class="primary">Move it</button></form>
+{% if gone %}<input type="hidden" name="gone" value="1">{% endif %}<button class="primary">Move app</button></form>
 {% if not gone %}<form class="inline" method="post" action="/hosts/{{ src }}/keep-ready">{{ tok }}
 <input type="hidden" name="part" value="{{ plan.part }}"><input type="hidden" name="to" value="{{ dst }}">
 <button title="It stays on {{ src }}; {{ dst }} keeps a replica, fetched every minute, and can take it over by a switchover">Warm standby on {{ dst }} instead</button></form>{% endif %}</div>
@@ -1500,13 +1501,13 @@ aria-label="Filter the devices" placeholder="Filter: a piece of a name, a VPN ad
 href="/devices?q={{ toggled(t.q, "site", x)|urlencode }}" title="Show only this site">{{ x }}</a>{% endfor %}</div>{% endif %}
 <form method="post" action="/devices/show">{{ tok }}{% for g in (t.sites if by_site else [{"site": "", "devices": t.devices}]) %}
 {% if by_site %}<h3 id="site-{{ g.slug }}">{{ g.site or "Master not known" }} <span class="muted small">({{ g.devices|length }})</span></h3>{% endif %}
-<div class="scroll"><table class="tbl dt"><thead><tr><th>Device</th><th class="w2">Group</th><th class="w2">VPN address</th><th class="w3">Traffic through the VPN</th><th></th></tr></thead><tbody>
+<div class="scroll"><table class="tbl dt"><thead><tr><th>Device</th><th class="w2">Group</th><th class="w2">VPN address</th><th class="w3">VPN traffic</th><th></th></tr></thead><tbody>
 {% for d in g.devices %}<tr><td><b>{{ d.name }}</b></td><td class="w2">{{ d.group or "-" }}</td><td class="w2">{% if d.places %}{% for p in d.places %}<code class="sm">{{ p.address or "-" }}</code> <span class="sm">{{ p.master }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}{% else %}<code class="sm">{{ d.address or "-" }}</code>{% endif %}</td>
 <td class="w3">{{ "Split tunnel" if d.split else "Full tunnel" }}{% if d.internet %} <span class="sm" title="Exit through {{ d.internet }}: the first master in its WireGuard config">exit {{ d.internet }}</span>{% endif %}</td>
 <td class="acts"><details class="pm flat" data-menu="device"><summary title="More for {{ d.name }}" aria-label="More for {{ d.name }}">{{ icon("dots") }}</summary><div class="pop" role="menu">
 <button class="mi" role="menuitem" name="name" value="{{ d.name }}" formaction="/devices/show">{{ item("Show QR code", "Its WireGuard config again, to scan or save") }}</button>
 <button class="mi" role="menuitem" name="name" value="{{ d.name }}" formaction="/devices/through"
-onclick="return confirm('{{ ("Traffic through the VPN of " ~ d.name ~ ": Full tunnel?") if d.split else ("Traffic through the VPN of " ~ d.name ~ ": Split tunnel? Its own Internet stays as it is.") }}{{ "" if d.own_key else " It needs its new QR code or WireGuard config afterwards." }}')">{{
+onclick="return confirm('{{ ("VPN traffic of " ~ d.name ~ ": Full tunnel?") if d.split else ("VPN traffic of " ~ d.name ~ ": Split tunnel? Its own Internet stays as it is.") }}{{ "" if d.own_key else " It needs its new QR code or WireGuard config afterwards." }}')">{{
 item("Full tunnel…", "Everything, the Internet too, goes through the VPN") if d.split else item("Split tunnel…", "Only the network goes through the VPN") }}</button>
 <button class="mi" role="menuitem" name="name" value="{{ d.name }}" formaction="/devices/remove" onclick="return confirm('Take '+this.value+' off the VPN? Its connection stops working at once.')">{{ item("Remove…", "Off the VPN: its connection stops at once") }}</button></div></details></td></tr>
 {% endfor %}</tbody></table></div>{% endfor %}</form>{% endif %}{% endif %}
@@ -1523,7 +1524,7 @@ installed operating system: one on a portable disk shows the hardware it runs on
 <td>{{ c.box_of if c.box_of else ("bare metal" if f.box else "-") }}</td>
 <td>{{ f.os or "-" }}{% if f.profile %}<br><span class="sm" title="The profile it applied: the network's CA, its VPN">profile {{ f.profile[:7] }}</span>{% endif %}</td>
 <td>{% if f.vpn %}{{ f.vpn | map(attribute="link") | join(", ") }}{% else %}<span class="muted">none</span>{% endif %}{% if c.exit_master %}<br><span class="sm">Exit through {{ c.exit_master }}</span>{% endif %}</td>
-<td>{% if f.crypt %}encrypted{% if f.clevis %}, NBDE{% endif %}{% elif f.crypt == 0 %}<span class="badge bad">not encrypted</span>{% else %}-{% endif %}</td>
+<td>{% if f.crypt %}encrypted{% if f.clevis %}, network unlock{% endif %}{% elif f.crypt == 0 %}<span class="badge bad">not encrypted</span>{% else %}-{% endif %}</td>
 {% set u = f.updates %}<td>{{ "-" if not u else "one staged, applied at the next reboot" if u == "staged" else "none waiting" if u in ("none-staged", "0") else u ~ " waiting" }}</td>
 <td class="acts"><details class="pm flat" data-menu="desktop"><summary title="More for {{ c.name }}" aria-label="More for {{ c.name }}">{{ icon("dots") }}</summary><div class="pop" role="menu">
 {% if (f.agent or "0") | int >= 2 %}<form method="post" action="/devices/computer-update">{{ tok }}
@@ -1574,7 +1575,7 @@ a USB stick, another computer.</small></span>
 set up. Only the recovery key opens a network backup: the control page password does not.</p>
 <details><summary>Restoring</summary><p class="muted">A file: open the service (Nextcloud, Immich…) and use its
 own trash or versions first. A whole app as it was on another day: "Restore…" at its machine above.
-A machine that was lost: rebuild it (Home lists the setup steps); it fetches its data by itself. The network: a new
+A machine that was lost: rebuild it (Overview lists the setup steps); it fetches its data by itself. The network: a new
 control node offers <em>Restore network…</em> on its first page; on a controller, the Kiwi Server app's
 <em>Restore network…</em>. Both take a network backup and the recovery key.</p></details>
 {% endblock %}""",
@@ -1748,7 +1749,7 @@ machine does not have it.{% endif %}</small></span>
 <label for="ref">Version <span class="muted small">(empty: its newest version tag, or its main branch as it is now)</span></label><input id="ref" name="ref" placeholder="v0.1.0" pattern="[A-Za-z0-9][A-Za-z0-9._/-]{0,99}">
 <p class="muted small">Its modules' templates and scripts run as root on the machines that use them: add only sources you trust.
 Then a machine takes its modules in its settings, like the built-in ones.</p>
-<button class="primary">Add it</button></form>
+<button class="primary">Add source</button></form>
 <p class="muted small">How a source of your own is made: <a href="https://kiwi-network.eu/docs/server/kiwi-server/own-apps/" rel="noopener" target="_blank">An app of your own</a>.</p>
 {% endblock %}""",
 
@@ -1804,7 +1805,7 @@ admin passwords of Nextcloud, Immich and the like stay as they are for now.</p>
 onsubmit="return confirm('Skip {{ n }}? It takes the new service secrets at its next update.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-seed"><input type="hidden" name="host" value="{{ n }}">
 <button>Skip {{ n }}</button></form>{% endfor %}</div></details>
-{% if rot.rings %}<details class="lf"{% if rot.rings|selectattr("pending")|list %} open{% endif %}><summary class="li"><span><b>3. Tang keys (NBDE)</b><small>{{ rot.rings|map(attribute="name")|join(", ") }}</small></span><span class="go">›</span></summary><div class="lb">
+{% if rot.rings %}<details class="lf"{% if rot.rings|selectattr("pending")|list %} open{% endif %}><summary class="li"><span><b>3. Tang keys (network unlock)</b><small>{{ rot.rings|map(attribute="name")|join(", ") }}</small></span><span class="go">›</span></summary><div class="lb">
 <p class="muted small">Each Tang server makes new Tang keys; every disk bound to it gets a new Clevis binding, in place, and the old keys go when the last
 machine has changed. A machine that is off meanwhile still unlocks with the old ones: power it on, then press again.
 Nothing restarts.</p>
@@ -1857,7 +1858,7 @@ desktops follow by themselves within a few minutes. Finish, a day after they all
 <form class="inline" method="post" action="/run">{{ tok }}
 <input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="finish"><button class="small primary">Finish now</button></form>{% endif %}
 <form class="inline" method="post" action="/run" onsubmit="return confirm('Put the old WireGuard key on {{ w.name }} again? Its VPN server starts again; machines and desktops go back by themselves.')">{{ tok }}
-<input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="back"><button class="small">Back to the old key</button></form>{% endif %}
+<input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="back"><button class="small">Restore old key</button></form>{% endif %}
 {% if w.devices and w.begun %}<p class="muted small" style="margin:4px 0 0">{{ "Need" if w.switched else "After the switch, these need" }} their new WireGuard config (Devices, its QR code):
 {{ w.devices|join(", ") }}. A device with only a WireGuard app does not follow by itself.</p>{% endif %}</div>{% endfor %}</div></details>{% endif %}
 <details class="lf"><summary class="li"><span><b>{{ n0 + (1 if rot.ca else 0) + (1 if rot.wireguard else 0) + 1 }}. Control page password</b><small>The password of this page</small></span><span class="go">›</span></summary><div class="lb">
@@ -1865,7 +1866,7 @@ desktops follow by themselves within a few minutes. Finish, a day after they all
 <input type="password" name="old" placeholder="Current password" autocomplete="current-password" required>
 <input type="password" name="new" placeholder="New password (12 characters or more)" autocomplete="new-password" minlength="12" required>
 <input type="password" name="again" placeholder="New password again" autocomplete="new-password" minlength="12" required>
-<button>Change the password</button></form></div></details></div>
+<button>Change password</button></form></div></details></div>
 <p class="muted small">Not rotated yet by the control page: database and admin passwords of the
 apps, and the WireGuard keys of the machines. That comes in a later version.</p>
 <details><summary>Removing a controller</summary><p class="muted">It can no longer open the secret store or get
@@ -1877,7 +1878,7 @@ anything new. It still knows what it saw before; if that controller was lost or 
 {% if ca.made %}<div class="card">{% if cert %}<p class="banner ok">This certificate lets the SSH key in on every machine for {{ cert_days }} days. Save it next to the key, with
 <code>-cert.pub</code> at the end of the key's name (<code>id_ed25519-cert.pub</code> beside <code>id_ed25519.pub</code>): ssh finds it there.</p>
 <pre class="mono" id="cert" style="white-space:pre-wrap;word-break:break-all">{{ cert }}</pre>
-<button class="primary" onclick="navigator.clipboard.writeText(document.getElementById('cert').textContent);this.textContent='Copied'">Copy it</button>
+<button class="primary" onclick="navigator.clipboard.writeText(document.getElementById('cert').textContent);this.textContent='Copied'">Copy certificate</button>
 {% endif %}
 <form method="post" action="/controllers/sshca-sign">{{ tok }}
 <label for="k">SSH public key (the contents of its .pub file)</label>
@@ -1910,7 +1911,7 @@ anything new. It still knows what it saw before; if that controller was lost or 
 {% else %}No controller has to join again.{% endif %}</li>
 <li>The control page password stays the same.</li>
 <li>The secret store as it is stays beside the new one until you delete it.</li></ul>
-{% if plan.can %}<form method="post" action="/controllers/move-key">{{ tok }}<button class="primary">Show the new recovery key</button></form>
+{% if plan.can %}<form method="post" action="/controllers/move-key">{{ tok }}<button class="primary">Show recovery key</button></form>
 {% else %}<p class="banner bad">{{ plan.why }}</p>{% endif %}</div>{% endif %}{% endblock %}""",
 
     "recovery-new.html": """{% extends "base.html" %}{% set bar = {"title": "New recovery key", "back": "/controllers", "to": "Controllers"} %}{% block main %}
@@ -1922,10 +1923,10 @@ anything new. It still knows what it saw before; if that controller was lost or 
 <form method="post" action="/controllers/recovery" autocomplete="off">{{ tok }}
 <label for="rc-typed">Its last 8 characters</label><input id="rc-typed" name="typed" required minlength="8" maxlength="8" autocomplete="off">
 <label for="rc-pw">Control page password</label><input id="rc-pw" type="password" name="password" autocomplete="current-password" required>
-<button class="primary">Use it</button></form></div>
+<button class="primary">Replace key</button></form></div>
 {% else %}<div class="card"><p>The recovery key opens the network's secret store when every controller is lost. A new one replaces
 it: for one that is lost, or seen by someone.</p>
-<form method="post" action="/controllers/recovery-key">{{ tok }}<button class="primary">Show the new recovery key</button></form></div>{% endif %}
+<form method="post" action="/controllers/recovery-key">{{ tok }}<button class="primary">Show recovery key</button></form></div>{% endif %}
 {% endblock %}""",
 
     "activity.html": """{% extends "base.html" %}{% block main %}
@@ -1936,7 +1937,7 @@ it: for one that is lost, or seen by someone.</p>
 <span class="ra muted small">{{ clock(i) }}{% if i.who %} · {{ i.who }}{% endif %}</span></div>{% endfor %}</div>
 {% else %}<p class="muted">Nothing of this kind since the secret store was last opened.</p>{% endfor %}
 <div class="actions"><form class="inline" method="post" action="/lock"
-onsubmit="return confirm('Close the secret store? Automation stops until the next login.')">{{ tok }}<button>Close the secret store now</button></form></div>
+onsubmit="return confirm('Close the secret store? Automation stops until the next login.')">{{ tok }}<button>Close store</button></form></div>
 {% endblock %}""",
 
     "joined.html": """{% extends "base.html" %}{% set bar = {"title": "Adopted by " ~ network} %}{% block main %}
@@ -2149,21 +2150,21 @@ else {"title": "Game servers"} %}{% block title %}Kiwi: game servers{% endblock 
 here you see their state, bring one up to date, add a device to your VPN and add a controller. Version {{ version }}.</p>
 <h2>How do I…</h2><div class="card"><dl>
 <dt>…use my services on the go?</dt><dd><a href="/add?kind=phone">Add your phone</a>, scan its QR code with the Kiwi app (or, without it, the WireGuard app), switch the VPN on.</dd>
-<dt>…fix a critical machine?</dt><dd>Open it from <a href="/">Home</a> and read what it says: each problem names what helps, with its button. If it is unreachable, check that it is on.</dd>
-<dt>…find the password of a service?</dt><dd>Open its machine from <a href="/">Home</a>. Its <em>Logins</em> list the
+<dt>…fix a critical machine?</dt><dd>Open it from <a href="/">Overview</a> and read what it says: each problem names what helps, with its button. If it is unreachable, check that it is on.</dd>
+<dt>…find the password of a service?</dt><dd>Open its machine from <a href="/">Overview</a>. Its <em>Logins</em> list the
 user name of each service and show the password when you ask.</dd>
-<dt>…change a setting?</dt><dd>Open the machine from <a href="/">Home</a> and choose <em>Settings</em>. What all machines
-share is under <a href="/settings">Defaults</a>. <em>Save and apply</em> brings it to the machines.</dd>
-<dt>…restore something that broke?</dt><dd><a href="/recovery">Recovery</a> says what happens by
+<dt>…change a setting?</dt><dd>Open the machine from <a href="/">Overview</a> and choose <em>Settings</em>. What all machines
+share is under <a href="/settings">Network settings</a>. <em>Save and apply</em> brings it to the machines.</dd>
+<dt>…restore something that broke?</dt><dd><a href="/recovery">Recovery plan</a> says what happens by
 itself and what to press: for an app's data, a lost machine, the master, a lost device or controller. It also says
 now whether you could.</dd>
-<dt>…hand an auditor the documents about the network?</dt><dd><a href="/settings#documents">Settings for every
-machine</a>, <em>Documents for audits</em>: drafts of the measures, the record of processing, the crypto and backup
+<dt>…hand an auditor the documents about the network?</dt><dd><a href="/settings#documents">Network
+settings</a>, <em>Documents for audits</em>: drafts of the measures, the record of processing, the crypto and backup
 concepts, for your data protection officer or tax advisor to check and complete.</dd>
 <dt>…add a machine?</dt><dd><a href="/machines/add">Add machine</a>, at the top of <a href="/machines">Machines</a>: kind, install method, preset and name.</dd>
 <dt id="gone" style="scroll-margin-top:64px">…get an unreachable machine back?</dt><dd>Check that it is on and has a
 connection. A rented server: reboot it in its hosting provider's panel. The control node can do that by itself, by its runbook: under
-<a href="/settings">Defaults</a>, in the runbook settings, choose <em>restart</em>. It then
+<a href="/settings?section=base:Runbook">Network settings</a>, <em>Runbook</em>, choose <em>restart</em>. It then
 powers a master that has been unreachable for 15 minutes off and on at its hosting provider, at most three times a day, and
 the <a href="/activity">audit log</a> says when.</dd>
 <dt>…get in after a restart?</dt><dd>{% if auto and auto.disk %}Nothing to do: the control node's disk is encrypted, and
@@ -2189,10 +2190,10 @@ needs a few programs of its own. The check lists each one; "!!" marks one that i
 <dt>Controller</dt><dd>A computer with the Kiwi Server app, or a phone with the Kiwi app, with its own controller key: it may manage the network.</dd>
 <dt>Group</dt><dd>A block of VPN addresses with what it may reach (Access rules). A LAN group is a subnet or VLAN at a site.</dd>
 <dt>VPN</dt><dd>The private network between your machines and devices, with the master in the middle. On it, your services open from anywhere.</dd>
-<dt>Apply</dt><dd>Set a machine up the way the settings say: needed after a change (Home lists what waits) or a repair, never by habit. Safe to repeat.</dd>
+<dt>Apply</dt><dd>Set a machine up the way the settings say: needed after a change (Overview lists what waits) or a repair, never by habit. Safe to repeat.</dd>
 <dt>Secret store</dt><dd>The network's secrets, stored encrypted on the control node and each controller. Your password opens it into memory;
 a reboot closes it again. A thief with this machine's disk gets nothing readable.</dd>
-<dt>NBDE</dt><dd>Network-Bound Disk Encryption: Clevis on each machine unlocks its LUKS disk at boot while its Tang servers answer.</dd></dl></div>
+<dt>Network unlock (NBDE)</dt><dd>Network-bound disk encryption: Clevis on each machine unlocks its LUKS disk at boot while its Tang servers answer.</dd></dl></div>
 {% endblock %}""",
 }
 
@@ -2212,7 +2213,7 @@ TEMPLATES["shared.html"] = """{% for n in linked if n.services %}<h2>Shared by {
 TEMPLATES["addbits.html"] = """{% macro group_field(groups, pick, id="a_group") %}{% if groups %}<label for="{{ id }}">Group{{ info(aw.GROUP_INFO) }}</label>
 <select id="{{ id }}" name="group" class="grp-pick">{% for g in groups %}<option value="{{ g.name }}" data-admin="{{ 1 if g.admin else 0 }}"
 {%- if g.name == pick %} selected{% endif %}>{{ g.name }}{% if g.says %}: {{ g.says }}{% endif %}</option>{% endfor %}</select>{% endif %}{% endmacro %}
-{% macro traffic_field(pick="everything", name="traffic") %}<label>Traffic through the VPN{{ info(aw.TRAFFIC_INFO) }}</label>
+{% macro traffic_field(pick="everything", name="traffic") %}<label>VPN traffic{{ info(aw.TRAFFIC_INFO) }}</label>
 <div class="pair">{% for k, label in aw.TRAFFIC_CHOICES %}<label class="check"><input type="radio" name="{{ name }}" value="{{ k }}"{% if k == pick %} checked{% endif %}><span>{{ label }}</span></label>{% endfor %}</div>{% endmacro %}
 {% macro manage_field(on, words) %}<label class="check"><input type="checkbox" name="manage" value="yes" class="manage"{% if on %} checked{% endif %}>
 <span>{{ aw.MANAGE }}{{ info(words) }}</span></label>{% endmacro %}
@@ -2241,7 +2242,7 @@ TEMPLATES["addone.html"] = """{% extends "base.html" %}{% set bar = {"title": "A
 <p><a class="btn primary" id="kiwi-open" href="{{ aw.app_link(made.link, android) }}">Open in Kiwi app</a>
 <span class="muted small">on the phone itself: the same QR code as a link, which the Kiwi app opens</span></p>
 <details><summary>As a link</summary><pre id="pl">{{ made.link }}</pre>
-<button type="button" onclick="navigator.clipboard.writeText(document.getElementById('pl').textContent);this.textContent='Copied'">Copy the link</button></details>
+<button type="button" onclick="navigator.clipboard.writeText(document.getElementById('pl').textContent);this.textContent='Copied'">Copy link</button></details>
 <div class="actions"><a class="btn primary" href="/devices">Done</a><a class="btn" href="/add">Add another</a></div></div>
 {#- while its invite is out the phone has not scanned it; when it is gone the phone is a controller, or the code ran out
     or was revoked: the page asks what it lists already (/api/invites, /api/controllers), every 3 seconds, at most 16 minutes -#}
@@ -2291,14 +2292,14 @@ A computer that is on your VPN already and should manage the network too: <a hre
 {{ traffic_field(aw.traffic_default(way)) }}
 {% if way == "desktop" %}{{ manage_field(false, aw.MANAGE_INFO_PC) }}{% endif %}
 <p class="muted small">Next: its enrolment code.</p>
-<div class="actions"><button class="primary">Add it</button></div></form>
+<div class="actions"><button class="primary">Add desktop</button></div></form>
 {% elif way == "vpn" %}<p class="muted"><a href="/add">PC or laptop</a> · <a href="/add?kind=pc">VPN only</a></p>
 <form method="post" action="/add/vpn" class="card addone">{{ tok }}
 <label for="vn">Name</label><input id="vn" name="name" value="{{ name }}" placeholder="work-laptop" pattern="[a-z0-9][a-z0-9-]*" required>
 {{ group_field(groups, pick, "vg") }}
 {{ traffic_field() }}
 {{ manage_field(false, aw.MANAGE_INFO_PC) }}
-<div class="actions"><button class="primary">Add it</button></div></form>
+<div class="actions"><button class="primary">Add device</button></div></form>
 {% endif %}
 {% endblock %}"""
 
@@ -2366,7 +2367,7 @@ TEMPLATES["rebuild.html"] = """{% if m.phase == "applied" %}{% from "step.html" 
 <details id="rebuild" class="later" style="margin-top:28px;scroll-margin-top:64px"{% if m.media %} open{% endif %}>
 <summary>Rebuild…</summary>
 <p>{{ m.name }} installed anew, same name.{% if m.provider %} Not answering: erased and installed at {{ m.provider }}.{% else %} Its install media erase the disk.{% endif %}</p>
-<p class="muted">{% if "backup" in m.modules %}Then it restores its data automatically.{% elif m.role == "master" %}Its VPN state comes back from the network's copy (<a href="/recovery">Recovery</a>).{% else %}No backups: it starts empty.{% endif %}</p>
+<p class="muted">{% if "backup" in m.modules %}Then it restores its data automatically.{% elif m.role == "master" %}Its VPN state comes back from the network's copy (<a href="/recovery">Recovery plan</a>).{% else %}No backups: it starts empty.{% endif %}</p>
 {% if "backup" in m.modules and m.state != "down" %}<div class="card"><p><strong>First: back up its data.</strong>
 It gets back its last backup{% if m.facts.backup and m.facts.backup.age is not none %} ({{ age(m.facts.backup.age) }} old){% endif %}; newer changes are lost.</p>
 <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="save">
@@ -2441,8 +2442,8 @@ RESTORED_BANNER = ("{% if restored is not none %}<div class=\"banner warn\"><str
                    "{% if roles_off %} <strong>Roles are off in it: every controller is an admin.</strong> They are turned on under Controllers.{% endif %}"
                    "<form method=\"post\" "
                    "action=\"/restored/publish\" onsubmit=\"return confirm('Publish the restored network? Every machine then "
-                   "follows it, as after a change.')\" style=\"margin-top:8px\">{{ tok }}<button class=\"primary\">Publish the "
-                   "restored network</button></form></div>{% endif %}")
+                   "follows it, as after a change.')\" style=\"margin-top:8px\">{{ tok }}<button class=\"primary\">Publish network</button>"
+                   "</form></div>{% endif %}")
 TEMPLATES["notices.html"] = (PERSONS_BANNER + RESTORED_BANNER + "{% if looking or not looked %}" + _cut("index.html", "{% elif looking or not looked %}", "{% elif bad %}", False)
                              .replace('<div class="banner warn">Checking your machines… this takes a minute.</div>', "")
                              + "{% endif %}" + re.sub(r"\{% for (e in emergencies or \[\]|s in silent) %\}.*?\{% endfor %\}", "",
@@ -2470,8 +2471,8 @@ TEMPLATES["ui.html"] = """{% extends "base.html" %}{% set bar = {"title": place.
 {% block main %}<div class="adw-clamp"><div class="adw-col">{% if say %}<p class="banner ok" role="status">{{ say }}</p>{% endif %}
 {% if error %}<p class="banner bad" role="alert">{{ error }}</p>{% endif %}{{ said or "" }}{{ body }}</div></div>{% endblock %}"""
 
-TEMPLATES["unlock.html"] = """{% extends "base.html" %}{% set bar = {"title": "NBDE",
-"info": "Network-Bound Disk Encryption: Clevis on each machine unlocks its LUKS disk at boot while its Tang servers answer."} %}{% block main %}
+TEMPLATES["unlock.html"] = """{% extends "base.html" %}{% set bar = {"title": "Disk unlock",
+"info": "Network unlock (NBDE), Network-bound disk encryption: Clevis on each machine unlocks its LUKS disk at boot while its Tang servers answer."} %}{% block main %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 {% if said %}<p class="banner {{ 'ok' if said[0] == 'ok' else 'bad' }}">{{ said[1] }}</p>{% endif %}
 {#- each machine a row, as Kiwi Server's: what unlocks it, its switch on the right, its Clevis binding as a fold under it -#}
@@ -2481,15 +2482,15 @@ TEMPLATES["unlock.html"] = """{% extends "base.html" %}{% set bar = {"title": "N
 value="ring-window"><input type="hidden" name="module" value="{{ m.switch }}"><button title="Its Tang server runs for the unlock window: reboot the machine
 right after, and if it waits at boot it unlocks within seconds">Unlock window: {{ m.window }} min</button></form>{% endif %}
 <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="{{ 'ring-off' if m.switch_on else 'ring-on' }}">
-<input type="hidden" name="module" value="{{ m.switch }}"><button>{{ "Automated unlocking off" if m.switch_on else "Automated unlocking on" }}</button></form></span>
+<input type="hidden" name="module" value="{{ m.switch }}"><button>{{ "Network unlock off" if m.switch_on else "Network unlock on" }}</button></form></span>
 {% elif m.rings %}<span class="ra"><form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action"
-value="{{ 'nbde-off' if m.auto else 'nbde-on' }}"><input type="hidden" name="host" value="{{ m.name }}"><button>{{ "Automated unlocking off" if m.auto
-else "Automated unlocking on" }}</button></form></span>{% endif %}
+value="{{ 'nbde-off' if m.auto else 'nbde-on' }}"><input type="hidden" name="host" value="{{ m.name }}"><button>{{ "Network unlock off" if m.auto
+else "Network unlock on" }}</button></form></span>{% endif %}
 {% if m.rings %}<details class="full small muted"><summary>Bound to (Clevis binding)</summary><ul>{% for r in m.rings %}<li>{{ r.ring }} on {{ r.server or "nobody" }}{% if r.path != "the LAN" %}:
-{{ r.path }}{% endif %}</li>{% endfor %}{% if m.switch %}<li>its own Tang server {{ m.switch }} on {{ m.switch_server }}: {{ "running" if m.switch_on else "stopped" }}</li>{% endif %}</ul>
+{{ r.path }}{% endif %}</li>{% endfor %}{% if m.switch %}<li>its dedicated Tang server {{ m.switch }} on {{ m.switch_server }}: {{ "running" if m.switch_on else "stopped" }}</li>{% endif %}</ul>
 </details>{% endif %}</div>{% endfor %}</div>{% endif %}
-<p class="muted small">Automated unlocking off does not protect a machine that is off or stolen (a Tang server answers anyone who
-reaches it): rotating its Tang keys does (Controllers, <a href="/controllers#lost">Lost controller</a>). A machine's Tang servers are in its Settings (NBDE).</p>
+<p class="muted small">Network unlock off does not protect a machine that is off or stolen (a Tang server answers anyone who
+reaches it): rotating its Tang keys does (Controllers, <a href="/controllers#lost">Lost controller</a>). A machine's Tang servers are in its Settings (Disk unlock).</p>
 {% endblock %}"""
 
 
@@ -5150,7 +5151,7 @@ def make_app(control: Control):
 
     @app.api_route("/api/machines/{name}/media", methods=["GET", "HEAD"])
     async def api_machine_media(request: Request, name: str):
-        """A machine's install media (an ISO; a board's disk image), as its page's *Fetch the install media*;
+        """A machine's install media (an ISO; a board's disk image), as its page's *Fetch install media*;
         ?info=1: {state (none, building, ready), size, kind (iso, img, img.xz), file, sha256, url}."""
         return await media_get(request, name, False)
 
@@ -5511,7 +5512,7 @@ def make_app(control: Control):
                     net = dict(net, health=services_known(net), onion=onion_or_none() or {},
                                standby={name: standby_on(m)}, move_to={name: same_kind(m, ms)}, titles=module_titles())
                     place = uimod.machine_place(net, name, tab)
-                if tab == "history":            # its audit log, as Kiwi Server's tab and the Audit log area (kiwiserver.ui)
+                if tab == "history":            # its audit log, as Kiwi Server's tab and the Activity area (kiwiserver.ui)
                     place = dict(place, parts=uimod.audit_log(timeline.merge(own=own, jobs=jobs, log=mine), show,
                                                               [] if own is not None else ["%s did not answer: what it remembers "
                                                                                           "itself is not here." % name], name)["parts"])
@@ -5851,7 +5852,8 @@ def make_app(control: Control):
         play = ((control.fleet_info() or {}).get("play") or {}).get("site")
         place = uimod.settings(groups, host, only=bool(host) and request.query_params.get("only") == "set", typed=typed,
                                wrong=wrong, extras={"status": "/status", "games": "https://%s/play/" % play if play else ""})
-        place["parts"][0]["at"] = place["parts"][0].get("at") or request.query_params.get("section") or ""
+        # (a section by the name it had before still opens: areas.SECTION_ALIASES)
+        place["parts"][0]["at"] = place["parts"][0].get("at") or areasmod.section(request.query_params.get("section") or "")
         tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
 
         def documents(_p):
@@ -6842,8 +6844,8 @@ def make_app(control: Control):
 
         def job(action, **more):
             return dict({"action": action, "hosts": [name]}, **more)
-        settings = {"label": "Open its settings", "href": "/hosts/%s/settings" % name}
-        setup = {"label": "Set it up", "job": job("setup", only=True)}
+        settings = {"label": "Open settings", "href": "/hosts/%s/settings" % name}
+        setup = {"label": "Set up", "job": job("setup", only=True)}
         if m["address"] == "dhcp" and m["role"] != "master" and not m.get("over_vpn"):       # the card's field "IP address" (its DHCP lease)
             setup.update(needs=["at"], ask={"at": {"label": "IP address", "help": "The router's page lists it under the "
                                                    "name %s." % name}})
@@ -6858,24 +6860,24 @@ def make_app(control: Control):
             title, text, acts = "No role yet.", "Set it in its settings, under Role.", [settings]
         elif m.get("again"):
             title, text = NOT_TAKEN_IN, AGAIN_WORDS
-            acts = [{"label": "Adopt it again", "job": job("adopt", at=str(m["address"]).split("/")[0])}]
+            acts = [{"label": "Adopt again", "job": job("adopt", at=str(m["address"]).split("/")[0])}]
         elif ph == "enroll" and not m["master_ready"]:
             title, text, acts = "Its turn comes when the master is set up.", "", []
         elif m.get("adopts"):
             title = "It runs Debian already and is not adopted yet."
             text = "Adopt it with the password of its login. It keeps its system and its data."
-            acts = [{"label": "Adopt it", "href": adopt_href(m)}]
+            acts = [{"label": "Adopt machine", "href": adopt_href(m)}]
         elif ph == "enroll":
             title, text = "First it goes onto the network's VPN.", ""
-            acts = [{"label": "Give it its VPN", "job": job("setup")}]
+            acts = [{"label": "Connect to VPN", "job": job("setup")}]
         elif ph == "build" and p:
             title = "It is a rented server at %s: the control node makes its install media and installs it there by itself." % p
             text = "Everything on that server is erased. The first time, the job shows a page of %s to log in at." % p
-            acts = [{"label": "Install it at %s" % p, "job": job("setup"),
+            acts = [{"label": "Install at %s" % p, "job": job("setup"),
                      "confirm": "Install %s at %s now? EVERYTHING ON THAT SERVER IS ERASED." % (name, p)}]
         elif ph == "build":
             title, text = "Next: its install media, a file of about 1 GB.", "Making it takes a few minutes."
-            acts = [{"label": "Make its install media", "job": job("build")}]
+            acts = [{"label": "Make install media", "job": job("build")}]
         elif ph == "install" and m["here"] and m.get("lost") and control.restored() is not None:
             title, text, acts = "This machine can take the place of %s." % name, LOOK_FIRST, []
         elif ph == "install" and m["here"]:
@@ -6884,7 +6886,7 @@ def make_app(control: Control):
             text = ("Setting it up takes a few minutes; it downloads what it runs.\nThe control page moves then. Like every service of "
                     "your network it opens on your VPN only, at %s: put the phone or PC you hold on the VPN first "
                     "(Devices), and log in there again when the machine is set up." % to)
-            acts = [{"label": "Set it up", "job": job("setup", only=True),
+            acts = [{"label": "Set up", "job": job("setup", only=True),
                      "confirm": "Set up %s now? The control page moves to %s, on your VPN." % (name, to)},
                     {"label": "Devices", "href": "/devices"}]
             if m.get("lost"):
@@ -6896,7 +6898,7 @@ def make_app(control: Control):
             if not reach["ok"]:         # nothing could open the page there: the way onto the VPN comes first
                 title = "First put the phone or PC you hold on the VPN."
                 text = reach_words(reach, to)
-                acts = [acts[1], dict(acts[0], label="Set it up anyway", confirm=REACH_ASK % to)]
+                acts = [acts[1], dict(acts[0], label="Set up anyway", confirm=REACH_ASK % to)]
         elif ph == "install" and m["media"]:
             more["media_mb"] = mb = int(round(m["media"] / 1048576))
             master = m["role"] == "master"
@@ -6911,14 +6913,14 @@ def make_app(control: Control):
                     "powers itself off: take the %s out and power it on again" % ("ISO or USB stick" if master else "USB stick")
                     if m["on_done"] != "reboot" else "reboots"),
                 (OVER_VPN_KEY if m.get("luks_kept") else OVER_VPN) if m.get("over_vpn") else "3. When it is on again:"])
-            # Remove them from here: no route of the API drops them, so the machine's page, where the card has the button
-            acts = [{"label": "Fetch the install media", "href": "/hosts/%s/media" % name},
-                    {"label": "Remove them from here", "href": "/hosts/%s" % name}] + (
-                [{"label": "Show its LUKS password", "href": "/hosts/%s" % name}] if m.get("over_vpn") and m.get("luks_kept") else []) + [setup]
+            # Remove install media: no route of the API drops them, so the machine's page, where the card has the button
+            acts = [{"label": "Fetch install media", "href": "/hosts/%s/media" % name},
+                    {"label": "Remove install media", "href": "/hosts/%s" % name}] + (
+                [{"label": "Show LUKS password", "href": "/hosts/%s" % name}] if m.get("over_vpn") and m.get("luks_kept") else []) + [setup]
         elif ph == "install":
             title = "Its install media are not here any more (they are kept in memory only)."
             text = "When the machine is installed and on:"
-            acts = [setup, {"label": "Make the install media again", "job": job("build")}]     # /hosts/NAME/media/make: a build
+            acts = [setup, {"label": "Make install media", "job": job("build")}]     # /hosts/NAME/media/make: a build
         else:
             return None                             # set up, or a machine the fleet file no longer names
         return dict({"machine": name, "role": m["role"], "standby_of": m["standby_of"], "phase": ph, "title": title,
@@ -7440,7 +7442,7 @@ def make_app(control: Control):
                 if row is None:
                     raise KiwiError("There is no device called %s." % name)
                 config = control.set_device_split(name, not row["split"], u)
-                through = "Traffic through the VPN of %s is now: %s" % (name, "Full tunnel" if row["split"] else "Split tunnel")
+                through = "VPN traffic of %s is now: %s" % (name, "Full tunnel" if row["split"] else "Split tunnel")
                 if wgeasy.own_key(config or ""):    # its key is on the phone: no code to scan, no file without it
                     return devices_page(request, own=wgeasy.OWN_KEY % name, through=through)
                 return devices_page(request, config=config, shown=name, qr=markupsafe.Markup(control.qr_svg(config or "")),
@@ -8323,7 +8325,7 @@ def make_app(control: Control):
         try:
             machines, error = control.unlock_picture(), None
         except (KiwiError, OSError) as e:
-            machines, error = [], "The NBDE overview could not be made: %s" % e
+            machines, error = [], "Disk unlock could not be worked out: %s" % e
         said = unlockmod.summary(machines) if machines else None
         if not classic(request):
             waiting = [m["name"] for m in page_net()[0]["machines"] if m["locked"]]
@@ -8332,7 +8334,7 @@ def make_app(control: Control):
 
     @app.post("/unlock/control")
     def unlock_by_control(request: Request, on: str = Form(""), csrf: str = Form("")):
-        """The control node sends waiting machines their LUKS password, or does not (recovery.unlock): its switch on NBDE."""
+        """The control node sends waiting machines their LUKS password, or does not (recovery.unlock, Control node unlock): its switch on Disk unlock."""
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -8351,7 +8353,7 @@ def make_app(control: Control):
             return login_page()
         try:
             if opens not in ("by-itself", "by-a-person"):
-                raise KiwiError("auto-unlock on or off?")
+                raise KiwiError("At boot: Automatic or Manual?")
             control.save_settings(name, {("unlock", "opens"): opens}, user=u)
             jid = control.start("apply", [name], user=u)
         except KiwiError as e:
@@ -8809,7 +8811,7 @@ def make_app(control: Control):
         return page("ui.html", request, "/backups", live=True, adw=True, place=place, body=body, error=kw.get("error"))
 
     def shared_place(request, here, place, slots=None, **kw):
-        """A place of kiwiserver.ui that needs nothing of the page's own but its frame (Recovery, NBDE …)."""
+        """A place of kiwiserver.ui that needs nothing of the page's own but its frame (Recovery plan, Disk unlock …)."""
         net, _ms, _st, _info = page_net()
         body = uihtml.draw(place["parts"], PageCtx(request, net, slots or {}, here))
         ctx = PageCtx(request, net, slots or {}, here)
@@ -9067,7 +9069,7 @@ def make_app(control: Control):
         if not ok:
             raise KiwiError(said)
         if what in ("add", "update") and not util.told(said, said, "source-unchanged", " already"):
-            said += "\nThe machines that use its modules take the change with their next apply (Home: Not applied)."
+            said += "\nThe machines that use its modules take the change with their next apply (Overview: Not applied yet)."
         return said
 
     @app.get("/modules")
@@ -9321,7 +9323,7 @@ def make_app(control: Control):
     @app.post("/api/store/lock")
     @app.post("/api/store/close")          # the word list's verb (the secret store: open, close)
     def api_store_lock(request: Request):
-        """-> {closed: true}: *Close the secret store now*, as the page's button (POST /lock): after the running job,
+        """-> {closed: true}: *Close store*, as the page's button (POST /lock): after the running job,
         audited under the controller asking. Automation stops until the next login."""
         who = bearer(request)
         if not who:
@@ -9332,7 +9334,7 @@ def make_app(control: Control):
     # ---- Controllers' forms as JSON (Kiwi): the page's own functions, checks and words ------------------------
     @app.post("/api/control/password")
     async def api_control_password(request: Request):
-        """{old, new, again?} -> {changed: true}: the control page's password, as Controllers' *Change the password*
+        """{old, new, again?} -> {changed: true}: the control page's password, as Controllers' *Change password*
         (control.change_password: the same checks and words; `again`, when given, must be `new`). Audited under the
         controller asking; neither password goes into a log, the audit log or an answer."""
         who = bearer(request)
@@ -9754,7 +9756,7 @@ def make_app(control: Control):
         return show, timeline.by_day(timeline.keep(timeline.merge(**sources), show))
 
     def audit_days(show):
-        """The Audit log page's days: the jobs and the audit log, merged. One for the page and the API."""
+        """The Activity page's days: the jobs and the audit log, merged. One for the page and the API."""
         return merged_days(show, jobs=control.jobs(40), log=control.audit_tail(200))
 
     def days_json(show, days):
@@ -9785,7 +9787,7 @@ def make_app(control: Control):
 
     @app.get("/api/timeline")
     def api_timeline(request: Request, show: str = "all"):
-        """The Audit log page: {show, filters, days} as a machine's History has them, for the whole network."""
+        """The Activity page: {show, filters, days} as a machine's History has them, for the whole network."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "who?"}, status_code=401)
         return days_json(*audit_days(show))

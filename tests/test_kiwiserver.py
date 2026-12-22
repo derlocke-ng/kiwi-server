@@ -22848,7 +22848,7 @@ class TestFirstRunPage(StoreBase):
                                      cookie=cookie)
         self.assertEqual((status, where.split("?")[0]), (303, "/hosts/trifle"))
         status, home, _c = self.ask(where, cookie=cookie)       # (this test's list of machines does not know it: Home says it)
-        self.assertIn("trifle is added. Its next step is below.", self.ask(home, cookie=cookie)[1])
+        self.assertIn("trifle is added: its next step is below.", self.ask(home, cookie=cookie)[1])
         hosts = yaml.safe_load(util.read_text(os.path.join(self.dir, "fleet.yaml")))["hosts"]
         self.assertEqual(hosts["trifle"]["master"]["vpn-server"]["wg_host"], "203.0.113.7")
         self.assertIs(hosts["mango"]["node"]["vpn"], True)
@@ -22994,7 +22994,7 @@ class TestFirstRunPage(StoreBase):
                                                                "csrf": csrf}, cookie=cookie)
         self.assertEqual((status, where.split("?")[0]), (303, "/hosts/trifle"))
         status, home, _c = self.ask(where, cookie=cookie)       # (this test's list of machines does not know it: Home says it)
-        self.assertIn("trifle is added. Its next step is below.", self.ask(home, cookie=cookie)[1])
+        self.assertIn("trifle is added: its next step is below.", self.ask(home, cookie=cookie)[1])
         hosts = yaml.safe_load(util.read_text(os.path.join(self.dir, "fleet.yaml")))["hosts"]
         self.assertEqual(hosts["trifle"]["vps"], {"provider": "netcup", "server": 7})
         self.assertEqual(hosts["trifle"]["master"]["vpn-server"]["wg_host"], "203.0.113.9")     # the server's address

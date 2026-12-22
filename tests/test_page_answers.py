@@ -91,6 +91,20 @@ class TestEveryFormAnswers(unittest.TestCase):
         f = ast.parse("def x():\n    return RedirectResponse('/jobs/' + j if j else '/', status_code=303)\n").body[0]
         self.assertEqual(len(mute(f)), 1)           # (nothing to do: said too)
 
+    def test_one_sentence(self):
+        """What a form says is one sentence, as a controller shows it (test_place_words.answer_faults)."""
+        with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py"), encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        texts = []
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "went" or isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") in (
+                    "saved", "MEDIA_GONE", "ORDERED_MANY"):
+                texts += [c.value for c in ast.walk(n) if isinstance(c, ast.Constant) and isinstance(c.value, str)]
+            elif isinstance(n, ast.FunctionDef) and n.name in ("in_group", "ordered_words"):
+                texts += [c.value for r in ast.walk(n) if isinstance(r, ast.Return) for c in ast.walk(r) if isinstance(c, ast.Constant)]
+        self.assertGreater(len(texts), 60)
+        self.assertEqual([t for t in texts if re.search(r"[.!?] [A-Z%]", str(t))], [])
+
     def test_no_words_travel_in_a_link(self):
         """Anyone can send a link: what a page says comes from the control node, never from its address."""
         with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py"), encoding="utf-8") as fh:
@@ -187,13 +201,32 @@ class TestAnswersForReal(unittest.TestCase):
                     self.assertEqual((first["said"], again["said"]), (says, ""))
                     self.assertNotIn("answer=", first["here"])
 
+    def test_some_desktops_took_the_order(self):
+        """An order some took is no failure (the person would order it again): one sentence says for whom, and for whom not.
+        One nobody took is."""
+        def order(name, what, user="admin", **_kw):
+            if name != "anna-pc":
+                raise KiwiError("%s is no managed desktop: its person restarts it" % name if name == "bens-pc" else "no such machine: %s. Look again." % name)
+        fields = {"action": "desk-restart", "csrf": self.net.csrf}
+        with mock.patch.object(self.net.control, "order", side_effect=order):
+            status, body, _kind, where = self.net._ask("/run-many", "application/json", dict(fields, desk=["anna-pc", "bens-pc", "lime"]))
+            self.assertEqual(status, 303, body)
+            got = self.net.json(where)
+            self.assertEqual(got["said"], "Restart ordered for anna-pc; bens-pc is no managed desktop: its person restarts it; "
+                                          "not for lime: no such machine: lime; Look again.")
+            self.assertNotIn("error", got)
+            where, words, bad = self.after("/run-many", action="desk-restart", desk=["anna-pc", "lime"])
+            self.assertEqual((words.startswith("Restart ordered for anna-pc; not for lime: "), bad), (True, False))
+            status, body, _kind, _where = self.net._ask("/run-many", "application/json", dict(fields, desk=["lime"]))
+            self.assertEqual((status, json.loads(body)["error"]), (400, "Nothing was ordered: not for lime: no such machine: lime; Look again."))
+
     def test_where_the_page_is_no_place(self):
         """Kiwi cannot draw it (406): the words are there all the same."""
         with mock.patch.object(self.net.control, "add_data_disk"):
             where = self.sent("/hosts/papaya/disks", line="/dev/sdb1 /var/mnt/data")
         with mock.patch.object(self.net.control, "disks", create=True, return_value={}):
             status, body, _kind, _where = self.net._ask(where, "application/json")
-        self.assertEqual((status, json.loads(body)["said"]), (406, "/dev/sdb1 is a data disk now. Apply mounts it."))
+        self.assertEqual((status, json.loads(body)["said"]), (406, "/dev/sdb1 is a data disk now: Apply mounts it."))
 
     def test_the_page_draws_its_own_row_once(self):
         """Saved: the page's row with its Apply, and no banner above it with the same words."""

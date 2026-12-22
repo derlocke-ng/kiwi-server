@@ -126,25 +126,24 @@ def person(who):
 
 def fold(log):
     """The audit log's lines, the newest first, with the SSH logins folded for a list people read: one line per person,
-    machine and hour for the logins and one for the sudo runs, where the newest of them is. It carries `count` (how
-    many), `parts` (the programs run with sudo, the newest first) and `addresses` (where from). The log itself keeps
-    every entry; a line that is folded already stays as it is."""
+    address, machine and hour for the logins and one for the sudo runs, where the newest of them is. It carries `count`
+    (how many) and `parts` (the programs run with sudo, the newest first). `SSH key` is nobody's name: a line per key.
+    The log itself keeps every entry; a line that is folded already stays as it is."""
     out, lines = [], {}
     for e in log or []:
         if e.get("what") not in SSH:
             out.append(e)
             continue
-        key = (e["what"], e.get("user"), e.get("person"), e.get("as"), tuple(e.get("hosts") or []),
-               int(_ts(e.get("when") or e.get("time")) // 3600))
+        key = (e["what"], e.get("user"), e.get("person"), e.get("as"), tuple(e.get("hosts") or []), e.get("address"),
+               e.get("key") if e.get("user") == "SSH key" else "", int(_ts(e.get("when") or e.get("time")) // 3600))
         first = lines.get(key)
         if first is None:
-            first = lines[key] = dict(e, count=0, parts=[], addresses=[])
+            first = lines[key] = dict(e, count=0, parts=[])
             out.append(first)
         first["count"] += e.get("count") or 1
-        for name, own in (("parts", "part"), ("addresses", "address")):
-            for x in e.get(name) or ([e[own]] if e.get(own) else []):
-                if x not in first[name]:
-                    first[name].append(x)
+        for x in e.get("parts") or ([e["part"]] if e.get("part") else []):
+            if x not in first["parts"]:
+                first["parts"].append(x)
     return out
 
 
@@ -154,11 +153,13 @@ def _logged(e):
     if a == "netboot" and e.get("netboot") == "cancel":
         a = "netboot-cancel"
     who = str(e.get("person") or "") or person(e.get("user"))       # (whose the controller is; which one: `device`)
-    if len(e.get("addresses") or []) > 1:                           # (SSH logins folded: fold)
-        who = "%s (%d addresses)" % (who, len(e["addresses"]))
-    elif e.get("address"):
+    if e.get("address"):
         who = "%s (%s)" % (who, e["address"]) if who else e["address"]
-    what = VERBS.get(a, a)
+    what, detail = VERBS.get(a, a), str(e.get("error") or "")[:200]
+    if a in SSH and e.get("user") == "SSH key" and e.get("key"):    # (nobody's name: which key it was)
+        detail = "Key %s" % e["key"]
+    if a == "ssh sudo" and len(e.get("parts") or []) > 3:
+        detail = "; ".join(x for x in (detail, ", ".join(e["parts"])) if x)
     if a == "ssh sudo" and e.get("parts"):
         what += " · %s%s" % (", ".join(e["parts"][:3]), " +%d" % (len(e["parts"]) - 3) if len(e["parts"]) > 3 else "")
     elif e.get("part"):
@@ -172,7 +173,7 @@ def _logged(e):
     if e.get("way"):
         what += " · %s" % ("over the LAN" if e["way"] == "lan" else "through %s" % e["way"])
     return {"time": at or "", "ts": _ts(at), "what": what, "who": who, "part": e.get("part") or "",
-            "kind": KIND_OF.get(a, "task"), "state": e.get("result") or "", "detail": str(e.get("error") or "")[:200],
+            "kind": KIND_OF.get(a, "task"), "state": e.get("result") or "", "detail": detail,
             "job": str(e.get("job") or ""), "source": "control", "action": a, "hosts": _machines(e.get("hosts")),
             "device": str(e.get("user") or "") if e.get("person") else ""}
 

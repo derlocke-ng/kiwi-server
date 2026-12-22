@@ -3162,8 +3162,12 @@ class Control:
         """The audit log's newest `n` lines, the newest first. `ssh`: what the machines told of who logged in there
         (timeline.SSH_SAID), up to sshlogins.MOST_AN_HOUR lines an hour from each. True: lines as any other. "beside",
         for a list people read: they are not counted, and those between the `n` lines come along (timeline.merge folds
-        them), so they push nothing else out. False, for a look for something else: without them."""
-        from . import timeline
+        them), so they push nothing else out: the newest of each machine up to a quarter of `n` or one hour's worth,
+        of all machines four times that. One line says where a machine's older ones are left out. False, for a look for
+        something else: without them."""
+        from . import sshlogins, timeline
+        share = max(n // 4, sshlogins.MOST_AN_HOUR)
+        beside, short = {}, set()           # {machine: how many of its SSH lines are in}, the machines with some left out
         path = os.path.join(self.dir, "audit.jsonl")
         if not os.path.isfile(path):
             return []
@@ -3178,8 +3182,14 @@ class Control:
             if not isinstance(d, dict):
                 continue
             if ssh is not True and d.get("what") in timeline.SSH_SAID:
-                if ssh:
+                m = str((d.get("hosts") or [""])[0])
+                if ssh and beside.get(m, 0) < share and sum(beside.values()) < 4 * share:
+                    beside[m] = beside.get(m, 0) + 1
                     out.append(d)
+                elif ssh and m not in short:
+                    short.add(m)
+                    out.append(dict({k: d[k] for k in ("time", "when", "hosts") if k in d}, user="control",
+                                    what="ssh logins left out", part="older ones are only in the audit log's file"))
                 continue
             if counted >= n:
                 break

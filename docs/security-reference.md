@@ -484,9 +484,12 @@ key logged in. The network therefore records SSH logins centrally:
   for a while brings what happened meanwhile. One machine writes at most 60 entries per
   hour; then one entry says that more came (*SSH logins left out*). The same entry says
   when a machine's agent lost its place in the journal and logins may be missing.
-- The *Audit log* page shows one row per person, machine and hour: *Logged in by SSH ·
-  4 times*, and the programs of that hour in one *Ran with sudo* row. The log itself
-  keeps every entry, and these rows take no place from other entries.
+- The *Audit log* page shows one row per person, address, machine and hour: *Logged in by
+  SSH · 4 times*, and the programs of that hour in one *Ran with sudo* row. A login by an
+  unknown key has its own row per key, with the key's fingerprint behind the ⓘ. These rows
+  take no place from other entries. The page shows the newest 60 entries of each machine
+  and at most 240 in all; one row says where a machine's older ones are left out. The log
+  itself keeps every entry.
 - **Who it was.** Every network has an SSH CA from its first run. kiwi-server logs in with
   a certificate that is valid for one day and names the controller and the account logged
   in at that computer. The audit log then shows the controller's person (Controllers,

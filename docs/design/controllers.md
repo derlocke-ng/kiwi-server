@@ -243,9 +243,12 @@ everybody, and the logins and sudo runs stayed in each machine's journal.
   that VPN address; the network's SSH key; any other key; a password. A controller that is none any more is named
   as its certificate says, with no person. The same login (the key counts) once an hour by the logins' own times,
   60 entries per machine and hour by the control node's clock, then `ssh logins left out` once.
-- **What is shown** (`timeline.fold`): one row per person, machine and hour for the logins, one for the sudo runs,
-  with a count. `Control.audit_tail(n, ssh="beside")` does not count these lines, so a list for people (the Audit
-  log, a machine's History, `/api/activity`) loses no other entry to them; the looks for something else (`odd`,
+- **What is shown** (`timeline.fold`): one row per person, address, machine and hour for the logins, one for the
+  sudo runs, with a count. `SSH key` is nobody's name: a row per key, its fingerprint in the row's detail.
+  `Control.audit_tail(n, ssh="beside")` does not count these lines, so a list for people (the Audit log, a machine's
+  History, `/api/activity`) loses no other entry to them. They have a bound of their own: per machine a quarter of `n`
+  or 60, whichever is more, of all machines four times that; a line `ssh logins left out` stands where a machine's
+  older ones begin. The looks for something else (`odd`,
   the last logins) read without them. The log keeps every entry.
 - **Left out**: `kiwi:control`, the network's key without a certificate from the control node's own addresses (a
   machine that does not trust the SSH CA yet), and other users than the machine's admin and root.

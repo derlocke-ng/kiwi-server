@@ -228,7 +228,14 @@ rule before theirs.
 
 ## Not built
 
-- The mesh app for every node of a network with one master.
+- The mesh app for every node of a network with one master. A preset with `mesh` in place of `vpn-client`
+  is not enough. What the VPN client does today and the mesh app does not:
+  - it moves to a standby master when the master is gone (`standby_endpoints`);
+  - it follows a master that is named, when the name gets another address (`kiwi-stack endpoint`);
+  - it waits for the clock at boot, before the first handshake;
+  - Tor (`onion`), `xmpp`, `downloader` and `btcpay` run in its network. Beside the mesh app it has the same
+    WireGuard key, and the master's peer moves back and forth between the two: these apps need a VPN client
+    with a key of its own, or their machine stays on the VPN client.
 - Kiwi's own move of the VPN subnet between the masters (kiwi-app), and a kill switch file in which
   two masters share a range (kiwi-killswitch).
 - A machine that reaches one master only, told to the others.

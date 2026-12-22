@@ -2209,7 +2209,7 @@ TEMPLATES["shared.html"] = """{% for n in linked if n.services %}<h2>Shared by {
 TEMPLATES["addbits.html"] = """{% macro group_field(groups, pick, id="a_group") %}{% if groups %}<label for="{{ id }}">Group{{ info(aw.GROUP_INFO) }}</label>
 <select id="{{ id }}" name="group" class="grp-pick">{% for g in groups %}<option value="{{ g.name }}" data-admin="{{ 1 if g.admin else 0 }}"
 {%- if g.name == pick %} selected{% endif %}>{{ g.name }}{% if g.says %}: {{ g.says }}{% endif %}</option>{% endfor %}</select>{% endif %}{% endmacro %}
-{% macro traffic_field(pick="everything", name="traffic") %}<label>Traffic through the VPN{{ info(aw.TRAFFIC_INFO) }}</label>
+{% macro traffic_field(pick="everything", name="traffic", says="") %}<label>Traffic through the VPN{{ info(says or aw.TRAFFIC_INFO) }}</label>
 <div class="pair">{% for k, label in aw.TRAFFIC_CHOICES %}<label class="check"><input type="radio" name="{{ name }}" value="{{ k }}"{% if k == pick %} checked{% endif %}><span>{{ label }}</span></label>{% endfor %}</div>{% endmacro %}
 {% macro manage_field(on, words) %}<label class="check"><input type="checkbox" name="manage" value="yes" class="manage"{% if on %} checked{% endif %}>
 <span>{{ aw.MANAGE }}{{ info(words) }}</span></label>{% endmacro %}
@@ -2224,7 +2224,7 @@ g.addEventListener("change",function(){if(!touched)m.checked=g.selectedOptions[0
 # Add a phone or computer: what it is, then only what that kind needs (addone.py, the owner 8 Dec 2026)
 TEMPLATES["addone.html"] = """{% extends "base.html" %}{% set bar = {"title": "Add device", "back": "/devices", "to": "Devices"} %}{% block main %}{% from "addbits.html" import group_field, traffic_field, manage_field, qr_steps, pick_script with context %}
 <style>.addone .pair{display:flex;gap:18px;flex-wrap:wrap}.addone .pair .check{margin:2px 0}
-.addone:has(input.manage:checked) .traffic{display:none}.qr.big svg{width:320px;height:320px}</style>
+.addone:not(:has(input.manage:checked)) .may-change{display:none}.qr.big svg{width:320px;height:320px}</style>
 <ol class="steps"><li class="{{ "on" if not kind }}">{{ aw.ASK.kind }}</li>{% if kind == "pc" %}<li class="{{ "on" if not way }}">{{ aw.ASK.way }}</li>{% endif %}
 <li class="{{ "on" if (kind == "phone" or way) and not made }}">{{ aw.ASK.what }}</li><li class="{{ "on" if made }}">QR code</li></ol>
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
@@ -2274,7 +2274,8 @@ A computer that is on your VPN already and should manage the network too: <a hre
 <label for="a_name">Name</label><input id="a_name" name="name" value="{{ name }}" placeholder="annas-phone" pattern="[a-z0-9][a-z0-9-]*" maxlength="28" required>
 {{ group_field(groups, pick) }}
 {{ manage_field(manage_on, aw.MANAGE_INFO_PHONE) }}
-<div class="traffic">{{ traffic_field() }}<p class="muted small" style="margin:0">A controller is not asked: the Kiwi app changes it itself.</p></div>
+{{ traffic_field(says=aw.TUNNEL_INFO_PHONE) }}
+<label class="check may-change"><input type="checkbox" name="may_change" value="yes"><span>{{ aw.MAY_CHANGE }}{{ info(aw.MAY_CHANGE_INFO) }}</span></label>
 {% if alone %}<p class="muted small">No master yet: it joins on your Wi-Fi.</p>{% endif %}
 <div class="actions"><button class="primary">Make QR code</button></div></form>{{ pick_script() }}
 {% elif way in ("desktop", "managed") %}<p class="muted"><a href="/add">PC or laptop</a> · <a href="/add?kind=pc">{{ way_title }}</a></p>
@@ -2486,7 +2487,7 @@ reaches it): rotating its Tang keys does (Controllers, <a href="/controllers#los
 # what the pages call things
 KIND = machtable.KIND
 # a device's row for a controller (GET /api/devices): what control.device_rows() reads, never its key or config
-DEVICE_FIELDS = ("name", "address", "group", "master", "site", "split", "places", "internet", "own_key")
+DEVICE_FIELDS = ("name", "address", "group", "master", "site", "split", "places", "internet", "own_key", "may_change")
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable", "unknown": "Pending"}
 JOBWORD = {"waiting": "waiting", "running": "running", "ok": "done", "failed": "failed", "stopped": "stopped"}
 FRESH = ("enroll", "build", "install", "invalid", "bare")      # a machine's phases before it is set up
@@ -2967,6 +2968,12 @@ def make_app(control: Control):
         if word:
             need(request, word)
 
+    def own(request, path):
+        """Is this what a controller may do with its own phone (may.OWN), asked by that controller and nobody else?"""
+        who = asking(request)
+        return (request.method, path) in maymod.OWN and len(who) == 1 and who[0][1] \
+            and control.may_own(who[0][0], request.method, path, str(request.path_params.get("name") or "").strip().lower())
+
     async def gate(request: Request):
         route = request.scope.get("route")
         rule = maymod.route_rule(request.method, getattr(route, "path", ""), request.path_params)
@@ -2975,8 +2982,11 @@ def make_app(control: Control):
         if rule == maymod.WATCH:            # its watch token is no login: the controller it belongs to may read
             auth = request.headers.get("authorization") or ""
             who = control.watch_of(auth[7:]) if auth.startswith("Bearer ") else None
-            if who and not maymod.allows(control.role_of(who, controller=True, watch=True), "read"):
+            if who and not maymod.allows(control.role_of(who, controller=True, watch=True), "read") \
+                    and not control.may_own(who, "GET", "/api/watch"):
                 raise Refused("read", control.role_of(who, controller=True, watch=True))
+            return
+        if not allowed(request, rule or maymod.WORDS[-1]) and own(request, getattr(route, "path", "")):
             return
         need(request, rule or maymod.WORDS[-1])     # (a route without a rule, which tests/test_may.py fails for: an admin's)
 
@@ -4569,7 +4579,8 @@ def make_app(control: Control):
         name, group = str(form.get("name") or "").strip().lower(), str(form.get("group") or "")
         try:
             made = await run_in_threadpool(control.add_one, what, name, group, form.get("manage") == "yes",
-                                           str(form.get("traffic") or "") or None, u, base_url(request))
+                                           str(form.get("traffic") or "") or None, u, base_url(request),
+                                           may_change=form.get("may_change") == "yes")
         except KiwiError as e:
             return add_one_page(request, kind=kind, way=way, error=str(e), name=name, group=group)
         if made.get("config") and wgeasy.own_key(made["config"]):
@@ -7338,7 +7349,7 @@ def make_app(control: Control):
     @app.post("/devices/{what}")
     def devices_do(request: Request, what: str, name: str = Form(""), group: str = Form(""), csrf: str = Form(""),
                    split: str = Form(""), vpn: str = Form(""), back: str = Form(""), traffic: str = Form(""),
-                   managed: str = Form(""), manage: str = Form(""), way: str = Form("")):
+                   managed: str = Form(""), manage: str = Form(""), way: str = Form(""), on: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -7389,6 +7400,9 @@ def make_app(control: Control):
                     return devices_page(request, own=wgeasy.OWN_KEY % name, through=through)
                 return devices_page(request, config=config, shown=name, qr=markupsafe.Markup(control.qr_svg(config or "")),
                                     dns_domains=split_domains(), through=through)
+            if what == "may-change":            # may its person change its tunnel (a controller's own phone)
+                control.set_may_change(name, on == "on", u)
+                return RedirectResponse("/devices", status_code=303)
             if what == "group":                 # into another VPN group (its page's Move): an address there, the same key
                 config = control.set_device_group(name, group.strip(), u)
                 try:
@@ -7442,11 +7456,14 @@ def make_app(control: Control):
 
     @app.post("/api/devices")
     async def api_device_add(request: Request):
-        """{name, group, split, public_key} -> {name, config, qr, dns_search}: the new device's WireGuard config
+        """{name, group, split, public_key} -> {name, config, qr, dns_search, split, may_split}: the new device's WireGuard config
         (its private key inside: shown once to the one who asked, never logged), its QR code as SVG, and for a
         split config the NetworkManager line's domains. With `public_key`, the key the phone made itself
         (docs/design/phone-vpn.md): the masters take that, the config's PrivateKey line is empty for the phone
-        to fill in, and there is no QR code (a config without its key is of no use to scan)."""
+        to fill in, and there is no QR code (a config without its key is of no use to scan). A phone's own place, as its
+        code named it (control.add_own_device): also for who is no admin, within the hour after the join's yes;
+        asked again with the same key it answers the same. `split` is then what an admin said, unless the person may
+        change it: the answer says which it is."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -7463,8 +7480,13 @@ def make_app(control: Control):
             return JSONResponse({"error": "public_key is the phone's WireGuard public key: 44 letters and digits ending in ="},
                                 status_code=400)
         try:
-            config = await run_in_threadpool(control.add_device, name, str(body.get("group") or ""), who, split=split,
-                                             public_key=key or "")
+            admin, group = allowed(request, "settings"), str(body.get("group") or "")
+            made = await run_in_threadpool(control.add_own_device, who, name, group, split, key or "", admin)
+            if made is None and not admin:
+                raise Refused("settings", role(request))
+            config = made["config"] if made else await run_in_threadpool(control.add_device, name, group, who, split=split,
+                                                                         public_key=key or "")
+            split = made["split"] if made else split
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=409 if util.named(e, "device-exists", "exists already") else 400)
         if not config:
@@ -7472,7 +7494,8 @@ def make_app(control: Control):
         if key:             # a phone that joined with its one QR code: its one-time place goes two minutes from now
             control.phone_has_its_place(who)
         return JSONResponse({"name": name, "config": config, "qr": "" if key else control.qr_svg(config),
-                             "dns_search": split_domains() if split else ""}, headers={"Cache-Control": "no-store"})
+                             "dns_search": split_domains() if split else "", "split": split, "may_split": control.may_split(who, name)},
+                            headers={"Cache-Control": "no-store"})
 
     @app.get("/api/add")
     def api_add_kinds(request: Request):
@@ -7489,7 +7512,7 @@ def make_app(control: Control):
 
     @app.post("/api/add")
     async def api_add(request: Request):
-        """{kind, name, group, manage, traffic, vpn} -> what Add a phone or computer gives (control.add_one):
+        """{kind, name, group, manage, traffic, vpn, may_change} -> what Add a phone or computer gives (control.add_one):
         kind phone + manage: {link, qr, until, vpn}: the one QR code for the Kiwi app (addone.phone_link);
         kind phone or vpn: {config, qr, dns_search} (its private key inside: shown once); kind desktop or managed:
         {join_code}; with manage on vpn or desktop also {invite, invite_qr}. `traffic`: everything (the default) or
@@ -7504,7 +7527,7 @@ def make_app(control: Control):
             made = await run_in_threadpool(control.add_one, str(body.get("kind") or ""), str(body.get("name") or ""),
                                            str(body.get("group") or ""), body.get("manage") is True,
                                            str(body.get("traffic") or "") or None, who, base_url(request),
-                                           vpn=body.get("vpn") is not False)
+                                           vpn=body.get("vpn") is not False, may_change=body.get("may_change") is True)
         except KiwiError as e:
             taken = util.named(e, "device-exists", "exists already") or util.named(e, "computer-exists", "manages the network already")
             return JSONResponse({"error": str(e)}, status_code=409 if taken else 400)
@@ -7624,9 +7647,11 @@ def make_app(control: Control):
 
     @app.get("/api/devices/{name}")
     def api_device(request: Request, name: str):
-        """{name, config, split, sum}: a device's WireGuard config, for the Kiwi app that carries the phone's
-        VPN; `sum` changes with the config, so a look tells whether it has to be taken again."""
-        if not bearer(request):
+        """{name, config, split, sum, may_split}: a device's WireGuard config, for the Kiwi app that carries the phone's
+        VPN; `sum` changes with the config, so a look tells whether it has to be taken again. `may_split`: whoever
+        asks may change its tunnel."""
+        who = bearer(request)
+        if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
         got = control.device_info(name.strip().lower())
         if got is None:
@@ -7635,11 +7660,12 @@ def make_app(control: Control):
             control.note_phone(got["name"], got.get("vpn_next"))
         except OSError:
             pass
-        return JSONResponse(got, headers={"Cache-Control": "no-store"})
+        return JSONResponse(dict(got, may_split=control.may_split(who, got["name"])), headers={"Cache-Control": "no-store"})
 
     @app.put("/api/devices/{name}")
     async def api_device_change(request: Request, name: str):
-        """{split} or {group}, or both -> {name, config, split, sum}: `split`, only the network through the device's VPN
+        """{split}, {group} or {may_change}, or more of them -> {name, config, split, sum, may_split}: `may_change`, the person of
+        a phone that is a controller may change its tunnel (an admin's to say). `split`, only the network through the device's VPN
         (true) or everything (false), as the Devices page's Split tunnel… and Full tunnel…; `group`, its VPN group, as its
         VPN group page's Move: an address in that group's range, the same key, split or full as it was (both given: the
         group first, then the split). A desktop with a place on the VPN is changed the same way."""
@@ -7650,28 +7676,38 @@ def make_app(control: Control):
             body = await request.json()
         except ValueError:
             body = None
-        if not isinstance(body, dict) or not ("split" in body or "group" in body) \
+        if not isinstance(body, dict) or not ({"split", "group", "may_change"} & set(body)) \
+                or ("may_change" in body and not isinstance(body["may_change"], bool)) \
                 or ("split" in body and not isinstance(body["split"], bool)) \
                 or ("group" in body and not (isinstance(body["group"], str) and body["group"].strip())):
-            return JSONResponse({"error": "a JSON object: {split: true or false} or {group: a VPN group's name}, or both"},
+            return JSONResponse({"error": "a JSON object: {split: true or false}, {group: a VPN group's name} or {may_change: true or false}"},
                                 status_code=400)
         name = name.strip().lower()
+        if not allowed(request, "settings") and set(body) != {"split"}:     # (its own phone: the tunnel and nothing else)
+            raise Refused("settings", role(request))
         try:
+            if "may_change" in body:
+                control.set_may_change(name, body["may_change"], who)
             if "group" in body:
                 control.set_device_group(name, body["group"].strip(), who)
             if "split" in body:
                 control.set_device_split(name, body["split"], who)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-device", "no device called") else 400)
-        return JSONResponse(control.device_info(name) or {"name": name}, headers={"Cache-Control": "no-store"})
+        return JSONResponse(dict(control.device_info(name) or {"name": name}, may_split=control.may_split(who, name)),
+                            headers={"Cache-Control": "no-store"})
 
     @app.delete("/api/devices/{name}")
     def api_device_remove(request: Request, name: str):
-        """A device off the VPN (a lost phone): the master forgets its key at once."""
+        """A device off the VPN (a lost phone): the master forgets its key at once. A phone takes off its own one-time place
+        (NAME-join) without an admin's role, and one that is gone already is no error for it."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
         try:
+            if control.may_own(who, "DELETE", "/api/devices/{name}", name.strip().lower()):
+                control.drop_own_join(who, name.strip().lower())
+                return {"removed": name.strip().lower()}
             control.remove_device(name.strip().lower(), who)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-device", "no device called") else 400)
@@ -8618,6 +8654,7 @@ def make_app(control: Control):
                 "lock": {"post": "/lock", "confirm": "Close the secret store? Automation stops until the next login."},
                 "source-update": {"post": "/modules/update", "fields": {"name": host}},
                 "source-remove": {"post": "/modules/remove", "fields": {"name": host}},
+                "device-may": {"post": "/devices/may-change", "fields": {"name": host, "on": rest.split(":")[0]}},
                 "device-tunnel": {"post": "/devices/through", "fields": {"name": host}},
                 # its VPN group: a page of its own; its Move (a desktop's on its Settings, back there with what happened)
                 "device-group": {"href": "/devices/%s/group" % host},
@@ -9365,8 +9402,8 @@ def make_app(control: Control):
 
     @app.get("/api/me")
     def api_me(request: Request):
-        """{role, may, name, person}: who asks and what they can do. `role`: admin, operator, viewer or "" (none: a
-        controller that waits for its person); `may`: every word of may.MAY that role has, all that this person can do
+        """{role, may, name, person}: who asks and what they can do. `role`: admin, operator, viewer or null (none: a
+        controller that waits for its person, `may` is empty then); `may`: every word of may.MAY that role has, all that this person can do
         here (an app hides by it and keeps no table); `name`: the controller, or the page's login; `person`: the
         account behind it, or "". 401 when nobody is logged in."""
         who = asking(request)
@@ -9375,7 +9412,7 @@ def make_app(control: Control):
         mine = role(request)
         name, controller = who[-1]
         person = control.person_of(name) if controller else name[8:] if name.startswith("account:") else ""
-        return JSONResponse({"role": mine, "may": maymod.may(mine), "name": name, "person": person},
+        return JSONResponse({"role": mine or None, "may": maymod.may(mine), "name": name, "person": person},
                             headers={"Cache-Control": "no-store"})
 
     @app.get("/api/controllers/waiting")
@@ -9468,7 +9505,8 @@ def make_app(control: Control):
                 out["vpn_next"] = got.get("vpn_next")
                 # (noted only for who may read a device's configuration: a master's switch goes by this note, and a
                 # viewer's controller reading about somebody's phone says nothing of what that phone was told)
-                if maymod.allows(control.role_of(who, controller=True, watch=True), "secrets"):
+                if maymod.allows(control.role_of(who, controller=True, watch=True), "secrets") \
+                        or (control.own_device(who) or {}).get("name") == got["name"]:
                     try:
                         control.note_phone(got["name"], got.get("vpn_next"))
                     except OSError:

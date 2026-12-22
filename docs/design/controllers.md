@@ -214,14 +214,14 @@ controllers are. It proves the controller at each login, which needs no more tha
 What the phone of an operator or a viewer can still do: log in, read the places and the machines' state, keep its
 watch token and be told of a machine that waits; an operator's also starts the jobs of the table above, *Unlock* of a
 waiting machine among them, which the control node does. It has no unlock kit, no key in the boot systems, no copy
-of the network's data and no SSH certificate: with the control node away it cannot unlock a machine.
+of the network's data and no SSH certificate: with the control node away it cannot unlock a machine. Its own place on
+the VPN it makes itself, as its QR code named it ([The phone's VPN](phone-vpn.md), `may.OWN`).
 
 Built: the table, the gate and its test; the roles of the three groups (`Control.role_of`), the controllers' by
 their person, `roles.json`, `/api/me`. An account gets into `operators` or `viewers` with `kiwi-server accounts
 NETWORK member operators NAME on` or `POST /api/accounts {"op": "operators", "name"}`; the page has no button yet.
 To build: the control page's sign-in for all three groups (the accounts app 1.6.0: until then Kanidm
-lets only `admins` through to it, and an operator works with a controller); a phone's own place on the VPN for
-who is no admin (Kiwi makes and reads it through `/api/devices`, which are an admin's); the hiding on the page and
+lets only `admins` through to it, and an operator works with a controller); the hiding on the page and
 in the apps; the audit log for every secret.
 
 ## Sync

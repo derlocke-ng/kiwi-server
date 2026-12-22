@@ -1901,6 +1901,9 @@ def device_row(d, groups=False):
                                else "Only the network goes through the VPN; its own Internet stays as it is.") + again, "Change"]}]
             + ([{"label": "VPN group…", "line": "A new VPN address in another group", "do": "device-group:%s" % d["name"]}]
                if groups and not d["name"].endswith("-join") else [])
+            + ([{"label": "Lock tunnel" if d["may_change"] else "Allow tunnel change",
+                 "line": "Only an admin changes it then" if d["may_change"] else "The person may choose full or split then",
+                 "do": "device-may:%s:%s" % ("off" if d["may_change"] else "on", d["name"])}] if d.get("may_change") is not None else [])
             + [{"label": "Remove…", "line": "Off the VPN: its connection stops at once", "do": "device-remove:%s" % d["name"], "apart": True,
                 "ask": ["Take %s off the VPN?" % d["name"], "Its connection stops working at once.", "Remove"]}]}
 

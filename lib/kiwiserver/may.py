@@ -241,6 +241,12 @@ ROUTES.update(_routes(
     # a device's VPN configuration (its keys are in it)
     "GET:/api/devices/{name}"))
 
+# what a controller may do with its own phone without the role its rule asks for (Control.may_own): make the place on the
+# VPN its code named, read its configuration, change its tunnel where an admin allowed it, take off its one-time place,
+# and be told of a machine that waits
+OWN = frozenset([("POST", "/api/devices"), ("GET", "/api/devices/{name}"), ("PUT", "/api/devices/{name}"),
+                 ("DELETE", "/api/devices/{name}"), ("POST", "/api/watch"), ("DELETE", "/api/watch"), ("GET", "/api/watch")])
+
 WORDS = tuple(word for word, _least in MAY)
 SPECIAL = (OPEN, SELF, WATCH, JOB, ORDER)
 

@@ -65,6 +65,12 @@ TRAFFIC_CHOICES = (("everything", "Full tunnel"), ("network", "Split tunnel"))
 TRAFFIC_INFO = ("Full tunnel: all its traffic, the Internet too, goes through the VPN and exits at a master. Split "
                 "tunnel: only the network's machines, services and names go through the VPN, and its own Internet "
                 "stays as it is: for a laptop that keeps its own Internet.")
+# a phone's: beside its choice, on the page and in Kiwi Server (tried with Kiwi, 22 Dec 2026)
+TUNNEL_INFO_PHONE = ("Full: its Internet too. Split: only the network; with Android's Block connections without VPN it then has "
+                     "no Internet.")
+# the admin decides whether who uses a phone may change its tunnel (the owner, 22 Dec 2026); the desktops' choice has the same words
+MAY_CHANGE = "The person may change it"
+MAY_CHANGE_INFO = "On: they choose full or split tunnel in the Kiwi app. An admin always may."
 
 # what a person does with a QR code (the owner, 8 Dec 2026: Kiwi carries the phone's VPN; the WireGuard
 # app only for what has no Kiwi)

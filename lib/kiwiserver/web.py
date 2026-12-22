@@ -1140,7 +1140,7 @@ no admins on it. The next Apply profile brings it.</p></form>
 {% endblock %}""",
     "host.html": """{% extends "base.html" %}{% set bar = {"title": m.name, "sub": m.hostname, "back": "/machines", "to": "Machines"} %}
 {% block acts %}{% if acts_html %}{{ acts_html }}{% else %}{% from "menus.html" import item %}<details class="pm flat" data-menu="machine"><summary title="More for this machine" aria-label="More for this machine">{{ icon("view-more-symbolic" if adw_look() else "dots") }}</summary>
-<div class="pop" role="menu">{% if m.phase not in fresh or m.ok %}
+<div class="pop" role="menu">{% if not m.new %}
 <form method="post" action="/run" onsubmit="return confirm('{{ power_ask(m, "restart") }}')">{{ tok }}
 <input type="hidden" name="action" value="reboot"><input type="hidden" name="host" value="{{ m.name }}"><button class="mi" role="menuitem">{{ item(*machine_menu.reboot) }}</button></form>
 <form method="post" action="/run" onsubmit="return confirm('{{ power_ask(m, "off") }}')">{{ tok }}
@@ -3253,11 +3253,12 @@ def make_app(control: Control):
                         "runbook": h.get("runbook") or [],
                         "story": (s or {}).get("story") or "", "seen": (s or {}).get("seen") or (st.get("time") if s else 0) or 0,
                         "media": (control.media(h["name"]) or (None, 0))[1], "on_done": h.get("on_done") or "poweroff",
-                        "known": bool(s), "ok": bool((s or {}).get("ok")), "state": (s or {}).get("state") or "unknown",
+                        "known": bool(s), "state": (s or {}).get("state") or "unknown",
                         "problems": (s or {}).get("problems") or [], "notes": (s or {}).get("notes") or [],
                         "facts": (s or {}).get("facts") or {}, "output": (s or {}).get("output") or "",
                         # its maintenance window as it keeps it, and why when not as set (after its Tang servers' machines')
                         "window": windowsmod.words(h.get("updates")), "window_why": h.get("updates_why") or ""})
+            out[-1]["new"] = uimod.not_installed(out[-1]["phase"], bool((s or {}).get("ok")), out[-1]["seen"], out[-1]["applied"])
             # the firmware updates fwupd offers there, with what restarts it (firmware.py): its button and question
             out[-1]["firmware"] = firmwaremod.offer(out[-1]["facts"], h["name"], h.get("target") or "", h.get("updates"),
                                                     h["role"], out[-1]["modules"]) if s and s.get("ok", True) else None

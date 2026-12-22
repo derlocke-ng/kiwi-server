@@ -203,6 +203,12 @@ def for_side(parts, side):
 
 
 # ---- a machine, as both sides know it ----
+def not_installed(phase, ok, seen, applied):
+    """Never set up yet: nothing was applied to it and it never answered. A wrong setting (phase invalid) does not make an
+    installed machine one."""
+    return not ok and not seen and not applied and phase in FRESH + ("invalid",)
+
+
 def machine(name, listed, said, now=None, saved_after=False, changed=(), last_seen=0, locked=False):
     """One machine from the listing (`list --porcelain`: role, modules, phase, applied …) and the last look at it
     (`status --porcelain`: state, ok, facts, problems …): the fields every place reads."""
@@ -213,7 +219,7 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
     except (TypeError, ValueError):
         applied = 0
     ok = bool(said.get("ok")) if said else False
-    new = not ok and not last_seen and not applied and phase in FRESH + ("invalid",)
+    new = not_installed(phase, ok, last_seen, applied)
     whole = any(((src.get("engine") or {}).get("whole")) for src in (listed, said))
     state = "new" if new else "bad" if phase == "invalid" else (said.get("state") or "unknown") if said else "unknown"
     problems = [] if new else ([{"level": "bad", "text": e} for e in listed.get("errors") or []] if phase == "invalid" else [])

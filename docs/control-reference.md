@@ -886,6 +886,9 @@ Then the app *Spare control node* (`control-spare`) runs there. A network has on
 - **It waits:** it has no key and reads none of the data, starts no job, checks no machine and sends no notification.
 - **Its page,** `control-spare.<domain>`, shows whose spare it is, when it last heard from the control node, and whether its data
   is damaged. *Controllers* shows the same, and why when it does not get the data.
+- **The control node's release:** *Update network* brings a new kiwi-server release to the control node first, then to the spare. In
+  between, a spare that cannot read what the newer release wrote (`control/data-shape`) does not take over: it names the release,
+  and the control node goes on. An apply of the spare brings the release to it.
 
 ### Take over
 

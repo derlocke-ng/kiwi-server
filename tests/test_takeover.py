@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_kiwiserver import ROOT, have, _have_web, serve_app, write  # noqa: E402
 from test_control_name import Net  # noqa: E402
 
-from kiwiserver import charge, control as controlmod, controlsync, fleetstate, machineagent as agent, modules as modmod, spare, store as storemod, takeover, util  # noqa: E402
+from kiwiserver import VERSION, charge, control as controlmod, controlsync, fleetstate, machineagent as agent, modules as modmod, shape, spare, store as storemod, takeover, util  # noqa: E402
 
 PASSWORD = "seven words for a test only"
 # the command line, with the machines beside it: one that is "off" does not answer, the others run the script here, in
@@ -510,13 +510,103 @@ class TestUnderDocker(Two):
         self.assertFalse(os.path.exists(self.at("papaya", "back")))
 
 
+class TestAnotherRelease(Two):
+    """While a network is updated the control node and its spare run different releases for some minutes. A spare never takes a
+    folder that a newer one wrote in a form it cannot read (shape.py): it says so, and the control node goes on."""
+    def newer(self):
+        write(os.path.join(self.old, "control", shape.MARK), "%d 2.999.0\n" % (shape.SHAPE + 1))
+
+    def nothing_happened(self):
+        self.assertEqual({n: (r["role"], r["number"]) for n, r in self.who().items()}, {"papaya": (charge.ACTING, 0), "quince": (charge.SPARE, 0)})
+        self.assertFalse(os.path.exists(os.path.join(self.new, takeover.TAKING)))
+        self.assertFalse(os.path.exists(os.path.join(self.new, "secrets.age")))
+        self.assertEqual((os.listdir(os.environ["KIWI_STORE_RAM"]), self.starts), ([], []))
+        self.assertTrue(os.path.exists(self.at("papaya", "runs")))
+
+    def test_the_copy_here_is_a_newer_ones(self):
+        self.newer()
+        os.environ["KIWI_CONTROL_HOST"] = "papaya"
+        self.c.spare_tick()
+        self.close_old()
+        why = "kiwi-server 2.999.0 wrote it, and quince has %s, which cannot read it: update quince first" % VERSION
+        got = spare.received(self.new)              # said without the password: that may not even open another form
+        self.assertEqual((got["wrong"], got["newer"]), (why, True))
+        about = os.path.join(self.new, "spare", "about.json")
+        for word in (util.read_text(about), util.read_text(about).replace("2.999.0", "").replace('"%d ' % (shape.SHAPE + 1), '"')):
+            write(about, word)                      # (the second: the word came from before, the folder's own mark counts)
+            for anyway in (False, True):
+                with self.assertRaisesRegex(util.KiwiError, why):
+                    self.taker().start(PASSWORD, "10.8.6.2", anyway)
+                self.nothing_happened()
+        self.assertEqual(spare.received(self.new)["wrong"], "")
+        self.assertEqual(self.did("papaya"), [])            # the control node was not even stopped
+
+    def test_the_control_node_was_updated_after_it_sent_the_copy(self):
+        self.sent()
+        self.newer()
+        self.close_old()
+        for anyway in (False, True):
+            t = self.take(anyway=anyway)
+            self.assertIn("update quince first", t.error)
+            self.assertNotIn("password", t.error)
+            self.assertFalse(t.state()["taking"])
+            self.nothing_happened()
+            self.assertFalse(os.path.exists(self.at("papaya", "back")))         # started again right away, not by its timer
+        self.assertIn("systemctl stop kn-control.service", self.did("papaya"))
+
+    def test_a_newer_one_that_sealed_the_store_anew(self):
+        """What it hands over does not open with the password here: the release is the reason, not the password."""
+        self.sent()
+        self.newer()
+        self.close_old()
+        write(os.path.join(self.old, "control", "salt"), "00" * 16 + "\n")
+        self.assertIn("update quince first", self.take().error)
+        self.nothing_happened()
+
+    def test_the_network_file_it_hands_over_does_not_load_here(self):
+        self.sent()
+        path = os.path.realpath(self.c.fleet_path)
+        util.write_text(path, "hosts: [not, as, here]\n")
+        self.c.save_fleet()
+        self.close_old()
+        self.assertNotEqual(self.take().error, "")
+        self.nothing_happened()
+
+    def test_the_same_form_from_another_release_is_taken(self):
+        write(os.path.join(self.old, "control", shape.MARK), "%d 2.999.0\n" % shape.SHAPE)
+        self.sent()
+        self.close_old()
+        self.assertEqual(self.take().error, "")
+        self.assertEqual(self.who()["quince"]["role"], charge.ACTING)
+        self.assertEqual(shape.read(os.path.join(self.new, "control")), shape.SHAPE)
+
+    def test_the_spare_runs_the_control_nodes_release(self):
+        """Its unit names one exact release, as the control node's does. By the major tag an apply pulls nothing where that
+        tag is there already, and the spare stayed on the release it was set up with."""
+        import re
+        from kiwiserver import cli, config, roles as rolesmod
+        got = {}
+        for name in ("papaya", "quince"):
+            for updating in (False, True):
+                fleet = config.Fleet.load(os.path.join(self.tmp, "fleet.yaml"))
+                r = cli.Renderer(fleet, rolesmod.discover(), self.at("out"), None, cli.modset(fleet))
+                r.updating = updating
+                r.control_release = lambda: "2.999.0"
+                script = r.script(fleet.hosts[name])[0]
+                script = script.decode() if isinstance(script, bytes) else script
+                got[name, updating] = sorted(set(re.findall(r"kiwi-server-control:[0-9.]+", script)))
+        ours = ["kiwi-server-control:" + VERSION]
+        self.assertEqual(got, {("papaya", False): ours, ("papaya", True): ["kiwi-server-control:2.999.0"],
+                               ("quince", False): ours, ("quince", True): ours})
+
+
 class TestEveryFile(unittest.TestCase):
     """Everything in the control node's folder (control/) goes to the spare but what spare.STAYS names. Whoever adds a file
     decides, and writes it down: here, or there with the reason."""
     GOES = {"audit.jsonl", "password.json", "scim.json", "controller-kinds.json", "controller-persons.json", "media-keys.json", "moved.json",
             "phone-codes.json", "rotation-steps.json", "agents-seen.json", "waiting.json", "acks.json", "join-group.json", "first-admin.json",
             "watch.json", "ca.pem", "kiwi-phones.json", "moves.json", "restored.json", "salt",
-            "pieces", "offboard.json", "roles.json"}
+            "pieces", "offboard.json", "roles.json", "data-shape"}
 
     @staticmethod
     def written():

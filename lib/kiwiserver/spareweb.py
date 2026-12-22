@@ -23,7 +23,7 @@ SCREEN = """{% extends "base.html" %}{% block title %}Spare control node · Kiwi
 <h1>Spare control node</h1><p class="muted">{{ "of " + s.control if s.control else "Waiting for the control node" }}</p>
 {% if s.taking %}<div class="banner warn">Taking over: {{ s.step or "starting" }}…</div>
 {% elif s.error %}<div class="banner bad">{{ s.error }}</div>{% endif %}
-{% if s.wrong %}<div class="banner bad">Its network data cannot be used: {{ s.wrong }}. It is sent again within a minute while the control node runs.</div>{% endif %}
+{% if s.wrong %}<div class="banner bad">Its network data cannot be used: {{ s.wrong }}.{% if not s.newer %} It is sent again within a minute while the control node runs.{% endif %}</div>{% endif %}
 <div class="card"><table>
 <tr><td>Control node</td><td>{{ s.control or "none yet" }}</td></tr>
 <tr><td>Last heard</td><td class="{{ "warn" if s.old else "" }}">{{ s.heard }}</td></tr>
@@ -59,7 +59,7 @@ def state(fleet_dir, now=None, taker=None):
     at, left = got.get("at") or 0, takeover.unsent(fleet_dir)
     return dict({"control": got.get("control") or in_charge(fleet_dir), "url": got.get("url") or "", "at": at, "heard": spare.heard(at, now),
                  "old": not at or now - at > spare.OLD,
-                 "when": time.strftime("%d %b %H:%M", time.localtime(at)) if at else "", "wrong": got.get("wrong") or "",
+                 "when": time.strftime("%d %b %H:%M", time.localtime(at)) if at else "", "wrong": got.get("wrong") or "", "newer": bool(got.get("newer")),
                  "ready": bool(got) and not got.get("wrong"), "unsent": left,
                  "unsent_words": ", ".join(time.strftime("%d %b %H:%M", time.localtime(t)) for t in left[:5])},
                 **(taker.state() if taker else {"taking": False, "step": "", "error": "", "busy": ""}))

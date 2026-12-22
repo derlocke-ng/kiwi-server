@@ -27,6 +27,8 @@ One more node of the network keeps the control node's work ready. A person start
 4. **Taking over** asks for the page's password. The spare then
    - asks the control node over SSH. If it answers it hands over: it stops, and its newest data comes along. While a job runs
      there it refuses, unless the person says to go on without its newest changes,
+   - refuses what a newer release wrote in a form it cannot read (`control/data-shape`), and a network file that does not load.
+     The control node, stopped for the handover, starts again. This also holds with *without its newest changes*,
    - writes the data beside its own, whole, and then one small file that decides (`control/charge`): it is the control node,
      with a higher number than any before,
    - puts the data in its place, tells the one before, and starts as the control node. The network file names it then, and the

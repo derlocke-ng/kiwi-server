@@ -17,7 +17,7 @@ from test_kiwiserver import StoreBase, have, _have_web, serve_app, write  # noqa
 import test_api_link  # noqa: E402
 from test_control_name import Net  # noqa: E402
 
-from kiwiserver import VERSION, cli, control as controlmod, controlsync, machineagent as agent, modules as modmod, names, roles as rolesmod, spare, store as storemod, ui, util  # noqa: E402
+from kiwiserver import VERSION, cli, control as controlmod, controlsync, machineagent as agent, modules as modmod, names, roles as rolesmod, shape, spare, store as storemod, ui, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 PASSWORD = "seven words for a test only"
@@ -488,7 +488,7 @@ class TestPage(unittest.TestCase):
         r = c.getresponse()
         return r.status, r.read().decode()
 
-    def received(self, at=4990, digest=None):
+    def received(self, at=4990, digest=None, mark=""):
         files = {n: b"x" for n in spare.NEEDED}
         files["secrets.recipients"] = b"# control (the control page's password)\nage1x\n"
         files["SUMS"] = spare._sums(files)
@@ -499,7 +499,7 @@ class TestPage(unittest.TestCase):
             util.write_bytes(os.path.join(self.tmp, "spare", d, n), data)
         write(os.path.join(self.tmp, "spare", "now"), d + "\n")
         write(os.path.join(self.tmp, "spare", "about.json"), json.dumps(
-            {"control": "papaya", "url": "https://control.kiwi", "page": "https://control-spare.kiwi", "digest": digest or d, "at": at}))
+            {"control": "papaya", "url": "https://control.kiwi", "page": "https://control-spare.kiwi", "digest": digest or d, "at": at, "spare": "quince", "shape": mark}))
         return d
 
     def test_it_says_whose_spare_it_is_and_how_old_its_data_is(self):
@@ -520,8 +520,18 @@ class TestPage(unittest.TestCase):
         self.assertIsNone(copy_at())
         d = self.received()
         write(os.path.join(self.tmp, "spare", d, "secrets.age"), "y")
-        self.assertIn("secrets.age is damaged", self.ask("GET", "/")[1])
+        text = self.ask("GET", "/")[1]
+        self.assertIn("secrets.age is damaged", text)
+        self.assertIn("sent again within a minute", text)
         self.assertIsNone(copy_at())
+        # a copy that a newer release wrote in a form this one does not read (shape.py) is none to take over with either
+        self.received(mark="%d 2.999.0" % (shape.SHAPE + 1))
+        text = self.ask("GET", "/")[1]
+        self.assertIn("kiwi-server 2.999.0 wrote it", text)
+        self.assertNotIn("sent again within a minute", text)
+        self.assertIsNone(copy_at())
+        self.received(mark="%d 2.999.0" % shape.SHAPE)
+        self.assertEqual(copy_at(), 4990)
 
     def test_it_is_not_the_control_node(self):
         for method, path in (("POST", "/api/report"), ("GET", "/api/pieces/role"), ("POST", "/api/client-report")):

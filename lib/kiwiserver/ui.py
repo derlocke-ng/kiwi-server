@@ -2214,7 +2214,7 @@ def desktop_overview(v, said, now):
     tunnel = clientagent.tunnel_words(rep, v.get("block"))
     if tunnel:
         rows.append(row("Tunnel", tunnel, property=True, lines=0, info=TUNNEL_INFO))
-    ks = clientagent.killswitch_words(rep)   # (none on a managed desktop, a file it refused, one too old)
+    ks = clientagent.killswitch_words(dict(rep or {}, kind=(v.get("block") or {}).get("kind")))   # (none on a managed desktop, a file it refused, one too old)
     if ks:
         what = ks[0].replace("Kill switch ", "", 1)
         since = clientagent.killswitch_aside(rep)

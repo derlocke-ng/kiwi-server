@@ -2023,6 +2023,10 @@ cat T/ks-status
         got = place(said="stopped")                                             # stopped, which its agent alone may leave so
         self.assertEqual((got["sub"], got["buttons"][0]["do"]), ("Not running", "desk-order:enforce:annas-laptop"))
         self.assertIn("It was stopped there", got["buttons"][0]["ask"][1])
+        for said in ("stopped", "aside 1000"):                                  # its ⓘ names the button only where it is
+            self.assertIn("Enforce again", place(said=said)["info"])
+            self.assertNotIn("Enforce again", place(kind="", said=said)["info"])
+            self.assertLessEqual(max(len(place(kind=k, said=said)["info"]) for k in ("", "managed")), 140)
         self.assertEqual(place(said="aside")["sub"], "Set aside")               # (a report that does not say since when)
         self.assertIsNone(clientagent.killswitch_aside({"facts": {"killswitch": "old"}}))
 

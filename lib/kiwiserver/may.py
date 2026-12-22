@@ -175,6 +175,7 @@ ROUTES.update(_routes(
     "GET:/api/desktops/{name}/settings GET:/api/devices GET:/api/devices/{name}/seen GET:/api/access GET:/api/federation",
     "GET:/api/jobs GET:/api/jobs/{jid} GET:/api/orders GET:/api/activity GET:/api/v1/activity",
     "GET:/api/timeline GET:/api/v1/events GET:/api/unlock GET:/api/sshca GET:/api/control/where GET:/api/fleet/revision",
+    "GET:/api/spare",
     # install media: what there is (?info=1); the file itself: secrets
     "GET:/api/machines/{name}/media GET:/api/desktops/{name}/media",
     # what a button does (it does nothing), a controller's own watch token, the store opened with the network password
@@ -225,6 +226,8 @@ ROUTES.update(_routes(
     "GET:/controllers GET:/controllers/admins GET:/controllers/lost GET:/controllers/move GET:/controllers/recovery",
     "GET:/controllers/{name}/person POST:/controllers/{what} POST:/controllers/password-mode GET:/api/controllers",
     "POST:/controllers/roles POST:/api/controllers/roles",
+    # the spare control node: the machine that gets the network's data
+    "POST:/controllers/spare POST:/api/spare",
     "POST:/api/controllers/password GET:/api/controllers/waiting POST:/api/controllers/waiting/{name}",
     "DELETE:/api/controllers/{name} POST:/api/controllers/{name}/person POST:/api/control/password",
     "POST:/api/invite GET:/api/invites DELETE:/api/invites/{invite_id} POST:/api/sshca",

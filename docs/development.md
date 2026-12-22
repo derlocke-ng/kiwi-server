@@ -13,6 +13,16 @@ CI runs on every push:
 - the version agrees in `kiwi.manifest`, `lib/kiwiserver/__init__.py` and
   the top of the CHANGELOG (`tests/check-version.sh`)
 
+The app is started and every place in it opened (`tests/test_app_starts.py`)
+for every change of `main`. A pull request runs that walk only when it
+changes `gui/`, `lib/kiwiserver/ui*.py` or the walk itself. For a pull request
+that changes what the app calls and not the app, start it by hand; its result
+shows with the pull request's other checks:
+
+```bash
+gh workflow run app.yml --ref BRANCH
+```
+
 Locally:
 
 ```bash

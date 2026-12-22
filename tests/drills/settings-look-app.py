@@ -5,7 +5,7 @@ the control page's): how a setting shows its value, what it inherits, its ⓘ, t
     KIWI_SHOTS=FOLDER KIWI_SHOTS_SIZE=1280x860 tests/drills/app-preview.sh tests/drills/settings-look-app.py
 
 Like app-shots.py (whose helpers it uses) it runs only through app-preview.sh: a private session, the made-up network,
-no network at all. KIWI_SHOTS_SECTIONS: the sections (default base:NBDE,base:LAN), KIWI_SHOTS_MACHINE: whose (quince).
+no network at all. KIWI_SHOTS_SECTIONS: the sections (default base:Disk unlock,base:LAN), KIWI_SHOTS_MACHINE: whose (quince).
 """
 import os
 import runpy
@@ -16,7 +16,7 @@ sys.argv = [os.path.join(HERE, "app-shots.py")] + sys.argv[1:]
 shots = runpy.run_path(os.path.join(HERE, "app-shots.py"), run_name="app_shots")
 gui, shot, settled, whole, BASE = shots["gui"], shots["shot"], shots["settled"], shots["whole"], shots["BASE"]
 MACHINE = os.environ.get("KIWI_SHOTS_MACHINE", "quince")
-SECTIONS = (os.environ.get("KIWI_SHOTS_SECTIONS") or "base:NBDE,base:LAN").split(",")
+SECTIONS = (os.environ.get("KIWI_SHOTS_SECTIONS") or "base:Disk unlock,base:LAN").split(",")
 
 
 def script(win):

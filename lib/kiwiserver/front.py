@@ -42,7 +42,7 @@ NOUNS = {
         ("add", "master|node|bare|standby [name]", "a new machine", "add"),
         ("adopt", "<machine> --as USER@ADDR", "a machine that runs Debian already", "adopt"),
         ("remove", "<machine>", "it leaves the network for good", "remove"),
-        ("restart", "<machine>", "reboot it", "power … restart"),
+        ("restart", "<machine>...", "reboot it, or several one after the other", "power … restart"),
         ("off", "<machine>", "power it off", "power … off"),
         ("wake", "<machine>", "Wake-on-LAN", "wake"),
         ("history", "<machine>", "what it remembers: applies, updates, backups", "history"),
@@ -254,7 +254,7 @@ READS = {
     "next": lambda g, d: "dry_run" in d or "yes" not in d,          # without --yes it asks before each step itself
     "ssh-config": lambda g, d: "write" not in d,    # prints; --write writes ~/.ssh/config.d
     "mtu": lambda g, d: "write" not in d,           # measures; --write changes the fleet file
-    "backups": lambda g, d: not d & {"now", "new", "restore", "from_offsite"},   # the snapshots' list
+    "backups": lambda g, d: not d & {"now", "new", "restore", "start_anyway", "from_offsite"},   # the snapshots' list
     "prune": lambda g, d: "dry_run" in d,           # says what would go
     "runbook": lambda g, d: "dry_run" in d,         # says what it would do
     # --dry-run only says, on every command that has it, also with --yes (cli.main)
@@ -514,7 +514,7 @@ def rewrite(words, parser):
         cmd, flags, put = OLD[head, verb]
         old = [cmd] + rest[1:]
     else:
-        return with_network(list(words), parser)
+        return _machines_together(with_network(list(words), parser), parser)
     if helping:                         # (machine restart: the help of power's restart)
         return rewrite([cmd] + ([put[1]] if put else []) + [w for w in old[1:] if w in ("-h", "--help")], parser)
     old = with_network(_flags_in(old, flags), parser, said="%s %s" % (head, rest[0]))
@@ -523,8 +523,17 @@ def rewrite(words, parser):
         pos, _d = scan(old, _subs(parser)[cmd])
         if len(pos) < index:
             raise KiwiError("which machine? kiwi-server %s %s <machine>" % (head, words[1]))
-        old = old[:pos[index - 1] + 1] + [word] + old[pos[index - 1] + 1:]
-    return old
+        old = old[:pos[-1] + 1] + [word] + old[pos[-1] + 1:]         # (after its machines)
+    return _machines_together(old, parser)
+
+
+def _machines_together(words, parser):
+    """`power`: its machines and what to do in one piece, the options after them. argparse ends the machines at the first
+    option and takes the next one for what to do ("machine restart plum --yes fig": invalid choice)."""
+    if words[:1] != ["power"] or "--" in words:
+        return words
+    pos, _d = scan(words, _subs(parser)["power"])
+    return words[:1] + [words[i] for i in pos] + [w for i, w in enumerate(words) if i and i not in pos]
 
 
 def _this_computer(rest, parser):

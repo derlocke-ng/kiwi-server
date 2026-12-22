@@ -100,7 +100,7 @@ kiwi-server build ~/kiwi/fleet.yaml rockpi
   Armbian's own Docker mode is not used: it prunes the machine's container images. Nothing on the
   builder is removed; the disk images stay in `output/images` there.
 - The builder gets the board's one-time LUKS password on a tmpfs in the container, removed after
-  the build, and public SSH keys: the admin's, for SSH in the initramfs on port 2222. With a static
+  the build, and public SSH keys: the admin's, for Boot SSH (SSH in the initramfs) on port 2222. With a static
   IP address, the initramfs takes it, so the disk is first unlocked at that address. Nothing else
   of the network goes there.
 - On an x86 builder the framework runs ARM programs through QEMU: their handlers are registered
@@ -111,7 +111,7 @@ kiwi-server build ~/kiwi/fleet.yaml rockpi
   one-time LUKS password is in `secrets/luks/rockpi.once`), then `kiwi-server adopt` with the
   board's own login, then `apply`. The first `apply` replaces the one-time LUKS password with one
   of its own, binds the disk with Clevis to the Tang servers and grows the encrypted volume to the
-  disk's size. This is NBDE (Network-Bound Disk Encryption): the disk unlocks at boot when its
+  disk's size. This is network unlock (NBDE, Network-bound disk encryption): the disk unlocks at boot when its
   Tang servers answer.
 
 A board whose disk image was made by hand is told so with `encrypt: true` and no builder; its

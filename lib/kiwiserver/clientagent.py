@@ -254,6 +254,17 @@ else
 fi
 hmac() { openssl dgst -sha256 -hmac "$(cat "$d/key")" -r 2>/dev/null | cut -d' ' -f1; }
 say() { logger -t kiwi-client-agent "$*"; }
+# NAME FILE: its VPN connection anew from FILE, beside the one it has, which carries the computer until the new one is in;
+# then the old one goes, by its UUID, and NetworkManager takes the new one at once. The old one went first, and an import
+# that failed left the computer without its VPN (the outside review of 20 Dec 2026, L3; tried on NetworkManager 22 Dec)
+con_swap() {
+    local old new u
+    old=$(nmcli -t -f UUID,NAME connection show 2>/dev/null | sed -n "s/^\([0-9a-f-]\{36\}\):$1\$/\1/p")
+    new=$(LC_ALL=C nmcli connection import type wireguard file "$2" 2>"$err") || return 1
+    new=$(printf '%%s' "$new" | sed -n 's/.*(\([0-9a-f-]\{36\}\)).*/\1/p' | head -n 1)
+    for u in $old; do [ "$u" = "$new" ] || nmcli connection delete uuid "$u" >/dev/null 2>&1; done
+    return 0
+}
 unlocked() {    # POLICY or nothing: a disk a person bound (bind) kept bound to it; unbound when there is none
     local cfg=$1 dev slot key new sum before
     dev=$(luks); slot=$(cat "$st/unlock.slot" 2>/dev/null)
@@ -1093,8 +1104,7 @@ vpn_part() {    # PROFILE: its VPN as NetworkManager connections, with Auto-conn
                 fi ;;
             *) rm -f "$st/vpn.endpoint" ;;
         esac
-        nmcli connection delete "$con" >/dev/null 2>&1
-        if ! nmcli connection import type wireguard file "$tmp/$con.conf" >/dev/null 2>"$err"; then
+        if ! con_swap "$con" "$tmp/$con.conf"; then
             say "its VPN connection could not be made: $(tr '\n' ' ' < "$err" | cut -c1-160)"; rm -rf "$tmp"; return 1
         fi
         rm -rf "$tmp"
@@ -1145,8 +1155,7 @@ vpn_part() {    # PROFILE: its VPN as NetworkManager connections, with Auto-conn
             epi=$(getent ahostsv4 "$eph" 2>/dev/null | awk 'NR == 1 {print $1}')
             [ -n "$eph" ] && [ -n "$epi" ] && sed -i "s|^\([[:space:]]*Endpoint[[:space:]]*=[[:space:]]*\).*|\1$epi:$epp|" "$tmp/$conb.conf" ;;
         esac
-        nmcli connection delete "$conb" >/dev/null 2>&1
-        if ! nmcli connection import type wireguard file "$tmp/$conb.conf" >/dev/null 2>"$err"; then
+        if ! con_swap "$conb" "$tmp/$conb.conf"; then
             say "its VPN connection $conb could not be made: $(tr '\n' ' ' < "$err" | cut -c1-160)"; rm -rf "$tmp"; return 1
         fi
         rm -rf "$tmp"

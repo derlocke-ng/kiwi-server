@@ -302,6 +302,9 @@ per app, off unless the owner turns it on.
 
 ### 5. A second control node
 
+(22 December 2026: a simpler plan for a control node at home, a spare that a person starts, is proposed in
+[control-twice.md](control-twice.md).)
+
 A controller runs the same control node, in the same container, while it is
 on. It has the secret store already. With one writer and a permission for
 "the control node that acts" this is safe: the voters are the control node at

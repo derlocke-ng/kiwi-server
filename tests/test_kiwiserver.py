@@ -9281,13 +9281,12 @@ class TestForm(Base):
 
     def test_the_apps_chips_follow_the_pages_rules(self):
         """A machine's chips (set up, last apply, backup, fullest disk) are worked out twice: on the
-        page (web.machine_chips) and in the app, which imports nothing of kiwi-server. Same input,
-        same chips at the same level."""
+        page (web.machine_chips) and in the app. Same input, same chips at the same level."""
         import ast
-        from kiwiserver import web
+        from kiwiserver import ui, web
         with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
             tree = ast.parse(fh.read())
-        ns = {"time": time}
+        ns = {"time": time, "uimod": ui}
         for fn in ("duration", "machine_chips"):
             node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == fn)
             exec(compile(ast.Module([node], []), "kiwi-server-gui", "exec"), ns)
@@ -9781,7 +9780,7 @@ class TestPrune(Base):
         self.assertEqual(calls[0][0], "core@store.kiwi")
         self.assertIn("/home/user/docker/kn-backup-server/data/papaya.kiwi:/repo", calls[0][1])
         self.assertEqual(calls[0][2], (f.derive_secret("papaya.kiwi", "backup", "repo_password") + "\n").encode())
-        self.assertIn("3 snapshots kept, 3 removed, freed 3 blobs / 1.5 MiB", out + err)
+        self.assertIn("3 backups kept, 3 removed, freed 3 blobs / 1.5 MiB", out + err)
         self.assertIn("elsewhere.kiwi is not a machine of this network", out + err)
         self.assertNotIn(calls[0][2].decode().strip(), out + err)
 
@@ -14950,7 +14949,7 @@ peers=4 3
                                             "backup_repo=sorbet.home 122880 12 0\n" % week_kib))
         state, problems, notes = assessed(1048576)           # 1 GB a week: 50 weeks
         self.assertEqual((state, problems), ("ok", []))
-        self.assertIn("backups here: papaya.home 2 GB in 34 snapshots, sorbet.home 120 MB in 12 snapshots; "
+        self.assertIn("backups here: papaya.home 2 GB in 34 backups, sorbet.home 120 MB in 12 backups; "
                       "50 GB free, about 50 weeks at last week's rate", notes)
         state, problems, _ = assessed(10 * 1048576)          # 10 GB a week: 35 days
         self.assertEqual(state, "ok")

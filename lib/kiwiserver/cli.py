@@ -1782,7 +1782,7 @@ def cmd_remove(args):
         if h.hostname in ((raw.get("backup-server") or {}).get("clients") or []):
             util.warn("%s still lists %s as a backup client (backup-server.clients)" % (x.name, h.hostname))
         if any(h.hostname in str(u) for u in (raw.get("backup") or {}).get("servers") or []):
-            util.warn("%s still sends its backups to %s (backup.servers): its snapshots are on one backup server less from now on" % (x.name, name))
+            util.warn("%s still sends its backups to %s (backup.servers): its backups are on one backup server less from now on" % (x.name, name))
     from . import rings as ringsmod
     try:            # its Tang servers go with it: out of the other machines' unlocking too
         unlocks, words = ringsmod.without(fleet, h, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)))
@@ -1992,6 +1992,7 @@ def cmd_list(args):
                      "admin_sites": sorted(r._admin.get(h.hostname) or []),
                      "logins": [] if errs else loginsmod.listed(h, roles, ms),     # without the passwords
                      "games": [] if errs else game_servers(h),      # the game page lists them
+                     "offsite": None if errs else offsite_listed(h),         # its Backups tab's Offsite copy row
                      "ai": None if errs else ai_listed(h),          # its page's Model row (backlog 41)
                      "status": o.status(), "dir": o.dir, "iso": o.iso,
                      # its maintenance window as it keeps it (after its Tang servers' machines', windows.py), and why
@@ -7902,7 +7903,7 @@ def restore_from(fleet, roles, ms, dst, src, parts, at=None, tgt=None, out_dir=N
     from . import partmove
     Renderer(fleet, roles, out_dir or fleet.resolve_path("output"), None, ms).script(src)     # (as an apply renders it)
     if "backup" not in (src.modules or []):
-        raise KiwiError("%s runs no backup app: there are no snapshots of it to take from" % src.name)
+        raise KiwiError("%s runs no backup app: there are no backups of it to take from" % src.name)
     env = partmove.way_in(src.module_settings.get("backup"), src)
     when = (" --after %d" % after if after else "") + (" --at %s" % shlex.quote(at) if at else "")
     script = "kiwi-stack restore --from %s%s %s" % (shlex.quote(src.hostname), when, " ".join(shlex.quote(m) for m in parts))
@@ -8813,6 +8814,19 @@ def service_script(name, action, lines=200):
             'elif command -v docker >/dev/null && docker inspect "$n" >/dev/null 2>&1; then %s\n'
             'else echo "this machine has no container or unit $n" >&2; exit 3; fi\n' % (shlex.quote(name), unit, dock)
             + held + ('echo "$n: %s"\n' % done if done else ""))
+
+
+def offsite_listed(h):
+    """Where a backup server's offsite copy goes, for its Backups tab: {"place": its host name or "", "time"}. Never the
+    account. None without the app."""
+    if "backup-server" not in (h.modules or []):
+        return None
+    a = (h.module_settings or {}).get("backup-server") or {}
+    try:
+        place = urllib.parse.urlsplit(str(a.get("offsite_url") or "")).hostname or ""
+    except ValueError:
+        place = ""
+    return {"place": place, "time": str(a.get("offsite_time") or "05:30")}
 
 
 def ai_listed(h):
@@ -10576,7 +10590,7 @@ def cmd_prune(args):
                 failed_by.setdefault(h.name, []).append(name)
                 continue
             freed = ", freed %s" % r["freed"] if r["freed"] else ""
-            util.say("%s: %s: %d snapshots kept, %d %s%s" % (h.name, name, r["kept"], r["removed"],
+            util.say("%s: %s: %d backups kept, %d %s%s" % (h.name, name, r["kept"], r["removed"],
                                                              "would go" if args.dry_run else "removed", freed))
     if not args.dry_run:
         backupmod.record_prune(fleet, [h.name for h in servers], failed, failed_by=failed_by)
@@ -11092,11 +11106,11 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server restore --ssh user@node [--into DIR]
                                                 restore the network backup on a fresh machine (or restore FILE)
   kiwi-server prune <network> [machine...] [--dry-run]
-                                                old snapshots off the backup servers
+                                                old backups off the backup servers
   kiwi-server preview <network> [machine...]    what an apply would change and restart, before an update (old name: plan)
   kiwi-server check <network>                   the name check, after an update: every name over HTTPS, DNS, the exit
   kiwi-server backups <network> <machine> [module...]
-                                                a machine's snapshots; --now (back up now), --restore [--time TIME]
+                                                a machine's backups; --now (back up now), --restore [--time TIME]
   kiwi-server recovery <network>                Recovery: could the network come back, and what to do
   kiwi-server compliance <network> [--lang de|en] [--out DIR | --zip FILE]
                                                 documents for audits, as drafts: measures, record of processing activities, crypto, backups
@@ -11151,7 +11165,7 @@ The same commands by what they act on (the names above keep working; kiwi-server
                                                 this computer on the VPN (connect, connect --remove)
   kiwi-server data backup|snapshots|restore <machine> [app...]
                                                 a machine's data (backups --now, backups, backups --restore)
-  kiwi-server data prune [machine...]           old snapshots off the backup servers (prune)
+  kiwi-server data prune [machine...]           old backups off the backup servers (prune)
   kiwi-server network use <fleet file> | list   the default network; the networks this computer knows
   kiwi-server network backup|restore|recovery|renumber ...
                                                 the network (backup, restore, recovery, renumber)
@@ -11401,7 +11415,7 @@ def build_parser():
                                                             "name, shared (whoever is logged in there) or nobody")
     s.add_argument("--part", metavar="NAME", help="run: the app (move, switch), the container or the Tang server the job is for")
     s.add_argument("--action", "--at", dest="at", metavar="WHAT",
-                   help="run: what to do with it (container: restart, stop, start, go-back, forget) or a snapshot's time (restore); "
+                   help="run: what to do with it (container: restart, stop, start, go-back, forget) or a backup's time (restore); "
                         "--at is its old name")
     s.add_argument("--dir", metavar="FOLDER", help="a synced folder (Nextcloud, …) instead of a control node: push, pull, join")
     s.add_argument("--name", help="join: what this controller is called there (default: its hostname)")
@@ -11537,11 +11551,11 @@ def build_parser():
     s.add_argument("--now", action="store_true", help="back up now")
     s.add_argument("--new", action="store_true", help="a rebuilt machine that waits: back up without restoring")
     s.add_argument("--to", metavar="MACHINE", help="back up to this machine too, from now on: both get the app they need and an apply")
-    s.add_argument("--restore", action="store_true", help="restore these apps from their snapshots (none named: all of them)")
+    s.add_argument("--restore", action="store_true", help="restore these apps from their backups (none named: all of them)")
     s.add_argument("--time", "--at", dest="at", metavar="TIME",
-                   help="with --restore: the newest snapshot from then or before, e.g. '2026-11-10 19:00'; --at is its old name")
+                   help="with --restore: the newest backup from then or before, e.g. '2026-11-10 19:00'; --at is its old name")
     s.add_argument("--from-machine", "--from", dest="from_host", metavar="MACHINE",
-                   help="with --restore: the snapshots MACHINE made of these apps (an app that moved here from it); "
+                   help="with --restore: the backups MACHINE made of these apps (an app that moved here from it); "
                         "--from is its old name")
     s.add_argument("--from-offsite", nargs="*", metavar="NAME",
                    help="MACHINE is a reinstalled backup server: restore every repository it lacks (or the hostnames named) from the offsite copy")
@@ -11608,7 +11622,7 @@ def build_parser():
             s.add_argument("what", nargs="*", metavar="APP FROM TO", help="an app to another machine, with its data, secrets and name")
             s.add_argument("--yes", action="store_true", help="do it (without: the preview)")
             s.add_argument("--gone", action="store_true",
-                           help="FROM is permanently unreachable: the app is restored from its newest snapshot (later changes are lost)")
+                           help="FROM is permanently unreachable: the app is restored from its newest backup (later changes are lost)")
         s.add_argument("--vpn-subnet", "--mesh", dest="mesh", metavar="SUBNET",
                        help="renumber: the new VPN subnet, like 10.42.0.0/16 (a preview only); --mesh is its old name")
         s.add_argument("--domain", help="renumber: the new domain, like internal (a preview only)")
@@ -11723,7 +11737,7 @@ def build_parser():
     s.add_argument("--port", type=int, metavar="N", help="the initramfs's SSH port, where something forwards it elsewhere")
     s.add_argument("--timeout", type=int, default=300, metavar="SECONDS", help="how long to wait for its initramfs (default %(default)s)")
     s = sub("prune", cmd_prune); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
-    s.add_argument("--keep-daily", type=int, metavar="N", help="retention policy: days with a snapshot to keep (default: the backup server's keep_daily)")
+    s.add_argument("--keep-daily", type=int, metavar="N", help="retention policy: days with a backup to keep (default: the backup server's keep_daily)")
     s.add_argument("--keep-weekly", type=int, metavar="N", help="weeks (default: keep_weekly)")
     s.add_argument("--keep-monthly", type=int, metavar="N", help="months (default: keep_monthly)")
     s.add_argument("--keep-yearly", type=int, metavar="N", help="years (default: keep_yearly; 10 for a company's records, GoBD)")

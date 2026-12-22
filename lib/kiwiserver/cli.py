@@ -4677,10 +4677,17 @@ UPDATE_IMAGES = "if [ -x /usr/local/bin/kiwi-stack ]; then /usr/local/bin/kiwi-s
 NOT_UP = 76
 # the control node updating its own machine: the page it runs on is in this update. When the new control
 # image does not answer /healthz within five minutes, the one before is tagged back and started (podman's
-# units name the image by its tag). Nothing else is put back: the rest of the update stays
+# units name the image by its tag). Nothing else is put back: the rest of the update stays.
+# The tag is the one its unit starts, read from the unit: a container keeps the name it was made with when an apply only
+# gave its unit another name of the same image (kiwi-stack restarts nothing then), and tagged back under that one the
+# restart started the new image again
 UPDATE_OWN_GUARDED = r"""c=$(podman ps -a --format '{{.Names}}' 2>/dev/null | grep -- '-control$' | head -n 1)
 old=''; name=''
-if [ -n "$c" ]; then old=$(podman inspect -f '{{.Image}}' "$c" 2>/dev/null); name=$(podman inspect -f '{{.ImageName}}' "$c" 2>/dev/null); fi
+if [ -n "$c" ]; then
+    old=$(podman inspect -f '{{.Image}}' "$c" 2>/dev/null)
+    name=$(sed -n 's/^Image=//p' "${KIWI_QUADLET_DIR:-/etc/containers/systemd}/$c.container" 2>/dev/null | head -n 1)
+    [ -n "$name" ] || name=$(podman inspect -f '{{.ImageName}}' "$c" 2>/dev/null)
+fi
 %(update)s
 if [ -n "$c" ] && [ -n "$old" ] && [ -n "$name" ]; then
     ok=0
@@ -7384,15 +7391,16 @@ def cmd_client(args):
     if args.action == "install":
         if bool(args.here) == bool(args.ssh):
             raise KiwiError("where? --here for this computer, or --ssh USER@ADDRESS for another")
-        ca = util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem")) if os.path.isfile(fleet.resolve_path("secrets/ca/kiwiCA.pem")) else ""
-        script = clientagent.install_script(fleet, name, agentmod.url(fleet, ms), ca)
-        key = clientagent.key(fleet, name).encode()
+        if not controlsync.remote_of(fleet.dir):
+            raise util.NamedError("not-joined", "the control node enrols the desktop: join it as a controller first (kiwi-server control join %s "
+                                  "LINK)" % typed_path(args.fleet), page=NOT_JOINED % "the control node enrols the desktop")
+        script = controlsync.client_script_api(fleet.dir, name).encode()       # on stdin: a one-time key is in it
         if args.here:       # sudo asks for this computer's password on the terminal, if it does
-            r = subprocess.run(["sudo", "sh", "-c", script], input=key)
+            r = subprocess.run(["sudo", "sh"], input=script)
             if r.returncode != 0:
                 raise KiwiError("kiwi-client-agent was not put in place (exit %d)" % r.returncode)
         else:
-            remote.run(args.ssh, script, key)
+            remote.run(args.ssh, "sh", script)
         util.say("%s's kiwi-client-agent reports to %s every minute; kiwi-server desktop list %s shows it"
                  % (name, agentmod.url(fleet, ms), typed_path(args.fleet)))
         return
@@ -7418,7 +7426,7 @@ def cmd_client(args):
         text = fleettext.put(before, ["clients"], rest) if rest else fleettext.drop(before, ["clients"])
         if text is None:
             raise KiwiError("the fleet file could not be changed in place: take %s out of clients: by hand" % name)
-        fleet.name_is_free("desktop", name)         # it may still run: a new one of its name gets another report key
+        fleet.name_is_free("desktop", name)         # it may still run: a new one of its name gets keys of its own
         store.Store.for_fleet(fleet.path).sync()
         util.write_text(path, text, 0o600)
         if os.path.isfile(fleet.resolve_path("secrets/devices/%s.conf" % name)):   # its place on the VPN goes too

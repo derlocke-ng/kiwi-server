@@ -1143,8 +1143,8 @@ class Fleet:
         return pins
 
     def old_keys(self, kind, name):
-        """The report keys a machine ("machine", its host name) or desktop ("desktop", its name) may still have from before a
-        new seed (rotate.seed_begin), until it reported with the one of now."""
+        """The keys from before a new seed (rotate.seed_begin) that a machine ("machine", its host name: its report key) or
+        desktop ("desktop", its name: what its answers are signed with) may still have, until it reported with the one of now."""
         return [v for k, v in sorted(self.pins().items()) if k.startswith(".old-key/%s/%s/" % (kind, name))]
 
     def seed_from(self):
@@ -1173,15 +1173,18 @@ class Fleet:
 
     def name_is_free(self, kind, name):
         """One of that name leaves the network: the next one gets another report key (name_mark), and the keys it had before a
-        new seed count no more. A desktop's LUKS passwords from before one are set aside with the date, as a machine's are."""
+        new seed count no more, nor a desktop's signing key and the one-time key of its enrolment code. A desktop's LUKS
+        passwords from before are set aside with the date, as a machine's are."""
         import secrets
+        from . import clientagent
 
         def free(pins):
             pins[".again/%s/%s" % (kind, name)] = secrets.token_hex(16)
             for k in [k for k in pins if k.startswith(".old-key/%s/%s/" % (kind, name))]:
                 del pins[k]
-            for k in [k for k in pins if kind == "desktop" and k.startswith("%s/client-disk/" % name)]:
-                pins["removed/%s/%s" % (time.strftime("%Y-%m-%d"), k)] = pins.pop(k)
+            for k in (".signing-key/%s/%s" % (kind, name), ".enrol/%s/%s" % (kind, name)):
+                pins.pop(k, None)
+            clientagent.disk_aside(pins, [k for k in pins if kind == "desktop" and k.startswith("%s/client-disk/" % name)])
         self.change_pins(free)
 
     def names(self):

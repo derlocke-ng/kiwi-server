@@ -1,8 +1,11 @@
 """Rotate the service secrets: a new seed (docs/design/rotate-seed.md). What derives from it and lives where a machine's apply
-does not reach: a desktop's report key and LUKS password, a data disk's LUKS key, onion addresses, the virtual IP's password,
-the audit log's signatures. The desktop here is the real agent's script with the real curl against the real control page; its
-disk is a stand-in that takes the passwords in a file."""
+does not reach: a desktop's LUKS password and what the answers to it are signed with, a data disk's LUKS key, onion addresses,
+the virtual IP's password, a game server's password, the audit log's signatures. And a desktop's own signing key, which no
+seed gives: it makes that itself when an enrolment code enrols it (docs/design/clients.md). The desktop here is the real agent's
+script with the real curl against the real control page; its disk is a stand-in that takes the passwords in a file."""
+import base64
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -15,15 +18,17 @@ import threading
 import time
 import types
 import unittest
+import re
 import urllib.error
 import urllib.request
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
+import desktop_keys  # noqa: E402
 from test_api_link import KIWI, PW, WITH_MASTER  # noqa: E402
 from test_kiwiserver import Base, StoreBase, _have_web, have, serve_app, write  # noqa: E402
-from kiwiserver import auditchain, cli, clientagent, config, control as controlmod, machineagent, onion, rotate, ui, util  # noqa: E402
+from kiwiserver import auditchain, cli, clientagent, config, control as controlmod, machineagent, onion, roles as rolesmod, rotate, ui, util  # noqa: E402
 
 NAME = "desk"
 
@@ -33,13 +38,12 @@ class Cut(BaseException):
 
 
 class Desktop:
-    """A desktop as its install media left it: the agent with its key, the LUKS password on its disk."""
-    def __init__(self, test, key, password):
+    """A desktop as its install media left it: its agent, and the network's LUKS password on its disk. Not enrolled yet."""
+    def __init__(self, test, password):
         self.t = tempfile.mkdtemp(dir=test.tmp)
         self.test, self.said = test, ""
         for d in ("agent", "bin", "run", "state", "anchors", "cut"):
             os.makedirs(os.path.join(self.t, d))
-        self.w("agent/key", key, 0o600)
         for p, text in (("agent/salt", "s\n"), ("agent/ca.pem", ""), ("agent/facts.sh", clientagent.FACTS % {"version": clientagent.VERSION}),
                         ("boot_id", "boot-1\n"), ("state/disk.key", password), ("keys", "clevis-key\n%s\n" % password)):
             self.w(p, text, 0o600)
@@ -99,6 +103,24 @@ class Desktop:
     def answer(self):
         return self.read("run/kiwi-client-agent.last").strip()
 
+    def installed(self, script, cut=0):
+        """The install script an enrolment code gives, up to where it wrote its keys: what comes after are the agent's own files."""
+        part = script[:script.index("cat > /etc/kiwi-client/conf")].replace("/etc/kiwi-client", self.t + "/agent")
+        self.test.assertRegex(part, r"\nkey='[0-9a-f]{64} [A-Za-z0-9]{32}'\n")
+        part = part[part.index("key='"):]
+        self.w("cut/at", str(cut) if cut else "")
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(self.t, "cut/seen"))
+        r = subprocess.run(["sh", "-eu"], input=part, capture_output=True, text=True, timeout=60, start_new_session=True,
+                           env={"PATH": self.t + "/bin:/usr/bin:/bin", "LC_ALL": "C.UTF-8"})
+        if r.returncode != -signal.SIGKILL:
+            self.test.assertEqual(r.returncode, 0, r.stderr)
+
+    def public(self, which="sign.pem"):
+        """The public half of the signing key it has, "" without one."""
+        pem = self.read("agent/" + which)
+        return base64.b64encode(desktop_keys.openssl("ec", "-pubout", "-outform", "DER", data=pem.encode())).decode() if pem else ""
+
     def keys(self):
         """The LUKS passwords its disk takes, beside its Clevis key's."""
         return [k for k in self.read("keys").split() if k != "clevis-key"]
@@ -122,8 +144,19 @@ class TestDesktop(StoreBase):
         util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {NAME: {}}), 0o600)
         self.c.save_fleet()
         self.c.store.sync()
-        fleet = self.fleet_now()
-        self.desk = Desktop(self, clientagent.key(fleet, NAME), clientagent.disk_password(fleet, NAME))
+        self.enterContext(mock.patch.object(machineagent, "url", lambda *_a: "https://control.test"))
+        self.desk = Desktop(self, clientagent.disk_password(self.fleet_now(), NAME))
+        self.desk.installed(self.script())
+
+    def script(self):
+        """An enrolment code used: the install script the control page gives for it."""
+        code = self.c.client_invite(NAME, both=True)[2].rsplit("/", 1)[1]
+        with urllib.request.urlopen(self.url + "/api/client/join/" + code, timeout=20) as r:
+            return r.read().decode()
+
+    def public_kept(self):
+        """The public half that the control node checks the desktop's requests with."""
+        return self.fleet_now().pins().get(clientagent.SIGNING % NAME) or ""
 
     def start(self):
         """The control node starts (again), its secret store closed."""
@@ -156,7 +189,7 @@ class TestDesktop(StoreBase):
         def step():
             if threading.current_thread() is me:
                 seen[0] += 1
-                if seen[0] == cut:
+                if cut and seen[0] >= cut:          # (nor does what cleans up afterwards change or write anything)
                     raise Cut()
 
         def moved(a, b):
@@ -190,26 +223,27 @@ class TestDesktop(StoreBase):
         shown = self.c.desk_password(NAME)
         self.assertIn(shown, self.desk.keys(), "the password on the page does not open the disk" + when)
 
-    def settled(self, when=""):
-        """The desktop has its report key and LUKS password of now, and nothing from before is kept."""
+    def settled(self, when="", code=False):
+        """The desktop has its LUKS password of now and what its answers are signed with, and nothing from before is kept.
+        `code`: an enrolment code may still be open."""
         fleet = self.fleet_now()
         self.assertEqual(self.desk.answer(), "200", when)
-        self.assertEqual(self.desk.read("agent/key"), clientagent.key(fleet, NAME), when)
-        self.assertEqual(self.desk.read("agent/key.next"), "", when)
+        self.assertEqual(self.desk.read("agent/key"), clientagent.answers_key(fleet, NAME), when)
+        self.assertEqual((self.desk.public(), self.desk.read("agent/first"), self.desk.read("agent/sign.next")), (self.public_kept(), "", ""), when)
         want = clientagent.disk_password(fleet, NAME)
         self.assertEqual((self.desk.keys(), self.desk.read("state/disk.key")), ([want], want), when)
         self.assertEqual(self.c.desk_luks(NAME), (want, True), when)
         self.assertEqual(self.c.rotation()["seed_desktops"], [], when)
-        self.assertEqual([k for k in fleet.pins() if NAME in k and not k.startswith((".luks/", ".again/"))], [], when)
+        self.assertEqual([k for k in fleet.pins() if NAME in k and not k.startswith((".luks/", ".again/", ".signing-key/", "removed/") + ((".enrol/",) if code else ()))], [], when)
         self.assertEqual(self.desk.read("state/disk.old"), "", when)
 
     # ---- a desktop that is on ----------------------------------------------------------------------------------
-    def test_a_desktop_that_is_on_takes_its_new_key_and_password_within_one_report(self):
+    def test_a_desktop_that_is_on_takes_its_new_password_within_one_report(self):
         self.minute()
         self.settled("before")
-        key, password = self.desk.read("agent/key"), self.desk.keys()[0]
+        key, password, public = self.desk.read("agent/key"), self.desk.keys()[0], self.desk.public()
         self.rotate()
-        self.assertIn("the desktops take their new report keys and LUKS passwords while they are on: desk", self.said)
+        self.assertIn("the desktops take their new LUKS passwords while they are on: desk", self.said)
         self.assertEqual(self.c.rotation()["seed_desktops"], [NAME])
         self.assertIn("Keys from before: desk", json.dumps(ui.rotate_keys({"side": "page"}, self.c.rotation())))
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -221,61 +255,226 @@ class TestDesktop(StoreBase):
         self.assertNotIn("Keys from before", json.dumps(ui.rotate_keys({"side": "page"}, self.c.rotation())))
         self.assertNotEqual(self.desk.read("agent/key"), key)
         self.assertNotIn(password, self.desk.keys())
+        self.assertEqual(self.desk.public(), public)                          # its signing key has nothing to do with the seed
         logged = self.desk.read("logged")
-        self.assertIn("it has its new report key", logged)
         self.assertIn("its disk has its new LUKS password", logged)
         self.assertNotIn(self.desk.read("agent/key"), logged)
-        # what it had before opens nothing here any more
-        self.assertEqual(self.signed_with(key), 403)
+        self.assertEqual([v for k, v in self.fleet_now().pins().items() if k.startswith("removed/")], [password])     # set aside, not gone
 
-    def signed_with(self, key, body=b"os Test\n", path="report"):
-        when = str(int(self.at))
-        sign = clientagent.signature(key, NAME, when, body) if path == "report" else clientagent.request_signature(key, NAME, when)
-        req = urllib.request.Request(self.url + "/api/client/" + path, data=body if path == "report" else None,
-                                     headers={"X-Kiwi-Client": NAME, "X-Kiwi-Time": when, "X-Kiwi-Sign": sign, "X-Kiwi-Orders": "1"})
+    def asks(self, pem, what="report", answers=None, body=b"os Test\n"):
+        """(status, text) of a request signed with this private key (a path)."""
+        body = body if what == "report" else None
+        head = desktop_keys.headers(pem, what, NAME, int(self.at), answers or self.desk.read("agent/key"), body)
+        return self.sent(what, body, head)
+
+    def sent(self, what, body, head):
+        req = urllib.request.Request(self.url + "/api/client/" + what, data=body, headers=dict(head, **{"X-Kiwi-Orders": "1"}))
         try:
             with urllib.request.urlopen(req, timeout=20) as r:
-                return r.status
+                return r.status, r.read().decode()
         except urllib.error.HTTPError as e:
             with e:
-                self.refused = e.read().decode()
-                return e.code
+                return e.code, e.read().decode()
 
-    def test_the_key_from_before_gets_the_new_one_and_nothing_else(self):
+    def test_only_the_desktops_own_signing_key_counts(self):
+        """Neither what derives from the seed nor what the control node keeps signs a request; one that is refused changes
+        nothing: the LUKS passwords from before are kept."""
         self.minute()
-        key = self.desk.read("agent/key")
+        key, other = self.desk.read("agent/key"), os.path.join(self.tmp, "other.pem")
+        self.desk.w(other, desktop_keys.pair("other")[0])
         self.rotate()
-        seen = self.c._desk_facts(NAME)
-        self.assertEqual(self.signed_with(key, b"os Planted\ndisk 0000000000000000\n"), 409)
-        self.assertRegex(self.refused, r"^kiwi-key \d+ [0-9a-f]{64} [A-Za-z0-9+/=]+\n$")
-        self.assertNotIn(clientagent.key(self.fleet_now(), NAME), self.refused)
-        self.assertEqual(self.c._desk_facts(NAME), seen)                    # nothing of that report is taken
-        self.assertEqual(self.signed_with(key, path="profile"), 403)          # its LUKS password is in there
-        self.assertEqual(self.signed_with("x" * 32), 403)
+        fleet = self.fleet_now()
+        pins, facts = fleet.pins(), self.c._desk_facts(NAME)
+        body = ("os Other\ndisk %s\n" % clientagent.disk_sum(clientagent.disk_password(fleet, NAME))).encode()
+        for answers in (key, clientagent.answers_key(fleet, NAME)):
+            for what in ("report", "profile", "agent"):
+                code, text = self.asks(other, what, answers, body)
+                self.assertEqual((code, "the signature is not this client's" in text), (403, True), what)
+                head = dict(desktop_keys.headers(other, what, NAME, int(self.at), answers, body if what == "report" else None),
+                            **{"X-Kiwi-Sign": hashlib.sha256(answers.encode()).hexdigest()})
+                self.assertEqual(self.sent(what, body if what == "report" else None, head)[0], 403, what)
+        self.assertEqual((self.fleet_now().pins(), self.c._desk_facts(NAME)), (pins, facts))
+        self.opens()
+        self.minute()
+        self.settled()
+        # its own, but it checks the answers with a key that counts no more: told so, instead of answers it refuses
+        code, text = self.asks(os.path.join(self.desk.t, "agent", "sign.pem"), "profile", key)
+        self.assertEqual((code, "enrol it again" in text), (403, True))
 
-    def test_a_desktop_removed_after_a_rotation_gets_no_new_key(self):
+    def test_a_desktop_removed_counts_no_more_nor_does_its_code(self):
         self.minute()
-        key = self.desk.read("agent/key")
-        self.rotate()
+        self.desk.installed(self.script())
+        password = self.desk.keys()[0]
         self.fleet_now().name_is_free("desktop", NAME)              # (what Remove does; one of its name is added again)
-        self.assertEqual(self.signed_with(key), 403)
+        self.minute()
+        self.assertIn("403 ", self.desk.answer())
+        self.assertIn("not enrolled here", self.desk.answer())
+        self.assertIn("its enrolment code is used up or too old", self.desk.read("logged"))
+        self.assertEqual(self.public_kept(), "")
+        self.assertNotEqual(clientagent.disk_password(self.fleet_now(), NAME), password)
 
     def test_a_desktop_whose_disk_never_had_the_networks_password(self):
-        """Encrypted by its person, or not at all: it takes its report key, its profile counts as applied, nothing waits."""
+        """Encrypted by its person, or not at all: its profile counts as applied, nothing waits."""
         for lsblk, theirs in (("echo '/dev/vda3 crypto_LUKS'\n", "their-own-words"), ("exit 0\n", "")):
             with self.subTest(theirs or "not encrypted"):
-                fleet = self.fleet_now()
-                self.desk = Desktop(self, clientagent.key(fleet, NAME), clientagent.disk_password(fleet, NAME))
+                self.desk = Desktop(self, clientagent.disk_password(self.fleet_now(), NAME))
+                self.desk.installed(self.script())
                 self.desk.w("bin/lsblk", "#!/bin/bash\n" + lsblk, 0o755)
                 self.desk.w("keys", theirs + "\n")
                 self.minute()
                 self.rotate()
                 self.minute()
                 self.assertEqual(self.desk.answer(), "200")
-                self.assertEqual(self.desk.read("agent/key"), clientagent.key(self.fleet_now(), NAME))
+                self.assertEqual(self.desk.read("agent/key"), clientagent.answers_key(self.fleet_now(), NAME))
                 self.assertEqual(self.desk.read("state/profile.sum").strip(), self.c._client_profile(NAME)[1])
                 self.assertEqual(self.desk.keys(), theirs.split())
                 self.assertEqual(self.c.rotation()["seed_desktops"], [])
+
+    # ---- its signing key: made by the desktop when an enrolment code enrols it -----------------------------------
+    def test_an_enrolment_code_makes_a_new_pair_and_the_one_before_counts_until_then(self):
+        self.minute()
+        self.settled()
+        public, pem = self.desk.public(), os.path.join(self.tmp, "before.pem")
+        self.desk.w(pem, self.desk.read("agent/sign.pem"))
+        script = self.script()
+        one_time = re.search(r"\nkey='([0-9a-f]+) ", script).group(1)
+        self.assertNotIn("PRIVATE", script)
+        self.assertEqual(self.asks(pem, "profile")[0], 200)                   # nothing changes before the new one is there
+        self.desk.installed(script)
+        self.minute()
+        self.settled()
+        self.assertNotEqual(self.desk.public(), public)
+        self.assertEqual(self.asks(pem, "profile")[0], 403)
+        self.assertIn("the desktop %s is enrolled" % NAME, json.dumps(self.c.audit_log(50)) if hasattr(self.c, "audit_log") else
+                      util.read_text(os.path.join(self.c.dir, "audit.jsonl")))
+        kept = json.dumps(self.fleet_now().pins())
+        for private in (one_time, self.desk.read("agent/sign.pem").splitlines()[1]):
+            self.assertNotIn(private, kept)                                      # used up; and the private half never left it
+
+        # the one-time key again, with another pair: used up. The pair that counts, again (its answer went missing): fine
+        def first(which, sign=one_time):
+            return self.sent("first-key", which.encode(), {"X-Kiwi-Client": NAME, "X-Kiwi-Sign": clientagent.first_signature(sign, NAME, which)})
+        self.assertEqual(first(desktop_keys.pair("other")[1])[0], 410)
+        self.assertEqual(first(self.desk.public())[0], 200)
+        self.assertEqual(self.public_kept(), self.desk.public())
+
+    def test_a_one_time_key_that_does_not_count(self):
+        def first(name, public, sign):
+            return self.sent("first-key", public.encode(), {"X-Kiwi-Client": name, "X-Kiwi-Sign": sign})[0]
+        public = desktop_keys.pair("other")[1]
+        good = re.search(r"\nkey='([0-9a-f]+) ", self.script()).group(1)           # (it ends the one of setUp)
+        sign = clientagent.first_signature(good, NAME, public)
+        self.assertEqual(first(NAME, public, clientagent.first_signature("0" * 64, NAME, public)), 410)
+        self.assertEqual(first(NAME, desktop_keys.pair("third")[1], sign), 410)             # signed for another pair
+        self.assertEqual(first("laptop", public, sign), 410)
+        self.assertEqual(first(NAME, "not a key", sign), 400)
+        self.at += 25 * 3600                                                         # a day later
+        self.assertEqual(first(NAME, public, sign), 410)
+        self.at -= 25 * 3600
+        self.assertEqual(self.public_kept(), "")
+        self.minute()                                                                # its code of setUp is over: said, and why
+        self.assertIn("410 this enrolment code is used up", self.desk.answer())
+        self.minute()
+        self.assertIn("no signing key: this computer needs an enrolment code", self.desk.answer())
+        self.assertEqual(first(NAME, public, sign), 200)
+
+    def test_a_new_seed_ends_an_enrolment_that_is_not_through(self):
+        self.rotate()
+        self.minute()
+        self.assertIn("410 ", self.desk.answer())
+        self.desk.installed(self.script())
+        self.minute()
+        self.minute()
+        self.assertEqual(self.desk.answer(), "200")
+        self.assertEqual(self.desk.public(), self.public_kept())
+
+    def test_the_power_cut_at_every_step_of_an_enrolment(self):
+        """The desktop's, the control node's with it now and then: it ends with one pair on both sides, or the one it had."""
+        self.minute()
+        for n in range(1, 80):
+            when, before = " (cut at step %d)" % n, self.desk.public()
+            self.desk.installed(self.script())
+            if n % 2:
+                self.power_cut()                                # (between the code and the first contact)
+            cut = self.minute(cut=n)
+            self.assertIn(self.public_kept(), (before, self.desk.public("sign.next"), self.desk.public()), when)
+            if not cut:
+                break
+            if n % 3 == 0:
+                self.power_cut()
+            self.minute()
+            self.settled(when)
+            self.assertNotEqual(self.desk.public(), before, when)
+        self.assertGreater(n, 6)
+
+    def test_the_power_cut_while_the_enrolment_code_is_put_in_place(self):
+        self.minute()
+        for n in range(1, 10):
+            before = self.desk.public()
+            script = self.script()
+            self.desk.installed(script, cut=n)
+            seen = len(self.desk.read("cut/seen").split())
+            self.minute()
+            self.settled(" (cut at step %d)" % n, code=True)  # with the new pair, or still with the one it had
+            if seen < n:
+                break
+        self.assertGreater(n, 3)
+        self.assertNotEqual(self.desk.public(), before)
+
+    # ---- more than one new password --------------------------------------------------------------------------------
+    def drops(self, what):
+        """The desktop's connection drops: its second report of a minute ("again") or its request for the profile."""
+        curl = self.desk.read("bin/curl") if not hasattr(self, "curl") else self.curl
+        self.curl = curl
+        test = {"again": '[ -n "$KIWI_AGENT_AGAIN" ] && exit 7\n', "profile": 'case "$*" in *api/client/profile*) exit 7 ;; esac\n', "": ""}[what]
+        self.desk.w("bin/curl", curl.replace("#!/bin/bash\n", "#!/bin/bash\n" + test, 1), 0o755)
+
+    def test_a_second_new_password_before_the_desktop_said_it_has_the_first(self):
+        for again in ("rotation", "New LUKS password"):
+            with self.subTest(again):
+                self.drops("")
+                self.minute()
+                self.settled()
+                p0 = self.desk.keys()[0]
+                self.rotate()
+                self.drops("again")
+                self.minute()                                   # it takes P1 and cannot say so
+                p1 = [k for k in self.desk.keys() if k != p0]
+                self.assertEqual(len(p1), 1)
+                self.opens()
+                if again == "rotation":
+                    self.rotate()
+                else:
+                    clientagent.disk_renew(self.fleet_now(), NAME)
+                    self.c.store.sync()
+                self.opens()
+                self.drops("profile")                           # its report gets through, its new profile does not
+                self.minute()
+                self.assertEqual(self.desk.keys(), p1)
+                self.opens()
+                self.power_cut()                                # the control node has no report of it any more
+                self.assertEqual(self.c.desk_luks(NAME), (p1[0], False))
+                self.drops("")
+                self.minute()
+                self.settled()
+
+    def test_a_report_between_the_pins_and_the_new_seed(self):
+        self.minute()
+        save, fired = rotate._save, []
+
+        def saved(fleet, state):
+            save(fleet, state)
+            if not fired and (state.get("seed") or {}).get("done") == []:
+                fired.append(1)
+                self.minute()                                   # the desktop's minute falls between the pins and the new seed
+        with mock.patch.object(rotate, "_save", saved):
+            self.rotate()
+        self.assertTrue(fired)
+        self.opens()
+        self.power_cut()
+        self.opens()
+        self.minute()
+        self.settled()
 
     # ---- one that is off ---------------------------------------------------------------------------------------
     def test_a_desktop_that_was_off_for_a_week_and_two_rotations(self):
@@ -320,6 +519,28 @@ class TestDesktop(StoreBase):
         """(What it changed in the open store since it wrote that to the disk is gone: only those moments differ.)"""
         self.assertGreater(self.all_cuts(power=True), 3)
 
+    def test_the_control_nodes_power_cut_after_the_desktop_took_what_was_there(self):
+        """The rotation killed in the steps up to the store's write to the disk (the pins, the note of the rotation, the old and
+        the new seed, the desktops' next passwords), the desktop's minute (its second report is lost), then the power."""
+        for n in range(1, 8):
+            when = " (cut at step %d)" % n
+            self.drops("")
+            self.minute()
+            self.settled(when)
+            cut = self.rotate(cut=n)
+            self.drops("again")
+            self.minute()
+            self.power_cut()
+            self.opens(when)
+            self.drops("")
+            self.minute()
+            self.assertEqual(self.desk.answer(), "200", when)
+            self.opens(when)
+            self.assertTrue(cut, when)
+            self.rotate()
+            self.opens(when)
+            self.minute()
+
     def test_the_desktops_power_cut_at_every_step_of_its_change(self):
         self.minute()
         for n in range(1, 80):
@@ -341,6 +562,29 @@ class TestDesktop(StoreBase):
 
 class TestMachinesAndTheRest(Base):
     """What else derives from the seed and would be cut off."""
+    def test_a_game_servers_password_keeps_its_value(self):
+        """One generated secret for each server (generate_each): the people who play there have it."""
+        write(os.path.join(self.tmp, "secrets", "seed"), "S" * 32)
+        node = {"modules": ["vpn-client", "games"], "vpn_ip": "10.8.0.25", "vpn-client": {"wireguard_config": "secrets/wg.conf"},
+                "games": {"servers": {"abio": {"game": "abiotic-factor"}, "abio2": {"game": "abiotic-factor"}}}}
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"fig": {"role": "node", "node": node}}})
+        ms, roles = cli.modset(f), rolesmod.discover()
+
+        def loaded():                   # (as `kiwi-server rotate` loads it)
+            fleet = config.Fleet.load(f.path)
+            rolesmod.resolve_settings(roles["node"], fleet.hosts["fig"], ms)
+            return fleet
+
+        def passwords():
+            return dict(loaded().hosts["fig"].module_settings["games"]["server_passwords"])
+        before = passwords()
+        self.assertEqual(len(set(before.values())), 2)
+        self.assertTrue(all(before.values()))
+        with mock.patch.object(rotate, "in_place", lambda *_a, **_k: []):
+            rotate.seed(loaded(), ms, lambda n: 0, say=lambda _x: None)
+        self.assertEqual(passwords(), before)
+        self.assertIn("games.server_passwords", json.dumps(rotate.plan(loaded(), ms=ms)))
+
     def world(self):
         write(os.path.join(self.tmp, "secrets", "seed"), "S" * 32)
         node = {"modules": ["vpn-client", "onion"], "vpn_ip": "10.8.0.25", "vpn-client": {"wireguard_config": "secrets/wg.conf"},

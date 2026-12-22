@@ -12,7 +12,9 @@ who uses an onion address. This page lists each of them with what happens to it.
 |---|---|---|
 | Service secrets with `rotate: restart` | in the machine's files | new with the machine's apply |
 | Service secrets with a command (`rotate: {in, run}`) | in the app's database too | changed there first, then in the files. One that does not work keeps its value |
+| The generated password of an app's admin, with such a command | in the app | changed there while the admin still has it. A password a person gave the admin stays theirs |
 | Service secrets without either | in the app | keep their value; `kiwi-server rotate NETWORK` lists them |
+| Keys that encrypt an app's data or the backups | in the app's settings | keep their value: a new one could not read what is there |
 | A machine's report key | on the machine | new with its apply. Until then its reports are refused and say why. SSH does not depend on it, so the apply always gets there |
 | A desktop's report key | on the desktop | its agent gets the new one in the answer to its next report ([below](#a-desktop)) |
 | A desktop's LUKS password, when the network keeps it | in the disk's LUKS header | its agent gives the disk a new one with the one it has |
@@ -41,7 +43,7 @@ changes. So are the report keys and LUKS passwords that desktops and machines st
 | 3. The old seed is kept as `seed.old`, the new one takes its place in one step | the next call goes on with step 4. Desktops get their new report key already |
 | 4. Every desktop's next LUKS password, all in one step with the new seed's id | the next call goes on with step 5 |
 | 5. The secret store is written to the disk, then the other controllers get it | the machines are applied by the next call |
-| 6. Per machine: passwords changed where they live, the store written, the apply, the store written | the next call goes on with the machines that are left |
+| 6. Per machine: passwords changed where they live, the store written, the apply, the store written | the next call goes on with the machines that are left. Cut between a changed password and the store: the app has the new password and its files the old one, so a database refuses its app, and the page shows the admin's old password, until the next call sets the same value again and applies |
 | 7. After the last machine the old seed is deleted | done |
 
 Steps 1 to 4 happen in the open store, in memory. A power cut before step 5 brings back the store

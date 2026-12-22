@@ -26,6 +26,8 @@ from .util import KiwiError
 
 STATE = "secrets/rotation.json"
 OLD = ".old"
+# generated secrets that encrypt something: a new value makes it unreadable, so these keep theirs
+ENCRYPTS = ("authenticator.app_key", "backup-server.offsite_key", "backup.repo_password", "git.secret_key")
 NEW = ".new"
 
 
@@ -359,7 +361,7 @@ def seed_begin(fleet, ms, why=""):
 
 def in_place(fleet, h, tgt, roles, ms, say=util.say, run=None, keep=lambda: None):
     """This machine's pinned secrets whose module says how they are changed where they live
-    (`rotate: {in, run}`): the new value is set there, then the pin goes and the next apply
+    (`rotate: {in, run}`): the new value ($NEW; the one before is in $OLD) is set there, then the pin goes and the next apply
     brings the files. One that does not work keeps its pin, so nothing breaks; the next run
     tries again (the command sets the same value). `keep` writes the open secret store to the disk: a power cut after it
     brings no old value back beside the new one in the database."""
@@ -381,9 +383,9 @@ def in_place(fleet, h, tgt, roles, ms, say=util.say, run=None, keep=lambda: None
         try:
             for step in steps:          # in order; each sets the same value, so a second run is harmless
                 container = step.get("name") or "%s-%s" % (prefix, step["in"])
-                script = "IFS= read -r NEW; export NEW; exec %s exec -e NEW %s sh -c %s" % (
+                script = "IFS= read -r NEW; IFS= read -r OLD; export NEW OLD; exec %s exec -e NEW -e OLD %s sh -c %s" % (
                     shlex.quote(runtime), shlex.quote(container), shlex.quote(step["run"]))
-                run(tgt, script, (new + "\n").encode())    # on stdin: never on a command line or in sudo's log
+                run(tgt, script, ("%s\n%s\n" % (new, pins[key])).encode())    # on stdin: never on a command line or in sudo's log
         except KiwiError as e:
             say("%s: %s.%s keeps its value (changing it did not work: %s)" % (h.name, module, s.key, str(e)[-160:]))
             continue
@@ -1107,11 +1109,15 @@ def plan(fleet, control_ways=(), ms=None):
             rows.append(("LUKS keys of the machines' data disks", "kept as they are", "not built yet"))
         if any(onion.services_raw(h) for h in fleet.hosts.values()):
             rows.append(("Onion addresses and client keys", "kept as they are", "onion <network> SERVICE.MACHINE --new-address"))
-        admin = [x for x in stay if x.endswith(".admin_password")]
-        rest = [x for x in stay if x not in admin]
+        admin = [x for x in stay if x.endswith((".admin_password", ".studio_password"))]
+        data = [x for x in stay if x in ENCRYPTS]
+        rest = [x for x in stay if x not in admin + data]
         if admin:
             rows.append(("Admin logins of the apps (%d)" % len(admin), "kept as they are",
                          "yours: change the password in the app itself (%s)" % ", ".join(a.split(".")[0] for a in admin)))
+        if data:
+            rows.append(("Keys that encrypt an app's data or backups (%d)" % len(data), "kept as they are",
+                         "a new one could not read what is there: %s" % ", ".join(data)))
         if rest:
             rows.append(("Other generated secrets (%d kinds)" % len(rest), "kept as they are",
                          "not built yet: %s" % ", ".join(rest)))

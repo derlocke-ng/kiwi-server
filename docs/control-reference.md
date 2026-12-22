@@ -748,8 +748,11 @@ rotation is under way.
    the DNS server (Pi-hole) and of the VPN server, Paperless's session key, sftp and
    downloader passwords). Those containers restart; some ask you to log in
    again. A password that an app keeps itself is changed there first
-   when its module knows how (the databases of Immich, Paperless and Nextcloud so far);
-   the others keep their value (`secrets/pins.json`) until their module can.
+   when its module knows how: the databases of Immich, Paperless, Nextcloud and Firefox
+   Sync, and the admin's password in Nextcloud, Immich, Paperless and BTCPay, unless you
+   gave that admin a password of your own in the app. The others keep their value
+   (`secrets/pins.json`): change the admin passwords of OpenCloud, Portainer and
+   Unsloth Studio in the app. So do the keys that encrypt an app's data or the backups.
    Desktops take a new report key and, where the network keeps it, a new LUKS
    password while they are on; one that is off takes them when it is back, and
    the page names it until then. The LUKS keys of the machines' data disks and
@@ -791,7 +794,7 @@ kiwi-server rotate ~/kiwi/fleet.yaml wireguard sorbet --switch  # sorbet takes i
 ```
 
 How the CA and the WireGuard keys are rotated: [design/rotate-ca-vpn.md](design/rotate-ca-vpn.md).
-Not built yet: new database and admin passwords for the apps, new WireGuard
+Not built yet: new WireGuard
 keys for the machines themselves, new LUKS keys for the data disks, the passwords
 of the machines' backups and the key of the copy at another place (a lost
 controller or a stolen backup server can still read those backups). An SSH key

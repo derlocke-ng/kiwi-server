@@ -21915,7 +21915,8 @@ class TestRotate(Base):
         ran, said, fails = [], [], [True]
 
         def run(tgt, script, data=None):
-            ran.append((tgt, script, data))
+            if "ALTER USER" in script:                  # (the databases' only)
+                ran.append((tgt, script, data))
             if fails[0]:
                 raise KiwiError("the container is not running")
 
@@ -21929,11 +21930,12 @@ class TestRotate(Base):
         fails[0] = False
         self.rotate.seed(f, self.ms, lambda n: 0, say=said.append, before=before)      # the next rotation tries again
         tgt, script, data = ran[-1]
-        new = data.decode().strip()
+        new, before_it = data.decode().split()
+        self.assertEqual(before_it, old)                                       # (a command may look whether it still counts)
         self.assertRegex(new, r"^[A-Za-z0-9]{32}$")
         self.assertNotEqual(new, old)
         self.assertNotIn(new, script)                                          # on stdin, not on a command line
-        self.assertIn("podman exec -e NEW kn-immich-db sh -c", script)
+        self.assertIn("podman exec -e NEW -e OLD kn-immich-db sh -c", script)
         self.assertIn("ALTER USER immich", script)
         pins = json.loads(util.read_text(os.path.join(self.tmp, "secrets", "pins.json")))
         self.assertNotIn("sh3.kiwi/immich/db_password", pins)
@@ -21948,11 +21950,11 @@ class TestRotate(Base):
         self.rotate.seed(f, self.ms, lambda n: 0, say=lambda _x: None,
                          before=lambda n: self.rotate.in_place(f, f.hosts[n], "core@" + n, self.roles, self.ms, lambda _x: None,
                                                                lambda tgt, script, data=None: ran.append((tgt, script))))
-        mine = [script for tgt, script in ran if tgt == "core@sh3"]
+        mine = [script for tgt, script in ran if tgt == "core@sh3" and ("dbpassword" in script or "ALTER USER" in script)]
         self.assertEqual(len(mine), 2)                                         # Nextcloud's database password: two places
-        self.assertIn("exec -e NEW nextcloud-aio-nextcloud sh -c", mine[0])   # a container with a name of its own
+        self.assertIn("exec -e NEW -e OLD nextcloud-aio-nextcloud sh -c", mine[0])   # a container with a name of its own
         self.assertIn("config:system:set dbpassword", mine[0])
-        self.assertIn("exec -e NEW nextcloud-aio-database sh -c", mine[1])
+        self.assertIn("exec -e NEW -e OLD nextcloud-aio-database sh -c", mine[1])
         self.assertIn("ALTER USER oc_nextcloud", mine[1])
         self.assertNotIn("sh3.kiwi/cloud/database_password", config.Fleet.load(f.path).pins())
 

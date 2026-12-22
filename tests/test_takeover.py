@@ -987,7 +987,18 @@ class TestTheDrill(unittest.TestCase):
         self.mod = importlib.util.module_from_spec(at)
         at.loader.exec_module(self.mod)
         self.says = {"papaya": self.word(charge.ACTING, 0, "papaya", True), "quince": self.word(charge.SPARE, 0, "papaya", False)}
-        self.done, self.taken, self.opened = [], [], []
+        self.done, self.taken, self.opened, self.late = [], [], [], []
+
+    def machine(self, name):
+        """What the drill reads on a machine over SSH: its clock (papaya's is an hour ahead), its records of its jobs."""
+        def run(script, timeout=300):
+            if script.startswith("date"):
+                return 0, "%d" % (time.time() + 3600 * (name == "papaya"))
+            before = {"id": "a1", "action": "backup", "state": "ok", "started": time.time() + 3600 - 900}
+            jobs = [before] + self.late if name == "papaya" else [{"id": "b1", "action": "apply", "state": "ok", "started": time.time()},
+                                                                  {"id": "b2", "action": "status", "state": "waiting", "started": None}]
+            return 0, "a note of ssh's\n" + "".join(json.dumps(j) + "\n\n" for j in jobs) + "end"
+        return mock.Mock(run=run, out=lambda script, timeout=300: run(script)[1], host=mock.Mock(role_settings={"docker_dir": "/srv"}))
 
     @staticmethod
     def word(role, number, name, acts):
@@ -996,12 +1007,13 @@ class TestTheDrill(unittest.TestCase):
     def over(self, acts=True):
         self.says.update(quince=self.word(charge.ACTING, 1, "quince", acts), papaya=self.word(charge.SPARE, 1, "quince", False))
 
-    def drill(self, take, lost=False, refuses=True, **how):
+    def drill(self, take, lost=False, refuses=True, fed=True, **how):
         mod, test = self.mod, self
 
         def kiwi(*args, **_k):
             test.done.append(args)
-            state = {"machine": "quince", "sent": time.time() - 20}         # (as Control.spare_state says it)
+            now = "papaya" if test.says["papaya"]["role"] == charge.SPARE else "quince"
+            state = {"machine": now, "sent": time.time() - 20 if fed or now == "quince" else 0}         # (as Control.spare_state says it)
             state["level"], state["words"] = spare.said(state)
             note = ":: the control node answers at 10.8.0.40: its name does not lead there"
             return (0, [json.dumps(state), note]) if args[1] == "spare" else (1 if lost else 0, [])
@@ -1014,7 +1026,8 @@ class TestTheDrill(unittest.TestCase):
             test.opened.append((method, path, body))
             test.over()                     # (it asks the others once its data is open)
             return 200, {"open": True}
-        d = mod.Drill("/x/fleet.yaml", "papaya", "quince", ["gate"], "pw", {"urls": ["https://control.kiwi"], "papaya": [], "quince": []})
+        d = mod.Drill("/x/fleet.yaml", "papaya", "quince", ["gate"], "pw", {"urls": ["https://control.kiwi"], "papaya": [], "quince": []},
+                      {n: self.machine(n) for n in ("papaya", "quince")})
         d.ask = lambda n: self.says.get(n)
         d.refuses = lambda n: refuses and self.says[n]["role"] == charge.SPARE
         with mock.patch.object(mod, "kiwi", kiwi), mock.patch.object(mod, "say"), mock.patch.object(mod.Drill, "take", takes), \
@@ -1034,6 +1047,19 @@ class TestTheDrill(unittest.TestCase):
         self.assertEqual(self.drill(lambda n: self.over() or self.ends(), lost=True), 2)
         self.setUp()
         self.assertEqual(self.drill(lambda n: self.over() or self.ends(), refuses=False), 1)
+        self.setUp()
+        self.assertEqual(self.drill(lambda n: self.over() or self.ends(), fed=False), 1)
+
+    def test_a_job_that_the_old_one_started_afterwards_is_seen(self):
+        for late, wrong in (({"id": "a2", "action": "backup", "state": "ok", "started": time.time() + 3600 + 60}, 1),
+                            ({"id": "a2", "action": "backup", "state": "waiting", "started": None}, 0), ({"id": "b1", "started": 5}, 1)):
+            self.setUp()
+            self.late = [late]
+            self.assertEqual(self.drill(lambda n: self.over() or self.ends()), wrong, late)
+        self.setUp()
+        gone = mock.Mock(run=lambda *a: (255, "no route to host"), out=lambda *a: "no route to host")
+        with mock.patch.object(self, "machine", lambda name: gone):         # a machine that cannot be read proves nothing
+            self.assertEqual(self.drill(lambda n: self.over() or self.ends()), 1)
 
     def test_a_replaced_one_that_still_answers_is_seen(self):
         d = self.mod.Drill("/x/fleet.yaml", "papaya", "quince", [], "pw", {"urls": ["https://control.kiwi"], "papaya": ["10.8.0.30"]})

@@ -15,10 +15,11 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
+import desktop_keys  # noqa: E402
 from kiwiserver import clientagent, machtable, ui  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
-KEY = "a-client-key-of-the-test"
+KEY = "clientdeskkey" + "x" * 19        # what the network below makes for it (Fleet.derive_secret): its profile names it
 CA = "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n"
 CONF_A = ("[Interface]\nPrivateKey = x\nAddress = 10.10.0.40/24\nDNS = 10.10.0.1\n[Peer]\nPublicKey = y\nPresharedKey = z\n"
           "AllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\nEndpoint = 203.0.113.10:51820\n")
@@ -488,6 +489,7 @@ class Harness(unittest.TestCase):
             os.makedirs(os.path.join(self.t, d))
         self.w("agent/conf", "URL=https://control.home\nNAME=desk\n")
         self.w("agent/key", KEY, 0o600)
+        self.w("agent/sign.pem", desktop_keys.pair()[0], 0o600)
         self.w("agent/salt", "s\n")
         self.w("agent/ca.pem", CA)
         self.w("agent/facts.sh", "echo os Test\n")

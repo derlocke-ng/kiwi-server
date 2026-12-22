@@ -9456,6 +9456,7 @@ class Window(Adw.ApplicationWindow):
         for label, tip, then, style in (
                 ("Check now", "A status check of the ticked machines", self.poll, None),
                 ("Preview", "Shows what Apply would change on the ticked machines. Changes nothing.", self.preview_ticked, None),
+                ("Reboot", "The ticked machines restart one after the other", self.reboot_ticked, None),
                 ("Apply", "Sets the ticked machines up the way the settings say now", self.apply_ticked, None)):
             b = Gtk.Button(label=label, tooltip_text=tip, css_classes=[style] if style else [])
             b.connect("clicked", lambda _b, then=then: then())
@@ -10341,7 +10342,7 @@ class Window(Adw.ApplicationWindow):
         said = [x for x in ("%d machine%s" % (n, "" if n == 1 else "s") if n else "",
                             "%d desktop%s" % (d, "" if d == 1 else "s") if d else "") if x]
         self.m_bar_label.set_label(" and ".join(said) + " ticked:" if said else
-                                   "Tick machines to check, preview or apply several at once, desktops to update them:")
+                                   "Tick machines to check, preview, reboot or apply several at once, desktops to update them:")
         self.m_bar_label.set_css_classes(["heading"] if said else ["dim-label"])
         for b in self.m_bar_buttons:
             b.set_sensitive(bool(n))
@@ -10375,6 +10376,12 @@ class Window(Adw.ApplicationWindow):
         dlg.connect("response", lambda _d, r: r == "update" and self.spawn(
             ["apply", self.doc.path, "--update", "--careful", "--reboot"] + names, "Updating %s…" % ", ".join(names)))
         dlg.present(self)
+
+    def reboot_ticked(self):
+        """The ticked machines restarted one after the other (power.several's question), on the control node where there is one."""
+        names = sorted(self.ticked)
+        if names and self.ensure_saved():
+            self.power_ask(names, "restart", "Reboot")
 
     def apply_ticked(self):
         names = sorted(self.ticked)
@@ -11370,7 +11377,7 @@ class Window(Adw.ApplicationWindow):
                                             "%s backs up to %s from now on…" % (host, rest.split(":")[0])),
             "prune": lambda: self.spawn(["prune", path, host], "Pruning %s…" % host),
             "ticked": lambda: {"status": self.poll, "plan": self.preview_ticked, "apply": self.apply_ticked,
-                               "update": self.update_ticked,
+                               "update": self.update_ticked, "reboot": self.reboot_ticked,
                                "desk-update": lambda: self.desk_order(sorted(self.ticked_desks), "update"),
                                "desk-restart": lambda: self.desk_order(sorted(self.ticked_desks), "restart"),
                                "desk-profile": lambda: self.desk_order(sorted(self.ticked_desks), "profile")}[rest]()}
@@ -12351,8 +12358,12 @@ class Window(Adw.ApplicationWindow):
         dlg.present(self)
 
     def power_ask(self, name, act, label):
+        """`name`: a machine, or several to restart one after the other."""
+        names = [name] if isinstance(name, str) else list(name)
+        what = names[0] if len(names) == 1 else "%d machines" % len(names)
+
         def work():
-            rc, out, err = run_cli(self.cli, ["power", self.doc.path, name, act, "--porcelain"])
+            rc, out, err = run_cli(self.cli, ["power", self.doc.path] + names + [act, "--porcelain"])
             try:
                 words = json.loads(out)["what"] if rc == 0 else None
             except (ValueError, KeyError):
@@ -12363,13 +12374,14 @@ class Window(Adw.ApplicationWindow):
             if words is None:
                 self.alert("Not possible", (err or "no answer").strip().replace("error: ", ""))
                 return False
-            dlg = Adw.AlertDialog(heading="%s %s?" % (label, name), body=" ".join(words))
+            dlg = Adw.AlertDialog(heading="%s %s?" % (label, what), body=" ".join(words))
             dlg.add_response("cancel", "Cancel")
             dlg.add_response("go", label)
             dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
             dlg.set_close_response("cancel")
             dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
-                ["power", self.doc.path, name, act, "--yes"], "%s %s…" % ("Rebooting" if act == "restart" else "Powering off", name)))
+                ["power", self.doc.path] + names + [act, "--yes"],
+                "%s %s…" % ("Rebooting" if act == "restart" else "Powering off", ", ".join(names))))
             dlg.present(self)
             return False
         threading.Thread(target=work, daemon=True).start()

@@ -86,7 +86,7 @@ class AuditWordsTest(unittest.TestCase):
             self.assertLessEqual(len(w["line"]), 60, (at, w))
             self.assertNotRegex(w["title"] + w["line"], r"[{}…]|\bitself\b.*\bby itself\b", (at, w))
             words = [x for x in re.sub(r"\bxx\b|\bpapaya\b", "", w["title"]).split() if not re.fullmatch(r"[\d.%]+", x)]
-            self.assertLessEqual(len(words), 4, (at, w))
+            self.assertLessEqual(len(words), 3, (at, w))
         self.assertEqual(without, [])
 
     def test_a_device_that_asks_to_join(self):

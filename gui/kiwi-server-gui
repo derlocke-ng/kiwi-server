@@ -10680,7 +10680,7 @@ class Window(Adw.ApplicationWindow):
                 b.set_title(h)
                 parts.append(b)
         if len(parts) == 1 and self.doc.hosts():
-            parts.append(caption("No machine is backed up yet: a machine backs up when it has the app Backup client "
+            parts.append(caption("No backups yet: a machine backs up when it has the app Backup client "
                                  "and another one has the app Backup server." if self.live else "Asking the machines…"))
             parts[-1].set_wrap(True)
             parts[-1].set_ellipsize(0)
@@ -11999,7 +11999,8 @@ class Window(Adw.ApplicationWindow):
         picture = self.picture()
         if picture:
             linked = Adw.PreferencesGroup(title="Network map", description="Every machine holds a link to the master. "
-                                          "A green line: the machine answers; a grey, broken one: it does not. Dashed: over "
+                                          "A green line: the machine answers; a grey, broken one: it does not, or is not "
+                                          "installed. Dashed: over "
                                           "the Internet, from another site. Violet dots: what a linked network may reach here; "
                                           "in violet below it, what it opens to you. Point at one to see its lines.")
             linked.add(Gtk.Frame(child=picture, css_classes=["card", "ks-picture"]))

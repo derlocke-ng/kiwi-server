@@ -815,7 +815,7 @@ nodes, then your phone{% endif %}.</p>{% endif %}{% endblock %}""",
 did not take it off ({{ x.said }}).{{ info("It is tried again by itself, later each time; each master ends it by itself as well.") }}</small></span>
 <span class="ra"><a class="btn" href="/devices">Devices</a></span></div>{% endfor %}
 {% for s in silent %}<div class="row"><span class="dot bad"></span><span class="rt">{{ s.label }}<small>It does not answer at {{ s.site }}, for {{ age(now - s.since) }}.
-{{- info("Its machine answers and may say that everything runs: the service itself was asked for a page and gave none. Apply again on the machine's page sets it up again; its Logs are under Details there.") }}</small></span>
+{{- info("The service gave no page; its machine may still say that everything runs. Apply sets it up again; its Logs are under Details.") }}</small></span>
 <span class="ra"><a class="btn" href="/hosts/{{ s.host }}">Open {{ s.host }}</a></span></div>{% endfor %}
 {% for e in emergencies or [] %}<div class="row"><span class="dot bad"></span><span class="rt">Incident<small>{{ e.text }}</small>
 <small>{% if e.by %}No more notifications.{% else %}Notifications go out on every channel that is set, and again every 15 minutes until someone acknowledges it.{% endif %}</small></span>
@@ -850,7 +850,7 @@ did not take it off ({{ x.said }}).{{ info("It is tried again by itself, later e
 {% for m in fresh %}{{ step(m, tok) }}{% endfor %}{% endif %}
 
 {% if wide %}<h2>Network map</h2><div class="card pic"><div class="wide">{{ wide }}</div><div class="narrow">{{ narrow }}</div>
-<p class="muted small" style="margin:10px 0 0">Every machine holds a link to the master. A green line: the machine answers; a grey, broken one: it does not. Dashed: over the Internet, from another site. Violet dots: what a linked network may reach here; in violet below it, what it opens to you. Point at a machine or a network to see its lines.</p></div>{% endif %}
+<p class="muted small" style="margin:10px 0 0">Every machine holds a link to the master. A green line: the machine answers; a grey, broken one: it does not, or is not installed. Dashed: over the Internet, from another site. Violet dots: what a linked network may reach here; in violet below it, what it opens to you. Point at a machine or a network to see its lines.</p></div>{% endif %}
 <h2>Shortcuts</h2><div class="list">
 <a class="row" href="/machines"><span class="rt">Machines<small>The state of each, add one, update the network</small></span></a>
 <a class="row" href="/services"><span class="rt">Services<small>Open what runs on them, with its logins</small></span></a>
@@ -2665,9 +2665,10 @@ def picture_layout(machines, devices=0, per_row=4, linked=()):
         return None, []
     master = masters[0]
     seen = lambda m: "new" if not m.get("seen") and machtable.state(m) == "new" else m["state"]     # noqa: E731  (never installed: not down)
-    cap = lambda m: ", ".join(tags(m["modules"])[:2]) or ("master" if m["role"] == "master" else "node")   # noqa: E731
-    mcap = "master" + (" · %d %s on its VPN" % (devices, "device" if devices == 1 else "devices") if devices else "")
-    standbys = [dict(name=m["name"], state=seen(m), cap=picmod.standby_cap(master["name"]))
+    cap = lambda m: "not installed" if seen(m) == "new" else ", ".join(tags(m["modules"])[:2]) or ("master" if m["role"] == "master" else "node")   # noqa: E731,E501
+    mcap = "not installed" if seen(master) == "new" else \
+        "master" + (" · %d %s on its VPN" % (devices, "device" if devices == 1 else "devices") if devices else "")
+    standbys = [dict(name=m["name"], state=seen(m), cap="not installed" if seen(m) == "new" else picmod.standby_cap(master["name"]))
                 for m in machines if m.get("standby_of") == master["name"]]
     said = (master.get("facts") or {}).get("opened") or {}        # what each opens to us, as its DNS told the master
     masters_of = (master.get("facts") or {}).get("partner_masters") or {}

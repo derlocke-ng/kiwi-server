@@ -26354,7 +26354,8 @@ class TestRecovery(Base):
         units.start()
         self.addCleanup(units.stop)
 
-    def network(self, **change):
+    def network(self, installed=True, **change):
+        """`installed`: every machine had its first apply."""
         node = {"vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}
         d = self.base_defaults(network={"dhcp": False, "gateway": "192.168.2.1", "dns": ["9.9.9.9"]})
         hosts = {
@@ -26368,10 +26369,15 @@ class TestRecovery(Base):
             "quince": {"network": {"dhcp": True}, "role": "node", "node": dict(node, modules=["vpn-client", "reverse-proxy", "vault"])}}
         for name, block in change.items():
             hosts[name] = block
-        return self.fleet({"defaults": d, "hosts": hosts})
+        f = self.fleet({"defaults": d, "hosts": hosts})
+        if installed:
+            cli.record_applied(f, *f.hosts)
+        else:
+            cli.change_state(f, lambda state: state.pop("applied", None))
+        return f
 
     def report(self, f, status=None, now=None):
-        rep = recovery.report(f, self.roles, self.ms, status, "fleet.yaml", now=now)
+        rep = recovery.report(f, self.roles, self.ms, status, "fleet.yaml", now=now, new=cli.not_installed(f, status))
         return rep, {c["id"]: c for c in rep["checks"]}
 
     def test_with_two_masters_the_control_node_has_a_place_on_each(self):
@@ -26884,7 +26890,7 @@ class TestRecovery(Base):
         net = self.network()
         pap = net.raw["hosts"]["papaya"]
         bad = dict(pap["node"], vault=dict(pap["node"].get("vault") or {}, from_a_later_release=1))
-        f = self.network(papaya=dict(pap, node=bad))
+        f = self.network(papaya=dict(pap, node=bad), installed=False)
 
         def apply(*more):
             out, err = io.StringIO(), io.StringIO()
@@ -27130,12 +27136,13 @@ class TestRecovery(Base):
         rep, checks = self.report(f)
         oks = [c["ok"] for c in rep["checks"]]
         self.assertEqual(oks, sorted(oks, key=lambda o: {False: 0, None: 1, True: 2}[o]))      # gaps first
-        self.assertIs(checks["copy"]["ok"], False)                  # never made
+        self.assertIsNone(checks["copy"]["ok"])                     # none noted here
+        self.assertIs(self.report(self.network(installed=False))[1]["copy"]["ok"], False)        # never made
         self.assertEqual([d["do"] for d in checks["copy"]["do"]], ["backup-now", "backup-file"])     # buttons, no command
         self.assertIs(checks["data:quince"]["ok"], False)           # data, no backup
         self.assertIn("vault", checks["data:quince"]["text"])
         self.assertIs(checks["data:lychee"]["ok"], False)           # the ring keys are data too
-        self.assertIsNone(checks["data:papaya"]["ok"])              # set to back up, not set up yet
+        self.assertIs(checks["data:papaya"]["ok"], True)            # set to back up every night
         self.assertNotIn("data:sorbet", checks)                     # tor's state is made anew; the VPN state the fleet keeps
         self.assertIs(checks["keys"]["ok"], False)                  # no store, no recovery key
         self.assertIsNone(checks["recovery-key"]["ok"])
@@ -27311,7 +27318,7 @@ class TestRecovery(Base):
         # no third machine on site: nothing to set up, so no gap (a first network said "2 gaps"; the lab, 16 Dec 2026)
         self.assertIsNone(checks["unlock:papaya"]["ok"])
         self.assertIn("If lychee is lost, papaya waits for its LUKS password", checks["unlock:papaya"]["text"])
-        self.assertIn("One more machine on site", checks["unlock:papaya"]["fix"])
+        self.assertIn("One more encrypted machine on site", checks["unlock:papaya"]["fix"])
         far = {"network": {"address": "192.168.2.31/24", "site": "friend"}, "role": "node",
                "node": {"vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}, "modules": ["vpn-client", "reverse-proxy"]}}
         self.assertIsNone(self.report(self.network(quince=far))[1]["unlock:papaya"]["ok"])      # (one at another place is not at home)
@@ -27403,11 +27410,8 @@ class TestRecovery(Base):
     def test_the_master_its_vpn_state_its_reinstall_and_a_master_in_memory(self):
         f = self.network()
         _r, checks = self.report(f)
-        self.assertIsNone(checks["master-vpn:sorbet"]["ok"])        # not set up yet
         self.assertIs(checks["master-install:sorbet"]["ok"], True)
         self.assertIn("at netcup", checks["master-install:sorbet"]["text"])
-        cli.record_applied(f, "sorbet")
-        _r, checks = self.report(f)
         self.assertIs(checks["master-vpn:sorbet"]["ok"], False)
         self.assertEqual(checks["master-vpn:sorbet"]["do"], [{"label": "Apply", "do": "apply:sorbet"}])
         write(f.resolve_path("secrets/wg-easy/sorbet.json"), '{"server": {"privateKey": "K"}}')
@@ -27493,6 +27497,25 @@ class TestRecovery(Base):
         recovery.record_copy(f, ["lychee"])
         rep, _c = self.report(f)
         self.assertIn("restore --ssh core@192.168.2.61", next(k for k in rep["cases"] if k["id"] == "network")["how"][0]["command"])
+
+    def test_a_machine_that_is_not_installed_yet_is_no_gap(self):
+        """Nothing is lost with it, and nothing of it is proven: one line names the machines, and what the others need
+        of them is said as it is now."""
+        f = self.network(installed=False)
+        _r, checks = self.report(f)
+        self.assertEqual([k for k in checks if ":" in k], [])               # no check of a machine
+        self.assertEqual((checks["new"]["ok"], checks["new"]["title"]), (None, "Not installed yet"))
+        for n in ("papaya", "lychee", "quince", "sorbet"):
+            self.assertIn(n, checks["new"]["text"])
+        cli.record_applied(f, "sorbet", "papaya")                           # (lychee runs the Tang server of papaya)
+        rep, checks = self.report(f)
+        self.assertEqual({k.split(":")[1] for k in checks if ":" in k} - {"sorbet", "papaya"}, set())
+        self.assertEqual(checks["unlock:papaya"]["line"], "Automatic once lychee is installed")
+        rows = {r["name"]: r for r in unlock.picture(f, self.roles, self.ms, new=cli.not_installed(f))}
+        self.assertEqual((rows["lychee"]["line"], rows["papaya"]["line"]), ("Not installed yet", "Manual until lychee is installed"))
+        self.assertFalse(rows["lychee"].get("serves"))
+        # it answered a status check: it is there, whoever applied it
+        self.assertEqual(cli.not_installed(f, {"hosts": [{"host": "quince", "ok": True}, {"host": "lychee", "ok": False}]}), ["lychee"])
 
     def test_the_command_says_it_short_and_as_json(self):
         f = self.network()

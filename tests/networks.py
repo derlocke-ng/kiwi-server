@@ -3,6 +3,7 @@ its own on 127.0.0.1:
 
     first_run()     a network just made on the first-run page: a master and a machine on site, neither installed
     media_made()    the same, and the machine's install media are made: it waits to be started from them
+    master_only()   the same, and the master is installed (it does not answer: its name resolves nowhere)
     full()          the made-up network of the drills (madeup.py): every kind of machine, problem, app and device
 
     with networks.first_run() as net:
@@ -28,6 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [p for p in (os.path.join(HERE, "drills"), HERE, os.path.join(HERE, "..", "lib")) if p not in sys.path]
 import madeup                                                                                               # noqa: E402
 import test_kiwiserver as base                                                                              # noqa: E402
+from kiwiserver import cli, config                                                                          # noqa: E402
 
 STAND_IN = r'''import json, sys
 sys.path.insert(0, %(here)r)
@@ -120,7 +122,7 @@ def _case(cls, name):
 
 
 @contextlib.contextmanager
-def first_run(media=False):
+def first_run(media=False, installed=()):
     with _case(base.TestFirstRunPage, "test_the_machines_are_set_up_from_the_page") as case:
         case.FORM = dict(case.FORM, **{"master_name": "sorbet", "nodes.0.name": "papaya"})      # (else picked at random)
         cookie, csrf = case.made()
@@ -131,12 +133,19 @@ def first_run(media=False):
             with open(os.path.join(folder, name + ".iso"), "w") as fh:
                 fh.write("install media")
             case.c.fleet_info(fresh=True)
+        if installed:
+            cli.record_applied(config.Fleet.load(case.c.fleet_path), *installed)
+            case.c.fleet_info(fresh=True)
         case.c.refresh_status()
         yield Network(case.url, cookie, case.c, csrf)
 
 
 def media_made():
     return first_run(media=True)
+
+
+def master_only():
+    return first_run(installed=("sorbet",))
 
 
 @contextlib.contextmanager

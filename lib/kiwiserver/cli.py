@@ -2829,6 +2829,14 @@ def starter_host(fleet):
     return next((h.name for h in fleet.hosts.values() if "control" in (h.modules or [])), None)
 
 
+def not_installed(fleet, status=None):
+    """The machines of a network that were never set up: no apply on record, and no answer in the last status check
+    (`status --porcelain`), where there is one. Nothing is wrong with them, and nothing is known of them."""
+    done = set(fleet_state(fleet).get("applied") or {})
+    done |= {o.get("host") for o in (status or {}).get("hosts") or [] if isinstance(o, dict) and (o.get("ok") or o.get("locked"))}
+    return sorted(n for n in fleet.hosts if n not in done)
+
+
 def next_step(fleet, roles, host, errors, out):
     """(phase, what to do next) for a machine, from what this computer knows: the fleet file
     and the output. `status` knows whether it runs; the app combines the two."""
@@ -10347,7 +10355,7 @@ def cmd_unlock(args):
             return main(["apply", args.fleet] + anew)
         return
     if not args.host:                   # who opens whom (docs/design/unlock.md)
-        rows = unlock.picture(fleet, roles, ms)
+        rows = unlock.picture(fleet, roles, ms, new=not_installed(fleet))
         if args.porcelain:
             print(json.dumps({"machines": rows, "summary": list(unlock.summary(rows))}, indent=2))
         else:

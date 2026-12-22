@@ -1886,10 +1886,11 @@ def _password_on_record(host):
         return False
 
 
-def picture(fleet, roles, ms):
+def picture(fleet, roles, ms, new=()):
     """Who opens whom, one row per machine: {name, way, threshold, rings: [{ring, server, path}],
     openers, needs, power_cut}. The same rows for the CLI, the page and the apps. Reads the
-    fleet only; asks no machine."""
+    fleet only; asks no machine. `new`: the machines never installed (cli.not_installed): `new` in their row, and nothing
+    said of a disk that is not there yet."""
     from . import recovery as recmod, rings as ringsmod, roles as rolesmod
     hosts = {h.name: h for h in fleet.hosts.values() if h.role in roles}
 
@@ -1910,13 +1911,13 @@ def picture(fleet, roles, ms):
             raise KiwiError("not resolved")
     servers = ring_servers(fleet, known)
     control = next((h for h in hosts.values() if "control" in (h.modules or [])), None)
-    up, stuck = recmod.start_alone(fleet, hosts, servers)
-    first = recmod.passwords(fleet, hosts, servers, stuck) if stuck else []
+    up, stuck = recmod.start_alone(fleet, hosts, servers, off=new)
+    first = recmod.passwords(fleet, hosts, servers, stuck, off=new) if stuck else []
     helpers = sorted({s[0].name for s in servers.values() if not isinstance(s[0], OperatorRing)}
                      | ({control.name} if control else set()))
     needs = {}
     for m in helpers:
-        for lost in recmod.start_alone(fleet, hosts, servers, off=(m,))[1]:
+        for lost in recmod.start_alone(fleet, hosts, servers, off=(m, *new))[1]:
             if lost != m:
                 needs.setdefault(lost, []).append(m)
     rows = []
@@ -2004,6 +2005,18 @@ def picture(fleet, roles, ms):
         if r["name"] in stuck:
             r["first"] = first          # a person unlocks those after a power cut, and this one follows
         r["attention"] = r["power_cut"] == "waits" and not r.get("first")
+        if r["name"] in new:
+            r.update(new=True, line="Not installed yet", more="", attention=False, power_cut="", needs=[], can_window=False)
+            for key in ("could", "first", "serves", "sends"):
+                r.pop(key, None)
+            continue
+        for x in (r.get("serves") or []) + [y for y in [r.get("sends")] if y]:
+            x["unlocks"] = [n for n in x["unlocks"] if n not in new]
+        if not (r.get("sends") or {}).get("unlocks"):
+            r.pop("sends", None)
+        by = [x["server"] for x in r["rings"] if x["server"]] or ([r["refill"]] if r["by_control"] else [])
+        if by and r["auto"] and all(n in new for n in by):          # (the machine that will unlock it is not there yet)
+            r["line"], r["more"] = "Manual until %s is installed" % _either(list(dict.fromkeys(by))), ""
     return rows
 
 
@@ -2047,7 +2060,10 @@ def more(r):
 
 def restart_words(rows):
     """What a restart of every machine at once does, as a row's (line, info); summary() is the sentence of it."""
-    first = next((r["first"] for r in rows if r.get("first")), [])
+    there = [r for r in rows if not r.get("new")]
+    if rows and not there:
+        return "No machine is installed yet", ""
+    first = [n for n in next((r["first"] for r in rows if r.get("first")), []) if n in [r["name"] for r in there]]
     wait = [r["name"] for r in rows if r.get("power_cut") in ("waits", "you") or r["name"] in first]
     follow = [r["name"] for r in rows if r.get("first") and r["name"] not in first] if first else []
     wait = [n for n in wait if n not in follow]
@@ -2072,9 +2088,12 @@ def restart_words(rows):
 def summary(rows):
     """(state, sentence): what a restart of every machine at once does (a power cut), for the whole network. Green only
     when everything comes back by itself: `bad` when a machine that should unlock by itself cannot, `warn` when one waits
-    for a person by its settings or starts empty in memory (the owner, 12 Dec 2026)."""
+    for a person by its settings or starts empty in memory (the owner, 12 Dec 2026), `new` when none is installed yet."""
     def names(xs):
         return _either(xs, "and"), "s" if len(xs) == 1 else ""
+    if rows and all(r.get("new") for r in rows):
+        return "new", "No machine is installed yet."
+    rows = [r for r in rows if not r.get("new")]
     first = next((r["first"] for r in rows if r.get("first")), [])
     follow = [r["name"] for r in rows if r.get("first") and r["name"] not in first]
     if not follow:              # (nobody comes up after them: each is said as it is)

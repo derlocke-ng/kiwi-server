@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -17,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import networks                                                                                             # noqa: E402
 import test_kiwiserver as base                                                                              # noqa: E402
 import test_ui                                                                                              # noqa: E402
+from kiwiserver import ui                                                                                   # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 READ = ("title", "label", "sub", "line", "desc", "text", "said", "error", "info", "tip")         # what a person reads of a place
@@ -59,7 +61,34 @@ def wrong(key, text, act=False):
             return "names a setting's key: %s" % word
     if RAW.search(text):
         return "a program's error"
+    if key == "info" and len(text) > ui.TEXT_LIMITS["info"]:
+        return "longer than an ⓘ, %d" % len(text)
     return ""
+
+
+JUDGED = re.compile(r"\b(?:waits? for (?:a person|its LUKS|unlock)|manual|not encrypted|no backup|not backed up|none:|depends on|unreachable|"
+                    r"critical|lost|locked|unlock(?:s|ed)?|encrypted|met|gap|reinstall|rebuild)\b", re.I)
+
+
+def of_new(x, new, where, out):
+    """What a place says of a machine that was never installed, as if it were there: a judgement of its disk, its backup or its
+    state in the words beside its name, or a warning's colour: (where, why, text). Its row may say that it is not installed."""
+    if isinstance(x, dict):
+        said = " | ".join(x[k] for k in ("title", "sub", "line", "desc", "text", "value", "info", "tip") if isinstance(x.get(k), str))
+        if re.search(r"(?<![\w.-])(?:%s)(?![\w.-])" % "|".join(new), said):
+            levels = {x.get("level"), x.get("dot"), (x.get("icon") or [None, None])[1] if isinstance(x.get("icon"), (list, tuple)) else None} | \
+                {p[1] for p in x.get("pills") or [] if isinstance(p, (list, tuple)) and len(p) > 1}
+            if levels & {"bad", "warn", "down"}:
+                out.append((where, "a warning's colour", said))
+            if JUDGED.search(said) and not re.search(r"\bnot installed|\b(?:once|until) .*\binstalled", said, re.I):
+                out.append((where, "judged: %s" % JUDGED.search(said).group(0), said))
+        for key, v in x.items():
+            if key not in ("acts", "facts", "code"):
+                of_new(v, new, where, out)
+    elif isinstance(x, (list, tuple)):
+        for v in x:
+            of_new(v, new, where, out)
+    return out
 
 
 def answer_faults(answer):
@@ -128,21 +157,57 @@ class NetworksTest(unittest.TestCase):
     """The places as a controller gets them, wherever a person comes to by their buttons."""
     maxDiff = None
 
-    def read(self, net, least):
-        out, places = [], net.places()
+    def read(self, net, least, new=()):
+        """Every place of a network, read as a person does. `new`: its machines that were never installed."""
+        left, whole = [], ui.info_of
+
+        def info_of(*parts):
+            said = whole(*parts)
+            for x in parts:
+                for one in re.split(r"(?<=[.?!])\s+(?=[A-Z“])", str(x or "").strip().removeprefix("→ ")):
+                    if one.strip(". ").lower() not in said.lower():
+                        left.append(one)
+            return said
+        with mock.patch.object(ui, "info_of", info_of):
+            places = net.places()
+        out = []
         for path, answer in places.items():
             faults({k: v for k, v in answer.items() if k != "acts"}, path, out)
             out += [(path, "answer", "", x) for x in answer_faults(answer)]
+            if new and not path.startswith("/activity"):            # (the log says what was done, with each name)
+                out += [(path, "of a machine not installed", why, said) for _w, why, said in of_new(answer["place"], new, path, [])]
         self.assertGreater(len(places), least)
         self.assertEqual(["%s %s, %s: %s" % x for x in out], [])
+        self.assertEqual([x for x in dict.fromkeys(left) if x not in self.whole_elsewhere()], [])         # (no ⓘ lost a sentence)
+
+    @staticmethod
+    def whole_elsewhere():
+        """The sentences of the apps' and roles' descriptions: each has its page (the link beside the ⓘ) that says all of them."""
+        out = set()
+        for folder in ("modules", "roles"):
+            for name in os.listdir(os.path.join(ROOT, folder)):
+                path = os.path.join(ROOT, folder, name, folder[:-1] + ".yaml")
+                if os.path.isfile(path):
+                    with open(path, encoding="utf-8") as fh:
+                        got = yaml.safe_load(fh) or {}
+                    said = " ".join(str(got.get("description") or (got.get("module") or {}).get("description") or "").split())
+                    out |= set(re.split(r"(?<=[.?!])\s+(?=[A-Z“])", said))
+        return out
 
     def test_a_first_run_with_nothing_installed(self):
         with networks.first_run() as net:
-            self.read(net, 20)
+            self.read(net, 20, ("papaya", "sorbet"))
+
+    def test_a_master_that_is_installed_and_a_machine_that_is_not(self):
+        with networks.master_only() as net:
+            self.read(net, 20, ("papaya",))
+            machines = next(p for p in net.json("/unlock")["place"]["parts"] if p.get("title") == "Each machine")
+            self.assertEqual([(r["title"], r["sub"], bool(r.get("switch"))) for r in machines["rows"]],
+                             [("papaya", "Not installed yet", False), ("sorbet", "Manual: no machine runs its Tang server", True)])
 
     def test_a_machine_whose_install_media_wait(self):
         with networks.media_made() as net:
-            self.read(net, 20)
+            self.read(net, 20, ("papaya", "sorbet"))
 
     def test_a_machine_that_was_never_installed_is_no_fault(self):
         """It waits for its install media: said so, with the button that leads there and without a warning colour."""
@@ -152,11 +217,11 @@ class NetworksTest(unittest.TestCase):
                     {p[1] for p in x.get("pills") or [] if isinstance(p, (list, tuple))}
             return {v for y in x for v in levels(y)} if isinstance(x, (list, tuple)) else set()
         with networks.media_made() as net:
-            for name, says, button in (("sorbet", "Not installed: waits for install media", "Install media"),
-                                       ("papaya", "Not installed: the master comes first", "sorbet")):
+            for name, says, button in (("sorbet", "Waits for its install media", "Install media"),
+                                       ("papaya", "The master comes first", "sorbet")):
                 got = net.json("/hosts/%s" % name)["place"]
-                banner = next(p for p in got["parts"] if p["kind"] == "banner")
-                self.assertEqual((banner["title"], banner["level"], banner["button"]["label"]), (says, "plain", button))
+                row = got["parts"][0]["rows"][0]
+                self.assertEqual((row["title"], row["sub"], row["buttons"][0]["label"]), ("Not installed", says, button))
                 self.assertEqual((got["hero"]["pill"], got["hero"]["chips"]), (["Not installed", "new"], []))
                 self.assertFalse(levels(got["parts"]) & {"bad", "warn", "down"}, name)
             home, body = net.json("/")["place"], net.html("/")
@@ -164,7 +229,19 @@ class NetworksTest(unittest.TestCase):
             self.assertEqual({b["state"] for b in net.json("/api/home")["map"]["boxes"]}, {"new"})       # (the network map: no red dot)
             for text in (json.dumps(home), body, net.html("/hosts/papaya")):
                 self.assertNotRegex(text, "Unreachable|Check power|Recovery…")
-            self.assertNotIn("Not installed: ", net.html("/hosts/papaya"))          # (the page has the card Next step)
+            self.assertNotIn("The master comes first", net.html("/hosts/papaya"))          # (the page has the card Next step)
+            # nothing is a gap or proven where nothing is installed
+            said = {c["title"]: c for p in net.json("/compliance")["place"]["parts"] for c in p.get("rows") or []}
+            for title in ("Full backups", "Offsite copy", "Restore tested", "Disks encrypted", "Update windows"):
+                self.assertEqual(said[title]["pills"], [["no evidence", "dim"]], title)
+                self.assertTrue(said[title]["sub"].startswith("Not installed yet: papaya"), said[title]["sub"])
+            ready = next(p for p in net.json("/recovery")["place"]["parts"] if p.get("title") == "Readiness")
+            self.assertEqual([(r["title"], r["sub"]) for r in ready["rows"] if "papaya" in r["title"] + r["sub"] or "sorbet" in r["title"] + r["sub"]],
+                             [("Not installed yet", "papaya and sorbet")])
+            self.assertEqual([(r["title"], r["sub"]) for p in net.json("/unlock")["place"]["parts"] for r in p.get("rows") or []],
+                             [("After a restart", "No machine is installed yet"), ("papaya", "Not installed yet"), ("sorbet", "Not installed yet")])
+            self.assertEqual({b["cap"] for b in net.json("/api/home")["map"]["boxes"]}, {"not installed"})
+            self.assertIn("not installed", next(p for p in home["parts"] if p.get("name") == "picture")["desc"])
 
     def test_what_an_action_answers(self):
         """One sentence that says what happened, or why it did not; the code or link it made beside it, as `shown_once`."""

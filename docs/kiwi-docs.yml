@@ -70,7 +70,7 @@ pages:
   - design/phone-vpn.md: "Design: the phone's VPN in Kiwi"
   - design/compliance.md: "Design: GDPR, GoBD and the security rules of the EU and Germany"
   - design/encryption.md: "Design: encrypted disks by default"
-  - design/unlock.md: "Design: NBDE"
+  - design/unlock.md: "Design: disk unlock (NBDE)"
   - design/unlock-kit.md: "Design: unlock from Kiwi"
   - design/one-address.md: "Design: one address per machine, and a name while it waits at boot"
   - design/control-twice.md: "Design: a spare control node that a person starts"

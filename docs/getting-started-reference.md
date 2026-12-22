@@ -36,7 +36,7 @@ with a network cable, it does this unattended:
   (Or unplug the others and start again.)
 - One disk that is too small (under 16 GB): it installs nothing and says so.
 - The disk is encrypted. Until a network adopts the machine, its TPM unlocks
-  it; then the network's Tang servers do (NBDE, Network-Bound Disk Encryption),
+  it; then the network's Tang servers do (network unlock: NBDE, Network-bound disk encryption),
   or a LUKS password you type at its screen. A machine
   without a TPM 2.0 (look for TPM, fTPM or PTT in its firmware settings) or with
   less than 4 GB of memory is installed without encryption only when you type

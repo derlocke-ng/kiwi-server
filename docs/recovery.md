@@ -4,7 +4,7 @@ Something is lost: an app's data, a machine, a phone, a whole site. For each cas
 
 ## Before anything happens
 
-Open **Recovery** on the control page. It tells you whether you could bring everything back today, and what is missing. You need three things:
+Open **Recovery plan** on the control page. It tells you whether you could bring everything back today, and what is missing. You need three things:
 
 - your **recovery key**, on paper
 - a **network backup** away from your machines ([Backups](backups.md#the-file-you-keep-yourself))
@@ -47,7 +47,7 @@ go on with [the case after the next](#a-controller-was-lost-or-stolen).
 
 Its disk stays locked away from your network. Do this all the same:
 
-1. Open **NBDE** and switch off the machine's automated unlocking.
+1. Open **Disk unlock** and turn off the machine's switch (its network unlock).
 2. Open **Controllers**, **Rotate keys**, and rotate the *Tang keys*, the SSH keys and the service secrets.
 3. Install a new machine under its name. It brings the data back from the backups.
 
@@ -67,7 +67,7 @@ The machines keep running and keep backing up. Only changes have to wait.
    on its page.
 2. Enter the address of one of your other machines, for example the rented server's, your recovery key, and the control page's password. The
    machine then fetches the newest network backup automatically. Without the password, choose **From a file…** and use the network backup you kept.
-3. Check on Home whether all your machines are there. Then press **Publish the restored network**.
+3. Check on Overview whether all your machines are there. Then press **Publish the restored network**.
 4. Press **Set it up** on the card *This machine takes the place of …*. Never switch the lost machine on again after that.
 
 If it was stolen, rotate the keys as for a stolen controller.

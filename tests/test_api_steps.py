@@ -210,7 +210,7 @@ class TestSteps(WebBase):
                                   "mango": "install", "lime": "install", "pear": "install", "nashi": "install", "ringo": "install", "lychee": "build"})
         # installed over the VPN: the password its disk asks for at another site, and no address to look up (17 Dec 2026)
         self.assertIn("3. At its first start its disk asks for a LUKS password: somebody types it at the machine.", steps["nashi"]["text"])
-        self.assertEqual([a["label"] for a in steps["nashi"]["actions"]], ["Fetch the install media", "Remove them from here", "Show its LUKS password", "Set it up"])
+        self.assertEqual([a["label"] for a in steps["nashi"]["actions"]], ["Fetch the install media", "Remove them from here", "Show LUKS password", "Set it up"])
         self.assertNotIn("needs", steps["nashi"]["actions"][-1])
         # one whose disk asks for nothing at its first start (uCore): no word of a password
         self.assertIn("3. At its first start it comes onto the VPN by itself.", steps["ringo"]["text"])

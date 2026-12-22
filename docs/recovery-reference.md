@@ -7,11 +7,11 @@ a machine, the master, a phone, a controller (a computer that manages the
 network), or a whole site. For each case it lists what happens automatically and
 what you do: in Kiwi Server, on the control page and in a terminal.
 
-Look before anything breaks. The **Recovery** area has a report, *Readiness*,
+Look before anything breaks. The **Recovery plan** area has a report, *Readiness*,
 that says whether you could restore your network today, and what is missing:
 
-- On the control page: **Recovery** in the menu, under Safety.
-- In Kiwi Server: **Recovery** in the sidebar, under Safety.
+- On the control page: **Recovery plan** in the menu, under Recovery.
+- In Kiwi Server: **Recovery plan** in the sidebar, under Recovery.
 - In a terminal:
 
 ```bash
@@ -118,7 +118,7 @@ address it has now: `kiwi-server apply <fleet> papaya --ssh core@<its address> -
 A machine that only waits at boot with a locked disk (Waiting for unlock) is
 not lost. **Unlock disk** on its page, or `kiwi-server unlock <fleet> <machine>`.
 When the machines with its Tang servers are gone, `--manual` types its LUKS
-password (remote unlock, [Security](security.md)).
+password ([Security](security.md)).
 
 ## The master is lost
 
@@ -212,7 +212,7 @@ connected from. Away from your network it waits for its LUKS password.
 
 **What you do.**
 
-1. Switch off automated unlocking for it at once: **NBDE**, its switch.
+1. Turn off network unlock for it at once: **Disk unlock**, its switch.
 2. Rotate its Tang servers' keys (**Rotate keys**, *Tang keys*).
 3. Count what it held while it ran as known: the passwords of its apps, a warm
    standby's way to another machine's data, and on a backup server the key of the
@@ -293,7 +293,7 @@ a network backup you downloaded before.
 
 Then, on the new machine's page:
 
-1. **Publish the restored network** (Home's banner): the machines follow it only
+1. **Publish the restored network** (Overview's banner): the machines follow it only
    then. First check whether an app was moved or a machine added since that
    network backup.
 2. **Set it up**, on the card *This machine takes the place of …*: it gets the

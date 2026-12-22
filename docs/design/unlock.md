@@ -1,13 +1,18 @@
-# NBDE (design, 19 November 2026)
+# Disk unlock: network unlock, NBDE (design, 19 November 2026)
 
-NBDE (Network-Bound Disk Encryption) unlocks a machine's encrypted disk at boot without a typed
+Network unlock, NBDE (Network-bound disk encryption), unlocks a machine's encrypted disk at boot without a typed
 password: the disk is bound with Clevis to Tang servers on the network (its Clevis binding), and
 Clevis asks them at boot. A machine with an encrypted disk is unlocked at boot automatically, by the
 Tang servers it names, or by a person who types its LUKS password. The fleet file says this per
-machine today, but nothing shows the whole picture, automated unlocking cannot be turned off without
+machine today, but nothing shows the whole picture, network unlock cannot be turned off without
 editing the fleet file, and a master at a hosting provider has one opener only: the control node.
-Desktops come later and need more than automated unlocking at every boot. This design is the one
+Desktops come later and need more than network unlock at every boot. This design is the one
 place for all of it.
+
+The names since 22 December 2026: the area and a machine's settings section are *Disk unlock*; network unlock (NBDE)
+is the automatic method; a machine's *At boot* is *Automatic* (`unlock.opens: by-itself`) or *Manual* (`by-a-person`);
+a Tang server for one machine alone (`unlock.switch`) is its *dedicated Tang server*; Clevis's threshold is *Required
+responses*; SSH in the initramfs is *Boot SSH*; the leash is *Reboot on Tang loss*. [Words](../words.md) has the list.
 
 ## What there is
 
@@ -28,7 +33,7 @@ place for all of it.
 
 ## How a disk is unlocked: one setting, three ways
 
-`unlock.opens` per machine, a choice in the NBDE group of its settings:
+`unlock.opens` per machine, *At boot* in the Disk unlock section of its settings:
 
 | Way | What happens at boot | For |
 |---|---|---|
@@ -37,9 +42,9 @@ place for all of it.
 | `at-home` | its Tang servers on its own LAN unlock it; anywhere else it asks for its LUKS password | desktops, laptops among them (below: their Clevis policy) |
 
 - Switching the way is an apply: it binds or unbinds the Tang servers (unbinding exists since 2.234).
-  `by-a-person` is "automated unlocking off". **Built (2.307.0)**: `by-itself` and `by-a-person`,
-  switched in the control page's NBDE area and in Kiwi Server's (a switch per machine, then an apply
-  of it), or in the machine's settings. **The unlock window (2.307.1)**: with automated unlocking
+  `by-a-person` is "network unlock off". **Built (2.307.0)**: `by-itself` and `by-a-person`,
+  switched in the control page's Disk unlock area and in Kiwi Server's (a switch per machine, then an apply
+  of it), or in the machine's settings. **The unlock window (2.307.1)**: with network unlock
   off, **Unlock window** (`unlock.window`, 5 minutes by default;
   `kiwi-server unlock FLEET HOST --window`, the action `window`) lets the control node's runbook
   type its LUKS password if it waits at boot within those minutes; outside them the runbook leaves
@@ -50,22 +55,22 @@ place for all of it.
   unlocks nothing. The control page says so beside the switch.
 - `at-home` never uses a Tang port forward or an opener, and suits the leash.
 
-## Switch Tang servers (the owner, 23 Nov 2026: "just stop the tang servers")
+## Dedicated Tang servers (the owner, 23 Nov 2026: "just stop the tang servers")
 
-Automated unlocking on and off, and "for 5 minutes", by starting and stopping a Tang server, not by
+Network unlock on and off, and "for 5 minutes", by starting and stopping a Tang server, not by
 binding and unbinding a disk (2.307.0-2.307.2 unbound the Tang servers at an apply of the machine
 itself: it had to run, could not be switched while off, and the unlock window needed the control
 node to type its LUKS password).
 
-- A machine that is switched has a switch Tang server of its own (`unlock.switch: RING`), or shares
+- A machine that is switched has a dedicated Tang server (`unlock.switch: RING`), or shares
   one with a group (the owner's "dev" Tang server for his dev machines). Its disk is bound to
   `its rings AND its switch ring` (Clevis `sss`, t=2: the usual `sss` of its Tang servers, and the
-  switch Tang server's `tang`).
-- The switch Tang server runs on a machine like any Tang server (the tang module); `tang.stopped`
+  dedicated Tang server's `tang`).
+- The dedicated Tang server runs on a machine like any Tang server (the tang module); `tang.stopped`
   lists the Tang servers that do not run. **Off**: the control node stops the Tang server's
   container at once and writes it into `tang.stopped` (an apply of that machine later keeps it
   stopped). **On**: the reverse.
-- **Unlock window (N minutes)**: the control node starts the switch Tang server, and the machine it
+- **Unlock window (N minutes)**: the control node starts the dedicated Tang server, and the machine it
   runs on stops it again by itself after `unlock.window` minutes (a transient systemd timer there,
   so it stops even when the control node is gone). A machine waiting at boot asks its Tang servers
   again every few seconds: it is unlocked within seconds, with no SSH and no LUKS password typed.
@@ -79,7 +84,7 @@ node to type its LUKS password).
   its Clevis binding as it is, and the apply of the machine the Tang server runs on does not count it
   as down.
 - A Tang server answers anyone who reaches it while it runs; stopped, nobody. For a machine that is
-  off or stolen, **off** now protects (its switch Tang server stays stopped), unlike unbinding.
+  off or stolen, **off** now protects (its dedicated Tang server stays stopped), unlike unbinding.
 
 ## Openers: who opens the way for a machine away from home
 
@@ -117,7 +122,7 @@ kiwi-server unlock fleet.yaml          # no machine: who opens whom
 |---|---|---|---|---|
 | sorbet | automated | 1 of infra (papaya), home (lime) | papaya, lime | unlocks |
 
-- Control page: an **NBDE** area with that table, per machine its way (changeable), **Unlock disk**
+- Control page: a **Disk unlock** area with that table, per machine its way (changeable), **Unlock disk**
   for one that waits, and **Rotate** for a Tang server (on *Controllers*, under *Lost controller…*).
   API: `GET /api/unlock`, used by Kiwi as well.
 - Recovery keeps its readiness checks; they read the same table.
@@ -133,8 +138,8 @@ opens = (every health ring  and  its auto-unlock ring)  or  its emergency ring
 
 - **Health Tang servers**: Tang servers on the machines that must be up for the desktop to boot
   ("everything runs"). A missing one means something at home is wrong: the desktop waits.
-- **Switch Tang server** (the policy's auto-unlock ring): one per desktop, on the control node,
-  running only while automated unlocking is on for it. Off: the desktop waits for its LUKS password
+- **Dedicated Tang server** (the policy's auto-unlock ring): one per desktop, on the control node,
+  running only while network unlock is on for it. Off: the desktop waits for its LUKS password
   (or the button below).
 - **Emergency Tang server**: one per desktop, on the control node, running only for a few minutes
   after **Unlock disk** on the control page or in Kiwi Server. A waiting desktop asks its Tang
@@ -145,7 +150,7 @@ opens = (every health ring  and  its auto-unlock ring)  or  its emergency ring
   before.
 - Proven in VMs first: a Debian desktop (GNOME) and Fedora Silverblue, each bound with that Clevis
   policy to four test Tang servers (`tests/drills/desktop-clevis-vm.sh`, `desktop-silverblue-vm.sh`):
-  everything up unlocks it; automated unlocking off or a health Tang server down makes it wait;
+  everything up unlocks it; network unlock off or a health Tang server down makes it wait;
   **Unlock disk** unlocks it then; with no Tang server the LUKS password does.
 - No TPM (decided earlier). A lost desktop: **Rotate** for its Tang servers (on *Controllers*,
   under *Lost controller…*).

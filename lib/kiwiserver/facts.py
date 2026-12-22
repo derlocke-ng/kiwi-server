@@ -798,9 +798,9 @@ HINTS = {
 # What a person can do about a problem, beside the hint: [{label, page, app, run}]. `page`: a
 # page of the control page; `app`: the app's own action for it; `run`: a job for this machine
 # (the page's /run, the app's command). One table for the page, the app and the phone.
-_BREAKS = {"label": "Recovery", "page": "/recovery", "app": "recovery"}
+_BREAKS = {"label": "Recovery plan", "page": "/recovery", "app": "recovery"}
 _UNLOCK = {"label": "Unlock disk", "run": "unlock"}
-_RINGS = {"label": "NBDE", "page": "/unlock", "app": "unlock-picture"}
+_RINGS = {"label": "Disk unlock", "page": "/unlock", "app": "unlock-picture"}
 _BACKUPS = {"label": "Backups", "page": "/backups", "app": "backups"}
 # fwupd's firmware updates on the machine (firmware.py): with the Secure Boot problem only while fwupd offers
 # the update of its signature database; the page and the app ask first, with the updates and what restarts
@@ -962,7 +962,7 @@ def assess(f, quiet=(), now=None):
     for s in f.get("services", []):
         if s.get("asleep"):
             ring, who = s["name"].split("-tang-", 1)[-1], part_word(s["name"])
-            notes.append(Note("its Tang server %s is off: automated unlocking is off" % ring, "Tang server %s off" % ring, "Automated unlocking is off")
+            notes.append(Note("its Tang server %s is off: network unlock is off" % ring, "Tang server %s off" % ring, "Network unlock is off")
                          if s["state"] == "switched-off" else Note("%s is idle until a player comes" % s["name"], "%s idle" % who, "Starts for a player"))
         elif s["stack"] and not s["running"]:
             if booting and s["state"] in ("inactive", "activating", "created", "missing"):

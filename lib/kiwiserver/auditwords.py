@@ -53,7 +53,7 @@ WORDS = (
     (r"allowed (.+) to manage the network", "{0} is a controller", "Its request was accepted"),
     (r"refused (.+), who asked to manage the network", "{0} refused", "It asked to join"),
     (r"refused (.+): another request with the same controller invite was allowed", "{0} refused", "Its invite let another one in"),
-    (r"removed controller (.+?): it gets nothing new.*", "Controller {0} removed", "", "What it saw before, it knows. See Recovery, Controller lost."),
+    (r"removed controller (.+?): it gets nothing new.*", "Controller {0} removed", "", "What it saw before, it knows. See Recovery plan, Controller lost."),
     (r"(.+): person not set", "Controller {0}", "Belongs to nobody yet"),
     (r"(.+): shared, by the account logged in", "Controller {0}", "Shared, by the account logged in"),
     (r"(.+): nobody's", "Controller {0}", "Belongs to nobody"),

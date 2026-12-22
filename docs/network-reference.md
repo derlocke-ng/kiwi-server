@@ -319,7 +319,7 @@ own VPN address, the one-time tunnel is switched off on the machine and the one-
 removed from the master. Until then the install media carry that WireGuard key: keep them
 safe. Nothing more is opened on the master than the VPN it has anyway.
 
-An encrypted machine there is unlocked at boot by NBDE (Network-Bound Disk Encryption):
+An encrypted machine there is unlocked at boot by network unlock (NBDE, Network-bound disk encryption):
 Clevis on the machine has bound its disk to Tang servers, and the disk opens when they
 answer. The Tang server can stand at the machine's own site, or at home and be reached
 through the master: the master only forwards the Tang port over the VPN (a Tang port

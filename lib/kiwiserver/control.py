@@ -2188,7 +2188,7 @@ class Control:
                 "newer": selfupdate.newer(VERSION, newest)}
 
     def release_tick(self, now=None):
-        """Is a newer kiwi-server release out (asked every RELEASE_EVERY)? Home says so with Update network. With
+        """Is a newer kiwi-server release out (asked every RELEASE_EVERY)? Overview says so with Update network. With
         updates.release on, the control node starts the network's update itself in its own maintenance window, once
         per release (the owner, 13 Dec 2026: "a system that checks for updates", "more automated"). The job, or None."""
         from . import config, pieces
@@ -2882,8 +2882,8 @@ class Control:
             persons = self.controller_persons()
             if persons.pop(name, None):         # (another one that gets this name is asked about anew)
                 util.write_text(self._persons_file(), json.dumps(persons, sort_keys=True) + "\n", 0o600)
-        self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Recovery: "
-                         "A controller was lost or stolen)" % name)
+        self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Recovery plan: "
+                         "Controller lost)" % name)
         try:                            # its SSH key leaves every boot system too (the unlock kit)
             self.set_unlock_key(name, None, user=user)
         except (KiwiError, OSError, ValueError) as e:
@@ -4619,7 +4619,7 @@ class Control:
             r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, "--porcelain"], capture_output=True, text=True,
                                stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=120)
         except subprocess.TimeoutExpired:
-            raise KiwiError("the NBDE bindings took too long to work out")
+            raise KiwiError("the Clevis bindings took too long to work out")
         try:
             rows = json.loads(r.stdout)["machines"]
             if not isinstance(rows, list):
@@ -8167,10 +8167,10 @@ class Control:
             util.write_text(markfile, json.dumps(mark) + "\n", 0o600)
             if waiting:
                 raise util.NamedError("join-group-pending", "the first phone code needs the group %s on %s: apply %s first "
-                                      "(Home, Changes not applied yet), then make the code again"
+                                      "(Overview, Not applied yet), then make the code again"
                                       % (group, ", ".join(hosts), ", ".join(waiting)))
             raise util.NamedError("join-group-pending", "the first phone code needs the group %s on %s: they take it now "
-                                  "(Audit log, job %s). Make the code again when that is done, in a few minutes"
+                                  "(Activity, job %s). Make the code again when that is done, in a few minutes"
                                   % (group, ", ".join(hosts), mark["job"]))
         if "made" not in mark:          # made elsewhere, or before this was noted: an apply from now on proves it
             mark = {"made": int(self.clock())}
@@ -8178,14 +8178,14 @@ class Control:
             util.write_text(markfile, json.dumps(mark) + "\n", 0o600)
         job = self.job(mark["job"]) if mark.get("job") else None
         if job and job.get("state") in ("waiting", "running"):
-            raise util.NamedError("join-group-pending", "%s still take the group %s (Audit log, job %s): make the code "
+            raise util.NamedError("join-group-pending", "%s still take the group %s (Activity, job %s): make the code "
                                   "again when that is done" % (", ".join(hosts), group, mark["job"]))
         applied = {h["name"]: int(h.get("applied") or 0) for h in info.get("hosts") or []}
         done = set(job.get("hosts") or []) if job and job.get("state") == "ok" else set()
         missing = [h for h in hosts if h not in done and applied.get(h, 0) < mark["made"]]
         if missing:
             if job and job.get("state") not in ("ok", None):
-                raise util.NamedError("join-group-pending", "the apply that brings the group %s did not end well (Audit log, "
+                raise util.NamedError("join-group-pending", "the apply that brings the group %s did not end well (Activity, "
                                       "job %s): apply %s again, then make the code again"
                                       % (group, mark["job"], ", ".join(missing)))
             raise util.NamedError("join-group-pending", "%s %s not taken the group %s yet: apply %s (Machines), then make "
@@ -8302,7 +8302,7 @@ class Control:
 
     def leftover_places(self):
         """One-time places whose time is up and that could not be taken off yet: [{name, for, said, tries}],
-        for the Devices page and Home (a problem until it is done)."""
+        for the Devices page and Overview (a problem until it is done)."""
         now = self.clock()
         return [{"name": p, "for": v.get("for", ""), "said": v.get("said", ""), "tries": v.get("tries", 0)}
                 for p, v in sorted(self._phone_codes().items()) if v.get("tries") and v.get("until", 0) <= now]
@@ -8443,7 +8443,7 @@ class Control:
                     self.copy_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the daily network backup: %s" % e)
-                try:                            # a newer kiwi-server release: said on Home; by itself where set so
+                try:                            # a newer kiwi-server release: said on Overview; by itself where set so
                     self.release_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the newest release: %s" % e)

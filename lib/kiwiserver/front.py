@@ -284,7 +284,8 @@ READS = {
     "accounts": lambda g, d: "dry_run" in d or g[:1] in (["list"], ["requests"], ["where"]),
     "control": lambda g, d: (g[:1] in (["diff"], ["requests"], ["activity"], ["orders"], ["events"], ["watch"])
                              or (g[:1] == ["invites"] and "withdraw" not in d)
-                             or (g[:1] == ["controllers"] and "remove" not in d)),
+                             or (g[:1] == ["controllers"] and "remove" not in d)
+                             or (g[:1] == ["offboard"] and "mark" not in d and ("dry_run" in d or "yes" not in d))),
 }
 # every form of these changes something: a machine, the network's data, a key, this computer, a file of it
 ASKS = {"add", "build", "ca", "openwrt", "serve", "adopt", "take-in", "ram-watch", "connect",

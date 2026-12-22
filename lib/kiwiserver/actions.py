@@ -125,7 +125,7 @@ ACTIONS = {
         "spare": ("[machine|off]", "the spare control node: which machine it is and how old its data is; set or end it",
                   "--identity --porcelain"),
         "offboard": ("[name]", "a person leaves: access ends, keys are rotated (without --yes: only listed)",
-                     "--yes --only --mark --identity --porcelain"),
+                     "--yes --dry-run --only --mark --identity --porcelain"),
         "spare-send": ("", "the control node's own step: its data to the spare, every minute", ""),
     },
     "desktop": {

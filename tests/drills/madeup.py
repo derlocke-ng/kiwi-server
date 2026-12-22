@@ -10,7 +10,8 @@ network's names were `sorbet.home`, `papaya.home` …, which are real machines w
 KIWI_PREVIEW_TWO=1: a second master in use, gelato, with a range of its own (docs/design/two-masters.md):
 every machine and device has an address on both. KIWI_PREVIEW_TWO=failover: sorbet, the first, does not
 answer, and the desktop's agent says its Internet goes through gelato.
-KIWI_PREVIEW_BROKE=1: papaya's Paperless stays down, its restore broke off."""
+KIWI_PREVIEW_BROKE=1: papaya's Paperless stays down, its restore broke off.
+KIWI_PREVIEW_WELL=1: nothing is wrong: every machine and service answers, every backup is of last night."""
 import os
 import time
 import json
@@ -112,6 +113,27 @@ def many(hosts, said):
 # a second master in use (KIWI_PREVIEW_TWO): its name, its range, its own address there
 TWO = os.environ.get("KIWI_PREVIEW_TWO") or ""
 SECOND = ("gelato", "10.11.0.0/16", "10.11.0.1")
+
+
+# nothing is wrong (KIWI_PREVIEW_WELL)
+WELL = os.environ.get("KIWI_PREVIEW_WELL") or ""
+
+
+def well(hosts, said):
+    """Every machine and service up, no problem, no disk or memory near its end (KIWI_PREVIEW_WELL)."""
+    f = {"medlar": facts(0.2, 4, (8, 2.4), [("/var", 230, 48)], 5, 5 * 3600), "guava": facts(0.6, 24, (64, 21.5), [("/var", 480, 212)], 3, 4 * 3600)}
+    for h, w in zip(hosts, said):
+        if h["name"] in f:
+            w["facts"] = dict(f[h["name"]], encryption="bound", ai=ai_listing() if h.get("ai") else None, services=[
+                {"name": "kn-" + m, "state": "active", "running": True, "status": "Up 4 days", "image": "", "health": "", "stack": True}
+                for m in h["modules"]])
+        w.update(ok=True, state="ok", problems=[], notes=[], details=[])
+        x = w["facts"] = dict(w["facts"], went_back=[], services=[dict(s, health="", status=s["status"].split(" (")[0]) for s in w["facts"]["services"]])
+        x["disks"] = [dict(d, used=min(d["used"], int(d["size"] * .67))) for d in x["disks"]]
+        x["memory"] = dict(x["memory"], available=max(x["memory"]["available"], int(x["memory"]["total"] * .4)))
+        if x.get("backup"):
+            age = min(x["backup"]["age"], 8 * 3600)
+            x["backup"] = dict(x["backup"], age=age, copies=[dict(c, age=age) for c in x["backup"]["copies"]])
 
 
 def in_second(addr):
@@ -359,6 +381,9 @@ def answers():
                            partner_masters={"kiwi2": "crumble.internal"})
     linked = [{"name": "kiwi2", "mesh": "10.10.0.0/16", "domain": "internal", "exit": False, "internet": False, "shared": 2,
                "reach": ["cloud.papaya", "git.medlar"]}]
+    if WELL:            # (its pictures are for everybody: names nobody has)
+        linked[0].update(name="orchard", domain="orchard.example")
+        master["facts"].update(opened={"orchard": ["git.plum", "cloud.plum", "cherry:22"]}, partner_masters={"orchard": "cherry.orchard.example"})
     sources = [{"name": "kiwi-modules-personal", "url": "https://github.com/someone/kiwi-modules-personal",
                 "commit": "d8464b8b8ffbe0ba9848fe1e2009c0e6f252204f", "tag": "v0.1.0", "modules": ["smartfritz"]}]
     # guava's local AI, Unsloth Studio (the Model row on its Services tab; backlog 41): the model it loads after a start.
@@ -372,6 +397,8 @@ def answers():
                                                            "image": "", "health": "", "stack": True} for m in h["modules"]],
                          ai=ai_listing())
                 w.update(ok=True, state="ok", notes=[], facts=f)
+    if WELL:
+        well(hosts, said)
     if os.environ.get("KIWI_PREVIEW_MANY"):
         many(hosts, said)
     masters = [{"name": "sorbet", "mesh": "10.9.0.0/16", "address": "10.9.0.1", "wg_host": "sorbet.example"}]
@@ -394,7 +421,7 @@ def answers():
     return ({"domain": "example", "mesh": "10.9.0.0/24", "master_ip": "10.9.0.1", "groups": dict(GROUPS), "exits": {}, "default_group": "family",
              "hosts": hosts, "module_sources": sources,
              # a newer kiwi-server release has steps for these two, and nothing else changed (the overview's quiet line)
-             "changed": [], "newer_release": ["kumquat", "lime"],
+             "changed": [], "newer_release": [] if WELL else ["kumquat", "lime"],
              "linked": linked, "masters": masters},
             {"hosts": said})
 
@@ -439,7 +466,7 @@ def health(now):
     for h in listed["hosts"]:
         for site in h["sites"]:
             first = site.split(".", 1)[0]
-            ok = h["name"] not in down and site != "paperless.papaya.example"
+            ok = h["name"] not in down and (bool(WELL) or site != "paperless.papaya.example")
             rows.append({"site": site, "label": label(site), "host": h["name"], "ok": ok,
                          "public": first in ("cloud", "id"),
                          "admin": first in ("control", "portainer", "pihole", "wg"), "since": now - (2400 if not ok else 400000)})
@@ -461,9 +488,9 @@ def health(now):
             "join": "https://id.papaya.example/join",
             "incidents": [{"key": "service:cloud.papaya.example", "text": "Files (Nextcloud) does not answer (cloud.papaya.example)",
                            "from": now - 190000, "to": now - 187700},
-                          {"key": "machine:medlar", "text": "medlar does not answer", "from": now - 5000, "to": None},
+                          {"key": "machine:medlar", "text": "medlar does not answer", "from": now - 5000, "to": now - 4000 if WELL else None},
                           {"key": "service:paperless.papaya.example", "text": "Documents (Paperless) does not answer (paperless.papaya.example)",
-                           "from": now - 2400, "to": None}]}
+                           "from": now - 2400, "to": now - 1800 if WELL else None}]}
 
 
 def fleet_yaml():

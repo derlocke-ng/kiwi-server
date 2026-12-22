@@ -233,6 +233,19 @@ def new_check(new):
         (("Open", "/hosts/%s" % new[0]) if len(new) == 1 else ("Machines", "/machines?q=state:new"),))] if new else []
 
 
+def plan_check(fleet, ms, hosts, fleet_arg, now, new):
+    """What the settings of the machines never installed leave open for their data, in one line: no gap (nothing of them can
+    be lost yet), and better known before their first apply than after it."""
+    bare = [c for c in data_checks(fleet, ms, hosts, None, None, fleet_arg, now) if c["ok"] is False and c["id"].partition(":")[2] in new]
+    if not bare:
+        return []
+    who = [c["id"].partition(":")[2] for c in bare]
+    one = len(who) == 1
+    return [_check("plan", None, ("Backup not planned", factsmod.listed(who, 40)), "%s will keep data, and no other machine is set to back it up." % names(who),
+                   "Give %s the backup app and a backup server before the first apply." % ("it" if one else "them"),
+                   [(d["label"], d["do"]) for d in bare[0]["do"]] if one else (("Machines", "/machines?q=state:new"),))]
+
+
 def data_checks(fleet, ms, hosts, said, looked, fleet_arg, now):
     out = []
     for h in hosts.values():
@@ -732,6 +745,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
     masters = [h for h in there if _is_master(h, roles)]
     others = [h for h in there if not _is_master(h, roles)]
     backed = [h for h in hosts.values() if "backup" in h.modules and h.name not in new]
+    planned = any("backup" in h.modules for h in hosts.values())
     ring_hosts = [h.name for h in there if (h.cfg.get("unlock") or {}).get("rings")]
     st = storemod.Store.for_fleet(fleet.path)
     ways = [n for n, _k in st.ways()] if st.exists() else []
@@ -742,9 +756,10 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
 
     # a service's data
     out.append({"id": "data", "title": "App data lost", "more": "",
-                "auto": "Backed up every night, never restored" if backed else "No machine here has the backup app",
+                "auto": "Backed up every night, never restored" if backed else "Backed up once installed" if planned else
+                        "No machine here has the backup app",
                 "by_itself": "Every machine with the backup app backs up every night, to its backup servers. "
-                             "Nothing is restored automatically." + ("" if backed else
+                             "Nothing is restored automatically." + ("" if backed or planned else
                              " No machine of this network has the backup app yet."),
                 "you": "For one file, look in the app first: Nextcloud, Immich and the others keep their own trash "
                        "and file versions. For a whole app as it was on an earlier day, restore it from its "
@@ -911,7 +926,8 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
 
 # ---- the report -------------------------------------------------------------------------
 def report(fleet, roles, ms, status=None, fleet_arg=None, now=None, new=()):
-    """`new`: the machines never installed (cli.not_installed): one line says so, and nothing else judges them."""
+    """`new`: the machines never installed (cli.not_installed): one line says so, one more what their settings leave open
+    for their data, and nothing else judges them."""
     from . import cli
     now = now if now is not None else time.time()
     fleet_arg = cli.typed_path(fleet_arg or fleet.path)      # as a person types it: ~/kiwi/fleet.yaml
@@ -923,6 +939,7 @@ def report(fleet, roles, ms, status=None, fleet_arg=None, now=None, new=()):
     there = {n: h for n, h in hosts.items() if n not in new}
     checks = ([copy_check(fleet, state, applied, fleet_arg, now)]
               + new_check(list(new))
+              + plan_check(fleet, ms, hosts, fleet_arg, now, new)
               + data_checks(fleet, ms, there, said, looked, fleet_arg, now)
               + restore_checks(fleet, ms, there, applied, said, looked, now)
               + copies_check(fleet, roles, ms, there)

@@ -2,6 +2,7 @@
 operator starts jobs and updates, changes no settings and no accounts, sees no secrets; a viewer reads only. One table
 (lib/kiwiserver/may.py) and one gate before every route (web.py). A wrong rule lets somebody in or locks an admin out:
 every route and every job is walked here, in both directions, for every role."""
+import io
 import json
 import os
 import re
@@ -639,6 +640,28 @@ class WhoHasWhichRoleTest(WebBase):
         # a shared controller that names a viewer is a viewer
         self.c.set_person("lime", "*")
         self.assertEqual(self.me("lime", "vik")[1]["role"], "viewer")
+
+    def test_only_the_groups_give_a_role(self):
+        """What the accounts tell a service about admins (the claims kiwi_roles and immich_role: "admin", "user", or none)
+        gives no role here and is no error: the groups of may.GROUPS do."""
+        from kiwiserver import play
+        conf = {"token_endpoint": "https://id.x/token", "userinfo_endpoint": "https://id.x/me"}
+
+        def signs_in(groups, **claims):
+            def open_(req, timeout=None, context=None):
+                got = {"access_token": "at"} if req.full_url.endswith("/token") else dict(claims, preferred_username="olga@id.x", groups=groups)
+                return io.BytesIO(json.dumps(got).encode())
+            return play.signed_in(conf, "control-page", "s", "code", "v", "https://control.x/login/back", None, opener=open_)
+        for claims in ({}, {"kiwi_roles": ["user"]}, {"kiwi_roles": "user", "immich_role": "user"}, {"kiwi_roles": None}, {"kiwi_roles": ["admin"]}):
+            name, groups = signs_in(["kiwi_not_admin@id.x", "idm_all_persons@id.x"], **claims)
+            self.assertIsNone(self.c.login_person(name, "10.0.0.9", groups), claims)
+            self.assertEqual(self.c.account_role("olga"), "", claims)
+            name, groups = signs_in(["operators@id.x", "kiwi_not_admin@id.x"], **claims)
+            self.assertTrue(self.c.login_person(name, "10.0.0.9", groups), claims)
+            self.assertEqual(self.c.account_role("olga"), "operator", claims)
+            self.c.role_note("olga")
+        self.read(people(anna=["admins"], olga=["kiwi_not_admin"], vik=["operators", "kiwi_not_admin"]))
+        self.assertEqual(self.c.role_groups(), {"anna": ["admins"], "vik": ["operators"]})
 
     def test_the_accounts_do_not_answer(self):
         self.read()

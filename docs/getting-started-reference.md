@@ -149,6 +149,8 @@ What goes into the file: [The fleet file](fleet.md).
 ```bash
 kiwi-server                     # the everyday commands, one line each
 kiwi-server help all            # every command
+kiwi-server secrets --help      # the actions of a command, one line each
+kiwi-server secrets open --help # one action: its arguments and its options
 ```
 
 Most commands act on a network, and the network is its fleet file. You can

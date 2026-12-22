@@ -48,9 +48,12 @@ LIMIT = 64 * 1024
 # 45: a managed desktop's agent installs kiwi-killswitch itself, from its signed release, and updates one that is too old
 # 46: a managed desktop's tunnel is full or split as an admin set it, with or without its person's choice; its report names the
 # tunnel in force and whether its person may change it (kiwi-killswitch's network_mode, network_choice)
-VERSION = 46        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
-ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
+# 47: a managed desktop takes "enforce": its kill switch, set aside by root's panic or stopped, runs and applies the network's
+# settings again
+VERSION = 47        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
+ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
 WATCH_UNIT = "kiwi-client-watch"
 
 FACTS = r'''
@@ -1607,7 +1610,7 @@ notice() {      # a notification on each of their desktops
     done
 }
 orders() {      # the control node's answer: lines "order ID WHAT - AT SIGNATURE"
-    local kind id what target at sign said rc now
+    local kind id what target at sign said rc now mode
     while read -r kind id what target at sign; do
         [ "$kind" = order ] || continue
         case $id in ""|*[!A-Za-z0-9-]*) continue ;; esac
@@ -1640,6 +1643,26 @@ orders() {      # the control node's answer: lines "order ID WHAT - AT SIGNATURE
                     fi
                 else        # in a minute: the report that says so goes out first
                     said=$(shutdown -r +1 2>&1); rc=$?; [ $rc = 0 ] && said="restarts in a minute: nobody is logged in"
+                fi ;;
+            enforce)        # a managed desktop's only: on a person's own the kill switch is theirs. Its kill switch was set aside by
+                # root's panic: the network's mode picked again ends that (kiwi-killswitch's docs/recovery.md), and no file
+                # changes. A service that is stopped is started first, also without its firewall table, which the report alone
+                # leaves stopped. Not set aside: no mode is picked, so that what its person picked stays
+                if [ "$(cat "$st/kind" 2>/dev/null)" != managed ]; then said="only on a managed desktop"; rc=2
+                elif [ ! -x /usr/local/sbin/kiwi-killswitchd ]; then said="no kiwi-killswitch here"; rc=2
+                else
+                    systemctl start kiwi-killswitchd.service 2>/dev/null
+                    for _ in 1 2 3 4 5; do now=$(ks_status); [ -n "$now" ] && break; sleep 1; done
+                    mode=$(printf '%%s\n' "$now" | ks_key network_default); ks_seen "$now"
+                    if [ -z "$mode" ]; then said="kiwi-killswitch does not answer, or has no settings of the network"; rc=1
+                    elif [ ! -e "$st/ks.aside" ]; then
+                        rm -f "$st/ks.stopped"; rc=0; said="the kill switch runs and applies the network's settings ($(printf '%%s\n' "$now" | ks_key network_mode))"
+                    else
+                        rm -f "$st/ks.stopped"
+                        said=$(kiwi-killswitch mode "$mode" 2>&1 | tail -n 1); ks_seen "$(ks_status)"
+                        if [ -e "$st/ks.aside" ]; then rc=1; said="still set aside: $said"
+                        else rc=0; said="the kill switch applies the network's settings again ($mode)"; fi
+                    fi
                 fi ;;
             *) echo "kiwi-done $id 2 not an order this agent takes: $what" >> "$st/told"; continue ;;
         esac
@@ -2059,6 +2082,7 @@ def killswitch_words(row):
     rows(). Its report says it (`killswitch`): none on a managed desktop, a network file it refused, one too old; and, on
     a managed desktop, why its machine agent could not install or update it."""
     said = str(((row or {}).get("facts") or {}).get("killswitch") or "")
+    managed = (row or {}).get("kind") == "managed"          # (Enforce again is a managed desktop's)
     what, _sep, why = said.partition(": ")
     if what == "missing":
         if why:
@@ -2076,11 +2100,25 @@ def killswitch_words(row):
         return "Kill switch too old", "warn", info
     if said == "stopped":
         return ("Kill switch not running", "bad",
-                "Its service was stopped there. A managed desktop's machine agent starts it again while its firewall rules are loaded.")
+                "Its service was stopped there. " + ("Its agent starts it while its firewall rules are loaded, else Enforce again does."
+                                                     if managed else "Its person starts it: sudo systemctl start kiwi-killswitchd"))
     if said.startswith("aside"):          # (since when, by the agent's clock: the rest of the fact, for whoever shows a time)
         return ("Kill switch set aside", "bad",
-                "Root ran kiwi-killswitch panic there: nothing protects it until the network sends changed settings.")
+                "Root ran kiwi-killswitch panic there: nothing protects it. " + (
+                    "Enforce again ends that." if managed else "A mode picked in the kill switch ends that."))
     return None
+
+
+def killswitch_off(row):
+    """Whether a desktop's kill switch enforces nothing until somebody acts: set aside by root's panic, or stopped."""
+    return str(((row or {}).get("facts") or {}).get("killswitch") or "").startswith(("aside", "stopped"))
+
+
+def killswitch_aside(row):
+    """Since when (epoch seconds, by its own clock) a desktop's kill switch is set aside by root's panic; 0 when it is
+    and its report does not say since when; None when it is not."""
+    said = str(((row or {}).get("facts") or {}).get("killswitch") or "")
+    return int(said.partition(" ")[2] or 0) if said.startswith("aside") else None
 
 
 TUNNEL_WORDS = {"full": "Full tunnel", "split": "Split tunnel", "off": "Off", "network": "Split tunnel", "own": "A VPN of their own"}

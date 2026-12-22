@@ -25431,7 +25431,17 @@ class TestFirstRunPage(StoreBase):
         # Restart for the ticked ones: a managed desktop's; a person's own says why not
         _s, where, _ = self.ask("/run-many", {"csrf": csrf_m, "action": "desk-restart", "desk": "pentest-1"}, cookie=cookie)
         self.assertEqual((self.c.orders("pentest-1")[-1]["what"], "a restart of pentest-1." in self.ask(where, cookie=cookie)[1]), ("restart", True))
+        # its kill switch set aside there, as root: Enforce again, on its page and in the list; a person's own has none
+        self.assertNotIn("Enforce again", self.ask("/desktops/pentest-1", cookie=cookie)[1])
+        clientagent.keep(self.c.reports_dir, "pentest-1", body + b"agent %d\nkillswitch aside 1000\n" % clientagent.ENFORCES)
+        for path in ("/desktops/pentest-1", "/devices"):
+            self.assertIn("Enforce again", self.ask(path, cookie=cookie)[1], path)
+        self.assertIn("enforces the kill switch within a minute", self.ask("/desktops/pentest-1/enforce", {"csrf": csrf_m}, cookie=cookie)[1])
+        self.assertEqual(self.c.orders("pentest-1")[-1]["what"], "enforce")
         self.ask("/desktops/pentest-1/managed", {"csrf": csrf_m}, cookie=cookie)
+        self.assertNotIn("Enforce again", self.ask("/desktops/pentest-1", cookie=cookie)[1])
+        with self.assertRaisesRegex(KiwiError, "its kill switch is its person's"):
+            self.c.order("pentest-1", "enforce")
         self.assertEqual(config.Fleet.load(self.c.fleet_path).raw["clients"]["pentest-1"] or {}, {})
         # its tunnel: its person's own on their computer, the network's on a managed desktop
         self.assertIn("Its person sets it on the desktop", self.ask("/desktops/pentest-1?tab=settings", cookie=cookie)[1])

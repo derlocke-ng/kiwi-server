@@ -1976,6 +1976,83 @@ class TestTheAgent(Harness):
         self.look(1060)
         self.assertFalse(self.there("state/ks.aside"))
 
+    def test_enforce_again_ends_a_set_aside_on_a_managed_desktop(self):
+        """The control page's Enforce again: an order that picks the network's mode in the kill switch, which ends its
+        set-aside. Signed like every order, only on a managed desktop, and its answer says what came of it."""
+        import time
+        self.w("bin/kiwi-killswitch", ('''#!/bin/bash
+echo "$*" >> T/ks-ran
+if [ "$1" = mode ]; then [ -e T/ks-stays ] && { echo "error: set by your network"; exit 1; }; cp T/ks-back T/ks-status; exit 0; fi
+cat T/ks-status
+''').replace("T/", self.t + "/"), 0o755)
+        back = FULL + "network_default = full\n"
+        self.w("ks-back", back)
+        aside = back.replace("network_mode = full", "network_mode = off") + "network_aside = True\n"
+
+        def order(oid):
+            at = int(self.read("now") or time.time())
+            self.w("answer", "profile %s\norder %s enforce - %d %s\n" % (hashlib.sha256(self.body).hexdigest(), oid, at,
+                                                                     clientagent.order_signature(KEY, "desk", oid, "enforce", "-", at)))
+            self.w("ks-ran", "")
+            self.w("logged", "")
+            self.run_agent()
+            return self.read("logged")
+        self.apply()
+        self.w("now", "%d\n" % time.time())
+        self.w("ks-status", aside)
+        self.look(int(time.time()))
+        self.assertTrue(self.there("state/ks.aside"))
+        self.assertIn("enforce: exit 2", order("e1"))                           # a person's own: theirs
+        self.assertNotIn("mode ", self.read("ks-ran"))
+        self.w("state/kind", "managed\n")
+        self.w("ks-stays", "")
+        self.assertIn("enforce: exit 1", order("e2"))                           # it did not take it: said, and still set aside
+        self.assertTrue(self.there("state/ks.aside"))
+        os.remove(os.path.join(self.t, "ks-stays"))
+        before = self.read("sys/kiwi-killswitch/network.json")
+        self.assertIn("enforce: exit 0", order("e3"))
+        self.assertIn("mode full\n", self.read("ks-ran"))
+        self.assertFalse(self.there("state/ks.aside"))
+        self.assertEqual(self.read("sys/kiwi-killswitch/network.json"), before)
+        # one that is only stopped, its firewall table gone (its report leaves it stopped): started, and its person's pick stays
+        self.w("ks-status", back.replace("network_mode = full", "network_mode = network") + "network_choice = True\n")
+        self.w("systemctl", "")
+        self.w("state/ks.stopped", "")
+        os.remove(os.path.join(self.t, "enabled.kiwi-killswitchd.service"))
+        self.assertIn("enforce: exit 0", order("e4"))
+        self.assertIn("systemctl start kiwi-killswitchd.service", self.read("systemctl"))
+        self.assertNotIn("mode ", self.read("ks-ran"))
+        self.assertFalse(self.there("state/ks.stopped"))
+        self.w("enabled.kiwi-killswitchd.service", "")
+        self.w("ks-status", "")                                                 # one that says nothing
+        self.assertIn("enforce: exit 1", order("e5"))
+        self.assertNotIn("mode ", self.read("ks-ran"))
+
+    def test_enforce_again_is_offered_where_it_ends_something(self):
+        from kiwiserver import ui
+        from test_ui import made_up_desktop
+
+        def place(kind="managed", said="aside 1000", agent=str(clientagent.ENFORCES)):
+            v = made_up_desktop()
+            v["block"] = {"kind": kind} if kind else {}
+            v["report"]["facts"].update(killswitch=said, agent=agent)
+            parts = ui.desktop_place(v, now=1000 + 3 * 3600)["parts"]
+            return next((r for p in parts for r in p.get("rows") or [] if r["title"] == "Kill switch"), None)
+        got = place()
+        self.assertEqual((got["sub"], got["buttons"][0]["label"], got["buttons"][0]["do"], got["buttons"][0]["ask"][2]),
+                         ("Set aside 3 h ago", "Enforce again", "desk-order:enforce:annas-laptop", "Enforce again"))
+        for more in ({"kind": ""}, {"said": "old"}, {"agent": str(clientagent.ENFORCES - 1)}):
+            self.assertNotIn("buttons", place(**more), more)
+        got = place(said="stopped")                                             # stopped, which its agent alone may leave so
+        self.assertEqual((got["sub"], got["buttons"][0]["do"]), ("Not running", "desk-order:enforce:annas-laptop"))
+        self.assertIn("It was stopped there", got["buttons"][0]["ask"][1])
+        for said in ("stopped", "aside 1000"):                                  # its ⓘ names the button only where it is
+            self.assertIn("Enforce again", place(said=said)["info"])
+            self.assertNotIn("Enforce again", place(kind="", said=said)["info"])
+            self.assertLessEqual(max(len(place(kind=k, said=said)["info"]) for k in ("", "managed")), 140)
+        self.assertEqual(place(said="aside")["sub"], "Set aside")               # (a report that does not say since when)
+        self.assertIsNone(clientagent.killswitch_aside({"facts": {"killswitch": "old"}}))
+
     def test_a_managed_desktop_runs_no_tailscale(self):
         """Bluefin brings tailscaled. It tries its servers and asks the router for a port from the LAN address every few
         seconds: it was what left the desktop whenever the firewall was open (the full test of 22 Dec 2026). The owner wants

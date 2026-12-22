@@ -1111,7 +1111,8 @@ and is enrolled at its first start, once, within 14 days.</p>
 <div class="actions"><a class="btn primary" href="/desktops/{{ d.name }}/media">Fetch install media</a>
 <form class="inline" method="post" action="/desktops/{{ d.name }}/media-drop">{{ tok }}<button>Remove install media</button></form></div></div>{% endif %}
 {% if takes %}<div class="actions"><form class="inline" method="post" action="/desktops/{{ d.name }}/update">{{ tok }}<button title="OS update, now: rpm-ostree or apt">Update OS</button></form>
-<form class="inline" method="post" action="/desktops/{{ d.name }}/profile">{{ tok }}<button title="Reapply CA and VPN">Apply profile</button></form></div>{% endif %}
+<form class="inline" method="post" action="/desktops/{{ d.name }}/profile">{{ tok }}<button title="Reapply CA and VPN">Apply profile</button></form>
+{% set en = desk_enforce(d.name, f, managed) %}{% if en %}<form class="inline" method="post" action="/desktops/{{ d.name }}/enforce" onsubmit='return confirm({{ (en.ask[0] ~ " " ~ en.ask[1]) | tojson }})'>{{ tok }}<button class="primary" title="{{ en.line }}">Enforce again</button></form>{% endif %}</div>{% endif %}
 {% from "tabs.html" import desktop_tabs %}{{ desktop_tabs(d.name, tab) }}
 {% if tab == "overview" %}{% if luks_password %}<details class="card"><summary><b>LUKS password</b>{{ info("Fallback when no Tang server answers at boot.") }}</summary>
 <p><code class="jc">{{ luks_password }}</code></p></details>{% endif %}
@@ -1121,6 +1122,7 @@ and is enrolled at its first start, once, within 14 days.</p>
 <dt>VM host</dt><dd>{{ box_of or ("bare metal" if f.box else "-") }}</dd>
 <dt>VPN</dt><dd>{% if f.vpn %}{{ f.vpn | map(attribute="link") | join(", ") }}{% else %}none{% endif %}</dd>
 {% if exit_master %}<dt>Exit{{ info("Full tunnel: all its traffic goes through the VPN and out through the master its group exits by (the first master, unless the group names another), and through the other while that one is unreachable. Its machine agent moves it.") }}</dt><dd>through {{ exit_master }}</dd>{% endif %}
+{% set kw = killswitch_words({"facts": f, "kind": "managed" if managed else ""}) %}{% if kw %}<dt>Kill switch{{ info(kw[2]) }}</dt><dd><span class="badge {{ kw[1] }}">{{ kw[0] }}</span></dd>{% endif %}
 <dt>Disk</dt><dd>{% if f.crypt %}encrypted{% if f.clevis %}, network unlock (NBDE): bound to the network's Tang servers{% else %}, LUKS password only{% endif %}{% elif f.crypt == 0 %}not encrypted{% else %}-{% endif %}</dd>
 {% set u = f.updates %}<dt>OS updates</dt><dd>{{ "-" if not u else "one staged, applied at the next reboot" if u == "staged" else "none waiting" if u in ("none-staged", "0") else u ~ " waiting" }}</dd>
 <dt>Machine agent</dt><dd>{% if f.agent %}version {{ f.agent }}{% if not takes %} (takes no jobs: a new enrolment code renews it){% endif %}{% else %}-{% endif %}</dd>
@@ -1163,7 +1165,7 @@ no admins on it. The next Apply profile brings it.</p></form>
 <label for="i_admin">Admin SSH key{{ info("An SSH public key that may log in as the local admin user kiwi. Empty: none.") }}</label><input id="i_admin" name="admin_key" value="{{ inst.admin_key or "" }}" placeholder="ssh-ed25519 AAAA… it@company">
 <div class="actions"><button class="primary">Save</button></div></form></div>
 {% else %}<div class="card"><h2 style="margin-top:0">Jobs</h2>{% if orders %}<table class="tbl"><tbody>
-{% for o in orders %}<tr><td>{{ {"update": "OS update", "profile": "Apply profile", "restart": "Restart"}.get(o.what, o.what) }}</td>
+{% for o in orders %}<tr><td>{{ {"update": "OS update", "profile": "Apply profile", "restart": "Restart", "enforce": "Enforce again"}.get(o.what, o.what) }}</td>
 <td class="sm">{{ when(o.at) }}</td><td>{{ {"ok": "done", "failed": "failed", "gone": "not taken", "waiting": "waiting", "sent": "sent"}.get(o.state, o.state) }}</td>
 <td class="sm">{{ o.said or "" }}</td></tr>{% endfor %}</tbody></table>{% else %}<p class="muted">Nothing in the last hours.</p>{% endif %}</div>{% endif %}
 {% endblock %}""",
@@ -1552,6 +1554,8 @@ installed operating system: one on a portable disk shows the hardware it runs on
 <td>{% if f.crypt %}encrypted{% if f.clevis %}, network unlock{% endif %}{% elif f.crypt == 0 %}<span class="badge bad">not encrypted</span>{% else %}-{% endif %}</td>
 {% set u = f.updates %}<td>{{ "-" if not u else "one staged, applied at the next reboot" if u == "staged" else "none waiting" if u in ("none-staged", "0") else u ~ " waiting" }}</td>
 <td class="acts"><details class="pm flat" data-menu="desktop"><summary title="More for {{ c.name }}" aria-label="More for {{ c.name }}">{{ icon("dots") }}</summary><div class="pop" role="menu">
+{% set en = desk_enforce(c.name, f, c.kind == "managed") %}{% if en %}<form method="post" action="/devices/computer-enforce" onsubmit='return confirm({{ (en.ask[0] ~ " " ~ en.ask[1]) | tojson }})'>{{ tok }}
+<input type="hidden" name="name" value="{{ c.name }}"><button class="mi" role="menuitem">{{ item("Enforce again", en.line) }}</button></form>{% endif %}
 {% if (f.agent or "0") | int >= 2 %}<form method="post" action="/devices/computer-update">{{ tok }}
 <input type="hidden" name="name" value="{{ c.name }}"><button class="mi" role="menuitem">{{ item("Update OS", "Its OS update, now: rpm-ostree or apt") }}</button></form>
 <form method="post" action="/devices/computer-profile">{{ tok }}<input type="hidden" name="name" value="{{ c.name }}">
@@ -2865,7 +2869,7 @@ def make_app(control: Control):
     from .facts import QUIETABLE
     env.globals.update(quietable=QUIETABLE)
     from . import clientagent as clientagentmod
-    env.globals.update(clock_words=clientagentmod.clock_words, killswitch_words=clientagentmod.killswitch_words)
+    env.globals.update(clock_words=clientagentmod.clock_words, killswitch_words=clientagentmod.killswitch_words, desk_enforce=uimod.desk_enforce)
 
     env.globals.update(engine_words=uimod.engine_words, uimod=uimod)
 
@@ -5484,7 +5488,8 @@ def make_app(control: Control):
 
     def ordered_words(name, what):
         """What a desktop was told to do: its machine agent takes it with its next report."""
-        return {"update": "%s updates its OS within a minute.", "profile": "%s applies its profile within a minute."}.get(
+        return {"update": "%s updates its OS within a minute.", "profile": "%s applies its profile within a minute.",
+                "enforce": "%s enforces the kill switch within a minute."}.get(
             what, "%s restarts within a minute, or 5 minutes after a warning if somebody is logged in.") % name
 
     @app.get("/desktops/{name}")
@@ -5501,7 +5506,7 @@ def make_app(control: Control):
         page_of = "/desktops/" + urllib.parse.quote(name)
         saved = "Saved: Apply profile brings it to %s." % name
         try:
-            if what in ("update", "profile", "restart"):
+            if what in ("update", "profile", "restart", "enforce"):
                 control.order(name, what, user=u)
                 return went(request, page_of, ordered_words(name, what))
             if what == "join":
@@ -7621,7 +7626,7 @@ def make_app(control: Control):
             if what == "computer-join":         # a new code for one that has not joined, or lost it
                 _command, _link, code = control.client_invite(name, u, both=True)
                 return devices_page(request, join=code, joining=name)
-            if what in ("computer-update", "computer-profile", "computer-restart"):     # an order for a person's computer's agent
+            if what in ("computer-update", "computer-profile", "computer-restart", "computer-enforce"):     # an order for a person's computer's agent
                 control.order(name, what.split("-", 1)[1], user=u)
                 return went(request, "/devices", ordered_words(name, what.split("-", 1)[1]))
             if what == "remove":

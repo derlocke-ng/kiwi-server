@@ -2066,6 +2066,9 @@ def desktop_row(d, masters=(), now=None):
     again = desk_restart(d["name"], f, kind == "managed")
     if again:
         menu.insert(1, {"label": "Restart", "line": again["line"], "do": "desk-order:restart:%s" % d["name"], "ask": again["ask"]})
+    enforce = desk_enforce(d["name"], f, kind == "managed")
+    if enforce:
+        menu.insert(0, {"label": "Enforce again", "line": enforce["line"], "do": "desk-order:enforce:%s" % d["name"], "ask": enforce["ask"]})
     menu += [{"label": "Enrolment code…", "line": "A new one-time code for Kiwi Agent on it", "do": "desk-code:%s" % d["name"]},
              {"label": "Remove…", "line": "Its reports are refused, and it goes off the VPN", "do": "desk-remove:%s" % d["name"], "apart": True,
               "ask": ["Remove %s?" % d["name"], "The network refuses its reports from now on, and it is taken off the VPN.", "Remove"]}]
@@ -2143,7 +2146,7 @@ TUNNEL_INFO = ("Full tunnel: its Internet leaves through a master. On the LAN of
                "site's address.")
 TUNNEL_CHOICE_INFO = "If you allow the choice again later, the desktop returns to what the person had chosen last."
 TUNNEL_OWN_INFO = "Full or split is only the default its config was made with. Its person sets the tunnel on the desktop."
-ORDER_WORDS = {"update": "OS update", "profile": "Apply profile", "restart": "Restart"}
+ORDER_WORDS = {"update": "OS update", "profile": "Apply profile", "restart": "Restart", "enforce": "Enforce again"}
 
 
 def desk_restart(name, facts, managed):
@@ -2156,6 +2159,21 @@ def desk_restart(name, facts, managed):
     return {"line": "Its new system image starts with it" if facts.get("updates") == "staged" else "Whoever is logged in has 5 minutes to save",
             "ask": ["Restart %s?" % name, "Whoever is logged in sees a notice and has 5 minutes to save. With nobody logged in it restarts "
                     "within a minute.", "Restart"]}
+
+
+def desk_enforce(name, facts, managed):
+    """Enforce again, for a managed desktop whose kill switch was set aside by root's `kiwi-killswitch panic`, or is stopped (its
+    machine agent starts it only while its firewall table is loaded); None where there is nothing to end, or where its machine agent does not take it (clientagent.py): {line, ask}."""
+    from . import clientagent
+    agent = str((facts or {}).get("agent") or "0")
+    if not managed or not clientagent.killswitch_off({"facts": facts}) or not agent.isdigit() or int(agent) < clientagent.ENFORCES:
+        return None
+    return {"line": "Its kill switch applies the network's settings",
+            "ask": ["Enforce the kill switch on %s?" % name, "It was %s there as root, maybe because the network's settings locked the "
+                    "desktop out. They apply again within a minute." % (
+                        "stopped" if clientagent.killswitch_aside({"facts": facts}) is None else "set aside"), "Enforce again"]}
+
+
 ORDER_STATES = {"ok": "done", "failed": "failed", "gone": "not taken", "waiting": "waiting", "sent": "sent, not answered yet"}
 DESK_EXIT_INFO = ("Full tunnel: everything of it goes through the VPN, through the master its group uses as exit (the first "
                   "master, unless the group names another), and through the other while that one is unreachable. Its "
@@ -2268,10 +2286,14 @@ def desktop_overview(v, said, now):
     tunnel = clientagent.tunnel_words(rep, v.get("block"))
     if tunnel:
         rows.append(row("Tunnel", tunnel, property=True, lines=0, info=TUNNEL_INFO))
-    ks = clientagent.killswitch_words(rep)   # (none on a managed desktop, a file it refused, one too old)
+    ks = clientagent.killswitch_words(dict(rep or {}, kind=(v.get("block") or {}).get("kind")))   # (none on a managed desktop, a file it refused, one too old)
     if ks:
         what = ks[0].replace("Kill switch ", "", 1)
-        rows.append(row("Kill switch", what[0].upper() + what[1:], property=True, lines=0, dot=ks[1], info=ks[2]))
+        since = clientagent.killswitch_aside(rep)
+        enforce = desk_enforce(name, f, (v.get("block") or {}).get("kind") == "managed")
+        rows.append(row("Kill switch", what[0].upper() + what[1:] + (" %s ago" % short(now - since) if since else ""), property=True, lines=0,
+                        dot=ks[1], info=ks[2], **({"buttons": [button("Enforce again", "desk-order:enforce:" + name, "suggested", ask=enforce["ask"])]}
+                                                  if enforce else {})))
     if f.get("trust") == "none":
         rows.append(row("Network's CA", "Not trusted: its system has no folder for CAs", property=True, lines=0, dot="warn",
                         info="The network's services open with a warning there. Import the CA certificate by hand: it is under Devices."))

@@ -1675,7 +1675,7 @@ class TestAdopt(Base):
         os.makedirs(os.path.join(work, "bin"))
         podman = ('#!/bin/bash\necho "podman $*" >> %(w)s/did\n'
                   'case "$1" in\n ps) echo kn-control ;;\n'
-                  ' inspect) case "$3" in *Image}}) cat %(w)s/image ;; *ImageName}}) echo ghcr.io/x/kiwi-server-control:2 ;; esac ;;\n'
+                  ' inspect) case "$3" in *Image}}) cat %(w)s/image ;; *ImageName}}) echo ghcr.io/x/kiwi-server-control:2.1.0 ;; esac ;;\n'
                   ' exec) [ -e %(w)s/answers ] ;;\nesac\n' % {"w": work})
         for name, text in (("podman", podman), ("systemctl", 'echo "systemctl $*" >> %s/did\n' % work),
                            ("logger", 'echo "logger $*" >> %s/did\n' % work),
@@ -1684,7 +1684,11 @@ class TestAdopt(Base):
             write(path, "#!/bin/bash\n" + text if name != "podman" else text)
             os.chmod(path, 0o755)
         script = cli.UPDATE_OWN_GUARDED.replace(cli.UPDATE_IMAGES, "kiwi-stack-update")
-        env = dict(os.environ, PATH=os.path.join(work, "bin") + os.pathsep + os.environ["PATH"], KIWI_GUARD_TRIES="2", KIWI_GUARD_WAIT="0")
+        env = dict(os.environ, PATH=os.path.join(work, "bin") + os.pathsep + os.environ["PATH"], KIWI_GUARD_TRIES="2", KIWI_GUARD_WAIT="0",
+                   KIWI_QUADLET_DIR=os.path.join(work, "units"))
+        # the name its unit starts, not the one its container was made with: an apply that only gave the unit another
+        # name of the same image restarts nothing (kiwi-stack), and the container keeps the name it had
+        write(os.path.join(work, "units", "kn-control.container"), "[Container]\nImage=ghcr.io/x/kiwi-server-control:2\nContainerName=kn-control\n")
 
         def run(answers):
             write(os.path.join(work, "image"), "old\n")
@@ -1698,9 +1702,11 @@ class TestAdopt(Base):
         did = run(answers=True)
         self.assertNotIn("podman tag", did)                                       # the new page answers: it stays
         did = run(answers=False)
-        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2", did)     # it does not: the one before
+        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2\n", did)   # it does not: the one before, by its unit's name
         self.assertIn("systemctl restart kn-control.service", did)
         self.assertIn("the one before runs again", did)
+        os.unlink(os.path.join(work, "units", "kn-control.container"))           # (no unit to read: the container's name)
+        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2.1.0\n", run(answers=False))
 
     def test_ssh_config_leads_a_masters_name_to_its_public_address(self):
         """A master's name is its VPN server's address on the mesh, where no sshd answers (`ssh sorbet`

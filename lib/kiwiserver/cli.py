@@ -5687,22 +5687,22 @@ def cmd_control(args):
                 "  (this controller)" if c.get("me") else ""))
         return
     if args.action == "device":         # a device's tunnel, and whether its person may change it
-        if not args.link or not (args.traffic or args.may_change):
-            raise KiwiError("control device NETWORK NAME [--traffic everything|network] [--may-change on|off]")
+        if not args.link or not (args.traffic or args.tunnel_choice):
+            raise KiwiError("control device NETWORK NAME [--traffic everything|network] [--tunnel-choice on|off]")
         out = controlsync.device_change_api(fleet_dir, args.link.strip().lower(), key, **dict(
-            {"split": args.traffic == "network"} if args.traffic else {}, **({"may_change": args.may_change == "on"} if args.may_change else {})))
+            {"split": args.traffic == "network"} if args.traffic else {}, **({"tunnel_choice": args.tunnel_choice == "on"} if args.tunnel_choice else {})))
         if args.porcelain:
             print(json.dumps({k: out.get(k) for k in ("name", "split")}))       # (its config holds a key: never printed here)
             return
-        util.say("%s: %s tunnel%s" % (out["name"], "split" if out.get("split") else "full", "" if not args.may_change else
-                                      ", the person may change it" if args.may_change == "on" else ", only an admin changes it"))
+        util.say("%s: %s tunnel%s" % (out["name"], "split" if out.get("split") else "full", "" if not args.tunnel_choice else
+                                      ", the person may change it" if args.tunnel_choice == "on" else ", only an admin changes it"))
         return
     if args.action == "add":            # Add a phone or computer, made by the control node (addone.py)
         kind, name = args.link, (args.more or [""])[0]
         if kind not in ("phone", "vpn", "desktop", "managed") or not name:
-            raise KiwiError("control add NETWORK phone|vpn|desktop|managed NAME [--group G] [--manage] [--traffic network] [--may-change on]")
+            raise KiwiError("control add NETWORK phone|vpn|desktop|managed NAME [--group G] [--manage] [--traffic network] [--tunnel-choice on]")
         out = controlsync.add_api(fleet_dir, kind, name, args.group or "", args.manage, args.traffic, key,
-                                  may_change=args.may_change == "on" if args.may_change else None)
+                                  tunnel_choice=args.tunnel_choice == "on" if args.tunnel_choice else None)
         if args.porcelain:
             print(json.dumps(out))
             return
@@ -10983,7 +10983,7 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server control invite <network>          makes that controller invite here, for one more controller
   kiwi-server control invites <network> [--withdraw ID]
                                                 the controller invites that are out; --withdraw voids one
-  kiwi-server control add <network> phone|vpn|desktop|managed <name> [--group G] [--manage] [--traffic network] [--may-change on]
+  kiwi-server control add <network> phone|vpn|desktop|managed <name> [--group G] [--manage] [--traffic network] [--tunnel-choice on]
                                                 add a device or a desktop through the control node (with --manage
                                                 a controller too: a phone gets one QR code for the Kiwi app)
   kiwi-server control settings <network>        changed settings (JSON on stdin) to the control node, as its Settings
@@ -11344,7 +11344,7 @@ def build_parser():
     s.add_argument("--manage", action="store_true", help="add: also a controller (a phone: one QR code for the Kiwi app; a desktop: a controller invite for Kiwi Server)")
     s.add_argument("--traffic", choices=["everything", "network"],
                    help="add, device: everything (full tunnel) or network (split tunnel); add without it: full for a phone or device, split for a desktop")
-    s.add_argument("--may-change", choices=["on", "off"], help="add, device: the person of a phone that is a controller may change its tunnel (off unless given)")
+    s.add_argument("--tunnel-choice", choices=["on", "off"], help="add, device: the person of a phone that is a controller may change its tunnel (off unless given)")
     s.add_argument("--withdraw", metavar="ID", help="invites: void this controller invite (its id, as the list shows it)")
     s.add_argument("--emergency", choices=["on", "off"], help="admins: the network password for emergencies only (on), or the daily login (off)")
     s.add_argument("--roles", choices=["on", "off"], help="admins: a controller has its person's role (on), or every one is an admin (off)")

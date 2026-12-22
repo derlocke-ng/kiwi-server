@@ -545,7 +545,7 @@ def device_names(folder):
 
 def device_rows(folder, names, info):
     """Every device with what its WireGuard config says: [{name, address, group, master, site, split, places, internet,
-    own_key, may_change}]. `may_change`: may the person of a controller's own phone change its tunnel (None: no such phone;
+    own_key, tunnel_choice}]. `tunnel_choice`: may the person of a controller's own phone change its tunnel (None: no such phone;
     from the record of whose the controllers are, beside `folder`)? Its address and what goes through the tunnel are read; its key stays where it is. With two masters in use
     (two-masters.md): its address on each (`places`), and the master that carries its Internet (`internet`, its first
     peer). The control page (control.device_rows) and Kiwi Server read them the same way."""
@@ -565,7 +565,7 @@ def device_rows(folder, names, info):
             pass
     try:
         whose = json.loads(util.read_text(os.path.join(os.path.dirname(folder), "controllers.json")))
-        own = {d["name"]: d.get("may_change") is True for d in (e.get("device") for e in whose["controllers"].values()) if d}
+        own = {d["name"]: d.get("tunnel_choice") is True for d in (e.get("device") for e in whose["controllers"].values()) if d}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         own = {}
     out = []
@@ -591,7 +591,7 @@ def device_rows(folder, names, info):
                 break
         row = {"name": n, "address": addr, "group": group, "master": at[0], "site": at[1],
                "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1), "places": [], "internet": "",
-               "may_change": own.get(n),
+               "tunnel_choice": own.get(n),
                "own_key": wgeasy.own_key(text)}         # its key made on the phone: nothing here to scan
         if two:         # a phone's one config has both; a computer's agent has a config per master
             configs = {two[0]["name"]: text}

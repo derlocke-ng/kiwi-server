@@ -156,9 +156,11 @@ SCRIPT = r'''#!/bin/bash
 d=%(dir)s
 VERSION=%(version)s
 KS_NEEDS=0.4.5          # the kiwi-killswitch it works with, or a later one (clientagent.KS_NEEDS)
+KS_MANAGED=0.5.0        # and on a managed computer: its app and switch for everybody (clientagent.KS_MANAGED)
 . "$d/conf" || exit 0
 st=/var/lib/kiwi-client; mkdir -p -m 0700 "$st" 2>/dev/null
-ks_new() { [ -n "$1" ] && [ "$(printf '%%s\n%%s\n' "$KS_NEEDS" "$1" | sort -V | head -n 1)" = "$KS_NEEDS" ]; }      # VERSION: new enough
+ks_needs() { if [ "$(cat "$st/kind" 2>/dev/null)" = managed ]; then echo "$KS_MANAGED"; else echo "$KS_NEEDS"; fi; }
+ks_new() { local n; n=$(ks_needs); [ -n "$1" ] && [ "$(printf '%%s\n%%s\n' "$n" "$1" | sort -V | head -n 1)" = "$n" ]; }      # VERSION: new enough
 # With the kill switch in full, the control node's LAN address is reached while the network's gateway is trusted and the address
 # is on this computer's own LAN. While a master carries the Internet, only the gateways' check addresses are open on the
 # LAN, and only to root
@@ -315,7 +317,7 @@ if [ "${1:-}" = ks-install ]; then
     /usr/local/bin/kiwi "$what" --system --signed-only kiwi-killswitch > "$out" 2>&1 < /dev/null || fail "kiwi-killswitch did not $what"
     : > "$out"; [ -x /usr/local/sbin/kiwi-killswitchd ] || fail "kiwi-killswitch is not there after its install"
     v=$(kiwi-killswitch status 2>/dev/null | sed -n 's/^version = //p' | head -n 1 | tr -cd '0-9.')
-    ks_new "$v" || fail "its newest release${v:+, $v,} is older than $KS_NEEDS"
+    ks_new "$v" || fail "its newest release${v:+, $v,} is older than $(ks_needs)"
     rm -f "$st/ks.why"
     say "kiwi-killswitch $v is on this computer, from its signed release (kiwi $what)"
     exit 0
@@ -738,7 +740,7 @@ wst=/run/kiwi-client-watch          # what the watch keeps between two looks: in
 # record could name the activation of another LAN (review of 18 Dec 2026)
 vrec=$wst/verified
 ks_status() { kiwi-killswitch status 2>/dev/null; }
-ks_seen() {     # STATUS: whether the kill switch here is one this agent works with: 0.4.5 or later (KS_NEEDS). Its status says
+ks_seen() {     # STATUS: whether the kill switch here is one this agent works with: 0.4.5 or later (ks_needs). Its status says
     # so (`version`, there from its start on, also before it has read the network's file; one without it is older). An older
     # one is told plainly, once here and in each report, and no LAN counts as checked with it
     local v e
@@ -760,7 +762,7 @@ ks_seen() {     # STATUS: whether the kill switch here is one this agent works w
         rm -f "$st/ks.old"; [ -e "$st/ks.ok" ] || : > "$st/ks.ok"
     else
         rm -f "$st/ks.ok"
-        [ -e "$st/ks.old" ] || { : > "$st/ks.old"; say "kiwi-killswitch here is too old for the network's policy: it needs $KS_NEEDS or later. Update it: kiwi update kiwi-killswitch"; }
+        [ -e "$st/ks.old" ] || { : > "$st/ks.old"; say "kiwi-killswitch here is too old for the network's policy: it needs $(ks_needs) or later. Update it: kiwi update kiwi-killswitch"; }
     fi
 }
 ks_now() {      # STAT: the kill switch's status (GetStatus, by its own command). The watch keeps what it read and reads again
@@ -2038,7 +2040,8 @@ def killswitch_words(row):
         return ("Kill switch refused the network's file: %s" % said[len("refused "):], "bad",
                 "kiwi-killswitch keeps the last file it took, or none. Its reason names what it does not take.")
     if what == "old":
-        info = "Its machine agent needs kiwi-killswitch %s or later for the network's policy." % KS_NEEDS
+        info = "Its machine agent needs kiwi-killswitch %s or later for the network's policy." % (
+            KS_MANAGED if (row or {}).get("kind") == "managed" else KS_NEEDS)
         if why:
             return "Kill switch too old: %s" % why, "warn", info + " It could not update it and tries again."
         return "Kill switch too old", "warn", info
@@ -2234,6 +2237,7 @@ def auto_connect(block):
 # a computer whose first file is refused is protected by nothing: the file is never written over them
 # (killswitch_masters), and the network is told (killswitch_problems). The one place for these numbers
 KS_NEEDS = "0.4.5"
+KS_MANAGED = "0.5.0"        # on a managed desktop, whose agent installs and updates it: one app for everybody, a person's choice
 KS_MASTERS, KS_RANGES, KS_RESOLVERS, KS_GATEWAYS, KS_MACS, KS_CHECKS = 8, 64, 8, 256, 16, 4
 KS_BYTES = 256 * 1024
 

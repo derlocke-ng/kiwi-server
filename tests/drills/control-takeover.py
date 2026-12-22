@@ -92,8 +92,8 @@ class Drill:
     def fresh(self):
         rc, out = kiwi("control", "spare", self.path, "--porcelain")
         try:
-            got = json.loads("\n".join(out)) if rc == 0 else {}
-        except ValueError:
+            got = json.loads(next(x for x in out if x.startswith("{"))) if rc == 0 else {}       # (its notes are lines too)
+        except (ValueError, StopIteration):
             got = {}
         return got.get("machine") == self.new and bool(got.get("sent")) and got.get("level") == ""
 

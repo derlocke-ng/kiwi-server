@@ -718,7 +718,8 @@ class TestTheDrill(unittest.TestCase):
             test.done.append(args)
             state = {"machine": "quince", "sent": time.time() - 20}         # (as Control.spare_state says it)
             state["level"], state["words"] = spare.said(state)
-            return (0, [json.dumps(state)]) if args[1] == "spare" else (1 if lost else 0, [])
+            note = ":: the control node answers at 10.8.0.40: its name does not lead there"
+            return (0, [json.dumps(state), note]) if args[1] == "spare" else (1 if lost else 0, [])
 
         def takes(_self):
             test.taken.append(1)

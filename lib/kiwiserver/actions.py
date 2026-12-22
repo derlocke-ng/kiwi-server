@@ -79,12 +79,14 @@ ACTIONS = {
         "bench": ("[model...]", "a benchmark of its models", "--context --top-k --porcelain"),
     },
     "device": {
-        "add": ("<name>", "a device on the VPN: its WireGuard config goes to secrets/devices/",
+        "add": ("<name>", "a device on the VPN: its WireGuard config goes to secrets/devices/ (old name: enroll)",
                 "--group --address --split --reuse-peer --mtu --public-key --master --ssh --qr --this-computer"),
-        "remove": ("<name>", "a device off the VPN: its WireGuard key stops working", "--master --ssh --this-computer"),
+        "remove": ("<name>", "a device off the VPN: its WireGuard key stops working (old name: enroll --remove)",
+                   "--master --ssh --this-computer"),
         "list": ("", "the devices on the VPN: VPN group, VPN address, split or full tunnel", "--porcelain"),
         "seen": ("<name>", "when it last shook hands with each master's VPN server", "--porcelain"),
-        "qr": ("<file>", "a WireGuard config as a QR code, for the Kiwi app or the WireGuard app", "--png --svg"),
+        "qr": ("<file>", "a WireGuard config as a QR code, for the Kiwi app or the WireGuard app (old name: qr)",
+               "--png --svg"),
     },
     "control": {
         "push": ("", "the network data to the control node (encrypted)",
@@ -218,6 +220,23 @@ ACTIONS = {
     },
 }
 
+# command -> an argument of its parser that has a text -> the actions that take it: their help shows the text (the
+# parser's own, as the options'). The action word's own text is not shown: it is the list of the actions.
+ARGUMENTS = {
+    "secrets": {"setting": "show forget"},
+    "vps": {"target": "probe install restart snapshot snapshots revert rescue"},
+    "ai": {"models": "load connect bench"},
+    "device": {"fleet": "qr", "name": "add remove"},
+    "control": {"link": "join accept deny run ack order orders add scim", "more": "run order add"},
+    "desktop": {"name": "add set invite install iso remove policy joined", "values": "set"},
+    "sources": {"fleet": "list add update remove"},
+    "container": {"name": "restart stop start logs go-back forget"},
+    "sshca": {"key": "sign"},
+    "rotate": {"hosts": "ssh seed ring wireguard vpn-key luks"},
+    "ring": {"ring": "off on window"},
+}
+ACTION_WORD = ("action", "what", "state")       # the parser's names for the action word
+
 # the names actions had before the word list of 8 Dec 2026 (cli.NEW_ACTIONS, the other way round): both run
 OLD_NAMES = {"secrets": {"unlock": "open", "lock": "close", "move-pq": "rekey"}, "control": {"watch": "events"}}
 # an action whose usage differs from its command's: no network to it
@@ -258,11 +277,46 @@ def _old(cmd, action):
     return " (old name: %s)" % ", ".join(old) if old else ""
 
 
+def _arguments(sub, cmd, action):
+    """The arguments of the command's parser whose text this action shows (ARGUMENTS), each under the word that the
+    action's usage has in its place (control run: the parser's `link` is <job>)."""
+    words, skip = [], False
+    for w in usage(cmd, action).split()[2:]:
+        if skip or w in ("<network>", "-"):
+            skip = False
+        elif w.startswith("-"):                 # an option in the usage, and its value when it takes one
+            opt = sub._option_string_actions.get(w.split("|")[0])
+            skip = opt is not None and opt.nargs != 0
+        else:
+            words.append("".join(c for c in w if c not in "<>[]"))
+    if action in words:
+        words.remove(action)
+    takes = {dest: names.split() for dest, names in ARGUMENTS.get(cmd, {}).items()}
+    out, at = [], 0
+    for a in sub._actions:
+        if a.option_strings or a.dest in ACTION_WORD:
+            continue
+        if a.dest == "fleet":                   # (where a file stands in the network's place: device qr <file>)
+            word = words[0] if (cmd, action) in USAGES and words else "network"
+        else:
+            word = words[at] if at < len(words) else a.metavar or a.dest
+            at += 1
+        if a.help and action in takes.get(a.dest, ()):
+            shown = copy.copy(a)
+            shown.metavar = word
+            out.append(shown)
+    return out
+
+
 def action_help(sub, cmd, action):
-    """`kiwi-server secrets open --help`: its usage, its line, and its own options out of the command's parser `sub`."""
+    """`kiwi-server secrets open --help`: its usage, its line, the arguments that have a text, and its own options, out
+    of the command's parser `sub`."""
     _args, what, opts = ACTIONS[cmd][action]
     shown = argparse.ArgumentParser(prog="kiwi-server", add_help=False, usage=usage(cmd, action) + " [options]",
                                     description=(what + _old(cmd, action)) or None)
+    shown._positionals.title = "arguments"
+    for a in _arguments(sub, cmd, action):
+        shown._add_action(a)
     for name in tuple(opts.split()) + EVERY:
         shown._add_action(copy.copy(sub._option_string_actions[name]))
     return shown.format_help().rstrip("\n")

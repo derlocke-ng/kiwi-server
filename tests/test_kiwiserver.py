@@ -26072,6 +26072,11 @@ class TestFirstRunPage(StoreBase):
             self.assertIn('href="%s"' % href, menu)
         self.assertIn('href="/hosts/%s/settings#s-role"' % node, menu)        # App: which machine, then its apps
         self.assertEqual(home.count('data-menu="add"'), 2)                   # the sidebar's, and a phone's header
+        body = self.ask("/hosts/%s" % node, cookie=cookie)[1]                 # not installed yet: nothing there to reboot
+        self.assertIn('href="#remove"', body)
+        self.assertNotIn('value="reboot"', body)
+        util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time(), "hosts": [
+            {"host": node, "ok": True, "state": "ok", "notes": [], "facts": {}, "problems": []}]}))
         body = self.ask("/hosts/%s" % node, cookie=cookie)[1]
         top, actions = body.split("<h2>Actions</h2>", 1)
         mine = top[top.index('data-menu="machine"'):]

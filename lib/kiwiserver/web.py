@@ -1140,7 +1140,7 @@ no admins on it. The next Apply profile brings it.</p></form>
 {% endblock %}""",
     "host.html": """{% extends "base.html" %}{% set bar = {"title": m.name, "sub": m.hostname, "back": "/machines", "to": "Machines"} %}
 {% block acts %}{% if acts_html %}{{ acts_html }}{% else %}{% from "menus.html" import item %}<details class="pm flat" data-menu="machine"><summary title="More for this machine" aria-label="More for this machine">{{ icon("view-more-symbolic" if adw_look() else "dots") }}</summary>
-<div class="pop" role="menu">
+<div class="pop" role="menu">{% if m.phase not in fresh or m.ok %}
 <form method="post" action="/run" onsubmit="return confirm('{{ power_ask(m, "restart") }}')">{{ tok }}
 <input type="hidden" name="action" value="reboot"><input type="hidden" name="host" value="{{ m.name }}"><button class="mi" role="menuitem">{{ item(*machine_menu.reboot) }}</button></form>
 <form method="post" action="/run" onsubmit="return confirm('{{ power_ask(m, "off") }}')">{{ tok }}
@@ -1148,7 +1148,7 @@ no admins on it. The next Apply profile brings it.</p></form>
 <hr><form method="post" action="/run" onsubmit="return confirm('Apply {{ m.name }} again? Apps that changed restart for a moment.')">{{ tok }}
 <input type="hidden" name="action" value="apply"><input type="hidden" name="host" value="{{ m.name }}"><button class="mi" role="menuitem">{{ item(*machine_menu.apply) }}</button></form>
 {% if m.role == "node" %}<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="mtu"><input type="hidden" name="host" value="{{ m.name }}"><button class="mi" role="menuitem">{{ item(*machine_menu.mtu) }}</button></form>{% endif %}
-<hr><a class="mi" role="menuitem" href="/hosts/{{ m.name }}/install-media">{{ item(*machine_more.media) }}<span class="go">›</span></a>
+<hr>{% endif %}<a class="mi" role="menuitem" href="/hosts/{{ m.name }}/install-media">{{ item(*machine_more.media) }}<span class="go">›</span></a>
 <a class="mi" role="menuitem" href="/hosts/{{ m.name }}/inspect">{{ item(*machine_more.inspect) }}<span class="go">›</span></a>
 <hr>{% if m.phase == "applied" %}<a class="mi" role="menuitem" href="#rebuild">{{ item(*machine_menu.rebuild) }}</a>{% endif %}
 <a class="mi" role="menuitem" href="#remove">{{ item(*machine_menu.remove) }}</a></div></details>{% endif %}{% endblock %}{% block main %}{% if error %}<p class="banner bad">{{ error }}</p>{% endif %}{% if ui_hero %}<div class="adw-clamp">{% endif %}{% macro overview_details() %}{% if m.notes or m.facts %}<h2>Details</h2><div class="card"><dl>
@@ -3253,7 +3253,7 @@ def make_app(control: Control):
                         "runbook": h.get("runbook") or [],
                         "story": (s or {}).get("story") or "", "seen": (s or {}).get("seen") or (st.get("time") if s else 0) or 0,
                         "media": (control.media(h["name"]) or (None, 0))[1], "on_done": h.get("on_done") or "poweroff",
-                        "known": bool(s), "state": (s or {}).get("state") or "unknown",
+                        "known": bool(s), "ok": bool((s or {}).get("ok")), "state": (s or {}).get("state") or "unknown",
                         "problems": (s or {}).get("problems") or [], "notes": (s or {}).get("notes") or [],
                         "facts": (s or {}).get("facts") or {}, "output": (s or {}).get("output") or "",
                         # its maintenance window as it keeps it, and why when not as set (after its Tang servers' machines')
@@ -6833,14 +6833,16 @@ def make_app(control: Control):
     def api_areas(request: Request):
         """The menus as data (areas.py), for Kiwi to draw its More, its + and a machine's ⋮ from the node it talks to: a new
         area reaches the phone without a release of Kiwi. nav: areas.NAV in its order (Home, Machines, Services first);
-        add: the + menu's kinds with their section; machine_menu: a machine's ⋮."""
+        add: the + menu's kinds with their section; machine_menu: a machine's ⋮ (`installed`: not for one that is not
+        installed yet)."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
         return JSONResponse({
             "nav": [{"to": to, "title": title, "icon": pic, "group": group} for to, title, pic, group in areasmod.NAV],
             "add": [{"key": k, "title": t, "line": ln, "icon": pic, "section": getattr(areasmod, "ADD_SECTION", {}).get(k, 3)}
                     for k, t, ln, pic in areasmod.ADD],
-            "machine_menu": [{"key": k, "label": n, "line": ln, "section": sec} for k, n, ln, sec in areasmod.MACHINE_MENU]},
+            "machine_menu": [{"key": k, "label": n, "line": ln, "section": sec, "installed": k in areasmod.MACHINE_MENU_INSTALLED}
+                             for k, n, ln, sec in areasmod.MACHINE_MENU]},
             headers={"Cache-Control": "no-store"})
 
     @app.get("/api/home")

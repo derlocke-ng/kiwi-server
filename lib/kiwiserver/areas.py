@@ -65,6 +65,8 @@ MACHINE_MENU = (("reboot", "Reboot…", "Down a few minutes", 1),
                 ("netboot", "Netboot reinstall…", "Its disk is wiped at its next network boot", 4),
                 ("rebuild", "Rebuild…", "For a machine that is lost or was replaced", 4),
                 ("remove", "Remove…", "Permanent", 4))
+# of these, what runs on the machine: no entries of one that is not installed yet (its Next step sets it up)
+MACHINE_MENU_INSTALLED = ("reboot", "poweroff", "apply", "update", "mtu")
 # what is made of a machine's settings, under its ⋮ before the last section: Kiwi Server's two submenus, the control
 # page's two places with their entries (14 Dec 2026, page parity): (key, name, one line, section, [(key, name)]). The
 # entries' keys are Kiwi Server's actions (build-host …); the page offers the ones it can, a file as a download

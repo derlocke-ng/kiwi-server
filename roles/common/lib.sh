@@ -1515,6 +1515,30 @@ ks_stack_preflight() {
     done
 }
 
+ks_stack_folders() { # DIR USER   — the stack's folders in DIR: the rendered files' are root's, the data's are USER's
+    local dd=$1 u=$2 d
+    for d in "${KS_STACK_DIRS[@]}"; do
+        if [[ $d == /* ]]; then
+            [[ -d $d ]] || install -d -m 0755 -o "$u" -g "$u" "$d"
+        elif [[ -d $dd/$d ]]; then
+            if ks_stack_dir_is_data "$d"; then
+                # its container may own it as another user (Tang's runs as 999): only a directory
+                # an older release left to root becomes the stack user's. Changing the owner of a
+                # running container's data broke it until its next start.
+                # A link is left as it is, and never followed (-h, also when it comes between the two): a container
+                # that is root and may write beside it could have any folder of the machine handed to the stack's user
+                [[ -L $dd/$d || $(stat -c %u "$dd/$d") != 0 ]] || chown -h "$u:$u" "$dd/$d"
+            else   # rendered files live here: root's, writable by nobody else (the Mullvad refresh insists)
+                chown root:root "$dd/$d"; chmod go-w "$dd/$d"
+            fi
+        elif ks_stack_dir_is_data "$d"; then
+            install -d -m 0755 -o "$u" -g "$u" "$dd/$d"
+        else
+            install -d -m 0755 "$dd/$d"
+        fi
+    done
+}
+
 ks_stack_unpack() {
     # Everything the generator rendered (compose file, module configs, gw.sh)
     # is root's: root runs the stack and the host units execute some of these
@@ -1572,24 +1596,7 @@ ks_stack_unpack() {
     u=$KS_STACK_USER
     install -d -m 0755 "$dd"
     chown root:root "$dd"
-    for d in "${KS_STACK_DIRS[@]}"; do
-        if [[ $d == /* ]]; then
-            [[ -d $d ]] || install -d -m 0755 -o "$u" -g "$u" "$d"
-        elif [[ -d $dd/$d ]]; then
-            if ks_stack_dir_is_data "$d"; then
-                # its container may own it as another user (Tang's runs as 999): only a directory
-                # an older release left to root becomes the stack user's. Changing the owner of a
-                # running container's data broke it until its next start.
-                [[ $(stat -c %u "$dd/$d") != 0 ]] || chown "$u:$u" "$dd/$d"
-            else   # rendered files live here: root's, writable by nobody else (the Mullvad refresh insists)
-                chown root:root "$dd/$d"; chmod go-w "$dd/$d"
-            fi
-        elif ks_stack_dir_is_data "$d"; then
-            install -d -m 0755 -o "$u" -g "$u" "$dd/$d"
-        else
-            install -d -m 0755 "$dd/$d"
-        fi
-    done
+    ks_stack_folders "$dd" "$u"
     ks_stack_names before       # (a Pi-hole that answers from the zone: its view before its names file loses the records)
     for entry in "${KS_STACK_FILES[@]}"; do
         rel=${entry%:*}; mode=${entry##*:}
@@ -1740,13 +1747,14 @@ ks_names_now() {   # MASTER ADDRESS...: the first master whose address answers n
     echo "$first"
 }
 ks_names_write() { # VIEW DIR [ZONE]: DIR/zone.hosts as VIEW has it; says what changed. 1: it could not (nothing touched)
-    local view=$1 dir=$2 zone=${3:-$KS_NAMES_ZONE} out=$2/zone.hosts as='' site='' lan='' i got tmp n range=
+    local view=$1 dir=$2 zone=${3:-$KS_NAMES_ZONE} out=$2/zone.hosts as='' site='' lan='' i got tmp n range='' leaving=''
     local -a w=()
     read -r -a w <<<"$view" || true
     case ${w[0]:-} in
         '')      if [[ -e $out ]]; then rm -f "$out"; echo "the network's names: this machine no longer answers from the zone"; fi
                  return 0 ;;
-        master)  if [[ ${#w[@]} == 2 && ${w[1]} =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]]; then as=${w[1]}; fi ;;
+        master)  if [[ ${#w[@]} == 2 && ${w[1]} =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]]; then as=${w[1]}; fi
+                 if ks_leaving; then as=$(< "$KS_LEAVING"); leaving=$(ks_zone_domain "$zone"); fi ;;
         gateway) if [[ ${#w[@]} -ge 3 && $(( ${#w[@]} % 2 )) == 1 && ${w[1]} =~ ^[A-Za-z0-9._-]+$ \
                        && ${w[2]} =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/([0-9]|[12][0-9]|3[0-2])$ ]]; then
                      site=${w[1]} lan=${w[2]}
@@ -1769,6 +1777,7 @@ ks_names_write() { # VIEW DIR [ZONE]: DIR/zone.hosts as VIEW has it; says what c
     {
         echo "# kiwi-stack names: this machine's view of the network's zone$range"
         if [[ -n $got ]]; then printf '%s\n' "$got" | LC_ALL=C sort; fi
+        if [[ -n $leaving ]]; then echo "$KS_LEAVING_ADDRESS $KS_LEAVING_NAME.$leaving"; fi
     } > "$tmp"
     chmod 0644 "$tmp"
     if [[ -f $out && $(< "$tmp") == "$(< "$out")" ]]; then rm -f "$tmp"; return 0; fi        # (as it was: left alone)
@@ -1777,6 +1786,57 @@ ks_names_write() { # VIEW DIR [ZONE]: DIR/zone.hosts as VIEW has it; says what c
     n=$(printf '%s\n' "$got" | grep -c . || true)
     echo "the network's names: $n answered here from the zone$range"
 }
+# ---- a master that stops on purpose says so first ---------------------------------------------------------------------
+# With two masters in use the other one carries everyone, once they know (the owner, 19 Dec 2026: "works seamlessly in the
+# background without the user getting wind of it"). Before the VPN server or the DNS of a master stops (a restart of the
+# machine, an update, an apply), its Pi-hole answers every name with the address in the other master's range, and
+# KS_LEAVING_NAME.DOMAIN for whoever asks: a desktop's agent moves its Internet as well. An answer is kept for 30 s
+# (local-ttl), so it stops after 35. Everybody who asks for names is served by that, a phone with any WireGuard app too.
+# Nothing of it with one master, or while nobody is connected. A mark older than half an hour counts no more (what set
+# it was cut off): the next report of the agent writes the usual view again.
+KS_LEAVING=${KS_LEAVING:-/run/kiwi-stack/leaving}       # the other master's name
+KS_LEAVING_NAME=_kiwi-leaving
+KS_LEAVING_ADDRESS=192.0.2.1                            # (an address for documentation: that the name answers is what counts)
+ks_leaving() { [[ -s $KS_LEAVING && $(( $(date +%s) - $(stat -c %Y "$KS_LEAVING" 2>/dev/null || echo 0) )) -lt 1800 ]]; }
+ks_zone_domain() { awk -F'\t' 'NR == 1 && $1 == "kiwi-zone" && $2 == "1" && $3 ~ /^[A-Za-z0-9.-]+$/ {print $3; exit}' "$1" 2>/dev/null; }
+ks_leave_to() { # VIEW: the other master in use, for a master; nothing for any other machine, or with one master
+    local -a w=()
+    read -r -a w <<<"$1" || true
+    [[ ${w[0]:-} == master && ${#w[@]} == 2 && -s $KS_NAMES_ZONE ]] || return 0
+    awk -F'\t' -v me="${w[1]}" 'NR == 1 && $1 == "kiwi-zone" && $2 == "1" {
+        for (i = 4; i <= NF; i++) if ($i != me && $i ~ /^[A-Za-z0-9][A-Za-z0-9-]*$/) { print $i; exit } }' "$KS_NAMES_ZONE"
+}
+ks_leave_heard() { # RUNTIME CONTAINER: somebody shook hands with its VPN server in the last three minutes
+    "$1" exec "$2" wg show all latest-handshakes 2>/dev/null \
+        | awk -v now="$(date +%s)" '$NF > now - 180 {f = 1} END {exit !f}'
+}
+ks_leave() { # RUNTIME PREFIX DIR VIEW: says it and waits. Never keeps what it goes before from happening
+    local to dir=$3/$2-pihole/names
+    if ks_leaving; then return 0; fi                    # (said already: the stop of a restart, the stack's after it)
+    to=$(ks_leave_to "$4") || return 0
+    if [[ -z $to || ! -d $dir ]] || ! ks_leave_heard "$1" "$2-vpn-server"; then return 0; fi
+    mkdir -p "${KS_LEAVING%/*}" && printf '%s\n' "$to" > "$KS_LEAVING" || return 0
+    if ! ks_names_write "$4" "$dir" >/dev/null 2>&1; then rm -f "$KS_LEAVING"; return 0; fi
+    echo "this master stops in ${KS_LEAVE_WAIT:-35} s: its names lead to $to until it is back"
+    sleep "${KS_LEAVE_WAIT:-35}"
+}
+ks_stay() { # PREFIX DIR VIEW: it is back, or about to start: the usual view (a restart of the machine leaves the other one on its disk)
+    local dir=$2/$1-pihole/names
+    if [[ ! -e $KS_LEAVING ]] && ! grep -qs "^$KS_LEAVING_ADDRESS " "$dir/zone.hosts"; then return 0; fi
+    rm -f "$KS_LEAVING"
+    ks_names_write "$3" "$dir" >/dev/null 2>&1 || true
+}
+ks_stack_leave() { # SERVICE...: during an apply, when one of these is what the network leans on
+    local s
+    for s in "$@"; do
+        case $s in "$KS_STACK_PREFIX-vpn-server"|"$KS_STACK_PREFIX-pihole")
+            ks_leave "$KS_STACK_RUNTIME" "$KS_STACK_PREFIX" "$KS_STACK_DIR" "$(ks_stack_names_view 2>/dev/null)"
+            return 0 ;;
+        esac
+    done
+}
+ks_stack_stay() { ks_stay "$KS_STACK_PREFIX" "$KS_STACK_DIR" "$(ks_stack_names_view 2>/dev/null)"; }
+
 # During an apply (ks_stack_unpack): before its files when this machine answers from the zone, so that its Pi-hole has
 # the view before its names file goes without the records (for a moment both, with the same addresses: never none);
 # after them always, so that a view it no longer answers from goes once the records are back. Never stops an apply.
@@ -2355,10 +2415,35 @@ RemainAfterExit=yes
 ExecStart=/usr/local/bin/kiwi-stack start
 ExecStop=/usr/local/bin/kiwi-stack stop
 TimeoutStartSec=0
+TimeoutStopSec=180
 
 [Install]
 WantedBy=multi-user.target
 UNIT
+    # a restart of a master: systemd stops this one first (what starts after the containers stops before them), while
+    # everything still runs, and waits for it (ks_leave)
+    if [[ $(ks_stack_names_view 2>/dev/null) == master\ * ]]; then
+        ks_unit kiwi-leave.service <<UNIT
+[Unit]
+Description=Kiwi Server: this master's names lead to the other master before it stops
+After=$rt_unit network-online.target kiwi-stack.service $KS_STACK_PREFIX-vpn-server.service $KS_STACK_PREFIX-pihole.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/kiwi-stack stay
+ExecStop=/usr/local/bin/kiwi-stack leave
+TimeoutStopSec=90
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+        ks_enable --now kiwi-leave.service || true
+    elif [[ -e ${KS_SYSTEMD_DIR:-/etc/systemd/system}/kiwi-leave.service ]]; then       # (no master any more)
+        ks_disable --now kiwi-leave.service
+        rm -f "${KS_SYSTEMD_DIR:-/etc/systemd/system}/kiwi-leave.service"
+        ks_reload
+    fi
     if [[ -n $vpn_restart && -n $KS_STACK_VPN_CONTAINER ]]; then
         ks_unit kiwi-stack-vpn-restart.service <<UNIT
 [Unit]
@@ -2497,6 +2582,7 @@ ks_stack_apply() {
         KS_RELOADED=1 /usr/local/bin/kiwi-stack up || ks_or_missing "the stack did not start — journalctl -u kiwi-stack"
         local failed=0
         if ks_stack_hold "${changed[@]}"; then failed=1; else touched=("${changed[@]}"); fi      # (held: the list of what waits stays)
+        (( failed )) || ks_stack_leave "${changed[@]}"
         (( failed )) || for svc in "${changed[@]}"; do
             if [[ " ${KS_STACK_LEASED[*]:-} " == *" $svc "* ]]; then    # only if it runs: it runs by its permission
                 systemctl try-restart "$svc.service" || { ks_warn "$svc did not restart — kiwi-stack logs $svc"; failed=1; }
@@ -2516,6 +2602,7 @@ ks_stack_apply() {
     ks_took "up, and the restarts of what changed"
     ks_say "checking that every container is running, and healthy where it has a check"
     if (( restarted )); then ks_stack_verify all; else ks_stack_verify "${touched[@]}"; fi
+    ks_stack_stay
     ks_took "kiwi-stack verify"
     for step in ks_stack_ready ks_stack_leased ks_stack_prune; do "$step"; ks_took "$step"; done
     # (held restarts: a part's own script waits with its container; `kiwi-stack held` runs them after it)
@@ -2552,6 +2639,7 @@ ks_stack_parts() {
         ks_say "restarting what changed (${changed[*]:-nothing}), starting what is new"
         KS_RELOADED=1 /usr/local/bin/kiwi-stack up || ks_or_missing "the stack did not start — journalctl -u kiwi-stack"
         if ks_stack_hold "${changed[@]}"; then failed=1; else touched=("${changed[@]}"); fi      # (held: the list of what waits stays)
+        (( failed )) || ks_stack_leave "${changed[@]}"
         (( failed )) || for svc in "${changed[@]}"; do
             if [[ " ${KS_STACK_LEASED[*]:-} " == *" $svc "* ]]; then
                 systemctl try-restart "$svc.service" || { ks_warn "$svc did not restart — kiwi-stack logs $svc"; failed=1; }
@@ -2569,6 +2657,7 @@ ks_stack_parts() {
     fi
     ks_say "checking that every container is running, and healthy where it has a check"
     if (( restarted )); then ks_stack_verify all; else ks_stack_verify "${touched[@]}"; fi
+    ks_stack_stay
     ks_stack_ready
     ks_stack_leased
     # a part's own script on the machine (its sign-in set-up, its shared folders, a gateway's routes)

@@ -241,6 +241,34 @@ if [[ ${1:-} == names ]]; then
     ks_names_write "${STACK_NAMES_VIEW:-}" "$STACK_DIR/${STACK_PREFIX}-pihole/names" "${2:-}"
     exit $?
 fi
+# A master with a second one in use: its names lead to the other master before it stops (lib.sh, ks_leave), and to itself
+# again. kiwi-leave.service runs `leave` before a restart of the machine; stop, update and held call it themselves
+if [[ ${1:-} == leave || ${1:-} == stay ]]; then
+    lib=${KIWI_STACK_LIB:-/usr/local/lib/kiwi-stack/lib.sh}
+    if [[ ${STACK_NAMES_VIEW:-} != master\ * || ! -f $lib ]]; then exit 0; fi
+    # shellcheck disable=SC1090
+    . "$lib"
+    if [[ $1 == leave ]]; then ks_leave "$STACK_RUNTIME" "$STACK_PREFIX" "$STACK_DIR" "$STACK_NAMES_VIEW"
+    else ks_stay "$STACK_PREFIX" "$STACK_DIR" "$STACK_NAMES_VIEW"; fi
+    exit 0
+fi
+leans() { [[ ${STACK_NAMES_VIEW:-} == master\ * && ( $1 == "$STACK_PREFIX-vpn-server" || $1 == "$STACK_PREFIX-pihole" ) ]]; }   # SERVICE
+leave_first() {   # before an update (remember_images first): when the VPN server or the DNS of a master gets another image
+    local s unit state new
+    [[ ${STACK_NAMES_VIEW:-} == master\ * ]] || return 0
+    if [[ $STACK_RUNTIME == podman ]]; then
+        while read -r unit state; do
+            if [[ $state == pending ]] && leans "${unit%.service}"; then "$0" leave || true; return 0; fi
+        done < <(podman auto-update --dry-run --format '{{.Unit}} {{.Updated}}' 2>/dev/null || true)
+    else
+        for s in "${!WAS_REF[@]}"; do
+            leans "$s" || continue
+            new=$(image_id "${WAS_REF[$s]}" || true)
+            if [[ -n $new && $(runs_image "$s") != "$new" ]]; then "$0" leave || true; return 0; fi
+        done
+    fi
+    return 0
+}
 # The host units (kn-gateway.service …) are ordered After=kiwi-stack.service,
 # and `start` is kiwi-stack.service's own ExecStart: a blocking restart from
 # here would wait for itself. --no-block queues the restart; systemd runs it
@@ -920,6 +948,9 @@ held() {
     [[ -s $f ]] || { echo "nothing is held"; return 0; }
     [[ $STACK_RUNTIME == podman ]] || { systemctl restart kiwi-stack.service && rm -f "$f"; return; }
     while read -r svc; do
+        if leans "$svc"; then "$0" leave </dev/null || true; break; fi
+    done < "$f"
+    while read -r svc; do
         [[ -n $svc ]] || continue
         [[ " $STACK_SERVICES " == *" $svc "* ]] || continue     # taken off the machine since: nothing to restart
         if [[ " ${STACK_LEASED:-} " == *" $svc "* ]]; then systemctl try-restart "$svc.service" || failed=1
@@ -927,6 +958,7 @@ held() {
         n=$((n + 1))
     done < "$f"
     if (( n )); then mesh_route; fi      # a VPN server restarted alone takes the host's route of the mesh with it
+    "$0" stay || true
     if (( failed )); then echo "not all of them restarted: kiwi-stack status"; return 1; fi
     rm -f "$f"
     host_units restart --no-block      # a part's own script on the machine, which waited with its container
@@ -1078,6 +1110,7 @@ update_podman() {
     fi
     remember_images
     went_back_tidy
+    leave_first
     if tight; then podman image prune -f >/dev/null 2>&1 || true; update_one_by_one; return 0; fi
     if awk '$6 == "back" {f = 1} END {exit !f}' "$WENT_BACK" 2>/dev/null; then update_one_by_one went-back; return 0; fi
     # podman puts the old image back by itself when a unit does not start on the new one (it never ran on it: nothing
@@ -1129,6 +1162,7 @@ update_docker() {
     else
         rm -f "$POSTPONED" "$NOT_UPDATED"
     fi
+    leave_first
     up_all </dev/null || { echo "update: not every container started: each is checked" >&2; UPDATE_RC=1; }
     mapfile -t m < <(moved)
     check_updated "${m[@]}"
@@ -1173,13 +1207,13 @@ update_verb() {   # [--go-back NAME | --forget NAME]
 }
 if [[ $STACK_RUNTIME == podman ]]; then
     case "${1:-}" in
-        start)   vpn_endpoint || true; systemctl daemon-reload; systemctl start kiwi-stack.target; mesh_route; own_dns on; host_units restart --no-block ;;
-        up)      vpn_endpoint || true
+        start)   "$0" stay || true; vpn_endpoint || true; systemctl daemon-reload; systemctl start kiwi-stack.target; mesh_route; own_dns on; host_units restart --no-block ;;
+        up)      "$0" stay || true; vpn_endpoint || true
                  [[ -n ${KS_RELOADED:-} ]] || systemctl daemon-reload      # (an apply has done that itself, when it was due)
                  systemctl start kiwi-stack.target; mesh_route; own_dns on ;;
-        stop)    own_dns off; host_units_stop; systemctl stop kiwi-stack.target; mapfile -t u < <(units); systemctl stop "${u[@]}" ;;
+        stop)    "$0" leave || true; own_dns off; host_units_stop; systemctl stop kiwi-stack.target; mapfile -t u < <(units); systemctl stop "${u[@]}" ;;
         restart) "$0" stop; "$0" start ;;
-        update)  update_verb "${@:2}"; mesh_route; host_units restart --no-block; exit "$UPDATE_RC" ;;
+        update)  update_verb "${@:2}"; mesh_route; "$0" stay || true; host_units restart --no-block; exit "$UPDATE_RC" ;;
         status)  went_back_tidy; went_back_said; podman ps --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'; unit_status | quiet_conmon; verify now || true ;;
         verify)  verify_settled ;;
         logs)    if [[ -n ${2:-} ]]; then journalctl -f -u "$2.service"; else mapfile -t u < <(units); journalctl -f "${u[@]/#/-u}"; fi ;;
@@ -1191,11 +1225,11 @@ if [[ $STACK_RUNTIME == podman ]]; then
     esac
 else
     case "${1:-}" in
-        start)   vpn_endpoint || true; up_all; mesh_route; own_dns on; host_units restart --no-block ;;
-        up)      vpn_endpoint || true; up_all; mesh_route; own_dns on ;;
-        stop)    own_dns off; host_units_stop; compose down ;;
+        start)   "$0" stay || true; vpn_endpoint || true; up_all; mesh_route; own_dns on; host_units restart --no-block ;;
+        up)      "$0" stay || true; vpn_endpoint || true; up_all; mesh_route; own_dns on ;;
+        stop)    "$0" leave || true; own_dns off; host_units_stop; compose down ;;
         restart) "$0" stop; "$0" start ;;
-        update)  update_verb "${@:2}"; mesh_route; docker image prune -f >/dev/null 2>&1 || true; host_units restart --no-block; exit "$UPDATE_RC" ;;
+        update)  update_verb "${@:2}"; mesh_route; "$0" stay || true; docker image prune -f >/dev/null 2>&1 || true; host_units restart --no-block; exit "$UPDATE_RC" ;;
         status)  went_back_tidy; went_back_said; compose ps; unit_status; verify now || true ;;
         verify)  verify_settled ;;
         logs)    compose logs --follow "${@:2}" ;;

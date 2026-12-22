@@ -671,4 +671,4 @@ def ui_people(raw):
 
 
 def day(t):
-    return time.strftime("%d %b %H:%M", time.localtime(t)) if t else ""
+    return util.at(t, "%d %b %H:%M") if t else ""

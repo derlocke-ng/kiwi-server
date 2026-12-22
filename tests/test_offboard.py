@@ -708,7 +708,8 @@ class OffboardTest(WebBase):
         self.assertEqual(code, 200)
         self.assertIn("The password is changed", body)
         csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
-        self.assertEqual(self.ask("/controllers/password-mode", {"emergency_only": "", "csrf": csrf}), (303, "/controllers"))
+        code, where = self.ask("/controllers/password-mode", {"emergency_only": "", "csrf": csrf})
+        self.assertEqual((code, where.partition("?")[0]), (303, "/controllers"))        # (the new login's forms work)
         self.assertIsNone(self.c.login(self.PW))
         self.assertEqual(self.c.session(self.c.login(new)), "admin")       # (in the same second: not ended with the old ones)
 

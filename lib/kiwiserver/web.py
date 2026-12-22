@@ -7320,11 +7320,12 @@ def make_app(control: Control):
         if not u:
             return login_page()
         chosen = [k[7:] for k in (await request.form()) if k.startswith("rotate:")]
+        place = "/accounts/offboard/%s" % urllib.parse.quote(name.strip().lower(), safe="")
         try:
             await run_in_threadpool(offboard_begin, name, chosen, u)
         except KiwiError as e:
-            return await run_in_threadpool(offboard_page, request, name, str(e))
-        return RedirectResponse("/accounts/offboard/%s" % urllib.parse.quote(name.strip().lower(), safe=""), status_code=303)
+            return went(request, place, error=str(e))
+        return went(request, place, "%s is being offboarded: their access ends now." % name.strip().lower())
 
     @app.post("/accounts/offboard/{name}/{what}")
     def offboard_mark(request: Request, name: str, what: str, key: str = Form(""), csrf: str = Form("")):
@@ -7332,14 +7333,18 @@ def make_app(control: Control):
         u = posted(request, csrf)
         if not u:
             return login_page()
+        who = name.strip().lower()
+        place = "/accounts/offboard/%s" % urllib.parse.quote(who, safe="")
         try:
-            control.offboarding().mark(name, key, what, u)
+            rec = control.offboarding().mark(name, key, what, u)
             control.offboarding().soon()
         except KiwiError as e:
-            return offboard_page(request, name, str(e))
-        if not control.offboarding().under_way(name.strip().lower()):       # the last line of it: back to the list
-            return RedirectResponse("/accounts", status_code=303)
-        return RedirectResponse("/accounts/offboard/%s" % urllib.parse.quote(name.strip().lower(), safe=""), status_code=303)
+            return went(request, place, error=str(e))
+        title = next((x["title"] for x in rec["steps"] + rec["hand"] if x["key"] == key), "")
+        said = "%s: %s." % (title, {"retry": "tried again now", "skip": "skipped"}.get(what, "done"))
+        if not control.offboarding().under_way(who):        # the last line of it: back to the list
+            return went(request, "/accounts", "%s Nothing is left: %s is offboarded." % (said, who))
+        return went(request, place, said)
 
     @app.get("/api/accounts/offboard")
     def api_offboarding(request: Request):

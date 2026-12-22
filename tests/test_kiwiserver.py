@@ -17349,7 +17349,7 @@ class TestControl(StoreBase):
         self.assertEqual(sorted(n for n in os.listdir(folder) if not os.path.islink(os.path.join(folder, n))),
                          [".kiwi-state.json", "control", "federation.yaml.age", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         self.assertEqual(json.loads(util.read_text(os.path.join(folder, ".kiwi-state.json"))), {"applied": {"a": 1700000000}})
-        self.assertEqual(sorted(os.listdir(c.dir)), ["audit.jsonl", "restored.json", "salt"])
+        self.assertEqual(sorted(os.listdir(c.dir)), ["audit.jsonl", "controller-persons.json", "restored.json", "salt"])
         # nothing of it reaches the machines until a person publishes it (recovery audit, 9 Dec 2026)
         self.assertIsNotNone(c.restored())
         made = []
@@ -23991,7 +23991,7 @@ class TestFirstRunPage(StoreBase):
         # at rest: the encrypted files only, as after a first run
         rest = self.disk_of(folder)
         # (and the note that the restored network waits to be published: a time, nothing secret)
-        self.assertEqual(sorted(rest), ["control/audit.jsonl", "control/restored.json", "control/salt", "fleet.yaml.age",
+        self.assertEqual(sorted(rest), ["control/audit.jsonl", "control/controller-persons.json", "control/restored.json", "control/salt", "fleet.yaml.age",
                                         "secrets.age", "secrets.recipients"])
         for name, blob in rest.items():
             for plain in (b"203.0.113.7", b"AGE-SECRET-KEY", recovery.lower().encode(), new.encode(), self.PW.encode()):

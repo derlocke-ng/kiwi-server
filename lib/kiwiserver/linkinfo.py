@@ -4,8 +4,9 @@
 Each network's master answers the other one on the link (vpn-server's fed-link) with `tell()`: this network's CA, the
 cross certificate while a rotation is under way, which CA of the other one it holds; and between two networks of the
 same domain, the certificate requests of its machines and the certificates it signed for the other one's, as many as a
-report holds: the next ones follow when these are taken. Nothing secret. What the other one says comes with the master's report (`link_info`, facts.py); the control node keeps it in
-memory (`keep`), takes from it what is proven (`take`), and lets a rotation of its own CA wait for it (`waits`).
+report holds: the next ones follow when these are taken. Nothing secret. What the other one says comes with the master's
+report (`link_info`, facts.py); the control node keeps it in memory (`keep`), takes from it what is proven (`take`), and
+lets a rotation of its own CA wait for it (`waits`).
 
 Another CA is taken only when the one held signed its cross certificate, or when it is the one held before (an undone
 rotation): the link alone proves nothing.
@@ -204,13 +205,17 @@ def _clean(got):
     def table(v, begin):
         rows = v.items() if isinstance(v, dict) else ()
         return {m: c for m, c in sorted(rows)[:MACHINES] if federation.LABEL.fullmatch(m) and text(c, begin)}
+
     def marks(v):
         return {str(m)[:63]: str(c)[:16] for m, c in list(v.items())[:MACHINES]} if isinstance(v, dict) else {}
+
+    def names(v):
+        return [m for m in v[:MACHINES] if isinstance(m, str) and federation.LABEL.fullmatch(m)] if isinstance(v, list) else None
     cert, request = "-----BEGIN CERTIFICATE-----", "-----BEGIN CERTIFICATE REQUEST-----"
     out = {"ca": text(got.get("ca"), cert), "cross": text(got.get("cross"), cert), "chain": text(got.get("chain"), cert),
            "trusts": str(got.get("trusts") or "")[:64], "signed": table(got.get("signed"), cert),
            "requests": table(got.get("requests"), request), "has": marks(got.get("has")), "serves": marks(got.get("serves")),
-           "machines": [str(m)[:63] for m in got["machines"][:MACHINES]] if isinstance(got.get("machines"), list) else None}
+           "machines": names(got.get("machines"))}
     return out
 
 
@@ -279,7 +284,7 @@ def alias_path(fleet, by, short):
 
 
 def _sign(fleet, name, alias, asked, machines):
-    """This network's CA signs what its devices call the linked network's machines, for the key of each request: only
+    """This network's CA signs what its devices call the linked network's `machines`, for the key of each request: only
     what is missing, from another CA, for another key or running out. (the machines signed, [(machine, why not)])"""
     ca = ca_dir(fleet)
     folder, done, bad = os.path.join(ca, FOLDER, name), [], []
@@ -287,6 +292,8 @@ def _sign(fleet, name, alias, asked, machines):
         return [], []
     with util.dir_lock(ca):
         for short, request in asked.items():
+            if short not in machines:
+                continue
             path = os.path.join(folder, short + ".pem")
             names = ["%s.%s" % (short, alias), "*.%s.%s" % (short, alias)]
             try:

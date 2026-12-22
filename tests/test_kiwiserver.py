@@ -20234,10 +20234,10 @@ if args[0] == "enroll":
             self.addCleanup(p.stop)
         return tok, info, now
 
-    def fetch(self, path, form):
+    def fetch(self, path, form, **headers):
         """(status, headers, body) of a form posted with this session: for what ask() does not show, the headers."""
         req = urllib.request.Request(self.url + path, data=urllib.parse.urlencode(form).encode(),
-                                     headers={"Cookie": self.cookie, "Origin": "null"})
+                                     headers=dict({"Cookie": self.cookie, "Origin": "null"}, **headers))
         with urllib.request.urlopen(req) as r:
             return r.status, r.headers, r.read().decode()
 
@@ -20484,6 +20484,16 @@ if args[0] == "enroll":
         link = html.unescape(re.search(r'<pre id="pl">([^<]+)</pre>', body).group(1))
         app = html.unescape(re.search(r'<a class="btn primary" id="kiwi-open" href="([^"]+)">Open in Kiwi app</a>', body).group(1))
         self.assertEqual(app, "kiwi://" + link.split("://", 1)[1])     # the QR's text, the scheme kiwi://
+        # a browser on Android: Kiwi's package named, so no other app takes the code; the part after the # as `f`
+        app = addone.app_link(link, android=True)
+        host, _, rest = app[len("intent://"):].partition("/?f=")
+        f, _, end = rest.partition("#")
+        self.assertEqual(end, "Intent;scheme=kiwi;package=io.github.derlocke_ng.kiwi;end")
+        self.assertEqual("%s/#%s" % (host, urllib.parse.unquote(f)), link.split("://", 1)[1])
+        self.assertNotRegex(f, "[&#;+=]")
+        body = self.fetch("/add/phone", {"name": "annas-tablet", "group": "admins", "manage": "yes", "csrf": tok},
+                          **{"User-Agent": "Mozilla/5.0 (Linux; Android 16; Mobile)"})[2]
+        self.assertRegex(body, r'id="kiwi-open" href="intent://[^"/]+/\?f=join%3D[^"]+;package=io\.github\.derlocke_ng\.kiwi;end"')
         got = addone.read_phone_link(link)
         self.assertEqual((got["name"], got["group"]), ("annas-pixel", "admins"))
         self.assertEqual(got["code"].rsplit(".", 1)[1], hashlib.sha256(self.c.ca_pem().encode()).hexdigest()[:32])  # the CA's

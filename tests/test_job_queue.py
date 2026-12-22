@@ -1,14 +1,17 @@
 """Jobs on the control node wait in a queue (docs/design/jobs.md, backlog 15): in the order asked, a person's before the
 control node's own, past jobs on other machines and never past one they would hold up; Stop takes a waiting job out."""
+import contextlib
+import io
 import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from kiwiserver import control as controlmod, util  # noqa: E402
-from test_kiwiserver import WebBase, _have_web, eventually, have  # noqa: E402
+from kiwiserver import careful, cli, control as controlmod, power, remote, util  # noqa: E402
+from test_kiwiserver import Base, WebBase, _have_web, eventually, have  # noqa: E402
 
 HOSTS = ["a", "b", "c"]
 # a stand-in for kiwi-server: says that it began, waits until the test lets it go, says that it ended
@@ -17,7 +20,10 @@ SCRIPT = ("import os, sys, time\n"
           "if tag.split('-')[0] not in ('apply', 'plan', 'check', 'unlock', 'power') and not tag.startswith('status-'): sys.exit(0)\n"
           "open(%r, 'a').write('start %%s\\n' %% tag)\n"
           "while not (os.path.exists(os.path.join(%r, tag)) or os.path.exists(os.path.join(%r, 'all'))): time.sleep(0.02)\n"
-          "open(%r, 'a').write('end %%s\\n' %% tag)\n")
+          "open(%r, 'a').write('end %%s\\n' %% tag)\n"
+          # (who its turn waited for, as its command is told; and a job the test makes fail)
+          "open(%r, 'a').write('%%s %%s\\n' %% (tag, os.environ.get('KIWI_WAITED_FOR', '-')))\n"
+          "sys.exit(1 if os.path.exists(os.path.join(%r, 'fail-' + tag)) else 0)\n")
 
 
 class QueueBase(WebBase):
@@ -29,7 +35,7 @@ class QueueBase(WebBase):
         self.book, self.go = os.path.join(self.tmp, "book"), os.path.join(self.tmp, "go")
         os.makedirs(self.go)
         open(self.book, "w").close()
-        self.c.kiwi = [sys.executable, "-c", SCRIPT % (HOSTS, self.book, self.go, self.go, self.book)]
+        self.c.kiwi = [sys.executable, "-c", SCRIPT % (HOSTS, self.book, self.go, self.go, self.book, self.book + ".told", self.go)]
         self.c.fleet_info = lambda *a, **k: {"hosts": [{"name": n, "phase": "applied"} for n in HOSTS]}
         self.c.look = lambda: None
         self.c.QUEUE_TICK = 0.2
@@ -241,6 +247,35 @@ class TestMastersRestartInTurn(QueueBase):
         self.began("power-a", "power-c", "power-b")
         self.let("power-b")
         self.ended(second)
+        # its command is told whom its turn waited for: it asks that master's VPN server and Pi-hole first (cmd_power)
+        self.assertEqual(util.read_text(self.book + ".told").split("\n")[:-1], ["power-a -", "power-c -", "power-b a"])
+
+    def test_a_restart_that_failed_at_once_holds_nobody(self):
+        """b's restart failed (its command could not log in): b never went down, and a's restart, which waited for it,
+        goes. It failed in the same second with "not back after 10 minutes" (a review, 22 Dec 2026)."""
+        first = self.c.start("reboot", ["b"], user="admin")
+        self.began("power-b")
+        second = self.c.start("reboot", ["a"], user="pixel")
+        self.held(second, "until b is back")
+        self.let("fail-power-b", "power-b")
+        self.ended(first, "failed")
+        self.assertNotIn("b", [d["name"] for d in self.c.down()])
+        self.began("power-b", "power-a")                                    # a's restart starts: nothing to wait for
+        self.assertEqual(self.c.job(second)["state"], "running")
+        self.let("power-a")
+        self.ended(second)
+        self.assertEqual(util.read_text(self.book + ".told").split("\n")[:-1], ["power-b -", "power-a -"])
+
+    def test_a_restart_that_was_stopped_holds_nobody(self):
+        first = self.c.start("reboot", ["b"], user="admin")
+        self.began("power-b")
+        second = self.c.start("reboot", ["a"], user="pixel")
+        self.held(second, "until b is back")
+        self.assertTrue(self.c.stop(first, user="admin"))
+        self.ended(first, "stopped")
+        self.began("power-b", "power-a")
+        self.let("power-a")
+        self.ended(second)
 
     def test_both_asked_at_once_go_one_after_the_other(self):
         jobs = {"a": self.c.start("reboot", ["a"], user="admin"), "b": self.c.start("reboot", ["b"], user="admin")}
@@ -300,6 +335,67 @@ class TestMastersRestartInTurn(QueueBase):
         self.restarted("b")
         self.c.start("reboot", ["a"], user="admin")
         self.began("power-b", "power-a")
+
+
+class TestAMastersRestartFromAComputer(Base):
+    """`kiwi-server power` (Kiwi Server's Restart and Power off, `machine restart`): with a control node a master's
+    restart is that node's job, where it waits for the other master; and the master it waited for is asked first."""
+
+    def setUp(self):
+        super().setUp()
+        self.f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "gate": {"role": "master", "master": self.master()},
+            "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")},
+            "sh3": {"role": "bare"}}})
+        self.sent, self.done, self.back = [], [], []
+
+    def power(self, *args, forward=True, **env):
+        out, err = io.StringIO(), io.StringIO()
+
+        def to_control(fleet, action, hosts, part):
+            if forward:
+                self.sent.append((action, list(hosts)))
+            return forward
+        with mock.patch.object(cli, "forward_to_control", to_control), \
+                mock.patch.object(power, "run", lambda host, action, ssh=None, **k: self.done.append((host.name, action))), \
+                mock.patch.object(cli, "mark_off", lambda *a, **k: None), mock.patch.object(remote, "reach", lambda h, *a: "core@" + h.name), \
+                mock.patch.object(careful, "master_back", lambda h, tgt, before, **k: list(self.back)), \
+                mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = cli.main(["power", self.f.path] + list(args))
+            except SystemExit as e:
+                rc = e.code
+        return rc, out.getvalue() + err.getvalue()
+
+    def test_with_a_control_node_a_masters_restart_is_its_job(self):
+        self.assertEqual(self.power("gate", "restart", "--yes")[0], 0)
+        self.assertEqual(self.power("gate-b", "off", "--yes")[0], 0)
+        self.assertEqual((self.sent, self.done), ([("reboot", ["gate"]), ("poweroff", ["gate-b"])], []))
+        self.assertEqual(self.power("gate", "restart")[0], 1)                       # (asked first, as before: nothing sent)
+        self.assertEqual(len(self.sent), 2)
+        self.power("sh3", "restart", "--yes")                                       # any other machine: from here, as before
+        self.assertEqual((len(self.sent), self.done), (2, [("sh3", "restart")]))
+        self.power("gate", "restart", "--yes", "--ssh", "core@192.0.2.7")           # a way given by hand: from here
+        self.assertEqual(self.done[-1], ("gate", "restart"))
+        self.power("gate", "restart", "--yes", forward=False)                       # no control node, or this is it: from here
+        self.assertEqual((len(self.sent), self.done[-1]), (2, ("gate", "restart")))
+
+    def test_one_master_is_restarted_from_here(self):
+        self.f = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {"role": "master", "master": self.master()}}})
+        self.assertEqual(self.power("gate", "restart", "--yes")[0], 0)
+        self.assertEqual((self.sent, self.done), ([], [("gate", "restart")]))
+
+    def test_the_master_it_waited_for_is_asked_before_it_goes(self):
+        rc, said = self.power("gate-b", "restart", "--yes", forward=False, KIWI_WAITED_FOR="gate")
+        self.assertEqual((rc, self.done), (0, [("gate-b", "restart")]))
+        self.assertIn("gate reported again: asking its VPN server and its Pi-hole before gate-b goes", said)
+        self.back, self.done = ["its VPN server is not up"], []
+        rc, said = self.power("gate-b", "restart", "--yes", forward=False, KIWI_WAITED_FOR="gate")
+        self.assertEqual((rc, self.done), (1, []))                                  # nothing done on gate-b
+        self.assertIn("gate-b is not restarted: gate is not back (its VPN server is not up), and gate-b carries the network alone. "
+                      "Asked again, it is done", said)
+        rc, _said = self.power("gate-b", "restart", "--yes", forward=False)         # asked again: nobody was waited for
+        self.assertEqual((rc, self.done), (0, [("gate-b", "restart")]))
 
 
 if __name__ == "__main__":

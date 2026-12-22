@@ -3515,9 +3515,12 @@ class Control:
                     break
                 if not n and not hold:
                     self._going[meta["id"]] = me["machines"]
-                    if meta["action"] in self.GOING:    # from now: the other master's restart waits for this one
-                        for h in meta["hosts"]:
-                            self._goes_down(h, self.GOING[meta["action"]], by=meta.get("person") or meta["user"], job=meta["id"])
+                    # from now: the other master's restart waits for this one (a job of several machines takes each
+                    # down at its own turn, and says so then)
+                    if meta["action"] in self.GOING and len(meta["hosts"]) == 1:
+                        self._goes_down(meta["hosts"][0], self.GOING[meta["action"]], by=meta.get("person") or meta["user"], job=meta["id"])
+                    if me.get("came"):          # its command asks the master it waited for before it goes (careful.master_back)
+                        meta["waited_for"] = sorted(me["came"])
                     break
                 now = "%d job%s before it" % (n, "" if n == 1 else "s") if n else hold
                 if now != said:
@@ -3541,7 +3544,8 @@ class Control:
         purpose and coming back: (words, "") while it waits, until that one has reported from another boot; never both
         away at once (docs/design/two-masters.md). ("", why) when that one is not back after the time a planned restart
         may take: this job fails with `why` and nothing is done. Asked again then, it goes: the other one's restart is
-        a fault by now, and a person decides. ("", "") for any other job. Called with _turns held."""
+        a fault by now, and a person decides. A restart that did not happen after all (its job failed or was stopped)
+        ends the hold. ("", "") for any other job. Called with _turns held."""
         if meta["action"] not in self.GOING or not set(meta["hosts"]) & set(masters):
             return "", ""
         from . import watchdog
@@ -3556,12 +3560,15 @@ class Control:
             if e and e["why"] != "poweroff" and now - e["at"] <= watchdog.PLANNED_WAIT:
                 held[m] = (e["at"], e["boot"])
                 waits.append(m)
-            elif m in held:                     # no longer listed: it reported from another boot, or its time ran out
+            elif m in held:                     # no longer down on purpose
                 at, boot = held[m]
                 if (self._boots.get(m) != boot) if boot else self._reported_at.get(m, 0) > at + 60:
-                    del held[m]
+                    del held[m]                 # it reported from another boot: back, as far as this node hears
+                    me.setdefault("came", set()).add(m)
+                elif now - at <= watchdog.PLANNED_WAIT:
+                    del held[m]                 # its restart did not happen (its job failed or was stopped): it is up
                 else:
-                    late.append(m)
+                    late.append(m)              # its time ran out
         if waits:
             return "until %s is back" % " and ".join(waits), ""
         if late:
@@ -3674,6 +3681,8 @@ class Control:
                                 time.sleep(self.TOLD_BEFORE)    # (the streams look every second: each open app is told first)
                             if meta["user"] == "control":   # nobody asked for it: no master is "asked for by itself"
                                 env["KIWI_CONTROL_OWN"] = "1"   # in it (careful.py: the other master is looked at)
+                            if meta.get("waited_for"):      # the master its restart waited for: asked before it goes (cmd_power)
+                                env["KIWI_WAITED_FOR"] = " ".join(meta["waited_for"])
                             # its own process group: Stop ends it and whatever it started (ssh, age), not this node
                             proc = subprocess.Popen(argv, stdout=fh, stderr=subprocess.STDOUT, env=env, cwd=self.fleet_dir,
                                                     stdin=subprocess.PIPE if secret is not None else subprocess.DEVNULL,

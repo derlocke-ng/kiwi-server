@@ -2095,7 +2095,7 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 {% endblock %}""",
 
     "erase.html": """{% extends "base.html" %}{% set bar = {"title": "Erase " ~ (name or "a person") ~ " everywhere", "back": "/accounts", "to": "Accounts"} %}{% block main %}
-<p class="sub">Each app was asked what it keeps of the account {{ name }}. The ticked apps delete it, then the account goes.</p>
+<p class="sub">What the apps keep of the account {{ name }}. The ticked apps delete it, then the account goes. Where nothing was asked, a person does it.</p>
 {% if error %}<div class="banner bad">{{ error }}</div>{% endif %}
 {% if not anything and not error %}<div class="card"><p>No app knows {{ name }}.</p></div>{% endif %}
 {% if rows %}<form method="post" action="/accounts/erase" onsubmit="return confirm('Erase {{ name }} in the ticked apps and delete the account? This cannot be undone.')">{{ tok }}
@@ -2103,12 +2103,12 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 <div class="scroll"><table class="tbl"><thead><tr><th></th><th>App</th><th>Machine</th><th>What it keeps of them</th></tr></thead><tbody>
 {% for r in rows %}<tr><td>{% if r.found and r.part != "accounts" %}<input type="checkbox" name="part" value="{{ r.key }}"{% if r.tick %} checked{% endif %} aria-label="Erase in {{ r.label }} on {{ r.machine }}">{% endif %}</td>
 <td><b>{{ r.label }}</b></td><td>{{ r.machine }}</td>
-<td>{% if r.error %}<span class="badge bad">unreachable</span>{% elif r.found is none %}<span class="muted">{{ r.what }}</span>{% elif not r.found %}<span class="muted">nothing</span>
+<td>{% if r.error %}<span class="badge bad">unreachable</span>{% elif r.found is none %}<span class="badge plain">by hand</span> <span class="muted">{{ r.what }}</span>{% elif not r.found %}<span class="muted">nothing</span>
 {% else %}{{ r.what }}{% if r.why == "retention" %} <span class="badge warn">kept: retention duty</span>{{ info("A legal duty to keep these documents comes first (GDPR Art. 17(3)(b)). Tick it to erase them anyway.") }}
 {% elif r.why == "own" %} <span class="badge plain">kept: its own user</span>{{ info("Not made by the accounts, only the same name: it may be someone else. Tick it if it is them.") }}
 {% elif r.why == "orgs" %} <span class="badge warn">kept: owns organisations</span>{{ info("Erasing them in Forgejo deletes the organisations they own alone, with all their repositories. Hand them over to someone else in Forgejo first, or tick it to delete them too.") }}{% endif %}{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 <div class="card"><p>It deletes what the ticked apps keep of {{ name }}, and the account. This cannot be undone.</p>
-<p>{% if backups.text %}The backups keep it until the retention policy prunes them: {{ backups.text }} (the backup settings).{% else %}No backup holds it.{% endif %}
+<p>{% if backups.text %}The backups keep it until they are pruned: {{ backups.text }} (the backup settings).{% else %}No backup holds it.{% endif %}
 The audit log keeps the account's name and what was done.</p>
 {% if failing %}<p class="bad">{{ failing|join(", ") }}: unreachable. The account stays until they answer: erase again then.</p>{% endif %}
 {% if anything %}<button class="primary">Erase {{ name }}</button>{% endif %}</div></form>{% endif %}

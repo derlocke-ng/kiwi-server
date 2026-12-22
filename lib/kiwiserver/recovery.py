@@ -402,11 +402,35 @@ def _place(h, roles):
     return unlockmod._site(h)
 
 
-def copies_check(fleet, roles, ms, hosts):
+def copies_seen(fleet, h, hosts, said, looked, now):
+    """The copies of a machine's data the last look saw: [(to, age in seconds, -1 where there is none yet, None where
+    nobody said)], to each backup server, and "" for the offsite copy of one."""
+    later = max(0, now - looked) if looked else 0
+
+    def facts(name):
+        o = (said or {}).get(name) or {}
+        return (o.get("facts") or {}) if o.get("ok") else None
+
+    def age_of(it):
+        return None if it is None else it["age"] + later if it.get("last") and it.get("age") is not None else -1
+    mine = (facts(h.name) or {}).get("backup")
+    by = {_server_host(fleet, "https://" + str(c.get("server"))): c for c in (mine or {}).get("copies") or []}
+    out = []
+    for s in dict.fromkeys(_server_host(fleet, u) for u in _servers(h)):
+        there = age_of(by.get(s) or {}) if mine else None
+        out.append((s, there))
+        if s in hosts and _offsite(hosts[s]):       # (no newer there than what this machine brought to its server)
+            both = (there, age_of(((facts(s) or {}).get("backup_store") or {}).get("offsite")))
+            out.append(("", None if None in both else -1 if -1 in both else max(both)))
+    return out
+
+
+def copies_check(fleet, roles, ms, hosts, said=None, looked=None, now=None):
     """3-2-1 (the owner, 19 Nov): the data, two copies of it, one of them elsewhere. One line for
     the network; a machine with no backup at all is a gap of its own (data_checks), and as long as there is
-    one, or none keeps data, nothing here says that all is well. A backup server's offsite copy is a copy, and elsewhere."""
-    few, home_only, without, kept = [], [], 0, 0
+    one, or none keeps data, nothing here says that all is well. A backup server's offsite copy is a copy, and elsewhere.
+    Well only where the last look saw every one of them: an address in the settings is no copy (backlog 249)."""
+    few, home_only, without, kept, late, unseen = [], [], 0, 0, [], []
     for h in sorted(hosts.values(), key=lambda x: x.name):
         if not any(keeps_data(ms.get(m)) for m in h.modules):
             continue
@@ -422,9 +446,22 @@ def copies_check(fleet, roles, ms, hosts):
         mine = _place(h, roles)
         if not offsite and all(o in fleet.hosts and _place(fleet.hosts[o], roles) == mine for o in others):
             home_only.append(h.name)
+        seen = [(to or "offsite", ago) for to, ago in copies_seen(fleet, h, hosts, said, looked, now or time.time())]
+        late += [(h.name, to) for to, ago in seen if ago is not None and not 0 <= ago <= DATA_LATE]
+        unseen += [h.name] if any(ago is None for _to, ago in seen) else []
     if not few and not home_only:
         if not kept:
             return []
+        if late:
+            n, to = late[0]
+            return [_check("copies", False, ("3-2-1 backups", "No fresh copy of %s %s" % (n, "offsite" if to == "offsite" else "on %s" % to)),
+                           "3-2-1 (two copies, one elsewhere): no copy from the last 36 hours: %s." % names(
+                               "%s %s" % (a, "offsite" if b == "offsite" else "on %s" % b) for a, b in late),
+                           "Is the backup server on, and the place of its offsite copy reachable?")]
+        if unseen:
+            return [_check("copies", None, ("3-2-1 backups", "Set up, not seen yet: %s" % factsmod.listed(unseen, 28)),
+                           "3-2-1 (two copies, one elsewhere) is set up. The last status check did not say that every copy is there: %s."
+                           % names(unseen), "", (("Check now", "check:" + unseen[0]),))]
         return [_check("copies", True, ("3-2-1 backups", "Two copies, one of them elsewhere"), "%s keeps two copies of it, one of them elsewhere (3-2-1)."
                        % ("Every machine that backs up its data" if without else "Every machine with data"))]
     bits = []
@@ -910,6 +947,29 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
 
 
 # ---- the report -------------------------------------------------------------------------
+def proof(fleet, roles, ms, hosts, status=None, now=None, new=()):
+    """What the last look proves of the backups, for Compliance (conformity.py), judged as Recovery judges it:
+    {"looked": when, "said": {machine: its answer}, "data"/"tests": {machine: True, False or None}, "copies": {machine: the same,
+    of a copy at another site or offsite}, "away": [the machines one is set up for]}. None where nobody said."""
+    from . import cli
+    now = now if now is not None else time.time()
+    said = None if status is None else {o.get("host"): o for o in status.get("hosts") or [] if isinstance(o, dict)}
+    looked = (status or {}).get("time")
+    there = {n: h for n, h in hosts.items() if n not in new}
+    applied = cli.fleet_state(fleet).get("applied") or {}
+    data = {c["id"].partition(":")[2]: c["ok"] if c["ok"] is not True or said is not None else None
+            for c in data_checks(fleet, ms, there, said, looked, fleet.path, now)}
+    tests = {c["id"].partition(":")[2]: c["ok"] for c in restore_checks(fleet, ms, there, applied, said, looked, now)}
+    copies, elsewhere = {}, []
+    for n in data:
+        mine = _place(there[n], roles)
+        away = [ago for to, ago in copies_seen(fleet, there[n], there, said, looked, now)
+                if not to or to != n and (to not in fleet.hosts or _place(fleet.hosts[to], roles) != mine)]
+        elsewhere += [n] if away else []
+        copies[n] = (True if any(a is not None and 0 <= a <= DATA_LATE for a in away) else None if None in away else False) if away else False
+    return {"looked": looked, "said": said or {}, "data": data, "tests": tests, "copies": copies, "away": elsewhere}
+
+
 def report(fleet, roles, ms, status=None, fleet_arg=None, now=None, new=()):
     """`new`: the machines never installed (cli.not_installed): one line says so, and nothing else judges them."""
     from . import cli
@@ -925,7 +985,7 @@ def report(fleet, roles, ms, status=None, fleet_arg=None, now=None, new=()):
               + new_check(list(new))
               + data_checks(fleet, ms, there, said, looked, fleet_arg, now)
               + restore_checks(fleet, ms, there, applied, said, looked, now)
-              + copies_check(fleet, roles, ms, there)
+              + copies_check(fleet, roles, ms, there, said, looked, now)
               + unlock_checks(fleet, hosts, fleet_arg, new)
               + power_cut_checks(fleet, hosts, fleet_arg, new)
               + master_checks(fleet, roles, hosts, applied, fleet_arg, new)
@@ -967,18 +1027,22 @@ def human(rep, width=96):
     return "\n".join(lines)
 
 
+def read_status(path):
+    """What `status --porcelain` said, from the file of --status."""
+    try:
+        status = json.loads(util.read_text(path))
+    except (OSError, ValueError) as e:
+        raise KiwiError("%s is not what status --porcelain gives: %s" % (path, e))
+    if not isinstance(status, dict):
+        raise KiwiError("%s is not what status --porcelain gives" % path)
+    return status
+
+
 def cmd(args):
     """`kiwi-server recovery <fleet> [--status FILE] [--porcelain]`."""
     from . import cli
     fleet, roles, ms = cli.load(args)
-    status = None
-    if args.status:
-        try:
-            status = json.loads(util.read_text(args.status))
-        except (OSError, ValueError) as e:
-            raise KiwiError("%s is not what status --porcelain gives: %s" % (args.status, e))
-        if not isinstance(status, dict):
-            raise KiwiError("%s is not what status --porcelain gives" % args.status)
+    status = read_status(args.status) if args.status else None
     rep = report(fleet, roles, ms, status, args.fleet, new=cli.not_installed(fleet, status))
     if args.porcelain:
         print(json.dumps(rep, indent=1))

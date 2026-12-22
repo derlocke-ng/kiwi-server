@@ -27114,8 +27114,16 @@ class TestRecovery(Base):
         papaya = {"network": {"address": "192.168.2.30/24"}, "role": "node", "unlock": {"rings": ["infra"]},
                   "node": dict(node, modules=["vpn-client", "reverse-proxy", "vault", "backup"],
                                backup={"servers": ["https://backup.lychee.kiwi", "https://backup.friend.kiwi"]})}
-        rep, checks = self.report(self.network(friend=friend, papaya=papaya))
+        f = self.network(friend=friend, papaya=papaya)
+        self.assertIsNone(self.report(f)[1]["copies"]["ok"])               # two addresses in the settings are no copies yet
+        copies = [{"server": "backup.%s.kiwi" % n, "last": 1, "age": 3600} for n in ("lychee", "friend")]
+        seen = {"time": time.time(), "hosts": [{"host": "papaya", "ok": True, "facts": {"backup": {"last": 1, "age": 3600, "copies": copies}}}]}
+        rep, checks = self.report(f, seen)
         self.assertIs(checks["copies"]["ok"], True, checks["copies"]["text"])
+        copies[1]["age"] = 9 * 86400
+        rep, checks = self.report(f, seen)
+        self.assertIs(checks["copies"]["ok"], False)
+        self.assertIn("no copy from the last 36 hours: papaya on friend.", checks["copies"]["text"])
 
     def test_a_fleet_under_home_is_written_as_typed_and_the_tilde_left_unquoted(self):
         home = os.path.expanduser("~")

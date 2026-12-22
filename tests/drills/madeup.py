@@ -730,7 +730,7 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
 
 def compliance():
     """Compliance at a glance for the made-up network (conformity.checks on made-up facts): a store with hybrid keys,
-    backups everywhere but one at the same site, logs kept a week, the BSI profile on one proxy of two."""
+    backups everywhere but one at the same site, a copy at the other site nobody has seen yet, logs kept a week, the BSI profile on one proxy of two."""
     import types
     from kiwiserver import conformity
     machines = [{"name": n, "disk": "accepted" if n == "lime" else "encrypted", "public": n in ("sorbet", "papaya"),
@@ -745,5 +745,8 @@ def compliance():
     hosts = {n: types.SimpleNamespace(module_settings=s, role="master" if n == "sorbet" else "node", cfg={},
                                       target="coreos" if n == "quince" else "debian") for n, s in sets.items()}
     fleet = types.SimpleNamespace(defaults={"privacy": {"logs_days": 7, "dns_days": 7, "audit_days": 365}})
-    found = conformity.checks(facts, hosts, fleet, pq=True)
+    # the last look: every machine answered, both backups of last night are there, papaya's copy at the other site not yet
+    proof = {"said": {n: {"ok": True, "facts": {}} for n, *_ in MACHINES}, "data": {"papaya": True, "quince": True},
+             "copies": {"papaya": None, "quince": False}, "tests": {"papaya": True}}
+    found = conformity.checks(facts, hosts, fleet, pq=True, proof=proof)
     return {"checks": found, "score": conformity.score(found)}

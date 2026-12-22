@@ -7,7 +7,7 @@ The facts are compliance.gather()'s, the same the documents for audits are writt
 (a setting of a part) is read from the machines it resolved. Each check: {key, title, line, state, rules, info, go}.
 `state`: ok, partly, open, or unknown where there is nothing to judge yet (never met); `rules`: [(family, where)] with the families of FAMILIES.
 """
-from . import baseline, privacy
+from . import baseline, privacy, util
 
 # the rule families, as their own names (German law under its German names: they are the terms)
 CRC = "DIN SPEC 27076"           # (the CyberRisikoCheck, 27 points: cyberrisiko.py)
@@ -20,6 +20,12 @@ LINKS = {"DSGVO": "https://eur-lex.europa.eu/eli/reg/2016/679/oj",
          "CRA": "https://eur-lex.europa.eu/eli/reg/2024/2847/oj",
          CRC: "https://www.bsi.bund.de/dok/crc"}
 
+NIS2 = "§30 (2) Nr. %s"         # the ten measures are the numbers of its second paragraph
+
+
+def _title(facts, part):
+    return (facts.get("titles") or {}).get(part) or part
+
 
 def _set(hosts, name, module):
     h = hosts.get(name)
@@ -31,85 +37,123 @@ def _names(xs, most=3):
     return ", ".join(xs[:most]) + (" +%d" % (len(xs) - most) if len(xs) > most else "")
 
 
-def checks(facts, hosts, fleet, pq=None, audit=None, people=False, new=()):
+def _gone_and_unseen(marks):
+    """Of what is judged per machine ({name: True, False or None}): the names that failed, and those nobody can say."""
+    return sorted(n for n, ok in marks.items() if ok is False), sorted(n for n, ok in marks.items() if ok is None)
+
+
+def checks(facts, hosts, fleet, pq=None, audit=None, people=False, new=(), proof=None):
     """The measures, checked. `facts`: compliance.gather(); `hosts`: its resolved machines {name: host};
     `pq`: whether the secret store has hybrid keys (None: unknown); `audit`: auditchain.verify() of the control node's
     audit log (None: not on this machine); `new`: the machines never installed (cli.not_installed), which are no gap and
-    prove nothing."""
+    prove nothing; `proof`: what the last look at the machines saw of their backups (recovery.proof). A setting alone is no
+    proof: what it should have done, and nobody has seen, is unknown (an outside review, 20 Dec 2026, backlog 249)."""
     out = []
     there = lambda xs, key="machine": [x for x in xs or [] if x[key] not in new]            # noqa: E731
+    proof = proof or {}
+    said = proof.get("said") or {}
+    seen = {n: o.get("facts") or {} for n, o in said.items() if o.get("ok")}
 
-    def add(key, title, state, line, rules, info="", go="", of=None, all_of=()):
-        """`of`: what the state was judged by, of `all_of`: only machines not installed yet, and nothing is known."""
-        if all_of and not of:
+    def add(key, title, state, line, rules, info="", go="", of=None, all_of=(), none=""):
+        """`of`: what the state was judged by, of `all_of`. Nothing to judge by: unknown, never well; `none` says so."""
+        if of is not None and not of:
             names = sorted({x if isinstance(x, str) else x.get("name") or x.get("machine") for x in all_of})
-            state, line = "unknown", "Not installed yet: %s" % _names(names)
+            state, line = "unknown", "Not installed yet: %s" % _names(names) if names else none or "No machine yet"
         out.append({"key": key, "title": title, "state": state, "line": line, "info": info, "go": go,
                     "rules": [(f, w) for f, w in rules]})
 
     every = facts.get("machines") or []
     machines = there(every, "name")
-    # encryption at rest
-    plain = [m["name"] for m in machines if m.get("disk") in ("plain", "accepted")]
-    add("disks", "Disks encrypted", "open" if plain else "ok",
-        "Not encrypted: %s" % _names(plain) if plain else "LUKS, opened by NBDE (Tang)",
-        [("DSGVO", "Art. 32"), ("NIS2", "§30 (8)"), ("BSI", "CON.1")],
+    by = {m["name"]: m for m in machines}
+    # encryption at rest: as each machine reported it, else as it was installed
+    plain = [n for n, m in by.items() if m.get("disk") in ("plain", "accepted") or (seen.get(n) or {}).get("encryption") == "none"]
+    plain += [n for n, m in by.items() if n not in plain and ((seen.get(n) or {}).get("plain_data_disks") or any(
+        d["state"] == "plain" for d in m.get("data_disks") or []))]
+    asfound = [n for n, m in by.items() if n not in plain and any(d["state"] == "as-found" for d in m.get("data_disks") or [])
+               and "plain_data_disks" not in (seen.get(n) or {})]
+    dark = [n for n, m in by.items() if n not in seen]
+    ram = [n for n, m in by.items() if m.get("disk") == "ram"]
+    add("disks", "Disks encrypted", "open" if plain else "unknown" if asfound or dark else "ok",
+        "Not encrypted: %s" % _names(plain) if plain else "Data disk not known: %s" % _names(asfound) if asfound else
+        "No report yet: %s" % _names(dark) if dark else "LUKS" + ("; in RAM only: %s" % _names(ram) if ram else ", as each machine reports"),
+        [("DSGVO", "Art. 32"), ("NIS2", NIS2 % "8"), ("BSI", "CON.1")],
         "A machine whose disk is not encrypted gets no secrets unless a person accepted it.", "/unlock", machines, every)
     copy = facts.get("netcopy") or {}
     add("store", "Secrets encrypted", ("ok" if pq else "partly") if copy.get("store") else "open",
         ("Secret store, hybrid keys" if pq else "Secret store, classic keys") if copy.get("store") else "No secret store",
         [("DSGVO", "Art. 32"), ("BSI", "CON.1"), ("TR-02102", "")],
         "Hybrid: X25519 with ML-KEM-768, safe if one of them is broken.", "" if pq else "/controllers/move")
-    # backups and restore
+    # backups and restore: well only as the last look saw it
     keep = [b for b in facts.get("backups") or [] if b.get("parts")]
     data = there(keep)
+    nodata = "No app with data yet"
+    fresh = {b["machine"]: (proof.get("data") or {}).get(b["machine"]) for b in data}
     unbacked = [b["machine"] for b in data if not (b.get("backed") and b.get("servers"))]
-    add("backups", "Full backups", "open" if unbacked else "ok",
-        "No backup: %s" % _names(unbacked) if unbacked else "%d machines with data" % len(data),
-        [("DSGVO", "Art. 32 (1c)"), ("NIS2", "§30 (3)"), ("BSI", "CON.3"), (CRC, "Nr. 11, 12")], go="/backups", of=data, all_of=keep)
+    late, dark = _gone_and_unseen({n: ok for n, ok in fresh.items() if n not in unbacked})
+    add("backups", "Full backups", "open" if unbacked or late else "unknown" if dark else "ok",
+        "No backup: %s" % _names(unbacked) if unbacked else "None in the last 36 h: %s" % _names(late) if late else
+        "Set up, none seen yet: %s" % _names(dark) if dark else "%d machines with data, each in the last 36 h" % len(data),
+        [("DSGVO", "Art. 32 (1c)"), ("NIS2", NIS2 % "3"), ("BSI", "CON.3"), (CRC, "Nr. 11, 12")], go="/backups", of=data, all_of=keep, none=nodata)
     together = [b["machine"] for b in data if b.get("backed") and b.get("together")]
-    add("offsite", "Offsite copy", "partly" if together else "ok",
-        "Same site only: %s" % _names(together) if together else "Another site or offsite",
-        [("BSI", "CON.3"), ("NIS2", "§30 (3)"), (CRC, "Nr. 14")],
-        "A fire or a theft takes the backup with the machine when both are at one site.", "/backups", data, keep)
-    backed = [b["machine"] for b in data if b.get("backed")]
-    untested = [n for n in backed if str(_set(hosts, n, "backup").get("restore_test") or "off") == "off"]
-    add("restore", "Restore tested", "open" if untested and len(untested) == len(backed) else "partly" if untested else "ok",
-        "Not tested: %s" % _names(untested) if untested else "Weekly, by each machine",
-        [("DSGVO", "Art. 32 (1d)"), ("BSI", "CON.3"), ("NIS2", "§30 (3)"), (CRC, "Nr. 14")],
-        "Setting Restore test: a backup is restored to a scratch folder.", "/recovery", data, keep)
-    # what is kept and for how long
-    logs, dns = privacy.days(fleet.defaults, "logs_days"), privacy.days(fleet.defaults, "dns_days")
-    short = logs is not None and dns is not None and logs <= 14 and dns <= 14
-    add("logs", "Logs kept briefly", "ok" if short else "partly" if logs or dns else "open",
-        "Logs %s, DNS %s" % ("%d days" % logs if logs else "unlimited", "%d days" % dns if dns else "91 days"),
-        [("DSGVO", "Art. 5 (1e)")], "Set under Defaults, Privacy.", "/settings")
+    backed = [b["machine"] for b in data if b["machine"] not in unbacked]
+    gone, dark = _gone_and_unseen({n: (proof.get("copies") or {}).get(n) for n in backed if n not in together})
+    add("offsite", "Offsite copy", "open" if unbacked or gone else "partly" if together else "unknown" if dark else "ok",
+        "No backup: %s" % _names(unbacked) if unbacked else "None in the last 36 h: %s" % _names(gone) if gone else
+        "Same site only: %s" % _names(together) if together else "Set up, none seen yet: %s" % _names(dark) if dark else
+        "At another site or offsite, in the last 36 h",
+        [("BSI", "CON.3"), ("NIS2", NIS2 % "3"), (CRC, "Nr. 14")],
+        "A fire or a theft takes the backup with the machine when both are at one site.", "/backups", data, keep, nodata)
+    off = [n for n in backed if str(_set(hosts, n, "backup").get("restore_test") or "off") == "off"]
+    failed, dark = _gone_and_unseen({n: (proof.get("tests") or {}).get(n) for n in backed if n not in off})
+    add("restore", "Restore tested", "open" if unbacked or failed or off and len(off) == len(backed) else "partly" if off else
+        "unknown" if dark else "ok",
+        "No backup: %s" % _names(unbacked) if unbacked else "Failed or too old: %s" % _names(failed) if failed else
+        "Not tested: %s" % _names(off) if off else "Weekly, no result yet: %s" % _names(dark) if dark else "Passed on each machine in the last 14 days",
+        [("DSGVO", "Art. 32 (1d)"), ("BSI", "CON.3"), ("NIS2", NIS2 % "3, 6"), (CRC, "Nr. 14")],
+        "One app a week per machine, to a scratch folder, not started.", "/recovery", data, keep, nodata)
+    # what is kept and for how long: as each machine has it, its own setting before the network's
+    def longest(key, part, setting):
+        """The longest any machine keeps it: a number of days, 0 without a limit, None where no machine has such a log."""
+        kept = [(m, _set(hosts, m, part).get(setting) if part else privacy.days(getattr(hosts.get(m), "cfg", None) or fleet.defaults, key))
+                for m in by if not part or part in (by[m].get("parts") or [])]
+        return max(((int(d or 0) or float("inf"), m) for m, d in kept), default=None)
+    logs = max([x for x in (longest("logs_days", "", ""), longest("logs_days", "reverse-proxy", "logs_days"),
+                            longest("logs_days", "fail2ban", "logs_days")) if x], default=None)
+    dns = longest("dns_days", "dns", "query_days")
+    said_days = lambda x, none: none if x[0] == float("inf") else "%d days" % x[0]      # noqa: E731
+    long = [(x, key) for x, key in ((logs, "logs_days"), (dns, "dns_days")) if x and x[0] > 14]
+    own = [x[1] for x, key in long if x[0] != (privacy.days(fleet.defaults, key) or float("inf"))]      # (a machine's own setting)
+    add("logs", "Logs kept briefly", "ok" if not long else "open" if all(x[0] == float("inf") for x in (logs, dns) if x) else "partly",
+        ", ".join(x for x in ("Logs %s" % said_days(logs, "unlimited") if logs else "", "DNS %s" % said_days(dns, "91 days") if dns else "") if x)
+        + (" (%s)" % own[0] if own else ""),
+        [("DSGVO", "Art. 5 (1e)")], "Set under Defaults, Privacy. A machine may have its own.", "/settings", machines, every)
     # transport and cryptography
     proxies = [m["name"] for m in machines if m.get("public")]
     standard = [n for n in proxies if str(_set(hosts, n, "reverse-proxy").get("tls_profile") or "standard") != "bsi"]
     add("tls", "TLS after TR-02102", "partly" if standard else "ok",
-        "Standard profile: %s" % _names(standard) if standard else "BSI profile" if proxies else "No public services",
-        [("TR-02102", "-2"), ("NIS2", "§30 (8)")],
-        "TLS profile bsi of the reverse proxy: AES-GCM and the curves the BSI lists, with ML-KEM hybrids.", of=machines, all_of=every)
+        "Standard profile: %s" % _names(standard) if standard else "BSI profile",
+        [("TR-02102", "-2"), ("NIS2", NIS2 % "8")],
+        "TLS profile bsi of the reverse proxy: AES-GCM and the curves the BSI lists, with ML-KEM hybrids.", of=proxies,
+        all_of=[] if machines else every, none="No public services")
     add("pq", "Post-quantum key exchange", "ok" if pq else "partly",
         "SSH, TLS%s hybrid" % (", secret store" if pq else ""),
         [("TR-02102", ""), ("BSI", "CON.1")],
-        "SSH: mlkem768x25519. TLS: X25519MLKEM768. WireGuard: a preshared key on every peer.")
+        "SSH: mlkem768x25519. TLS: X25519MLKEM768. WireGuard: a preshared key on every peer.", of=machines, all_of=every)
     # the network's edge
-    master = any(getattr(h, "role", "") == "master" for h in hosts.values())
+    master = any(getattr(h, "role", "") == "master" for n, h in hosts.items() if n not in new)
     add("vpn", "Encrypted transport", "ok" if master else "partly",
         "WireGuard, and SSH with keys" if master else "No master: on site only",
         [("BSI", "NET.3.3"), (CRC, "Nr. 24, 26")],
-        "Devices and machines reach the network over the VPN, its admins too.", "/devices")
+        "Devices and machines reach the network over the VPN, its admins too.", "/devices", machines, every)
     # the network's firewall is the master's: the one door from the Internet, and what each group may reach past it (the
     # owner, 16 Dec 2026: "aren't our iptables and our vpn setup a firewall? and don't we have access groups"). A machine's
     # own comes on top: uCore has firewalld, every other system the network's rules (baseline.py)
     rules = facts.get("groups") or []
     add("firewall", "Network firewall", "ok" if master and rules else "partly",
-        "%d VPN groups with rules" % len(rules) if master and rules else
+        "%s with rules" % util.count(len(rules), "VPN group") if master and rules else
         "No groups: every device reaches everything" if master else "No master: the site's router only",
-        [("BSI", "NET.3.2"), ("NIS2", "§30 (9)"), (CRC, "Nr. 21, 22")],
-        "Only the master is open to the Internet; Access rules drop the rest.", "/access")
+        [("BSI", "NET.3.2"), ("NIS2", NIS2 % "9"), (CRC, "Nr. 21, 22")],
+        "Only the master is open to the Internet; Access rules drop the rest.", "/access", machines, every)
     bare = [n for n, h in hosts.items() if n not in new and baseline.applies(h) and not baseline.firewall_on(h)]
     add("hostfw", "Host firewalls", "partly" if bare else "ok",
         "None of its own: %s" % _names(sorted(bare)) if bare else "Only the ports their apps need",
@@ -121,15 +165,18 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False, new=()):
     open_admin = facts.get("admin_from_mesh")
     add("access", "Admin-only services", "partly" if open_admin else "ok",
         "Also for devices in no group" if open_admin else "Only groups with admin",
-        [("NIS2", "§30 (9)"), ("DSGVO", "Art. 32"), ("BSI", "ORP.4"), (CRC, "Nr. 8")],
-        "%d VPN groups with their own rules." % len(groups), "/access")
+        [("NIS2", NIS2 % "9"), ("DSGVO", "Art. 32"), ("BSI", "ORP.4"), (CRC, "Nr. 8")],
+        "%d VPN groups with their own rules." % len(groups), "/access", of=machines if master and open_admin is not None else [],
+        all_of=[] if machines else every, none="No master: every device on site reaches them")
     acc = facts.get("accounts")
+    if acc and acc.get("machine") in new:
+        acc = None
     add("2fa", "Second factor", "ok" if acc and acc.get("second_factor") else "open",
         "For the accounts" if acc and acc.get("second_factor") else "Not required" if acc else "No accounts app",
-        [("NIS2", "§30 (10)"), ("DSGVO", "Art. 32"), (CRC, "Nr. 10")], "Require 2FA, in the settings of Accounts: a passkey or TOTP for every login.", "/accounts")
+        [("NIS2", NIS2 % "10"), ("DSGVO", "Art. 32"), (CRC, "Nr. 10")], "Require 2FA, in the settings of Accounts: a passkey or TOTP for every login.", "/accounts")
     add("people", "Logins by person", ("ok" if acc and acc.get("second_factor") else "partly") if people else "open",
         "Admins by their account" if people else "The control page has one password",
-        [("NIS2", "§30 (10)"), ("GoBD", "Rz. 111"), (CRC, "Nr. 9")],
+        [("NIS2", NIS2 % "10"), ("GoBD", "Rz. 111"), (CRC, "Nr. 9")],
         "Accounts, Single sign-on, Control page (admins): each admin with an account.",
         "/accounts")
     days = privacy.days(fleet.defaults, "audit_days")
@@ -142,28 +189,31 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False, new=()):
         state, line = "ok", "Chained and signed since %s" % audit["since"][:10]
     else:
         state, line = "partly", "Kept %s; chained from its next entry" % kept
-    add("audit", "Audit log", state, line, [("GoBD", "Rz. 107–111"), ("BSI", "OPS.1.1.5"), ("NIS2", "§30 (2)")],
+    add("audit", "Audit log", state, line, [("GoBD", "Rz. 107–111"), ("BSI", "OPS.1.1.5"), ("NIS2", NIS2 % "2")],
         "Each entry has the hash of the one before, signed with the network's key.", "/activity")
-    # people's rights and records
-    add("erase", "Erase a person", "ok" if acc else "partly",
-        "In every app, as one action" if acc else "Without accounts: in each app",
-        [("DSGVO", "Art. 17")], go="/accounts")
-    add("docs", "Documents for audits", "ok", "TOM, Art. 30 record, procedure",
+    # people's rights and records: what a person has to do is said, not counted as done
+    by_hand = sorted({_title(facts, x["part"]) for x in there(facts.get("by_hand"))})
+    add("erase", "Erase a person", "partly" if by_hand or not acc else "ok",
+        ("By hand: %s" % _names(by_hand, 2) if by_hand else "In each app, as one action") if acc else "Without accounts: in each app",
+        [("DSGVO", "Art. 17")], "Backups keep what was erased until they are pruned.", "/accounts", machines, every)
+    add("docs", "Documents for audits", "partly", "Drafts: a person checks and signs them",
         [("DSGVO", "Art. 30"), ("GoBD", "Rz. 151"), ("BSI", ""), (CRC, "Nr. 13")],
-        "Drafts under Settings, Documents. A person checks and signs them.", "/settings")
+        "TOM, Art. 30 record, procedure and more: under Settings, Documents.", "/settings")
     processors = facts.get("processors") or []
-    add("processors", "Processors listed", "ok", "%d listed" % len(processors) if processors else "None",
-        [("DSGVO", "Art. 28, 30")], "The hoster, the exit and the offsite host, in the documents, with what each of them gets.")
+    add("processors", "Processors listed", "partly", "%d found, their contracts are yours to check" % len(processors),
+        [("DSGVO", "Art. 28, 30")], "The hoster, the exit and the offsite host, in the documents, with what each of them gets.",
+        of=processors, none="None found in the settings")
     # GoBD
     taxed = facts.get("tax") or []
     tax = there(taxed)
     company = [a["machine"] for a in tax if a.get("part") == "cloud" and not _set(hosts, a["machine"], "cloud").get("company")]
+    others = sorted({_title(facts, a["part"]) for a in tax if a.get("part") != "cloud"})
     if taxed:
-        add("company", "GoBD retention", "partly" if company else "ok",
-            "Nextcloud not in company mode" if company else "Versions and deletions kept",
+        add("company", "GoBD retention", "partly" if company else "unknown" if others else "ok",
+            "Nextcloud not in company mode" if company else "Not checked: %s" % _names(others, 2) if others else "Versions and deletions kept",
             [("GoBD", "Rz. 110")], "For a company (GoBD), in the settings of Nextcloud: audit log on, versions and trash kept ten years.",
             of=tax, all_of=taxed)
-    stores = facts.get("stores") or []
+    stores = there(facts.get("stores"))
     years = min((s["kept"].get("yearly") or 0 for s in stores), default=0)
     add("archive", "Records kept 10 years", "partly" if years >= 10 else "open",
         "Yearly backups: %d years" % years if years else "No yearly backups",
@@ -171,14 +221,15 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False, new=()):
         "Years to keep: 10, on the backup server. A write-once offsite copy is planned.", "/backups")
     # operation
     manual = [m["name"] for m in machines if not (m.get("updates") or {}).get("enabled", True)]
-    add("updates", "Update windows", "partly" if manual else "ok",
-        "Off: %s" % _names(manual) if manual else "All machines, automatic",
-        [("NIS2", "§30 (5)"), ("BSI", "OPS.1.1.3"), ("CRA", ""), (CRC, "Nr. 15")], go="/settings", of=machines, all_of=every)
-    add("incident", "Incident report", "ok", "From the audit log, any period",
-        [("NIS2", "§32"), ("DSGVO", "Art. 33")], "Compliance, ⋮, Incident report: a draft with the deadlines and the fields "
-        "the reports ask for.", "/compliance/incident")
-    add("security", "Vulnerability handling", "ok", "SECURITY.md, SBOM, image scans",
-        [("CRA", "Art. 14"), ("NIS2", "§30 (5)")], "Of the project: reporting address, a bill of materials per release.")
+    put_off = sorted(n for n in by if (seen.get(n) or {}).get("update_postponed"))
+    add("updates", "Update windows", "partly" if manual or put_off else "ok",
+        "Off: %s" % _names(manual) if manual else "Postponed: %s" % _names(put_off) if put_off else "On for all machines",
+        [("NIS2", NIS2 % "5"), ("BSI", "OPS.1.1.3"), ("CRA", ""), (CRC, "Nr. 15")], go="/settings", of=machines, all_of=every)
+    add("incident", "Incident report", "partly", "A draft; a person decides and reports",
+        [("NIS2", "§32"), ("DSGVO", "Art. 33")], "Compliance, ⋮, Incident report: from the audit log, with the deadlines and the "
+        "fields asked for.", "/compliance/incident")
+    add("security", "Vulnerability handling", "partly", "Of Kiwi: SECURITY.md, SBOM, image scans",
+        [("CRA", "Art. 14"), ("NIS2", NIS2 % "5")], "A reporting address and a bill of materials per release. Your own process is yours.")
     return out
 
 

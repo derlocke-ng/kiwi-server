@@ -70,6 +70,7 @@ def main():
         return
     from kiwiserver import control as controlmod
     controlmod.Control.settings = made_up_settings
+    controlmod.Control.compliance_checks = lambda self: madeup.compliance()       # (as page-preview.py has them)
     case = t.TestWeb("test_the_page_changes_its_password_and_replaces_the_keys")
     case.setUp()
     listed, status = madeup.answers()

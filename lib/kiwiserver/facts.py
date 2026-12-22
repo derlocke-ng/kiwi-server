@@ -176,6 +176,8 @@ if [ -f /etc/kiwi-server/stack.env ]; then
     store=$("$rt" inspect "${STACK_PREFIX:-km}-backup-server" --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' 2>/dev/null)
     if [ -n "$store" ] && [ -d "$store" ]; then
         df -kP "$store" | awk 'NR>1{print "disk=" $6, $2, $3; print "backup_store=" $6, $4}'
+        # when its offsite copy was last brought up to date (0: never), where one is set up
+        [ -f "$STACK_DIR/kiwi/backup-offsite.sh" ] && kv backup_offsite "$(stat -c %Y "$STACK_DIR/${STACK_PREFIX:-km}-backup-server/offsite-last" 2>/dev/null || echo 0)"
         for repo in "$store"/*/; do
             [ -d "$repo/snapshots" ] || continue
             kv backup_repo "$(basename "$repo") $(du -sk "$repo" | cut -f1) $(ls "$repo/snapshots" | wc -l) $(find "$repo/data" -type f -mtime -7 -printf '%s\n' 2>/dev/null | awk '{s+=$1} END {print int(s/1024)}')"
@@ -694,6 +696,9 @@ def parse(data, local_now=None):
     store = raw.get("backup_store", "").split()
     if len(store) == 2:
         out["backup_store"] = {"mount": store[0], "free_kib": _int(store[1]), "repos": repos}
+        if raw.get("backup_offsite", "").isdigit():
+            last = int(raw["backup_offsite"])
+            out["backup_store"]["offsite"] = {"last": last, "age": remote_now - last if last and remote_now else None}
     if onion:
         out["onion"] = onion
     if certificates:

@@ -894,6 +894,19 @@ class WhoHasWhichRoleTest(WebBase):
         self.assertEqual(self.c.store.ways(), was)
         self.assertEqual(self.opens(anna), 2)
 
+    def test_an_admins_controller_stays_a_recipient_when_the_role_is_too_old(self):
+        """The accounts away for longer than an admin's role counts: the gate refuses, nothing is encrypted anew."""
+        anna = self.with_key("annas-laptop")
+        self.read()
+        self.c.set_person("annas-laptop", "anna")
+        self.now[0] += 8 * 24 * 3600
+        self.assertEqual(self.c.role_of("annas-laptop", controller=True), "")
+        self.c.keys_follow()
+        self.assertEqual(self.opens(anna), 2)
+        self.read(people(anna=["operators"]))                   # they answer again, and say otherwise
+        self.c.keys_follow()
+        self.assertEqual(self.opens(anna), 0)
+
     def test_a_change_of_recipients_cut_off_in_the_middle(self):
         olga = self.with_key("olgas-phone")
         self.read()

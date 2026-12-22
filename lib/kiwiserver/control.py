@@ -2809,6 +2809,7 @@ class Control:
     # is kept beside the record of whose it is, and proves it at each login (challenge), which needs no more.
     def _should_open(self, name, whose):
         """Is this controller a recipient of the network's data? None: not known now, it stays what it is."""
+        from . import may
         if name in ("control", "recovery"):
             return True
         if whose is None:
@@ -2820,8 +2821,10 @@ class Control:
             return name in self.admin_here(whose)
         if person in ("", self.NOBODY):
             return False
-        self.role_groups()
-        return self.account_role(person) == "admin" if self._roles_read or person in self._roles_said else None
+        role = may.role_of_groups(self.role_groups().get(person) or [])
+        if role == "admin" and not self.account_role(person):       # (an admin's, too old to count: the accounts do not answer)
+            return None
+        return role == "admin" if self._roles_read or person in self._roles_said else None
 
     def _follow_due(self):
         """([controllers that become recipients], [those that end being one], an interrupted change to finish?)."""

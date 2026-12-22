@@ -204,7 +204,8 @@ controllers are. It proves the controller at each login, which needs no more tha
 
 - **It follows the role.** A person set, *Admin here*, *Controller roles* on or off: at once. A role that changed at the
   accounts: within a minute of the control node reading it. Until then the gate refuses what the key would open. While
-  roles are not known (the accounts never answered) the recipients stay as they are.
+  roles are not known (the accounts never answered, or not for so long that an admin's role does not count any more)
+  the recipients stay as they are.
 - **Taken out**, the store and the fleet files are encrypted anew without its key, and its SSH key leaves the boot
   systems. **Made an admin's**, they are encrypted for it as well; nothing is joined again. Both are in the audit log.
 - **A new controller** has no person, so it opens nothing until an admin sets one. Kiwi Server says so when it joins;

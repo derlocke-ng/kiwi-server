@@ -12,6 +12,7 @@ import json
 import os
 import sys
 
+from . import actions as actionsmod
 from . import util
 from .util import KiwiError, NamedError
 
@@ -396,6 +397,24 @@ def network_slot(sub):
     return None, False
 
 
+def _action_slot(sub):
+    """(where the action word stands among a command's positionals, whether it must be given)."""
+    places = [a for a in sub._actions if not a.option_strings]
+    return next(((k, a.nargs is None) for k, a in enumerate(places) if a.dest in ("action", "what", "state")), (None, False))
+
+
+def action_word(words, sub):
+    """The action word in `words` (words[0] is a command that takes one), by its place among the positionals, with
+    the network named or left out; None when it is not there."""
+    at, _needed = _action_slot(sub)
+    slot, _optional = network_slot(sub)
+    pos, _dests = scan(words, sub)
+    given = [words[i] for i in pos]
+    if slot is not None and slot < at and not (len(given) > slot and is_network(given[slot])):
+        at -= 1                         # the network was left out: everything after its place stands one earlier
+    return given[at] if len(given) > at else None
+
+
 def with_network(words, parser, said=None):
     """`words` with the default network put in where the network was left out; unchanged when one is named. `said`:
     the command as it was typed (machine restart), for what is said of it."""
@@ -469,6 +488,12 @@ def rewrite(words, parser):
     if head == "device" and any(w.startswith("--th") and THIS_COMPUTER.startswith(w) for w in rest):
         return _this_computer(rest, parser)
     helping = "-h" in rest or "--help" in rest
+    sub = _subs(parser).get(head)
+    cmd = sub.prog.split()[-1] if sub is not None else None     # (an old name is its command: client, desktop)
+    if cmd in actionsmod.ACTIONS and (helping or (not rest and _action_slot(sub)[1])):
+        name = actionsmod.name_of(cmd, action_word([head] + rest, sub))
+        print(actionsmod.action_help(sub, cmd, name) if name else actionsmod.command_help(cmd))
+        raise Answered(0)
     if head in NOUNS:
         verb = rest[0] if rest and not rest[0].startswith("-") else None
         if verb is None and (helping or not rest):

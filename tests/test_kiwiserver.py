@@ -15836,10 +15836,15 @@ class TestCli(Base):
     def test_every_command_has_its_own_help(self):
         rc, out, err = self.run_cli("device", "-h")
         self.assertEqual(rc, 0, err)
-        self.assertIn("kiwi-server device add|remove <network> <name>", out)
+        self.assertIn("kiwi-server device add <network> <name>", out)       # its actions, a line each (actions.py)
+        self.assertEqual(out.count("kiwi-server init [fleet.yaml]"), 0)   # not the whole usage, twice
+        rc, out, err = self.run_cli("device", "add", "-h")                  # and each action its own options
+        self.assertEqual(rc, 0, err)
         self.assertIn("--group", out)
         self.assertIn("--split", out)
-        self.assertEqual(out.count("kiwi-server init [fleet.yaml]"), 0)   # not the whole usage, twice
+        rc, out, err = self.run_cli("status", "-h")                         # a command without actions: its own line
+        self.assertIn("usage: kiwi-server status <network> [machine...] [options]", out)
+        self.assertEqual(out.count("kiwi-server init [fleet.yaml]"), 0)
 
     def test_generated_secrets_do_not_depend_on_the_role_name(self):
         a = self.fleet({"defaults": self.base_defaults(), "hosts": {"sh3": {"role": "node", "node": self.node_cloud(preset="cloud")}}})

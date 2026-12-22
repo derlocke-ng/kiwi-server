@@ -15547,6 +15547,46 @@ class TestAddress(Base):
         got, ran, said, _k = self.settle("192.168.1.30/24\n")
         self.assertEqual((got, len(ran), said), ("core@192.168.1.112", 1, ""))
 
+    def rest(self, before, after, can=True):
+        """The same address with something else beside it: what it says it has, and once `kiwi-stack address` ran."""
+        ran, said = [], []
+
+        def run(tgt, script, **kw):
+            ran.append(script)
+            if script == addressmod.LOOK:
+                return (after if any("systemd-run" in s for s in ran) else before).encode()
+            if script == "/usr/local/bin/kiwi-stack address" and not can:
+                raise KiwiError("x: kiwi-stack: the network here is run by neither of them")
+            if script.startswith("journalctl"):
+                return b"kiwi-stack: 192.168.1.30/24 did not work on eth0 (the router 192.168.1.1 was not there): what it had before is back\n"
+            return b""
+        h = self.host({"dhcp": False, "address": "192.168.1.30/24", "gateway": "192.168.1.1", "dns": ["9.9.9.9"]})
+        with mock.patch.object(remote, "run", run):
+            got = addressmod.settle(h, "core@192.168.1.30", say=said.append, warn=said.append, wait=0.2, sleep=lambda s: time.sleep(0.05))
+        self.assertEqual(got, "core@192.168.1.30")
+        return [s for s in ran if "systemd-run" in s], " ".join(said)
+
+    def test_a_new_router_reaches_a_machine_that_keeps_its_address(self):
+        """The outside review of 20 Dec 2026, L3: the address alone was compared."""
+        good = "192.168.1.30/24\nvia 192.168.1.1\ndns 9.9.9.9\n"
+        self.assertEqual(self.rest(good, good), ([], ""))
+        self.assertEqual(self.rest("192.168.1.30/24\nvia 192.168.1.1\n", good), ([], ""))      # its name servers are not ours: left alone
+        ran, said = self.rest("192.168.1.30/24\nvia 192.168.1.254\ndns 9.9.9.9\n", good)
+        self.assertEqual(len(ran), 1)
+        self.assertIn("kiwi-stack address 192.168.1.30/24 192.168.1.1 9.9.9.9", ran[0])
+        self.assertIn("its gateway is 192.168.1.254, not 192.168.1.1", said)
+        self.assertIn("it has them now", said)
+        for before, words in (("192.168.1.30/16\nvia 192.168.1.1\ndns 9.9.9.9\n", "its address is 192.168.1.30/16, not 192.168.1.30/24"),
+                              ("192.168.1.30/24\nvia 192.168.1.1\ndns 1.1.1.1\n", "its name servers are 1.1.1.1, not 9.9.9.9")):
+            ran, said = self.rest(before, good)
+            self.assertEqual(len(ran), 1)
+            self.assertIn(words, said)
+        old = "192.168.1.30/24\nvia 192.168.1.254\ndns 9.9.9.9\n"
+        self.assertIn("did not take them: 192.168.1.30/24 did not work", self.rest(old, old)[1])       # the machine put the old one back
+        ran, said = self.rest(old, old, can=False)
+        self.assertEqual(ran, [])
+        self.assertIn("its gateway is 192.168.1.254, not 192.168.1.1. The network here is run by neither", said)
+
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen")
     def test_a_board_on_the_routers_address_takes_the_fixed_one(self):
         got, ran, said, known = self.settle("192.168.1.112/24\n")

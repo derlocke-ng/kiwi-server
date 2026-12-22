@@ -1,0 +1,212 @@
+"""The control page's one name, control.<domain> (backlog 16, docs/design/control-twice.md): it says nothing about the
+machine, so that another one can be the control node. Who has it, how rules name the page, and how the agents and the
+controllers find it where the name gives no answer."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_kiwiserver import Base, write  # noqa: E402
+
+from kiwiserver import access, cli, clientagent, controlsync, federation, machineagent as agent, names, util, zone  # noqa: E402
+from kiwiserver.util import KiwiError  # noqa: E402
+
+
+class Net(Base):
+    def node(self, ip, *modules, **more):
+        return dict({"vpn_ip": ip, "vpn-client": {"wireguard_config": "secrets/wg.conf"}, "modules": ["vpn-client", "reverse-proxy"] + list(modules)}, **more)
+
+    def net(self, papaya=None, groups=None, **more):
+        hosts = {"gate": {"role": "master", "network": {"dhcp": True}, "master": self.master(**({"vpn-server": {
+                    "wg_host": "vpn.example.org", "wg_password": "w", "groups": groups}} if groups else {}))},
+                 "papaya": {"role": "node", "network": {"dhcp": False, "address": "192.168.1.30/24"},
+                            "node": dict(self.node("10.8.0.30", "control"), **(papaya or {}))},
+                 "quince": {"role": "node", "network": {"dhcp": True}, "node": self.node("10.8.0.40")}}
+        hosts.update(more)
+        write(os.path.join(self.tmp, "secrets", "seed"), "S" * 32)
+        d = self.base_defaults(network={"dhcp": False, "gateway": "192.168.1.1"}, master={"mesh_subnet": "10.8.0.0/16"})
+        return self.fleet({"defaults": d, "hosts": hosts})
+
+
+class TestName(Net):
+    def test_the_control_page_is_named_for_the_network(self):
+        f = self.net()
+        self.assertEqual(agent.url(f, self.ms), "https://control.kiwi")
+        self.assertEqual(agent.url(f, None), "https://control.kiwi")
+        names.assign(f, self.ms)
+        self.assertEqual(f.hosts["papaya"].role_settings_raw["control"]["control_hostname"], "control.kiwi")
+        self.assertIsNone(agent.url(self.net({"modules": ["vpn-client", "reverse-proxy"]}), self.ms))
+        # a name set by hand counts
+        f = self.net({"control": {"control_hostname": "kiwi.example.org"}})
+        self.assertEqual(agent.url(f, self.ms), "https://kiwi.example.org")
+
+    def test_a_name_something_else_has_is_refused(self):
+        f = self.net(control={"role": "node", "network": {"dhcp": True}, "node": self.node("10.8.0.50")})
+        with self.assertRaisesRegex(KiwiError, "control.kiwi is wanted twice: by control on papaya and by the machine control"):
+            names.assign(f, self.ms)
+        f = self.net(quince={"role": "node", "network": {"dhcp": True}, "node": self.node("10.8.0.40", "vault", vault={"vault_domain": "https://control.kiwi"})})
+        with self.assertRaisesRegex(KiwiError, "control.kiwi is wanted twice"):
+            names.assign(f, self.ms)
+
+    def test_dns_certificate_and_rules_know_the_page_by_it(self):
+        groups = {"family": {"subnet": "10.8.5.0/24", "reach": ["apps"]}, "phones": {"subnet": "10.8.6.0/24", "reach": ["control.papaya"]},
+                  "ops": {"subnet": "10.8.7.0/24", "admin": True}}
+        f = self.net(groups=groups)
+        names.assign(f, self.ms)
+        r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
+        rec = {x.split("\t")[1]: x.split("\t")[2:] for x in zone.make(f, self.roles, self.ms, r).splitlines()[1:] if x.startswith("A\t")}
+        self.assertEqual(rec["control.kiwi"], ["192.168.1.30", "home", "-", "10.8.0.30"])
+        self.assertNotIn("control.papaya.kiwi", rec)
+        host = f.hosts["papaya"]
+        r.prepare(host)
+        text = "\n".join(v[0] for v in r.bundle(host, self.roles["node"]).files.values() if isinstance(v[0], str) and "server_name" in v[0])
+        block = text[text.index("server_name control.kiwi;"):].split("server_name", 2)[1]
+        self.assertIn("10.8.5.0/24", block)                     # the apps, not the admin pages
+        self.assertNotIn("10.8.6.0/24", block)                  # named for the page
+        self.assertNotIn("10.8.7.0/24", block)                  # the admin pages
+        found = access.machines(f, self.roles, r.dns_records(), r._admin, names.words(f, self.ms))
+        papaya = next(m for m in found if m["name"] == "papaya")
+        self.assertIn("control", papaya["services"])
+        self.assertIn("control", papaya["admin"])
+        self.assertEqual(access.canon("control.papaya", found, "kiwi"), "control.papaya")
+
+    def test_a_rule_names_an_app_that_is_named_by_service(self):
+        groups = {"guests": {"subnet": "10.8.1.0/24", "reach": ["paste.quince"]}, "work": {"subnet": "10.8.2.0/24", "reach": ["cloud.quince"]},
+                  "family": {"subnet": "10.8.5.0/24", "reach": ["apps"]}}
+        rules = access.node_rules(groups, "quince", "quince.kiwi", ["portainer.kiwi"], {"paste.kiwi": "paste", "portainer.kiwi": "portainer"})
+        self.assertEqual(rules["names"], {"paste.kiwi": ["10.8.2.0/24"], "cloud.quince.kiwi": ["10.8.1.0/24"],
+                                          "portainer.kiwi": ["10.8.1.0/24", "10.8.2.0/24", "10.8.5.0/24"]})
+        self.assertEqual(rules["others"], ["10.8.1.0/24", "10.8.2.0/24"])
+
+    def test_a_linked_network_opens_the_page_only_when_it_is_named(self):
+        partner = lambda share: {"other": {"as": "10.10.0.0/16", "share": share}}       # noqa: E731
+        for share, allow in ((["papaya"], []), (["control.papaya"], ["10.10.0.0/16"])):
+            got = federation.admin_rules({}, partner(share), "papaya", ["control.kiwi"], "kiwi", {"control.kiwi": "control"})
+            self.assertEqual(got["names"], {"control.kiwi": {"allow": allow, "deny": ["10.10.0.0/16"]}})
+
+
+class TestAddresses(Net):
+    def test_who_asks_the_control_node_where(self):
+        f = self.net(lychee={"role": "node", "network": {"dhcp": False, "address": "192.168.1.31/24"}, "node": self.node("10.8.0.31")},
+                     far={"role": "node", "network": {"dhcp": True, "site": "office"}, "node": self.node("10.8.0.60")})
+        at = lambda name: agent.addresses(f, f.hosts[name])       # noqa: E731
+        self.assertEqual(at("lychee"), ["192.168.1.30", "10.8.0.30"])
+        self.assertEqual(at("quince"), ["192.168.1.30", "10.8.0.30"])       # DHCP, the same site
+        self.assertEqual(at("far"), ["10.8.0.30"])                          # another site: that address is someone else's there
+        self.assertEqual(at("papaya"), [])                                  # itself
+        self.assertEqual(agent.addresses(f), ["192.168.1.30", "10.8.0.30"])     # a desktop, wherever it is
+        write(f.resolve_path("secrets/ca/kiwiCA.pem"), "CA\n")
+        self.assertIn('URL=https://control.kiwi\nNAME=far\nAT="10.8.0.30"\n', agent.install_text(f, f.hosts["far"], self.ms))
+        self.assertIn('URL=https://control.kiwi\nNAME=desk\nAT="192.168.1.30 10.8.0.30"\n',
+                      clientagent.install_script(f, "desk", agent.url(f, self.ms), "CA\n"))
+
+
+class TestAgent(unittest.TestCase):
+    """The agents' shell for real, against a stand-in of curl: `served` holds which way ("name" or an address) answers with what."""
+    CURL = r'''#!/bin/bash
+w=name; o=
+while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift ;; --resolve) [ "${2%:*}" = control.kiwi:443 ] || exit 9; w=${2##*:}; shift ;; esac; shift; done
+echo "$w" >> T/asked
+c=$(sed -n "s/^$w //p" T/served)
+[ -n "$o" ] && echo "said $c" > "$o"
+printf '%s' "${c:-000}"
+[ -n "$c" ]
+'''
+    LAN, VPN = "192.168.1.30", "10.8.0.30"
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", self.t])
+        for d in ("agent", "state", "bin", "run"):
+            os.makedirs(os.path.join(self.t, d))
+        for name, text in (("agent/key", "k"), ("agent/ca.pem", ""), ("agent/facts.sh", "echo facts\n"),
+                           ("bin/curl", self.CURL.replace("T/", self.t + "/")), ("bin/flock", "#!/bin/bash\nexit 0\n"),
+                           ("bin/systemctl", '#!/bin/bash\n[ "$1" = is-system-running ] && echo stopping\nexit 0\n'),
+                           ("bin/logger", '#!/bin/bash\necho "$*" >> %s/logged\n' % self.t), ("bin/kiwi-agent", agent.SCRIPT)):
+            write(os.path.join(self.t, name), text)
+            if name.startswith("bin/"):
+                os.chmod(os.path.join(self.t, name), 0o755)
+        self.conf("%s %s" % (self.LAN, self.VPN))
+
+    def conf(self, at):
+        write(os.path.join(self.t, "agent/conf"), 'URL=https://control.kiwi\nNAME=quince\nAT="%s"\n' % at)
+
+    def report(self, served, *args):
+        """One run while {way: code} answers -> the ways it asked, in order."""
+        write(os.path.join(self.t, "served"), "".join("%s %s\n" % kv for kv in served.items()))
+        write(os.path.join(self.t, "asked"), "")
+        r = subprocess.run([os.path.join(self.t, "bin/kiwi-agent")] + list(args), capture_output=True, text=True, timeout=60, env=dict(
+            os.environ, PATH=self.t + "/bin:" + os.environ["PATH"], KIWI_AGENT_DIR=self.t + "/agent", KIWI_AGENT_STATE=self.t + "/state",
+            KIWI_AGENT_RUN=self.t + "/run", KIWI_ENGINE_DIR=self.t + "/engine", KIWI_STACK_BIN=self.t + "/none"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return util.read_text(os.path.join(self.t, "asked")).split()
+
+    def kept(self):
+        p = os.path.join(self.t, "state", "at")
+        return util.read_text(p).strip() if os.path.exists(p) else None
+
+    def test_a_way_that_answers_is_found_and_kept(self):
+        self.assertEqual(self.report({"name": 200, self.LAN: 200}), ["name"])
+        self.assertEqual(self.report({self.VPN: 200}), ["name", self.LAN, self.VPN])
+        self.assertEqual(self.kept(), self.VPN)
+        self.assertEqual(self.report({self.VPN: 200}), [self.VPN])               # no wait at each report
+        self.assertEqual(self.report({"name": 200}), [self.VPN, "name"])         # that way is gone: the name first
+        self.assertIsNone(self.kept())
+        self.assertEqual(self.report({}), ["name", self.LAN, self.VPN])
+        self.assertIsNone(self.kept())
+        # an address the network does not have any more is dropped
+        write(os.path.join(self.t, "state", "at"), "192.168.1.99\n")
+        self.assertEqual(self.report({"name": 200}), ["name"])
+
+    def test_a_web_server_without_the_page_is_no_answer(self):
+        for code in (404, 421, 502, 503):
+            self.assertEqual(self.report({"name": code, self.LAN: 200}), ["name", self.LAN])
+            os.remove(os.path.join(self.t, "state", "at"))
+        self.report({"name": 502, self.LAN: 421})
+        self.assertIsNone(self.kept())
+        self.assertIn("report to https://control.kiwi: 502", util.read_text(os.path.join(self.t, "logged")))        # what the name said
+        self.assertEqual(self.report({"name": 403, self.LAN: 200}), ["name"])    # a refusal is the control node's answer
+
+    def test_without_addresses_only_the_name(self):
+        self.conf("")
+        self.assertEqual(self.report({}), ["name"])
+
+    def test_the_last_report_asks_twice_at_most(self):
+        self.assertEqual(self.report({self.VPN: 200}, "last"), ["name", self.LAN])
+
+    def test_a_desktop_does_the_same(self):
+        script = clientagent.SCRIPT % {"dir": "/etc/kiwi-client", "version": clientagent.VERSION, "cil": clientagent.CIL}
+        self.assertIn(agent.WAYS.strip("\n"), script)
+        r = subprocess.run(["bash", "-n"], input=script, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
+class TestControllers(Net):
+    def test_a_controller_without_the_vpn_asks_at_the_lan_address(self):
+        self.net()
+        write(os.path.join(self.tmp, controlsync.REMOTE), json.dumps({"url": "https://control.kiwi", "name": "laptop"}))
+        self.assertEqual(controlsync.home_address(self.tmp), "192.168.1.30")
+        asked, answers = [], {"192.168.1.30"}
+
+        class Api:
+            def __init__(self, url, ca=None, address=None):
+                self.url, self.address, self.timeout = url, address, 60
+
+            def login(self, name, key, folder):
+                asked.append(self.address)
+                if self.address not in answers:
+                    raise util.NamedError("control-node-silent", "%s does not answer" % self.url)
+        with mock.patch.object(controlsync, "Api", Api), mock.patch.object(util, "note", lambda *a, **k: None):
+            self.assertEqual(controlsync.api_for(self.tmp, "key")[0].address, "192.168.1.30")
+            self.assertEqual(asked, [None, "192.168.1.30"])
+            answers.clear()
+            with self.assertRaisesRegex(KiwiError, "does not answer"):
+                controlsync.api_for(self.tmp, "key")
+
+
+if __name__ == "__main__":
+    unittest.main()

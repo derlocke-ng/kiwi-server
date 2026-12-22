@@ -20,6 +20,7 @@ kiwi-server enroll fleet.yaml phone --group devices --qr   # a device: secrets/d
 kiwi-server enroll fleet.yaml laptop --group devices --split   # only the mesh through the tunnel, its own internet otherwise
 kiwi-server enroll fleet.yaml fritzbox --group routers        # for a router — see routers.md
 kiwi-server enroll fleet.yaml papaya --existing          # the config of a client that exists, again
+kiwi-server device list fleet.yaml                       # the devices: VPN group, VPN address, split or full tunnel
 ```
 
 - `--group` puts it into that group's VPN subnet (`vpn-server.groups`). Without it a
@@ -214,8 +215,9 @@ defaults:
 - A name you set by hand in the app's own settings always counts.
 - An app that runs on two machines keeps its machines' names on both.
 - Two apps can never have one name: kiwi-server names both and stops.
-- The control page and the backup server keep their machine's name: enrolled desktops,
-  controllers and the backups point at it.
+- The backup server keeps its machine's name: the backups point at it. The control page is
+  `control.home` at either setting.
+- An access rule names an app with its machine at either setting: `paste.quince`.
 - After changing it, apply the machine and the machines that answer for names
   (`kiwi-server apply … --changed`). The old name keeps opening for Nextcloud, Forgejo,
   Vaultwarden, the pastebin and Firefox Sync (it sends the browser on); for the other apps

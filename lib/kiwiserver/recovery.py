@@ -228,7 +228,7 @@ def data_checks(fleet, ms, hosts, applied, said, looked, fleet_arg, now):
             out.append(_check(cid, False, "%s keeps data (%s) and has no backup. If it is lost, that data is gone."
                               % (n, ", ".join(mods)),
                               "Give %s the backup app, with a machine that has the backup-server app as its backup "
-                              "server, then apply it." % n, (("Its apps…", _settings(n, "parts")),)))
+                              "server, then apply it." % n, (("Apps…", _settings(n, "parts")),)))
             continue
         servers = [_server_host(fleet, u) for u in _servers(h)]
         others = [s for s in servers if s != n]
@@ -718,8 +718,8 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg):
                              "Nothing is restored automatically." + ("" if backed else
                              " No machine of this network has the backup app yet."),
                 "you": "For one file, look in the app first: Nextcloud, Immich and the others keep their own trash "
-                       "and file versions. For a whole app as it was on an earlier day, restore it from a "
-                       "snapshot. What it has now is replaced.",
+                       "and file versions. For a whole app as it was on an earlier day, restore it from its "
+                       "backup of that day. What it has now is replaced.",
                 "how": [_how("Restore on %s" % h.name,
                              "kiwi-server backups %s %s <app> --restore --time '<time>'" % (f, h.name),
                              "/backups/%s" % h.name, "snapshots:%s" % h.name) for h in backed]})

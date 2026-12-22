@@ -66,7 +66,7 @@ class TestMachineTable(unittest.TestCase):
         self.assertEqual(sorted(x for x in set(said.values()) if list(said.values()).count(x) > 1), [])
         self.assertEqual([n for n in mt.SETTINGS_SHORT if n not in ms.modules], [])
         self.assertEqual((said["backup"], said["backup-server"], said["tang"], said["vip"]),
-                         ("Backup", "Backup server", "Tang server", "Virtual IP"))
+                         ("Backup client", "Backup server", "Tang server", "Virtual IP"))
 
     def test_where_a_machine_and_a_desktop_stand_is_worked_out_from_where_they_report_from(self):
         """The owner, 2 Dec 2026: sites as dynamic as possible, because nodes move too. A place is the

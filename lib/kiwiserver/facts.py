@@ -748,7 +748,7 @@ HINTS = {
     "image-moved": "Restart now to roll back, else at the next reboot.",
     "crash-loop": "Its log says why it stops: a setting, a full disk or its data.",
     "disk-full": "Remove what is not needed there, or give the machine a bigger disk.",
-    "backup-store-full": "Prune removes old snapshots; or give the backup server more space.",
+    "backup-store-full": "Prune removes old backups; or give the backup server more space.",
     "memory": "Fewer apps on it, or more memory.",
     "clock": "Apply the machine: its time service is set up again.",
     "clock-back": "It passes automatically at the time named. Sooner: restart the VPN at the other end (the master's VPN server, or this machine's VPN client).",
@@ -949,7 +949,7 @@ def assess(f, quiet=(), now=None):
         week = sum(r["week_kib"] for r in repos)
         days = st["free_kib"] / (week / 7) if week else None
         notes.append("backups here: %s; %s free%s" % (
-            ", ".join("%s %s in %s" % (r["client"], human(r["kib"]), util.count(r["snapshots"], "snapshot")) for r in repos) or "none yet",
+            ", ".join("%s %s in %s" % (r["client"], human(r["kib"]), util.count(r["snapshots"], "backup")) for r in repos) or "none yet",
             human(st["free_kib"]), ", about %s at last week's rate" % lasts(days) if days is not None else ""))
         if days is not None and days < BACKUP_FULL_SOON:
             problems.append((bad if days < 7 else warn)(

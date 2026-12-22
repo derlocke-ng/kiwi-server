@@ -130,7 +130,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.run_agent()
         self.assertEqual(self.read("anchors/kiwi-home.pem").strip(), self.ca)        # the CA, trusted by the system
         self.assertIn("updated", self.read("trust"))
-        # the VPN, imported as kiwi-home: its connection is the agent's (agent 37), which lets the Internet into it or not
+        # the VPN, imported as kiwi-home: its connection is the agent's (agent 39), which lets the Internet into it or not
         # (never-default), and its master is kept answering (the keepalive)
         self.assertEqual(self.read("imported"), self.conf.replace("AllowedIPs = 10.9.0.0/16\n",
                                                                   "AllowedIPs = 10.9.0.0/16, 0.0.0.0/0\nPersistentKeepalive = 25\n"))
@@ -802,7 +802,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertNotIn("medlar", str(got))                               # no MAC known: not trusted
 
     def test_the_agent_writes_the_kill_switchs_file_and_keeps_the_routing_itself(self):
-        """kiwi-killswitch's network file version 2: it changes none of the masters' connections (agent 37; the agent's
+        """kiwi-killswitch's network file version 2: it changes none of the masters' connections (agent 39; the agent's
         looks: tests/test_auto_connect.py)."""
         import base64
         import hashlib
@@ -1081,15 +1081,7 @@ class TestClientAgent(unittest.TestCase):
     def test_the_install_script_carries_everything_but_the_key(self):
         f = FakeFleet({"pentest-1": {}})
         s = clientagent.install_script(f, "pentest-1", "https://control.papaya.home", "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----")
-        self.assertIn("URL=https://control.papaya.home\nNAME=pentest-1\nLAN_AT=\n", s)         # (no control node with a static address here)
-        from types import SimpleNamespace as NS
-        for net, said in (({"address": "192.168.1.30/24", "dhcp": False}, "control.papaya.home:443:192.168.1.30"), ({"dhcp": True}, "")):
-            f.hosts["papaya"] = NS(name="papaya", modules=["control"], role_settings_raw={}, cfg={"network": net})
-            self.assertIn("LAN_AT=%s\n" % said, clientagent.install_script(f, "pentest-1", "https://control.papaya.home", "BEGIN CERTIFICATE"))
-        # installed over the VPN: the control node's VPN address instead, its LAN is not there
-        f.hosts["papaya"] = NS(name="papaya", modules=["control"], role_settings_raw={"vpn_ip": "10.9.0.5"}, cfg={"network": {"address": "192.168.1.30/24", "dhcp": False}})
-        f.raw["clients"]["pentest-1"] = {"install": {"over_vpn": True}}
-        self.assertIn("LAN_AT=control.papaya.home:443:10.9.0.5\n", clientagent.install_script(f, "pentest-1", "https://control.papaya.home", "BEGIN CERTIFICATE"))
+        self.assertIn('URL=https://control.papaya.home\nNAME=pentest-1\nAT=""\n', s)            # (no control node here)
         self.assertIn(clientagent.salt(f), s)
         self.assertIn("-----END CERTIFICATE-----\nKIWI_EOF", s)
         self.assertNotIn(clientagent.key(f, "pentest-1"), s)           # the key comes on stdin

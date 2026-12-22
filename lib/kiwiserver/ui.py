@@ -70,9 +70,8 @@ def duration(seconds):
         return "%d s" % s
     if s < 3600:
         return "%d min" % (s / 60)
-    if s < 86400:
-        return "%d h %d min" % (s / 3600, s % 3600 / 60)
-    return "%d d %d h" % (s / 86400, s % 86400 / 3600)
+    big, small = ((s // 3600, "h"), (s % 3600 // 60, "min")) if s < 86400 else ((s // 86400, "d"), (s % 86400 // 3600, "h"))
+    return " ".join("%d %s" % x for x in (big, small) if x[0])        # ("5 h", never "5 h 0 min")
 
 
 def short(seconds):
@@ -1283,6 +1282,17 @@ def backup_places(net, name):
     return [e for _s, _n, e in sorted(out, key=lambda t: t[:2])][:4]        # (a short menu: the rest by its settings)
 
 
+def copies_to(b):
+    """Where a machine's last backup went, "To papaya, lychee": a server that got it more than an hour before the others is
+    behind, and says how old its copy is."""
+    out = []
+    for c in b.get("copies") or []:
+        if c.get("age") is not None:
+            name = c["server"].split(".")[1] if c["server"].startswith("backup.") else c["server"]
+            out.append(name + (" (%s ago)" % duration(c["age"]) if c["age"] - (b.get("age") or 0) > 3600 else ""))
+    return "To " + ", ".join(out) if out else ""
+
+
 def backup_rows(m, listed=False, places=()):
     """A machine's own backups: its last one and where its copies are, a rebuilt machine that waits (the machine's Backups
     tab; `listed`: a row of Backups' one list, the machine's name first)."""
@@ -1290,11 +1300,10 @@ def backup_rows(m, listed=False, places=()):
     b, rows = f.get("backup"), []
     if b:
         last = "%s ago" % duration(b["age"]) if b.get("last") and b.get("age") is not None else "never"
-        copies = ", ".join("%s %s ago" % (c["server"].split(".")[1] if c["server"].startswith("backup.") else c["server"],
-                                          duration(c["age"])) for c in b.get("copies") or [] if c.get("age") is not None)
+        copies = copies_to(b)
         level = "bad" if last == "never" or (b.get("age") or 0) > 129600 else None
         if listed:
-            said, rest = lines_in(["Backup %s%s" % (last, " · " + copies if copies else "")])
+            said, rest = lines_in(["Backup %s%s" % (last, " t" + copies[1:] if copies else "")])
             rows.append(row(name, said, info=info_of(*rest), dot=level or "ok",
                             buttons=[button("Back up now", "backup-now:%s" % name)], go="snapshots:%s" % name, mark=("backup", name),
                             menu=[{"label": "Restore…", "line": "Its backups: an app back as it was then", "do": "snapshots:%s" % name}]

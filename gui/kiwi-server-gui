@@ -4549,14 +4549,7 @@ def local_time(iso):
 
 
 def duration(seconds):
-    s = int(seconds)
-    if s < 90:
-        return "%d s" % s
-    if s < 3600:
-        return "%d min" % (s / 60)
-    if s < 86400:
-        return "%d h %d min" % (s / 3600, s % 3600 / 60)
-    return "%d d %d h" % (s / 86400, s % 86400 / 3600)
+    return uimod.duration(seconds)
 
 
 def size(kib):
@@ -12371,9 +12364,7 @@ class Window(Adw.ApplicationWindow):
                                         DOCS + "modules/backup/module.yaml"))
         if b:
             last = "%s ago" % duration(b["age"]) if b.get("last") and b.get("age") is not None else "never"
-            copies = ", ".join("%s %s ago" % (c["server"].split(".")[1] if c["server"].startswith("backup.") else c["server"],
-                                              duration(c["age"])) for c in b.get("copies") or [] if c.get("age") is not None)
-            row = plain_row("Last backup: %s" % last, copies)
+            row = plain_row("Last backup: %s" % last, uimod.copies_to(b))
             row.add_suffix(self.action_button("Back up now", ["backups", self.doc.path, name, "--now"],
                                               "Backing up %s…" % name))
             snaps = Gtk.Button(label="Restore…", valign=Gtk.Align.CENTER, css_classes=["flat"])

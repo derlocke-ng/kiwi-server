@@ -1038,6 +1038,18 @@ class PlacesTest(unittest.TestCase):
             walk(place, place.get("key"))
         self.assertEqual(found, [])
 
+    def test_an_age_has_no_zero_and_a_backup_says_where_it_went(self):
+        """The owner, 22 Dec 2026: "Backup 5 h 0 min ago" and "lychee 5 h 0 min ago" under it."""
+        self.assertEqual([ui.duration(s) for s in (40, 300, 5 * 3600, 5 * 3600 + 720, 3 * 86400, 3 * 86400 + 3600)],
+                         ["40 s", "5 min", "5 h", "5 h 12 min", "3 d", "3 d 1 h"])
+        b = {"last": 1, "age": 18000, "copies": [{"server": "backup.lychee.home", "age": 18060}, {"server": "backup.papaya.home", "age": 3 * 86400},
+                                                 {"server": "backup.fig.home", "age": None}]}
+        self.assertEqual(ui.copies_to(b), "To lychee, papaya (3 d ago)")
+        self.assertEqual(ui.copies_to({"age": 5, "copies": []}), "")
+        m = next(x for x in made_up_net()["machines"] if x["name"] == "papaya")
+        self.assertEqual([(r["title"], r["sub"]) for r in ui.backup_rows(m)], [("Backup 5 h ago", "To lychee")])
+        self.assertEqual(ui.backup_rows(m, listed=True)[0]["sub"], "Backup 5 h ago to lychee")
+
     def test_an_apps_settings_keep_their_own_headings(self):
         """A backup server's offsite fields stood in one row of thirteen, after the rare ones (the owner, 19 Dec 2026): what
         a module groups under a heading is a group of its own, in the module's order; More last."""

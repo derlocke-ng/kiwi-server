@@ -32,7 +32,7 @@ JOB = "20261222-101010-abcdef"
 PUBLIC = re.compile(r"\.pub$|\.crt$|cert.*\.pem$|CA\.pem$|public|known_hosts|fingerprint|recipients|controllers\.json$")
 
 
-@unittest.skipUnless(have("age") and have("age-keygen") and have("wg") and _have_web(), "age, wg, fastapi or uvicorn not installed")
+@unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
 class CrawlTest(WebBase):
     def setUp(self):
         StoreBase.setUp(self)
@@ -112,11 +112,9 @@ class CrawlTest(WebBase):
                             found.setdefault("%s as %s" % (url, who), []).append(where)
         self.assertEqual(found, {})
         self.assertGreater(answered, 100)
-        # the way round: what an admin may take out has them, so this looks for the right things
-        status, body = self.fetch("/api/fleet", token("annas-laptop"))
-        self.assertEqual(status, 200)
-        status, body = self.fetch("/hosts/trifle/settings", page("anna"))
-        self.assertEqual(status, 200)
+        # the way round: an admin's answer has one, and this finds it
+        status, body = self.fetch("/api/devices/annas-phone", token("annas-laptop"))
+        self.assertEqual((status, [w for v, w in secret.items() if v in body]), (200, ["secrets/devices/annas-phone.conf"]))
 
 
 if __name__ == "__main__":

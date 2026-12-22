@@ -423,7 +423,7 @@ class TestAgentsSayWhatTheyHave(unittest.TestCase):
         self.both = _pem(self.t, "new") + _pem(self.t, "old")
 
     def test_the_machine_agent_says_its_ca_keys_and_its_vpn_servers_key(self):
-        self.assertIn('echo "kiwi-engine agent 5"', machineagent.SCRIPT)
+        self.assertIn('echo "kiwi-engine agent 6"', machineagent.SCRIPT)
         stack, eng, d = (os.path.join(self.t, n) for n in ("stack", "eng", "agent"))
         write(os.path.join(d, "ca.pem"), self.both)
         write(os.path.join(eng, "current"), "p s\n")

@@ -260,7 +260,7 @@ def now_words(role, modules, how=""):
 
 def offer(facts, name, target, updates, role="", modules=()):
     """What the page and the app show of a machine's firmware updates, or None when fwupd offers none:
-    {list, count, only (the tokens to confirm), restart, needs_restart, window, now, ask, ask_now}."""
+    {list, names, count, only (the tokens to confirm), restart, needs_restart, window, now, ask, ask_now}."""
     found = [u for u in ((facts or {}).get("firmware") or []) if isinstance(u, dict) and u.get("to") and u.get("id")]
     if not found:
         return None
@@ -269,7 +269,7 @@ def offer(facts, name, target, updates, role="", modules=()):
     needs = any(u.get("restart") for u in found)
     then, window = restart(target, updates, how) if needs else ("None of them needs a reboot.", False)
     now = now_words(role, modules, how)
-    return {"list": line, "count": len(found), "only": tokens(found), "restart": then, "needs_restart": needs,
+    return {"list": line, "names": [u["name"] for u in found], "count": len(found), "only": tokens(found), "restart": then, "needs_restart": needs,
             "window": window, "now": now,
             "ask": "Install the firmware updates on %s? %s. %s" % (name, line, then),
             "ask_now": "Install the firmware updates on %s and reboot it now? %s. %s" % (name, line, now)}

@@ -434,7 +434,7 @@ class TestThePage(tk.WebBase):
         self.assertIn(("Restart", "adw-f", "kn-db", "restart"), every)
         self.assertIn(("Restart", "mf", "kn-vault", "restart"), every)
         self.assertIn(("Log", "mf", "kn-vault", "logs"), every)
-        self.assertIn("vault failing after update", body)
+        self.assertIn("vault update failed", body)
         shown = re.findall(r'<span class="(?:title|subtitle)">([^<]*)</span>', body)        # (the IDs: in the ⓘ only)
         self.assertFalse([x for x in shown if re.search(r"[0-9a-f]{12}", x)])
         self.assertIn("Its earlier image: aaaaaaaaaaaa.", body)

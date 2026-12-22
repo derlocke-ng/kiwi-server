@@ -531,7 +531,8 @@ def _role_groups(doc, host, role, mods):
                       for st in mods[m]["settings"]]
             if host is not None and kind == "node":
                 fields = _open_fields(doc, host, name, m, mods[m]) + fields
-            out.append({"id": "mod:" + m, "title": mods[m]["title"], "help": mods[m].get("description", ""), "kind": "module",
+            out.append({"id": "mod:" + m, "title": mods[m]["title"], "help": mods[m].get("description", ""),
+                        "line": mods[m].get("summary") or "", "kind": "module",
                         "advanced": True, "fields": fields, "off": m not in on, "module": m})
     by_group = {}
     for st in role["settings"]:
@@ -552,7 +553,7 @@ def _role_groups(doc, host, role, mods):
 def groups(schema, targets, data, host=None, fleet_dir=None):
     """What a settings form needs for one machine (its host name) or for the defaults (None):
     the groups in the order a page shows them, the everyday ones first. Each group: id, title,
-    help, kind (base, role or module), advanced, fields. Each field: path, name (the path with
+    help (a module's `line`: the same in a few words), kind (base, role or module), advanced, fields. Each field: path, name (the path with
     dots), type, label, help, options, value (what is set here, or None), inherited (what
     counts when nothing is set here), secret."""
     doc = data if isinstance(data, Doc) else Doc(data)

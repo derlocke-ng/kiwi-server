@@ -28,6 +28,7 @@ that machine's own place, and nothing else.
 """
 import ipaddress
 import json
+import os
 import socket
 
 from . import remote, unitsh, util
@@ -242,15 +243,29 @@ def tunnels(host):
 
 
 # ---- where a machine's tunnel may come from -----------------------------------------------------------------------------
-def _wg_public(host):
-    """The machine's WireGuard public key (the same on every master), from its config's private key; "" without one."""
-    from . import wgeasy
+def _wg_keys(host, master):
+    """The WireGuard public keys this machine's tunnel to `master` may have: its config's, and while it gets a new one
+    (machinekey.py) both. [] without one."""
+    from . import cli, wgeasy, wgplain
+    fleet = host.fleet
     raw = getattr(host, "role_settings_raw", None) or {}
-    conf = (raw.get("vpn-client") or {}).get("wireguard_config") or "secrets/%s.conf" % host.hostname
+    out = []
     try:
-        return wgeasy.public_key(wgeasy.private_key(util.read_text(host.fleet.resolve_path(str(conf)))))
+        conf = "secrets/%s.conf" % cli.conf_stem(fleet, master, host.hostname)
+        if not os.path.isfile(fleet.resolve_path(conf)):
+            conf = (raw.get("vpn-client") or {}).get("wireguard_config") or "secrets/%s.conf" % host.hostname
+        out.append(wgeasy.config_public(util.read_text(fleet.resolve_path(str(conf)))))
     except (OSError, KiwiError, ValueError, TypeError, AttributeError):
-        return ""
+        pass
+    if wgplain.plain(master):
+        try:
+            clients = json.loads(util.read_text(wgplain.state_path(fleet, wgplain.owner(master)))).get("clients") or {}
+            for c in clients.values():
+                if c.get("name") == host.hostname:
+                    out += [c.get("publicKey"), (c.get("next") or {}).get("publicKey")]
+        except (OSError, ValueError, AttributeError):
+            pass
+    return [k for k in dict.fromkeys(out) if k]
 
 
 def _is_gateway(host):
@@ -295,7 +310,7 @@ def sources(host, master):
     here = site_of(host)
     gateways = [h for h in sorted(fleet.hosts.values(), key=lambda x: x.name)
                 if h.name != host.name and h.role != "master" and not h.standby_of and _is_gateway(h) and site_of(h) == here]
-    peers = [k for k in [_wg_public(host)] + [_wg_public(g) for g in gateways] if k]
+    peers = _wg_keys(host, master) + [k for g in gateways for k in _wg_keys(g, master)]
     names = [str(n) for n in (_vpn_settings(master).get("relay_names") or []) if str(n).strip()] if here == _home(fleet) else []
     return list(dict.fromkeys(peers)), [], list(dict.fromkeys(names))
 

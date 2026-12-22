@@ -46,6 +46,7 @@ ACTIONS = {
     "check": ("check", False), "watch": ("watch", True), "backup": ("backup", False),
     "save": ("backups", True), "update": ("apply", False), "rotate": ("rotate", False),
     "rotate-seed": ("rotate", False), "setup": ("next", True), "build": ("build", True),
+    "rotate-machine-key": ("rotate", False),   # the machines' own WireGuard keys (machinekey.py); at: skip leaves the named ones out
     "rotate-ring": ("rotate", False),   # new keys for an unlock ring (module: its name), every disk bound again
     "rotate-luks": ("rotate", True),    # a new LUKS password for a machine's disk, the old one out (luks.renew)
     "rotate-ca": ("rotate", False),     # the network's CA (docs/design/rotate-ca-vpn.md); at: "" begin, finish, undo
@@ -105,7 +106,7 @@ AGAIN = {"apply", "update", "self-update", "setup", "remove", "status", "plan", 
          "mtu", "mtu-write", "prune", "doctor", "firmware", "firmware-now", "service", "build", "tell-test", "vps-snapshot"}
 AGAIN_BARE = {"apply", "update", "status", "plan", "check", "backup", "save", "unlock", "wake", "reboot", "mtu", "prune", "doctor",
               "tell-test"}        # ...of these also a job from before it was kept what else was asked: there is nothing else
-CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-ring", "rotate-luks", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "desk-joined", "restore", "unlock", "window",
+CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-machine-key", "rotate-ring", "rotate-luks", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "desk-joined", "restore", "unlock", "window",
            "ring-off", "ring-on", "ring-window", "nbde-off", "nbde-on", "nbde-tang", "remove",
            "start-new", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
            "old-data",
@@ -1830,7 +1831,8 @@ class Control:
                                                  if not e.get("new") or e["new"] not in phones.get(d, [])]},
                                     **((steps.get("wireguard") or {}).get(m) or {})))
         return {"pending": waits("ssh"), "last": last.get("ssh"), "seed_pending": waits("seed"), "seed_last": last.get("seed"),
-                "rings": rings, "ca": ca, "wireguard": masters}
+                "machine_pending": [n for n in names if n in ((state.get("machine_key") or {}).get("pending") or {})],
+                "machine_last": last.get("machine-key"), "rings": rings, "ca": ca, "wireguard": masters}
 
     # ---- who a rotation of the CA or a master's WireGuard key waits for, and its steps the control node takes by
     # itself (docs/design/rotate-ca-vpn.md): a master's new key switched in its maintenance window once every machine
@@ -2242,14 +2244,15 @@ class Control:
             state = json.loads(util.read_text(os.path.join(self.fleet_dir, "secrets", "rotation.json")))
         except (OSError, ValueError):
             state = {}
+        started = self._machine_keys_tick(state, self.clock() if now is None else now)
         ca_on = os.path.isfile(os.path.join(self.fleet_dir, "secrets", "ca", "kiwiCA.cross.pem"))
         if not ca_on and not any((state.get("wireguard") or {}).values()):
             if os.path.isfile(os.path.join(self.dir, "rotation-steps.json")):
                 os.remove(os.path.join(self.dir, "rotation-steps.json"))
-            return []
+            return started
         now = self.clock() if now is None else now
         steps = self.rotation_steps(state, now, note=True)
-        mem, started = self._rotation_memory(), []
+        mem, first = self._rotation_memory(), list(started)
 
         def due(key):
             m = mem.setdefault(key, {})
@@ -2278,9 +2281,28 @@ class Control:
                 started.append(self.start("rotate-wireguard", [], user="control", at="finish", module=master,
                                           why="finished by the control node: every machine and desktop had answered through "
                                               "the new key for %s" % _hours(self.finish_after)))
-        if started:
+        if started != first:
             util.write_text(os.path.join(self.dir, "rotation-steps.json"), json.dumps(mem) + "\n", 0o600)
         return started
+
+    def _machine_keys_tick(self, state, now):
+        """The machines whose agents say that their next WireGuard key works (a restart that waited for the maintenance
+        window came): their rotation goes on, one job for all of them, at most every half hour."""
+        if not (state.get("machine_key") or {}).get("pending") or now - getattr(self, "_machine_keys_tried", -1e12) < 1800:
+            return []
+        from . import config, machinekey, rotate as rotatemod
+        try:
+            fleet = config.Fleet.load(self.fleet_path)
+        except (KiwiError, OSError, ValueError):
+            return []
+        machines, _desktops = rotatemod.agent_reports(fleet, self.reports_dir)
+        names = machinekey.answered(fleet, state, machines)
+        if not names:
+            return []
+        self._machine_keys_tried = now
+        self.audit("control", "the rotation of the WireGuard keys of %s goes on by itself: their masters heard the next ones"
+                   % ", ".join(names))
+        return [self.start("rotate-machine-key", names, user="control", why="continued by the control node")]
 
     def _plain_devices(self, key, data):
         """The devices whose WireGuard config names this master's key and that no agent looks after (no desktop):
@@ -3228,6 +3250,11 @@ class Control:
                 if waits:
                     raise KiwiError("Finish waits for %s" % ", ".join("%s (%s)" % (w["name"], w["why"]) for w in waits))
             return list(self.kiwi) + ["rotate", self.fleet_path, "wireguard", module] + (["--" + at] if at else []) + auto
+        if action == "rotate-machine-key":  # hosts: these (none: all that wait, else all); at "skip": they stay as they are
+            if at not in ("", "skip") or at and not hosts:
+                raise KiwiError("which machine?")
+            return list(self.kiwi) + ["rotate", self.fleet_path, "machine-key"] + (
+                [x for h in hosts for x in ("--waive", h)] if at else list(hosts)) + (["--why", why] if why else [])
         if action in ("rotate", "rotate-seed"):
             argv = list(self.kiwi) + ["rotate", self.fleet_path, "ssh" if action == "rotate" else "seed"]
             for h in hosts:                 # left out: gone for good, or about to be installed anew

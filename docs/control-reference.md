@@ -773,6 +773,12 @@ rotation is under way.
    at once. It finishes a day after they all answer through the new key, as the
    CA does. Devices with only a WireGuard app need their new WireGuard config;
    the page names them.
+6. **The WireGuard keys of the machines** (to try out). Each machine makes a new
+   key; its private half never leaves the machine. Its masters accept the old key
+   and the new one until they heard the new one. The machine's VPN client restarts,
+   in its maintenance window if it has one; the control node finishes after that.
+   A machine that is off waits: **Continue…** when it is on. Make a network backup
+   afterwards: one from before names the old keys.
 
 ```bash
 kiwi-server rotate ~/kiwi/fleet.yaml          # what can be replaced, and when it last was
@@ -780,13 +786,16 @@ kiwi-server rotate ~/kiwi/fleet.yaml ssh      # new SSH keys on every machine
 kiwi-server rotate ~/kiwi/fleet.yaml seed     # a new seed, every machine applied
 kiwi-server rotate ~/kiwi/fleet.yaml ca --key-type ecdsa-p384   # a new CA beside the old one
 kiwi-server rotate ~/kiwi/fleet.yaml ca --finish                # only the new one from now on
+kiwi-server rotate ~/kiwi/fleet.yaml machine-key                # new WireGuard keys, made on each machine
+kiwi-server rotate ~/kiwi/fleet.yaml machine-key papaya         # on this machine only
 kiwi-server rotate ~/kiwi/fleet.yaml wireguard sorbet           # announce sorbet's new WireGuard key
 kiwi-server rotate ~/kiwi/fleet.yaml wireguard sorbet --switch  # sorbet takes it now, not in its window
 ```
 
-How the CA and the WireGuard keys are rotated: [design/rotate-ca-vpn.md](design/rotate-ca-vpn.md).
-Not built yet: new database and admin passwords for the apps, new WireGuard
-keys for the machines themselves, the LUKS passwords of the disks, the passwords
+How the CA and the masters' WireGuard keys are rotated: [design/rotate-ca-vpn.md](design/rotate-ca-vpn.md);
+the machines' own: [design/rotate-machine-keys.md](design/rotate-machine-keys.md).
+A machine's or a desktop's LUKS password: `kiwi-server rotate ~/kiwi/fleet.yaml luks NAME`, or
+**New LUKS password** in its menu. Not built yet: new admin passwords for the apps, the passwords
 of the machines' backups and the key of the copy at another place (a lost
 controller or a stolen backup server can still read those backups). An SSH key
 of your own in `admin.ssh_keys` is yours to rotate

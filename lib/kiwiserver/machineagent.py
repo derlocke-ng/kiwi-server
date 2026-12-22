@@ -530,6 +530,8 @@ rot_says() {
         [ -n "$k" ] && all="$all $k"
     done
     echo "kiwi-engine wg$all"
+    # the machine's own keys (their public halves) that its masters answered with (kiwi-stack wg-key)
+    echo "kiwi-engine own$("$stack" wg-key state 2>/dev/null | awk '$3 == "works" && $2 ~ /=$/ {printf " %s", $2}')"
     if [ -s "$eng/current" ]; then
         f="$eng/$(tr ' ' '-' < "$eng/current")/kiwi/wireguard-next"
         [ -s "$f" ] && nx=$(awk '{printf " %s", $3}' "$f")
@@ -567,8 +569,9 @@ else
     [ -s "$st/told" ] && cat "$st/told" >> "$body"
     # the pieces it runs, and the ones that did not apply (agent 2: it runs the whole role its pieces bring; agent 3:
     # it says what a rotation of the CA or a master's WireGuard key waits for; agent 4: it binds its disk to the Tang
-    # servers its pieces name; agent 5: it takes the network's names, and says which zone it holds)
-    echo "kiwi-engine agent 5" >> "$body"
+    # servers its pieces name; agent 5: it takes the network's names, and says which zone it holds; agent 6: the
+    # WireGuard keys its tunnels run with)
+    echo "kiwi-engine agent 6" >> "$body"
     (rot_says) >> "$body" 2>/dev/null || true
     [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"
     [ -s "$eng/names/zone.tsv" ] && echo "kiwi-engine names $(sha256sum < "$eng/names/zone.tsv" | cut -d' ' -f1)" >> "$body"

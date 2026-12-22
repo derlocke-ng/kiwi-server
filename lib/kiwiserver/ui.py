@@ -3231,6 +3231,12 @@ def rotate_job(rest):
                     "busy": "Skipping %s…" % arg[1]}
         return {"fields": {"action": action}, "argv": [what],
                 "busy": "Rotating SSH keys…" if what == "ssh" else "Rotating service secrets…"} if not arg else None
+    if what == "machine-key":
+        if arg[:1] == ["skip"] and len(arg) == 2:
+            return {"fields": {"action": "rotate-machine-key", "host": arg[1], "at": "skip"},
+                    "argv": ["machine-key", "--waive", arg[1]], "busy": "Skipping %s…" % arg[1]}
+        return {"fields": {"action": "rotate-machine-key"}, "argv": ["machine-key"],
+                "busy": "Rotating WireGuard keys…"} if not arg else None
     if what == "ring" and arg:
         if arg[1:2] == ["skip"] and len(arg) == 3:
             return {"fields": {"action": "rotate-ring", "module": arg[0], "host": arg[2]},
@@ -3310,6 +3316,13 @@ def rotate_keys(net, rot):
                                         "updated. Some apps restart for a moment.", "Rotate"],
         "It takes the new secrets at its next update.")],
         info="Inter-app passwords, Pi-hole and wg-easy admin passwords. Some apps restart. App admin and DB passwords unchanged."))
+    parts.append(group("Machine WireGuard keys", [_rotation_row(
+        "WireGuard keys", "rotate:machine-key", rot.get("machine_pending") or [], rot.get("machine_last"),
+        "Each machine makes a new one",
+        ["Rotate the WireGuard keys?", "Each machine makes a new key and updates. Its VPN client restarts, in its maintenance "
+                                       "window if it has one.", "Rotate"],
+        "Its master keeps accepting the key it has.")],
+        info="Private keys stay on the machines. Both keys work until the master hears the new one; then the old one goes."))
     rings = rot.get("rings") or []
     if rings:
         parts.append(group("Tang keys", [_rotation_row(

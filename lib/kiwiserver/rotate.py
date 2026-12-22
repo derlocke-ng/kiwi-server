@@ -564,8 +564,9 @@ def overview(fleet):
             m = f[:-len(".json")]
             e = (state.get("wireguard") or {}).get(m) or {}
             masters.append({"name": m, "begun": e.get("begun"), "switched": e.get("switched"), "last": last.get("wireguard:" + m)})
+    from . import machinekey
     return {"pending": pending(fleet, state), "last": last.get("ssh"), "seed_pending": seed_pending(fleet, state),
-            "seed_last": last.get("seed"),
+            "seed_last": last.get("seed"), "machine_pending": machinekey.pending(fleet, state), "machine_last": last.get("machine-key"),
             "rings": [{"name": r, "pending": ring_pending(fleet, r, state), "under_way": bool((state.get("rings") or {}).get(r)),
                        "last": last.get("ring:" + r)} for r in named],
             "ca": ca, "wireguard": masters}
@@ -776,6 +777,11 @@ def wireguard(fleet, master, reach=None, switch=False, finish=False, back=False,
                 "the control node switches it once every machine and desktop has it" if entry.get("switch") == "window" else
                 "it switches when a person says so")))
         return plain_devices(fleet, entry["new"] if entry.get("switched") else entry["old"])
+    from . import machinekey
+    both = machinekey.on_master(state, master)
+    if both:
+        raise KiwiError("%s get%s a new WireGuard key on %s: finish that first"
+                        % (", ".join(both), "s" if len(both) == 1 else "", master))
     copy = _wg_copy(fleet, master)
     if not os.path.isfile(copy):
         raise KiwiError("%s: its VPN server's state is not in the network data yet (secrets/wg-easy/%s.json): apply it once"
@@ -1038,7 +1044,11 @@ def plan(fleet, control_ways=(), ms=None):
     else:
         rows.append(("Generated passwords (databases, admin logins)", "", "rotate seed"))
     rows.append(("LUKS passwords of the machines and desktops", "", "rotate luks <name>, or New LUKS password on its page"))
-    rows.append(("WireGuard keys of the machines", "not built yet", "a later release"))
+    from . import machinekey
+    waits = machinekey.pending(fleet, state)
+    if waits or any(machinekey.tunnels(fleet, h) for h in fleet.hosts.values()):
+        rows.append(("WireGuard keys of the machines", "under way: %s still on the old ones" % ", ".join(waits) if waits else
+                     "rotated %s" % last["machine-key"][:10] if last.get("machine-key") else "never rotated", "rotate machine-key"))
     wg = wireguard_under_way(fleet, state)
     for m in sorted(x.name for x in fleet.hosts.values()
                     if "vpn-server" in (x.modules or []) and not getattr(x, "standby_of", None)):

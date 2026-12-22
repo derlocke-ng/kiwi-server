@@ -26,6 +26,7 @@ VERBS = {"disk unlocked": "Unlocked the disk", "disk password refused": "LUKS pa
          "firmware-now": "Installed firmware updates and rebooted", "wake": "Powered on", "move": "Moved an app", "move-gone": "Moved an app from an unreachable machine", "switch": "Switched over to a warm standby",
          "old-data": "Removed old data",
          "mtu": "Measured the MTU", "mtu-write": "Wrote the MTU found", "rotate-luks": "Gave a new LUKS password to", "rotate-ring": "Rotated the Tang keys of a Tang server",
+         "rotate-machine-key": "Rotated the machines' WireGuard keys",
          "window": "Opened an unlock window:", "ring-off": "Turned automated unlocking off:",
          "nbde-tang": "Set up automated unlocking",
          "nbde-off": "Turned automated unlocking off:", "nbde-on": "Turned automated unlocking on:",
@@ -38,7 +39,7 @@ VERBS = {"disk unlocked": "Unlocked the disk", "disk password refused": "LUKS pa
 FAILED = {"update": "Update failed", "self-update": "Control node update failed", "apply": "Apply failed", "backup": "Backup of the network failed", "save": "Backup failed",
           "restore": "Restore failed", "setup": "Setup failed", "move": "Move failed", "move-gone": "Move failed",
           "switch": "Switchover failed", "old-data": "Old data not removed", "rotate": "SSH key rotation failed", "rotate-seed": "Secret rotation failed",
-          "rotate-ring": "Tang key rotation failed", "rotate-luks": "New LUKS password failed", "unlock": "Unlock failed", "reboot": "Reboot failed",
+          "rotate-ring": "Tang key rotation failed", "rotate-luks": "New LUKS password failed", "rotate-machine-key": "WireGuard key rotation not finished", "unlock": "Unlock failed", "reboot": "Reboot failed",
           "build": "Install media failed", "desk-build": "Install media failed", "desk-joined": "One-time VPN key still there", "firmware": "Firmware update failed",
           "firmware-now": "Firmware update failed", "netboot": "Reinstall failed"}
 # while it runs or waits (the control page's words since 2.200)
@@ -50,6 +51,7 @@ DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "ch
         "firmware": "Installing firmware updates on", "firmware-now": "Installing firmware updates and rebooting",
         "rotate-seed": "Rotating the service secrets", "tell-test": "Sending a test notification",
         "rotate-ring": "Rotating the Tang keys of a Tang server", "rotate-luks": "Giving a new LUKS password to",
+        "rotate-machine-key": "Rotating the machines' WireGuard keys",
         "window": "Opening an unlock window:",
         "nbde-tang": "Setting up automated unlocking",
         "nbde-off": "Turning automated unlocking off:", "nbde-on": "Turning automated unlocking on:",
@@ -65,7 +67,7 @@ DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "ch
         "ai-load": "Loading a model on"}
 KIND_OF = {"apply": "change", "setup": "change", "restore": "change", "move": "change", "move-gone": "change", "switch": "change", "remove": "change",
            "old-data": "change",
-           "adopt": "change", "rotate": "change", "rotate-seed": "change", "rotate-ring": "change", "rotate-luks": "change", "update": "update",
+           "adopt": "change", "rotate": "change", "rotate-seed": "change", "rotate-ring": "change", "rotate-luks": "change", "rotate-machine-key": "change", "update": "update",
            "self-update": "update",
            "backup": "backup", "save": "backup", "prune": "backup", "start-new": "backup", "backup-to": "change", "reboot": "start", "wake": "start",
            "poweroff": "start", "unlock": "start", "disk unlocked": "start", "disk password refused": "start", "boot key differs": "start", "erase": "change", "firmware": "update", "firmware-now": "update",

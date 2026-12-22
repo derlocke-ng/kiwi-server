@@ -52,6 +52,7 @@ pages:
   - design/look.md: "Design: one look for Kiwi Server, the control page and Kiwi (draft)"
   - design/wireguard-plain.md: "Design: the master's VPN server without wg-easy (a proposal)"
   - design/rotate-ca-vpn.md: "Design: rotating the CA and the WireGuard keys"
+  - design/rotate-machine-keys.md: "Design: rotating the machines' WireGuard keys"
   - design/names.md: "Design: names are asked, not copied"
   - design/control-plane.md: "Design: the control plane"
   - design/controllers.md: "Design: controllers"

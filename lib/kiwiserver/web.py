@@ -1863,8 +1863,14 @@ desktops follow by themselves within a few minutes. Finish, a day after they all
 <input type="password" name="new" placeholder="New password (12 characters or more)" autocomplete="new-password" minlength="12" required>
 <input type="password" name="again" placeholder="New password again" autocomplete="new-password" minlength="12" required>
 <button>Change the password</button></form></div></details></div>
-<p class="muted small">Not rotated yet by the control page: database and admin passwords of the
-apps, and the WireGuard keys of the machines. That comes in a later version.</p>
+<div class="li"><span><b>WireGuard keys of the machines</b><small>{% if rot.machine_pending %}Under way: {{ rot.machine_pending|join(", ") }} still on the old ones
+{%- elif rot.machine_last %}Last rotated {{ rot.machine_last[:10] }}{% else %}Never rotated{% endif %}</small></span>
+<form class="inline" method="post" action="/run" onsubmit="return confirm('Rotate the WireGuard keys? Each machine makes a new one and updates.')">{{ tok }}
+<input type="hidden" name="action" value="rotate-machine-key"><button class="small">Rotate</button></form>
+{% for n in rot.machine_pending %}<form class="inline" method="post" action="/run" onsubmit="return confirm('Skip {{ n }}? Its master keeps accepting the key it has.')">{{ tok }}
+<input type="hidden" name="action" value="rotate-machine-key"><input type="hidden" name="at" value="skip"><input type="hidden" name="host" value="{{ n }}">
+<button class="small">Skip {{ n }}</button></form>{% endfor %}</div>
+<p class="muted small">Not rotated by the control page: the apps' admin passwords. Change them in the app itself.</p>
 <details><summary>Removing a controller</summary><p class="muted">It can no longer open the secret store or get
 anything new. It still knows what it saw before; if that controller was lost or stolen, rotate the keys above.</p></details>
 <div class="gh" id="ssh"><h2>SSH CA</h2><span>{{ info("With the network's SSH certificate authority (SSH CA), each machine shows a certificate for its SSH host key, and an SSH key you sign here opens every machine for as long as you said, then no more. Someone who helps you for a week gets a certificate for a week.") }}</span></div>
@@ -6074,7 +6080,7 @@ def make_app(control: Control):
             return JSONResponse({"error": "more than %d machines in one job" % HOSTS_MOST}, status_code=400)
         try:
             jid = control.start(action, hosts, user=u,
-                                at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "rotate-ca",
+                                at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "rotate-machine-key", "rotate-ca",
                                                     "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "ai-load") else "",
                                 module=module if action in ("restore", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "switch",
                                                             "ring-on", "ring-off", "ring-window") else "",
@@ -6208,10 +6214,10 @@ def make_app(control: Control):
         if j["action"] == "erase":
             say["ok"] = "Done. The lines below say what was erased and what was kept."
             say["failed"] = "Not erased everywhere, so the account stays. The lines below say where; erase again when it answers."
-        if j["action"] in ("rotate", "rotate-seed", "rotate-ring"):      # a machine that is off is no failure: it waits
+        if j["action"] in ("rotate", "rotate-seed", "rotate-ring", "rotate-machine-key"):      # a machine that is off is no failure: it waits
             say["failed"] = ("Not every machine could be changed. The ones that wait are listed under Controllers, Rotate keys; "
                              "the lines below say why.")
-        back = ("/" if j["action"] == "remove" else "/backups" if j["action"] in ("save", "backup", "restore", "start-new", "prune", "backup-to") else "/controllers" if j["action"] in ("rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard")
+        back = ("/" if j["action"] == "remove" else "/backups" if j["action"] in ("save", "backup", "restore", "start-new", "prune", "backup-to") else "/controllers" if j["action"] in ("rotate", "rotate-seed", "rotate-ring", "rotate-machine-key", "rotate-ca", "rotate-wireguard")
                 else "/help" if j["action"] == "doctor"
                 else "/accounts" if j["action"] == "erase"
                 else "/desktops/" + j["hosts"][0] if j["action"] == "desk-build" and j["hosts"]
@@ -6293,7 +6299,7 @@ def make_app(control: Control):
                 return {"job": await run_in_threadpool(control.desk_media, hosts[0], who)}
             jid = control.start(action, hosts, user=who,
                                 at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "adopt", "netboot",
-                                                    "rotate-ca", "rotate-wireguard", "ai-load") else "",
+                                                    "rotate-machine-key", "rotate-ca", "rotate-wireguard", "ai-load") else "",
                                 module=module if action in ("restore", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone",
                                                             "switch", "ring-on", "ring-off", "ring-window", "netboot") else "",
                                 only=bool(body.get("only")) and action == "setup")      # {"only": true}: set up, never install
@@ -7443,6 +7449,7 @@ def make_app(control: Control):
         return {"controllers": controller_rows(who), "admins": admins,
                 "rotation": {"pending": list(rot.get("pending") or []), "last": rot.get("last"),
                              "seed_pending": list(rot.get("seed_pending") or []), "seed_last": rot.get("seed_last"),
+                             "machine_pending": list(rot.get("machine_pending") or []), "machine_last": rot.get("machine_last"),
                              "rings": [{"name": r.get("name"), "pending": list(r.get("pending") or []),
                                         "under_way": bool(r.get("under_way")), "last": r.get("last")}
                                        for r in rot.get("rings") or []],
@@ -8337,7 +8344,7 @@ def make_app(control: Control):
             net["invites"] = control.invites_out()
             net["old_store"] = bool(control.store.old_files())
             rot = control.rotation()        # (the machines a rotation still waits for: Controllers shows it only then)
-            net["rotation_waits"] = sorted(set(rot["pending"]) | set(rot["seed_pending"])
+            net["rotation_waits"] = sorted(set(rot["pending"]) | set(rot["seed_pending"]) | set(rot.get("machine_pending") or [])
                                            | {n for r in rot["rings"] for n in r["pending"]})
             net["rotation_under_way"] = rotatemod.under_way_words(control.fleet_dir)
             net["admins"] = control.admins()

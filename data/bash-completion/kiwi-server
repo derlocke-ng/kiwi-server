@@ -111,9 +111,9 @@ _kiwi_server() {
             [[ -n $fleet ]] || mapfile -t COMPREPLY < <(compgen -f -X '!*.y*ml' -- "$cur") ;;
         rotate)
             if [[ -z $fleet ]]; then
-                mapfile -t COMPREPLY < <(compgen -f -X '!*.y*ml' -- "$cur"; compgen -W "ssh seed ring ca wireguard" -- "$cur")
+                mapfile -t COMPREPLY < <(compgen -f -X '!*.y*ml' -- "$cur"; compgen -W "ssh seed machine-key ring ca wireguard" -- "$cur")
             elif [[ $prev == "$fleet" ]]; then
-                mapfile -t COMPREPLY < <(compgen -W "ssh seed ring ca wireguard" -- "$cur")
+                mapfile -t COMPREPLY < <(compgen -W "ssh seed machine-key ring ca wireguard" -- "$cur")
             elif [[ $prev == ring ]]; then
                 mapfile -t COMPREPLY < <(compgen -W "all" -- "$cur")
             fi ;;

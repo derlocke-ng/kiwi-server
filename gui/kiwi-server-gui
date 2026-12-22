@@ -3388,7 +3388,8 @@ class ActivityDialog(Area):
              "firmware": "Installed firmware updates on", "firmware-now": "Installed firmware updates and rebooted",
              "move": "Moved an app between", "switch": "Switched an app over, from", "mtu": "Measured the MTU of",
              "old-data": "Removed the old data of a moved app from",
-             "rotate-ring": "Rotated the keys of a Tang server", "ai-load": "Loaded a model on"}
+             "rotate-ring": "Rotated the keys of a Tang server",
+             "rotate-machine-key": "Rotated the machines' WireGuard keys", "ai-load": "Loaded a model on"}
     STATE = {"waiting": "waiting", "running": "running", "ok": "done", "failed": "did not work"}
 
     def __init__(self, win, host=None):
@@ -8216,6 +8217,7 @@ class Window(Adw.ApplicationWindow):
         out = {k: [] if (state.get(k) or {}).get("done") is None else
                [n for n in self.doc.hosts() if n not in state[k]["done"]] for k in ("ssh", "seed")}
         out["ring"] = sorted({n for x in (state.get("rings") or {}).values() if x for n in x.get("pending") or []})
+        out["machine-key"] = [n for n in self.doc.hosts() if n in ((state.get("machine_key") or {}).get("pending") or {})]
         return out
 
     def rings_named(self):

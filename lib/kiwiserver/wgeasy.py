@@ -161,7 +161,8 @@ def public_key(private):
 
 def with_key(config_text, private):
     """The config with another PrivateKey line."""
-    return re.sub(r"(?m)^(\s*PrivateKey\s*=\s*).*$", lambda m: m.group(1) + private, config_text, count=1)
+    # (within its line: an empty PrivateKey line took the one below it along, the Address)
+    return re.sub(r"(?m)^([ \t]*PrivateKey[ \t]*=)[ \t]*.*$", lambda m: m.group(1) + " " + private, config_text, count=1)
 
 
 def is_public_key(text):
@@ -186,6 +187,30 @@ def own_key(config_text):
     an empty PrivateKey line (keyless): there is nothing here to scan or import, its config is on the phone."""
     iface = next((p for n, p in _sections(config_text or "") if n == "Interface"), None)
     return iface is not None and [v for k, v in iface if k == "PrivateKey"] == [""]
+
+
+_NAMED = re.compile(r"(?m)^# PublicKey = ([A-Za-z0-9+/]{43}=)[ \t]*$")
+
+
+def config_public(config_text):
+    """The public key a client config runs with: the one it names ("# PublicKey = ...": a key made on the machine, whose
+    PrivateKey line is empty here), else the one of its private key. "" for a config with neither."""
+    m = _NAMED.search(config_text or "")
+    if m:
+        return m.group(1)
+    private = private_key(config_text or "")
+    return public_key(private) if private else ""
+
+
+def with_own_key(config_text, public, preshared, private=""):
+    """A machine's config with another key of its own: named by its public half, its PrivateKey line empty unless the key
+    was made here, and the preshared key that goes with it."""
+    text = _NAMED.sub("", config_text).replace("[Interface]\n\n", "[Interface]\n", 1)
+    text = keyless(text) if not private else with_key(text, private)
+    text = re.sub(r"(?m)^([ \t]*PrivateKey[ \t]*=)", lambda m: "# PublicKey = %s\n%s" % (public, m.group(1)), text, count=1)
+    if not re.search(r"(?m)^[ \t]*PresharedKey[ \t]*=", text):
+        return re.sub(r"(?m)^([ \t]*\[Peer\][ \t]*)$", lambda m: "%s\nPresharedKey = %s" % (m.group(1), preshared), text, count=1)
+    return re.sub(r"(?m)^([ \t]*PresharedKey[ \t]*=).*$", lambda m: "%s %s" % (m.group(1), preshared), text, count=1)
 
 
 OWN_KEY = "%s made its own WireGuard key; its WireGuard config is on the phone."

@@ -1,5 +1,5 @@
 """A standby master made a second master in use (docs/design/two-masters.md, backlog 60): `kiwi-server masters`,
-masters.in_use, the second master's settings in its own VPN subnet, the first master's VPN server state taken off it,
+masters.in_use, the second master's settings and its range for phones, the first master's VPN server state taken off it,
 and the control node's POST /api/masters."""
 import base64
 import contextlib

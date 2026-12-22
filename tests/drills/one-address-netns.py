@@ -6,11 +6,14 @@ does a phone with the plain WireGuard app.
 Everything that decides comes from kiwi-server: it puts the machines and the phone on both masters (device add), renders
 the masters' VPN servers and the machines' mesh app, and names each machine its neighbours from what the machines
 report. The kernel's WireGuard carries it. A stand-in: systemd-networkd's part, the machine agent's trip to the control
-node, DNS. As root in a container that is thrown away, never on a computer's own network:
+node, DNS. It needs root, so it runs on a Linux VM, in namespaces of its own that are gone when it ends, never on a
+computer's own network:
 
-    podman run --rm --init --privileged --network none -v "$PWD":/src:ro,z IMAGE python3 /src/tests/drills/one-address-netns.py
+    tests/drills/one-address-netns.py root@ADDRESS        or NETNS_VM=root@ADDRESS
 
-IMAGE has python3 with jinja2 and PyYAML, iproute, wireguard-tools, iptables-nft, nftables, iputils and openssl.
+NETNS_SSH: the ssh command with its options (a key, a jump host), "ssh -o BatchMode=yes" when it is not set. This tree
+is copied to a temporary folder there and removed again. The VM has python3 with jinja2 and PyYAML, iproute with tc,
+wireguard-tools, iptables-nft, nftables, iputils, diffutils, openssl and tar.
 
 The network: gate (10.8.0.1) and gate-b (10.8.0.2; 10.9.0.0/16 for phones) on the Internet, the sites home and office,
 each behind a router that masquerades. lime starts at home, where kumquat is; nashi is at the office; the phone starts
@@ -20,6 +23,7 @@ import atexit
 import hashlib
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -337,9 +341,30 @@ class Drill:
             self.site[ns], self.lan[ns] = site, "%s.%d" % (lan, last)
 
 
+ON_VM = """
+d=$(mktemp -d /var/tmp/netns.XXXXXX) || exit 1; trap 'rm -rf "$d"' EXIT
+tar -xz --no-same-owner -C "$d" && modprobe wireguard && cd "$d" || exit 1
+unshare --net --mount --pid --fork --kill-child --mount-proc --propagation private bash -c '
+    mount -t tmpfs none /run && mount -t tmpfs none /tmp && mount -t sysfs none /sys && ip link set lo up &&
+    exec env KIWI_NETNS=1 python3 tests/drills/one-address-netns.py' < /dev/null
+"""
+
+
+def on_vm(vm):
+    """This tree to the VM, and this drill there in namespaces of its own: its exit status."""
+    ssh = shlex.split(os.environ.get("NETNS_SSH") or "ssh -o BatchMode=yes")
+    tar = subprocess.Popen(["tar", "--exclude=./.git", "--exclude=__pycache__", "-cz", "-C", SRC, "."], stdout=subprocess.PIPE)
+    r = subprocess.run(ssh + [vm, "bash -c " + shlex.quote(ON_VM)], stdin=tar.stdout)
+    tar.stdout.close()
+    return r.returncode or tar.wait()
+
+
 def main():
-    if os.geteuid() or not os.path.exists("/run/.containerenv"):
-        raise SystemExit("as root in a container that is thrown away: see the top of this file")
+    vm = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("NETNS_VM")
+    if os.environ.get("KIWI_NETNS") != "1":
+        if not vm:
+            raise SystemExit(__doc__)
+        return on_vm(vm)
     d = Drill()
     print("== 1 kiwi-server puts them on both masters")
     d.network()

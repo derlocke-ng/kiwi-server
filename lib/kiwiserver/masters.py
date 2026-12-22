@@ -3,7 +3,8 @@ standby master made a second master in use (backlog 60, 18 Dec 2026).
 
 A standby master is its master on a second machine: the same name on the VPN, the same VPN server keys, the same VPN
 subnet (docs/design/standby.md). A second master in use is a master beside the first: its own name, its own VPN server
-keys, its own VPN subnet, and every machine, desktop and device has a place on each. `in_use` makes the one the other
+keys, a range of its own for phones, and every machine, desktop and device has its one VPN address on each
+(docs/design/one-address.md). `in_use` makes the one the other
 in the fleet file; the machines follow with their applies and a place on the new master each.
 
 `kiwi-server masters <network>` lists them; `kiwi-server masters <network> <standby> --in-use` is the change. The way
@@ -37,7 +38,7 @@ def standbys(fleet):
             for h in sorted(fleet.hosts.values(), key=lambda x: x.name) if h.standby_of]
 
 
-# ---- a VPN subnet of its own ---------------------------------------------------------------------------------------------
+# ---- a second master's range for phones ---------------------------------------------------------------------------------------------
 def used(fleet, others=True):
     """[(what, ip_network)]: what a second master's VPN subnet keeps out of: every range the network uses
     (Fleet.ranges_in_use: the masters' VPN subnets, the VPN groups, Docker's), its machines' LANs and VLANs, its LAN
@@ -208,10 +209,9 @@ def _texts(text, first, name, role, block, last, groups):
 def in_use(fleet, name, subnet=""):
     """The standby master `name` made a second master in use (docs/design/two-masters.md, backlog 60): its block moves
     out of its first master's `standby:` to a machine of its own (role master) with the settings it ran with, but its
-    own name (hostname), its own VPN server at its standby address (vpn-server.wg_host), and its own VPN subnet
-    (master.mesh_subnet): `subnet`, else the next free /16 (free_subnet). The first master's settings of its VPN
-    subnet are put at the same places in the second's (the groups stay parallel: 10.10.5.0/24 and 10.11.5.0/24); VPN
-    groups in the first master's own block go to the defaults, so both masters have them. Its VPN server keys are made
+    own name (hostname), its own VPN server at its standby address (vpn-server.wg_host), its own address in the VPN
+    subnet (free_address), and a range of its own for phones (master.mesh_subnet): `subnet`, else the next free /16
+    (free_subnet). The first master's settings of the VPN subnet stay as they are; VPN groups in the first master's own block go to the defaults, so both masters have them. Its VPN server keys are made
     at its next apply (backup.put_back_wireguard takes the first master's state off it).
 
     Refused: no such machine; not a standby master; the network has two masters in use already (the design is for

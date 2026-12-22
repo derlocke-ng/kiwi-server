@@ -6,7 +6,7 @@ The owner, 19 December 2026: "all have the same IP if we want to, or lime is lim
 initramfs", and on 22 December: "every device has one IP ... that has to work". Backlog 240 and 237.
 It keeps the network's own WireGuard, its masters and its keys.
 
-Built in kiwi-modules (mesh 0.4.0, vpn-server 1.8.0, dns 1.5.0), kiwi-stack and kiwi-server, and
+Built in kiwi-modules (mesh 0.4.0, vpn-server 1.9.0, dns 1.5.0), kiwi-stack and kiwi-server, and
 proven with the kernel's WireGuard in network namespaces ("Tried" below). Not tried on machines yet:
 `tests/drills/one-address.py` is the drill for a test network. A network is set up anew for it; there
 is no changeover from the addresses of before.
@@ -174,6 +174,7 @@ Internet.
 | The first master goes away during a transfer | the route moves after 2.0 s, the connection goes on after 4.0 s |
 | It comes back; the second goes away | the same connection, 0.1 s |
 | A machine that reaches the second master only asks one that prefers the first | answered through the second |
+| The open connection of a container and of a LAN client behind a gateway, while the direct connection or the first master goes away and comes back | the same connection, longest silence 3.4 s and 4.0 s |
 | Both masters away | machines at one site still talk |
 | The watch killed; the machine restarted; a torn neighbours file | through a master; direct again from the file; the whole lines count |
 | A phone with the plain app | reaches a machine at 10.8.0.5 through the first master and at 10.9.0.5 through the second, also with the first gone |
@@ -198,6 +199,10 @@ direct connection up, each answered through a master, and it never came back. Th
 address on `kiwi-mesh-site`: what a container or a LAN client behind a gateway sent to a neighbour left
 from the LAN card's address, which the neighbour's WireGuard refuses (found in review). And its check
 was a small packet, which a LAN stretch that carries less than the tunnel needs still passes.
+The third left the source address of a container and of a LAN client behind a gateway to the masquerade
+rules of podman and the gateway app: the kernel drops a masqueraded connection when its way out becomes
+another interface, so an open one stood still for good. The mesh app sets that address itself now, in a
+rule before theirs.
 
 ## What gets worse
 

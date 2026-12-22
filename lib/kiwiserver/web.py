@@ -7931,7 +7931,7 @@ def make_app(control: Control):
     @app.post("/api/masters")
     async def api_masters_do(request: Request):
         """{name, in_use: true, vpn_subnet} -> what `kiwi-server masters NAME --in-use --porcelain` says: the standby master
-        `name` becomes a second master in use (docs/design/two-masters.md, backlog 60) with its own VPN subnet (`subnet`:
+        `name` becomes a second master in use (docs/design/two-masters.md, backlog 60) with its own range for phones (`subnet`:
         `vpn_subnet`, else the next free /16) and its own VPN server keys at its next apply; `address` its VPN address,
         `places` the machines, desktops and devices with no place on it yet, `mesh` the nodes without the mesh app,
         `warnings` validate's about two masters ({machine, text}). The applies are jobs (POST /api/jobs). Only

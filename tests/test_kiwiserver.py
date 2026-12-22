@@ -7027,7 +7027,7 @@ class TestOnion(Base):
         self.assertIn("HiddenServiceDir /var/lib/tor/onion/jabber", torrc)
         tor = onionmod.address(onionmod.service_key(b"T" * 32, "papaya", "xmpp")[1])
         at = nginx.index("server_name %s;" % tor)
-        self.assertIn("proxy_set_header Host chat.example.org;", nginx[at:at + 900])
+        self.assertIn("proxy_set_header Host chat.example.org;", nginx[at:].split("server {", 1)[0])
         # https at the addresses: Tor hands 443 over, the proxy has one certificate of the fleet's CA for them
         self.assertRegex(torrc, r"HiddenServicePort 443 [0-9.]+:8044")
         self.assertIn("listen 8044 ssl;", nginx)

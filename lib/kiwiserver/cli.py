@@ -11486,7 +11486,7 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server switchover <network> <app>        switch an app over to its warm standby (--yes: do it) (old name: switch)
   kiwi-server masters <network> [standby --in-use]
                                                 the masters in use and their standby masters; --in-use: the standby
-                                                master becomes a second master in use, with its own VPN subnet
+                                                master becomes a second master in use, with a range for phones
   kiwi-server renumber <network> --vpn-subnet S --domain D
                                                 what renumbering the whole network would change (a preview only;
                                                 also: move --mesh)
@@ -11998,8 +11998,8 @@ def build_parser():
     s = sub("masters", mastersmod.cmd); s.add_argument("fleet", metavar="network")
     s.add_argument("name", nargs="?", metavar="standby", help="a standby master, with --in-use")
     s.add_argument("--in-use", action="store_true",
-                   help="the standby master becomes a second master in use: its own VPN subnet, its own VPN server keys")
-    s.add_argument("--vpn-subnet", metavar="SUBNET", help="with --in-use: its VPN subnet (default: the next free /16)")
+                   help="the standby master becomes a second master in use: its own VPN server keys, a range for phones")
+    s.add_argument("--vpn-subnet", metavar="SUBNET", help="with --in-use: its range for phones (default: the next free /16)")
     s.add_argument("--places", action="store_true",
                    help="every machine, desktop and device gets a place on this master in use, with the key it has")
     for name in ("move", "renumber"):

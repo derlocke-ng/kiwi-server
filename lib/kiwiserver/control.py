@@ -4427,7 +4427,7 @@ class Control:
     # ---- two masters in use (docs/design/two-masters.md) ------------------------------------------------------------
     def master_in_use(self, name, vpn_subnet="", user="admin"):
         """The standby master `name` made a second master in use (`kiwi-server masters NAME --in-use`, masters.in_use,
-        backlog 60): its own VPN subnet (`vpn_subnet`, else the next free /16), its own VPN server keys at its next apply.
+        backlog 60): its own range for phones (`vpn_subnet`, else the next free /16), its own VPN server keys at its next apply.
         What the command says: {name, first, subnet, address, wg_host, places, mesh, warnings, ...}."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")

@@ -319,6 +319,19 @@ def answers():
                                  for x in f["services"]]
             w["problems"] = w["problems"] + [p for p in _facts().assess(f)[1] if p.get("target") == name]
             w["state"] = max([w["state"]] + [p["level"] for p in w["problems"]], key=("ok", "warn", "bad").index)
+    # the backup servers: whose backups each keeps, and papaya's offsite copy (lychee has none yet)
+    stores = {"papaya": ("/var/mnt/data", 590, [("lychee", 2.1, 34), ("kumquat", 0.4, 28)], "dav.offsite.example"),
+              "lychee": ("/var", 85, [("papaya", 182, 96), ("quince", 11, 40), ("sorbet", 0.2, 34)], "")}
+    for h, w in zip(hosts, said):
+        if h["name"] in stores:
+            mount, free, kept, place = stores[h["name"]]
+            w["facts"]["backup_store"] = {"mount": mount, "free_kib": free * GB, "repos": [
+                {"client": n + ".example", "kib": int(size * GB), "snapshots": k, "week_kib": 0} for n, size, k in kept]}
+            h["offsite"] = {"place": place, "time": "05:30"}
+        if (w["facts"].get("backup") or {}).get("last"):
+            w["facts"]["backup"] = dict(w["facts"]["backup"], copies=[
+                {"server": "backup.%s.example" % s, "age": w["facts"]["backup"]["age"]} for s in stores
+                if h["name"] in [k[0] for k in stores[s][2]]])
     # kumquat stands at a friend's (another site); sorbet has a standby; a second network is linked. lychee has
     # reported from there for two days (the control node's `reported`, in `list`): its page offers Take friend
     for h in hosts:
@@ -442,12 +455,12 @@ def health(now):
 def fleet_yaml():
     lines = ["defaults:", "  domain: example", "hosts:"]
     for name, role, modules, _sites, _state, _problems, _f in MACHINES:
-        lines += ["  %s:" % name, "    role: %s" % role, "    target: ucore", "    modules: [%s]" % ", ".join(modules)]
+        lines += ["  %s:" % name, "    role: %s" % role, "    target: ucore", "    %s: {modules: [%s]}" % (role, ", ".join(modules))]
         if name == "sorbet":                    # its standby: the same master on a second machine
             lines += ["    standby:", "      sorbet-b: {address: 192.168.1.70}"]
         if name == "sorbet" and TWO:            # a second master in use, with a range of its own
-            lines += ["  %s:" % SECOND[0], "    role: master", "    target: ucore", "    modules: [%s]" % ", ".join(modules),
-                      "    master: {mesh_subnet: %s}" % SECOND[1]]
+            lines += ["  %s:" % SECOND[0], "    role: master", "    target: ucore",
+                      "    master: {mesh_subnet: %s, modules: [%s]}" % (SECOND[1], ", ".join(modules))]
         if name == "kumquat":                   # at a friend's
             lines += ["    network: {dhcp: true, site: friend}"]
         if name == "guava":                     # a workstation's AI: on only when someone wants it
@@ -456,7 +469,7 @@ def fleet_yaml():
         more = []
         many(more, [])
         for h in more:
-            lines += ["  %s:" % h["name"], "    role: node", "    target: ucore", "    modules: [%s]" % ", ".join(h["modules"]),
+            lines += ["  %s:" % h["name"], "    role: node", "    target: ucore", "    node: {modules: [%s]}" % ", ".join(h["modules"]),
                       "    network: {dhcp: true, site: %s}" % json.dumps(h["site"])]
     # people's computers (clients() says how they are)
     lines += ["clients:", "  annas-laptop: {}", "  pentest-stick: {}", "  office-pc: {kind: managed}"]

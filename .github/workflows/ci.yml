@@ -63,7 +63,11 @@ jobs:
         with:
           path: /var/cache/libdnf5
           key: app-dnf-45-${{ steps.week.outputs.week }}
+          # a new week starts from last week's packages: only what changed is fetched (22 Dec 2026: the mirrors hung
+          # for half an hour on a week's first run, twice, and held a release back)
+          restore-keys: app-dnf-45-
       - name: tools
+        timeout-minutes: 20
         # (mutter: the walk's display, a Wayland compositor without a screen; without it GTK's Broadway, whose daemon crashes now and then.
         # bubblewrap and age: the second walk makes its network with this checkout's `init`, cut off from every network)
         run: dnf install -y -q --setopt=keepcache=True --setopt=metadata_expire=8d git python3-gobject gtk4 libadwaita python3-pyyaml python3-jinja2 dbus-daemon dejavu-sans-fonts mutter mesa-dri-drivers bubblewrap age

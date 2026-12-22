@@ -83,7 +83,6 @@ class TestClientProfileAndOrders(unittest.TestCase):
         # every path of the system the script touches lies in the test's folder
         self.script = ((clientagent.SCRIPT % {"dir": self.t + "/agent", "version": clientagent.VERSION, "cil": clientagent.CIL})
                        .replace("/var/lib/kiwi-client", self.t + "/state")
-                       .replace("/var/lib/kiwi-updater", self.t + "/updater")
                        .replace("/etc/pki/ca-trust/source/anchors", self.t + "/anchors")
                        .replace("/usr/local/share/ca-certificates", self.t + "/no-certificates")
                        .replace("/etc/default/grub.d", self.t + "/grub.d")
@@ -821,7 +820,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.answer("profile " + hashlib.sha256(body).hexdigest())
         os.makedirs(os.path.join(self.t, "sys"), exist_ok=True)
         self.w("bin/kiwi-killswitchd", "exit 0\n", 0o755)
-        self.w("bin/kiwi-killswitch", "echo 'network_mode = network'; echo 'network_gateway = '; echo 'vpn = '\n", 0o755)
+        self.w("bin/kiwi-killswitch", "echo 'version = 0.4.5'; echo 'network_mode = network'; echo 'network_gateway = '; echo 'vpn = '\n", 0o755)
         self.w("bin/systemctl", "exit 0\n", 0o755)
         self.run_agent()
         self.assertEqual(json.loads(self.read("sys/kiwi-killswitch/network.json")), policy)

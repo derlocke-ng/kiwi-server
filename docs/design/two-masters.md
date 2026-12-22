@@ -231,6 +231,24 @@ differs with one master no longer holds:
   `gateway` line, where NAME is the name its certificate carries.
 - **`leave`** removes the kill switch's file.
 
+### kiwi-killswitch 0.4.5 (22 December 2026)
+
+Machine agent 41. What the section above says about 0.4.4 and about how the agent tells the kill
+switch's version no longer holds:
+
+- **kiwi-killswitch 0.4.5 is needed.** Its status names its version (`version`, in every status,
+  also before the kill switch has read the network's file). The agent reads that key and nothing
+  else; a status without it is an older kill switch's.
+- **The limits of the file** are 0.4.5's: 8 masters, 64 ranges and 8 DNS servers for one master,
+  256 gateways, 16 MAC addresses and 4 check addresses at one gateway, 256 KiB. They are constants
+  in one place (`KS_…` in `clientagent.py`).
+- **`link_losses` in the agent's record.** `verified` carries the sum of `carrier_down_count` of
+  the network card and of the cards directly under it (`lower_*`), a JSON number. The agent reads
+  it before it checks the certificate and writes that value. It is part of what the agent keeps
+  of its check, so a lost link makes the agent check again.
+- **The check is repeated** every 60 seconds while the record stands. When it fails twice in a
+  row, the agent drops the record.
+
 ### The exit per group (8 December 2026)
 
 A group names the master its Internet goes through; without it, the network's first master:

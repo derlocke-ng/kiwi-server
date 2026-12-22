@@ -134,7 +134,7 @@ class TestTheCommand(test_kiwiserver.Base):
     def test_a_disk_with_data_is_erased_only_with_its_name_and_the_mark_shown(self):
         said = '2 partitions: ext4 "home", 500 GB; ntfs "Windows", 500 GB'
         for words in ([], ["--erase"], ["--erase", "yes", "--mark", MARK], ["--erase", "sdb", "--mark", MARK],
-                      ["--erase", WD, "--mark", MARK], ["--keep"], ["--erase", SSD], ["--erase", SSD, "--mark", "0" * 16]):
+                      ["--erase", WD, "--mark", MARK], ["--keep"], ["--yes"], ["--erase", "--yes"], ["--erase", SSD], ["--erase", SSD, "--mark", "0" * 16]):
             with self.subTest(words):
                 rc, out, err = self.run_cli("disks", self.f.path, "x", SSD, "--use", *words)
                 self.assertEqual(rc, 1)

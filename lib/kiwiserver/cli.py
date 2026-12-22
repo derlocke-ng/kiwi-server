@@ -12288,7 +12288,8 @@ def build_parser():
     s.add_argument("--mark", metavar="MARK", help="--erase: the mark of what this command showed on the disk; nothing else is erased")
     s.add_argument("--only-erase", action="store_true", help=argparse.SUPPRESS)      # the control node's own: no line written
     s.add_argument("--format", choices=("xfs", "ext4"), default="xfs", help="--use: the filesystem made on an empty or erased disk (default xfs)")
-    s.add_argument("--dry-run", action="store_true", help="--use: only say what would become of the disk; nothing is changed")
+    s.add_argument("--yes", action="store_true", help="do it without asking, as it does anyway: an erase needs the disk's name all the same")
+    s.add_argument("--dry-run", action="store_true", help="--use: only say what would become of the disk; nothing is changed, also with --yes")
     s.add_argument("--ssh", metavar="USER@ADDR")
     s = sub("onion", cmd_onion); s.add_argument("fleet", metavar="network"); s.add_argument("what", nargs="?", help="<service>.<machine>, e.g. git.papaya")
     s.add_argument("--client", metavar="NAME", help="client authorization: add this authorized client (with --remove: take it away)")

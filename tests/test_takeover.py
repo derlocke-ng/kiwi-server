@@ -176,7 +176,7 @@ class TestTakingOver(Two):
         c._adopt_open()
         self.assertFalse(c.locked())
         self.assertIn("# the last change", util.read_text(c.fleet_path))
-        self.assertTrue(c.take_in())
+        self.assertTrue(c.name_me())
         data = yaml.safe_load(util.read_text(c.fleet_path))["hosts"]
         self.assertIn("control", data["quince"]["node"]["modules"])
         self.assertNotIn("control-spare", data["quince"]["node"]["modules"])
@@ -185,7 +185,7 @@ class TestTakingOver(Two):
         self.assertEqual(data["quince"]["node"]["control"], {"allow_from": "192.168.1.0/24"})
         self.assertEqual(data["gate"]["master"]["vpn-server"]["groups"]["phones"]["reach"], ["control.quince"])
         self.assertTrue(os.path.isfile(os.path.join(self.new, "secrets", "accounts", "quince-control-page.json")))
-        self.assertFalse(c.take_in())                       # once
+        self.assertFalse(c.name_me())                       # once
         self.assertEqual(fleetstate.read(self.new)["control_number"], 1)
         self.assertEqual(c.spare_name(), "papaya")
         self.assertIn("quince is the control node now, papaya its spare", [e["what"] for e in c.audit_tail(10)])
@@ -279,6 +279,17 @@ class TestTakingOver(Two):
         self.close_old()
         self.assertEqual(self.take(anyway=True).error, "")
         self.assertEqual(self.who()["quince"]["role"], charge.ACTING)
+
+    def test_a_command_beside_the_page_leaves_the_mark_of_a_running_job(self):
+        """`kiwi-server` on the control node opens the same folder: the page's job still counts for a handover."""
+        mark = os.path.join(os.environ["KIWI_STORE_RAM"], "working")
+        with self.c._working_on({"id": "1", "action": "apply", "hosts": ["gate"]}):
+            self.control("papaya")
+            self.assertEqual(util.read_text(mark), "apply gate\n")
+        self.assertFalse(os.path.exists(mark))
+        write(mark, "apply gate\n")                 # the page's process ended in the middle of it
+        self.control("papaya").forget_working()
+        self.assertFalse(os.path.exists(mark))
 
     def test_without_data_there_is_nothing_to_take(self):
         with self.assertRaisesRegex(util.KiwiError, "no network data came here yet"):

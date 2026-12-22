@@ -9730,6 +9730,7 @@ def serve(control: Control, listen="127.0.0.1:8740", https=None, tls_dir=None):
     import uvicorn
     host, port = listen.rsplit(":", 1)
     stop = threading.Event()
+    control.forget_working()
     threading.Thread(target=control.loop, args=(stop,), daemon=True).start()
     threading.Thread(target=control.spare_loop, args=(stop,), daemon=True).start()
     try:

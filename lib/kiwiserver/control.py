@@ -479,7 +479,6 @@ class Control:
         # which of the two is the control node, and whether this one may act by itself (charge.py)
         self.charge = chargemod.Charge(self.fleet_dir, os.environ.get("KIWI_CONTROL_HOST") or "control", self._masters_told,
                                        self.stand_down, clock)
-        self._note_working()
         self._sums = {}                       # install media's SHA-256 by path, with the size and time they were taken at
         self._ended = {}                      # account:<name> -> since when none of its logins counts (sessions_end)
         self._live = {}                       # account:<name> -> its login's last use (admins_tick looks at these)
@@ -3480,6 +3479,10 @@ class Control:
             self._busy = union()
             self._note_working()
 
+    def forget_working(self):
+        """At the start of the page: no job of it runs yet, whatever the process before left."""
+        self._note_working()
+
     def _note_working(self, meta=None):
         """Into the machine's memory, for the spare that wants to take over: a job runs here (takeover.HAND)."""
         base = os.environ.get("KIWI_STORE_RAM")
@@ -4045,7 +4048,7 @@ class Control:
                 if self.locked() or self.charge.over is not None:
                     stop.wait(self.SPARE_LOOK)
                     continue
-                self.take_in()
+                self.name_me()
                 mark = self._rev_disk()
                 if mark != seen or time.monotonic() - at >= self.SPARE_EVERY:
                     seen, at = mark, time.monotonic()
@@ -4094,7 +4097,7 @@ class Control:
             util.warn("control: the masters were not asked who the control node is: %s" % e)
             return None
 
-    def take_in(self):
+    def name_me(self):
         """After this machine took over: the network's settings name it as the control node, and the one before as its spare.
         Its pieces, the DNS record and every machine's follow from there, as after any change."""
         charge, me = self.charge.now(), os.environ.get("KIWI_CONTROL_HOST") or ""

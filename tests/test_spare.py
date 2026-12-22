@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -196,6 +197,76 @@ class TestData(StoreBase):
             info["hosts"].pop()
             self.c.spare_tick()
             self.assertEqual((len(asked), self.c.spare_state()["machine"], self.c.spare_state()["words"]), (2, "", ""))
+
+
+    def ticks(self, info=None):
+        """The control node with quince as its spare, logged in; what it sends goes into the returned list, as the files it
+        laid out."""
+        with mock.patch.object(self.c, "arm_auto"):
+            self.c.login(PASSWORD)
+        info = info or {"hosts": [{"name": "papaya", "modules": ["control"]}, {"name": "quince", "modules": ["control-spare"]}],
+                        "spare_url": "https://control-spare.kiwi", "spare_choices": ["quince"]}
+        real, sent = subprocess.run, []
+
+        def run(argv, **kw):
+            if "spare-send" not in argv:
+                return real(argv, **kw)
+            out = os.path.join(argv[argv.index("--dir") + 1], "out")
+            sent.append({n: util.read_bytes(os.path.join(out, n)) for n in controlsync.ON_NODE if os.path.isfile(os.path.join(out, n))})
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"machine": "quince", "did": "sent"}), "")
+        self.enterContext(mock.patch.object(self.c, "fleet_info", lambda fresh=False: info))
+        self.enterContext(mock.patch.object(controlmod.subprocess, "run", run))
+        self.enterContext(mock.patch.object(self.c, "EXPORT_WAIT", 0.1))
+        return sent
+
+    def disk(self):
+        return {n: util.read_bytes(os.path.join(self.dir, n)) for n in controlsync.ON_NODE if os.path.isfile(os.path.join(self.dir, n))}
+
+    def test_files_of_two_moments_are_never_sent(self):
+        """A job writes the secret store, then the network file: between the two nothing goes to the spare, which would keep
+        the pair when the control node dies right there."""
+        sent = self.ticks()
+        self.c.spare_tick()
+        whole = self.disk()
+        self.assertEqual(sent, [whole])
+        with self.c.lock.machines(["gate"]):
+            self.c.spare_tick()                     # a job runs and has changed nothing: the spare hears that it has the newest
+            self.assertEqual(sent, [whole, whole])
+            write(os.path.join(self.dir, "secrets", "new"), "of a machine the network file does not name yet")
+            self.c.store.sync()
+            self.assertNotEqual(self.disk(), whole)
+            self.c.clock = lambda: time.time() + 100
+            self.c.spare_tick()
+            self.assertEqual(len(sent), 2)
+            self.assertEqual(self.c.spare_state()["why"], "")
+            self.changed()
+        self.c.spare_tick()                         # the job ended
+        self.assertEqual(sent[2:], [self.disk()])
+
+    def test_after_a_restart_a_running_job_comes_first(self):
+        """Nothing is known about the files on the disk yet: they are read once no job holds them."""
+        sent = self.ticks()
+        with self.c.lock.machines(["gate"]):
+            self.c.spare_tick()
+        self.assertEqual(sent, [])
+        self.c.spare_tick()
+        self.assertEqual(len(sent), 1)
+
+    def test_a_name_is_checked_before_anything_is_done(self):
+        """`--porcelain` as the machine's name went to the command as an option, and the audit log said that it is the spare."""
+        info = {"hosts": [{"name": "papaya", "modules": ["control"]}, {"name": "quince", "modules": []}], "spare_choices": ["quince"]}
+        self.ticks(info)
+        with mock.patch.object(controlmod.subprocess, "run", side_effect=AssertionError("it was run")):
+            for name in ("--porcelain", "off", "none", "nobody", "papaya", "quince --gone"):
+                with self.assertRaisesRegex(KiwiError, "cannot be the spare control node: it can be quince"):
+                    self.c.set_spare(name)
+            info["spare_choices"] = []
+            with self.assertRaisesRegex(KiwiError, "that takes a second node with containers"):
+                self.c.set_spare("quince")
+            self.c.store.lock()
+            with self.assertRaisesRegex(KiwiError, "the secret store is closed"):
+                self.c.set_spare("quince")
+        self.assertFalse([e for e in self.c.audit_tail(20) if "spare" in e["what"]])
 
 
 class TestWords(unittest.TestCase):

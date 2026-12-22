@@ -134,9 +134,15 @@ def state_blob(fleet_dir, recipients, work, fresh=False, now=None):
     return blob
 
 
-def bundle(fleet_dir, work, now=None):
-    """({name: bytes} as the spare keeps them, their digest) of the network data on this control node's disk."""
-    files = _read(fleet_dir, controlsync.ON_NODE)
+def net_files(folder):
+    """{name: bytes} of the network data in `folder`, encrypted as it lies there."""
+    return _read(folder, controlsync.ON_NODE)
+
+
+def bundle(fleet_dir, work, now=None, files=None):
+    """({name: bytes} as the spare keeps them, their digest) of the network data on this control node's disk. `files`: its
+    net_files, read before."""
+    files = dict(net_files(fleet_dir) if files is None else files)
     lacking = [n for n in NEEDED if n not in files]
     if lacking:
         raise KiwiError("the network data here is not whole: %s" % ", ".join(lacking))
@@ -175,12 +181,12 @@ for d in spare/*/; do d=${d%%/}; case ${d#spare/} in %(digest)s|"$was") ;; *) rm
 echo kept'''
 
 
-def stage(fleet_dir, work, identity=None, now=None):
+def stage(fleet_dir, work, identity=None, now=None, files=None):
     """The network data as it goes to the spare, laid out in `work` (RAM): its digest. `identity`, the control page's key,
     has to open every encrypted file of it: a state caught in the middle of a change of the store's keys, or saved for other
     keys, would be a spare nobody can use, and the one before stays."""
     out = os.path.join(work, "out")
-    files, digest = bundle(fleet_dir, work, now)
+    files, digest = bundle(fleet_dir, work, now, files)
     if os.path.isfile(os.path.join(out, SUMS)) and util.sha256_file(os.path.join(out, SUMS)) == digest:
         return digest
     fresh = out + ".new"

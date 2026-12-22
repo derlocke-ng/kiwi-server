@@ -196,14 +196,14 @@ class TestWithRestic(Base):
                 rc, out, err = tk.TestManage.run_cli(self, "prune", f.path, *more)
             self.assertEqual(rc, 0, err)
             return out + err
-        self.assertIn("quince.kiwi: 15 snapshots kept, 0 removed", prune())     # nobody knows of a move: as restic alone
+        self.assertIn("quince.kiwi: 15 backups kept, 0 removed", prune())     # nobody knows of a move: as restic alone
         cli.change_state(f, lambda s: partmove.note_move(s, "cloud", "quince", "lime", moved.timestamp()))
         before = self.held(quince)
         left = sorted(d for d in want if d >= 16)
         self.assertIn("%d would go, %d of them of apps that moved away" % (len(days[1]) - len(left), len(days[1]) - len(left)), prune("--dry-run"))
         self.assertEqual((self.held(quince), os.path.exists(told)), (before, False))
         said = prune()
-        self.assertIn("quince.kiwi: %d snapshots kept, %d removed" % (3 + len(left), len(days[1]) - len(left)), said)
+        self.assertIn("quince.kiwi: %d backups kept, %d removed" % (3 + len(left), len(days[1]) - len(left)), said)
         self.assertEqual([t for t, part in self.held(quince) if part == "cloud"], sorted(at(d) for d in left))
         self.assertEqual(len([1 for _t, part in self.held(quince) if part == "vault"]), 3)       # it still runs there
         own = backup.kept_by_rules([{"id": d, "time": at(d).isoformat()} for d in days[0]], KEEP)
@@ -212,7 +212,7 @@ class TestWithRestic(Base):
         with open(told) as fh:                                      # its offsite copy is told that this is on purpose
             self.assertEqual(fh.read(), "fewer quince.kiwi\n")
         self.restic(quince, "check")
-        self.assertIn("quince.kiwi: %d snapshots kept, 0 removed" % (3 + len(left)), prune())
+        self.assertIn("quince.kiwi: %d backups kept, 0 removed" % (3 + len(left)), prune())
 
     def test_the_new_machines_backups_unreadable_nothing_more_goes(self):
         def answer(tgt, script, data=None, runner=None, **kw):
@@ -230,7 +230,7 @@ class TestWithRestic(Base):
         cli.change_state(f, lambda s: partmove.note_move(s, "cloud", "quince", "lime", ago(219)))
         with mock.patch.object(remote, "run", answer):
             rc, out, err = tk.TestManage.run_cli(self, "prune", f.path)
-        self.assertIn("quince.kiwi: 14 snapshots kept, 0 removed", out + err)
+        self.assertIn("quince.kiwi: 14 backups kept, 0 removed", out + err)
         self.assertIn("cloud's backups on lime could not be read", out + err)
 
 

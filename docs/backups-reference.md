@@ -576,10 +576,10 @@ controls one cannot destroy them.
   `keep_monthly` and `keep_yearly`) says: seven days, four weeks and six months
   unless set. The backup server's setting `prune_every` makes that `day`, or
   `off`.
-- An app that moved to another machine has snapshots in two repositories. The retention
+- An app that moved to another machine has backups in two repositories. The retention
   policy counts them together: the old machine's go as the new machine's take their place,
   and none is left there once the policy is full (after six months unless set). When the
-  new machine's snapshots cannot be read, the old ones stay.
+  new machine's backups cannot be read, the old ones stay.
 - `kiwi-server prune <fleet>` does the same from your controller, where the
   secret store is. Without a control node, `kiwi-server prune <fleet> --every
   week` sets up a timer on that controller that does it.

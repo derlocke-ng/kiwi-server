@@ -89,6 +89,22 @@ def for_machine(host):
     return found
 
 
+# the cases as rows: a title, and what is done under it
+TITLES = {"part-down": "App down", "disk-full": "Disk fills up", "update-failed": "Update fails", "cut-off": "Cut off",
+          "machine-gone": "Unreachable", "backup-overdue": "Backup overdue", "certificate-due": "Certificate expires"}
+ACTS = {"restart": "Restart", "tell": "You are told", "prune-images": "Unused images removed", "roll-back": "Back to the OS image before",
+        "keep-running": "Keeps running", "stop": "Apps with a permission stop", "backup-now": "Back up", "apply": "Apply"}
+
+
+def words(case, line):
+    """(title, line) of a case for a machine's page."""
+    if line is None:
+        return TITLES[case], "You are told, nothing is done"
+    said = ACTS[line["do"]] + (" after %d min" % line["after"] if line.get("after") else "") + \
+        (" at %d %%" % line["at"] if line.get("at") is not None else "")
+    return TITLES[case], said + (", %d× at most" % line["tries"] if line.get("tries") and line["do"] != "tell" else "")
+
+
 def sentence(case, line):
     """What happens in this case, in words."""
     what = CASES[case][2]

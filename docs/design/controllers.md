@@ -189,9 +189,10 @@ the least role that may}`; a bare 403 or 401 is an ended login. A place's `acts`
 - A role changed at the accounts app directly counts up to ten minutes late while that person is at work, up to an
   hour late when nobody was; while the accounts do not answer, a viewer or operator keeps it twelve hours at most
   and an admin seven days. After that the network password and the recovery key are the way in.
-- The switch for the roles is part of the network's data. A network restored from a network backup made before the first
-  person was set has the roles off, so every controller is an admin. The control page and the audit log say so after
-  the restore.
+- The switch for the roles is part of the network's data. A network backup made before the first person was set says
+  nothing about it, so a restore from one turns the roles on where the network has the accounts app: no controller has
+  a role until its person is set again, with the network password. The control page and the audit log say so. A network
+  that never used roles turns *Controller roles* off once after such a restore.
 - Kiwi v0.1.407 or newer on every phone before roles are turned on: an older one takes a refusal by role for an ended
   login and locks itself.
 

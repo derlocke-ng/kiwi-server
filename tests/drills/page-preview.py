@@ -11,7 +11,8 @@ or changed.
 
 The control image has what the page needs (FastAPI, uvicorn, age). Then open
 http://127.0.0.1:8741: the password is printed. `-e KIWI_PREVIEW_TWO=1` (or `=failover`) gives
-the network a second master in use (madeup.py); `-e KIWI_PREVIEW_ROTATE=1` a rotation of the CA and of a
+the network a second master in use (madeup.py); `-e KIWI_JOIN_APPROVAL=1 -e KIWI_PREVIEW_JOIN=2` two devices that ask
+to manage the network with one code; `-e KIWI_PREVIEW_ROTATE=1` a rotation of the CA and of a
 master's WireGuard key under way (Controllers, Lost controller).
 """
 import json
@@ -84,6 +85,23 @@ def main():
             "ca": {"begun": time.strftime("%Y-%m-%dT%H:%M:%S"), "kind": "ecdsa-p384"},
             "wireguard": {"sorbet": {"address": "10.10.0.1", "old": old, "new": "N" * 43 + "=",
                                      "begun": time.strftime("%Y-%m-%dT%H:%M:%S"), "switched": None}}}), 0o600)
+    if os.environ.get("KIWI_PREVIEW_JOIN"):     # devices that ask to manage the network (docs/design/controllers.md): 1, or 2 with one code
+        import threading
+        from kiwiserver import addone, store as storemod
+        many = int(os.environ["KIWI_PREVIEW_JOIN"])
+
+        def ask(code, waits=0.0):               # `many` phones with one code, one after the other
+            for n in range(many):
+                time.sleep(waits)
+                case.c.join(code, "", storemod.keygen(case.c.store.pq())[1], "10.9.1.%d" % (5 + 27 * n), "kiwi-app")
+
+        def add_one(kind, name, group, manage, traffic, user, url, **kw):
+            """Add device, Smartphone, Controller: its QR code without a VPN (no masters here), scanned after a few seconds."""
+            code = case.c.new_invite(url, user, {"as": name}).split("#join=", 1)[1]
+            threading.Thread(target=ask, args=(code, 6), daemon=True).start()
+            return {"name": name, "kind": "phone", "link": addone.phone_link(url, code, name, group), "vpn": False}
+        case.c.add_one = add_one
+        ask(case.c.new_invite("http://127.0.0.1", "admin", {"as": "pixel"}).split("#join=", 1)[1])
     print("http://127.0.0.1:%d   password: %s   (Ctrl+C ends it)" % (port, case.PW), flush=True)
     try:
         while True:

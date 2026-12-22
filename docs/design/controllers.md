@@ -73,7 +73,8 @@ the Kiwi session on 22 December 2026:
 8. In the audit log: who asked, from where, the fingerprint, who allowed or refused it.
 
 The server side is `Control.join_approval`, off until a Kiwi that knows `waits` is out
-(`KIWI_JOIN_APPROVAL=1` turns it on for a try). Still to build: the page's Allow and Refuse, Kiwi's side.
+(`KIWI_JOIN_APPROVAL=1` turns it on for a try). The page has Allow and Refuse: on
+Home, under Controllers, and in place of the QR code. Still to build: Kiwi's side, and the group in Kiwi Server.
 Kiwi Server's own **Join as controller** waits the same way. A network with no controller left uses its
 recovery key, as now. Order: the server answers `waits` only once a Kiwi that understands it is out;
 an older server never sends it, so a newer Kiwi changes nothing there.

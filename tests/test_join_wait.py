@@ -3,13 +3,15 @@ yes"; the security scan of 20 Dec 2026: whoever had a phone's code first joined,
 Control.join_approval, off until a Kiwi that understands `waits` is out."""
 import json
 import os
+import re
 import sys
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from unittest import mock
 
-from kiwiserver import control as controlmod, store as storemod
+from kiwiserver import control as controlmod, store as storemod, ui, uihtml
 from test_kiwiserver import StoreBase, _have_web, have, serve_app
 
 AGE = have("age") and have("age-keygen")
@@ -18,6 +20,39 @@ AGE = have("age") and have("age-keygen")
 class TestFingerprint(unittest.TestCase):
     def test_the_vector_both_sides_check(self):
         self.assertEqual(storemod.fingerprint("age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"), "Z57F-NARR-GFIG-QW7R")
+
+
+class TestTheRequestOnThePage(unittest.TestCase):
+    ASK = {"name": "pixel", "fingerprint": "Z57F-NARR-GFIG-QW7R", "invite": "i", "since": 1, "from": "10.9.1.5", "again": False}
+
+    def test_first_on_home_and_controllers_with_its_fingerprint_and_one_tap(self):
+        net = {"machines": [], "info": {}, "joining": [self.ASK], "controllers": [], "side": "page", "session": ""}
+        for place, at in ((ui.controllers(net), 0), (ui.home(net), 1)):
+            g = place["parts"][at]
+            self.assertEqual(g.get("key"), "joining")
+            r = g["rows"][0]
+            self.assertEqual((r["title"], r["value"], r["sub"]), ("pixel", self.ASK["fingerprint"], "from 10.9.1.5"))
+            self.assertEqual([(b["label"], b["do"]) for b in r["buttons"]], [("Refuse", "refuse-join:pixel"), ("Allow", "allow-join:pixel")])
+            for text, most in ((g["title"], "title"), (g["desc"], "desc"), (g["info"], "info"), (r["sub"], "sub")):
+                self.assertLessEqual(len(text), ui.TEXT_LIMITS[most], text)
+        net["joining"] = []
+        self.assertIsNone(ui.joining_group(net))
+
+    def test_one_code_two_devices(self):
+        g = ui.joining_group({"joining": [dict(self.ASK, again=True), dict(self.ASK, name="pixel-2", again=True)]})
+        self.assertIn("two devices", g["desc"])
+        self.assertLessEqual(len(g["desc"]), ui.TEXT_LIMITS["desc"])
+        self.assertEqual({r["dot"] for r in g["rows"]}, {"warn"})
+
+    def test_patterns_a_browser_takes(self):
+        self.assertEqual(uihtml.browser_pattern("[a-z0-9][a-z0-9-]*"), r"[a-z0-9][a-z0-9\-]*")
+        self.assertEqual(uihtml.browser_pattern("([0-9]{1,3}\\.){3}[0-9]{1,3}|"), "([0-9]{1,3}\\.){3}[0-9]{1,3}|")
+        self.assertEqual(uihtml.browser_pattern("[A-Za-z0-9._/-]+"), r"[A-Za-z0-9._\/\-]+")
+        self.assertEqual(uihtml.browser_pattern(r"[a-z\-]"), r"[a-z\-]")
+        from kiwiserver import web                              # the page's own forms: no class with an open - or /
+        for name, text in web.TEMPLATES.items():
+            for pat in re.findall(r'pattern="([^"{]*(?:\{[0-9,]+\}[^"{]*)*)"', text):
+                self.assertEqual(uihtml.browser_pattern(pat), pat, name)
 
 
 @unittest.skipUnless(AGE, "age not installed")
@@ -133,6 +168,32 @@ class TestJoinWaitsApi(StoreBase):
         self.assertEqual(st, 200)
         self.assertIn("challenge", got)
         self.assertEqual(self.call("POST", "/api/controllers/waiting/pixel", {"allow": True}, token="tok")[0], 404)
+
+
+    def test_the_page_answers_with_its_form(self):
+        self.c.set_password("a long enough password")
+        code = self.c.new_invite("https://control.test", "admin", {"as": "pixel"}).split("#join=", 1)[1]
+        name = self.c.join(code, "", storemod.keygen(self.c.store.pq())[1], "10.9.1.5", "kiwi-app")
+
+        class Stay(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **kw):
+                return None
+
+        def form(path, fields, cookie=""):
+            req = urllib.request.Request(self.url + path, data=urllib.parse.urlencode(fields).encode(),
+                                         headers=dict({"Origin": "null"}, **({"Cookie": cookie} if cookie else {})))
+            try:
+                with urllib.request.build_opener(Stay).open(req) as r:
+                    return r.status, r.headers
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, e.headers
+        cookie = form("/login", {"password": "a long enough password"})[1].get("set-cookie").split(";")[0]
+        form("/controllers/allow", {"name": name, "csrf": "wrong"}, cookie)
+        self.assertNotIn(name, dict(self.c.controllers()))                       # not without the page's own mark
+        st, h = form("/controllers/allow", {"name": name, "csrf": self.c.csrf(cookie.split("=", 1)[1])}, cookie)
+        self.assertEqual((st, h.get("location")), (303, "/controllers"))
+        self.assertIn(name, dict(self.c.controllers()))
 
 
 if __name__ == "__main__":

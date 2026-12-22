@@ -17,6 +17,26 @@ import markupsafe
 from . import areas, ui
 
 
+def browser_pattern(p):
+    """A setting's pattern as a browser takes it: `pattern` is read with the v flag, where -, / and brackets inside a
+    class are escaped. Not escaped, the browser drops the pattern and checks nothing (found 22 Dec 2026, by a click)."""
+    out, i, inside, start = "", 0, False, 0
+    while i < len(p):
+        c = p[i]
+        if c == "\\":
+            out, i = out + p[i:i + 2], i + 2
+            continue
+        if not inside:
+            if c == "[":
+                inside, start = True, i + (2 if p[i + 1:i + 2] == "^" else 1)
+        elif c == "]":
+            inside = False
+        elif c in "/()[{}|" or (c == "-" and (i == start or p[i + 1:i + 2] == "]")):
+            out += "\\"
+        out, i = out + c, i + 1
+    return out
+
+
 def esc(text):
     return html.escape(str(text or ""), quote=True)
 
@@ -194,7 +214,8 @@ def row(r, ctx):
     tail = spark(r["spark"]) if r.get("spark") else ""
     tail += "".join(pill(t, k) for t, k in r.get("pills") or []) + (pill(r["tag"], "acc") if r.get("tag") else "")
     if r.get("value") is not None:
-        tail += '<span class="adw-value dim%s">%s</span>' % (" sel" if r.get("copy") else "", esc(r["value"]))
+        # `mono`: something a person compares character by character (a fingerprint)
+        tail += '<span class="adw-value %s%s">%s</span>' % ("mono" if r.get("mono") else "dim", " sel" if r.get("copy") else "", esc(r["value"]))
     tail += "".join(buttons)
     if r.get("switch"):
         tail += switch(r["switch"], ctx, r["title"])
@@ -478,7 +499,7 @@ def form(p, ctx):
         else:
             rows.append('<label class="adw-row adw-entry"><span class="adw-elabel">%s</span><input name="%s" placeholder="%s" value="%s"%s%s%s></label>' % (
                 esc(f["label"]), esc(f["name"]), esc(f.get("hint") or ""), esc(f.get("value") or ""),
-                (' pattern="%s"' % esc(f["pattern"])) if f.get("pattern") else "", ' inputmode="numeric"' if f.get("number") else "",
+                (' pattern="%s"' % esc(browser_pattern(f["pattern"]))) if f.get("pattern") else "", ' inputmode="numeric"' if f.get("number") else "",
                 " required" if f.get("required") else ""))
     b = p.get("submit") or {"label": "Save", "style": "suggested"}
     method, action = ("get", a["get"]) if "get" in a else ("post", a["post"])
@@ -784,7 +805,7 @@ textarea{padding:6px 9px}
 .adw-rt{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;margin:6px 0;overflow-wrap:anywhere}
 .adw-rt .subtitle{font-size:smaller;opacity:.55}
 .adw-rs{display:flex;align-items:center;gap:6px;flex:none}.adw-rs form{display:inline-flex;margin:0}
-.adw-value{text-align:right;max-width:60ch}.adw-value.sel{user-select:text}
+.adw-value{text-align:right;max-width:60ch}.adw-value.sel{user-select:text}.adw-value.mono{font-family:ui-monospace,monospace;font-size:1.08em;white-space:nowrap}
 .adw-row>.ks-dot{margin:0 6px 0 4px}.adw-gap{display:inline-block;width:34px;flex:none}.adw-row.even{min-height:58px}
 .adw-hs{display:flex;align-items:center;gap:4px}.adw-hbtn .ico{width:16px;height:16px}.adw-hs form{display:inline-flex;margin:0}
 .adw-rowform{margin:0}

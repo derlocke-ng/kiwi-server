@@ -992,7 +992,7 @@ document.querySelectorAll(".lookup-m").forEach(function (box) {
 </script>
 {% elif w.form == "desktop" %}{% from "addbits.html" import group_field, traffic_field with context %}<form method="post" action="/devices/computer-add" class="card">{{ tok }}<input type="hidden" name="back" value="desktop">
 <p class="muted small" style="margin-top:0">The same as <a href="/add?kind=pc">Add device, PC or laptop</a>, which also has a managed desktop and a PC with only its VPN.</p>
-<label for="cn">Name</label><input id="cn" name="name" placeholder="annas-laptop" pattern="[a-z0-9][a-z0-9-]*" required>
+<label for="cn">Name</label><input id="cn" name="name" placeholder="annas-laptop" pattern="[a-z0-9][a-z0-9\\-]*" required>
 <label class="check"><input type="checkbox" name="vpn" value="yes" checked><span>On the VPN{{ info("Its machine agent sets up its VPN connection, and keeps it.") }}</span></label>
 {{ group_field(group_rows, default_group, "cg") }}{% if group_rows %}<p class="muted small" style="margin:2px 0 0">A pentest system: a group of its own, out to the Internet and nothing on site.</p>{% endif %}
 {{ traffic_field("network") }}
@@ -1678,7 +1678,7 @@ ticked above.</p></div>{% else %}<p class="muted" style="margin:6px 0 0">Allowed
 </div></div>{% endfor %}
 <div class="card"><label for="new">New group</label><p class="muted" style="margin:0 0 4px">A name like interns or
 work. A device goes into it under <a href="/add">Add device</a>.</p>
-<input id="new" name="new" placeholder="interns" pattern="[a-z0-9][a-z0-9-]*">
+<input id="new" name="new" placeholder="interns" pattern="[a-z0-9][a-z0-9\\-]*">
 <label for="newlan">Subnet (LAN group)</label><p class="muted" style="margin:0 0 4px">Empty: a VPN group. A subnet
 (192.168.20.0/24: a guest Wi-Fi, a VLAN) makes a LAN group: each machine enforces it itself.</p>
 <input id="newlan" name="new_lan" placeholder="192.168.20.0/24">
@@ -1740,9 +1740,9 @@ machine does not have it.{% endif %}</small></span>
 {% if sources %}<p class="small"><a href="/modules?check=1">Check for updates</a>{% if checked %} · checked just now{% endif %}</p>{% endif %}
 <h2>Add source</h2>
 <form method="post" action="/modules/add" class="card">{{ tok }}
-<label for="url">Repository URL</label><input id="url" name="url" required placeholder="https://github.com/someone/kiwi-modules-community" pattern="https://[A-Za-z0-9.:-]+/[A-Za-z0-9._~/-]+">
-<label for="name">Name <span class="muted small">(empty: from the repository URL)</span></label><input id="name" name="name" pattern="[a-z0-9][a-z0-9-]{0,39}">
-<label for="ref">Version <span class="muted small">(empty: its newest version tag, or its main branch as it is now)</span></label><input id="ref" name="ref" placeholder="v0.1.0" pattern="[A-Za-z0-9][A-Za-z0-9._/-]{0,99}">
+<label for="url">Repository URL</label><input id="url" name="url" required placeholder="https://github.com/someone/kiwi-modules-community" pattern="https://[A-Za-z0-9.:\\-]+/[A-Za-z0-9._~\\/\\-]+">
+<label for="name">Name <span class="muted small">(empty: from the repository URL)</span></label><input id="name" name="name" pattern="[a-z0-9][a-z0-9\\-]{0,39}">
+<label for="ref">Version <span class="muted small">(empty: its newest version tag, or its main branch as it is now)</span></label><input id="ref" name="ref" placeholder="v0.1.0" pattern="[A-Za-z0-9][A-Za-z0-9._\\/\\-]{0,99}">
 <p class="muted small">Its modules' templates and scripts run as root on the machines that use them: add only sources you trust.
 Then a machine takes its modules in its settings, like the built-in ones.</p>
 <button class="primary">Add it</button></form>
@@ -2051,7 +2051,7 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 <td>{% if i.live %}<form class="inline" method="post" action="/accounts/revoke">{{ tok }}<input type="hidden" name="hint" value="{{ i.hint }}"><button>Revoke</button></form>{% endif %}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
 <h2>All accounts</h2>
 <form class="card row" method="post" action="/accounts/create" style="justify-content:flex-start;align-items:flex-end">{{ tok }}
-<div><label for="acc-name">New account</label><input id="acc-name" name="name" pattern="[a-z][a-z0-9_-]{1,31}" placeholder="lowercase letters and digits" required></div>
+<div><label for="acc-name">New account</label><input id="acc-name" name="name" pattern="[a-z][a-z0-9_\\-]{1,31}" placeholder="lowercase letters and digits" required></div>
 <button>Create account</button></form>
 {% if people %}<div class="scroll"><table class="tbl"><thead><tr><th>Name</th><th class="wide">Shown as</th><th class="wide">XMPP</th>{% if play_group %}<th>Game page</th>{% endif %}<th title="May log in to the network's managed desktops with this account">Desktop login</th><th title="An admin of Forgejo, Nextcloud and Immich, from the next login there; sudo on the managed desktops">Admin</th><th></th></tr></thead><tbody>
 {% for p in people %}<tr><td><b>{{ p.name }}</b></td><td class="wide">{{ p.display }}</td><td class="wide">{{ "yes" if p.jabber else "–" }}</td>
@@ -2068,7 +2068,7 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 {% else %}<p class="muted">No accounts yet.</p>{% endif %}
 <form class="row" method="post" action="/accounts/erase/list" style="justify-content:flex-start;align-items:flex-end">{{ tok }}
 <div><label for="erase-name">Erase someone deleted before{{ info("Delete takes the account only: their files, documents and photos stay in the apps. This finds them by the account's name.") }}</label>
-<input id="erase-name" name="name" pattern="[a-z][a-z0-9_-]{1,31}" placeholder="their account's name" required></div>
+<input id="erase-name" name="name" pattern="[a-z][a-z0-9_\\-]{1,31}" placeholder="their account's name" required></div>
 <button>Find their data</button></form>
 <h2>Single sign-on</h2>
 {% if connectable %}<div class="scroll"><table class="tbl"><thead><tr><th>Service</th><th>Machine</th><th>Single sign-on{{ info("OpenID Connect: the service logs people in with these accounts.") }}</th><th></th></tr></thead><tbody>
@@ -2230,26 +2230,38 @@ TEMPLATES["addone.html"] = """{% extends "base.html" %}{% set bar = {"title": "A
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 {% if made %}
 {% if made.link %}<div class="card"><h2 style="margin-top:0">{{ made.name }}: QR code</h2>
-<p>{{ aw.KIWI_JOIN }}</p><div class="qr big">{{ qr }}</div>
+<div id="kiwi-code"><p>{{ aw.KIWI_JOIN }}</p><div class="qr big">{{ qr }}</div>
 <p>VPN and controller, with one scan.{% if not made.vpn %} No VPN yet: it joins on your Wi-Fi.{% endif %}</p>
-<p class="muted small">Once, for 15 minutes. Do not send it around. <a href="/controllers?show=invites#invites">Revoke</a></p>
+<p class="muted small">Once, for 15 minutes. Do not send it around. <a href="/controllers?show=invites#invites">Revoke</a></p></div>
 <p class="row" id="kiwi-wait" data-name="{{ made.name }}" hidden><span><span class="dot busy"></span><span>Waiting for {{ made.name }} to scan the QR code…</span></span></p>
-<p class="muted small">{{ aw.ANDROID_VPN }}</p>
+<div id="kiwi-asks" hidden><h3>Wants to manage this network</h3><p id="kiwi-asks-say"></p><div id="kiwi-asks-list"></div>
+<template id="kiwi-ask"><form method="post" action="/controllers/allow" class="row">{{ tok }}<input type="hidden" name="name"><span><b></b><br><code style="font-size:1.25em"></code><br><span class="muted small"></span></span>
+<span class="row"><button formaction="/controllers/refuse">Refuse</button><button class="primary">Allow</button></span></form></template></div>
+<div id="kiwi-more"><p class="muted small">{{ aw.ANDROID_VPN }}</p>
 <p><a class="btn primary" id="kiwi-open" href="{{ aw.app_link(made.link) }}">Open in Kiwi app</a>
 <span class="muted small">on the phone itself: the same QR code as a link, which the Kiwi app opens</span></p>
 <details><summary>As a link</summary><pre id="pl">{{ made.link }}</pre>
-<button type="button" onclick="navigator.clipboard.writeText(document.getElementById('pl').textContent);this.textContent='Copied'">Copy the link</button></details>
+<button type="button" onclick="navigator.clipboard.writeText(document.getElementById('pl').textContent);this.textContent='Copied'">Copy the link</button></details></div>
 <div class="actions"><a class="btn primary" href="/devices">Done</a><a class="btn" href="/add">Add another</a></div></div>
 {#- while its invite is out the phone has not scanned it; when it is gone the phone is a controller, or the code ran out
     or was revoked: the page asks what it lists already (/api/invites, /api/controllers), every 3 seconds, at most 16 minutes -#}
 <script>(function(){var w=document.getElementById('kiwi-wait');if(!w||!window.fetch)return;w.hidden=false;var n=w.dataset.name,
 t=w.querySelector('.dot+span'),d=w.querySelector('.dot'),end=Date.now()+16*60000;function say(x,c){t.textContent=x;d.className='dot '+c}
 function ask(u){return fetch(u,{credentials:'same-origin',headers:{'Accept':'application/json'}}).then(function(r){if(!r.ok)throw r;return r.json()})}
-function look(){ask('/api/invites').then(function(j){if((j.invites||[]).some(function(x){return x['for']==n})){if(Date.now()<end)setTimeout(look,3000);
-else say('This QR code no longer works: it ran out.','warn');return}return ask('/api/controllers').then(function(c){
+var iid=null,box=document.getElementById('kiwi-asks'),list=document.getElementById('kiwi-asks-list'),
+tpl=document.getElementById('kiwi-ask'),code=[document.getElementById('kiwi-code'),document.getElementById('kiwi-more')],shown='',asked=false;
+/* the request this code brought takes the code's place: its fingerprint to compare, Allow and Refuse (docs/design/controllers.md) */
+function draw(l){var k=JSON.stringify(l);if(k==shown)return;shown=k;list.textContent='';box.hidden=!l.length;if(!l.length)return;
+code.forEach(function(x){x.hidden=true});var o=document.querySelector('.actions .primary');if(o)o.classList.remove('primary');asked=true;say(l.length>1?'Two devices used this code.':l[0].name+' scanned the QR code.','warn');
+document.getElementById('kiwi-asks-say').textContent=l.length>1?'One code, two devices. Allow only the fingerprint on your own device.':'Allow it only if its screen shows the same fingerprint.';
+l.forEach(function(x){var f=tpl.content.firstElementChild.cloneNode(true);f.querySelector('input[name=name]').value=x.name;
+f.querySelector('b').textContent=x.name;f.querySelector('code').textContent=x.fingerprint;f.querySelector('.muted').textContent='from '+x.from+(x.again?' · code used twice':'');list.appendChild(f)})}
+function look(){ask('/api/invites').then(function(j){var i=(j.invites||[]).filter(function(x){return x['for']==n})[0];if(i){iid=i.id;if(Date.now()<end)setTimeout(look,3000);
+else say('This QR code no longer works: it ran out.','warn');return}return ask('/api/controllers/waiting').then(function(q){
+var l=(q.waiting||[]).filter(function(x){return iid?x.invite==iid:x.name==n});draw(l);if(l.length){setTimeout(look,2000);return}return ask('/api/controllers').then(function(c){
 if((c.controllers||[]).some(function(x){return x.name==n}))say(n+' joined as controller.','ok');
-else say('This QR code no longer works: it ran out or was revoked.','warn')})}).catch(function(){if(Date.now()<end)setTimeout(look,6000)})}
-setTimeout(look,3000)})()</script>
+else say(asked?'The request was refused, or nobody answered it in time.':'This QR code no longer works: it ran out or was revoked.','warn')})})}).catch(function(){if(Date.now()<end)setTimeout(look,6000)})}
+setTimeout(look,1000)})()</script>
 {% else %}<div class="card"><h2 style="margin-top:0">{{ made.name }} is ready</h2>
 {{ qr_steps(made.name, qr, made.kind == "phone") }}
 <form method="post" action="/devices/download">{{ tok }}<input type="hidden" name="name" value="{{ made.name }}"><button>Download config ({{ made.name }}.conf)</button></form>
@@ -2271,7 +2283,7 @@ A computer that is on your VPN already and should manage the network too: <a hre
 <div class="tiles">{% for k, title, text in aw.PC_WAYS %}<a class="tile" href="/add?kind=pc&amp;way={{ k }}"><b>{{ title }}</b><span>{{ text }}</span></a>{% endfor %}</div>
 {% elif kind == "phone" %}<p class="muted"><a href="/add">Smartphone</a></p>
 <form method="post" action="/add/phone" class="card addone auto-manage">{{ tok }}
-<label for="a_name">Name</label><input id="a_name" name="name" value="{{ name }}" placeholder="annas-phone" pattern="[a-z0-9][a-z0-9-]*" maxlength="28" required>
+<label for="a_name">Name</label><input id="a_name" name="name" value="{{ name }}" placeholder="annas-phone" pattern="[a-z0-9][a-z0-9\\-]*" maxlength="28" required>
 {{ group_field(groups, pick) }}
 {{ manage_field(manage_on, aw.MANAGE_INFO_PHONE) }}
 <div class="traffic">{{ traffic_field() }}<p class="muted small" style="margin:0">A controller is not asked: the Kiwi app changes it itself.</p></div>
@@ -2282,7 +2294,7 @@ A computer that is on your VPN already and should manage the network too: <a hre
 <input type="hidden" name="managed" value="{{ "yes" if way == "managed" else "" }}"><input type="hidden" name="way" value="{{ way }}">
 <p class="muted small" style="margin-top:0">{{ way_text }}</p>
 {% if missing %}<p class="warn">{{ missing }} <a href="/machines">Machines</a></p>{% endif %}
-<label for="cn">Name</label><input id="cn" name="name" value="{{ name }}" placeholder="annas-laptop" pattern="[a-z0-9][a-z0-9-]*" required>
+<label for="cn">Name</label><input id="cn" name="name" value="{{ name }}" placeholder="annas-laptop" pattern="[a-z0-9][a-z0-9\\-]*" required>
 <label class="check"><input type="checkbox" name="vpn" value="yes" checked><span>On the VPN{{ info("Its machine agent sets up its VPN connection, and keeps it.") }}</span></label>
 {{ group_field(groups, pick, "cg") }}{% if groups %}<p class="muted small" style="margin:2px 0 0">A pentest system: a group of its own, out to the Internet and nothing on site.</p>{% endif %}
 {{ traffic_field(aw.traffic_default(way)) }}
@@ -2291,7 +2303,7 @@ A computer that is on your VPN already and should manage the network too: <a hre
 <div class="actions"><button class="primary">Add it</button></div></form>
 {% elif way == "vpn" %}<p class="muted"><a href="/add">PC or laptop</a> · <a href="/add?kind=pc">VPN only</a></p>
 <form method="post" action="/add/vpn" class="card addone">{{ tok }}
-<label for="vn">Name</label><input id="vn" name="name" value="{{ name }}" placeholder="work-laptop" pattern="[a-z0-9][a-z0-9-]*" required>
+<label for="vn">Name</label><input id="vn" name="name" value="{{ name }}" placeholder="work-laptop" pattern="[a-z0-9][a-z0-9\\-]*" required>
 {{ group_field(groups, pick, "vg") }}
 {{ traffic_field() }}
 {{ manage_field(false, aw.MANAGE_INFO_PC) }}
@@ -8311,6 +8323,7 @@ def make_app(control: Control):
         up = {m["name"] for m in ms if m["state"] in ("ok", "warn", "bad")}
         net["silent"] = [x for x in control.health().get("services") or [] if not x["ok"] and x["host"] in up]
         net["side"] = "page"
+        net["joining"] = control.joining()
         if full:
             kinds = control.controller_kinds()
             net["controllers"] = [{"name": n, "words": areasmod.controller_words(n, kinds.get(n)), "kind": kinds.get(n, ""),
@@ -8461,7 +8474,9 @@ def make_app(control: Control):
                 "backup-file": {"href": "/backups/network.tar"}, "restore-all": {"href": "/backups/%s" % host},
                 "start-new": run("start-new"), "prune": run("prune"),
                 "backup-to": {"post": "/run", "fields": {"action": "backup-to", "host": host, "module": rest.split(":")[0]}},
-                "revoke-invite": {"post": "/controllers/withdraw", "fields": {"name": rest}}, "rekey": {"href": "/controllers/move"},
+                "revoke-invite": {"post": "/controllers/withdraw", "fields": {"name": rest}},
+                "allow-join": {"post": "/controllers/allow", "fields": {"name": rest}},
+                "refuse-join": {"post": "/controllers/refuse", "fields": {"name": rest}}, "rekey": {"href": "/controllers/move"},
                 "delete-old-store": {"post": "/controllers/delete-old"}, "lost": {"href": "/controllers/lost"}, "page-password": {"post": "/controllers/password"},
                 "rebuild": {"href": "/hosts/%s#rebuild" % host},
                 "device-qr": {"post": "/devices/show", "fields": {"name": host}},
@@ -8915,6 +8930,9 @@ def make_app(control: Control):
             if what == "remove":
                 control.remove(name, u)
                 return RedirectResponse("/controllers?removed=%s" % urllib.parse.quote(name), status_code=303)
+            if what in ("allow", "refuse"):     # a device that asked to manage the network (Control.answer_join)
+                control.answer_join(name, what == "allow", u)
+                return RedirectResponse("/controllers", status_code=303)
             if what == "withdraw":      # an invite that is out: void now (a phone's one-time place goes with it)
                 control.withdraw_invite(name, u)
                 return RedirectResponse("/controllers#invites", status_code=303)
@@ -9170,7 +9188,7 @@ def make_app(control: Control):
     async def api_joining(request: Request):
         """The devices that asked to manage the network and wait for a yes: [{name, fingerprint, invite, since, from,
         again}] (docs/design/controllers.md, "A device that is in says yes")."""
-        if not bearer(request):
+        if not (bearer(request) or user(request)):      # (the page that shows the QR code asks with its login)
             return JSONResponse({"error": "who?"}, status_code=401)
         return {"waiting": control.joining()}
 

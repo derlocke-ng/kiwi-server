@@ -454,6 +454,9 @@ def home(net):
         tiles.append({"value": str(net["device_count"]), "label": "devices on your VPN", "go": "/devices", "tip": "Devices"})
     tiles.append({"value": store[0], "label": store[1], "level": store[2], "go": None, "tip": ""})
     parts = [dict(summary(net, n), key="summary"), {"kind": "tiles", "tiles": tiles, "most": len(tiles)}]
+    asks = joining_group(net)
+    if asks:                # a person is needed within minutes: before everything else
+        parts.insert(1, asks)
     two, carries = machtable.masters_now(machtable.masters_in_use(net.get("info") or {}), [] if locked else ms)
     if two:
         parts.append(group("Masters", [row(x["name"], x.get("mesh") or "", pills=[(x["words"], x["level"] if x["level"] in ("ok", "warn", "bad") else "dim")],
@@ -3076,6 +3079,26 @@ def admins_add_place(people):
                             buttons=[button("New account…", "/accounts/new", "flat", icon="list-add-symbolic")])]}
 
 
+JOINING_INFO = ("Allow it only when its screen shows the same fingerprint. Allowed, it can manage the whole network. "
+                "A request nobody answers ends 15 minutes after its code was made.")
+
+
+def joining_group(net):
+    """The devices that asked to manage the network and wait for a yes (Control.joining), or None: on Overview and on
+    Controllers, first of all, with the fingerprint to compare and one tap for each answer."""
+    asks = net.get("joining") or []
+    if not asks:
+        return None
+    twice = any(j.get("again") for j in asks)
+    return group("Wants to manage this network", [
+        row(j["name"], "from %s" % (j.get("from") or "?") + (" · code used twice" if j.get("again") else ""),
+            dot="warn" if j.get("again") else "", value=j["fingerprint"], mono=True, mark=("joining", j["name"]), lines=2,
+            buttons=[button("Refuse", "refuse-join:%s" % j["name"]), button("Allow", "allow-join:%s" % j["name"], "suggested")])
+        for j in asks], key="joining", info=JOINING_INFO,
+        desc="One code, two devices. Allow only the fingerprint on your own device." if twice
+        else "Allow it only if its screen shows the same fingerprint.")
+
+
 def controllers(net):
     """The controllers and what to do about them, as the owner approved them (8 Dec 2026, PR 576): a group's heading has
     its title, its ⓘ and small flat buttons; every row is a name and what it is. The same groups in the same order on
@@ -3108,7 +3131,8 @@ def controllers(net):
         rows.append(row("Pre-rekey store", "Kept beside it; the old keys open it",
                         buttons=[button("Delete…", "delete-old-store", "", ["Delete the secret store as it was before the rekey?",
                                                                             "The old keys open it.", "Delete"])], gap=True))
-    parts = ([admins_group(net["admins"])] if "admins" in net else []) + [group("Controllers", rows, info=CONTROLLERS_INFO,
+    asks = joining_group(net)
+    parts = ([asks] if asks else []) + ([admins_group(net["admins"])] if "admins" in net else []) + [group("Controllers", rows, info=CONTROLLERS_INFO,
                    buttons=[button("Add controller…", "add-controller", "flat", icon="list-add-symbolic")])]
     inv = net.get("invites")
     if inv:

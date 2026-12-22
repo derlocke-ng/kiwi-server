@@ -494,8 +494,11 @@ class TestControlPage(StoreBase):
         self.assertIn("control-spare", self.fleet_file()["hosts"][name]["node"]["modules"])
         self.assertIn("the spare control node is " + name, [e["what"] for e in self.c.audit_tail(10)])
         self.assertIn("no network data sent yet", self.page("/controllers")[1])
-        # the same again changes nothing and starts no job
-        self.assertIsNone(self.call("POST", "/api/spare", {"machine": name})[1]["job"])
+        # the same again changes nothing and starts no job. (With a spare a node answers once it looked whether it was
+        # replaced: a running one did at its start, Control.spare_loop, which does not run here)
+        self.c._looked = True
+        got = self.call("POST", "/api/spare", {"machine": name})[1]
+        self.assertIsNone(got.get("job", got))
 
 
 @unittest.skipUnless(_have_web(), "fastapi or uvicorn not installed")

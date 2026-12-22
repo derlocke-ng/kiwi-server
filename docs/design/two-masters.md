@@ -276,6 +276,12 @@ fails is noticed after 15 seconds of silence; one that stops for an update need 
   left behind).
 - **Never both.** An apply takes one master after the other, and leaves the second one alone while the first is away or not
   well: it carries everyone then. Applied by itself, it is applied.
+- **A restart from the page** (22 December 2026, [jobs.md](jobs.md)). A restart or a power-off of a master in use waits
+  in the queue while the other master is down on purpose and coming back (a restart somebody asked for, its own word
+  before it went): "until crumble is back". It starts when that one has reported from another boot. When it has not
+  after the 10 minutes a planned restart may take, the job fails and nothing is done; asked again, it is done, because by
+  then the other one's restart is a fault and a person decides. A master switched off on purpose is not waited for.
+  The control node knows what a job took down across its own restart (the job kept on its disk).
 - **Measured** (kiwi2, a node that opens a page by its name twice a second, each master down for 60 seconds): 2 failed tries
   and 5.7 seconds without the page before, 0 of 280 and 0 of 249 after. With the first master's DNS server silent without a
   word, a container's names took 3.5 seconds each for 20 seconds, then 0.2 seconds.

@@ -14,14 +14,15 @@ HOSTS = ["a", "b", "c"]
 # a stand-in for kiwi-server: says that it began, waits until the test lets it go, says that it ended
 SCRIPT = ("import os, sys, time\n"
           "tag = '-'.join([sys.argv[1]] + [x for x in sys.argv[3:] if x in %r])\n"
-          "if tag.split('-')[0] not in ('apply', 'plan', 'check', 'unlock') and not tag.startswith('status-'): sys.exit(0)\n"
+          "if tag.split('-')[0] not in ('apply', 'plan', 'check', 'unlock', 'power') and not tag.startswith('status-'): sys.exit(0)\n"
           "open(%r, 'a').write('start %%s\\n' %% tag)\n"
           "while not (os.path.exists(os.path.join(%r, tag)) or os.path.exists(os.path.join(%r, 'all'))): time.sleep(0.02)\n"
           "open(%r, 'a').write('end %%s\\n' %% tag)\n")
 
 
-@unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
-class TestJobQueue(WebBase):
+class QueueBase(WebBase):
+    """A control node whose jobs the test lets go one by one."""
+
     def setUp(self):
         super().setUp()
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
@@ -57,6 +58,10 @@ class TestJobQueue(WebBase):
 
     def ended(self, jid, state="ok"):
         self.assertEqual(eventually(lambda: self.state(jid), lambda s: s not in ("waiting", "running")), state)
+
+
+@unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
+class TestJobQueue(QueueBase):
 
     def test_a_persons_job_goes_before_the_control_nodes_own(self):
         first = self.c.start("apply", ["a"], user="admin")
@@ -187,6 +192,114 @@ class TestJobQueue(WebBase):
         self.assertEqual(json.loads(self.ask("/api/jobs")[1])["queue"], [])
         self.assertIsNone(json.loads(self.ask("/api/jobs/%s/log?offset=0" % jid)[1])["waits"])
         self.assertEqual(self.said(), ["apply-a"])
+
+
+@unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
+class TestMastersRestartInTurn(QueueBase):
+    """Two masters in use (a and b): a restart of one waits while the other is down on purpose and coming back. Never
+    both away at once (backlog 211, docs/design/jobs.md: the hold "the other master")."""
+
+    def setUp(self):
+        super().setUp()
+        self.c.fleet_info = lambda *a, **k: {"hosts": [{"name": n, "phase": "applied"} for n in HOSTS],
+                                             "masters": [{"name": "a"}, {"name": "b"}]}
+        self.c._boots.update(a="boot-1", b="boot-1", c="boot-1")
+        self.now = [1000000.0]
+        self.c.clock = lambda: self.now[0]
+
+    def restarted(self, name):
+        """The job that restarts `name` ran: the machine is down on purpose from now."""
+        jid = self.c.start("reboot", [name], user="admin")
+        eventually(self.said, lambda got: "power-" + name in got)
+        self.let("power-" + name)
+        self.ended(jid)
+        self.assertIn(name, [d["name"] for d in self.c.down()])
+        return jid
+
+    def held(self, jid, words):
+        j = eventually(lambda: self.c.job(jid), lambda j: j.get("waits"))
+        self.assertEqual((j["state"], j["waits"], j["position"]), ("waiting", words, 0))
+
+    def reports(self, c, name, boot):
+        c._boots[name] = boot
+        c._reported_at[name] = c.clock()
+        c._came_up(name, boot)
+
+    def test_the_second_ones_restart_waits_until_the_first_is_back(self):
+        self.restarted("a")
+        second = self.c.start("reboot", ["b"], user="pixel")
+        self.held(second, "until a is back")
+        self.assertEqual(json.loads(self.ask("/api/jobs")[1])["queue"][0]["waits"], "until a is back")
+        self.assertIn("Waiting: until a is back.", self.ask("/jobs/" + second)[1])
+        other = self.c.start("reboot", ["c"], user="admin")                 # any other machine: not held
+        self.began("power-a", "power-c")
+        self.let("power-c")
+        self.ended(other)
+        self.reports(self.c, "a", "boot-1")                                 # its last word before it went: not back yet
+        self.held(second, "until a is back")
+        self.reports(self.c, "a", "boot-2")                                 # from another boot: back
+        self.began("power-a", "power-c", "power-b")
+        self.let("power-b")
+        self.ended(second)
+
+    def test_both_asked_at_once_go_one_after_the_other(self):
+        jobs = {"a": self.c.start("reboot", ["a"], user="admin"), "b": self.c.start("reboot", ["b"], user="admin")}
+        first = eventually(self.said, lambda got: len(got) >= 1)[0].split("-")[1]
+        other = "b" if first == "a" else "a"
+        self.held(jobs[other], "until %s is back" % first)
+        self.let("power-" + first)
+        self.ended(jobs[first])
+        self.held(jobs[other], "until %s is back" % first)                  # its job ended, the machine is not back
+        self.assertEqual(self.said(), ["power-" + first])
+        self.reports(self.c, first, "boot-2")
+        self.began("power-" + first, "power-" + other)
+
+    def test_a_master_that_does_not_come_back_keeps_the_other_one_up(self):
+        from kiwiserver import watchdog
+        self.restarted("a")
+        second = self.c.start("reboot", ["b"], user="pixel")
+        self.held(second, "until a is back")
+        self.now[0] += watchdog.PLANNED_WAIT + 1                            # longer than a planned restart may take
+        self.ended(second, "failed")
+        self.assertIn("b is not restarted: a is not back from its restart after 10 minutes, and b carries the network alone. "
+                      "Asked again, it is done", self.c.log(second)[0])
+        self.assertEqual(self.said(), ["power-a"])                          # nothing was done on b
+        self.assertNotIn("b", [d["name"] for d in self.c.down()])
+        again = self.c.start("reboot", ["b"], user="pixel")                 # a person asks again: their decision now
+        self.began("power-a", "power-b")
+        self.let("power-b")
+        self.ended(again)
+
+    def test_a_master_switched_off_on_purpose_is_not_waited_for(self):
+        off = self.c.start("poweroff", ["a"], user="admin")
+        self.began("power-a")
+        self.let("power-a")
+        self.ended(off)
+        self.c.start("reboot", ["b"], user="admin")
+        self.began("power-a", "power-b")
+
+    def test_after_a_restart_of_the_control_node_it_still_waits(self):
+        """The control node restarted in the middle: what a kept job took down is down on purpose still."""
+        self.c.clock = __import__("time").time                              # (a kept job's end is read against the day's time)
+        first = self.restarted("a")
+        again = controlmod.Control(self.f.path, kiwi_cmd=self.c.kiwi, run_dir=os.path.join(self.tmp, "ram"))
+        again.fleet_info, again.look, again.QUEUE_TICK = self.c.fleet_info, lambda: None, 0.2
+        self.assertEqual([(d["name"], d["why"], d["by"]) for d in again.down()], [("a", "reboot", "admin")])
+        second = again.start("reboot", ["b"], user="pixel")
+        j = eventually(lambda: again.job(second), lambda j: j.get("waits"))
+        self.assertEqual((j["state"], j["waits"]), ("waiting", "until a is back"))
+        again.clock = lambda: __import__("time").time() + 61               # (its boot before is not known: a minute counts)
+        self.reports(again, "a", "boot-2")
+        self.began("power-a", "power-b")
+        self.assertTrue(again.job(first).get("back"))                       # ...and its job says when it was back
+        self.let("power-b")
+        eventually(lambda: again.job(second)["state"], lambda s: s == "ok")
+
+    def test_one_master_waits_for_nobody(self):
+        self.c.fleet_info = lambda *a, **k: {"hosts": [{"name": n, "phase": "applied"} for n in HOSTS], "masters": [{"name": "a"}]}
+        self.restarted("b")
+        self.c.start("reboot", ["a"], user="admin")
+        self.began("power-b", "power-a")
 
 
 if __name__ == "__main__":

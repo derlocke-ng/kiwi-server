@@ -2,8 +2,8 @@
 """Kiwi Server's pictures for a change of names (tests/drills/names-shots.sh puts them beside the control page's): the
 first area with the menu beside it, a machine's Settings at its disk unlock section, the network's disk unlock area,
 the settings for every machine with their sections, Find with "disk unlock" typed, Activity, the recovery plan, Help, the
-runbook's settings, the notifications' settings, disk unlock for every machine, adding a phone, a machine's menu, moving
-an app and a machine that is not installed yet.
+runbook's settings, the notifications' settings, disk unlock for every machine, adding a phone and moving
+an app.
 
     KIWI_SHOTS=FOLDER KIWI_SHOTS_SIZE=1280x860 [KIWI_SHOTS_DARK=1] tests/drills/app-preview.sh tests/drills/names-app-shots.py
 
@@ -113,26 +113,14 @@ def script(win):
     dialog = win.get_visible_dialog()
     if dialog is not None:
         dialog.force_close()
-    win.select_scope("quince")
-    win.host_stack.set_visible_child_name("overview")
-    yield from settled(900)
-    win.b_more.popup()
-    yield 600
-    yield from shot("13-machine-menu", win, win.b_more.get_popover())
-    win.b_more.popdown()
-    yield 300
     move = gui.MoveDialog(win, "papaya")
     move.part.set_selected(move.parts.index("cloud"))
     move.present(win)
     yield from settled(500)
     move.plan()
     yield from settled(3000)
-    yield from shot("14-move-app", win)
+    yield from shot("13-move-app", win)
     move.force_close()
-    win.select_scope("guava")
-    win.host_stack.set_visible_child_name("overview")
-    yield from settled(1500)
-    yield from shot("15-setup-steps", win)
 
 
 shots["script"] = script

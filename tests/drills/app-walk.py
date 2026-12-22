@@ -656,7 +656,7 @@ def script(win):
     found = {title for _kind, title, _where, _then in win.find_index()}
     # (a machine nobody has installed yet has no logins, snapshots or parts to move; Preview it has)
     for want in ("Preview %s" % node,) + (() if FRESH else ("Logins of %s…" % node, "Restore %s…" % node,
-                                                           "Move an app of %s…" % node)):
+                                                           "Move app from %s…" % node)):
         if want not in found:
             raise RuntimeError("Find does not know %r" % want)
     real_locked = win.locked

@@ -27,7 +27,7 @@ from kiwiserver import areas, form, recovery, ui  # noqa: E402
 OLD = (r"\bNBDE settings\b", r"(?<!\()\bNBDE\b(?!\))", r"\bDefaults\b", r"\b[Aa]utomated unlocking\b",
        r"\bauto-unlock", r"\bMachine gone\b", r"\bSwitch Tang server\b", r"\bswitch Tang server\b", r"\bOwn Tang\b",
        r"\b[Rr]emote unlock\b", r"\bInitramfs SSH\b", r"\bLeash \(", r"\bStore Tang servers\b",
-       r"\bUnlock window \(minutes\)", r"\bNetwork-Bound Disk Encryption\b", r"\bMove an app of\b", r"\bMake them\b",
+       r"\bUnlock window \(minutes\)", r"\bNetwork-Bound Disk Encryption\b", r"\bMove (?:an )?app of\b", r"\bMake them\b",
        r"\bBuild all media\b", r"\bDay to day\b")
 # the area that was Home: the word alone, as a place (not a "Home network" of a router's menu)
 HOME = r"(?<![\w/-])Home(?!\s+[Nn]etwork)(?![\w-])"

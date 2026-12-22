@@ -4363,7 +4363,7 @@ class MoveDialog(Adw.Dialog):
     would happen (the plan, and what stands in its way), then the move."""
 
     def __init__(self, win, host, gone=False):
-        super().__init__(title="Move app of %s" % host, content_width=620, content_height=560)
+        super().__init__(title="Move app from %s" % host, content_width=620, content_height=560)
         self.win, self.host = win, host
         mine = win.status.get(host) or {}
         self.parts = [p for p in mine.get("modules") or []]
@@ -6417,7 +6417,7 @@ class DeviceDialog(Area):
         # the form of a phone and of a computer with only its VPN (made here, shown by add_one's steps)
         self.form_kind = "phone"
         self.form = Adw.PreferencesGroup(title="Smartphone")
-        self.go = Gtk.Button(label="QR code", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER,
+        self.go = Gtk.Button(label="Make QR code", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER,
                              sensitive=False)
         self.go.connect("clicked", lambda *_: self.add())
         self.name = Adw.EntryRow(title="Name, like annas-phone")
@@ -6542,7 +6542,7 @@ class DeviceDialog(Area):
                                  "May manage the network, with the Kiwi Server app on it")
         self.touched = False
         self.set_manage(phone and addone.opens_admin(self.choices, self.picked_group()))
-        self.go.set_label("QR code" if phone else "Add device")
+        self.go.set_label("Make QR code" if phone else "Add device")
         self.go.set_sensitive(bool(self.clean()))
         self.note.set_visible(False)
         if self.form_page.get_parent() is None:
@@ -7630,10 +7630,10 @@ AREA_DRAWN, AREA_STILL = ("services", "backups"), ("controllers", "help")
 
 
 def whole_choice(row):
-    """An AdwComboRow whose picked choice is never cut (Adwaita's own label ends after 20 characters: "Every machine:
+    """An AdwComboRow whose picked choice is cut only where a narrow window has no room (Adwaita's own label ends after 20 characters: "Every machine:
     Automa…"). Its list keeps Adwaita's rows, with the mark at the one picked."""
     plain = Gtk.SignalListItemFactory()
-    plain.connect("setup", lambda _f, it: it.set_child(Gtk.Label(xalign=1)))
+    plain.connect("setup", lambda _f, it: it.set_child(Gtk.Label(xalign=1, ellipsize=Pango.EllipsizeMode.END, width_chars=9)))
     plain.connect("bind", lambda _f, it: it.get_child().set_label(it.get_item().get_string()))
     row.set_list_factory(row.get_factory())
     row.set_factory(plain)

@@ -1296,7 +1296,7 @@ onsubmit="return confirm('Switch over {{ l.part }} to {{ l.ready_on }} now? It s
 <label for="mv_part">App</label><select id="mv_part" name="part">{% for p in m.modules %}<option value="{{ p }}">{{ ptitle(p) }}</option>{% endfor %}</select>
 <label for="mv_to">Target machine</label><select id="mv_to" name="to">{% for t in targets %}<option value="{{ t }}">{{ t }}</option>{% endfor %}</select>
 <label class="check"><input type="checkbox" name="gone" value="1"><span>{{ m.name }} is lost
-<span class="muted small">(the app comes from its newest snapshot; what came after that snapshot is lost)</span></span></label>
+<span class="muted small">(the app comes from its last backup; later changes are lost)</span></span></label>
 <div class="actions"><button>Preview move</button></div></form>{% endif %}{% endif %}
 {% endif %}{% if tab == "history" and not ui_body %}
 <p class="muted">What was done to {{ m.name }} and what it did, newest first: from the control page, the Kiwi Server app or a terminal,
@@ -1314,7 +1314,7 @@ and what {{ m.name }} itself remembers of the last 30 days.</p>
 {% if b and b.copies %}<small>Repositories: {% for c in b.copies %}{{ c.server }}{{ ", " if not loop.last }}{% endfor %}</small>{% endif %}</span>
 <span class="ra"><form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="save"><input type="hidden" name="host" value="{{ m.name }}"><button>Back up now</button></form>
 <a class="btn" href="/backups/{{ m.name }}">Restore…</a></span></div>{% endif %}
-{% if m.facts.backup_store %}<div class="row"><span class="rt">Repositories: {% for r in m.facts.backup_store.repos %}{{ r.client }} ({{ r.snapshots }} snapshots){{ ", " if not loop.last }}{% endfor %}
+{% if m.facts.backup_store %}<div class="row"><span class="rt">Repositories: {% for r in m.facts.backup_store.repos %}{{ r.client }} ({{ r.snapshots }} backups){{ ", " if not loop.last }}{% endfor %}
 <small>{{ size(m.facts.backup_store.free_kib) }} free</small></span></div>{% endif %}</div>{% endif %}
 {% if "backup" not in m.modules %}<p class="muted">Nothing on {{ m.name }} is backed up. A machine with your data should have the <em>backup</em> app (Settings).</p>{% endif %}
 <p class="muted small">Every machine's backups, and the network backup: <a href="/backups">Backups</a>.</p>
@@ -1448,7 +1448,7 @@ its Data disks now. Apply mounts it.<form class="inline" method="post" action="/
 {% endblock %}""",
 
     "move.html": """{% extends "base.html" %}{% set bar = {"title": "Move " ~ ptitle(plan.part), "back": "/hosts/" ~ src ~ "?tab=services#move", "to": src} %}{% block main %}
-<p class="muted">From {{ src }}{% if gone %} (lost: from its newest snapshot){% endif %} to {{ dst }}{% if plan.name %}. It stays <b>{{ plan.name }}</b>{% endif %}.</p>
+<p class="muted">From {{ src }}{% if gone %} (lost: from its last backup){% endif %} to {{ dst }}{% if plan.name %}. It stays <b>{{ plan.name }}</b>{% endif %}.</p>
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 {% if plan.stops %}<div class="banner warn">It cannot be done as things are.</div>
 <ul>{% for x in plan.stops %}<li>{{ x }}</li>{% endfor %}</ul>
@@ -1547,17 +1547,17 @@ passwords), every night, and the <strong>network backup</strong>: the network's 
 {% else %}not backed up{% endif %}</small>
 {% if b and b.copies %}<small>Repositories: {% for c in b.copies %}{{ c.server }}{{ ", " if not loop.last }}{% endfor %}</small>{% endif %}
 {% if "backup" not in m.modules %}<small>Nothing on this machine is backed up. Machines with your data should have the <em>backup</em> app.</small>{% endif %}
-{% if m.facts.backup_store %}<small>Repositories: {% for r in m.facts.backup_store.repos %}{{ r.client }} ({{ r.snapshots }} snapshots){{ ", " if not loop.last }}{% endfor %}
+{% if m.facts.backup_store %}<small>Repositories: {% for r in m.facts.backup_store.repos %}{{ r.client }} ({{ r.snapshots }} backups){{ ", " if not loop.last }}{% endfor %}
 · {{ size(m.facts.backup_store.free_kib) }} free</small>{% endif %}</span>
 {% if "backup" in m.modules or m.facts.backup_store %}<span class="ra">{% if "backup" in m.modules %}<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="save">
 <input type="hidden" name="host" value="{{ m.name }}"><button>Back up now</button></form>
 <a class="btn" href="/backups/{{ m.name }}">Restore…</a>{% endif %}
-{% if m.facts.backup_store %}<form class="inline" method="post" action="/run" onsubmit="return confirm('Remove the old snapshots on {{ m.name }}? It keeps what its retention policy says.')">{{ tok }}
+{% if m.facts.backup_store %}<form class="inline" method="post" action="/run" onsubmit="return confirm('Remove the old backups on {{ m.name }}? It keeps what its retention policy says.')">{{ tok }}
 <input type="hidden" name="action" value="prune"><input type="hidden" name="host" value="{{ m.name }}"><button>Prune now</button></form>{% endif %}</span>{% endif %}
 {% if b and b.held %}<div class="full"><p class="banner warn">Rebuilt: its backups wait. {{ b.held }}</p>
-<p class="muted small">"Restore…" fetches its data from its snapshots; "Back up without restoring" keeps what it has now and
-backs that up instead (the old snapshots stay until the retention policy prunes them).</p>
-<form class="inline" method="post" action="/run" onsubmit="return confirm('Back up {{ m.name }} without restoring? It keeps what it has now and backs that up; the old snapshots stay until pruned.')">{{ tok }}
+<p class="muted small">"Restore…" fetches its data from its backups; "Back up without restoring" keeps what it has now and
+backs that up instead (the old backups stay until the retention policy prunes them).</p>
+<form class="inline" method="post" action="/run" onsubmit="return confirm('Back up {{ m.name }} without restoring? It keeps what it has now and backs that up; the old backups stay until pruned.')">{{ tok }}
 <input type="hidden" name="action" value="start-new"><input type="hidden" name="host" value="{{ m.name }}"><button>Back up without restoring</button></form></div>{% endif %}
 </div>{% endfor %}</div>{% else %}<p class="muted">No machines yet.</p>{% endif %}
 <h2>Network backup</h2>
@@ -1578,7 +1578,7 @@ control node offers <em>Restore network…</em> on its first page; on a controll
 
     "snapshots.html": """{% extends "base.html" %}{% set bar = {"title": "Restore on " + host, "back": "/backups", "to": "Backups"} %}{% block main %}
 <p class="muted">Each app of the machine is backed up by itself, every night. Restoring one puts it as it was at that
-snapshot: <strong>what it has now is replaced.</strong> The app stops for a moment.</p>
+time: <strong>what it has now is replaced.</strong> The app stops for a moment.</p>
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 {% if snaps %}{% if snaps.missed %}<div class="card"><p><span class="dot warn"></span>Nothing found on {{ snaps.missed|join(", ") }}.
 <span class="muted">It is unreachable, or it holds no repository of this machine.</span></p></div>{% endif %}
@@ -1589,9 +1589,9 @@ snapshot: <strong>what it has now is replaced.</strong> The app stops for a mome
 <input type="hidden" name="action" value="restore"><input type="hidden" name="host" value="{{ host }}">
 <input type="hidden" name="module" value="{{ part }}"><input type="hidden" name="at" value="{{ at }}">
 <button>Restore</button></form></div>{% endfor %}</div>
-{% else %}<p class="muted">No snapshots yet. The first backup runs in the night, or with "Back up now" on the Backups page.</p>{% endfor %}
-{% if snaps.parts %}<h2>Restore all</h2><div class="list"><div class="row"><span class="rt">Every app of {{ host }} restored to its newest snapshot.</span>
-<form class="ra" method="post" action="/run" onsubmit="return confirm('Restore everything on {{ host }} to the newest snapshot? What it has now is replaced.')">{{ tok }}
+{% else %}<p class="muted">No backups yet. The first backup runs in the night, or with "Back up now" on the Backups page.</p>{% endfor %}
+{% if snaps.parts %}<h2>Restore all</h2><div class="list"><div class="row"><span class="rt">Every app of {{ host }} restored from its newest backup.</span>
+<form class="ra" method="post" action="/run" onsubmit="return confirm('Restore everything on {{ host }} from its newest backups? What it has now is replaced.')">{{ tok }}
 <input type="hidden" name="action" value="restore"><input type="hidden" name="host" value="{{ host }}">
 <button>Restore all</button></form></div></div>{% endif %}{% endif %}
 {% endblock %}""",
@@ -2108,7 +2108,7 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 {% elif r.why == "own" %} <span class="badge plain">kept: its own user</span>{{ info("Not made by the accounts, only the same name: it may be someone else. Tick it if it is them.") }}
 {% elif r.why == "orgs" %} <span class="badge warn">kept: owns organisations</span>{{ info("Erasing them in Forgejo deletes the organisations they own alone, with all their repositories. Hand them over to someone else in Forgejo first, or tick it to delete them too.") }}{% endif %}{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 <div class="card"><p>It deletes what the ticked apps keep of {{ name }}, and the account. This cannot be undone.</p>
-<p>{% if backups.text %}The snapshots keep it until the retention policy prunes them: {{ backups.text }} (the backup settings).{% else %}No backup holds it.{% endif %}
+<p>{% if backups.text %}The backups keep it until the retention policy prunes them: {{ backups.text }} (the backup settings).{% else %}No backup holds it.{% endif %}
 The audit log keeps the account's name and what was done.</p>
 {% if failing %}<p class="bad">{{ failing|join(", ") }}: unreachable. The account stays until they answer: erase again then.</p>{% endif %}
 {% if anything %}<button class="primary">Erase {{ name }}</button>{% endif %}</div></form>{% endif %}
@@ -3247,6 +3247,7 @@ def make_app(control: Control):
                         "locked": bool((s or {}).get("locked")), "stage": (s or {}).get("stage") or "",
                         "waiting": h["name"] in waits,
                         "keep_ready": h.get("keep_ready") or {}, "applied": h.get("applied") or 0,
+                        "offsite": h.get("offsite"),    # a backup server's copy at another place: {place, time}
                         "ai": h.get("ai"),      # its local AI: engine, ai.model, whether it has Studio's key (backlog 41)
                         # what its stop does to its parts (policy.py): one sentence, and one per part
                         "stops": h.get("stops") or "", "parts_table": h.get("parts_table") or [],
@@ -8316,7 +8317,7 @@ def make_app(control: Control):
             if not m.get("role"):
                 continue                    # a look at a machine the fleet file no longer names
             listed = {k: m.get(k) for k in ("role", "standby_of", "hostname", "modules", "phase", "site", "reported", "vpn_ip", "applied",
-                                            "wol", "engine", "luks_kept", "provider", "ai")}
+                                            "wol", "engine", "luks_kept", "provider", "ai", "offsite")}
             listed["netboot"] = reinstalls.get(m["name"])
             x = uimod.machine(m["name"], listed, said.get(m["name"]), changed=changed, last_seen=m.get("seen") or 0, locked=locked)
             x["firmware"], x["page"], x["waiting"], x["moving"] = m.get("firmware"), m, bool(m.get("waiting")), m.get("moving")

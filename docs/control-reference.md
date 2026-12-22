@@ -22,7 +22,7 @@ Tang server …); a service is one web address of an app. The control page has t
 | **Accounts** | with the accounts app: sign-up requests to accept or deny, invite codes, the accounts and their reset links, which services use them for single sign-on; XMPP's sign-up page too; [erase a person everywhere](#erase-a-person-everywhere) |
 | **Access rules** | each VPN group, LAN group and linked network with its current access, opening to a switch per machine and service; the onion services; a new group; one *Save* for all of it |
 | **Linked networks** | how to link one (this network's link file, theirs pasted or opened from its file; *Link network* then says what happened, with the master's *Apply* when it waits for one), then each linked network (another Kiwi network linked to this one): its access here, its Allowed IPs, exit both ways and its CA certificate; one *Save*, which then names the machines that take the change with their next apply, each with its *Apply* (the master, and the machines something is shared of, when they wait for one). A linked network whose link file brought no CA says so beside *CA certificate*, with *Their link file…*: taking their link file again brings it. Linking another network of yours from its fleet file is Kiwi Server's: that file holds the other network's secrets, which have no place on this control node |
-| **Backups** | when each machine was last backed up and to which repository; *Restore* an app of a machine from a snapshot; *Download network backup*, or *Back up the network now* to the machines. A machine's *Backups* tab has its own, and *Warm standby*: move an app, switch over |
+| **Backups** | when each machine was last backed up and to which repository; *Restore* an app of a machine from a backup; *Download network backup*, or *Back up the network now* to the machines. The backup servers: whose backups each keeps, *Prune now*, and its *Offsite copy* (*Set up…*). A machine's *Backups* tab has its own backups, what a backup server stores for the others, *Move app* and *Warm standby* |
 | **Controllers** | the controllers; *Add controller* makes a controller invite, a link for a new one |
 | **Audit log**, **Help** | the record of what was done by whom; how do I…, and the glossary |
 | **The status page** | for everyone on the network, without a login, at `https://status.<host>`: every service with what it is for and its state, the game servers, how to get an account |
@@ -680,7 +680,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/scim/token` | the SCIM API's tenant URL and its token's state: `{url, made}`, `made` being `{made, by}` or `null`. Never the token |
 | `POST /api/scim/token` | a new SCIM token: `{token, url}`, shown once; only its hash is kept. It replaces the token before; it opens `/scim/v2` and nothing else. In the audit log. `DELETE /api/scim/token` withdraws it (`{dropped}`). [SCIM](accounts.md#from-entra-id-or-okta-scim) |
 | `GET /api/hosts/{name}/logins` | a machine's logins with their passwords (`label`, `module`, `address`, `user`, `password`, `note`), never cached; the audit log says which controller was shown them |
-| `GET /api/hosts/{name}/snapshots` | the snapshots of a machine's backups, as *Restore* shows them: `{host, parts, missed}`, with `parts` as `{part: [[time, [backup machines]]]}`, newest first, and `missed` the backup servers that did not answer. It asks the backup servers, so it takes a moment. An app is restored to one of these snapshots by `POST /api/jobs` `{action: restore, hosts: [name], module, at}` |
+| `GET /api/hosts/{name}/snapshots` | a machine's backups, as *Restore* shows them: `{host, parts, missed}`, with `parts` as `{part: [[time, [backup machines]]]}`, newest first, and `missed` the backup servers that did not answer. It asks the backup servers, so it takes a moment. An app is restored to one of these times by `POST /api/jobs` `{action: restore, hosts: [name], module, at}` |
 | `GET /api/hosts/{name}/move` | *Warm standby* on a machine's Services tab: `{parts, targets, standby}`. `parts`: the machine's apps; `targets`: the machines an app can move to (set up, of its kind; none while the machine itself is not set up); `standby`: its apps that have a warm standby on another machine, each with `part`, `ready_on` and `age` (the age of its replica in seconds, `null` while there is none). Only these rows are in the answer: `/api/machines` stays small |
 | `GET /api/hosts/{name}/move?part=P&to=M` | the preview of a move, as the Move page shows it, with nothing done: `{part, name, steps, notes, stops, targets, standby}`; `name` is the name the app keeps. `stops` not empty: it cannot be done as things are, and says why. `&gone=1`: the machine is lost, the app comes from its newest backup. The move itself: `POST /api/jobs` `{action: move or move-gone, hosts: [name, to], module: part}`; the switchover to its warm standby: `{action: switch, hosts: [name], module: part}` |
 | `GET` any place of the page, with `Accept: application/json` (or `?format=json`) | the place the page draws there, as data (`kiwiserver.ui`'s schema): `{place, said, here}`, with what is Kiwi Server's alone left out. Every area: `/`, `/machines`, `/services`, `/devices`, `/accounts`, `/access`, `/federation`, `/backups`, `/recovery`, `/unlock`, `/controllers`, `/controllers/lost`, `/activity`, `/settings`, `/hosts/{name}` (`?tab=`), `/hosts/{name}/settings`, `/modules`, `/help`, with their queries. A `slot` part names in `data` the API with what the page fills it from. 406 for a page that is no place |
@@ -884,8 +884,8 @@ asks to be erased (GDPR Art. 17).
      first, or tick it to delete them too. When the organisations change after
      the list, the tick no longer counts and the user is kept.
 3. Below the list the page says what goes, that it cannot be undone, and how long
-   the backups keep it: as long as the backup servers keep snapshots (*Months to
-   keep*, six by default). Old snapshots go when [`kiwi-server prune`](backups-reference.md#pruning)
+   the backups keep it: as long as the backup servers keep them (*Months to
+   keep*, six by default). Old backups go when [`kiwi-server prune`](backups-reference.md#pruning)
    runs.
 4. *Erase* runs a job. Each ticked app deletes what it keeps, then the account
    goes. When an app fails or does not answer, the account stays and the job says
@@ -1216,7 +1216,7 @@ stopped cleanly (an idle game server) is not down. What it did is in the machine
 for an hour, in its notes on the page and in `status`. `disk-full` with `do: prune-images, at: 90`:
 when the disk of its container images is 90 % full or more, container images that no container
 uses and that are a day old are removed, once an hour at most; still full after that, it is left
-to a person. Old backup snapshots are not: a machine cannot delete its backups
+to a person. Old backups are not: a machine cannot delete its backups
 (`kiwi-server prune` does, from where the secret store is).
 
 `update-failed` with `do: roll-back` is for Fedora CoreOS and uCore, which keep the OS image they ran before. When

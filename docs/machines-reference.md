@@ -932,8 +932,8 @@ agent 39 or later does it with one master as with two.
 With Auto-connect on, the machine agent runs a second service, `kiwi-client-watch`, as root. It
 looks at once when NetworkManager reports a change (another Wi-Fi, a cable, a resume from
 sleep) and when the kill switch reports one (another mode, a gateway it no longer trusts), and
-every 15 seconds otherwise. With two masters it also reads, every 3 seconds, how many bytes
-went out through the master in use and how many came back. With Auto-connect off, this service
+every 15 seconds otherwise (every 20 seconds on a LAN it checked). With two masters it also
+sends, every 2 seconds, an ICMP echo to the master in use. With Auto-connect off, this service
 does not run, and the machine agent looks once a minute, with its report.
 
 - **The kill switch's mode.** In `full` and `network` the agent keeps the masters' connections
@@ -943,11 +943,10 @@ does not run, and the machine agent looks once a minute, with its report.
   connection they protect in `own` is never touched. Without kiwi-killswitch, the desktop stays
   as it was added: everything through the VPN, or only the network.
 - **The exit.** The exit is the master that the desktop's Internet traffic leaves through: the
-  one its VPN group names, else the network's first master. With two masters, when traffic goes
-  out through it and nothing comes back, the agent asks that master's DNS server through its
-  connection. After 15 seconds without an answer, the other master gets the default route if it
-  answers. The first one gets it back as soon as it answers again; the agent asks it every 30
-  seconds.
+  one its VPN group names, else the network's first master. With two masters, the agent sends an
+  ICMP echo to that master's own VPN address, through its VPN connection, every 2 seconds. After
+  three echoes in a row without an answer, the other master gets the default route if it answers
+  one. The first one gets it back when it answers again; the agent asks it every 30 seconds.
 - **The DNS server for every name.** With split tunnel, and on the network's own LAN, no master
   carries the Internet, and every name is asked at one master's DNS server (`prefer` in the kill
   switch's file). With two masters, when that master does not answer, the agent moves the names
@@ -960,7 +959,13 @@ does not run, and the machine agent looks once a minute, with its report.
   writes the same file, says so in its journal and on the desktop's page (*Kill switch*: too
   old), and treats no LAN as the network's own. The kill switch keeps the mode a person picked
   for as long as the file exists, so the agent replaces the file and never removes it while the
-  desktop has a place on the VPN.
+  desktop has a place on the VPN. With every report and every look, the agent compares the file
+  itself with what it should be, and writes it again when it differs, when others may write it,
+  or when a symbolic link is in its place.
+- **A VPN connection that is gone.** The agent keeps what makes its VPN connections from its
+  last profile in `/var/lib/kiwi-client/vpn.profile`, readable by root only. When NetworkManager
+  no longer has one of them, the agent makes it again at its next look, without the control
+  node.
 - **What the desktop's page says.** The agent's report names what is wrong with the kill
   switch, and the Devices area and the desktop's page show it: *Kill switch missing* on a managed
   desktop without kiwi-killswitch (its Internet traffic does not go through the VPN then),
@@ -987,9 +992,13 @@ does not run, and the machine agent looks once a minute, with its report.
   gateway; until then a master carries it. An address and a MAC address can be copied by any
   LAN; the certificate cannot. A new activation of the network card (a cable, another Wi-Fi, a
   resume), a lost link, a restart of NetworkManager and a new boot all end the record, and the
-  agent checks again. While the record stands, the agent repeats the check every 60 seconds;
-  when the check fails twice in a row, the record ends and a master carries the Internet. The
-  record is kept in RAM only, and it leaves the kill switch's file when the watch starts and
+  agent checks again. NetworkManager keeps an activation when a cable is out for a few seconds,
+  which is time enough to plug the desktop into another LAN; the count of lost links ends the
+  record then. While the record stands, the agent repeats the check every 20 seconds: when the
+  LAN is swapped behind a switch, the network card keeps its link, and only the certificate
+  tells the two LANs apart. The record ends when nothing answers twice in a row, and at once
+  when something answers without a certificate of the network's CA for that name; a master
+  carries the Internet then. The record is kept in RAM only, and it leaves the kill switch's file when the watch starts and
   when it stops. A gateway whose LAN has
   neither is never treated as the network's own LAN: the VPN is used there too.
 

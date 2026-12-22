@@ -245,9 +245,38 @@ switch's version no longer holds:
 - **`link_losses` in the agent's record.** `verified` carries the sum of `carrier_down_count` of
   the network card and of the cards directly under it (`lower_*`), a JSON number. The agent reads
   it before it checks the certificate and writes that value. It is part of what the agent keeps
-  of its check, so a lost link makes the agent check again.
-- **The check is repeated** every 60 seconds while the record stands. When it fails twice in a
-  row, the agent drops the record.
+  of its check, so a lost link makes the agent check again. Why: NetworkManager keeps an
+  activation when a cable is out for a few seconds, so a check of one LAN still counted after
+  the desktop was plugged into another (kiwi-killswitch 0.4.5's changelog).
+- **The check is repeated** while the record stands (every 60 seconds in agent 41, every 20
+  seconds since agent 43, below). Why: a LAN swapped behind a switch leaves the card's link up,
+  and the other router can have the gateway's address and MAC address. Only the certificate
+  tells the two apart.
+
+### The kill switch's drills (22 December 2026)
+
+Machine agent 43, after kiwi-killswitch's own drills against agent 39:
+
+- **The kill switch's file is compared itself.** The agent compared what it wanted with a
+  checksum it kept of its last write, and only looked whether the file was empty. Another valid
+  file in its place, and a symbolic link, stayed. Now `ks_put` compares the file (content, owner,
+  mode) with every report and every whole look, removes a link, and writes the file by a rename.
+- **A VPN connection that NetworkManager lost** was made again only with a profile, which the
+  agent fetches through the VPN. The agent keeps the profile's lines that make the connections
+  (`vpn.profile` in its state folder, mode 0600: the same WireGuard keys NetworkManager keeps in
+  its connection files) and makes a missing connection again at the next look (`conns_again`).
+  A master that is named is made again at the address it last had when its name has none.
+- **A master that is gone without a word.** The tunnels' byte counters took 30 seconds and more.
+  Now `pick` sends an ICMP echo to the master's own VPN address (`master … ADDRESS` in the
+  profile, the fifth field) through its connection with every look, 2 seconds apart, counted
+  from when the look before began. Three in a row without an answer, and the other master takes
+  over if it answers one. Only an echo counts: a check that falls back to TCP takes a refusal
+  for an answer. A master that answers no echo is asked at a whole look whether it stops in a
+  moment (`_kiwi-leaving`), and then left at once.
+- **The check of a LAN is repeated every 20 seconds** while its record stands, and the watch's
+  whole look comes every 20 seconds then. `gw_answers` tells three results apart: the network's
+  certificate, no answer at all (the record ends the second time in a row), and an answer
+  without the network's certificate (the record ends at once).
 
 ### The exit per group (8 December 2026)
 

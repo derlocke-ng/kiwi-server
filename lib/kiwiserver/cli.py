@@ -5996,7 +5996,7 @@ def cmd_serve(args):
 
 
 ACCOUNT_PAGE_OPS = ("invite", "invites", "revoke", "requests", "accept", "deny")
-ACCOUNT_OPS = ("create", "link", "list", "delete", "jabber", "desktop", "member", "members",
+ACCOUNT_OPS = ("create", "link", "list", "delete", "jabber", "desktop", "member", "members", "role",
                # (the SCIM API's, scim.py: accounts module 1.4.1)
                "update", "disable", "enable", "groups", "group")
 # the services that can sign people in with the network's accounts, and where Forgejo & co. come back to
@@ -6120,6 +6120,9 @@ def cmd_accounts(args):
             extra = ["--uses", str(args.uses), "--days", str(args.days), "--note", args.note or ""]
         cmd = "sudo podman exec %s-signup kiwi-server signup %s --state /state" % (
             prefix, " ".join(shlex.quote(x) for x in [what] + rest[:1] + extra))
+    elif what == "role":
+        print(json.dumps(accounts_role(h, args.ssh, rest)))
+        return
     elif what in ACCOUNT_OPS:
         name = {"link": "reset"}.get(what, what)
         # (group GROUP add|remove takes up to a hundred names at once; create four words (--no-link, SCIM's); the others
@@ -6131,6 +6134,30 @@ def cmd_accounts(args):
         raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export")))
     out = remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip()
     print(out)
+
+
+def accounts_role(h, ssh, rest):
+    """`accounts NETWORK role NAME admin|operator|viewer|none`: the account into that role's group (may.GROUPS), then out
+    of the others. In this order: cut off in the middle it has the higher role still, and the same again ends it."""
+    from . import may
+    want = rest[1] if len(rest) == 2 else ""
+    if want not in may.ROLES + ("none",):
+        raise KiwiError("accounts NETWORK role NAME admin|operator|viewer|none")
+    groups = sorted(may.GROUPS, key=lambda g: (may.GROUPS[g] != want, g))
+    script = ["S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1)"]
+    script += ['sudo sh "$S" member %s %s %s || exit 1' % (g, shlex.quote(rest[0]), "on" if may.GROUPS[g] == want else "off") for g in groups]
+    out = remote.run(remote.reach(h, ssh), "\n".join(script)).decode(errors="replace")
+    has = set()
+    for line in out.splitlines():
+        try:
+            got = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(got, dict) and got.get("member") == "on":
+            has.add(got.get("group"))
+    if has != {g for g in groups if may.GROUPS[g] == want}:
+        raise KiwiError("%s is in %s now: the accounts did not take the change" % (rest[0], ", ".join(sorted(has)) or "none of the groups"))
+    return {"name": rest[0], "role": want, "groups": sorted(has)}
 
 
 IMPORT_MOST = 150             # (one run of about 5 s each: within the control node's 15 minutes)

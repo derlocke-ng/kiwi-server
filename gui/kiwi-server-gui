@@ -3602,7 +3602,7 @@ class AccountsDialog(Area):
             "account-new": lambda _r, typed: self.create(typed.get("name", "")), "account-link": self.reset_link,
             "account-delete": lambda name: self.act(["delete", name], "%s deleted" % name),
             "account-erase": lambda name, typed=None: self.erase(name or (typed or dict()).get("name", "")),
-            "account-group": self.right, "sso": self.single_sign_on, "accounts": self.sub,
+            "account-group": self.right, "account-role": self.role, "sso": self.single_sign_on, "accounts": self.sub,
             "scim-make": lambda _r, *_t: self.scim("new"), "scim-drop": lambda _r, *_t: self.scim("withdraw"),
             "account-import": lambda _r, typed: self.import_csv((typed or {}).get("csv", ""))}
         col = Column()
@@ -3750,6 +3750,12 @@ class AccountsDialog(Area):
         else:
             self.act(["member", "admins", name, state], "%s %s" % (name, "is an admin from the next login" if on else
                                                                    "is no admin from the next login (Immich keeps it: revoke it there)"))
+
+    def role(self, rest):
+        """The role on the control page: admin, operator, viewer or none."""
+        role, _c, name = rest.partition(":")
+        self.act(["role", name, role], "%s %s" % (name, "has no role any more" if role == "none" else "is %s %s now" % (
+            "a" if role == "viewer" else "an", role)))
 
     def single_sign_on(self, rest):
         module, _c, host = rest.partition(":")
@@ -11358,6 +11364,7 @@ class Window(Adw.ApplicationWindow):
             "desk-media": lambda: self.desk_now() == host and self.desk_media(), "desk-save": lambda: self.desk_save(host),
             "add-admin": lambda: self.select_scope(":accounts"),
             "account-group": lambda: self.area_do("accounts", lambda a: a.right(rest)),
+            "account-role": lambda: self.area_do("accounts", lambda a: a.role(rest)),
             "password-emergency": lambda: (self.spawn(["control", "admins", path, "--emergency", rest],
                                                       "Network password: %s…" % ("emergency only" if rest == "on" else "daily login")),
                                            setattr(self, "_controllers_asked", False)),

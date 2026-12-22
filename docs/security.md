@@ -44,7 +44,8 @@ or the accounts are down, and each use is in the audit log.
 
 ## What each role may do
 
-An account's group at the accounts gives its role. Each role can do all that the one before it can.
+An account's group at the accounts gives its role. Set it under **Accounts**, the ⋮ of the person: **Make admin…**, **Make operator**,
+**Make viewer** or **Take role away**. Each role can do all that the one before it can.
 
 | | Viewer (`viewers`) | Operator (`operators`) | Admin (`admins`) |
 |---|---|---|---|

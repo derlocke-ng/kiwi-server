@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import WebBase, _have_web, have, serve_app  # noqa: E402
-from kiwiserver import clientagent, control as controlmod, machineagent, may, store as storemod, ui, util  # noqa: E402
+from kiwiserver import cli, clientagent, control as controlmod, machineagent, may, store as storemod, ui, util  # noqa: E402
 
 JOB = "20261222-101010-abcdef"          # a job's id, as Control.start makes it
 MADE_UP = {"jid": JOB, "rest:path": "Users", "mac": "aa-bb-cc-dd-ee-ff", "kind": "role"}
@@ -1191,6 +1191,58 @@ class WhoHasWhichRoleTest(WebBase):
         with mock.patch.object(self.c, "accounts", lambda *argv, user="admin": asked.append(argv) or {}):
             self.assertEqual(self.get("/api/accounts", token, "POST", {"op": "viewers", "name": "vik"})[0], 200)
         self.assertEqual(asked[-1], ("member", "viewers", "vik", "on"))
+        with mock.patch.object(self.c, "accounts", lambda *argv, user="admin": asked.append(argv) or {}):
+            self.assertEqual(self.get("/api/accounts", token, "POST", {"op": "role", "name": "Vik", "note": "operator"})[0], 200)
+        self.assertEqual(asked[-1], ("role", "vik", "operator"))
+
+    def test_the_menu_offers_the_other_roles(self):
+        do = lambda **p: [(e["do"], bool(e.get("ask"))) for e in ui.role_menu(dict({"name": "vik"}, **p))]                # noqa: E731
+        self.assertEqual(do(role="viewer"), [("account-role:admin:vik", True), ("account-role:operator:vik", False),
+                                             ("account-role:none:vik", False)])
+        self.assertEqual(do(), [("account-role:admin:vik", True), ("account-role:operator:vik", False), ("account-role:viewer:vik", False)])
+        self.assertEqual(do(role="admin"), [("account-role:operator:vik", True), ("account-role:viewer:vik", True), ("account-role:none:vik", True)])
+        raw = [{"name": ["vik"], "memberof": ["viewers@id.x", "operators@id.x", "games@id.x"]}, {"name": ["bo"], "memberof": []}]
+        self.assertEqual([(p["name"], p["role"]) for p in ui.account_people(raw)], [("bo", ""), ("vik", "operator")])
+
+    def test_a_role_goes_into_its_group_first(self):
+        """The command: the new role's group, then out of the others; what the accounts say after it is what counts."""
+        from kiwiserver import remote
+        for want, on in (("admin", "admins"), ("operator", "operators"), ("viewer", "viewers"), ("none", None)):
+            ran = []
+
+            def run(_target, script, **_kw):
+                words = [line.split()[-7:-3] for line in script.splitlines() if " member " in line]        # noqa: B023
+                ran.extend(tuple(w[1:]) for w in words)                                                    # noqa: B023
+                return "".join('{"name": "%s", "group": "%s", "member": "%s"}\n' % (n, g, o) for _m, g, n, o in words).encode()
+            with mock.patch.object(remote, "run", run), mock.patch.object(remote, "reach", lambda h, ssh: "x"):
+                got = cli.accounts_role(None, None, ["olga", want])
+            self.assertEqual((got["role"], got["groups"], len(ran)), (want, [on] if on else [], 3))
+            if on:
+                self.assertEqual(ran[0], (on, "olga", "on"))
+            self.assertEqual([o for _g, _n, o in ran], (["on"] if on else ["off"]) + ["off", "off"])
+        with mock.patch.object(remote, "run", lambda *a, **kw: b'{"group": "admins", "member": "on"}'), \
+                mock.patch.object(remote, "reach", lambda h, ssh: "x"), self.assertRaisesRegex(cli.KiwiError, "did not take"):
+            cli.accounts_role(None, None, ["olga", "viewer"])
+        for wrong in (["olga"], ["olga", "boss"], []):
+            with self.assertRaises(cli.KiwiError):
+                cli.accounts_role(None, None, wrong)
+
+    def test_a_role_set_here_counts_at_once(self):
+        """An admin made an operator: the login goes on as an operator's, it does not end in between; none: it ends."""
+        self.read(people(anna=["admins"], olga=["admins"]))
+        ended = []
+        answers = {"operator": ["operators"], "none": []}
+
+        def run(argv, **_kw):
+            return mock.Mock(returncode=0, stderr="", stdout=json.dumps({"name": "olga", "role": argv[-1], "groups": answers[argv[-1]]}))
+        with mock.patch.object(controlmod.subprocess, "run", run), \
+                mock.patch.object(self.c, "sessions_end", lambda name, why: ended.append(name)):
+            self.c.accounts("role", "olga", "operator")
+            self.assertEqual((self.c.account_role("olga"), ended), ("operator", []))
+            self.c.accounts("role", "olga", "none")
+            self.assertEqual((self.c.account_role("olga"), "olga" in ended), ("", True))
+        self.assertEqual(self.c.account_role("anna"), "admin")
+        self.assertEqual([a["name"] for a in self.c.audit_tail(5) if a["what"] == "accounts: role"][:2], ["olga none", "olga operator"])
 
 
 if __name__ == "__main__":

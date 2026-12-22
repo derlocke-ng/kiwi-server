@@ -7327,6 +7327,9 @@ def make_app(control: Control):
         if what == "admins":                        # the network's admins: Forgejo, Nextcloud, Immich
             control.accounts("member", "admins", name.strip().lower(), "off" if note.strip() == "off" else "on", user=u)
             return {}
+        if what == "role":                          # the role on the control page (may.py): one, or none
+            control.accounts("role", name.strip().lower(), note.strip(), user=u)
+            return {}
         if what == "computers":                     # who logs in to the network's managed computers
             control.accounts("desktop", name.strip().lower(), "off" if note.strip() == "off" else "on", user=u)
             return {}
@@ -7388,7 +7391,7 @@ def make_app(control: Control):
     @app.post("/api/accounts")
     async def api_accounts_do(request: Request):
         """{op, name, hint, note, uses, days} -> {done, shown}: the Accounts page's buttons (invite, accept,
-        deny, revoke, create, link, delete, admins, games, connect; jabber-invite, jabber-accept …).
+        deny, revoke, create, link, delete, role (`note`: admin, operator, viewer or none), admins, games, connect; jabber-invite, jabber-accept …).
         `shown` is a code or a password link, given this once."""
         who = bearer(request)
         if not who:
@@ -8793,6 +8796,7 @@ def make_app(control: Control):
                 "account-group": dict({"post": "/accounts/" + rest.split(":")[0], "fields": {"name": host, "note": rest.split(":")[1] if ":" in rest else ""}},
                                       **({"confirm": "Make %s an admin? An admin of Forgejo, Nextcloud and Immich from the next login there." % host}
                                          if rest.startswith("admins:on:") else {})),
+                "account-role": {"post": "/accounts/role", "fields": {"name": host, "note": rest.split(":")[0]}},
                 "sso": {"post": "/accounts/connect", "fields": {"name": host, "note": rest.split(":")[0]}},
                 "incident-make": {"get": "/compliance/incident.md"}}
             return table.get(verb)

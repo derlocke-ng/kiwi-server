@@ -4584,6 +4584,8 @@ class Control:
         except subprocess.TimeoutExpired:
             raise KiwiError("the machines did not answer in time")
         if r.returncode:
+            if words[:1] == ["role"]:           # (three groups one after the other: some of it may be done)
+                self._roles_looked, self._accounts_kept = 0, {}
             raise util.failed(r.stderr, "not done")
         if words and words[0] not in ("list", "invites", "requests", "where", "groups", "members"):
             self._accounts_kept = {}          # something changed: the page asks anew
@@ -4598,15 +4600,19 @@ class Control:
         elif words[:1] == ["member"] and len(words) > 2 and words[1] in may.GROUPS:
             # (as the accounts say it is now; an answer without that: as it was asked)
             self.role_note(words[2], words[1], (said.get("member") or (words[3] if len(words) > 3 else "on")) == "on")
+        elif words[:1] == ["role"] and len(words) > 1:
+            now = said.get("groups") or []          # (the one it has first: its login does not end in between)
+            for g in sorted(may.GROUPS, key=lambda g: g not in now):
+                self.role_note(words[1], g, g in now)
         elif words[:1] == ["group"] and len(words) > 3 and words[1] in may.GROUPS and words[2] in ("add", "remove"):
             for name in words[3:]:
                 self.role_note(name, words[1], words[2] == "add" if "members" not in said else name in said["members"])
-        if words[:1] in (["group"], ["update"], ["enable"], ["import"], ["member"], ["delete"], ["disable"]):
+        if words[:1] in (["group"], ["update"], ["enable"], ["import"], ["member"], ["role"], ["delete"], ["disable"]):
             self._roles_looked = 0      # (the next tick looks: what a read under way just then kept is set right)
-        if words and words[0] in ("invite", "revoke", "accept", "deny", "create", "link", "delete", "jabber", "desktop", "connect", "member",
+        if words and words[0] in ("invite", "revoke", "accept", "deny", "create", "link", "delete", "jabber", "desktop", "connect", "member", "role",
                                   "update", "disable", "enable", "group"):
             self.audit(user, "accounts: %s%s" % ("XMPP " if "--jabber" in argv else "", words[0]),
-                       name=" ".join(words[1:4] if words[0] == "member" else words[1:][:102] if words[0] == "group" else words[1:2]))
+                       name=" ".join(words[1:4] if words[0] in ("member", "role") else words[1:][:102] if words[0] == "group" else words[1:2]))
         try:
             return json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else None
         except (ValueError, IndexError):

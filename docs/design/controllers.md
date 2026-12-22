@@ -218,8 +218,9 @@ of the network's data and no SSH certificate: with the control node away it cann
 the VPN it makes itself, as its QR code named it ([The phone's VPN](phone-vpn.md), `may.OWN`).
 
 Built: the table, the gate and its test; the roles of the three groups (`Control.role_of`), the controllers' by
-their person, `roles.json`, `/api/me`. An account gets into `operators` or `viewers` with `kiwi-server accounts
-NETWORK member operators NAME on` or `POST /api/accounts {"op": "operators", "name"}`; the page has no button yet.
+their person, `roles.json`, `/api/me`. An account gets its role under its ⋮ in Accounts (*Make admin…*, *Make operator*,
+*Make viewer*, *Take role away*), with `kiwi-server accounts NETWORK role NAME admin|operator|viewer|none` or `POST
+/api/accounts {"op": "role", "name", "note": the role}`: into that role's group first, then out of the others.
 To build: the control page's sign-in for all three groups (the accounts app 1.6.0: until then Kanidm
 lets only `admins` through to it, and an operator works with a controller).
 

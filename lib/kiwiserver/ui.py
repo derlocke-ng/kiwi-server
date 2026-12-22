@@ -50,7 +50,7 @@ import re
 import time
 import urllib.parse
 
-from . import areas, facts, health, machtable, util
+from . import areas, facts, health, machtable, may, util
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
@@ -2780,7 +2780,7 @@ def account_people(raw, play_group=""):
         out.append({"name": name, "display": (p.get("displayname") or [name])[0], "jabber": any(g.startswith("jabber@") for g in groups),
                     "games": bool(play_group) and any(g.startswith(play_group + "@") for g in groups),
                     "admin": any(g.startswith("admins@") for g in groups), "computers": any(g.startswith("computers@") for g in groups),
-                    "tech": any(g.startswith("tech@") for g in groups)})
+                    "tech": any(g.startswith("tech@") for g in groups), "role": may.role_of_groups(groups)})
     return sorted(out, key=lambda p: p["name"])
 
 
@@ -2957,6 +2957,29 @@ def once_of(place, shown):
     return place
 
 
+ROLE_WORDS = (("admin", "Make admin…", "Does everything on the control page"),
+              ("operator", "Make operator", "Starts jobs and updates"),
+              ("viewer", "Make viewer", "Sees the network, changes nothing"),
+              ("none", "Take role away", "No login to the control page"))
+
+
+def role_menu(p):
+    """An account's role on the control page (may.GROUPS), under its ⋮: the ones it does not have. Asked first where
+    somebody becomes an admin, or is none any more."""
+    has, out = p.get("role") or "none", []
+    for role, label, line in ROLE_WORDS:
+        if role == has:
+            continue
+        e = {"label": label, "line": line, "do": "account-role:%s:%s" % (role, p["name"])}
+        if role == "admin":
+            e["ask"] = ["Make %s an admin?" % p["name"], "Here at once; in Forgejo, Nextcloud and Immich from the next login there.", "Make admin"]
+        elif has == "admin":
+            e["ask"] = ["Is %s no admin any more?" % p["name"], "%s Forgejo and Nextcloud follow at the next login there." % (
+                {"operator": "An operator from now on.", "viewer": "A viewer from now on."}.get(role, "No role from now on.")), label]
+        out.append(e)
+    return out
+
+
 def accounts(v, now=None):
     """Accounts as both sides show them (docs/design/look.md; the owner, 12 Dec 2026: "the webui is dogshit … like
     accounts"): who waits for an answer (sign-up requests, XMPP's among them) when someone does, the accounts with New
@@ -2993,7 +3016,7 @@ def accounts(v, now=None):
                            info="Accept creates the account; the user sets a password via the reset link shown with their request code. No email.", link="docs/roles-reference.md#accounts"))
     rows = []
     for p in people:
-        rights = [x for x, on in (("admin", p["admin"]), ("tech", p.get("tech")), ("desktop login", p["computers"]), ("game page", p.get("games"))) if on]
+        rights = [x for x, on in ((p.get("role") or "admin", p.get("role") or p["admin"]), ("tech", p.get("tech")), ("desktop login", p["computers"]), ("game page", p.get("games"))) if on]
         inside = [row("Admin", "Forgejo, Nextcloud, Immich, desktops",
                       info="An admin of Forgejo, Nextcloud and Immich from the next login there; sudo on the managed desktops.",
                       switch={"on": p["admin"], "do": "account-group:admins:%s:%s" % ("off" if p["admin"] else "on", p["name"])}),
@@ -3008,7 +3031,8 @@ def accounts(v, now=None):
         rows.append(row(p["name"], " · ".join(x for x in (p["display"] if p["display"] != p["name"] else "", "XMPP" if p["jabber"] else "") if x),
                         pills=[(x, "dim") for x in rights], expand=inside, mark=("account", p["name"]),
                         buttons=[button("Reset link", "account-link:" + p["name"])],
-                        menu=[{"label": "Erase everywhere…", "line": "All app data, then the account",
+                        menu=role_menu(p) + [
+                              {"label": "Erase everywhere…", "line": "All app data, then the account",
                                "do": "account-erase:" + p["name"], "apart": True},
                               {"label": "Delete…", "line": "The account only: their files stay in the apps", "do": "account-delete:" + p["name"], "apart": True,
                                "ask": ["Delete the account %s?" % p["name"], "Its person can no longer log in anywhere. Their files in "

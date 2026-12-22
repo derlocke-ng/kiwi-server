@@ -4418,10 +4418,9 @@ class Control:
         return got if got.get("client") and got.get("secret") and got.get("issuer") else None
 
     def admin_back(self):
-        """Where the accounts send an admin back to: the control page's own name (control.<its machine's name>)."""
-        me = os.environ.get("KIWI_CONTROL_HOST") or ""
-        hn = next((h.get("hostname") for h in (self.fleet_info() or {}).get("hosts") or [] if h.get("name") == me), "")
-        return "https://control.%s/login/back" % hn if hn else ""
+        """Where the accounts send an admin back to: the control page's own address."""
+        at = next((h.get("control_url") for h in (self.fleet_info() or {}).get("hosts") or [] if h.get("control_url")), "")
+        return at + "/login/back" if at else ""
 
     def admins(self):
         """Controllers' Admins (ui.admins_group): the accounts in the control page's admin group with their last login here,
@@ -4675,7 +4674,7 @@ class Control:
         network.address), for a controller's second way when the VPN is away."""
         from . import config, machineagent as agent
         fleet = config.Fleet.load(self.fleet_path)
-        url = agent.url(fleet, None) or ""
+        url = agent.url(fleet, self._modules()) or ""
         name = url.split("://", 1)[-1].split("/", 1)[0]
         me = fleet.hosts.get(os.environ.get("KIWI_CONTROL_HOST") or "") or agent.control_host(fleet)
         net = (me.cfg.get("network") or {}) if me is not None else {}

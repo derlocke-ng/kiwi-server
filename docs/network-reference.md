@@ -207,8 +207,9 @@ defaults:
 - A name you set by hand in the app's own settings always counts.
 - An app that runs on two machines keeps its machines' names on both.
 - Two apps can never have one name: kiwi-server names both and stops.
-- The control page and the backup server keep their machine's name: enrolled desktops,
-  controllers and the backups point at it.
+- The backup server keeps its machine's name: the backups point at it. The control page is
+  `control.home` at either setting.
+- An access rule names an app with its machine at either setting: `paste.quince`.
 - After changing it, apply the machine and the machines that answer for names
   (`kiwi-server apply … --changed`). The old name keeps opening for Nextcloud, Forgejo,
   Vaultwarden, the pastebin and Firefox Sync (it sends the browser on); for the other apps

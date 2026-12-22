@@ -143,7 +143,7 @@ def phone_link(url, code, name, group="", config=""):
     own place on the VPN goes into, and, where the network has a VPN, the one-time VPN config that reaches the
     control node before the phone has its own (zlib, then base64url without padding):
 
-        https://control.HOST/#join=CODE&as=NAME&group=GROUP&vpn=CONFIG
+        https://control.DOMAIN/#join=CODE&as=NAME&group=GROUP&vpn=CONFIG
     """
     parts = ["join=" + code, "as=" + urllib.parse.quote(name, safe="")]
     if group:
@@ -162,7 +162,7 @@ def app_link(link):
 
 def read_phone_link(link):
     """{url, code, name, group, config} of a phone's QR code (`phone_link`); a plain invite link
-    (https://control.HOST/#join=CODE) gives its url and code and the rest empty. ValueError: neither."""
+    (https://control.DOMAIN/#join=CODE) gives its url and code and the rest empty. ValueError: neither."""
     url, sep, frag = str(link or "").strip().partition("#")
     if not sep or not url.startswith(("https://", "http://")):
         raise ValueError("not a link of the control page")

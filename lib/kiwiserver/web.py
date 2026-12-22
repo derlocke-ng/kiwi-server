@@ -5328,7 +5328,7 @@ def make_app(control: Control):
                  "exit": machtable.desk_exit(f, machtable.masters_in_use(_info)), "locked": control.locked(),
                  "masters": len(machtable.masters_in_use(_info)),
                  "orders": orders if tab == "history" else [], "media": kw.get("media") or 0}
-            luks = control.desk_luks(name) if tab == "overview" else None
+            luks = control.desk_luks(name) if tab == "overview" and allowed(request, "secrets") else None
             v.update(luks=luks[0] if luks else None, luks_waits=bool(luks) and not luks[1])
             if tab == "settings" and v["on_vpn"]:     # its VPN group, and the ones it may be moved to (vpn_group_form)
                 v.update(vpn=next((r for r in control.device_rows() if r["name"] == name), None), groups=control.group_choices())
@@ -5351,7 +5351,7 @@ def make_app(control: Control):
         return page("desktop.html", request, "/machines", d=d, f=f, tab=tab, orders=orders,
                     exit_master=machtable.desk_exit(f, machtable.masters_in_use(_info)),
                     desk_systems=clientiso.LABELS, inst=inst, inst_words=inst_words,
-                    luks_password=control.desk_password(name) if tab == "overview" else None,
+                    luks_password=control.desk_password(name) if tab == "overview" and allowed(request, "secrets") else None,
                     when=lambda at: time.strftime("%d %b %H:%M", time.localtime(int(at or 0))),
                     seen=(time.time() - report["seen"]) if report and report.get("seen") else None, box_of=(report or {}).get("box_of"),
                     takes=agent.isdigit() and int(agent) >= 2, managed=block.get("kind") == "managed",

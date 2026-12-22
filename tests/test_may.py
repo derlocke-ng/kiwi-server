@@ -410,6 +410,80 @@ class RoutesTest(WebBase):
                 self.assertEqual(self.call("GET", "/api/fleet")[0], 200)
             self.assertEqual(sorted(shown()), ["LUKS password shown", "fetched the fleet", "rescue password shown"])
 
+    def test_a_desktops_page_without_its_luks_password(self):
+        """A desktop's page has its LUKS password in its Overview, in both looks: only for who may see secrets."""
+        with open(self.f.path, "a") as f:
+            f.write("clients:\n  office-pc: {kind: desktop}\n")
+        with mock.patch.object(self.c, "desk_password", lambda name: "luks-of-" + name), \
+                mock.patch.object(self.c, "desk_luks", lambda name: ("luks-of-" + name, True)):
+            for role in may.ROLES:
+                with self.as_role(role):
+                    pages = [self.ask("/desktops/office-pc?look=%s" % look) for look in ("classic", "shared")]
+                    place = self.call("GET", "/desktops/office-pc")
+                for status, body in pages:
+                    self.assertEqual((status, "luks-of-office-pc" in body), (200, role == "admin"), role)
+                self.assertEqual((place[0], "luks-of-office-pc" in json.dumps(place[1])), (200, False), role)   # (a controller asks for it)
+
+    def test_no_secret_on_anything_a_viewer_or_an_operator_reads(self):
+        """Every route of the rule `read`, in both looks and as a controller draws it, with each thing the control node
+        could show marked: none of the marks is in any answer (the owner: a viewer reads only, no secrets)."""
+        import contextlib
+        with open(self.f.path, "a") as f:
+            f.write("clients:\n  office-pc: {kind: desktop}\n")
+        info = dict(self.info, module_sources=[{"name": "own", "url": "https://MARK-source@git.example/own.git", "path": "/x"}])
+        info["hosts"] = [dict(info["hosts"][0], games=[{"server": "world", "password": "MARK-game"}], provider="netcup")] + info["hosts"][1:]
+        marked = {"machine_password": lambda name: "MARK-luks", "desk_password": lambda name: "MARK-desk",
+                  "desk_luks": lambda name: ("MARK-desk-luks", True), "rescue_password": lambda name: "MARK-rescue",
+                  "logins": lambda name: [{"module": "vault", "label": "Vault", "address": "https://vault.x", "password": "MARK-login"}],
+                  "device_config": lambda name: "[Interface]\nPrivateKey = MARK-device\n",
+                  "device_info": lambda name: {"name": name, "config": "MARK-device-info", "vpn_next": None},
+                  "export": lambda: ("rev", {"secrets.age": b"MARK-fleet"}), "network_copy": lambda u: ("net.tar", b"MARK-copy"),
+                  "unlock_kit": lambda who, address: (b"MARK-kit", "sum"),
+                  "first_admin": lambda: {"name": "anna", "link": "https://id.x/ui/reset?token=MARK-link", "until": 9e12},
+                  "vps_server": lambda name: {"rescue_password": True, "snapshots": []},
+                  "fleet_info": lambda fresh=False: info}
+        token = {"Authorization": "Bearer " + self.c._controller_token("pixel"), "Accept": "application/json"}
+
+        def fetch(path, headers):
+            req = urllib.request.Request(self.url + path, headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return r.status, r.read()
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, e.read()
+        asked = answered = 0
+        with contextlib.ExitStack() as stack:
+            for name, made in marked.items():
+                stack.enter_context(mock.patch.object(self.c, name, made))
+            for role in ("viewer", "operator", "admin"):
+                seen = set()
+                with self.as_role(role):
+                    for (method, path), rule in sorted(may.ROUTES.items()):
+                        if method != "GET" or rule != "read" or path == "/api/v1/events":       # (a stream of marks: it never ends)
+                            continue
+                        name = "office-pc" if "desktops" in path else "partner" if "federation" in path else "papaya"
+                        url = re.sub(r"\{[^}]+\}", lambda m: JOB if m.group(0) == "{jid}" else name, path)
+                        more = ["?show=luks", "?show=rescue", "?tab=services", "?tab=backups", "?tab=history", "?tab=settings", "?info=1"] \
+                            if "{name}" in path and role != "admin" else []
+                        for q in [""] + more:
+                            ways = [(token, "")] if path.startswith("/api/") else [({"Cookie": self.cookie}, "look=shared"), (token, "")]
+                            if not path.startswith("/api/") and not q:
+                                ways.append(({"Cookie": self.cookie}, "look=classic"))
+                            for way, look in ways:
+                                look = ("&" if q else "?") + look if look else ""
+                                status, body = fetch(url + q + look, way)
+                                asked += 1
+                                answered += status == 200
+                                found = sorted(set(re.findall(rb"MARK-[a-z-]+", body)))
+                                if role == "admin":
+                                    seen.update(found)
+                                else:
+                                    self.assertEqual(found, [], "%s %s%s%s as %s" % (method, url, q, look, role))
+                if role == "admin":         # the marks are where an admin reads them: this test would see one
+                    self.assertLessEqual({b"MARK-desk", b"MARK-desk-luks", b"MARK-game", b"MARK-source"}, seen)
+        self.assertGreater(answered, 150)
+
     def test_the_machines_list_without_a_game_servers_password(self):
         info = dict(self.info, module_sources=[{"name": "own", "url": "https://token@git.example/own.git", "path": "/x"}])
         info["hosts"] = [dict(info["hosts"][0], games=[{"server": "world", "password": "join-me"}])] + info["hosts"][1:]

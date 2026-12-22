@@ -1036,9 +1036,16 @@ out. When nobody answers the question twice in a row, Home says *Newest release 
 since when; the control node stays on its release until someone answers again.
 
 When the page does not answer within five minutes after its restart onto another image, the
-control node's machine starts the image it ran before again, and its unit names that image again.
-What the page ran is noted on the machine's disk before the update, so a machine that lost power
-in between finishes this at its next start.
+control node's machine starts the image it ran before again, for the control page and the public
+page, and their units name that image again. What the page ran is noted on the machine's disk
+before the update, so a machine that lost power in between finishes this after its next start.
+The Audit log says that it happened once a page answers again.
+
+One case is left as it is: a release can change what the control node keeps in its folder so
+that the release before cannot read it. The folder carries a number for that (`control/data-shape`),
+which such a release raises. The machine never starts a release on a folder with a later number
+than it reads: the page then stays on the newer release, and the Audit log says why. The same
+release built anew reads the same folder, so the weekly build always goes back.
 
 When a newer kiwi-server release is out, **Update network** first updates the control node
 alone, because the network's update runs with the control node's own kiwi-server: a fix to the

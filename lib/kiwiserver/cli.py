@@ -23,7 +23,7 @@ import time
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy, wgplain
 from . import machineagent as agentmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod
-from . import baseline as baselinemod, front as frontmod, masters as mastersmod, thin, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod
+from . import baseline as baselinemod, front as frontmod, masters as mastersmod, thin, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod, shape as shapemod
 from .config import TARGETS
 from .targets import armbian as armbian_t, armbian_build, coreos as coreos_t, debian as debian_t, ram as ram_t
 from .util import KiwiError
@@ -4699,79 +4699,119 @@ NOT_UP = 76
 # (Renderer.bundle), so the role itself brings a newer one and restarts the page onto it; the update after it brings
 # that release built anew (the weekly build). kiwi-own-guard looks after the page:
 #   - Before the role, and again before the update, what the page runs is noted on the disk (OWN_NOTE: its container,
-#     its image, the name its unit starts). In the shell of kiwi-self-apply alone a power cut between the role and the
-#     look left the new page with nothing that went back.
+#     its image, the name its unit starts, the shape of the folder that image reads, the folder). In the shell of
+#     kiwi-self-apply alone a power cut between the role and the look left the new page with nothing that went back.
 #   - The page that runs another image after it and does not answer /healthz gets the one before back. Five minutes
 #     from its restart, not from the end of the update's backup; one that never stays up, five minutes from the look.
-#   - Going back: its unit names the image it named before again (from a newer release: the unit says what runs, and
-#     the machine's own weekly update finds nothing newer under that name), that name points at the image before
-#     (the same release built anew took the name), and the page starts. Nothing else is put back.
-#   - kiwi-own-guard.service runs it at every start of the machine while a note is there: after a power cut the look
-#     is finished then.
+#   - Going back: the units of the control page and the public page name the image they named before again (from a
+#     newer release: the unit says what runs, and the machine's own weekly update finds nothing newer under that
+#     name), that name points at the image before (the same release built anew took the name), and both start.
+#     The image before gone from the machine: from a newer release the units are put back all the same (their start
+#     pulls it); under the same name there is nothing to go back to. Nothing else is put back.
+#   - Never to a release that cannot read the folder: when the newer release has raised the folder's shape (shape.py)
+#     above what the image before reads, the page stays on the newer one, and the Audit log says why once it answers.
+#   - kiwi-own-guard.timer runs it every few minutes while a note is there (after a power cut too: it is on the
+#     disk), but not while kiwi-self-apply runs, which looks itself. A note older than an hour is none of a job that
+#     still runs: dropped with a line in the log, never acted on.
 # The name is read from the unit: a container keeps the name it was made with when an apply only gave its unit another
 # name of the same image (kiwi-stack restarts nothing then).
 OWN_NOTE = "/var/lib/kiwi-server/own-update"
 OWN_GUARD_PATH = "/usr/local/sbin/kiwi-own-guard"
 OWN_GUARD = r"""#!/bin/bash
 # kiwi-own-guard (kiwi-server): the control node updated its own machine; the page that does not answer on another image
-# gets the one before back. Run by kiwi-self-apply, and by kiwi-own-guard.service at a start of the machine.
+# gets the one before back. `now`: kiwi-self-apply looks itself. Else kiwi-own-guard.timer, while a note is there.
 note=${KIWI_OWN_NOTE:-""" + OWN_NOTE + r"""}
 [ -s "$note" ] || exit 0
-c='' old='' was=''
-read -r c old was < "$note" || true
-if [ -z "$c" ] || [ -z "$old" ]; then rm -f "$note"; exit 0; fi
-unit=${KIWI_QUADLET_DIR:-/etc/containers/systemd}/$c.container
+drop() { rm -f "$note"; systemctl stop kiwi-own-guard.timer 2>/dev/null; exit 0; }
+say() { logger -t kiwi-self-apply "$1"; [ -z "$folder" ] || printf '%s\n' "$1" > "$folder/control/""" + shapemod.SAID + r"""" 2>/dev/null; }
+c='' old='' was='' reads='' folder=''
+read -r c old was reads folder < "$note" || true
+[ -n "$c" ] && [ -n "$old" ] || drop
+[ "$was" != - ] || was=''
+if [ "${1:-}" != now ]; then
+    if systemctl is-active -q kiwi-self-apply.service 2>/dev/null; then exit 0; fi
+    age=$(( $(date +%s) - $(stat -c %Y "$note" 2>/dev/null || echo 0) ))
+    if [ "$age" -ge "${KIWI_GUARD_NOTE_AGE:-3600}" ]; then
+        logger -t kiwi-self-apply "a note of the control node's own update from $(date -r "$note" '+%F %R' 2>/dev/null) was left behind: dropped, nothing is put back for it"
+        drop
+    fi
+fi
+units=${KIWI_QUADLET_DIR:-/etc/containers/systemd}
 limit=${KIWI_GUARD_LIMIT:-300} step=${KIWI_GUARD_STEP:-10} began=$(date +%s)
 while :; do
     now=$(podman inspect -f '{{.Image}}' "$c" 2>/dev/null || true)
     # the image it had: nothing came, or it went back already (kiwi-stack's update does that for it too)
-    if [ "$now" = "$old" ]; then rm -f "$note"; exit 0; fi
-    if [ -n "$now" ] && podman exec "$c" python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8740/healthz', timeout=5)" >/dev/null 2>&1; then
-        rm -f "$note"; exit 0
-    fi
+    if [ "$now" = "$old" ]; then drop; fi
+    if [ -n "$now" ] && podman exec "$c" python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8740/healthz', timeout=5)" >/dev/null 2>&1; then drop; fi
     started=$(podman inspect -f '{{.State.StartedAt.Unix}}' "$c" 2>/dev/null || true)
     case $started in ''|*[!0-9]*) started=$began ;; esac
     t=$(date +%s)
     if [ $((t - started)) -ge "$limit" ] || [ $((t - began)) -ge "$limit" ]; then break; fi
     sleep "$step"
 done
-name=$(sed -n 's/^Image=//p' "$unit" 2>/dev/null | head -n 1)
-if [ -n "$was" ] && [ -n "$name" ] && [ "$was" != "$name" ]; then
-    if (umask 077; sed "s|^Image=.*|Image=$was|" "$unit" > "$unit.kiwi-new") && { sync "$unit.kiwi-new" 2>/dev/null || sync; } \
-            && mv -f "$unit.kiwi-new" "$unit"; then
-        systemctl daemon-reload
-        name=$was
-    fi
-fi
+name=$(sed -n 's/^Image=//p' "$units/$c.container" 2>/dev/null | head -n 1)
 [ -n "$name" ] || name=$(podman inspect -f '{{.ImageName}}' "$c" 2>/dev/null)
-if podman tag "$old" "$name" && systemctl restart "$c.service"; then
-    logger -t kiwi-self-apply "the new control image did not answer in five minutes: the one before runs again ($name)"
+# a release that cannot read what the newer one wrote into the folder is never started on it
+has=$(tr -dc 0-9 < "$folder/control/""" + shapemod.MARK + r"""" 2>/dev/null || true)
+case $reads in ''|*[!0-9]*) reads=0 ;; esac
+if [ "${has:-0}" -gt "$reads" ]; then
+    say "the control page does not answer on its new image ($name), and the one before is not started: it cannot read what the newer release wrote into the control node's folder (shape ${has:-0}, it reads $reads)"
+    drop
 fi
-rm -f "$note"
+back=''
+if [ -n "$was" ] && [ -n "$name" ] && [ "$was" != "$name" ]; then back=1; fi
+if ! podman image exists "$old" 2>/dev/null && [ -z "$back" ]; then
+    say "the control page does not answer on its new image ($name), and the one before is gone from this machine: nothing to go back to"
+    drop
+fi
+if [ -n "$back" ]; then         # a newer release: the units name the release before again
+    for u in "$units/$c.container" "$units/$c-public.container"; do
+        [ -f "$u" ] && [ "$(sed -n 's/^Image=//p' "$u" | head -n 1)" = "$name" ] || continue
+        (umask 077; sed "s|^Image=.*|Image=$was|" "$u" > "$u.kiwi-new") && { sync "$u.kiwi-new" 2>/dev/null || sync; } && mv -f "$u.kiwi-new" "$u"
+    done
+    systemctl daemon-reload
+    name=$was
+fi
+# (the image before gone, from a newer release: its start pulls the name)
+if podman image exists "$old" 2>/dev/null; then podman tag "$old" "$name"; fi
+if systemctl restart "$c.service"; then
+    if [ -f "$units/$c-public.container" ]; then systemctl try-restart "$c-public.service" 2>/dev/null; fi
+    say "the new control image did not answer in five minutes: the one before runs again ($name)"
+fi
+drop
 """
-OWN_GUARD_UNIT = ("[Unit]\nDescription=kiwi-server: the control node's own update, looked at after a start of the machine\n"
-                  "After=network-online.target kiwi-stack.service\nConditionPathExists=%s\n\n"
-                  "[Service]\nType=oneshot\nExecStart=%s\n\n[Install]\nWantedBy=multi-user.target\n" % (OWN_NOTE, OWN_GUARD_PATH))
+OWN_GUARD_SERVICE = ("[Unit]\nDescription=kiwi-server: the control node's own update, looked at\n"
+                     "After=network-online.target kiwi-stack.service\n\n[Service]\nType=oneshot\nExecStart=%s\n" % OWN_GUARD_PATH)
+# (only while a note is there: started with it, stopped by the guard; at a start of the machine by its condition)
+OWN_GUARD_TIMER = ("[Unit]\nDescription=kiwi-server: the control node's own update, looked at while its note is there\n"
+                   "ConditionPathExists=%s\n\n[Timer]\nOnActiveSec=2min\nOnUnitActiveSec=3min\nAccuracySec=10s\n\n"
+                   "[Install]\nWantedBy=timers.target\n" % OWN_NOTE)
 # before the role: the guard on the machine, and what the page runs noted (own_note: again before the update)
 OWN_NOTED = unitshmod.PRELUDE + r"""
 kiwi_put """ + OWN_GUARD_PATH + r""" <<'KIWI_EOF'
 """ + OWN_GUARD + r"""KIWI_EOF
 chmod 0755 """ + OWN_GUARD_PATH + r"""
 kiwi_unit kiwi-own-guard.service <<'KIWI_EOF'
-""" + OWN_GUARD_UNIT + r"""KIWI_EOF
+""" + OWN_GUARD_SERVICE + r"""KIWI_EOF
+kiwi_unit kiwi-own-guard.timer <<'KIWI_EOF'
+""" + OWN_GUARD_TIMER + r"""KIWI_EOF
 kiwi_reload
-kiwi_enable kiwi-own-guard.service
+kiwi_enable kiwi-own-guard.timer
 own_note() {
-    local c old was note=${KIWI_OWN_NOTE:-""" + OWN_NOTE + r"""}
+    local c old was reads folder note=${KIWI_OWN_NOTE:-""" + OWN_NOTE + r"""}
     c=$(podman ps -a --format '{{.Names}}' 2>/dev/null | grep -- '-control$' | head -n 1)
     [ -n "$c" ] || return 0
     old=$(podman inspect -f '{{.Image}}' "$c" 2>/dev/null) || return 0
-    was=$(sed -n 's/^Image=//p' "${KIWI_QUADLET_DIR:-/etc/containers/systemd}/$c.container" 2>/dev/null | head -n 1)
     [ -n "$old" ] || return 0
-    mkdir -p "$(dirname "$note")" && printf '%s %s %s\n' "$c" "$old" "$was" | kiwi_put "$note"
+    was=$(sed -n 's/^Image=//p' "${KIWI_QUADLET_DIR:-/etc/containers/systemd}/$c.container" 2>/dev/null | head -n 1)
+    # the shape of the folder this image reads (shape.py; a release from before the mark: 0), and the folder
+    reads=$(podman exec "$c" python3 -c 'from kiwiserver import shape; print(shape.SHAPE)' 2>/dev/null | tr -dc 0-9)
+    folder=$(podman inspect -f '{{range .Mounts}}{{if eq .Destination "/fleet"}}{{.Source}}{{end}}{{end}}' "$c" 2>/dev/null)
+    mkdir -p "$(dirname "$note")" && printf '%s %s %s %s %s\n' "$c" "$old" "${was:--}" "${reads:-0}" "$folder" | kiwi_put "$note"
+    systemctl restart kiwi-own-guard.timer 2>/dev/null || true
 }
 own_note"""
-OWN_LOOK = "{ [ ! -x %s ] || %s; }" % (OWN_GUARD_PATH, OWN_GUARD_PATH)
+OWN_LOOK = "{ [ ! -x %s ] || %s now; }" % (OWN_GUARD_PATH, OWN_GUARD_PATH)
 UPDATE_OWN_GUARDED = "own_note\n%s\n%s" % (UPDATE_IMAGES, OWN_LOOK)
 
 

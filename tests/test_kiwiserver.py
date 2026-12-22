@@ -1686,10 +1686,13 @@ class TestAdopt(Base):
         podman = ('#!/bin/bash\necho "podman $*" >> %(w)s/did\n'
                   'case "$1" in\n ps) echo kn-control ;;\n'
                   ' inspect) case "$3" in *Image}}) cat %(w)s/image ;; *ImageName}}) echo ghcr.io/x/kiwi-server-control:2.1.0 ;;\n'
-                  '   *StartedAt*) cat %(w)s/started ;; esac ;;\n'
-                  ' exec) [ -e %(w)s/answers ] ;;\nesac\n' % {"w": work})
+                  '   *StartedAt*) cat %(w)s/started ;; *Mounts*) echo %(w)s/fleet ;; esac ;;\n'
+                  ' exec) case "$*" in *shape*) cat %(w)s/reads 2>/dev/null ;; *) [ -e %(w)s/answers ] ;; esac ;;\n'
+                  ' image) [ ! -e %(w)s/old-gone ] ;;\nesac\n' % {"w": work})
         brings = ('[ ! -e %(w)s/%(f)s ] || { cp %(w)s/%(f)s %(w)s/image; [ -e %(w)s/long-ago ] || date +%%s > %(w)s/started; %(more)s }\n')
-        for name, text in (("podman", podman), ("systemctl", 'echo "systemctl $*" >> %s/did\ncase "$1" in is-enabled|is-active) exit 1 ;; esac\n' % work),
+        for name, text in (("podman", podman),
+                           ("systemctl", 'echo "systemctl $*" >> %(w)s/did\ncase "$1" in is-enabled) exit 1 ;; '
+                                         'is-active) [ -e %(w)s/self-apply-runs ] ;; esac\n' % {"w": work}),
                            ("logger", 'echo "logger $*" >> %s/did\n' % work),
                            ("sleep", 'echo "sleep $*" >> %s/did\nexec /usr/bin/env -i /bin/sleep 0.3\n' % work),
                            ("the-role", brings % {"w": work, "f": "role-brings",
@@ -1709,13 +1712,22 @@ class TestAdopt(Base):
         env = dict(os.environ, PATH=os.path.join(work, "bin") + os.pathsep + os.environ["PATH"], KIWI_GUARD_LIMIT="2", KIWI_GUARD_STEP="1",
                    KIWI_QUADLET_DIR=os.path.join(work, "units"), KIWI_OWN_NOTE=note)
 
-        def run(script, answers, role=None, update=None, long_ago=False):
+        public = os.path.join(work, "units", "kn-control-public.container")
+        said = os.path.join(work, "fleet", "control", "own-update.said")
+        os.makedirs(os.path.dirname(said))
+
+        def run(script, answers, role=None, update=None, long_ago=False, gone=False, reads="", shape=""):
             write(os.path.join(work, "image"), "old\n")
             write(unit, "[Container]\nImage=ghcr.io/x/kiwi-server-control:2.1.0\nContainerName=kn-control\n")
+            write(public, "[Container]\nImage=ghcr.io/x/kiwi-server-control:2.1.0\nContainerName=kn-control-public\n")
             write(os.path.join(work, "started"), "%d\n" % (time.time() - (600 if long_ago else 0)))
-            for f in ("did", "answers", "role-brings", "update-brings", "long-ago"):
+            for f in ("did", "answers", "role-brings", "update-brings", "long-ago", "old-gone", "reads", "fleet/control/data-shape",
+                      "fleet/control/own-update.said"):
                 if os.path.exists(os.path.join(work, f)):
                     os.unlink(os.path.join(work, f))
+            for f, what in (("old-gone", "" if gone else None), ("reads", reads or None), ("fleet/control/data-shape", shape or None)):
+                if what is not None:
+                    write(os.path.join(work, f), what + "\n")
             for f, what in (("answers", "" if answers else None), ("role-brings", role), ("update-brings", update), ("long-ago", "" if long_ago else None)):
                 if what is not None:
                     write(os.path.join(work, f), what + "\n")
@@ -1731,37 +1743,78 @@ class TestAdopt(Base):
         self.assertEqual((named(), os.path.exists(note)), ("2.2.0", False))
         did = run(whole, answers=False, role="new")                               # it does not: the one before, and its unit names it
         self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2.1.0\n", did)
-        self.assertLess(did.index("systemctl daemon-reload\npodman tag"), did.index("systemctl restart kn-control.service"))
+        self.assertLess(did.rindex("systemctl daemon-reload"), did.index("podman tag"))     # (the units put back and read first)
+        self.assertLess(did.index("podman image exists old"), did.rindex("systemctl daemon-reload"))
+        self.assertLess(did.index("podman tag"), did.index("systemctl restart kn-control.service"))
         self.assertIn("the one before runs again", did)
         self.assertEqual((named(), os.path.exists(note)), ("2.1.0", False))
-        self.assertLess(did.index("podman tag"), did.index("kiwi-stack-update") if "kiwi-stack-update" in did else len(did))
+        self.assertIn("the one before runs again", util.read_text(said))        # (for the Audit log, once a page answers)
+        # the public page shares the image: its unit names the one before again too, and it starts with it
+        self.assertIn("Image=ghcr.io/x/kiwi-server-control:2.1.0\n", util.read_text(public))
+        self.assertIn("systemctl try-restart kn-control-public.service", did)
+        # the image before is gone from the machine (the role's own clean-up on a full disk): looked for before anything
+        # is rewritten. From a newer release the units are put back all the same, and its start pulls the name
+        did = run(whole, answers=False, role="new", gone=True)
+        self.assertNotIn("podman tag", did)
+        self.assertIn("systemctl restart kn-control.service", did)
+        self.assertEqual((named(), os.path.exists(note)), ("2.1.0", False))
+        did = run(whole, answers=False, update="rebuilt", gone=True)             # under the same name: nothing to go back to
+        self.assertNotIn("systemctl restart kn-control", did)
+        self.assertIn("nothing to go back to", util.read_text(said))
+        # never to a release that cannot read the folder: the newer one raised its shape above what the one before reads
+        did = run(whole, answers=False, role="new", reads="1", shape="2")
+        self.assertNotIn("podman tag", did)
+        self.assertNotIn("systemctl restart kn-control", did)
+        self.assertEqual((named(), os.path.exists(note)), ("2.2.0", False))
+        self.assertIn("it cannot read what the newer release wrote into the control node's folder (shape 2, it reads 1)", util.read_text(said))
+        did = run(whole, answers=False, role="new", reads="2", shape="2")        # the same shape: back, as ever
+        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2.1.0\n", did)
         did = run(whole, answers=False, role="new", long_ago=True)                # five minutes from its restart: over already
         self.assertNotIn("sleep", did[:did.index("podman tag")])
         did = run(whole, answers=False, update="rebuilt")                         # the same release built anew, taken by the update
         self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2.1.0\n", did)
-        self.assertNotIn("daemon-reload\npodman tag", did)                        # (its unit names what it named)
+        self.assertNotIn("systemctl daemon-reload", did[did.index("podman image exists old"):])   # (its unit names what it named)
+        self.assertEqual(named(), "2.1.0")
         self.assertIn("systemctl restart kn-control.service", did)
         did = run(whole, answers=False)                                           # no other image: nothing to wait for, or to put back
-        self.assertNotIn("podman exec", did)
+        self.assertNotIn("urllib", did)                                           # (the page is not even asked)
+        self.assertNotIn("sleep", did)
         self.assertNotIn("podman tag", did)
         self.assertFalse(os.path.exists(note))
         # a power cut after the role: what ran is on the disk, and the machine's start finishes the look
-        did = run(before, answers=False, role="new")
-        self.assertEqual(util.read_text(note), "kn-control old ghcr.io/x/kiwi-server-control:2.1.0\n")
+        did = run(before, answers=False, role="new", reads="1")
+        self.assertEqual(util.read_text(note), "kn-control old ghcr.io/x/kiwi-server-control:2.1.0 1 %s/fleet\n" % work)
         self.assertNotIn("podman tag", did)
-        self.assertIn("systemctl enable -q kiwi-own-guard.service", did)
-        text = util.read_text(os.path.join(work, "systemd", "kiwi-own-guard.service"))
-        for line in ("ConditionPathExists=" + cli.OWN_NOTE, "ExecStart=" + guard, "WantedBy=multi-user.target", "After=network-online.target kiwi-stack.service"):
-            self.assertIn(line + "\n", text)
-        os.unlink(os.path.join(work, "did"))
-        subprocess.run([guard], env=env, check=True)
-        did = util.read_text(os.path.join(work, "did"))
+        self.assertIn("systemctl enable -q kiwi-own-guard.timer", did)
+        self.assertIn("systemctl restart kiwi-own-guard.timer", did)             # (its condition: the note is there now)
+        self.assertIn("ConditionPathExists=%s\n" % cli.OWN_NOTE, util.read_text(os.path.join(work, "systemd", "kiwi-own-guard.timer")))
+        self.assertIn("ExecStart=%s\n" % guard, util.read_text(os.path.join(work, "systemd", "kiwi-own-guard.service")))
+
+        def timer():            # as kiwi-own-guard.timer runs it
+            os.unlink(os.path.join(work, "did"))
+            subprocess.run([guard], env=env, check=True)
+            return util.read_text(os.path.join(work, "did")) if os.path.exists(os.path.join(work, "did")) else ""
+        write(os.path.join(work, "self-apply-runs"), "")                         # kiwi-self-apply still runs: it looks itself
+        self.assertNotIn("podman", timer())
+        self.assertTrue(os.path.exists(note))
+        os.unlink(os.path.join(work, "self-apply-runs"))
+        did = timer()
         self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2.1.0\n", did)
+        self.assertIn("systemctl stop kiwi-own-guard.timer", did)
         self.assertEqual((named(), os.path.exists(note)), ("2.1.0", False))
-        subprocess.run([guard], env=env, check=True)                              # and no note: nothing
+        self.assertEqual(timer(), "")                                             # and no note: nothing
+        # a note left behind weeks ago (kiwi-self-apply ended before its look) is never acted on: dropped, and said
+        run(before, answers=False, role="new")
+        os.utime(note, (time.time() - 7200, time.time() - 7200))
+        did = timer()
+        self.assertIn("was left behind: dropped", did)
+        self.assertNotIn("podman tag", did)
+        self.assertNotIn("systemctl restart kn-control", did)
+        self.assertEqual((named(), os.path.exists(note)), ("2.2.0", False))
         # in what the control node's machine runs: noted before the role, looked at after it however it ended, and after the update
         cmd = cli.self_apply(True, role="the-role")
         look = cli.OWN_LOOK
+        self.assertIn("kiwi-own-guard now", look)
         self.assertLess(cmd.index("own_note\n"), cmd.index("the-role"))
         self.assertLess(cmd.index("the-role"), cmd.index(look))
         self.assertLess(cmd.index(look), cmd.index("kiwi-stack update"))

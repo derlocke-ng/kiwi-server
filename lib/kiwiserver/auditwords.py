@@ -145,6 +145,7 @@ WORDS = (
     (r"removed the desktop (.+)", "Desktop {0} removed", ""), (r"changed the settings of the desktop (.+)", "Desktop {0} changed", ""),
     (r"changed how the desktop (.+) is installed", "Install options changed", "Of the desktop {0}"),
     (r"made the enrolment code of the desktop (.+) \(one use, (\d+) hours\)", "Enrolment code made", "Desktop {0}, one use, {1} hours"),
+    (r"the desktop (.+) is enrolled: .*", "Desktop {0} enrolled", "Its new signing key counts from now on"),
     (r"the desktop (.+) fetched Kiwi Agent", "Kiwi Agent fetched", "By the desktop {0}"),
     (r"the install media of the desktop (.+) removed: .*", "Install media removed", "Of the desktop {0}: used up"),
     # accounts

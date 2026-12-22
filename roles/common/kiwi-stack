@@ -238,6 +238,8 @@ if [[ ${1:-} == names ]]; then
     [[ -f $lib ]] || { echo "kiwi-stack: $lib is missing — reinstall kiwi-stack" >&2; exit 1; }
     # shellcheck disable=SC1090
     . "$lib"
+    # (what said that this master stops was cut off, half an hour ago or more: as usual again, its answer to a ping too)
+    if [[ -e $KS_LEAVING ]] && ! ks_leaving; then ks_stay "$STACK_PREFIX" "$STACK_DIR" "$STACK_NAMES_VIEW" "$STACK_RUNTIME"; fi
     ks_names_write "${STACK_NAMES_VIEW:-}" "$STACK_DIR/${STACK_PREFIX}-pihole/names" "${2:-}"
     exit $?
 fi
@@ -249,7 +251,7 @@ if [[ ${1:-} == leave || ${1:-} == stay ]]; then
     # shellcheck disable=SC1090
     . "$lib"
     if [[ $1 == leave ]]; then ks_leave "$STACK_RUNTIME" "$STACK_PREFIX" "$STACK_DIR" "$STACK_NAMES_VIEW"
-    else ks_stay "$STACK_PREFIX" "$STACK_DIR" "$STACK_NAMES_VIEW"; fi
+    else ks_stay "$STACK_PREFIX" "$STACK_DIR" "$STACK_NAMES_VIEW" "$STACK_RUNTIME"; fi
     exit 0
 fi
 leans() { [[ ${STACK_NAMES_VIEW:-} == master\ * && ( $1 == "$STACK_PREFIX-vpn-server" || $1 == "$STACK_PREFIX-pihole" ) ]]; }   # SERVICE

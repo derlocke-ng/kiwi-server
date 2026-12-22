@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Machines and desktops ask a master whether it is stopping only when it does not answer a ping** (kiwi-stack 0.9.86, kiwi-modules 0.219.0, machine agent 36). With two masters in use every machine asked every 10 seconds, and Pi-hole keeps its log for 91 days: about 48 MB per machine on each master.
+
 ## 2.415.0 — Updates people do not notice
 
 - **Back within a second after a restart** (kiwi-modules 0.218.0): each container keeps its hardware address. The machine and the containers beside it went on sending to the old one for 25 to 45 seconds after every restart of the proxy, of a VPN server or of an app. Every container restarts once with this release.

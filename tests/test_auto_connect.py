@@ -209,6 +209,8 @@ class TestTheSetting(unittest.TestCase):
 
 NM_RUN = "8affdee65dfa4e808e67b2093b99aab6"
 STUBS = {
+    # the masters' VPN addresses that answer a ping (one per line in `pings`): one that is about to stop does not
+    "ping": 'echo "${@: -1}" >> T/pinged; grep -qx "${@: -1}" T/pings 2>/dev/null',
     # the control node: the profile, signed, or the answer to a report; and the control page on the LAN (--interface)
     "curl": r'''o=; h=; u=; check=; all="$*"
 while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift ;; -D) h=$2; shift ;; --interface) check=1 ;; https://*) u=$1 ;; esac; shift; done
@@ -470,6 +472,7 @@ class TestTheAgent(unittest.TestCase):
         self.says("10.10.0.1", 0), self.says("10.11.0.1", 0)
         self.look(1000)
         self.assertEqual(self.read("state/exit"), "")                           # neither stops: as it was
+        self.assertIn("10.10.0.1\n", self.read("pinged"))
         with open(os.path.join(self.t, "udp/10.10.0.1/53"), "rb") as f:
             self.assertTrue(f.read().startswith(self.QUESTION))
         self.says("10.10.0.1", 1), self.says("10.11.0.1", 1)
@@ -487,6 +490,24 @@ class TestTheAgent(unittest.TestCase):
         self.says("10.10.0.1", 0), self.says("10.11.0.1", 0)
         self.look(1095)
         self.assertEqual((self.read("state/exit"), self.nd()), ("", ("no", "yes")))
+
+    def test_a_master_that_answers_a_ping_is_not_asked_whether_it_stops(self):
+        """The question stays in its Pi-hole's log for 91 days: 32 MB for each desktop at one every 15 s (22 Dec 2026)."""
+        self.apply()
+        self.w("active", "kiwi-home\nkiwi-home-b\n")
+        self.w("ks-status", FULL)
+        self.counters("kiwi-home", 1000, 1000)
+        self.counters("kiwi-home-b", 1000, 1000)
+        self.w("answering", "kiwi-home\nkiwi-home-b\n")
+        self.says("10.10.0.1", 1), self.says("10.11.0.1", 0)
+        self.w("pings", "10.10.0.1\n10.11.0.1\n")
+        self.look(1000)
+        with open(os.path.join(self.t, "udp/10.10.0.1/53"), "rb") as f:
+            self.assertFalse(f.read().startswith(self.QUESTION))
+        self.assertEqual(self.read("state/exit"), "")
+        self.w("pings", "10.11.0.1\n")                                          # about to stop: no answer to a ping any more
+        self.look(1015)
+        self.assertEqual(self.read("state/exit"), "b\n")
 
     def test_neither_answers_it_stays(self):
         self.apply()

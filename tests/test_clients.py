@@ -823,7 +823,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertEqual(oct(os.stat(os.path.join(self.t, "sys", "kiwi-killswitch", "network.json")).st_mode & 0o777), "0o644")
         nm = self.read("nm")
         self.assertIn("connection modify kiwi-home ipv4.never-default yes ipv4.dns-search ~.,~home ipv4.dns-priority -50 "
-                      "ipv6.method disabled wireguard.fwmark 51820 wireguard.listen-port 0 connection.autoconnect yes", nm)
+                      "ipv6.method disabled ipv6.never-default no ipv6.routes  wireguard.fwmark 51820 wireguard.listen-port 0 connection.autoconnect yes", nm)
         self.assertNotIn("ipv4.never-default no", nm)                      # the kill switch says network: never the Internet
         self.assertIn("connection up kiwi-home", nm)
         self.assertIn("AllowedIPs = 10.9.0.0/16, 0.0.0.0/0\n", self.read("imported"))

@@ -33,7 +33,8 @@ LIMIT = 64 * 1024
 # 38: its report says when its kill switch refused the network's file, and why, and when a managed desktop has none
 # 39: it needs kiwi-killswitch 0.4.5, told by `version` in its status; its record of a checked LAN names how often the card
 # lost its link (`link_losses`), and the check is repeated every 60 s while the record stands
-VERSION = 39        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 40: without kiwi-killswitch, the VPN connection that carries the Internet has an unreachable IPv6 route while it is up
+VERSION = 40        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 WATCH_UNIT = "kiwi-client-watch"
@@ -773,6 +774,24 @@ pick() {        # exit|prefer: a or b, the master that carries the Internet (exi
     fi
     echo "$cur"
 }
+v6_args() {     # yes|no (its never-default): V6, the IPv6 part of a master's connection. The network's VPN carries IPv4 only. With
+    # kiwi-killswitch here: IPv6 disabled on the connection, as ever (the kill switch blocks IPv6 itself). Without it, the
+    # connection that carries the Internet has an unreachable route for all of IPv6 while it is up, in two halves, which
+    # win over a LAN card's default route whatever its metric: a program gets "no route" at once and takes IPv4, and
+    # nothing leaves by IPv6 beside the VPN. The routes are in the connection's own profile: NetworkManager sets them
+    # and takes them away with the connection, also while this agent does not run. (never-default for IPv6: else
+    # NetworkManager routes IPv6 into the tunnel for a config whose AllowedIPs name ::/0, where it is dropped without
+    # an answer and a program waits for its timeout: NetworkManager 1.58, 22 Dec 2026)
+    V6=(ipv6.method disabled ipv6.never-default no ipv6.routes "")
+    if [ "$1" = no ] && [ ! -x /usr/local/sbin/kiwi-killswitchd ] && [ ! -e "$st/v6.none" ]; then
+        V6=(ipv6.method link-local ipv6.never-default yes ipv6.routes "::/1 type=unreachable, 8000::/1 type=unreachable")
+    fi
+}
+v6_none() {     # CONNECTION: NetworkManager here does not take these routes (the type unreachable: 1.36 or later). Said once; its
+    # IPv6 is as before, and it is tried again with the next profile
+    [ -e "$st/v6.none" ] || say "NetworkManager does not take an unreachable IPv6 route for its VPN connection $1 ($(tr '\n' ' ' < "$err" | cut -c1-120)): its IPv6 stays as it was"
+    : > "$st/v6.none"
+}
 exit_set() {    # a, b, gw or none: the masters' connection with the default route (a: its first, b: its second; gw: neither, the
     # network's gateway carries it on a LAN this agent checked; none: neither). Each connection is asked, not taken as last
     # set: one that both lost (an apply between two looks) gets it back (review of 18 Dec 2026). The one that takes it first,
@@ -782,8 +801,10 @@ exit_set() {    # a, b, gw or none: the masters' connection with the default rou
     for x in $first $second; do
         [ -n "$(master_name "$x")" ] || continue             # (one master: no second connection)
         c=$(conn_of "$x"); nd=yes; [ "$x" = "$1" ] && nd=no
-        [ "$(nmcli -g ipv4.never-default connection show "$c" 2>/dev/null)" = "$nd" ] && continue
-        nmcli connection modify "$c" ipv4.never-default $nd >/dev/null 2>&1
+        v6_args "$nd"                                       # (its IPv6 part goes with it: asked and set together)
+        [ "$(nmcli -g ipv4.never-default,ipv6.method connection show "$c" 2>/dev/null | tr '\n' ' ')" = "$nd ${V6[1]} " ] && continue
+        if [ "${V6[1]}" != disabled ] && ! nmcli connection modify "$c" "${V6[@]}" >/dev/null 2>"$err"; then v6_none "$c"; v6_args "$nd"; fi
+        nmcli connection modify "$c" ipv4.never-default $nd "${V6[@]}" >/dev/null 2>&1
         # up again, not `device reapply`: a reapply drops the peer's preshared key (lab, 7 Dec 2026)
         if active "$c"; then nmcli -w 15 connection up "$c" >/dev/null 2>&1; unset ACTIVE; fi
     done
@@ -1136,6 +1157,7 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
 vpn_part() {    # PROFILE: its VPN as NetworkManager connections, one for each master, and the kill switch's file with them
     local p=$1 con vpn vpnb conb mode search tmp on own first sum ep eph epp epi made='' madeb='' upa='' upb=''
     con=$(sed -n 's/^connection //p' "$p"); vpn=$(sed -n 's/^vpn //p' "$p"); vpnb=$(sed -n 's/^vpn_b //p' "$p"); conb=$con-b
+    rm -f "$st/v6.none"
     # its masters and Auto-connect; then the connection of a master that goes; then the kill switch's file: a master is brought
     # down before the file stops naming it, and named there before its connection comes up, whose handshake needs the kill
     # switch to know the master (kiwi-killswitch's docs/network-masters.md; backlog 196, 18 Dec 2026)
@@ -1231,8 +1253,10 @@ conn_set() {    # CONNECTION LETTER [MADE] [WAS-UP]: a master's connection, whic
     case $2 in a) [ -s "$st/exit" ] || nd=no ;; b) [ "$(cat "$st/exit" 2>/dev/null)" = b ] && nd=no ;; esac
     [ "$on" = no ] && [ "$c" = "$own" ] && return 0
     if [ "$on" = yes ]; then ac=(connection.autoconnect yes); elif [ -n "${3:-}" ]; then ac=(connection.autoconnect no); fi
+    v6_args "$nd"
+    if [ "${V6[1]}" != disabled ] && ! nmcli connection modify "$c" "${V6[@]}" >/dev/null 2>"$err"; then v6_none "$c"; v6_args "$nd"; fi
     nmcli connection modify "$c" ipv4.never-default $nd ipv4.dns-search "~.,$search" ipv4.dns-priority -50 \
-        ipv6.method disabled wireguard.fwmark 51820 wireguard.listen-port 0 "${ac[@]}"
+        "${V6[@]}" wireguard.fwmark 51820 wireguard.listen-port 0 "${ac[@]}"
     if [ "$on" = yes ]; then nmcli connection up "$c" >/dev/null 2>&1 || say "its VPN connection $c did not come up now: NetworkManager tries again"
     elif [ -n "${3:-}" ] && [ -n "${4:-}" ]; then nmcli connection up "$c" >/dev/null 2>&1
     elif [ -n "${3:-}" ]; then nmcli connection down "$c" >/dev/null 2>&1; fi

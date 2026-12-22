@@ -402,11 +402,11 @@ def numbers(ms):
 
 
 def store_tile(store, locked):
-    if not store:
-        return ("–", "secret store", None)
-    if store.get("kind") == "plain":
-        return ("plain files", "secret store: not protected", "warn")
-    return ("closed", "secret store", "warn") if locked else ("open", "secret store" + (": %s" % store["detail"] if store.get("detail") else ""), None)
+    """Home's tile for the secret store, where a person is needed; None for one that is open: the sidebar says that, and a
+    word beside the numbers reads as one of them."""
+    if (store or {}).get("kind") == "plain":
+        return {"value": "plain files", "label": "secret store: not protected", "level": "warn", "go": None, "tip": ""}
+    return {"value": "closed", "label": "secret store", "level": "warn", "go": None, "tip": ""} if store and locked else None
 
 
 def home(net):
@@ -416,7 +416,6 @@ def home(net):
 
     def filtered(keys):             # a tile leads to the machines its number counts, in the table
         return "/machines" + ("?q=" + "+".join("state:%s" % k for k in keys) if keys else "")
-    store = store_tile(net.get("store"), locked)
     others = ", ".join("%d %s" % (x["n"], x["words"]) for x in c["list"] if x["key"] not in ("ok", "warn", "bad", "unlock"))
     worry = [x for x in ("bad", "warn") if by.get(x)]
     tiles = [
@@ -434,7 +433,7 @@ def home(net):
         tiles.append({"value": n["backup"][0], "label": n["backup"][1], "level": n["backup"][2], "go": "/backups", "tip": "Backups"})
     if net.get("device_count") is not None:
         tiles.append({"value": str(net["device_count"]), "label": "devices on your VPN", "go": "/devices", "tip": "Devices"})
-    tiles.append({"value": store[0], "label": store[1], "level": store[2], "go": None, "tip": ""})
+    tiles += [t for t in [store_tile(net.get("store"), locked)] if t]
     parts = [group("", [failed("Machines not checked", net["error"])], where="page")] if net.get("error") else []
     parts += [dict(summary(net, n), key="summary"), {"kind": "tiles", "tiles": tiles, "most": len(tiles)}]
     two, carries = machtable.masters_now(machtable.masters_in_use(net.get("info") or {}), [] if locked else ms)
@@ -800,7 +799,7 @@ def machine_overview(m, first=""):
         disks = [(d["used"] / d["size"], d["mount"]) for d in f.get("disks") or [] if d.get("size")]
         if disks:
             used, mount = max(disks)
-            tiles.append({"value": "%d %%" % (used * 100), "label": "disk %s" % mount if len(disks) > 1 else "disk",
+            tiles.append({"value": "%d %%" % (used * 100), "label": facts.disk_word(mount).lower() if len(disks) > 1 else "disk",
                           "level": "bad" if used > .95 else "warn" if used > .85 else None})
         if tiles:
             parts.append({"kind": "tiles", "tiles": tiles, "most": 4})
@@ -1035,9 +1034,12 @@ def services(net, now=None):
         if rows:
             groups.append(group(m["name"], rows, desc=" · ".join(x for x in (machtable.kind(m["role"], m["standby_of"]), m["hostname"]) if x)))
     if not groups:
+        nodes = [m["name"] for m in net["machines"] if m["role"] == "node" and not m["standby_of"]]
         return {"key": "services", "title": "Services", "sub": "", "parts": [{
             "kind": "status", "icon": "view-app-grid-symbolic", "title": "No services yet",
-            "desc": "What your machines run for people shows here. A machine gets them as apps."}]}
+            "desc": "What your machines run for people shows here. A machine gets them as apps.",
+            "buttons": [button("Apps of %s…" % n, "/hosts/%s?tab=settings&section=parts" % n, "" if i else "suggested")
+                        for i, n in enumerate(nodes[:3])] or [button("Add machine…", "add:machine", "suggested")]}]}
     tiles = ([{"value": str(n["up"]), "label": "up", "level": "ok" if n["up"] else None},
               {"value": str(n["down"]), "label": "down", "level": "bad" if n["down"] else None}] if known is not None else [])
     tiles += [{"value": str(n["public"]), "label": "on the Internet"}, {"value": str(n["tor"]), "label": "onion services"}]

@@ -19,7 +19,7 @@ import test_kiwiserver as base                                                  
 import test_ui                                                                                              # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-READ = ("title", "sub", "line", "desc", "text", "said", "error", "info", "tip")         # what a person reads of a place
+READ = ("title", "label", "sub", "line", "desc", "text", "said", "error", "info", "tip")         # what a person reads of a place
 
 
 def settings():

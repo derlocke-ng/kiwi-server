@@ -536,7 +536,9 @@ class PlacesTest(unittest.TestCase):
                           ("3", "1 critical · 2 with warnings", "bad")])
         self.assertTrue(out["tiles"][0]["to"].startswith("/machines?q=state:"))     # a tile's way: a page path, a filter in it
         self.assertIn(("3", "devices on your VPN", "/devices"), [(t["value"], t["words"], t["to"]) for t in out["tiles"]])
-        self.assertIsNone(out["tiles"][-1]["to"])                                    # the secret store's: nowhere
+        self.assertNotIn("secret store", [t["words"] for t in out["tiles"]])         # open: nothing to do, no tile
+        closed = ui.home(dict(net, locked=True))["parts"]
+        self.assertEqual(next(p for p in closed if p["kind"] == "tiles")["tiles"][-1]["value"], "closed")
         self.assertEqual(out["down"], [{"title": "Nextcloud", "text": "It does not answer at cloud.papaya.example.",
                                         "machine": "papaya", "url": "https://cloud.papaya.example"}])
         rows = next(p for p in ui.for_side(place["parts"], "page") if p.get("title") == "Problems")["rows"]
@@ -571,6 +573,10 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual([r["title"] for p in place["parts"] if p["kind"] == "group" for r in p["rows"] if r.get("link")],
                          [s["title"] for g in out["groups"] for s in g["services"]])
         self.assertEqual(ui.services_json(dict(net, machines=[]))["empty"]["title"], "No services yet")
+        none = lambda *ms: [(b["label"], b["do"]) for b in ui.services(dict(net, machines=list(ms)))["parts"][0]["buttons"]]    # noqa: E731
+        papaya = dict(next(m for m in net["machines"] if m["name"] == "papaya"), phase="build")
+        self.assertEqual(none(papaya), [("Apps of papaya…", "/hosts/papaya?tab=settings&section=parts")])      # where one gets them
+        self.assertEqual(none(), [("Add machine…", "add:machine")])
 
     def test_machine_table_beyond_the_counts_for_kiwi(self):
         net = dict(made_up_net(), desktops=[{"name": "anna-pc", "kind": "Desktop", "state": "on", "level": "ok", "system": "Fedora",

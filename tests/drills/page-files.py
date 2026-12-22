@@ -89,6 +89,9 @@ def main():
     case = t.TestWeb("test_the_page_changes_its_password_and_replaces_the_keys")
     case.setUp()
     listed, status = madeup.answers()
+    if os.environ.get("KIWI_SHOTS_ASKING"):                 # (a control node that just started: these have not reported yet)
+        asking = os.environ["KIWI_SHOTS_ASKING"].split(",")
+        listed["changed"], case.c.asking = asking, lambda: asking
     stand_in = os.path.join(case.tmp, "stand-in.py")
     with open(stand_in, "w") as fh:
         fh.write(STAND_IN % {"here": HERE, "listed": json.dumps(listed), "status": json.dumps(status),

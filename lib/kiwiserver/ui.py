@@ -561,6 +561,8 @@ def summary(net, n):
         text, level = "%s sets itself up" % next(m["name"] for m in ms if m.get("moving")), "dim"
     elif net.get("polling") or not net.get("checked"):
         text, level = "Checking your machines…", "dim"
+    elif net.get("asking") and not bad:     # (the control node just started: nothing is open before each has reported)
+        text, level, sub = "Asking the machines…", "dim", "No report yet: %s" % facts.listed(net["asking"], 40)
     elif bad:
         text, level = "%d of %d machines critical or unreachable" % (bad, total), "bad"
     elif silent:
@@ -575,7 +577,27 @@ def summary(net, n):
     return group("", [row(text, sub, icon=[icon, level, ""], lines=0, mark=("summary", level))])
 
 
+def going(down, ending=None):
+    """What an open page shows when the control node itself goes down on purpose (control.down), before it goes and while it is
+    away: {title, line, back, quiet}, neutral; None when it stays. `back`: it comes back by itself, so the page says that it
+    loads again (one that may). `ending` (control.ending): a job that ends with this node's restart; `quiet`: shown only
+    while the node is away, as it answers until then. Another machine that restarts is a state in the lists: Restarting."""
+    x = next((x for x in down or [] if x.get("control")), None)
+    quiet = not x and bool(ending)
+    x = x or ending
+    if not x:
+        return None
+    line = "Planned%s, since %s." % (" by %s" % x["by"] if x.get("by") else "", util.at(x["at"]))
+    if x["why"] == "poweroff":
+        return {"title": "%s is switched off" % x["name"], "line": line, "back": False, "quiet": False}
+    return {"title": "%s %s" % (x["name"] or "The control node", "updates" if x["why"] == "update" else "restarts"),
+            "line": line + (" Then its disk waits for its LUKS password: send it with Kiwi or Kiwi Server." if x.get("unlock") else ""),
+            "back": not x.get("unlock"), "quiet": quiet}
+
+
 def checked_line(net):
+    if net.get("asking"):
+        return "asking the machines…"
     if net.get("polling") and not net.get("checked"):
         return "checking the machines…"
     return "checked %s" % util.at(net["checked"], "%H:%M:%S") if net.get("checked") else ""

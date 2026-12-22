@@ -443,7 +443,9 @@ class Control:
         self._book = threading.Lock()         # for _retrying
         self._boots = {}                      # machine -> the boot its last report came from
         self._reported_at = {}                # machine -> when its last report was taken
+        self._asks_from = clock()             # since when this node takes reports (asking)
         self._down = {}                       # machine -> {why, by, at, boot, job}: it goes down on purpose (down())
+        self._ends_here = {}                  # job -> what it says of this node's own restart, which it ends with (ending())
         self._down_person = {}                # (machine, at) -> whether its disk then waits for a person
         self._engine_said = {}                # machine -> what its last kept report said of its pieces (pieces.said)
         self._host_keys_asked = {}            # machine -> the SSH host key its pieces were last made again for
@@ -3806,12 +3808,16 @@ class Control:
             mine = list(self._working.values())
             return None if not mine else EVERY if any(m is EVERY for m in mine) else set().union(*mine)
         self._working[meta["id"]] = self._machines_of(meta)
+        if meta["action"] == "self-update" or meta.get("restarts_control") and meta["action"] not in self.GOING:
+            self._ends_here[meta["id"]] = {"name": os.environ.get("KIWI_CONTROL_HOST") or "", "by": meta.get("person") or meta["user"],
+                                           "why": "update" if "update" in meta["action"] else "apply", "at": int(self.clock()), "control": True}
         self._busy = union()
         self._note_working(meta)
         try:
             yield
         finally:
             self._working.pop(meta["id"], None)
+            self._ends_here.pop(meta["id"], None)
             self._busy = union()
             self._note_working()
 
@@ -6239,7 +6245,7 @@ class Control:
 
     def changes(self):
         """A mark that moves whenever something a page shows has changed: the last look, the
-        fleet as the pages know it, a job, the audit log, the applies that wait for their machine.
+        fleet as the pages know it, a job, the audit log, the applies that wait for their machine, who has not reported yet.
         File times only, so it is cheap: the pages' event stream asks for it every second."""
         mark = []
         for path in (os.path.join(self.run, "status.json"), os.path.join(self.run, "fleet.json"),
@@ -6255,7 +6261,7 @@ class Control:
                 mark.append("%s.%d" % (name, os.stat(os.path.join(self.jobs_dir, name)).st_mtime_ns))
         except OSError:
             pass
-        return hashlib.sha256("|".join(mark).encode()).hexdigest()[:16]
+        return hashlib.sha256("|".join(mark + self.asking()).encode()).hexdigest()[:16]
 
     def status(self):
         """The last `status --porcelain`, or None."""
@@ -6497,6 +6503,23 @@ class Control:
                     st["away"] = util.at(came, "%H:%M" if self.clock() - came < 86400 else "%d %b %H:%M")
                 out[name] = st
         return out
+
+    ASKING = 300            # seconds after its start (or the opening of its store) in which this node waits for each machine's report
+
+    def asking(self):
+        """The machines that reported here before this node started and have not since, or whose pieces are not made yet: what
+        each runs is not known, so nothing of it is said to be open (the owner, 19 Dec 2026, after a planned restart: three
+        machines stood under Not applied and dropped away one by one: "why already show something is wrong if we don't know
+        that something is wrong?"). After ASKING one that stays silent is said as it is."""
+        from . import pieces
+        if self.locked() or self.clock() - self._asks_from > self.ASKING:
+            return []
+        try:
+            names = set(self._agent_keys())
+        except (KiwiError, OSError, ValueError):
+            return []
+        return [n for n in self.agents_seen() if n in names
+                and (n not in self._reported_at or not pieces.read_sums(self.pieces_dir, n))]
 
     ENGINE_AWAY = 150       # seconds without a report after which a machine that follows is said to be away
 
@@ -7721,6 +7744,7 @@ class Control:
         and a machine that was away gets what waited for it at once."""
         from . import machineagent as agent
         if self.locked():
+            self._asks_from = self.clock()
             return "the control node is locked"
         if not HOST.match(name or ""):
             return "no such machine"
@@ -8111,6 +8135,11 @@ class Control:
         for x in out:
             x["unlock"] = self._waits_for_person(x["name"], x["at"])
         return out
+
+    def ending(self):
+        """The job that ends with a restart of this node's own service (its apply, an update), as down() has a machine, or
+        None. The node answers until then, so an open page shows it only once it does not (ui.going: quiet)."""
+        return next(iter(list(self._ends_here.values())), None)
 
     def _waits_for_person(self, name, at):
         """Does this machine's disk wait for a person after a restart? From the fleet, asked once per going down."""

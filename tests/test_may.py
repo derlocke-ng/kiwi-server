@@ -522,7 +522,7 @@ class RoutesTest(WebBase):
                             if "{name}" in path and role != "admin" else ["?show=luks"] if path == "/desktops/{name}" else []
                         for q in [""] + more:
                             ways = [(token, "")] if path.startswith("/api/") else [({"Cookie": self.cookie}, "look=shared"), (token, "")]
-                            if not path.startswith("/api/") and not q:
+                            if not path.startswith("/api/") and (not q or role == "admin"):
                                 ways.append(({"Cookie": self.cookie}, "look=classic"))
                             for way, look in ways:
                                 look = ("&" if q else "?") + look if look else ""

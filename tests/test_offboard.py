@@ -1,6 +1,8 @@
 """Offboarding (backlog 184; the owner, 18 Dec 2026: remove an admin's account and controllers and rotate what they could
 know): what is worked out from who had a controller and from the audit log, what ends at once, and the rotations one after
 the other, also over a restart of the control node."""
+import contextlib
+import io
 import json
 import os
 import re
@@ -960,6 +962,22 @@ class OffboardTest(WebBase):
         row = next(r for p in ui.offboard_place(v)["parts"] for r in p.get("rows") or [] if r["title"] == "No controllers")
         self.assertIn(row["sub"], lines)
         self.assertIn("carlas-pc", lines)                   # (and the one without a person, as the page lists it)
+
+    def test_10_the_command_lists_and_with_yes_begins(self):
+        """As it is typed: `control offboard NETWORK NAME` lists, `--yes` begins it, `--only` some of the rotations."""
+        from kiwiserver import cli, controlsync
+        asked, view = [], offboard.Offboarding(self.c).view("carla")
+
+        def api(_dir, name, body, _key):
+            asked.append((name, body))
+            return dict(view, record={"steps": [], "hand": []}) if "rotate" in body else view
+        out = io.StringIO()
+        with mock.patch.object(controlsync, "offboard_api", api), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            cli.main(["control", "offboard", self.c.fleet_path, "carla"])
+            self.assertEqual(asked, [("carla", {})])
+            self.assertIn("controller:carlas-pc", out.getvalue())
+            cli.main(["control", "offboard", self.c.fleet_path, "carla", "--yes", "--only", "ssh,seed"])
+        self.assertEqual(asked[1:], [("carla", {}), ("carla", {"rotate": ["ssh", "seed"]})])
 
 
 if __name__ == "__main__":

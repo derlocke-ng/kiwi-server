@@ -4553,13 +4553,7 @@ def size_kib(kib):
 
 
 def local_time(iso):
-    """restic's time (nanoseconds, an offset) as local 'Tue 10 Nov 19:01'."""
-    try:
-        import datetime
-        t = datetime.datetime.fromisoformat(re.sub(r"(\.\d+)", "", iso).replace("Z", "+00:00"))
-        return t.astimezone().strftime("%a %d %b %H:%M")
-    except ValueError:
-        return iso[:16]
+    return uimod.local_time(iso)
 
 
 def duration(seconds):
@@ -10686,7 +10680,7 @@ class Window(Adw.ApplicationWindow):
                                  description="Its settings and its keys: what sets every machine up again.")
         self.go_row(g, "Network backup", "To the backup servers", "Back up now",
                     lambda: self.activate_action("win.backup-now", None))
-        self.go_row(g, "Backup to file", "Encrypted file, store offsite", "Back up…",
+        self.go_row(g, "Backup to file", "An encrypted file to keep somewhere else", "Back up…",
                     lambda: CopyDialog(self).present(self))
         self.go_row(g, "Restore network", "on this controller, from such a file", "Restore…",
                     lambda: CopyDialog(self, restore=True).present(self))

@@ -23610,7 +23610,8 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(snaps["parts"]["vault"][0], ("2026-11-13T02:10:05Z", ["lychee"]))        # newest first
         self.assertEqual(snaps["missed"], ["backup.fig.home"])
         body = self.ask("/backups/papaya", cookie=cookie)[1]
-        self.assertIn("2026-11-13 02:10", body)
+        self.assertIn(ui.local_time("2026-11-13T02:10:05Z"), body)          # (the time here, as Kiwi Server has it: the page said UTC)
+        self.assertRegex(body, r'<h2 title="cloud">[^<]*Nextcloud')         # (an app by its name)
         self.assertIn("Nothing found on backup.fig.home", body)
         self.assertIn("What it has now is replaced", body)
         self.assertEqual(self.c.argv("restore", ["papaya"], "2026-11-12T02:10:01Z", "vault")[-6:],
@@ -27505,6 +27506,12 @@ class TestRecovery(Base):
         self.assertRegex(gone["page"], r"^/hosts/[a-z]+\?tab=services#move$")
         self.assertTrue(gone["app"].startswith("move:"))
         self.assertNotIn("rebuild:sorbet", rebuild)                 # the master has its own case
+        # a site lost: only a machine with backups gets its data back, and a rented master still runs (its step said "New
+        # install media, data from its backups" of every machine: installed anew for nothing)
+        lost = {h["app"]: h["line"] for h in by["home"]["how"] if (h["app"] or "").startswith("rebuild:")}
+        self.assertEqual({n: lost["rebuild:" + n] for n in ("sorbet", "papaya", "quince")}, {
+            "sorbet": "Only if it is lost too: it stands elsewhere", "papaya": "New install media, data from its backups",
+            "quince": "New install media, starts empty: no backups"})
         self.assertEqual([h["app"] for h in ways(by["computer"])], [None, "rotate"])
         self.assertNotIn("offsite", by["computer"]["you"])                  # no offsite copy here: nothing to say of it
         # an offsite copy: the lost controller knew its login, which only its provider changes (the recovery audit, G9)

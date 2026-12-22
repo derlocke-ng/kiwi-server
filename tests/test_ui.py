@@ -627,7 +627,7 @@ class PlacesTest(unittest.TestCase):
         # where they are kept is a list of its own: whose backups, the space left, and the way to the offsite copy
         kept = next(p for p in place["parts"] if p.get("title") == "Backup servers")["rows"]
         self.assertEqual([r["title"] for r in kept], ["papaya", "Offsite copy of papaya", "lychee", "Offsite copy of lychee"])
-        self.assertEqual(kept[0]["sub"], "For lychee, kumquat\n590.0 GiB free")
+        self.assertEqual(kept[0]["sub"], "Backups of lychee, kumquat\n590.0 GiB free")
         self.assertEqual([(b["label"], b["do"]) for r in kept for b in r["buttons"]], [
             ("Prune now", "prune:papaya"), ("Change…", "/hosts/papaya?tab=settings&section=mod:backup-server"),
             ("Prune now", "prune:lychee"), ("Set up…", "/hosts/lychee?tab=settings&section=mod:backup-server")])
@@ -1074,6 +1074,10 @@ class PlacesTest(unittest.TestCase):
         m = next(x for x in made_up_net()["machines"] if x["name"] == "papaya")
         self.assertEqual([(r["title"], r["sub"]) for r in ui.backup_rows(m)], [("Backup 5 h ago", "To lychee")])
         self.assertEqual(ui.backup_rows(m, listed=True)[0]["sub"], "Backup 5 h ago to lychee")
+        # a late one says so in words, not only with its red dot; none yet is no "Backup never"
+        for age, last, says in ((3 * 86400 + 3600, 1, "Late: last backup 3 d 1 h ago"), (None, None, "No backup yet")):
+            old = dict(m, facts=dict(m["facts"], backup=dict(m["facts"]["backup"], age=age, last=last, copies=[])))
+            self.assertEqual((ui.backup_rows(old, listed=True)[0]["sub"], ui.backup_rows(old, listed=True)[0]["dot"]), (says, "bad"))
 
     def test_an_apps_settings_keep_their_own_headings(self):
         """A backup server's offsite fields stood in one row of thirteen, after the rare ones (the owner, 19 Dec 2026): what

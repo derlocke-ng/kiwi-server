@@ -255,7 +255,7 @@ def data_checks(fleet, ms, hosts, said, looked, fleet_arg, now):
         cid, n = "data:" + h.name, h.name
         title = "Backup of %s" % n
         if "backup" not in h.modules:
-            out.append(_check(cid, False, (title, "None: %s" % factsmod.listed(mods, 40)), "%s keeps data (%s) and has no backup. If it is lost, that data is gone."
+            out.append(_check(cid, False, (title, "Not backed up: %s" % factsmod.listed(mods, 34)), "%s keeps data (%s) and has no backup. If it is lost, that data is gone."
                               % (n, ", ".join(mods)),
                               "Give %s the backup app, with a machine that has the backup-server app as its backup "
                               "server, then apply it." % n, (("Apps…", _settings(n, "parts")),)))
@@ -793,7 +793,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
 
     # a service's data
     out.append({"id": "data", "title": "App data lost", "more": "",
-                "auto": "Backed up every night, never restored" if backed else "Backed up once installed" if planned else
+                "auto": "Backed up every night; you restore it" if backed else "Backed up once installed" if planned else
                         "No machine here has the backup app",
                 "by_itself": "Every machine with the backup app backs up every night, to its backup servers. "
                              "Nothing is restored automatically." + ("" if backed or planned else
@@ -875,7 +875,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                         _how("Also a controller", line="Then do Controller lost too")]})
 
     # a machine of the network taken (recovery audit, 9 Dec 2026: no case said what to do)
-    out.append({"id": "stolen", "title": "Machine stolen", "auto": "Its disk stays locked away from your site", "more": "",
+    out.append({"id": "stolen", "title": "Machine stolen", "auto": "Its disk stays locked outside your site", "more": "",
                 "by_itself": "Its disk stays closed: it opens only with its Tang servers, which answer on site and, through "
                              "the master, only the address it last connected from. Away from your network it waits for its "
                              "LUKS password.",
@@ -957,7 +957,10 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                 "how": [_how("Restore network", back, None, "restore-copy", "From a network backup kept elsewhere"),
                         _how("New connection", line="Change static IP addresses first")]
                 + [_how("%d. %s" % (i + 1, h.name), rebuild_commands(h, fleet_arg), "/hosts/%s#rebuild" % h.name, "rebuild:%s" % h.name,
-                        "New install media, data from its backups") for i, h in enumerate(order)]})
+                        # (a rented one keeps running: installed anew, it would lose what it has for nothing)
+                        "Only if it is lost too: it stands elsewhere" if _place(h, roles) == "hoster" else
+                        "New install media, data from its backups" if "backup" in getattr(hosts.get(h.name), "modules", ()) else
+                        "New install media, starts empty: no backups") for i, h in enumerate(order)]})
     return out
 
 

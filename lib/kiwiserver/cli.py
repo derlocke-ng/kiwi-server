@@ -1378,7 +1378,7 @@ class Renderer:
 # ---- commands -----------------------------------------------------------------------
 
 # what the control page, Kiwi and Kiwi Server say where the command line names a command (util.Worded), said alike in
-# several places (the secret store's: util.STORE_CLOSED, util.NO_STORE; the SSH CA's: sshca.NO_CA)
+# several places (the secret store's: util.STORE_CLOSED, util.NO_STORE)
 NOT_JOINED = "%s: join it as a controller first"
 
 
@@ -1389,7 +1389,7 @@ def load(args, need_roles=True):
         raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open %s" % typed_path(args.fleet),
                               page=util.STORE_CLOSED)
     fleet = config.Fleet.load(args.fleet)
-    remote.configure(fleet.resolve_path("secrets/known_hosts"), fleet_identities(fleet))
+    ssh_configure(fleet)
     if st.exists() and st.is_open() and not getattr(args, "porcelain", False):
         store.touch(st, args.fleet)     # in use: it locks itself the idle time from now (the app's looks do not count)
         store.keep_open(st, args.fleet)     # and stays open while this command runs (a long pull outlived 30m)
@@ -1398,6 +1398,14 @@ def load(args, need_roles=True):
     if ms is not None:
         namesmod.assign(fleet, ms)      # names by service: in memory, before anything renders or lists
     return fleet, roles, ms
+
+
+def ssh_configure(fleet):
+    """ssh as this network's commands use it (remote.py): its known_hosts, its own SSH keys, and with each key the
+    certificate that says who uses it here (sshca.own_certificate), so that the machines' logs and the control node's
+    audit log name the controller and not only the key."""
+    keys = fleet_identities(fleet)
+    remote.configure(fleet.resolve_path("secrets/known_hosts"), keys, [sshca.own_certificate(fleet, k) for k in keys])
 
 
 def modset(fleet=None):
@@ -1573,6 +1581,7 @@ def cmd_init(args):
             util.write_bytes(keep, util.read_bytes(token), 0o600)
             os.remove(token)
         setupmod.write(dest, data)
+        setupmod.trust(dest)
         util.say("wrote %s%s" % (dest, "".join(", %s" % os.path.relpath(p, fleet_dir) for p in made)))
         if not args.no_store and answers.get("store", True):
             st = store.Store.for_fleet(dest)
@@ -3021,6 +3030,19 @@ def cmd_ssh_config(args):
     if not included:
         util.say("ssh reads it once the first line of %s is: Include config.d/*" % typed_path(main_config))
     util.say("then: ssh %s" % sorted(fleet.hosts)[0])
+
+
+def cmd_ssh(args):
+    """`ssh FLEET MACHINE [COMMAND …]`: a shell on a machine, or one command there, as kiwi-server reaches it: the network's
+    SSH host keys and SSH key, and the certificate that names this controller and who is logged in at it. So the
+    control node's audit log says who logged in (sshlogins.py), which plain `ssh` with the network's key does not."""
+    fleet, _roles, _ms = load(args)
+    h = fleet.select([args.host])[0]
+    argv = ["ssh"] + remote.ssh_opts() + [remote.reach(h)] + list(args.command)
+    try:
+        os.execvp("ssh", argv)
+    except FileNotFoundError:
+        raise KiwiError("ssh is not installed")
 
 
 def cmd_logins(args):
@@ -5827,6 +5849,23 @@ def activity_lines(out):
     return lines
 
 
+def offboard_lines(got):
+    """What offboarding a person would do (Offboarding.view), a line each: what the control page's place says."""
+    from . import ui as uimod
+    out = ["%-28s %-10s %s" % ("account", "ends", "disabled" + (", no admin any more" if got.get("admin") else ""))]
+    out += ["%-28s %-10s %s" % ("controller:" + c["name"], "ends", "removed") for c in got.get("controllers") or []]
+    out += ["%-28s %-10s %s" % ("device:" + d, "ends", "removed") for d in got.get("devices") or []]
+    if not got.get("controllers"):
+        out.append("%-28s %-10s %s" % ("controllers", "none", uimod.OFFBOARD_NONE))
+    out += ["%-28s %-10s %s" % ("controller:" + c, "stays", "without a person") for c in got.get("unset") or []]
+    out += ["%-28s %-10s %s" % ("controller:" + c["name"], "stays", uimod.offboard_named(c)) for c in got.get("named") or []]
+    if got.get("last_admin"):
+        out.insert(0, "%-28s %-10s %s" % ("account", "last admin", uimod.OFFBOARD_LAST))
+    out += ["%-28s %-10s %s" % (s["key"], "rotate" if s["on"] else "stays", s["why"]) for s in got.get("steps") or []]
+    out += ["%-28s %-10s %s: %s" % (h["key"], "by hand", h["title"], h["why"]) for h in got.get("hand") or []]
+    return out
+
+
 def control_spare(args, fleet_dir, key):
     """control spare NETWORK [MACHINE|off]: on the control node where there is one, else in the network file here."""
     from . import controlsync, partmove
@@ -5980,6 +6019,8 @@ def control_charge(args, fleet_dir):
 def cmd_control(args):
     """The fleet to the control node or back; or this computer asks to become a controller."""
     from . import controlsync
+    if getattr(args, "dry_run", False) and (args.action != "offboard" or args.mark):
+        raise KiwiError("--dry-run is for control offboard, without --mark: nothing is done")
     fleet_path = os.path.abspath(args.fleet)
     fleet_dir, fleet_name = os.path.dirname(fleet_path), os.path.basename(fleet_path)
     key = None
@@ -6119,6 +6160,44 @@ def cmd_control(args):
         for p in got.get("people") or []:
             print("%-20s %s" % (p["name"], ("last login " + p["last"]) if p.get("last") else "no login yet"))
         print("network password: %s" % ("emergency only" if got.get("emergency_only") else "daily login"))
+        return
+    if args.action == "offboard":       # a person who managed the network leaves (offboard.py, on the control node)
+        name, body = (args.link or "").strip().lower(), {}
+        if not name:                    # who is being offboarded
+            got = controlsync.offboard_api(fleet_dir, "", None, key)
+            if args.porcelain:
+                print(json.dumps(got))
+                return
+            for r in got.get("open") or []:
+                print("%-20s %s" % (r["name"], " ".join("%s=%s" % (s["key"], s["state"]) for s in r["steps"])))
+            if not got.get("open"):
+                util.say("nobody is being offboarded: kiwi-server control offboard NETWORK ACCOUNT lists what it would do")
+            return
+        if args.mark:
+            what, _is, what_key = args.mark.partition("=")
+            body = {"what": what, "key": what_key}
+        got = controlsync.offboard_api(fleet_dir, name, body, key)
+        if args.yes and not args.mark and not got.get("record"):
+            chosen = [k for k in args.only.split(",") if k] if args.only is not None else [s["key"] for s in got.get("steps") or [] if s["on"]]
+            got = controlsync.offboard_api(fleet_dir, name, {"rotate": chosen}, key)
+            for s in [s for s in (got.get("record") or {}).get("steps") or [] if s["key"] in ((got.get("record") or {}).get("also") or [])]:
+                if not args.porcelain:      # (what the control node added to what was asked for, and why)
+                    util.say("%s rotated too: %s" % (s["title"], s.get("why") or ""))
+        if args.porcelain:
+            print(json.dumps(got))
+            return
+        if got.get("ended"):
+            util.say("%s is offboarded" % name)
+            return
+        rec = got.get("record")
+        if rec:
+            for s in rec["steps"]:
+                print("%-28s %-10s %s" % (s["key"], s["state"], s.get("error") or s.get("why") or ""))
+            for h in rec["hand"]:
+                print("%-28s %-10s %s: %s" % (h["key"], "done" if h["done"] else "by hand", h["title"], h["why"]))
+            return
+        print("\n".join(offboard_lines(got)))
+        util.say("nothing is done yet: --yes does it")
         return
     if args.action == "scim":           # the SCIM token for Entra ID and Okta (scim.py): its state, new (shown once), withdraw
         if args.link not in (None, "new", "withdraw"):
@@ -8480,7 +8559,7 @@ def cmd_backups(args):
 
 
 def cmd_sshca(args):
-    """The fleet's SSH CA: made once, then every apply gives the machine a host certificate and
+    """The fleet's SSH CA, made with the network: every apply gives the machine a host certificate and
     its sshd takes user certificates the CA signed."""
     fleet, roles, ms = load(args)
     for h in fleet.hosts.values():          # the machines' addresses, for the certificates' names
@@ -8488,13 +8567,7 @@ def cmd_sshca(args):
             rolesmod.resolve_settings(roles[h.role], h, ms)
         except (KiwiError, KeyError):
             pass
-    if args.action == "init":
-        pub = sshca.init(fleet)
-        util.say("SSH CA made: %s (%s); every apply from now on signs the machine's host key" % (sshca.CA, pub.split()[1][-12:]))
-        util.say("next: kiwi-server apply %s, then kiwi-server sshca %s trust" % (typed_path(args.fleet), typed_path(args.fleet)))
-        return
-    if not sshca.exists(fleet):
-        raise util.Worded("the network has no SSH CA yet: kiwi-server sshca %s init" % typed_path(args.fleet), sshca.NO_CA)
+    sshca.need(fleet)
     if args.action == "trust":
         known = os.path.expanduser(args.known_hosts or "~/.ssh/known_hosts")
         changed = sshca.trust(fleet, known)
@@ -8653,13 +8726,14 @@ def cmd_rotate(args):
             share(args.fleet, "push")
         if not hosts:
             return
-        remote.configure(fleet.resolve_path("secrets/known_hosts"), fleet_identities(fleet))
+        ssh_configure(fleet)
         st, left = store.Store.for_fleet(fleet.path), []
         for h in hosts:
             try:
                 if unlock._way(h) in ("not encrypted", "in RAM"):
                     raise KiwiError("%s has no encrypted disk" % h.name)
-                luks.renew(h, remote.reach(h), keep=lambda: st.exists() and st.sync())
+                luks.renew(h, remote.reach(h), keep=lambda: st.exists() and st.sync(),
+                           anew=h.name in [n for n in (args.anew or "").split(",") if n])
             except KiwiError as e:
                 left.append(h.name)
                 util.error(e)
@@ -8687,7 +8761,7 @@ def cmd_rotate(args):
         if sum(bool(x) for x in (args.switch, args.finish, args.back, args.cancel)) > 1:
             raise KiwiError("one of --switch, --finish, --back, --cancel")
         if args.switch or args.back:
-            remote.configure(fleet.resolve_path("secrets/known_hosts"), fleet_identities(fleet))
+            ssh_configure(fleet)
         waits = _rotation_waits(args, fleet, "wireguard", args.hosts[0]) if args.finish else []
         master = fleet.hosts.get(args.hosts[0])
         window = piecesmod.window_words(piecesmod.window_of(master.updates())) if master is not None else ""
@@ -8711,10 +8785,11 @@ def cmd_rotate(args):
 
         def keep():             # on the disk at every step: a power cut never brings a value back that is no more in use
             return st.exists() and st.sync()
-        rotate.seed_begin(fleet, ms, args.why or "")
-        keep()                  # before the control node, a machine or a desktop hears of it
-        if share(args.fleet, "push"):       # the others first, as with the keys
-            util.say("the other controllers and the control node know the new seed")
+        if not args.again:
+            rotate.seed_begin(fleet, ms, args.why or "")
+            keep()              # before the control node, a machine or a desktop hears of it
+            if share(args.fleet, "push"):       # the others first, as with the keys
+                util.say("the other controllers and the control node know the new seed")
 
         def apply(name):
             return main(["apply", args.fleet, name])
@@ -8724,14 +8799,15 @@ def cmd_rotate(args):
                 rotate.in_place(fleet, h, remote.reach(h), roles, ms, keep=keep)
             except KiwiError:
                 pass                    # not reachable: the apply says so
-        left = rotate.seed(fleet, ms, apply, args.hosts, args.waive or (), args.why or "", before=before, keep=keep)
+        left = rotate.seed_again(fleet, ms, apply, before, args.hosts, keep=keep) if args.again else \
+            rotate.seed(fleet, ms, apply, args.hosts, args.waive or (), args.why or "", before=before, keep=keep)
         if share(args.fleet, "push"):
             util.say("the other controllers and the control node have the result")
         if left:
             raise SystemExit(1)
         return
     rotate.begin(fleet, args.why or "")
-    remote.configure(fleet.resolve_path("secrets/known_hosts"), fleet_identities(fleet))    # the old keys too
+    ssh_configure(fleet)        # the old keys too
     # the others first: a control node that knows both keys keeps reaching every machine
     # while they change (found: one that did not learned new host keys meanwhile, and its
     # copy and this one had both changed)
@@ -11450,6 +11526,28 @@ def device_seen(fleet, name, run=None):
     return out
 
 
+CUT_SH = """[ -f /etc/kiwi-server/stack.env ] && . /etc/kiwi-server/stack.env
+rt=${STACK_RUNTIME:-podman}
+"$rt" exec "${STACK_PREFIX:-km}-vpn-server" wg set wg0 peer %s remove
+"""
+
+
+def device_cut(fleet, name, run=None):
+    """A device off every master's VPN server now: {master: whether it took the key off}. Only what runs there: no file
+    of the network changes, so this waits for no job. `device remove` then takes it out of the network's data; until
+    that, a VPN server that starts anew knows the key again."""
+    run = run or remote.run
+    key = device_public_key(fleet, name)
+    out = {}
+    for m in fleet.masters():
+        try:
+            run(remote.reach(m), CUT_SH % shlex.quote(key), timeout=30)
+            out[m.name] = True
+        except KiwiError:
+            out[m.name] = False
+    return out
+
+
 def cmd_update(args):
     """`update [machine…]`: Update network, as the control page's button and Kiwi Server's. With a control node, its
     update job there (its own newer release first, then the machines one after the other). Without one, here what that
@@ -11570,6 +11668,17 @@ def cmd_device(args):
             util.say("%s on %s: %s" % (args.name, m, "no answer" if t is None else "not seen yet" if not t
                                        else "last handshake %d s ago" % max(0, int(time.time()) - t)))
         return 0
+    if args.action == "cut":
+        if not args.name:
+            raise util.Worded("which device? kiwi-server device cut <network> <name>", "Which device?")
+        fleet, _roles, _ms = load(args)
+        cut = device_cut(fleet, args.name.strip().lower())
+        if args.porcelain:
+            print(json.dumps({"name": args.name, "masters": cut}))
+        else:
+            for m, done in cut.items():
+                util.say("%s on %s: %s" % (args.name, m, "off its VPN server" if done else "no answer: still on it"))
+        return 0 if all(cut.values()) else 1
     if args.action == "qr":
         args.file, args.fleet = args.fleet, None        # no fleet: nothing for save_store to write
         return cmd_qr(args)
@@ -11709,6 +11818,7 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
                                                 Clevis policy (old name: client)
   kiwi-server logins <network> [machine...]     the services to log in to: address, user name and password
   kiwi-server ssh-config <network> [--write]    ssh's own configuration for the machines: `ssh papaya` with the network's SSH key
+  kiwi-server ssh <network> <machine> [command...]   a shell on a machine; the audit log names who logged in
   kiwi-server secrets show <network> <machine> [setting]
                                                 print a machine's password (no setting: their names)
   kiwi-server secrets init|open|close|status <network>
@@ -11750,7 +11860,7 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server onion <network> [service.machine]
                                                 onion services: a service for anyone with Tor, or with client authorization
   kiwi-server disks <network> <machine>         the machine's disks, and the line that mounts a data disk
-  kiwi-server sshca <network> [init|sign KEY|trust]
+  kiwi-server sshca <network> [sign KEY|trust]
                                                 the network's SSH CA: host certificates, short-lived SSH certificates
   kiwi-server nbde <network>                    Disk unlock: which Tang servers unlock which machine (network unlock, NBDE)
   kiwi-server unlock <network> <machine>        unlock its disk at boot: forward a Tang server into its initramfs
@@ -11919,6 +12029,8 @@ def build_parser():
     s = sub("logins", cmd_logins); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
     s = sub("ssh-config", cmd_ssh_config); s.add_argument("fleet", metavar="network")
     s.add_argument("--write", action="store_true", help="into ~/.ssh/config.d/ instead of printing it")
+    s = sub("ssh", cmd_ssh); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
+    s.add_argument("command", nargs=argparse.REMAINDER, help="a command to run there instead of a shell")
     for name, fn in (("render", cmd_render), ("build", cmd_build)):
         s = sub(name, fn); s.add_argument("fleet", nargs="?" if name == "build" else None, metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
         s.add_argument("--bare", action="store_true",
@@ -12057,13 +12169,14 @@ def build_parser():
     s = sub("control", cmd_control)
     s.add_argument("action", choices=["push", "pull", "diff", "join", "invite", "requests", "accept", "deny", "ring", "activity", "run",
                                       "events", "watch", "ack", "order", "orders", "add", "invites", "controllers", "admins", "settings",
-                                      "scim", "spare", "spare-send", "charge", "take-over"],
+                                      "scim", "spare", "spare-send", "charge", "take-over", "offboard"],
                    help="events: the control node's events as they come (old name: watch); activity: the audit log; "
                         "ring: its Tang servers; order, orders: a job for a machine agent, and its jobs; add: a device or "
                         "desktop through the control node; invites: the controller invites that are out; controllers: the "
                         "controllers the control node knows; settings: changed settings (JSON on stdin) saved there; "
                         "scim: the SCIM token for Entra ID and Okta; spare: the machine that can become the control node; "
-                        "take-over: that machine becomes the control node now (asks for the control page's password)")
+                        "take-over: that machine becomes the control node now (asks for the control page's password); "
+                        "offboard: an account's access ends and what it could know is rotated (without --yes: only listed)")
     s.add_argument("fleet", metavar="network")
     s.add_argument("link", nargs="?", help="join: the controller invite from the control page; accept, deny: the controller's name; "
                                            "run: the job (apply, update, status, plan, check, backup …); ack: the incident; "
@@ -12078,6 +12191,10 @@ def build_parser():
     s.add_argument("--emergency", choices=["on", "off"], help="admins: the network password for emergencies only (on), or the daily login (off)")
     s.add_argument("--remove", metavar="NAME", help="controllers: remove this controller there (never the one asking, the "
                                                     "control node's own key or the recovery key)")
+    s.add_argument("--yes", action="store_true", help="offboard: do it (without: only listed)")
+    s.add_argument("--dry-run", action="store_true", help="offboard: only listed, also with --yes")
+    s.add_argument("--only", metavar="KEYS", help="offboard: rotate only these, as listed (ssh,seed,luks …); empty: none")
+    s.add_argument("--mark", metavar="WHAT=KEY", help="offboard, under way: retry=KEY, skip=KEY or done=KEY of one line")
     s.add_argument("--person", metavar="NAME=ACCOUNT", help="controllers: whose this controller is, for the audit log: an account's "
                                                             "name, shared (whoever is logged in there) or nobody")
     s.add_argument("--part", metavar="NAME", help="run: the app (move, switch), the container or the Tang server the job is for")
@@ -12201,10 +12318,11 @@ def build_parser():
                        help="print the WireGuard config as a QR code, for the Kiwi app (or the WireGuard app on a device without it)")
 
     s = sub("device", cmd_device)
-    s.add_argument("action", choices=["add", "remove", "list", "qr", "seen"],
+    s.add_argument("action", choices=["add", "remove", "list", "qr", "seen", "cut"],
                    help="add, remove: a device on the VPN (old name: enroll, enroll --remove); list: the devices on the VPN; "
                         "qr: a WireGuard config as a QR code (old name: qr); "
-                        "seen: when it last shook hands with each master's VPN server")
+                        "seen: when it last shook hands with each master's VPN server; cut: off the VPN servers now, "
+                        "before remove takes it out of the network's data")
     s.add_argument("fleet", metavar="network", help="the fleet file; qr: the device's WireGuard config")
     s.add_argument("name", nargs="?", help="add, remove: a machine of the network, or a device's name")
     peer_options(s, True)
@@ -12241,8 +12359,8 @@ def build_parser():
     s.add_argument("--zip", metavar="FILE", help="one zip file instead of a folder; - for stdout")
     s.add_argument("--checks", action="store_true", help="the measures the rules ask for, checked against the network, as JSON")
     s = sub("sshca", cmd_sshca); s.add_argument("fleet", metavar="network")
-    s.add_argument("action", nargs="?", choices=("init", "sign", "trust"),
-                   help="init: create the SSH CA; sign: sign an SSH key (a short-lived SSH certificate); trust: trust the SSH CA here")
+    s.add_argument("action", nargs="?", choices=("sign", "trust"),
+                   help="sign: sign an SSH key (a short-lived SSH certificate); trust: trust the SSH CA here")
     s.add_argument("key", nargs="?", help="sign: the SSH public key to sign")
     s.add_argument("--user", help="sign: the user the SSH key logs in as (default: admin.user)")
     s.add_argument("--days", type=int, default=sshca.USER_DAYS, help="sign: how long the SSH certificate is valid (default %(default)s)")
@@ -12259,6 +12377,10 @@ def build_parser():
     s.add_argument("--skip", "--waive", dest="waive", action="append", metavar="MACHINE",
                    help="skip this machine (retired, or about to be reinstalled); --waive is its old name")
     s.add_argument("--why", help="a note for the audit log, e.g. laptop lost")
+    s.add_argument("--anew", metavar="MACHINES", help="luks: on these (a,b), a new LUKS password that waits from a run cut "
+                                                      "off is finished, then replaced by another (offboarding)")
+    s.add_argument("--again", action="store_true", help="seed: no new seed; the secrets that kept their value at the last one "
+                                                         "(their app did not run) are tried again")
     s.add_argument("--key-type", choices=("rsa4096", "ecdsa-p384", "ecdsa-p256", "ed25519"),
                    help="ca: the new CA's kind of key (default: tls.ca_key, else rsa4096). Browsers and Android take RSA and ECDSA only")
     s.add_argument("--finish", action="store_true", help="ca, wireguard: the rotation is done; the old CA or the announcement goes")

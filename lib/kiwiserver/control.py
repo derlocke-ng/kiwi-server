@@ -5585,7 +5585,7 @@ class Control:
         Stop stops it, by the control node, and the next job goes on."""
         several = meta["action"] == "reboot" and len(meta["hosts"]) > 1
         if several:
-            meta.update(went={}, came=[])
+            meta.update(went={}, came={})
         while True:
             try:
                 rc = proc.wait(timeout=self.TOLD_TICK if several else self.QUIET_TICK)
@@ -7396,7 +7396,7 @@ class Control:
 
     def _told_down(self, meta):
         """Several machines restart one after the other: each goes down on purpose from the moment its job says so. Kept with
-        the job, on the disk too when it ends with this node's own restart: `went` (when, by machine), `came` (those back)."""
+        the job, on the disk too when it ends with this node's own restart: `went` and `came` (back): when, by machine."""
         was = len(meta["went"]) + len(meta["came"])
         with contextlib.suppress(OSError), open(self._log_path(meta["id"]), errors="replace") as fh:
             for line in fh:
@@ -7405,7 +7405,7 @@ class Control:
                     meta["went"][name] = int(self.clock())
                     self._goes_down(name, self.GOING[meta["action"]], by=meta.get("person") or meta["user"])
                 elif name in meta["went"] and said.startswith("back from its reboot") and name not in meta["came"]:
-                    meta["came"].append(name)
+                    meta["came"][name] = int(self.clock())
         if len(meta["went"]) + len(meta["came"]) != was:
             self._write(meta)
             if meta.get("restarts_control"):

@@ -203,7 +203,7 @@ ACTIONS = {
     "rotate": {
         "": ("", "what can be rotated, and what is due (--porcelain: as JSON)", "--porcelain"),
         "ssh": ("[machine...]", "the admin SSH key and the SSH CA", "--skip --why"),
-        "seed": ("[machine...]", "the service secrets that a restart can change", "--skip --why"),
+        "seed": ("[machine...]", "the service secrets that a restart can change", "--skip --why --again"),
         "ring": ("<name>|all [machine...]", "the Tang keys of a Tang server, and every disk bound to it bound again",
                  "--skip --why"),
         "ca": ("", "a new CA beside the old one; both are trusted until --finish",

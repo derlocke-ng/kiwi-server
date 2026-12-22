@@ -21992,6 +21992,68 @@ class TestRotate(Base):
         self.assertEqual(h.module_settings["immich"]["db_password"], new)      # and the files follow
         self.assertEqual(h.module_settings["paperless"]["db_password"], "written by hand")
 
+    def test_what_kept_its_value_is_tried_again_without_a_new_seed(self):
+        write(os.path.join(self.tmp, "secrets", "seed"), "S" * 32)
+        node = {"modules": ["vpn-client", "immich", "paperless"], "vpn_ip": "10.8.0.25", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"sh3": {"role": "node", "node": node}}})
+        h = f.hosts["sh3"]
+        rolesmod.resolve_settings(self.roles[h.role], h, self.ms)
+        self.assertEqual(self.rotate.stuck(f, self.ms), [])                    # never rotated: nothing is behind
+        down, said, applied = {"immich", "paperless"}, [], []
+
+        def run(tgt, script, data=None):
+            if any(m in script for m in down):
+                raise KiwiError("the container is not running")
+        before = lambda n: self.rotate.in_place(f, f.hosts[n], "core@sh3", self.roles, self.ms, said.append, run)       # noqa: E731
+        apply = lambda n: applied.append(n) or 0        # noqa: E731
+        self.assertEqual(self.rotate.seed(f, self.ms, apply, say=said.append, before=before), [])
+        self.assertEqual(self.rotate.stuck(f, self.ms), [("sh3", "immich.db_password"), ("sh3", "paperless.db_password")])
+        seed = util.read_bytes(os.path.join(self.tmp, "secrets", "seed"))
+        applied.clear()
+        self.assertEqual(self.rotate.seed_again(f, self.ms, apply, before, say=said.append), ["sh3"])
+        self.assertEqual(applied, [])                                          # nothing changed there: no apply
+        down.remove("immich")
+        self.assertEqual(self.rotate.seed_again(f, self.ms, apply, before, say=said.append), ["sh3"])
+        self.assertEqual((applied, self.rotate.stuck(f, self.ms)), (["sh3"], [("sh3", "paperless.db_password")]))
+        self.assertIn("still the old value: sh3 paperless.db_password", said[-1])
+        down.clear()
+        self.assertEqual(self.rotate.seed_again(f, self.ms, lambda n: 1, before, say=said.append), ["sh3"])      # changed, not applied
+        self.assertIn("its files are not", said[-1])
+        self.assertEqual((self.rotate.stuck(f, self.ms), self.rotate.behind(f)), ([], ["sh3"]))
+        applied.clear()                                                        # its database has the new one, its files the old: tried again too
+        self.assertEqual((self.rotate.seed_again(f, self.ms, apply, before, say=said.append), applied), ([], ["sh3"]))
+        self.assertEqual((self.rotate.behind(f), self.rotate.seed_again(f, self.ms, apply, before, say=said.append), applied), ([], [], ["sh3"]))
+        self.assertEqual(util.read_bytes(os.path.join(self.tmp, "secrets", "seed")), seed)         # the same seed all along
+        self.rotate.seed(f, self.ms, lambda n: 1, say=said.append)
+        with self.assertRaisesRegex(KiwiError, "under way"):
+            self.rotate.seed_again(f, self.ms, apply, before, say=said.append)
+
+    def test_a_power_cut_between_the_database_and_the_files(self):
+        """--again changes the password in the database and is cut off before the apply: the next one brings the files, and
+        what was written is on the disk at every step (`keep`)."""
+        write(os.path.join(self.tmp, "secrets", "seed"), "S" * 32)
+        node = {"modules": ["vpn-client", "immich"], "vpn_ip": "10.8.0.25", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"sh3": {"role": "node", "node": node}}})
+        rolesmod.resolve_settings(self.roles["node"], f.hosts["sh3"], self.ms)
+
+        def run(tgt, script, data=None):
+            if down:
+                raise KiwiError("the container is not running")
+        down, kept, applied = [1], [], []
+        before = lambda n: self.rotate.in_place(f, f.hosts[n], "core@sh3", self.roles, self.ms, lambda _t: None, run)      # noqa: E731
+        apply = lambda n: applied.append(n) or 0        # noqa: E731
+        self.rotate.seed(f, self.ms, apply, say=lambda _t: None, before=before)
+        down.clear()
+        applied.clear()
+
+        def cut(_name):
+            raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.rotate.seed_again(f, self.ms, cut, before, say=lambda _t: None, keep=lambda: kept.append(list(self.rotate.behind(f))))
+        self.assertEqual((self.rotate.stuck(f, self.ms), self.rotate.behind(f), kept), ([], ["sh3"], [["sh3"]]))
+        self.assertEqual(self.rotate.seed_again(f, self.ms, apply, before, say=lambda _t: None), [])
+        self.assertEqual((applied, self.rotate.behind(f)), (["sh3"], []))
+
     def test_a_secret_with_several_steps_runs_them_in_order_in_their_containers(self):
         f = self.seed_fleet()
         ran = []

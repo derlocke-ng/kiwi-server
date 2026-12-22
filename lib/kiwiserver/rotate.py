@@ -440,6 +440,54 @@ def in_place(fleet, h, tgt, roles, ms, say=util.say, run=None, keep=lambda: None
     return changed
 
 
+def stuck(fleet, ms):
+    """[(machine, module.setting)]: the secrets that are changed where they live and still have their value from before a new
+    seed (in_place did not work, or the machine was left out). While a rotation is under way: the ones to come too."""
+    pins = fleet.pins()
+    by_host = {h.hostname: h for h in fleet.hosts.values()}
+    return [(by_host[n].name, "%s.%s" % (m, s.key)) for n, m, s in generated(fleet, ms)
+            if getattr(s, "rotate", "") == "exec" and "%s/%s/%s" % (n, m, s.key) in pins
+            and not ((by_host[n].role_settings_raw or {}).get(m) or {}).get(s.key)]     # (written in the fleet file: not ours)
+
+
+def behind(fleet, state=None):
+    """The machines whose secrets seed_again went to change and that have not taken their files since: an app there may have its
+    new value in its database and the old one in its settings."""
+    names = (load(fleet) if state is None else state).get("seed_again") or []
+    return [n for n in fleet.hosts if n in names]
+
+
+def seed_again(fleet, ms, apply, before, names=(), say=util.say, keep=lambda: None):
+    """The secrets that kept their value at the last new seed (stuck), tried again on their machines: `before(name)` changes
+    them where they live, `apply(name)` brings the files. No new seed. Which machine it is at is kept first (`keep` writes
+    the open secret store to the disk): cut off between the two, or with an apply that failed, the next run applies it.
+    The machines that are not through: with a secret that still has its old value, or without the files of a new one."""
+    state = load(fleet)
+    if state.get("seed"):
+        raise KiwiError("a rotation of the service secrets is under way: run it to its end first (rotate seed)")
+
+    def note(at):
+        state["seed_again"] = at
+        _save(fleet, state)
+        keep()
+    had = behind(fleet, state)
+    todo = [n for n in fleet.hosts if n in had or n in [m for m, _s in stuck(fleet, ms)]]
+    if not todo:
+        say("every service secret follows the seed: nothing to try again")
+    for n in [n for n in todo if not names or n in names]:
+        was = [s for m, s in stuck(fleet, ms) if m == n]
+        note([x for x in behind(fleet, state) if x != n] + [n])
+        before(n)
+        if ([s for m, s in stuck(fleet, ms) if m == n] != was or n in had) and apply(n) != 0:
+            say("%s: its service secrets are changed, its files are not: apply it" % n)
+            continue
+        note([x for x in behind(fleet, state) if x != n])
+    left = stuck(fleet, ms)
+    if left:
+        say("still the old value: %s. Run this again when their apps run" % ", ".join("%s %s" % x for x in left))
+    return [n for n in fleet.hosts if n in [m for m, _s in left] + behind(fleet, state)]
+
+
 def seed_kept_words(fleet):
     """What is left when every machine runs with a new seed, said once at the end: [line]."""
     from . import clientagent, onion
@@ -479,6 +527,7 @@ def seed(fleet, ms, apply, names=(), waive=(), why="", say=util.say, before=None
             say("%s: not changed" % n)
             continue
         state["seed"]["done"].append(n)
+        state["seed_again"] = [x for x in behind(fleet, state) if x != n]       # (its files are there now)
         _save(fleet, state)
         keep()
         say("%s: runs with the new service secrets" % n)

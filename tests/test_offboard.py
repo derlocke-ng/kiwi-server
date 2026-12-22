@@ -136,6 +136,23 @@ class WordsTest(unittest.TestCase):
         self.assertEqual([b["label"] for b in rows["carlas-ipad"]["buttons"]], ["Remove…", "Done"])
         for r in rows.values():
             self.assertLessEqual(len(r["sub"]), ui.TEXT_LIMITS["sub"], r)
+        # long lists of names: the line says some of them, the ⓘ all
+        names = ["desktop-number-%d" % n for n in range(6)]
+        rec["steps"] = [{"key": "seed", "title": "Service secrets", "state": "failed", "pins": names, "error": "Still the old value: " + ", ".join(names)},
+                        {"key": "luks", "title": "LUKS passwords", "state": "failed", "waits": names, "error": "No report in 7 days: %s" % ", ".join(names)},
+                        {"key": "ring:fig", "title": "Tang keys", "state": "begun", "waits": []},
+                        {"key": "ssh", "title": "SSH keys", "state": "failed", "error": "ssh: " + "it did not answer, " * 6}]
+        rows = {r["title"]: r for p in ui.offboard_place({"name": "carla", "display": "", "record": rec})["parts"] for r in p["rows"]}
+        self.assertEqual((rows["Service secrets"]["sub"], rows["LUKS passwords"]["sub"], rows["SSH keys"]["sub"]),
+                         ("Still the old value: desktop-number-0 and 5 more", "No report: desktop-number-0, desktop-number-1 and 4 more", ""))
+        self.assertTrue(all(n in rows[t]["info"] for n in names for t in ("Service secrets", "LUKS passwords")))
+        self.assertIn("it did not answer", rows["SSH keys"]["info"])
+        rec["steps"][1].update(state="begun", error="")
+        shown = next(r for p in ui.offboard_place({"name": "carla", "display": "", "record": rec})["parts"] for r in p["rows"] if r["title"] == "LUKS passwords")
+        self.assertEqual(shown["sub"], "Waits for a report of: desktop-number-0 and 5 more")
+        self.assertIn("desktop-number-5", shown["info"])
+        for r in rows.values():
+            self.assertLessEqual(len(r["sub"]), ui.TEXT_LIMITS["sub"], r)
         for text in (ui.OFFBOARD_INFO, ui.OFFBOARD_ACCESS_INFO):
             self.assertLessEqual(len(text), ui.TEXT_LIMITS["info"])
 
@@ -454,6 +471,74 @@ class OffboardTest(WebBase):
         self.behind = ["carlas-laptop"]
         self.c.clients, self.c.desk_password = (lambda: [{"name": "carlas-laptop"}]), (lambda n: "on-record")
         self.c.desks_behind = lambda names: [n for n in names if n in self.behind]
+
+    def test_1_a_secret_that_kept_its_value_fails_the_service_secrets(self):
+        """A new seed is one half: a database password is changed in the database. Where that did not work (its container
+        does not run) the secret still is the one the person knew, though the rotation is finished."""
+        self.disks()
+        stuck = [("fig", "immich.db_password"), ("olive", "paperless.db_password")]
+        self.enterContext(mock.patch.object(rotate, "stuck", lambda *_a: list(stuck)))
+        self.assertEqual(self.call("annas-pixel", {"rotate": ["seed", "luks"]})[0], 200)
+        o = offboard.Offboarding(self.c)
+        step = lambda: next(s for s in o.under_way("carla")["steps"] if s["key"] == "seed")     # noqa: E731
+        self.done("j1")
+        o.tick()
+        self.assertEqual((step()["state"], step()["error"]), ("failed", "Still the old value: fig immich, olive paperless"))
+        row = next(r for p in ui.offboard_place(o.view("carla"))["parts"] for r in p["rows"] if r["title"] == "Service secrets")
+        self.assertEqual((row["sub"], [b["label"] for b in row["buttons"]], [m["label"] for m in row["menu"]]),
+                         ("Still the old value: fig immich, olive paperless", ["Retry", "Job"], ["Skip"]))
+        # the seed is new: the desktops' LUKS passwords derive from it and do not wait for a database
+        self.assertEqual([j["action"] for j in self.jobs.values()], ["rotate-seed", "rotate-luks"])
+        self.done("j2")
+        o.tick()
+        # Retry: these alone, without another new seed
+        self.assertEqual(self.call("annas-pixel", {"key": "seed", "what": "retry"})[0], 200)
+        self.assertEqual((self.jobs["j3"]["action"], self.jobs["j3"]["at"]), ("rotate-seed", "again"))
+        self.assertEqual(self.c.argv("rotate-seed", at="again")[-3:], [self.c.fleet_path, "seed", "--again"])
+        del stuck[0]                                        # one of them worked: the job says 1, the row says which is left
+        self.jobs["j3"]["state"] = "failed"
+        o.tick()
+        self.assertEqual((step()["state"], step()["error"]), ("failed", "Still the old value: olive paperless"))
+        self.assertEqual(self.call("annas-pixel", {"key": "seed", "what": "retry"})[0], 200)
+        self.assertEqual(self.jobs["j4"]["at"], "again")
+        stuck.clear()
+        self.jobs["j4"]["state"] = "ok"
+        o.tick()
+        self.assertEqual((step()["state"], step()["error"], len(self.jobs)), ("ok", "", 4))
+
+    def test_1_a_changed_secret_whose_files_are_not_there_is_no_end_either(self):
+        """The database has the new password, the apply after it failed or was cut off: Retry applies, it does not say Done."""
+        self.disks()
+        stuck, behind = [("fig", "immich.db_password")], []
+        self.enterContext(mock.patch.object(rotate, "stuck", lambda *_a: list(stuck)))
+        self.enterContext(mock.patch.object(rotate, "behind", lambda *_a: list(behind)))
+        self.assertEqual(self.call("annas-pixel", {"rotate": ["seed"]})[0], 200)
+        o = offboard.Offboarding(self.c)
+        self.done("j1")
+        o.tick()
+        self.assertEqual(self.call("annas-pixel", {"key": "seed", "what": "retry"})[0], 200)
+        stuck.clear()
+        behind.append("fig")
+        self.jobs["j2"]["state"] = "failed"
+        o.tick()
+        step = next(s for s in o.under_way("carla")["steps"] if s["key"] == "seed")
+        self.assertEqual((step["state"], step["error"]), ("failed", "Still the old value: fig (not applied)"))
+        self.assertEqual(self.call("annas-pixel", {"key": "seed", "what": "retry"})[0], 200)
+        self.assertEqual((self.jobs["j3"]["action"], self.jobs["j3"]["at"]), ("rotate-seed", "again"))
+        behind.clear()
+        self.jobs["j3"]["state"] = "ok"
+        o.tick()
+        self.assertEqual(self.states()["seed"], "ok")
+
+    def test_1_an_app_that_is_gone_for_good_can_be_left_out(self):
+        self.disks()
+        self.enterContext(mock.patch.object(rotate, "stuck", lambda *_a: [("fig", "immich.db_password")]))
+        self.assertEqual(self.call("annas-pixel", {"rotate": ["seed", "luks"]})[0], 200)
+        o = offboard.Offboarding(self.c)
+        self.done("j1")
+        o.tick()
+        self.assertEqual(self.call("annas-pixel", {"key": "seed", "what": "skip"})[0], 200)
+        self.assertEqual((self.states()["seed"], self.states()["luks"]), ("skipped", "running"))
 
     def test_1_a_desktops_luks_password_is_done_when_its_disk_has_it(self):
         """The job only makes a desktop's new LUKS password; its agent gives it to the disk with its next report. Until

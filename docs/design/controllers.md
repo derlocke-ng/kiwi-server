@@ -263,6 +263,9 @@ The owner, 18 December 2026: remove an admin's account and controllers, and rota
   page and the app keep it on while LUKS passwords are, `begin` adds it to a request without it (the record's
   `also` names what was added), it runs first, LUKS passwords wait while it has not ended well, and it cannot be
   skipped before they are.
+- **A new seed is one half.** A secret in an app's database that could not be changed there still is the one they
+  knew: the step fails and names the machine and the app (`rotate.stuck`), or the machine whose apply is missing
+  (`rotate.behind`). Retry is `rotate seed --again`, no second new seed. LUKS passwords go on meanwhile.
 - The state is `offboard.json` there: a step whose job the control node's own restart cut is started again,
   three times at most; a job a person stopped is not. A step that fails holds up no other. An account that was
   deleted meanwhile is done.

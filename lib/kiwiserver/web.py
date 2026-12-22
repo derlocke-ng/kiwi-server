@@ -7246,12 +7246,12 @@ def make_app(control: Control):
                 "backups": got.get("backups") or {}, "error": None, "anything": any(r.get("found") or r.get("error") for r in rows),
                 "failing": ["%s on %s" % (r["label"], r["machine"]) for r in rows if r.get("error") and r.get("blocks")]}
 
-    def offboard_page(request, name, said=""):
+    def offboard_page(request, name, error=""):
         try:
             v = control.offboarding().view(name)
         except KiwiError as e:
             return accounts_page(request, error=str(e))
-        return shared_place(request, "/accounts", uimod.offboard_place(v), said=said)
+        return shared_place(request, "/accounts", uimod.offboard_place(v), error=error)
 
     def offboard_begin(name, chosen, who):
         """Their access now; the keys out of the store and the first rotation with the look right after it (offboard.py)."""
@@ -7287,7 +7287,7 @@ def make_app(control: Control):
             control.offboarding().mark(name, key, what, u)
             control.offboarding().soon()
         except KiwiError as e:
-            return offboard_page(request, name, said=str(e))
+            return offboard_page(request, name, str(e))
         if not control.offboarding().under_way(name.strip().lower()):       # the last line of it: back to the list
             return RedirectResponse("/accounts", status_code=303)
         return RedirectResponse("/accounts/offboard/%s" % urllib.parse.quote(name.strip().lower(), safe=""), status_code=303)

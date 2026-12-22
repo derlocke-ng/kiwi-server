@@ -944,6 +944,10 @@ what is left to do by hand; nothing happens before **Offboard…** at its end.
    whenever a desktop is among them: it is switched on with them, cannot be switched off
    while they are on, and is rotated first. The command line and the API do the same and
    say so in their answer.
+
+   Some service secrets live in an app's database and are changed there. Where that did not work,
+   because the app did not run, *Service secrets* fails and names the machine and the app. **Retry**
+   changes only these, without another new seed (`kiwi-server rotate <fleet> seed --again`).
 3. **By hand** lists what the control node cannot change: SSH keys added to the settings,
    the network password, the apps' own admin logins, VPN devices the person added (with
    **Remove…**), desktops they added, install media and a rescue password they fetched, a login that was shown

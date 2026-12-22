@@ -3013,10 +3013,16 @@ def _offboard_state(name, rec):
             sub = "Off the VPN. Removed after the job that runs" if s["cut"] else "Still on the VPN: a master did not answer"
         elif kindof == "controller" and s["state"] == "waiting":
             sub = "Refused. Removed after the job that runs"
+        waits, error = s.get("waits") or [], str(s.get("error") or "")
         if s["state"] == "failed":
-            sub, rest = fit(s.get("error") or "", TEXT_LIMITS["sub"])
+            sub, rest = beside(error)       # (whole in the line, or behind the ⓘ; where it is about names, the line has some of them)
+            if rest and s.get("pins") and error.startswith("Still"):
+                sub = "Still the old value: %s" % facts.listed(s["pins"], TEXT_LIMITS["sub"] - 21)
+            elif rest and waits:
+                sub = "No report: %s" % facts.listed(waits, TEXT_LIMITS["sub"] - 11)
         if s["state"] == "begun" and kindof == "luks":      # its job is over; a desktop's disk takes it with its next report
-            sub, rest = fit("Waits for a report of: %s" % ", ".join(s.get("waits") or []), TEXT_LIMITS["sub"])
+            sub = "Waits for a report of: %s" % facts.listed(waits, TEXT_LIMITS["sub"] - 23)
+            rest = "" if sub.endswith(": " + ", ".join(waits)) else info_of("Desktops that wait: %s" % ", ".join(waits))
         elif s["state"] == "begun":         # its job is over, the rotation is not: Rotate keys says who it waits for
             sub = "A rotation from before ends first, then a new one" if s.get("older") else "Done once every machine has the new one"
             buttons.append(button("Rotate keys", "lost", "flat"))
@@ -3026,10 +3032,9 @@ def _offboard_state(name, rec):
             buttons.append(button("Rotate", "offboard-retry:" + tag))
         if s.get("job") and s["state"] in ("running", "failed"):
             buttons.append(button("Job", "offboard-job:" + s["job"], "flat"))
-        if s["state"] in ("failed", "waiting", "begun") and kindof != "account" and s.get("with") not in going:
+        if s["state"] in ("failed", "waiting", "begun") and kindof != "account" and (s.get("with") not in going or s.get("pins")):
             menu.append({"label": "Skip", "line": "It stays as it is", "do": "offboard-skip:" + tag})
-        whole = "Desktops that wait: %s" % ", ".join(s.get("waits") or []) if s["state"] == "begun" else s.get("error")
-        return row(s["title"], sub, pills=[(said, kind)], buttons=buttons, menu=menu, info=info_of(whole) if rest else "")
+        return row(s["title"], sub, pills=[(said, kind)], buttons=buttons, menu=menu, info=rest)
 
     def hand(h):
         if h["done"]:

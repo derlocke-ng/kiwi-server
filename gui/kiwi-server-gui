@@ -3683,12 +3683,11 @@ class AccountsDialog(Area):
 
     def offboard_job(self, job):
         """A rotation's job (Job in its row): the control node ran it, so its log is on the control page."""
-        control = self.win.control_host()
-        if not control:
+        page = self.win.control_url()
+        if not page:
             self.win.toast("This network has no control node")
             return
-        host = (self.win.status.get(control) or {}).get("hostname") or control
-        Gtk.UriLauncher.new("https://control.%s/jobs/%s" % (host, job)).launch(self.win, None, None)
+        Gtk.UriLauncher.new("%s/jobs/%s" % (page, job)).launch(self.win, None, None)
 
     def offboard_shown(self, got, said, changed):
         if not isinstance(got, dict):

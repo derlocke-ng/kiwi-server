@@ -606,10 +606,14 @@ JSON files that Syft makes:
 | File | What it lists |
 |---|---|
 | `kiwi-server-<version>.cdx.json` | the source tree at the release tag, with the kiwi-modules, kiwi-stack and kiwi-template releases it carries |
-| `kiwi-server-control-<version>.cdx.json` | the control image of that version as it was first built: its Fedora packages and Python packages. An image built anew on a Saturday has newer versions of some Fedora packages than this file lists. |
+| `kiwi-server-control-<version>.cdx.json` | the control image of that version: its Fedora packages and Python packages |
 
 They are made by the workflow `.github/workflows/sbom.yml`, after the release's
-control image is pushed.
+control image is pushed. The file of the control image follows the week's
+build: after every Saturday's build of the newest release's image, the workflow
+makes it anew and replaces the one on the release. So it lists what the image
+under the release's name holds now, not what it held when the release came
+out. The file of the source tree never changes.
 
 ### Scans of the control image
 

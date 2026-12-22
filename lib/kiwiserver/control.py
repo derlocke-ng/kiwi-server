@@ -2733,6 +2733,7 @@ class Control:
             name, n = "%s-%d" % (base, n), n + 1
         now = self.clock()
         fp = storemod.fingerprint(key)
+        self._refused.pop(name, None)           # (an earlier no to this name was another request's)
         self._waiting[name] = {"name": name, "key": key, "fingerprint": fp, "invite": first.get("invite"), "since": int(now),
                                "from": address, "again": bool(same), "code": code, "expires": first["expires"],
                                "meta": dict(first.get("meta") or {}), "client": client}
@@ -2747,8 +2748,7 @@ class Control:
         now = self.clock()
         for name, w in list(self._waiting.items()):
             if w["expires"] < now:
-                self._waiting.pop(name, None)
-                self._refused[name] = now + 900
+                self._waiting.pop(name, None)       # (then unknown to its device: nobody said no)
                 self.audit("control", "join request not answered", host=name, hosts=[name], fingerprint=w["fingerprint"])
         self._refused = {n: t for n, t in self._refused.items() if t >= now}
 
@@ -2758,7 +2758,7 @@ class Control:
         w = self._waiting.get(name or "")
         if w is not None:
             return "waits", w["fingerprint"]
-        if (name or "") in self._refused:
+        if (name or "") in self._refused and name not in dict(self.controllers()):
             return "refused", None
         return None
 

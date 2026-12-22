@@ -18,10 +18,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - id: week
+        run: echo "week=$(date -u +%G-%V)-$ImageOS" >> "$GITHUB_OUTPUT"
+      # the packages of the next step, kept for a week as the app's are: Ubuntu's mirror for GitHub's runners sends at
+      # 17 kB/s now and then, and 8 of 259 runs (18 to 22 Dec 2026) spent two to 21 minutes fetching these 21 MB
+      - uses: actions/cache@v4
+        with:
+          path: ~/apt-archives/*.deb
+          key: check-apt-${{ steps.week.outputs.week }}
+          restore-keys: check-apt-
       - name: tools
         run: |
+          mkdir -p ~/apt-archives/partial
+          keep=(-o Dir::Cache::Archives="$HOME/apt-archives" -o APT::Keep-Downloaded-Packages=true)
           sudo apt-get update -q
-          sudo apt-get install -y -q shellcheck xorriso cpio python3-yaml python3-jinja2 docker-compose-v2 age python3-fastapi python3-uvicorn python3-multipart qrencode
+          sudo apt-get install -y -q "${keep[@]}" shellcheck xorriso cpio python3-yaml python3-jinja2 docker-compose-v2 age python3-fastapi python3-uvicorn python3-multipart qrencode
+          sudo apt-get autoclean -q "${keep[@]}"         # (a version the mirror no longer has leaves the kept ones)
           # out of the project's own image: GitHub's release downloads kept answering 504
           docker create --name butane quay.io/coreos/butane:release
           sudo docker cp butane:/usr/local/bin/butane /usr/local/bin/butane

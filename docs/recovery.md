@@ -59,6 +59,11 @@ A controller is a phone or computer that manages the network, so it knows the ne
 2. Change the control page's password if the controller knew it.
 3. If you have an offsite copy, change the password at that provider too.
 
+## The control node is lost and there is a spare
+
+Open `https://control-spare.<domain>` on the VPN, enter the control page's password and press **Take over**. The steps after it:
+[Take over](control-reference.md#take-over). Without a spare, go on with the next case.
+
 ## The controller or control node with the network data is lost
 
 The machines keep running and keep backing up. Only changes have to wait.

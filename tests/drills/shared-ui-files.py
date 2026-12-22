@@ -41,7 +41,14 @@ def made_up_settings(self, host=None):
     """Settings of the made-up network's fleet file (madeup.fleet_yaml), as Kiwi Server's stand-in opens it."""
     from kiwiserver import form as formmod
     schema = self.schema()
-    doc = formmod.Doc.parse(madeup.fleet_yaml())
+    text = madeup.fleet_yaml()
+    if os.environ.get("KIWI_SHOTS_NBDE"):       # (quince's and papaya's Tang servers, as madeup.nbde() shows them: names-shots.sh)
+        import yaml
+        data = yaml.safe_load(text)
+        for name, unlock in madeup.nbde_settings().items():
+            data["hosts"][name]["unlock"] = unlock
+        text = yaml.safe_dump(data, sort_keys=False)
+    doc = formmod.Doc.parse(text)
     doc.block(host)
     return {"host": host, "groups": formmod.groups(schema, schema.get("targets") or {}, doc, host)}
 

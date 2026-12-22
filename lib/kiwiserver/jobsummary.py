@@ -13,8 +13,9 @@ from . import util
 _PREFIX = re.compile(r"^(?:::\s+|warning:\s+|error:\s+)")
 _ORDER = re.compile(r"^one after the other, each asked before the next: (.+)$")
 _SENDING = re.compile(r"^([a-z0-9-]+): sending the role script")
-_OK = re.compile(r"^([a-z0-9-]+): (?:its \d+ services? answers?|it has no service to ask|back from its reboot)")
-_REBOOTING = re.compile(r"^([a-z0-9-]+): its OS update waits for a reboot")
+_OK = re.compile(r"^([a-z0-9-]+): (?:its \d+ services? answers?|it has no service to ask|back from its reboot|not waited for)")
+_REBOOTING = re.compile(r"^([a-z0-9-]+): (?:its OS update waits for a reboot|rebooting$)")
+_KEPT = re.compile(r"^([a-z0-9-]+): not rebooted: (.+)$")
 _SKIPPED = re.compile(r"^([a-z0-9-]+) is (unreachable|asleep|the only master left): skipped, nothing changed there(?: \((.*)\))?")
 _STOPPED = re.compile(r"^([a-z0-9-]+) (failed|is applied, and|is back from its reboot, and)(.*?)\.?\s*Stopped here\.? Not touched: (.+?)\.?$",
                       re.I)
@@ -31,7 +32,7 @@ def counts(line):
     restarted, skipped, the stop), the ones the book of waiting applies reads (applied), and a command's words as JSON
     (a move's record, what an erase or an export did)."""
     text = _PREFIX.sub("", line.strip())
-    return line.startswith('{"') or any(p.match(text) for p in (_ORDER, _SENDING, _REBOOTING, _OK, _SKIPPED, _STOPPED, _APPLIED))
+    return line.startswith('{"') or any(p.match(text) for p in (_ORDER, _SENDING, _REBOOTING, _OK, _KEPT, _SKIPPED, _STOPPED, _APPLIED))
 
 
 class Kept:
@@ -114,6 +115,10 @@ def summarize(hosts, lines, state="running"):
         m = _OK.match(line)
         if m:
             at(m.group(1)).update(state="ok", step="")
+            continue
+        m = _KEPT.match(line)
+        if m:
+            at(m.group(1)).update(state="failed", step="", error=_one_line(m.group(2)))
             continue
         m = _SKIPPED.match(line)
         if m:

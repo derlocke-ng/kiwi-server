@@ -948,7 +948,7 @@ class TestStoreMovePage(Moves, WebBase):
         tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', body).group(1)
         body = self.ask("/controllers/move")[1]
         self.assertIn("<strong>desktop, laptop</strong>", body)          # they join again
-        self.assertIn("Show the new recovery key", body)
+        self.assertIn("Show recovery key", body)
         body = self.ask("/controllers/move-key", {"csrf": tok})[1]
         key = re.search(r"AGE-SECRET-KEY-PQ-1[0-9A-Z]+", body).group(0)
         self.assertFalse(st.pq())                                          # shown: nothing changed yet
@@ -964,7 +964,7 @@ class TestStoreMovePage(Moves, WebBase):
         self.assertNotIn(key, body)                                         # shown once, before
         after = self.ask("/controllers/move")[1]
         self.assertIn("The secret store's keys are hybrid", after)
-        self.assertNotIn("Show the new recovery key", after)
+        self.assertNotIn("Show recovery key", after)
         for page_body in (body, after):
             self.assertNotIn("kiwi-server ", page_body)
         self.assertTrue(st.pq())
@@ -996,7 +996,7 @@ class TestStoreMovePage(Moves, WebBase):
         got = json.loads(self.ask("/controllers?format=json")[1])                # Kiwi leaves the row out
         self.assertIsNone(got["acts"].get("/controllers/recovery", "missing"))
         tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', body).group(1)
-        self.assertIn("Show the new recovery key", self.ask("/controllers/recovery")[1])
+        self.assertIn("Show recovery key", self.ask("/controllers/recovery")[1])
         body = self.ask("/controllers/recovery-key", {"csrf": tok})[1]
         key = re.search(r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+", body).group(0)
         self.assertEqual(dict(st.ways())["recovery"], old)                     # shown: nothing changed yet

@@ -30,7 +30,8 @@ PAGES = {"login_page", "went", "added", "back_to_add", "order_and_back", "settin
 
 def posts():
     """[(route, its function)] of the page's forms in web.py."""
-    tree = ast.parse(open(os.path.join(ROOT, "lib", "kiwiserver", "web.py"), encoding="utf-8").read())
+    with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py"), encoding="utf-8") as fh:
+        tree = ast.parse(fh.read())
     for f in ast.walk(tree):
         if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for d in f.decorator_list:
@@ -52,13 +53,11 @@ def mute(f):
         if not isinstance(n, ast.Return) or n.value is None:
             continue
         said = ast.unparse(n.value)
-        if names_of(n.value) & PAGES or re.search(r"RedirectResponse\(f?['\"]/jobs/", said):
+        if names_of(n.value) & PAGES or re.search(r"RedirectResponse\(f?['\"]/jobs/(?!.* else )", said):
             continue
         if isinstance(n.value, ast.Call) and {k.arg for k in n.value.keywords} & SHOWN:
             continue
         if re.search(r"scim_page\(request, \{", said) or said == "r":       # (a token shown once; its headers set after)
-            continue
-        if "?saved=" in said and "RedirectResponse" in said:                # (its place says it: ui.settings_saved, linked_networks)
             continue
         if said.startswith(("Response(", "page('erase.html'")):             # (a file; where a person has data)
             continue
@@ -89,10 +88,13 @@ class TestEveryFormAnswers(unittest.TestCase):
         f = ast.parse("def x():\n    try:\n        a()\n    except KiwiError:\n        pass\n    return RedirectResponse('/', status_code=303)\n").body[0]
         self.assertEqual([w for _n, w in mute(f)][0][:20], "RedirectResponse('/'")
         self.assertIn("a refusal is dropped", [w for _n, w in mute(f)])
+        f = ast.parse("def x():\n    return RedirectResponse('/jobs/' + j if j else '/', status_code=303)\n").body[0]
+        self.assertEqual(len(mute(f)), 1)           # (nothing to do: said too)
 
     def test_no_words_travel_in_a_link(self):
         """Anyone can send a link: what a page says comes from the control node, never from its address."""
-        text = open(os.path.join(ROOT, "lib", "kiwiserver", "web.py"), encoding="utf-8").read()
+        with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py"), encoding="utf-8") as fh:
+            text = fh.read()
         self.assertEqual(re.findall(r"[?&](?:error|ordered|added|removed|moved|tor|refused|said)=", text), [])
 
 
@@ -160,7 +162,53 @@ class TestAnswersForReal(unittest.TestCase):
         self.assertEqual((status, where), (400, ""))
         self.assertIn("not a warning that can be left out", json.loads(body)["error"])
         status, body, _kind, where = self.net._ask("/refresh", "application/json", {"back": "/machines", "csrf": self.net.csrf})
-        self.assertEqual((status, where, json.loads(body)), (303, "/machines", {"said": "Every machine is being checked."}))
+        self.assertEqual(status, 303, body)
+        self.assertRegex(where, r"^/machines\?answer=[A-Za-z0-9_-]{12}$")
+
+    def sent(self, path, **fields):
+        """A form as Kiwi sends it: the address it leads to."""
+        status, body, _kind, where = self.net._ask(path, "application/json", dict(fields, csrf=self.net.csrf))
+        self.assertEqual(status, 303, body[:300])
+        return where.partition("#")[0]
+
+    def test_a_controller_finds_the_words_in_the_place_it_is_led_to(self):
+        """One hop, once: the place at Location has them as `said`, asked again it has none, and its `here` has no token."""
+        c = self.net.control
+        rules = c.access()
+        with mock.patch.object(c, "save_access", return_value=["kids"]), mock.patch.object(c, "save_federation"), \
+                mock.patch.object(c, "access", return_value=rules), mock.patch.object(c, "order"):
+            for path, fields, says in (("/refresh", {"back": "/machines"}, "Every machine is being checked."),    # a word of its own
+                                       ("/access", {}, "Saved."), ("/federation", {}, "Saved."),                  # a page with its own row for it
+                                       ("/settings", {}, "Nothing was changed."),                                 # nothing to do
+                                       ("/hosts/papaya/now", {}, "papaya restarts what waits, within a minute.")):    # an order to a machine
+                with self.subTest(path):
+                    where = self.sent(path, **fields)
+                    first, again = self.net.json(where), self.net.json(where)
+                    self.assertEqual((first["said"], again["said"]), (says, ""))
+                    self.assertNotIn("answer=", first["here"])
+
+    def test_where_the_page_is_no_place(self):
+        """Kiwi cannot draw it (406): the words are there all the same."""
+        with mock.patch.object(self.net.control, "add_data_disk"):
+            where = self.sent("/hosts/papaya/disks", line="/dev/sdb1 /var/mnt/data")
+        with mock.patch.object(self.net.control, "disks", create=True, return_value={}):
+            status, body, _kind, _where = self.net._ask(where, "application/json")
+        self.assertEqual((status, json.loads(body)["said"]), (406, "/dev/sdb1 is a data disk now. Apply mounts it."))
+
+    def test_the_page_draws_its_own_row_once(self):
+        """Saved: the page's row with its Apply, and no banner above it with the same words."""
+        with mock.patch.object(self.net.control, "save_federation"):
+            _status, _body, where = self.net.form("/federation")
+        body = self.net.html(where)
+        self.assertNotIn('class="banner ok" role="status">Saved', body)
+        self.assertIn("Saved", body)
+
+    def test_nobody_else_gets_them(self):
+        where = self.sent("/refresh", back="/machines")
+        mine = self.net.control.session
+        with mock.patch.object(self.net.control, "session", side_effect=lambda c: "somebody" if mine(c) else None):
+            self.assertEqual(self.net.json(where)["said"], "")
+        self.assertEqual(self.net.json(where)["said"], "Every machine is being checked.")
 
 
 if __name__ == "__main__":

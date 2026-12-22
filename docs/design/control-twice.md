@@ -1,8 +1,8 @@
-# A spare control node (proposal, 22 December 2026)
+# A spare control node
 
 The owner, 18 December 2026: "I hate it when I'm somewhere and something fails and I can't do anything, just sit there and
-wait till I come home". Backlog 16. **Nothing of this is built; it waits for his yes.** It replaces the plan in
-[authority.md](authority.md), section 5, for a control node at home: no vote, no takeover by itself.
+wait till I come home". Backlog 16. **Built.** It replaces the plan in [authority.md](authority.md), section 5, for a control
+node at home: no vote, and only a person starts a takeover. How to use it: [Control reference](../control-reference.md#a-spare-control-node).
 
 ## Today
 
@@ -25,15 +25,39 @@ One more node of the network keeps the control node's work ready. A person start
 3. **Its page** has one screen: which control node it is the spare of, when that one was last heard, how old the network data
    is, and *Take over*.
 4. **Taking over** asks for the page's password. The spare then
-   - tries to reach the control node. If it answers, the page says so and offers *Move the control node here*, which ends the
-     work there first,
-   - raises a number in the network data that every copy carries (`control_term`),
-   - becomes the control node in the network data, and applies it to every machine it reaches: they report to it from then on.
-5. **The old one comes back.** It asks the spare and the masters for the number before it does anything. A higher one means it
-   was replaced: it runs as the spare then. Changes it had and did not send are shown, not merged by themselves.
-6. **One name.** `control.DOMAIN` leads to the control node, wherever it is. The names of today (`control.damson.internal`) go
-   on working. Kiwi, the desktops and the machines get the new name with the release that brings this; after a takeover
-   nothing has to be set on a phone.
+   - asks the control node over SSH. If it answers it hands over: it stops, and its newest data comes along. While a job runs
+     there it refuses, unless the person says to go on without its newest changes,
+   - writes the data beside its own, whole, and then one small file that decides (`control/charge`): it is the control node,
+     with a higher number than any before,
+   - puts the data in its place, tells the one before, and starts as the control node. The network file names it then. An apply
+     of the two machines and the masters makes `control.DOMAIN` lead there.
+5. **The old one comes back.** It asks the other machine and the masters for the number before it does anything. A higher one
+   means it was replaced: it runs as the spare then. Changes it had and did not send are kept and shown, never merged.
+6. **One name.** `control.DOMAIN` leads to the control node, wherever it is, and is its only name: Kiwi, the desktops and the
+   machines use it, so after a takeover nothing has to be set on a phone. The spare's own page is `control-spare.DOMAIN`. Its
+   certificate has both names already, and the machine agents know its addresses.
+
+## Never two, never none
+
+Each of the two machines keeps `control/charge`: its role, a number, and whose number it is. The higher number counts.
+
+| When | What holds |
+|---|---|
+| the spare loses its power before the file is written | it is the spare as before. The control node, stopped for the handover, starts again by its own timer after 15 minutes |
+| it loses its power afterwards | its next start puts the data in its place and goes on as the control node, once somebody logged in where the store does not open at boot |
+| and it stays off longer than those 15 minutes | the one before starts again and works on. When the spare is back, it is the control node, with the data of the handover. What was changed in between is kept as changes that never came, and shown |
+| the one before was off, or its line was cut | it starts nothing until the other machine says that it is the spare, or every master says that it knows no higher number |
+| neither can be reached | nothing starts by itself on either. A person's jobs run, and *Other is off…* is for a person who has looked |
+
+- **A confirmation counts five minutes** (`charge.LEASE`). So a control node that is cut off stops its automatic jobs five
+  minutes later. The one that took over waits six minutes from the moment a master, or for want of a master itself, has the new
+  number. When the one before handed over, there is no wait.
+- **The masters keep only the number.** They are rented machines: a number more than 1000 above the known one is not believed.
+  A master that lies below that can stop automatic jobs, but only while the spare is silent too.
+- **The machines get no lock of their own.** One that refuses orders because it missed a number would be cut off from both. They
+  ask the control node first, then the spare; the one that is not in charge answers 421 and they go on to the next.
+- **With only two machines and no master** a cut between them cannot be told from a machine that is off. Then a person's word is
+  the only one there is.
 
 ## What it does not do
 
@@ -41,13 +65,15 @@ One more node of the network keeps the control node's work ready. A person start
   The network runs without a control node for days, so the minutes do not matter.
 - **It does not unlock disks by itself** where the control node does that (its Tang server). A machine that restarts meanwhile
   waits for its LUKS password, or asks the second Tang server ([encryption.md](encryption.md)).
-- **It is no copy of the control node's memory.** The history of status checks, the audit log and finished jobs stay behind.
-  The audit log is worth copying and comes with step 2.
+- **It is no copy of the control node's memory.** The history of status checks, finished jobs, install media and
+  exported personal data stay behind (`spare.STAYS`, each with its reason). Every other file of its folder goes along, the audit
+  log among them, also one that a later release adds.
 
 ## Security
 
 The spare holds what a controller holds: encrypted data and nothing that opens it. Two machines now show a login to the control
-page, on the VPN only, with the same limits on tries. Where the control node opens its store by itself at boot (its disk is
+page, on the VPN only, with the same limits on tries. Taking over needs that password also where it is set to emergencies only:
+a takeover is one, and the accounts may be down with the machine. Where the control node opens its store by itself at boot (its disk is
 encrypted), the spare does **not** until it took over.
 
 ## Steps
@@ -57,10 +83,10 @@ encrypted), the spare does **not** until it took over.
 3. Taking over, and the old one that comes back. Drill on the test network: the control node's machine off, everything done
    from a phone on mobile data, then the machine on again.
 
-Each step is a release of its own. Step 1 needs a release of Kiwi.
+The drill is `tests/drills/control-takeover.py`.
 
 ## To decide
 
-- **Is a button enough,** or should the spare take over by itself after a time? Proposed: the button.
+- **Is a button enough,** or should the spare take over by itself after a time? Built: the button.
 - **Which machine** in the owner's own network: the backup server at the other site, or the cloud node at home? Proposed: the
   one at the other site, since a power cut or a dead line at home takes both machines there.

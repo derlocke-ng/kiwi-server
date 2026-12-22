@@ -41,6 +41,13 @@ WORDS = (
     (r"(.+) shown, secrets masked", "{0} shown", "{host}, secrets masked"),
     (r"watch token made", "Watch token made", ""), (r"watch token withdrawn", "Watch token withdrawn", ""),
     (r"SCIM token made", "SCIM token made", ""), (r"SCIM token withdrawn", "SCIM token withdrawn", ""),
+    # the control node and its spare
+    (r"the spare control node is none", "Spare removed", ""),
+    (r"the spare control node is (.+)", "Spare set", "{0}"),
+    (r"(.+) is the control node now, (.+) its spare", "Control node moved", "To {0}; {1} is its spare"),
+    (r"(.+) is the control node now", "Control node moved", "To {0}"),
+    (r"said that this is the control node: (.+)", "Control node confirmed", "{0}"),
+    (r"(.+) took over: this machine is the spare control node now", "Now the spare", "{0} took over"),
     # controllers
     (r"made a controller invite(?: for (.+))?", "Controller invite made", "For {0}"),
     (r"withdrew the controller invite(?: for (.+))?", "Controller invite withdrawn", "For {0}"),
@@ -54,7 +61,7 @@ WORDS = (
     (r"allowed (.+) to manage the network", "{0} is a controller", "Its request was accepted"),
     (r"refused (.+), who asked to manage the network", "{0} refused", "It asked to join"),
     (r"refused (.+): another request with the same controller invite was allowed", "{0} refused", "Its invite let another one in"),
-    (r"removed controller (.+?): it gets nothing new.*", "Controller {0} removed", "", "What it saw before, it knows. See Recovery, Controller lost."),
+    (r"removed controller (.+?): it gets nothing new.*", "Controller {0} removed", "", "What it saw before, it knows. See Recovery plan, Controller lost."),
     (r"(.+): person not set", "Controller {0}", "Belongs to nobody yet"),
     (r"(.+): shared, by the account logged in", "Controller {0}", "Shared, by the account logged in"),
     (r"(.+): nobody's", "Controller {0}", "Belongs to nobody"),

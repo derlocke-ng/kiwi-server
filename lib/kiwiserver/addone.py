@@ -60,7 +60,7 @@ MANAGE_INFO_PHONE = ("May manage the network: the Kiwi app on it joins as contro
                      "On automatically for such a group.")
 MANAGE_INFO_PC = ("May manage the network: the Kiwi Server app on it joins as controller, with a controller invite "
                   "shown next. Only with a group that opens the admin services: the control page is one.")
-TRAFFIC = "Traffic through the VPN"
+TRAFFIC = "VPN traffic"
 TRAFFIC_CHOICES = (("everything", "Full tunnel"), ("network", "Split tunnel"))
 TRAFFIC_INFO = ("Full tunnel: all its traffic, the Internet too, goes through the VPN and exits at a master. Split "
                 "tunnel: only the network's machines, services and names go through the VPN, and its own Internet "
@@ -143,7 +143,7 @@ def phone_link(url, code, name, group="", config=""):
     own place on the VPN goes into, and, where the network has a VPN, the one-time VPN config that reaches the
     control node before the phone has its own (zlib, then base64url without padding):
 
-        https://control.HOST/#join=CODE&as=NAME&group=GROUP&vpn=CONFIG
+        https://control.DOMAIN/#join=CODE&as=NAME&group=GROUP&vpn=CONFIG
     """
     parts = ["join=" + code, "as=" + urllib.parse.quote(name, safe="")]
     if group:
@@ -153,16 +153,24 @@ def phone_link(url, code, name, group="", config=""):
     return "%s/#%s" % (url.rstrip("/"), "&".join(parts))
 
 
-def app_link(link):
+KIWI_PACKAGE = "io.github.derlocke_ng.kiwi"
+
+
+def app_link(link, android=False):
     """The phone's code as a link that opens the Kiwi app (it registers kiwi://): the same text with the scheme
-    kiwi:// in place of https://, so the app takes it straight into joining as a controller."""
-    rest = str(link).split("://", 1)
-    return "kiwi://" + rest[-1]
+    kiwi:// in place of https://, so the app takes it straight into joining as a controller. `android`: for a browser on the
+    phone itself, a link that names Kiwi's package: any app can register kiwi://, and the code is a controller's. An
+    intent: link keeps the # for itself, so what stands after it comes as `f` (Kiwi reads it since 0.1.344)."""
+    rest = str(link).split("://", 1)[-1]
+    host, _, fragment = rest.partition("/#")
+    if android and fragment:
+        return "intent://%s/?f=%s#Intent;scheme=kiwi;package=%s;end" % (host, urllib.parse.quote(fragment, safe=""), KIWI_PACKAGE)
+    return "kiwi://" + rest
 
 
 def read_phone_link(link):
     """{url, code, name, group, config} of a phone's QR code (`phone_link`); a plain invite link
-    (https://control.HOST/#join=CODE) gives its url and code and the rest empty. ValueError: neither."""
+    (https://control.DOMAIN/#join=CODE) gives its url and code and the rest empty. ValueError: neither."""
     url, sep, frag = str(link or "").strip().partition("#")
     if not sep or not url.startswith(("https://", "http://")):
         raise ValueError("not a link of the control page")

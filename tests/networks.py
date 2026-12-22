@@ -86,8 +86,8 @@ class Network:
         """A form sent as a controller sends it: what it is shown then."""
         status, body, kind, where = self._ask(path, "application/json", dict(fields, csrf=self.csrf))
         got = json.loads(body) if body and kind.startswith("application/json") else {}
-        if status == 303:                       # (what was done stands beside the address)
-            return dict(self.json(where.partition("#")[0]) or {}, **got)
+        if status == 303:                       # (what was done is the `said` of the place it leads to)
+            return self.json(where.partition("#")[0]) or {}
         return got or {"error": "%d: %s" % (status, body[:200])}
 
     def form(self, path, **fields):

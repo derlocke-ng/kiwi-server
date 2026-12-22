@@ -3,12 +3,12 @@
 The control page is where you look after your network, in a browser. It shows how every machine is, says what needs a look, and has a
 button for what to do about it. It runs on a machine at your own site, the *control node*, and opens only on your VPN.
 
-![Home on the control page: a red line says that 2 of 9 machines are critical or unreachable; below it are the numbers of machines, containers, backups and devices, and a list of problems, each with a button](images/control-home.png)
+![Overview on the control page: a red line says that 2 of 9 machines are critical or unreachable; below it are the numbers of machines, containers, backups and devices, and a list of problems, each with a button](images/control-home.png)
 
 ## Open it
 
 1. Use a phone or PC that is on your network's VPN. None yet? [Your first network](first-network.md) adds the first one.
-2. Open `https://control.<machine>.<domain>`, for example `https://control.papaya.home`.
+2. Open `https://control.<domain>`, for example `https://control.home`.
 3. Log in with the password you chose when you made the network.
 
 The page logs you out after 30 minutes without a click. If you lost the password, choose **I forgot the password** on the login page. It
@@ -21,7 +21,7 @@ words.
 
 | You want to | Go to |
 |---|---|
-| see whether everything is well | **Home** |
+| see whether everything is well | **Overview** |
 | add a phone, a PC, a machine, an app or a person | **+**, beside the network's name |
 | open an app, or look up its password | **Services** |
 | see one machine, its apps and its settings | **Machines**, then its name |
@@ -29,28 +29,32 @@ words.
 | invite someone, or reset a login | **Accounts** |
 | set access per group | **Access rules** |
 | back up now, or bring something back | **Backups** |
-| know what to do when something is lost | **Recovery** |
-| see who changed what | **Audit log** |
+| know what to do when something is lost | **Recovery plan** |
+| see how each machine's disk is unlocked at boot | **Disk unlock** |
+| see who changed what | **Activity** (the audit log) |
+| change what every machine takes | **Network settings** |
+| add or remove a computer or phone that manages the network | **Controllers** ([Controllers](controllers.md)) |
+| check that every name of the network answers | **Services**, **Check names** |
 
 ## When something is wrong
 
-Home lists every problem with what it means and a button that helps. A red dot means that something does not work now. A yellow one means
+Overview lists every problem with what it means and a button that helps. A red dot means that something does not work now. A yellow one means
 that you should look at it soon.
 
 Some warnings are there on purpose, for example about a disk you decided not to encrypt. Press **Mute**, and it becomes a note on the
 machine's page. Something that is broken cannot be muted.
 
-You can also be told by email or on your phone. Set that up under **Defaults**, *Notifications*.
+You can also be told by email or on your phone. Set that up under **Network settings**, *Notifications*.
 
 ## Change something
 
-Change a setting on the machine's page under **Settings** and save it. The page checks it first. If the machine needs it, Home shows
-**Changes not applied yet** with the button **Apply it**. An app may restart then, so you choose the moment.
+Change a setting on the machine's page under **Settings** and save it. The page checks it first. If the machine needs it, Overview shows
+**Not applied yet** with the button **Apply**. An app may restart then, so you choose the moment.
 
-## Update everything
+## Update the network
 
 Machines install their updates automatically and restart only in the hours you allow. When a new release of kiwi-server changes
-something on your machines, Home offers **Update network**. It updates the control page too, so the page is away for a moment.
+something on your machines, Overview offers **Update network**. It updates the control page too, so the page is away for a moment.
 
 ## After a power cut
 

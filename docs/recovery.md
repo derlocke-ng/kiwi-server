@@ -4,7 +4,7 @@ Something is lost: an app's data, a machine, a phone, a whole site. For each cas
 
 ## Before anything happens
 
-Open **Recovery** on the control page. It tells you whether you could bring everything back today, and what is missing. You need three things:
+Open **Recovery plan** on the control page. It tells you whether you could bring everything back today, and what is missing. You need three things:
 
 - your **recovery key**, on paper or in a password manager that runs on none of your machines
 - a **network backup** away from your machines ([Backups](backups.md#the-file-you-keep-yourself))
@@ -30,7 +30,7 @@ Do you need one of its apps right now? Another machine can take it from the back
 
 The machines at your sites keep running and keep their data, but nothing reaches them from outside until the master is back.
 
-- **At netcup**: open the master's page, **Rebuild…**, **Install it at netcup**. Everything on that server is erased.
+- **At netcup**: open the master's page, **Rebuild…**, **Install at netcup**. Everything on that server is erased.
 - **Anywhere else**: choose **Rebuild…** and start the server from the install media it makes.
 
 The network remembers the master's VPN, so your devices and machines connect again without new codes. That works automatically if the master's address
@@ -47,7 +47,7 @@ go on with [the case after the next](#a-controller-was-lost-or-stolen).
 
 Its disk stays locked away from your network. Do this all the same:
 
-1. Open **NBDE** and switch off the machine's automated unlocking.
+1. Open **Disk unlock** and turn off the machine's switch (its network unlock).
 2. Open **Controllers**, **Rotate keys**, and rotate the *Tang keys*, the SSH keys and the service secrets.
 3. Install a new machine under its name. It brings the data back from the backups.
 
@@ -59,6 +59,11 @@ A controller is a phone or computer that manages the network, so it knows the ne
 2. Change the control page's password if the controller knew it.
 3. If you have an offsite copy, change the password at that provider too.
 
+## The control node is lost and there is a spare
+
+Open `https://control-spare.<domain>` on the VPN, enter the control page's password and press **Take over**. The steps after it:
+[Take over](control-reference.md#take-over). Without a spare, go on with the next case.
+
 ## The controller or control node with the network data is lost
 
 The machines keep running and keep backing up. Only changes have to wait.
@@ -67,8 +72,8 @@ The machines keep running and keep backing up. Only changes have to wait.
    on its page.
 2. Enter the address of one of your other machines, for example the rented server's, your recovery key, and the control page's password. The
    machine then fetches the newest network backup automatically. Without the password, choose **From a file…** and use the network backup you kept.
-3. Check on Home whether all your machines are there. Then press **Publish the restored network**.
-4. Press **Set it up** on the card *This machine takes the place of …*. Never switch the lost machine on again after that.
+3. Check on Overview whether all your machines are there. Then press **Publish network**.
+4. Press **Set up** on the card *This machine takes the place of …*. Never switch the lost machine on again after that.
 
 If it was stolen, rotate the keys as for a stolen controller.
 

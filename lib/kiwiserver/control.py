@@ -6258,6 +6258,7 @@ class Control:
                     return
                 if not block and time.monotonic() - self._pieces_failed < 60:
                     return      # the last run failed: once a minute, not with every machine's report
+                self._pieces_stamp = making = object()      # (asked for again while it runs, it is None at the end)
                 os.makedirs(self.pieces_dir, mode=0o700, exist_ok=True)
                 r = subprocess.run(list(self.kiwi) + ["pieces", self.fleet_path, "--out", self.pieces_dir,
                                                       "--record", os.path.join(self.fleet_dir, "control", "pieces")], capture_output=True,
@@ -6267,7 +6268,8 @@ class Control:
                     util.warn("control: the machines' bundles: %s" % (r.stderr.strip().splitlines() or ["?"])[-1][:300])
                     if not r.stdout.strip():        # nothing was made at all: tried again; else the rest holds
                         return
-                self._pieces_stamp = stamp
+                if self._pieces_stamp is making:
+                    self._pieces_stamp = stamp
                 self._know_names()
             finally:
                 self._pieces_making.release()
@@ -7882,6 +7884,10 @@ class Control:
             try:                            # where each reports from: kept, and in the listing when it changed
                 if self.note_sites(data):
                     self.fleet_info(fresh=True)
+                    # the machines' pieces follow it (their Tang server's address, their resolver): made again now, not with the
+                    # next job, which the network's stamp waited for (backlog 195)
+                    self._pieces_stamp = None
+                    self.publish()
             except (KiwiError, OSError, ValueError) as e:
                 util.warn("control: where the machines report from was not kept: %s" % e)
             try:                            # a machine that is back gets the apply that waited for it

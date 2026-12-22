@@ -452,7 +452,8 @@ class Control:
         self._sweeping = threading.Lock()     # one sweep of the one-time places at a time (sweep_soon)
         self._netboot_lock = threading.Lock()     # the installers that wait: a report's word or the sweep, one at a time
         self._media_lock = threading.Lock()       # install media's keys: a first contact or a report's word, one at a time
-        self._media_open = {v.get("host") for v in self._media_now().values() if not v.get("done")}
+        self._media_open = {v.get("host") for v in self._media_now()[0].values() if not v.get("done") and not v.get("refused")}
+        self._media_tries = {}                     # address -> times of its first contacts in the last minute
         self._netboot_since = clock()             # an installer queued before this lost its RAM with a restart
         self._join_tries = {}                 # address -> {n: wrong codes, until: refused until}: the invites' back-off
         self._setup_code = None               # the first run's code, while there is no network here yet
@@ -6500,71 +6501,124 @@ class Control:
                 for o in lines]
 
     # ---- install media's own key: taken once, for the first contact (machineagent.first_key) --------------------
-    MEDIA_KEPT = 400 * 86400        # seconds a used media id is remembered (install media of a year ago are refused too)
+    MEDIA_KEPT = 400 * 86400        # seconds install media count from when they were made (their id says it); then refused
+    MEDIA_TRIES = 12                # first contacts a minute from one address, at most
+    MEDIA_RUNNING = 600             # seconds: media used while the machine reported with its own key that recently: said
 
     @property
     def _media_path(self):
-        """On disk: {media id: {host, boot, at, address, done}} of the install media whose key was taken. No secret."""
+        """On disk: {"ids": {media id: {host, made, boot, at, address, done, refused, said}}, "settled": {machine: when
+        the newest media it took its key with were made}}. No secret."""
         return os.path.join(self.dir, "media-keys.json")
 
     def _media_now(self):
         try:
             data = json.loads(util.read_text(self._media_path))
         except (OSError, ValueError):
-            return {}
-        return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+            data = {}
+        ids, settled = (data.get("ids"), data.get("settled")) if isinstance(data, dict) else ({}, {})
+        ids = {k: v for k, v in ids.items() if isinstance(v, dict)} if isinstance(ids, dict) else {}
+        settled = {k: v for k, v in settled.items() if isinstance(v, (int, float))} if isinstance(settled, dict) else {}
+        return ids, settled
 
-    def _media_keep(self, data):
+    def _media_keep(self, ids, settled):
         old = self.clock() - self.MEDIA_KEPT
-        data = {k: v for k, v in data.items() if float(v.get("at") or 0) >= old}
-        util.write_text(self._media_path, json.dumps(data, sort_keys=True) + "\n", 0o600)
-        self._media_open = {v.get("host") for v in data.values() if not v.get("done")}
+        ids = {k: v for k, v in ids.items() if float(v.get("made") or 0) >= old}      # older ones are refused by their age
+        util.write_text(self._media_path, json.dumps({"ids": ids, "settled": settled}, sort_keys=True) + "\n", 0o600)
+        self._media_open = {v.get("host") for v in ids.values() if not v.get("done") and not v.get("refused")}
 
     def _media_settled(self, name):
-        """A report signed with the machine's own key: it has its key, its media's first contact is over."""
+        """A report signed with the machine's own key: it has its key, its media's first contact is over, and media made
+        before the newest ones it took its key with count no more for it."""
         with self._media_lock:
-            data = self._media_now()
-            for v in data.values():
-                if v.get("host") == name:
+            ids, settled = self._media_now()
+            for v in ids.values():
+                if v.get("host") == name and not v.get("refused") and not v.get("done"):
                     v["done"] = True
-            self._media_keep(data)
+                    settled[name] = max(int(settled.get(name) or 0), int(v.get("made") or 0))
+            self._media_keep(ids, settled)
+
+    def _media_refused(self, ids, media, rec, what, address):
+        """A use of install media that is not let through: said once for these media (the audit log, odd), never again
+        at the agent's next minute."""
+        if not rec.get("said"):
+            rec["said"] = True
+            name = rec.get("host") or "?"
+            self.audit("control", what, host=name, hosts=[name], address=address or "", media=rec.get("media") or "")
+            util.warn("control: %s's install media: %s%s" % (name, what, " (from %s)" % address if address else ""))
+        ids[rec.get("media")] = rec
 
     def first_key(self, name, when, boot, media, sign, address=""):
         """A machine from bare install media asks for its own key with the media's (machineagent.first_key): (the
         line that answers it, None) or (None, why not). Each media's key is taken once: again for the same start of
         the same machine while it has not reported with its own key yet (its answer went missing), never after that
-        or for another start: then somebody else has these media, and it is said (odd)."""
+        or for another start. Media made before the newest ones the machine took its key with, or more than MEDIA_KEPT
+        ago (their id begins with the time they were made), are refused too. Each refused media are said once (odd); so
+        are media used while the machine reported with its own key a moment ago."""
         from . import config, machineagent as agent
         if self.locked():
             return None, "the control node is locked"
         if not HOST.match(name or "") or not agent.MEDIA_ID.match(media or "") or not re.match(r"^[0-9a-f-]{8,64}$", boot or ""):
             return None, "no such machine"
+        now = self.clock()
+        tries = [t for t in self._media_tries.get(address, []) if now - t < 60]
+        if len(tries) >= self.MEDIA_TRIES:
+            return None, "too many tries from here: again in a minute"
+        self._media_tries[address] = tries + [now]
+        if len(self._media_tries) > 1000:
+            self._media_tries = {a: ts for a, ts in self._media_tries.items() if ts and now - ts[-1] < 60}
         try:
+            if name not in self._agent_keys():
+                return None, "not signed with its install media's key"
             fleet = config.Fleet.load(self.fleet_path)
         except (KiwiError, OSError, ValueError) as e:
             return None, "the fleet file could not be read: %s" % e
         host = fleet.hosts.get(name)
         if host is None:
-            return None, "no such machine"
+            return None, "not signed with its install media's key"
         mkey = agent.media_key(fleet, host, media)
-        why = agent.check_first_key(mkey, name, when, boot, media, sign, now=self.clock())
+        why = agent.check_first_key(mkey, name, when, boot, media, sign, now=now)
         if why:
             return None, why
+        made = agent.media_made(media)
         with self._media_lock:
-            data = self._media_now()
-            had = data.get(media)
-            if had is not None and (had.get("host") != name or had.get("boot") != boot or had.get("done")):
-                self.audit("control", "install media used again", host=name, hosts=[name], address=address or "", media=media)
-                util.warn("control: %s's install media (%s) were used again%s" % (name, media, " from " + address if address else ""))
+            ids, settled = self._media_now()
+            had = ids.get(media)
+            if had is None and (now - made > self.MEDIA_KEPT or made > now + 3600 or made <= int(settled.get(name) or 0)):
+                self._media_refused(ids, media, {"media": media, "host": name, "made": made, "at": int(now), "boot": boot,
+                                                 "address": address or "", "refused": True}, "old install media used", address)
+                self._media_keep(ids, settled)
+                return None, "these install media are older than the ones %s was installed with: make new ones" % name
+            if had is not None and (had.get("refused") or had.get("host") != name or had.get("boot") != boot or had.get("done")):
+                if not had.get("said"):
+                    self._media_refused(ids, media, dict(had, media=media), "install media used again", address)
+                    self._media_keep(ids, settled)
                 return None, "these install media were used already: make new ones"
             if had is None:
-                data[media] = {"host": name, "boot": boot, "at": int(self.clock()), "address": address or ""}
-                self._media_keep(data)
+                ids[media] = {"media": media, "host": name, "made": made, "boot": boot, "at": int(now), "address": address or ""}
                 self.audit("control", "%s took its own report key: its install media's key is used up" % name, host=name)
+                if self._reported_lately(name):
+                    # another start than the one that runs: a reinstall says goodbye first (kiwi-last); somebody else
+                    # with these media does not
+                    self._media_refused(ids, media, dict(ids[media]), "install media used while it ran", address)
+                    ids[media].update(said=True)
+                self._media_keep(ids, settled)
         own = self._agent_keys().get(name)
         if not own:
-            return None, "no such machine"
-        return agent.key_line(mkey, name, int(self.clock()), own), None
+            return None, "not signed with its install media's key"
+        return agent.key_line(mkey, name, int(now), own), None
+
+    def _reported_lately(self, name):
+        """Did the machine report with its own key in the last MEDIA_RUNNING seconds, and not say it goes down since?"""
+        try:
+            got = os.path.getmtime(os.path.join(self.reports_dir, name + ".txt"))
+        except OSError:
+            return False
+        try:
+            down = os.path.getmtime(os.path.join(self.reports_dir, name + ".last"))
+        except OSError:
+            down = 0
+        return self.clock() - got < self.MEDIA_RUNNING and down < got
 
     def report(self, name, when, boot, sign, body):
         """A machine's agent says how the machine is. None when taken; else why not (the page
@@ -7089,7 +7143,9 @@ class Control:
            "disk password refused": "%s refused a LUKS password at boot", "boot key differs": "The boot system of %s shows another SSH key",
            "install file asked for again": "Somebody else may have %s's install file: it was asked for again after it went",
            "install file refused to another device": "Another device asked for %s's install file and was refused",
-           "install media used again": "Somebody used %s's install media again after it was set up"}
+           "install media used again": "Somebody used %s's install media again after it was set up",
+           "old install media used": "Somebody used old install media of %s",
+           "install media used while it ran": "Install media of %s were used while it was running"}
     ODD_HOURS = 24
     WRONG_IN_A_ROW = 5
 

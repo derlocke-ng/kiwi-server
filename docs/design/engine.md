@@ -107,15 +107,19 @@ involved in this.
 Bare install media do not carry the machine's own key (the security scan of 20 Dec 2026: a
 stick in a drawer, or an install file somebody else took from the netboot node, held the key
 that opens the machine's secrets on the control node, for good). They carry a key of their own,
-made from the seed with the media's random id. At its first start the agent sends the id and
-signs with that key (`POST /api/agent/first-key`); the control node answers with the machine's
-own key, sealed and signed with the media's. Each media id counts once: the same start may ask
-again until the machine reports with its own key (its answer went missing), never another start
-and never after that. Such a second use is refused and said ("install media used again", in the
-audit log and to a closed Kiwi). The control node remembers used ids for 400 days
-(`media-keys.json`, no secret). An apply over SSH puts the own key in place and removes the
-media's. Media with everything in them (`--offline`) carry the role's secrets anyway and stay as
-they are.
+made from the seed with the media's id: when they were made, and random digits. At its first
+start the agent sends the id and signs with that key (`POST /api/agent/first-key`, by the LAN
+address too, as a report); the control node answers with the machine's own key, sealed and
+signed with the media's. Each media id counts once: the same start may ask again until the
+machine reports with its own key (its answer went missing), never another start and never after
+that. Media made before the newest ones the machine took its key with, or more than 400 days
+ago, are refused too. Each refused media are said once ("install media used again", "old install
+media used", in the audit log and to a closed Kiwi), and so are media used while the machine
+reported with its own key a moment before and did not say it goes down. The control node keeps
+this in `media-keys.json` (no secret); it does not travel with a move of the control node, so
+after one, old media count until the machine's next install. An apply over SSH puts the own key
+in place and removes the media's. Media with everything in them (`--offline`) carry the role's
+secrets anyway and stay as they are.
 
 A person still does: put the install media in or start the hosting provider's install; type the
 one-time LUKS password when no Tang server can be reached; move an app that holds data;

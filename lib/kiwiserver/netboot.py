@@ -701,7 +701,8 @@ def _alarm(book, node, f, clock):
         seen = seen if isinstance(seen, dict) else {}
     except (OSError, ValueError):
         seen = {}
-    key = " ".join((node, what, mac, str(at), peer))
+    # once a day for each machine, whatever asks how often (an installer that tries again, a device that keeps asking)
+    key = " ".join((node, what, mac, time.strftime("%Y-%m-%d", time.gmtime(at))))
     if key in seen:
         return None
     now = clock()

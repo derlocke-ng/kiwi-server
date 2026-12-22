@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Install media no longer carry the machine's own key** (the security scan of 20 Dec 2026). Bare media (an ISO, a stick, a netboot install file) bring a key of their own; the machine trades it once for its own key at its first contact. A second use of the same media is refused and said: in the audit log, and a closed Kiwi tells it. A stick in a drawer no longer opens the machine's secrets on the control node.
+- **Install media no longer carry the machine's own key** (the security scan of 20 Dec 2026). Bare media (an ISO, a stick, a netboot install file) bring a key of their own; the machine trades it once for its own key at its first contact. A second use of the same media, media older than the ones the machine was installed with, or older than 400 days, are refused and said once: in the audit log, and a closed Kiwi tells it. So are media used while the machine runs. A stick in a drawer no longer opens the machine's secrets on the control node.
 - **Netboot: somebody else may have a machine's install file.** When it is asked for again after it went, or by another device, the control node says so once (audit log, Kiwi). Needs the netboot node of kiwi-modules 0.217.0.
 - **A machine nobody opens is not restarted:** the control node sends LUKS passwords on its own LAN only. A machine behind another router counted as one it opens, so its maintenance window and *Update network* could restart it, and it waited for a person. It is asked now whether the control node can reach it at boot.
 - **Times in a job's log** are the network's, not UTC.

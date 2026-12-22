@@ -277,7 +277,8 @@ class TestNetbootApi(StoreBase):
         # the netboot node says it at every report; what the node says of a name or an address is checked
         said = ("kiwi-netboot listed\nkiwi-netboot fetched %s abc fig 1\nkiwi-netboot again %s abc fig 1700000100 192.168.2.99\n"
                 "kiwi-netboot refused %s abc fig 1700000050 192.168.2.98\nkiwi-netboot again %s abc $(x) 1700000200 a;b\n"
-                % (MAC, MAC, MAC, MAC))
+                "kiwi-netboot again %s abc fig 1700000160 192.168.2.99\n"            # the same day again: said once
+                % (MAC, MAC, MAC, MAC, MAC))
         for _ in range(2):
             self.c.netboot_answer("lime", said.encode())
         alarms = [e for e in self.c.audit_tail(50) if e["what"].startswith("install file")]
@@ -308,7 +309,7 @@ class TestNetbootApi(StoreBase):
         (the security scan of 20 Dec 2026)."""
         from kiwiserver import config, machineagent as agent
         fleet = config.Fleet.load(self.f.path)
-        media, boot = "0123456789abcdef", "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9"
+        media, boot = "%08xabcd1234" % int(time.time()), "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9"
 
         def ask(boot):
             now = str(int(time.time()))

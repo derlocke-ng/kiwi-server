@@ -16,6 +16,11 @@ OPENSSL = have("openssl")
 BOOT = "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9"
 
 
+def mid(tail="abcd1234", ago=0):
+    """A media id as media_install_key makes it: when (8 hex digits), then 8 random ones."""
+    return "%08x%s" % (int(time.time() - ago), tail)
+
+
 @unittest.skipUnless(AGE and OPENSSL, "age or openssl not installed")
 class TestFirstKey(StoreBase):
     def setUp(self):
@@ -45,10 +50,10 @@ class TestFirstKey(StoreBase):
         return self.c.report("a", now, BOOT, agent.signature(own, "a", now, BOOT, body), body)
 
     def test_the_media_key_is_not_the_machines_and_gets_it_once(self):
-        media = "0123456789abcdef"
+        media = mid()
         own = agent.key(self.fleet, self.host)
         self.assertNotEqual(agent.media_key(self.fleet, self.host, media), own)
-        self.assertNotEqual(agent.media_key(self.fleet, self.host, media), agent.media_key(self.fleet, self.host, "fedcba9876543210"))
+        self.assertNotEqual(agent.media_key(self.fleet, self.host, media), agent.media_key(self.fleet, self.host, mid("00000001")))
         line, why = self.ask(media)
         self.assertIsNone(why)
         self.assertEqual(self.own_of(line, media), own)
@@ -63,9 +68,47 @@ class TestFirstKey(StoreBase):
         self.assertIn("used already", why)
         self.assertEqual([x["text"] for x in self.c.odd("laptop")], ["Somebody used a's install media again after it was set up"])
         self.assertEqual(self.c.audit_tail(1)[0].get("address"), "192.168.2.50")
+        # said once: its agent asks every minute
+        for _ in range(3):
+            self.assertIsNone(self.ask(media)[0])
+        self.assertEqual(len(self.c.odd("laptop")), 1)
+        # media made before the ones it was installed with: refused and said, also when never used
+        older = mid("0000aaaa", ago=3600)
+        self.assertIn("older than", self.ask(older)[1])
+        self.assertEqual(self.ask(older)[0], None)
+        self.assertEqual(sorted(x["text"] for x in self.c.odd("laptop")), ["Somebody used a's install media again after it was set up",
+                                                                           "Somebody used old install media of a"])
+        # newer media (a reinstall) are let through
+        self.assertIsNone(self.ask(mid("0000bbbb", ago=-2), boot="11111111-4e5f-6071-8293-a4b5c6d7e8f9")[1])
+
+    def test_media_of_more_than_400_days_are_refused(self):
+        media = mid("0000cccc", ago=401 * 86400)
+        self.assertIn("older than", self.ask(media)[1])
+        self.assertEqual([x["text"] for x in self.c.odd("laptop")], ["Somebody used old install media of a"])
+
+    def test_media_used_while_the_machine_runs_are_said(self):
+        os.makedirs(self.c.reports_dir, exist_ok=True)
+        with open(os.path.join(self.c.reports_dir, "a.txt"), "w") as f:
+            f.write("facts of a\n")
+        self.assertIsNone(self.ask(mid())[1])                                  # let through: it may be the machine
+        self.assertEqual([x["text"] for x in self.c.odd("laptop")], ["Install media of a were used while it was running"])
+
+    def test_a_reinstall_that_said_goodbye_is_quiet(self):
+        os.makedirs(self.c.reports_dir, exist_ok=True)
+        for f in ("a.txt", "a.last"):
+            with open(os.path.join(self.c.reports_dir, f), "w") as fh:
+                fh.write("x\n")
+        self.assertIsNone(self.ask(mid())[1])
+        self.assertEqual(self.c.odd("laptop"), [])
+
+    def test_many_tries_from_one_address_wait(self):
+        for _ in range(self.c.MEDIA_TRIES):
+            self.ask(mid(), key="wrong", address="192.168.2.77")
+        self.assertIn("too many", self.ask(mid(), address="192.168.2.77")[1])
+        self.assertIsNone(self.ask(mid(), address="192.168.2.78")[1])
 
     def test_another_start_with_the_same_media_is_refused_at_once(self):
-        media = "1111111111111111"
+        media = mid("11111111")
         self.assertIsNone(self.ask(media)[1])
         line, why = self.ask(media, boot="ffffffff-4e5f-6071-8293-a4b5c6d7e8f9", address="192.168.2.66")
         self.assertIsNone(line)
@@ -78,15 +121,15 @@ class TestFirstKey(StoreBase):
         self.assertIsNone(self.ask(media, boot="ffffffff-4e5f-6071-8293-a4b5c6d7e8f9")[0])
 
     def test_what_is_refused_without_a_word(self):
-        media = "2222222222222222"
+        media = mid("22222222")
         self.assertIn("not signed", self.ask(media, key="not-the-media-key")[1])
         self.assertEqual(self.c.first_key("a", str(int(time.time())), BOOT, "../etc", "x")[1], "no such machine")
-        self.assertEqual(self.c.first_key("zz", str(int(time.time())), BOOT, media, "x")[1], "no such machine")
+        self.assertEqual(self.c.first_key("zz", str(int(time.time())), BOOT, media, "x")[1], "not signed with its install media's key")
         old = str(int(time.time()) - 3600)
         mk = agent.media_key(self.fleet, self.host, media)
         self.assertIn("clock", self.c.first_key("a", old, BOOT, media, agent.first_key_signature(mk, "a", old, BOOT, media))[1])
         self.assertEqual(self.c.odd("laptop"), [])
-        self.assertEqual(self.c._media_now(), {})                    # nothing of them kept
+        self.assertEqual(self.c._media_now(), ({}, {}))              # nothing of them kept
 
 
 @unittest.skipUnless(OPENSSL, "openssl not installed")
@@ -149,6 +192,19 @@ class TestAgentFirstKey(unittest.TestCase):
         self.assertTrue(sent[1].startswith("https://control.test/api/report "), sent)     # and reports, with its own key
         self.run_agent()                                                                 # from now on: reports only
         self.assertEqual(len([x for x in self.sent() if "first-key" in x]), 1)
+
+    def test_it_takes_the_lan_way_when_the_name_gives_no_connection(self):
+        """As a report does (lan_at): a control node whose name gives no connection yet is asked at its LAN address."""
+        with open(os.path.join(self.t, "agent", "conf"), "a") as f:
+            f.write("LAN_AT=control.test:443:192.168.2.71\n")
+        self.w("first", agent.key_line("the-media-key", "quince", int(time.time()), "the-machines-own-key") + "\n")
+        with open(os.path.join(self.t, "bin", "curl")) as f:
+            curl = f.read()
+        self.w("bin/curl", curl.replace("#!/bin/bash\n", "#!/bin/bash\ncase \" $* \" in *\" --resolve \"*) ;; *) printf 000; exit 7 ;; esac\n", 1), 0o755)
+        self.run_agent()
+        with open(os.path.join(self.t, "agent", "key")) as f:
+            self.assertEqual(f.read(), "the-machines-own-key")
+        self.assertTrue(os.path.exists(os.path.join(self.t, "state", "via-lan")))
 
     def test_an_answer_not_signed_with_the_media_key_is_not_taken(self):
         self.w("first", agent.key_line("another-key", "quince", int(time.time()), "somebody-elses-key") + "\n")

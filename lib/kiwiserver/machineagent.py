@@ -53,9 +53,19 @@ first_key() {
     now=$(date +%s); boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null); id=$(cat "$d/media-id")
     sign=$(printf 'first-key\n%s\n%s\n%s\n%s' "$NAME" "$now" "$boot" "$id" | openssl dgst -sha256 -hmac "$(cat "$d/media-key")" -r 2>/dev/null | cut -d' ' -f1)
     [ -n "$sign" ] || return 1
-    out=$(curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$resp" -w '%{http_code}' -X POST \
-        -H "X-Kiwi-Host: $NAME" -H "X-Kiwi-Time: $now" -H "X-Kiwi-Boot: $boot" -H "X-Kiwi-Media: $id" \
-        -H "X-Kiwi-Sign: $sign" "$URL/api/agent/first-key" 2>&1 | tail -1)
+    fk_send() {
+        curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$resp" -w '%{http_code}' -X POST \
+            -H "X-Kiwi-Host: $NAME" -H "X-Kiwi-Time: $now" -H "X-Kiwi-Boot: $boot" -H "X-Kiwi-Media: $id" \
+            -H "X-Kiwi-Sign: $sign" "$URL/api/agent/first-key" 2>&1 | tail -1
+    }
+    out=$(fk_send)
+    case $out in
+        [1-5][0-9][0-9]) ;;         # an answer: the way it took works
+        *)  if [ -n "${LAN_AT:-}" ]; then           # no answer: the other way, as a report takes it (kept while it works)
+                if [ -f "$st/via-lan" ]; then rm -f "$st/via-lan"; lan_opt=(); else : > "$st/via-lan"; lan_opt=(--resolve "$LAN_AT"); fi
+                out=$(fk_send)
+            fi ;;
+    esac
     if [ "$out" != 200 ]; then logger -t kiwi-agent "its own key: the control node said $out $(head -c 200 "$resp" 2>/dev/null)"; return 1; fi
     read -r _ at s sealed rest < <(grep '^kiwi-key ' "$resp" | head -n 1)
     if [ -z "$sealed" ] || [ "$(printf 'kiwi-key\n%s\n%s\n%s' "$NAME" "$at" "$sealed" | openssl dgst -sha256 -hmac "$(cat "$d/media-key")" -r 2>/dev/null | cut -d' ' -f1)" != "$s" ]; then
@@ -757,10 +767,17 @@ def media_key(fleet, host, media):
     return fleet.derive_secret(host.hostname, "agent", "media", media, *fleet.name_mark("machine", host.hostname))
 
 
-def media_install_key(fleet, host):
-    """What install media give the agent's install on its input: "kiwi-media ID KEY", new media each time."""
-    media = pysecrets.token_hex(8)
+def media_install_key(fleet, host, now=None):
+    """What install media give the agent's install on its input: "kiwi-media ID KEY", new media each time. The id is
+    when they were made (seconds since 1970, 8 hex digits) and 8 random hex digits: the control node refuses media
+    older than the newest ones the machine took its key with, or than Control.MEDIA_KEPT."""
+    media = "%08x%s" % (int(time.time() if now is None else now) & 0xffffffff, pysecrets.token_hex(4))
     return "kiwi-media %s %s" % (media, media_key(fleet, host, media))
+
+
+def media_made(media):
+    """When install media were made, from their id (media_install_key)."""
+    return int(media[:8], 16)
 
 
 def first_key_signature(key_text, name, when, boot, media):

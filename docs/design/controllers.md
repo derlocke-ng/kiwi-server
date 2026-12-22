@@ -191,8 +191,8 @@ the least role that may}`; a bare 403 or 401 is an ended login. A place's `acts`
 - Open question: an account taken out of `admins` while the accounts do not answer stays an admin here until they
   answer. An age for that role too would leave a network whose accounts are down for longer with the network password
   and the recovery key only.
-- Kiwi up to v0.1.405 takes a refusal by role for an ended login and locks itself. Turn the controllers' roles on once
-  the phones have a newer Kiwi that knows them.
+- Kiwi v0.1.407 or newer on every phone before roles are turned on: an older one takes a refusal by role for an ended
+  login and locks itself.
 
 ### Only an admin's controller opens the secret store
 

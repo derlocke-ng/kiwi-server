@@ -27518,7 +27518,7 @@ class TestRecovery(Base):
         for n in ("papaya", "lychee", "quince", "sorbet"):
             self.assertIn(n, checks["new"]["text"])
         # what the settings leave open for their data is known before the first apply: said, with the way there
-        self.assertEqual((checks["plan"]["ok"], checks["plan"]["title"], checks["plan"]["line"]), (None, "No backup planned", "lychee, quince"))
+        self.assertEqual((checks["plan"]["ok"], checks["plan"]["title"], checks["plan"]["line"]), (None, "Backup not planned", "lychee, quince"))
         self.assertEqual(checks["plan"]["do"], [{"label": "Machines", "do": "/machines?q=state:new"}])
         cli.record_applied(f, "sorbet", "papaya")                           # (lychee runs the Tang server of papaya)
         rep, checks = self.report(f)

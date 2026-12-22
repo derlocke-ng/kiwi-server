@@ -801,7 +801,9 @@ def join(fleet_dir, link, name, address=None, key_file=None):
             raise
         raise util.NamedError("role", "joined as controller %s. The network data comes once an admin has set its person to an admin's "
                                       "account (control page, Controllers): then kiwi-server control pull %s"
-                                      % (got["name"], os.path.join(fleet_dir, "fleet.yaml")))
+                                      % (got["name"], os.path.join(fleet_dir, "fleet.yaml")),
+                              page="joined as controller %s. The network data comes with the first sync after an admin has set its "
+                                   "person to an admin's account (control page, Controllers)" % got["name"])
     return got["name"]
 
 

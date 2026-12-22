@@ -664,20 +664,21 @@ kiwi_put %(dir)s/facts.sh <<'KIWI_FACTS_EOF'
 KIWI_FACTS_EOF
 umask 022
 # the agent itself: written, executable and on the disk before it takes the old one's place (kiwi_put)
-cat > %(path)s.new <<'KIWI_EOF'
+kiwi_put %(path)s 0755 <<'KIWI_EOF'
 %(script)sKIWI_EOF
-chmod 0755 %(path)s.new && kiwi_sync %(path)s.new && mv -f %(path)s.new %(path)s
 kiwi_unit %(unit)s.service <<'KIWI_EOF'
 %(service)sKIWI_EOF
 kiwi_unit %(unit)s.timer <<'KIWI_EOF'
 %(timer)sKIWI_EOF
+timer_new=$kiwi_wrote
 kiwi_unit %(unit)s-last.service <<'KIWI_EOF'
 %(last)sKIWI_EOF
 kiwi_reload
 kiwi_enable %(unit)s-last.service
 systemctl start %(unit)s-last.service
 kiwi_enable %(unit)s.timer
-systemctl restart %(unit)s.timer
+# (the timer anew only when its unit is another one: every apply stopped and started it, 22 Dec 2026)
+kiwi_timer %(unit)s.timer "$timer_new"
 systemctl start --no-block %(unit)s.service
 '''
 REMOVE = ("systemctl disable -q %s-last.service 2>/dev/null || true; "

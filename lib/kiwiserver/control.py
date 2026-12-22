@@ -16,6 +16,7 @@ into RAM, as secrets/ is. What a job prints and what the machines said last stay
 """
 import base64
 import contextlib
+import contextvars
 import datetime
 import hashlib
 import hmac
@@ -171,6 +172,11 @@ def join_mac(code, *parts):
 
 
 FIRST_RESERVED = ("control", "recovery", "desktop")      # the store's own ways: no controller is called so
+
+
+# the account that is logged in at a shared controller, as it says with a request (web.py, bearer): for that request only
+SAID_PERSON = contextvars.ContextVar("said_person", default="")
+PERSON = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 
 
 def first_controller_problems(controller, combined):
@@ -2618,6 +2624,12 @@ class Control:
                         "phone": bool((j.get("meta") or {}).get("bootstrap"))}
                        for j in self._joins.values() if j["expires"] >= now), key=lambda x: -x["made"])
 
+    def invite_id(self, link):
+        """The id of the invite in a link or QR code (`#join=CODE…`), as `invites_out` and `joining` give it; "" when it is
+        not out: with it the device that made a code finds the request that came with it."""
+        code = str(link or "").partition("#join=")[2].split("&")[0]
+        return (self._joins.get(hashlib.sha256(code.encode()).hexdigest()) or {}).get("id") or ""
+
     def withdraw_invite(self, invite_id, user="admin"):
         """An invite that is out, void now. A phone's one-time place on the VPN goes with it (sweep_phone_codes).
         KiwiError when there is no such invite."""
@@ -2652,6 +2664,46 @@ class Control:
             kinds[name] = kind
         os.makedirs(self.dir, exist_ok=True)
         util.write_text(self._kinds_file(), json.dumps(kinds, sort_keys=True) + "\n", 0o600)
+
+    # ---- whose a controller is (backlog 184, step 4; the owner, 19 Dec 2026: "it just says pixel 10a did it, not who";
+    # "better for compliance") -------------------------------------------------------------------------------------------
+    # A phone or a laptop usually has one person, a company's computer several: an account, "*" (shared: the account that
+    # is logged in there, which it says with each request) or "-" (nobody: its own name, as before; asked no more).
+    SHARED, NOBODY = "*", "-"
+
+    def _persons_file(self):
+        return os.path.join(self.dir, "controller-persons.json")
+
+    def controller_persons(self):
+        """{controller: account, "*" or "-"}; one that nobody was asked about yet is not in it."""
+        try:
+            got = json.loads(util.read_text(self._persons_file()))
+        except (OSError, ValueError):
+            return {}
+        return got if isinstance(got, dict) else {}
+
+    def person_of(self, controller):
+        """The account behind what a controller does now, or ""."""
+        person = self.controller_persons().get(controller) or ""
+        return SAID_PERSON.get() if person == self.SHARED else "" if person == self.NOBODY else person
+
+    def set_person(self, controller, person, user="admin"):
+        """Whose a controller is, from now on: what the audit log has of it before stays as it was."""
+        person = str(person or "").strip().lower()
+        if controller not in dict(self.controllers()) or controller in ("control", "recovery"):
+            raise util.NamedError("no-such-controller", "no such controller: %s" % controller)
+        if person not in ("", self.SHARED, self.NOBODY) and not PERSON.fullmatch(person):
+            raise KiwiError("a person is an account's name")
+        with self.lock:
+            persons = self.controller_persons()
+            if persons.get(controller, "") == person:
+                return
+            persons.pop(controller, None)
+            if person:
+                persons[controller] = person
+            util.write_text(self._persons_file(), json.dumps(persons, sort_keys=True) + "\n", 0o600)
+        self.audit(user, "%s: %s" % (controller, {"": "person not set", self.SHARED: "shared, by the account logged in",
+                                                  self.NOBODY: "nobody's"}.get(person, "%s's" % person)))
 
     def join(self, code, name, key, address="?", client=""):
         """A computer joins with an invite. The invite is the owner's yes: it was made on the
@@ -2727,6 +2779,7 @@ class Control:
             name, n = "%s-%d" % (base, n), n + 1
         now = self.clock()
         fp = storemod.fingerprint(key)
+        self._refused.pop(name, None)           # (an earlier no to this name was another request's)
         self._waiting[name] = {"name": name, "key": key, "fingerprint": fp, "invite": first.get("invite"), "since": int(now),
                                "from": address, "again": bool(same), "code": code, "expires": first["expires"],
                                "meta": dict(first.get("meta") or {}), "client": client}
@@ -2741,8 +2794,7 @@ class Control:
         now = self.clock()
         for name, w in list(self._waiting.items()):
             if w["expires"] < now:
-                self._waiting.pop(name, None)
-                self._refused[name] = now + 900
+                self._waiting.pop(name, None)       # (then unknown to its device: nobody said no)
                 self.audit("control", "join request not answered", host=name, hosts=[name], fingerprint=w["fingerprint"])
         self._refused = {n: t for n, t in self._refused.items() if t >= now}
 
@@ -2752,7 +2804,7 @@ class Control:
         w = self._waiting.get(name or "")
         if w is not None:
             return "waits", w["fingerprint"]
-        if (name or "") in self._refused:
+        if (name or "") in self._refused and name not in dict(self.controllers()):
             return "refused", None
         return None
 
@@ -2814,6 +2866,9 @@ class Control:
             self._for_the_keys_now()
             if name in self.controller_kinds():
                 self.note_kind(name)
+            persons = self.controller_persons()
+            if persons.pop(name, None):         # (another one that gets this name is asked about anew)
+                util.write_text(self._persons_file(), json.dumps(persons, sort_keys=True) + "\n", 0o600)
         self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Recovery: "
                          "A controller was lost or stolen)" % name)
         try:                            # its SSH key leaves every boot system too (the unlock kit)
@@ -2903,8 +2958,13 @@ class Control:
     AUDIT_LOOK_EVERY = 3600     # seconds: how often a written line also looks for lines older than privacy.audit_days
 
     def audit(self, user, what, **more):
-        """A line into the audit log, chained to the one before and signed while the store is open (auditchain.py)."""
+        """A line into the audit log, chained to the one before and signed while the store is open (auditchain.py).
+        `person`: the account behind the controller `user`; not given: whose it is now."""
         from . import auditchain
+        if more.get("person") is None:
+            more["person"] = self.person_of(user)
+        if not more["person"]:
+            del more["person"]
         line = dict({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "user": user, "what": what}, **more)
         path = os.path.join(self.dir, "audit.jsonl")
         with self._audit_lock:
@@ -2958,10 +3018,10 @@ class Control:
             self.audit(name, what, hosts=[machine], when=when, **({"way": way} if way == "lan" or way in machines else {}),
                        **({"result": "failed"} if what != "disk unlocked" else {}))
             if what == "disk unlocked":
-                self._unlocked(machine, int(at), name)
+                self._unlocked(machine, int(at), self.person_of(name) or name)
                 if machine == os.environ.get("KIWI_CONTROL_HOST"):      # (this node was down itself: its restart's job is kept on disk)
                     for j in self._kept_restarts(machine, int(at)):
-                        self._job_note(j["id"], "unlocked", {"at": int(at), "by": name}, "", at)
+                        self._job_note(j["id"], "unlocked", {"at": int(at), "by": self.person_of(name) or name}, "", at)
         return taken, ignored + max(0, len(items) - self.UNLOCKS_MOST)
 
     def _audit_days(self):
@@ -3358,7 +3418,7 @@ class Control:
         argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why, job=jid)
         if action == "update":                  # its machines, in its order: each one's History says so, and how it went
             hosts = [a for a in argv[argv.index("--update") + 1:] if not a.startswith("-")]    # (not its options)
-        meta = {"id": jid, "action": action, "hosts": list(hosts), "user": user,
+        meta = {"id": jid, "action": action, "hosts": list(hosts), "user": user, "person": self.person_of(user),
                 "state": "waiting", "started": None, "ended": None, "rc": None,
                 # all else it was asked for (an app, a snapshot's time, set up but never install): Retry asks for the same
                 "ask": {k: v for k, v in (("at", at.strip()), ("module", module.strip()), ("only", bool(only))) if v}}
@@ -3448,7 +3508,7 @@ class Control:
             self._write(meta)
             if meta["action"] in self.GOING and not refuse:
                 for h in meta["hosts"]:
-                    self._goes_down(h, self.GOING[meta["action"]], by=meta["user"], job=meta["id"])
+                    self._goes_down(h, self.GOING[meta["action"]], by=meta.get("person") or meta["user"], job=meta["id"])
             log = os.path.join(self.jobs_dir, meta["id"] + ".log")
             env = self._env()
             # a log that cannot be written (the RAM disk full, the research of 13 Dec 2026): the job ends as failed and
@@ -3501,7 +3561,7 @@ class Control:
                 if meta["action"] == "unlock" and rc == 0:
                     with contextlib.suppress(OSError, ValueError):
                         for h in meta["hosts"]:
-                            self._unlocked(h, self.clock(), meta["user"])
+                            self._unlocked(h, self.clock(), meta.get("person") or meta["user"])
                 if meta["action"] == "remove" and rc == 0:      # gone from the last look before the job says done:
                     try:                                        # a page that reads "ok" never sees it half there
                         self._forget_in_status(meta["hosts"])
@@ -3549,9 +3609,9 @@ class Control:
                 for res, names in (("ok", [h for h in meta["hosts"] if h not in failed]),
                                    ("failed", [h for h in meta["hosts"] if h in failed])):
                     if names:
-                        self.audit(meta["user"], meta["action"], hosts=names, job=meta["id"], result=res)
+                        self.audit(meta["user"], meta["action"], hosts=names, job=meta["id"], result=res, person=meta.get("person"))
             else:
-                self.audit(meta["user"], meta["action"], hosts=meta["hosts"], job=meta["id"], result=meta["state"],
+                self.audit(meta["user"], meta["action"], hosts=meta["hosts"], job=meta["id"], result=meta["state"], person=meta.get("person"),
                            **(why if meta["state"] == "failed" else {}),
                            **(self._erase_said(meta) if meta["action"] == "erase" else {}),
                            **(self._export_said(meta) if meta["action"] == "export" else {}),

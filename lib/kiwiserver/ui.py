@@ -266,15 +266,18 @@ def engine_words(e):
     return "It is fetching what changed; it follows within a minute."
 
 def engine_row(m, listed=True):
-    """A machine whose change waits for its maintenance window, failed, or is being fetched: what waits, and its button (Now,
-    Try again). `listed`: among others, under its name."""
+    """A machine whose change waits for its maintenance window, failed, or is being fetched: what waits, and its button (Restart
+    now, Try again). `listed`: among others, under its name. Only what failed has a colour."""
     e, name = m["engine"], m["name"]
-    held = e["state"] == "held"
-    do = [button("Now", "held-now:" + name, "suggested", ask=["Restart now?", "%s on %s restart%s for a moment." % (
-        ", ".join(e["held"]), name, "s" if len(e["held"]) == 1 else ""), "Restart"])] if held else \
-        [button("Try again", "again:" + name)] if e["state"] == "failed" else []
-    return row(name if listed else "Restart waits" if held else "Its last change failed" if e["state"] == "failed" else "A change is on its way",
-               engine_words(e), dot="bad" if e["state"] == "failed" else "warn", go="/hosts/%s" % name if listed else None, lines=4, buttons=do)
+    if e["state"] == "held":
+        what = ", ".join(e["held"])
+        return row(name if listed else "Restart scheduled", what + (", " + e["window"] if e["window"] else ""), lines=2,
+                   info="The rest of the change is in place. Restart now restarts it at once instead of in the maintenance window.",
+                   buttons=[button("Restart now", "held-now:" + name, ask=["Restart %s now?" % what, "%s away for a moment on %s." % (
+                       "It is" if len(e["held"]) == 1 else "They are", name), "Restart now"])])
+    failed = e["state"] == "failed"
+    return row(name if listed else "Change not applied" if failed else "Change on its way", engine_words(e), dot="bad" if failed else None,
+               go="/hosts/%s" % name if listed else None, lines=4, buttons=[button("Try again", "again:" + name)] if failed else [])
 
 
 def tags(modules, facts=None):
@@ -490,8 +493,9 @@ def home(net):
         parts.append(group("Not applied yet", [row(m["name"], "Changed since its last apply", dot="warn", go="/hosts/%s" % m["name"],
                                                     buttons=[button("Apply", "apply:%s" % m["name"], "suggested")])
                                                 for m in waits], key="waiting", where="page"))
-    # a machine that keeps itself current and does not stand where the network says: what waits for its window, or failed
-    behind = [m for m in net.get("machines") or [] if m.get("engine") and m["engine"]["state"] != "current"]
+    # a machine that keeps itself current and does not stand where the network says: what failed or is on its way. What waits for
+    # its maintenance window is on the machine's page: nothing is wrong and nobody is needed (the owner, 19 Dec 2026)
+    behind = [m for m in net.get("machines") or [] if m.get("engine") and m["engine"]["state"] not in ("current", "held")]
     if behind:
         parts.append(group("Changes", [engine_row(m) for m in behind], key="changes", where="page"))
     rel = net.get("release") or {}
@@ -760,6 +764,8 @@ def machine_overview(m):
         parts.append({"kind": "slot", "name": "next-step", "title": "Next step"})
     if m["problems"]:
         parts.append(group("Problems", problem_rows([(name, p) for p in m["problems"]], False)))
+    if m.get("engine") and m["engine"]["state"] != "current":
+        parts.append(group("", [engine_row(m, listed=False)], key="changes"))
     # Power on for one that sleeps, Apply over an IP address, Install and reboot now: shared rows now, so Kiwi has them
     # too (the research of 13 Dec 2026, D7; they were the page's own HTML)
     if m["state"] in machtable.RESTS:
@@ -2452,7 +2458,7 @@ def audit_log(items, show="all", missing=(), host=None):
             hosts = [] if host else list(i.get("hosts") or [])
             title, whole = named(i["what"], hosts) if hosts else (i["what"], True)
             said, rest = lines_in([" · ".join(x for x in (timeline.clock(i), i.get("who")) if x), i.get("detail")])
-            rows.append(row(title, said, info=info_of("" if whole else ", ".join(hosts), *rest),
+            rows.append(row(title, said, info=info_of("" if whole else ", ".join(hosts), *rest, "With %s" % i["device"] if i.get("device") else ""),
                             lines=3, go="/jobs/%s" % i["job"] if i.get("job") else None,
                             pills=[(word, "bad" if i.get("state") == "failed" else "dim")] if word else []))
         parts.append(group(day, rows))
@@ -3092,6 +3098,7 @@ CONTROLLERS_INFO = ("Kiwi Server and Kiwi app instances, each with its own key. 
 SSHCA_INFO = ("Host certificates for every machine; signed user keys valid for a set time.")
 
 
+PERSON_INFO = "The audit log names this person, and which controller it was. Older entries stay as they are."
 ADMINS_INFO = "Kanidm group admins: own account and second factor, named in the audit log."
 PASSWORD_INFO = "On: the network password logs in only while the store is closed or the accounts are down."
 
@@ -3139,6 +3146,25 @@ def admins_add_place(people):
                             buttons=[button("New account…", "/accounts/new", "flat", icon="list-add-symbolic")])]}
 
 
+def of_person(person):
+    """What a controller's row says of whose it is."""
+    return {"": "", "-": "", "*": "shared"}.get(person or "", person)
+
+
+def controller_person_place(name, now, people, phone=False):
+    """Whose a controller is, a page of its own (its ⋮, or Set person… while nobody was asked): the network's accounts, for a
+    computer also "shared" (who is logged in there), or nobody. The audit log and what others see then name the person."""
+    opts = [(p["name"], "%s (%s)" % (p["name"], p["display"]) if p.get("display") not in (None, "", p["name"]) else p["name"])
+            for p in people or []]
+    if now and now not in ("*", "-") and now not in [v for v, _l in opts]:
+        opts.append((now, now))
+    opts = [("", "Choose…")] * (not now) + opts + ([] if phone else [("*", "Shared: whoever is logged in")]) + [("-", "Nobody: its own name")]
+    return {"key": "controller-person", "title": name, "sub": "Person", "back": {"to": "/controllers", "label": "Controllers"},
+            "parts": [{"kind": "form", "title": "Person", "do": "controller-person-set:%s" % name, "info": PERSON_INFO,
+                       "fields": [{"name": "person", "label": "Used by", "kind": "choice", "value": now or "", "options": opts}],
+                       "submit": button("Save", "controller-person-set:%s" % name, "suggested")}]}
+
+
 def controllers(net):
     """The controllers and what to do about them, as the owner approved them (8 Dec 2026, PR 576): a group's heading has
     its title, its ⓘ and small flat buttons; every row is a name and what it is. The same groups in the same order on
@@ -3154,14 +3180,19 @@ def controllers(net):
         rows.append(row("The control node did not answer", c))
     elif not c:
         rows.append(row("No list of controllers here", "The control node keeps it, and this network has none yet."))
+    people = (net.get("admins") or {}).get("state") in ("on", "off")        # (the network has accounts, and they answer)
     for x in c if isinstance(c, list) else []:
-        rows.append(row(x["name"], x.get("words") or areas.controller_words(x["name"], x.get("kind")),
+        whose = [{"label": "Person…", "line": "Who the audit log names", "do": "controller-person:%s" % x["name"]}] \
+            if people and "person" in x else []
+        rows.append(row(x["name"], " · ".join(w for w in (x.get("words") or areas.controller_words(x["name"], x.get("kind")),
+                                                          of_person(x.get("person"))) if w),
                         tag="this controller" if x.get("me") else "", mark=("controller", x["name"]), gap=True,
-                        menu=[{"label": "Lost or stolen…", "line": "Remove it, then rotate the keys it knew", "do": "lost"},
+                        buttons=[button("Set person…", "controller-person:%s" % x["name"])] if whose and not x["person"] else [],
+                        menu=whose + ([{"label": "Lost or stolen…", "line": "Remove it, then rotate the keys it knew", "do": "lost"},
                               {"label": "Remove…", "line": "It can no longer open the secret store", "apart": True,
                                "do": "remove-controller:%s" % x["name"],
                                "ask": ["Remove %s?" % x["name"], "It can no longer open the secret store.", "Remove"]}]
-                        if x.get("removable") else []))
+                        if x.get("removable") else [])))
     keys = net.get("keys")
     if keys:
         rows.append(row("Controller keys", "Hybrid: classical and post-quantum combined" if keys == "hybrid" else "Classical (X25519), the default",

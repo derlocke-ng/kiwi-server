@@ -10935,6 +10935,48 @@ class Window(Adw.ApplicationWindow):
         dlg.connect("response", resp)
         dlg.present(self)
 
+    def controller_person(self, name):
+        """Whose a controller is (kiwiserver.ui.controller_person_place, as the control page's /controllers/NAME/person):
+        kept at the control node, for its audit log."""
+        path, known = self.doc.path, (getattr(self, "_controllers", None) or (None, None))[1] or []
+        c = next((c for c in known if c["name"] == name), {})
+        people = ((getattr(self, "_admins", None) or ("", {}))[1] or {}).get("all") or []
+        place = uimod.controller_person_place(name, c.get("person") or "", people, phone=c.get("kind") == "phone")
+        dlg = Area(title=name, content_width=480, content_height=300)
+        stack = Gtk.Stack()
+
+        def save(_rest, typed=None):
+            person = str((typed or {}).get("person") or "")
+            if not person:
+                return self.toast("Choose who uses %s" % name)
+            dlg.close()
+
+            def work():
+                rc, out, err = run_cli(self.cli, ["control", "controllers", path, "--person", "%s=%s" % (name, person), "--porcelain"], timeout=120)
+                GLib.idle_add(done, rc, out, (err.strip().replace("error: ", "").splitlines() or [""])[-1])
+            threading.Thread(target=work, daemon=True).start()
+
+        def done(rc, out, said):
+            if self.doc.path != path:
+                return False
+            if rc != 0:
+                self.alert("The person of %s was not saved" % name, said)
+                return False
+            was = self._controllers if self._controllers and self._controllers[0] == path else (path, None, "", [])
+            try:
+                self._controllers = (path, json.loads(out)["controllers"], "", was[3])
+            except (ValueError, KeyError):
+                self._controllers = None
+            self.toast("Saved: %s" % name)
+            if self.area_of(self.current_scope) == "controllers":
+                self.render_area("controllers")
+            return False
+        tb = Adw.ToolbarView(content=stack)
+        tb.add_top_bar(Adw.HeaderBar())
+        dlg.set_child(tb)
+        shared_column(stack, self.ui_draw(place["parts"], local={"controller-person-set": save}))
+        dlg.present(self)
+
     def ask_remove_controller(self, name):
         """Remove a controller at the control node, as its page's Remove: asked first with the page's words."""
         path = self.doc.path
@@ -11239,6 +11281,7 @@ class Window(Adw.ApplicationWindow):
             "sync": lambda: self.sync(True), "diff": lambda: self.activate_action("win.diff", None),
             "store-dialog": lambda: LockDialog(self).present(self),
             "remove-controller": lambda: self.ask_remove_controller(rest),
+            "controller-person": lambda: self.controller_person(rest),
             "sshca-init": lambda: sshca(["init"], "Making the SSH certificate authority…"),
             "sshca-trust": lambda: sshca(["trust"], "Trusting the SSH certificate authority…"),
             "update-all": self.update_all, "settings-save": self.save,

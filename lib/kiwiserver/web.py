@@ -32,7 +32,7 @@ from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml
 from . import VERSION, firmware as firmwaremod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
 from . import facts, scim as scimmod, store as storemod, thin, titles as titlesmod, windows as windowsmod
-from .control import ACTIONS, HOST, HOSTS_MOST, MANY, MODULE, Control
+from .control import ACTIONS, HOST, HOSTS_MOST, MANY, MODULE, PERSON, SAID_PERSON, Control
 
 controlmod_job = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")      # a job's id, as Control.start makes it
 from .util import KiwiError
@@ -801,7 +801,7 @@ nodes, then your phone{% endif %}.</p>{% endif %}{% endblock %}""",
 <span class="badge {{ x.level }}">{{ x.words }}</span></a>{% endfor %}</div>
 {% if carries %}<p class="small" style="margin:-8px 0 0">{{ carries }}.</p>{% endif %}{% endif %}
 {#- what wants a look, as Kiwi Server's: one boxed list, a row each with its dot, what it is, and the buttons on the right -#}
-{% set heed = (gone or []) or (leftover or []) or silent or emergencies or changed or newer or (not shared_home and machines|selectattr("engine")|rejectattr("engine.state", "equalto", "current")|list) %}
+{% set heed = (gone or []) or (leftover or []) or silent or emergencies or changed or newer or (not shared_home and machines|selectattr("engine")|rejectattr("engine.state", "in", ["current", "held"])|list) %}
 {% if emergencies %}<span id="emergencies"></span>{% endif %}{% if heed %}<div class="list">
 {% for e in gone %}<div class="row"><span class="dot {{ "warn" if e.kind in ["waiting", "restarted", "unlocked"] else "bad" }}"></span>
 <span class="rt">{{ e.host }}<small>{{ e.text }}.</small>
@@ -832,9 +832,9 @@ did not take it off ({{ x.said }}).{{ info("It is tried again by itself, later e
 <small>{{ newer|join(", ") }}: a network update brings them.</small></span>
 <form class="ra" method="post" action="/run" onsubmit="return confirm('Update the network now? This takes a while; apps that changed restart for a moment.')">{{ tok }}
 <input type="hidden" name="action" value="update"><button>Update network</button></form></div>{% endif %}
-{% for m in machines if m.engine and m.engine.state != "current" and not shared_home %}<div class="row"><span class="dot {{ "bad" if m.engine.state == "failed" else "warn" }}"></span>
+{% for m in machines if m.engine and m.engine.state not in ["current", "held"] and not shared_home %}<div class="row"><span class="dot {{ "bad" if m.engine.state == "failed" else "" }}"></span>
 <span class="rt">{{ m.name }}<small>{{ engine_words(m.engine) }}</small></span>
-<span class="ra">{% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now" onsubmit="return confirm('Restart {{ m.engine.held|join(", ") }} on {{ m.name }} now?')">{{ tok }}<button class="primary">Now</button></form>{% else %}{% if m.engine.state == "failed" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/again">{{ tok }}<button>Try again</button></form>{% endif %}<a class="btn" href="/hosts/{{ m.name }}">Open</a>{% endif %}</span></div>{% endfor %}
+<span class="ra">{% if m.engine.state == "failed" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/again">{{ tok }}<button>Try again</button></form>{% endif %}<a class="btn" href="/hosts/{{ m.name }}">Open</a></span></div>{% endfor %}
 </div>{% endif %}
 {% set todo = machines|selectattr("problems")|list %}{% if todo %}<h2>Problems</h2><div class="list">
 {% for m in todo %}{% for p in m.problems %}<div class="row"><span class="dot {{ p.level }}"></span>
@@ -1193,8 +1193,8 @@ control node remembers that address.</span></p>
 <span>{{ kind(m.role, m.standby_of) }}{% for t in m.tags %} · {{ t }}{% endfor %}{% if m.facts.os %} · {{ m.facts.os }}{% endif %}</span></p>
 {% if chips %}<div class="chips">{% for c in chips %}<span class="chip {{ c.level }}">{{ c.text }}</span>{% endfor %}</div>{% endif %}{% endif %}
 {% if m.waiting %}<p class="banner warn">An apply did not reach this machine. It gets it by itself as soon as it answers again; nothing to do here.</p>{% endif %}
-{% if m.engine %}<p class="banner {{ "bad" if m.engine.state == "failed" else "warn" if m.engine.state != "current" else "" }}">{{ engine_words(m.engine) }}
-{% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now">{{ tok }}<button>Now</button></form>{% endif %}
+{% if m.engine and not (ui_hero and (m.engine.state == "held" or tab == "overview" and m.engine.state != "current")) %}<p class="banner {{ "bad" if m.engine.state == "failed" else "" }}">{{ engine_words(m.engine) }}
+{% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now">{{ tok }}<button>Restart now</button></form>{% endif %}
 {% if m.engine.state == "failed" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/again">{{ tok }}<button>Try again</button></form>{% endif %}</p>{% endif %}
 {% if ui_tabs %}{{ ui_tabs }}{% else %}{% from "tabs.html" import machine_tabs %}{{ machine_tabs(m.name, tab) }}{% endif %}
 {% if tab == "overview" and ui_body %}<div class="adw-col adw-ov">{{ ui_body|replace("<!--kiwi:details-->", overview_details())|replace("<!--kiwi:extras-->", overview_extras())|replace("<!--kiwi:next-step-->", overview_step()) }}</div>
@@ -7415,15 +7415,18 @@ def make_app(control: Control):
             out["dns_search"] = split_domains() if made.get("split") else ""
         if made.get("invite"):
             out["invite_qr"] = control.qr_svg(made["invite"])
+        if made.get("link") or made.get("invite"):          # GET /api/controllers/waiting names it: "this is your code"
+            out["id"] = control.invite_id(made.get("link") or made.get("invite"))
         return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
     # the computers that manage the network, as the Computers page lists them: names and the page's words, no keys
     CONTROLLER_WORDS = areasmod.CONTROLLER_WORDS     # (the page's words, the same in Kiwi Server)
 
     def controller_rows(me=None):
-        kinds = control.controller_kinds()
-        return [{"name": n, "words": areasmod.controller_words(n, kinds.get(n)), "kind": kinds.get(n) or "", "me": n == me,
-                 "removable": n not in areasmod.NOT_REMOVED and n != me} for n, _key in control.controllers()]
+        kinds, persons = control.controller_kinds(), control.controller_persons()
+        return [dict({"name": n, "words": areasmod.controller_words(n, kinds.get(n)), "kind": kinds.get(n) or "", "me": n == me,
+                      "removable": n not in areasmod.NOT_REMOVED and n != me},
+                     **({} if n in areasmod.NOT_REMOVED else {"person": persons.get(n) or ""})) for n, _key in control.controllers()]
 
     @app.get("/api/controllers")
     def api_controllers(request: Request):
@@ -7447,6 +7450,22 @@ def make_app(control: Control):
                              # the CA and the masters' WireGuard keys (rotate-ca-vpn.md): steps, who they wait for, when
                              # the control node takes them by itself (names and times, no key)
                              "ca": rot.get("ca"), "wireguard": list(rot.get("wireguard") or [])}}
+
+    @app.post("/api/controllers/{name}/person")
+    async def api_controller_person(request: Request, name: str):
+        """{person}: whose a controller is, for the audit log: an account's name, "*" (shared: the account that is logged in
+        there, which it says with each request as X-Kiwi-Person), "-" (nobody: its own name) or "" (not set)."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        try:
+            await run_in_threadpool(control.set_person, name.strip().lower(), (body or {}).get("person"), who)
+        except util.NamedError as e:
+            return JSONResponse({"error": str(e)}, status_code=404)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return {"controllers": controller_rows(who)}
 
     @app.delete("/api/controllers/{name}")
     def api_controller_remove(request: Request, name: str):
@@ -8313,9 +8332,7 @@ def make_app(control: Control):
         net["silent"] = [x for x in control.health().get("services") or [] if not x["ok"] and x["host"] in up]
         net["side"] = "page"
         if full:
-            kinds = control.controller_kinds()
-            net["controllers"] = [{"name": n, "words": areasmod.controller_words(n, kinds.get(n)), "kind": kinds.get(n, ""),
-                                   "me": False, "removable": n not in areasmod.NOT_REMOVED} for n, _key in control.controllers()]
+            net["controllers"] = controller_rows()
             net["sshca"] = control.sshca()
             net["keys"] = "hybrid" if control.store.exists() and control.store.pq() else "classic"
             net["invites"] = control.invites_out()
@@ -8452,6 +8469,8 @@ def make_app(control: Control):
                 "store": {"post": "/lock"} if not net.get("locked") else {"href": "/login"},
                 "add-controller": {"post": "/controllers/invite"}, "invites": {"href": "/controllers?show=invites#invites"},
                 "remove-controller": {"post": "/controllers/remove", "fields": {"name": rest}},
+                "controller-person": {"href": "/controllers/%s/person" % rest},
+                "controller-person-set": {"post": "/controllers/person", "fields": {"name": rest}},
                 "sshca-init": {"post": "/controllers/sshca-init"}, "update-all": {"post": "/run", "fields": {"action": "update"},
                                                                                    "confirm": "Update every machine now?"},
                 "add": {"href": {"machine": "/machines/add", "desktop": "/add?kind=pc&way=desktop"}.get(rest, "/add")},
@@ -8726,6 +8745,17 @@ def make_app(control: Control):
         a = control.admins()
         return shared_place(request, "/controllers", uimod.admins_add_place(a.get("all") or []))
 
+    @app.get("/controllers/{name}/person")
+    def controller_person(request: Request, name: str):
+        """Whose a controller is, a page of its own (ui.controller_person_place, Kiwi Server's too)."""
+        if not user(request):
+            return login_page()
+        c = next((c for c in controller_rows() if c["name"] == name.strip().lower() and "person" in c), None)
+        if c is None:
+            return RedirectResponse("/controllers", status_code=303)
+        return shared_place(request, "/controllers", uimod.controller_person_place(
+            c["name"], c["person"], control.admins().get("all") or [], phone=c["kind"] == "phone"))
+
     @app.get("/controllers/recovery")
     def recovery_get(request: Request):
         if not user(request):
@@ -8888,7 +8918,7 @@ def make_app(control: Control):
     @app.post("/controllers/{what}")
     def controllers_do(request: Request, what: str, name: str = Form(""), csrf: str = Form(""),
                        old: str = Form(""), new: str = Form(""), again: str = Form(""), key: str = Form(""),
-                       days: int = Form(30), password: str = Form(""), typed: str = Form("")):
+                       days: int = Form(30), password: str = Form(""), typed: str = Form(""), person: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -8916,6 +8946,9 @@ def make_app(control: Control):
             if what == "remove":
                 control.remove(name, u)
                 return RedirectResponse("/controllers?removed=%s" % urllib.parse.quote(name), status_code=303)
+            if what == "person":
+                control.set_person(name, person, u)
+                return RedirectResponse("/controllers", status_code=303)
             if what == "withdraw":      # an invite that is out: void now (a phone's one-time place goes with it)
                 control.withdraw_invite(name, u)
                 return RedirectResponse("/controllers#invites", status_code=303)
@@ -9165,6 +9198,9 @@ def make_app(control: Control):
 
     def bearer(request):
         auth = request.headers.get("authorization") or ""
+        # the account logged in there: counts where that controller is shared (Control.person_of), for this request
+        said = (request.headers.get("x-kiwi-person") or "").strip().lower()
+        SAID_PERSON.set(said if PERSON.fullmatch(said) else "")
         return control.controller(auth[7:]) if auth.startswith("Bearer ") else None
 
     @app.get("/api/controllers/waiting")
@@ -9343,7 +9379,8 @@ def make_app(control: Control):
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
         try:
-            return {"link": control.new_invite(base_url(request), who)}
+            link = control.new_invite(base_url(request), who)
+            return {"link": link, "id": control.invite_id(link)}      # (id: GET /api/controllers/waiting names it)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=409)
 
@@ -9367,7 +9404,7 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=404)
 
     # (module: what a job is about where the action needs it, e.g. a netboot's "cancel" or reinstall; null otherwise)
-    JOB_FIELDS = ("id", "action", "hosts", "user", "state", "started", "ended", "rc", "module", "summary", "restarts_control", "back", "unlocked")
+    JOB_FIELDS = ("id", "action", "hosts", "user", "person", "state", "started", "ended", "rc", "module", "summary", "restarts_control", "back", "unlocked")
 
     @app.get("/api/jobs")
     def api_jobs(request: Request):

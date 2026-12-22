@@ -1675,7 +1675,7 @@ class TestAdopt(Base):
         os.makedirs(os.path.join(work, "bin"))
         podman = ('#!/bin/bash\necho "podman $*" >> %(w)s/did\n'
                   'case "$1" in\n ps) echo kn-control ;;\n'
-                  ' inspect) case "$3" in *Image}}) cat %(w)s/image ;; *ImageName}}) echo ghcr.io/x/kiwi-server-control:2 ;; esac ;;\n'
+                  ' inspect) case "$3" in *Image}}) cat %(w)s/image ;; *ImageName}}) echo ghcr.io/x/kiwi-server-control:2.1.0 ;; esac ;;\n'
                   ' exec) [ -e %(w)s/answers ] ;;\nesac\n' % {"w": work})
         for name, text in (("podman", podman), ("systemctl", 'echo "systemctl $*" >> %s/did\n' % work),
                            ("logger", 'echo "logger $*" >> %s/did\n' % work),
@@ -1684,7 +1684,11 @@ class TestAdopt(Base):
             write(path, "#!/bin/bash\n" + text if name != "podman" else text)
             os.chmod(path, 0o755)
         script = cli.UPDATE_OWN_GUARDED.replace(cli.UPDATE_IMAGES, "kiwi-stack-update")
-        env = dict(os.environ, PATH=os.path.join(work, "bin") + os.pathsep + os.environ["PATH"], KIWI_GUARD_TRIES="2", KIWI_GUARD_WAIT="0")
+        env = dict(os.environ, PATH=os.path.join(work, "bin") + os.pathsep + os.environ["PATH"], KIWI_GUARD_TRIES="2", KIWI_GUARD_WAIT="0",
+                   KIWI_QUADLET_DIR=os.path.join(work, "units"))
+        # the name its unit starts, not the one its container was made with: an apply that only gave the unit another
+        # name of the same image restarts nothing (kiwi-stack), and the container keeps the name it had
+        write(os.path.join(work, "units", "kn-control.container"), "[Container]\nImage=ghcr.io/x/kiwi-server-control:2\nContainerName=kn-control\n")
 
         def run(answers):
             write(os.path.join(work, "image"), "old\n")
@@ -1698,9 +1702,11 @@ class TestAdopt(Base):
         did = run(answers=True)
         self.assertNotIn("podman tag", did)                                       # the new page answers: it stays
         did = run(answers=False)
-        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2", did)     # it does not: the one before
+        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2\n", did)   # it does not: the one before, by its unit's name
         self.assertIn("systemctl restart kn-control.service", did)
         self.assertIn("the one before runs again", did)
+        os.unlink(os.path.join(work, "units", "kn-control.container"))           # (no unit to read: the container's name)
+        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2.1.0\n", run(answers=False))
 
     def test_ssh_config_leads_a_masters_name_to_its_public_address(self):
         """A master's name is its VPN server's address on the mesh, where no sshd answers (`ssh sorbet`
@@ -5721,13 +5727,13 @@ class TestSetup(Base):
             said = cli.restore_from(moved, roles, ms2, moved.hosts["fig"], moved.hosts["quince"], ["paste"], tgt="core@fig")
         finally:
             remote.run = keep
-        self.assertEqual(ran[0][:2], ("core@fig", 'kiwi-stack restore --from quince.home paste 2>&1; echo "kiwi-rc=$?"'))
+        self.assertEqual(ran[-1][:2], ("core@fig", 'kiwi-stack restore --from quince.home paste 2>&1; echo "kiwi-rc=$?"'))
         # a move: only the backup made after the app stopped, by the old machine's clock
         del ran[:]
         with mock.patch.object(remote, "run", lambda tgt, script, data=None, **kw: (ran.append((tgt, script, data)), b"ok\nkiwi-rc=0\n")[1]):
             cli.restore_from(moved, roles, ms2, moved.hosts["fig"], moved.hosts["quince"], ["paste"], tgt="core@fig", after=1797600000)
-        self.assertIn("restore --from quince.home --after 1797600000 paste", ran[0][1])
-        self.assertEqual(ran[0][2].decode(), way)                                   # on standard input, not in the command
+        self.assertIn("restore --from quince.home --after 1797600000 paste", ran[-1][1])
+        self.assertEqual(ran[-1][2].decode(), way)                                   # on standard input, not in the command
         self.assertIn("put on fig", said)
         remote.run = lambda tgt, script, data=None, **kw: b"restic: lsetxattr: operation not supported\nbackup: paste: its files did not come back\nkiwi-rc=1\n"
         try:
@@ -6592,6 +6598,12 @@ class TestAccess(Base):
                          ["10.8.1.0/24", "10.8.4.0/24", "10.8.5.0/24", "10.8.6.0/24"])                      # ops has it by name
         self.assertEqual(rules["names"]["cloud.papaya.home"], [])
         self.assertEqual(rules["others"], ["10.8.6.0/24"])                       # only work is limited to names
+        # a page named for itself (`names: service`): closed to every group without the switch, too (22 Dec 2026: it was open)
+        rules = accessmod.node_rules(groups, "papaya", "papaya.home", ["portainer.home"])
+        self.assertEqual(rules["names"]["portainer.home"],
+                         ["10.8.1.0/24", "10.8.4.0/24", "10.8.5.0/24", "10.8.6.0/24", "10.8.7.0/24"])
+        self.assertEqual(accessmod.node_rules({"routers": groups["routers"]}, "papaya", "papaya.home", ["portainer.home"]),
+                         {"names": {"portainer.home": ["10.8.4.0/24"]}, "others": []})
         # a node with no admin page and no limited group: nothing to refuse
         self.assertEqual(accessmod.node_rules(groups, "lychee", "lychee.home", []), {})
         self.assertEqual(accessmod.node_rules({"devices": groups["devices"]}, "papaya", "papaya.home", pages), {})
@@ -24755,7 +24767,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(util.read_text(os.path.join(m, "heldnow")).split(), ["now", "now"])
         second = pieces.read_sums(self.c.pieces_dir, name)      # (what it runs now, for what follows)
 
-        # the page: such a machine has no "changes not applied yet"; it says how it stands, and what waits has Now
+        # the page: such a machine has no "changes not applied yet"; it says how it stands, and what waits has Restart now
         self.assertEqual(self.c.engine()[name]["state"], "current")
         body = self.ask("/hosts/" + name, cookie=cookie)[1]
         self.assertIn("Keeps itself current: it runs what the network says for it.", body)
@@ -24763,10 +24775,13 @@ class TestFirstRunPage(StoreBase):
         tick()
         # named by their parts, as every list of a machine's parts (the owner, 7 Dec 2026): km-pihole is the part dns
         self.assertEqual((self.c.engine()[name]["state"], self.c.engine()[name]["held"]), ("held", ["dns", "km-unknown"]))
-        home = self.ask("/", cookie=cookie)[1]
-        self.assertIn("dns, km-unknown restart in its maintenance window (every day from ", home)
-        self.assertNotIn("km-pihole", home)
-        self.assertIn('action="/hosts/%s/now"' % name, home)
+        body = self.ask("/hosts/" + name, cookie=cookie)[1]
+        self.assertIn("dns, km-unknown restart in its maintenance window (every day from ", body)
+        self.assertNotIn("km-pihole", body)
+        self.assertIn('action="/hosts/%s/now"' % name, body)
+        self.assertIn("Restart now</button>", body)
+        home = self.ask("/", cookie=cookie)[1]                  # nothing is wrong and nobody is needed: not on Home
+        self.assertNotIn("maintenance window", home)
         self.assertNotIn("Not applied", home)
         status, where, _c = self.ask("/hosts/%s/now" % name, {"csrf": csrf}, cookie=cookie)
         self.assertEqual((status, where), (303, "/hosts/" + name))

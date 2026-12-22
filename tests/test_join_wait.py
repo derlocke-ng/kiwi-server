@@ -65,12 +65,35 @@ class TestJoinWaits(StoreBase):
         other = self.c.join(self.invite("tab"), "", self.key(), "10.9.1.6", "kiwi-app")
         self.now[0] += 901                                                       # the invite's fifteen minutes are over
         self.assertEqual(self.c.joining(), [])
-        self.assertEqual(self.c.join_state(other), ("refused", None))
+        self.assertIsNone(self.c.join_state(other))                              # unknown, as a name that never was: nobody said no
         self.assertIn("Nobody answered tab's request to manage the network", [x["text"] for x in self.c.odd("x")])
-        self.now[0] += 901
-        self.assertIsNone(self.c.join_state(other))                              # then unknown, as a name that never was
         with self.assertRaisesRegex(Exception, "nobody asks"):
             self.c.answer_join(other, True)
+
+    def test_a_no_ends_with_the_next_request_under_that_name(self):
+        name = self.c.join(self.invite(), "", self.key(), "10.9.1.5", "kiwi-app")
+        self.c.answer_join(name, False, "laptop")
+        self.now[0] += 60
+        key = self.key()
+        self.assertEqual(self.c.join(self.invite(), "", key, "10.9.1.5", "kiwi-app"), name)
+        self.assertEqual(self.c.join_state(name), ("waits", storemod.fingerprint(key)))
+        self.c.answer_join(name, True, "laptop")
+        self.assertIsNone(self.c.join_state(name))                               # hello gives the challenge, not the old no
+        self.assertIsNotNone(self.c.challenge(name))
+
+    def test_a_no_does_not_hold_for_a_controller_that_is_in(self):
+        name = self.c.join(self.invite(), "", self.key(), "10.9.1.5", "kiwi-app")
+        self.c.answer_join(name, False, "laptop")
+        self.c.store.add(name, self.key())                                       # (in by another way: the switch off, the command line)
+        self.assertIsNone(self.c.join_state(name))
+
+    def test_no_answer_then_a_new_request_under_the_same_name(self):
+        name = self.c.join(self.invite(), "", self.key(), "10.9.1.5", "kiwi-app")
+        self.now[0] += 901
+        self.assertIsNone(self.c.join_state(name))
+        self.assertEqual(self.c.join(self.invite(), "", self.key(), "10.9.1.5", "kiwi-app"), name)
+        self.c.answer_join(name, True, "laptop")
+        self.assertIsNone(self.c.join_state(name))
 
     def test_the_same_code_twice_waits_beside_it_and_a_yes_refuses_the_other(self):
         code = self.invite()
@@ -118,6 +141,12 @@ class TestJoinWaitsApi(StoreBase):
 
     def test_join_waits_hello_says_so_and_a_yes_lets_it_in(self):
         code = self.c.new_invite("https://control.test", "admin", {"as": "pixel"}).split("#join=", 1)[1]
+        st, other = self.call("POST", "/api/invite", {}, token="tok")             # the device that makes a code knows its id
+        self.assertEqual((st, other["id"]), (200, self.c.invite_id(other["link"])))
+        self.assertIn(other["id"], [i["id"] for i in self.c.invites_out()])
+        mine = self.c.invite_id("https://control.test/#join=%s&as=pixel&group=admins" % code)
+        self.assertNotIn(mine, ("", other["id"]))
+        self.assertEqual(self.c.invite_id("https://control.test/#join=nope"), "")
         key = storemod.keygen(self.c.store.pq())[1]
         fp = storemod.fingerprint(key)
         self.assertEqual(self.call("POST", "/api/join", {"code": code, "name": "", "key": key, "client": "kiwi-app"}),
@@ -125,7 +154,7 @@ class TestJoinWaitsApi(StoreBase):
         self.assertEqual(self.call("POST", "/api/controller/hello", {"name": "pixel"}), (403, {"error": "waits", "fingerprint": fp}))
         self.assertEqual(self.call("GET", "/api/controllers/waiting")[0], 401)
         st, got = self.call("GET", "/api/controllers/waiting", token="tok")
-        self.assertEqual([(w["name"], w["fingerprint"], w["again"]) for w in got["waiting"]], [("pixel", fp, False)])
+        self.assertEqual([(w["name"], w["fingerprint"], w["again"], w["invite"]) for w in got["waiting"]], [("pixel", fp, False, mine)])
         self.assertEqual(self.call("POST", "/api/controllers/waiting/pixel", {"allow": "yes"}, token="tok")[0], 400)
         self.assertEqual(self.call("POST", "/api/controllers/waiting/pixel", {"allow": True}, token="tok"),
                          (200, {"name": "pixel", "allowed": True}))

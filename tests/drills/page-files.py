@@ -68,6 +68,8 @@ def main():
     case.c.kiwi = [sys.executable, stand_in]
     case.ask("/login", {"password": case.PW})
     case.c.refresh_status()
+    if os.environ.get("KIWI_SHOTS_HELD"):                   # (lychee: a restart that waits for its maintenance window)
+        case.c.engine = lambda: {"lychee": {"state": "held", "held": ["reverse-proxy"], "window": "Sunday from 03:30", "whole": True}}
     with open(case.c.health_file, "w") as fh:                # what the status checks would have kept
         json.dump(madeup.health(time.time()), fh)
     for n, path in enumerate(paths, 1):

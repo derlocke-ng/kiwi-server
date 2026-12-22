@@ -10,6 +10,7 @@ with the next power cut. Nothing but age and tar is needed to open it by hand.
 Design: docs/design/control-plane.md, Secrets.
 """
 import base64
+import contextlib
 import getpass
 import glob
 import hashlib
@@ -482,7 +483,30 @@ class Store:
         except OSError:
             return False
 
+    def alone(self):
+        """The open store for one process: its list of keys and its file change together, and no other command that ends in this
+        moment (sync) finishes the change in between. A closed one has no other writer."""
+        return util.dir_lock(self.runtime()) if self.is_open() else contextlib.nullcontext()
+
+    @contextlib.contextmanager
+    def settled(self):
+        """The list of keys and the store's file, read as they fit together. Refused after a cut in the middle of a change, while closed."""
+        with self.alone():
+            if self.is_open():
+                self._finish()
+            if os.path.exists(self.changing):
+                raise KiwiError("a change of the secret store's keys was cut off here: %s first" % util.do("open the secret store", "kiwi-server secrets open"))
+            yield
+
+    def _changed(self):
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(self.changing)
+
     def _set_ways(self, ways, store_id):
+        with self.alone():
+            self._set_ways_alone(ways, store_id)
+
+    def _set_ways_alone(self, ways, store_id):
         """Who can open the store, written, and the store encrypted for them. When age refuses them, the
         list is as it was before: a list the store is not encrypted for locked the next save out too."""
         try:
@@ -493,18 +517,21 @@ class Store:
         self._write_ways(ways, store_id)
         try:
             self._reencrypt()
-            os.remove(self.changing)
-        except KiwiError as e:
+            self._changed()
+        except (KiwiError, OSError) as e:       # (OSError: a full disk)
             if before is not None:
                 tmp = util.tmp_name(self.recipients)
                 with open(tmp, "w") as f:
                     f.write(before)
                 os.chmod(tmp, 0o644)
                 util.settle(tmp, self.recipients)
-                os.remove(self.changing)
+                if isinstance(e, KiwiError):        # (else the store may be written already: the note stays, and it follows the list)
+                    self._changed()
             if "incompatible recipients" in str(e):
                 raise KiwiError("this secret store's keys and the new one are of two kinds (hybrid and classic), and age "
                                 "does not encrypt for both at once: nothing was changed")
+            if isinstance(e, OSError):
+                raise KiwiError("the secret store could not be written (%s): its keys are as before" % e)
             raise
 
     @property
@@ -515,7 +542,7 @@ class Store:
         """The power went between the list of keys and the store: it is encrypted for the listed ones now that it is open."""
         if os.path.exists(self.changing):
             self._reencrypt()
-            os.remove(self.changing)
+            self._changed()
 
     @staticmethod
     def _ways_text(ways, store_id):
@@ -597,6 +624,13 @@ class Store:
             secret, public = keygen(self.pq())
         if keep is not None and not keep(secret):
             raise KiwiError("nothing changed: the old recovery key is still the one")
+        with self.alone():          # (the copy key, the list and the store: one change)
+            self._put_recovery(secret, public)
+        return secret
+
+    def _put_recovery(self, secret, public):
+        if not self.is_open():      # (closed while the key was being kept)
+            raise util.NamedError("store-locked", "the secret store is closed: nothing changed, the old recovery key is still the one", page=util.STORE_CLOSED)
         path = os.path.join(self._tree(), COPY_KEY)
         try:
             before = util.read_bytes(path)
@@ -616,7 +650,6 @@ class Store:
         data = snapshot(self._tree())
         if self._decrypt(secret) != data:
             raise KiwiError("the secret store did not open with the new recovery key: keep the old one, and say so")
-        return secret
 
     @staticmethod
     def _write_copy_key(path, data):
@@ -1067,9 +1100,14 @@ class Store:
         blob = encrypt_bytes(self.recipients, data, " the secret store")
         tmp = util.tmp_name(self.file)
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(blob)
-        util.settle(tmp, self.file)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(blob)
+            util.settle(tmp, self.file)
+        except BaseException:           # on a full disk the half-written file would hold the last room: what comes next must fit
+            with contextlib.suppress(OSError):
+                os.remove(tmp)
+            raise
         if os.path.isdir(self.runtime()):
             self._remember_file()
 
@@ -1171,7 +1209,8 @@ class Store:
         os.symlink(self._tree(), self.link)
         if public_of(identity) in [k for _n, k in self.ways()]:     # (another one, an old password say: whoever opened it decides)
             try:
-                self._finish()
+                with self.alone():
+                    self._finish()
             except (KiwiError, OSError) as e:       # (a full disk: open all the same, the next time does it)
                 util.warn("the secret store is not encrypted for its new keys yet: %s" % e)
 

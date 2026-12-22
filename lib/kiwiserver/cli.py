@@ -1751,6 +1751,7 @@ def cmd_add(args):
 def cmd_remove(args):
     """A machine leaves the network for good: its place on the VPN, its keys here, its block
     in the fleet file. The machine itself is not touched: wipe it, or switch it off."""
+    from . import partmove
     fleet, roles, ms = load(args)
     name = args.host
     h = fleet.hosts.get(name)
@@ -1876,6 +1877,7 @@ def cmd_remove(args):
                     "hold_parts", "off", "installed_media", "lost", "seen_ok", "gone", "acted", "cases"):
             if isinstance(state.get(key), dict):
                 state[key].pop(name, None)
+        partmove.forget_moves(state, name)
     try:
         change_state(fleet, forget)
     except OSError:
@@ -5416,15 +5418,6 @@ def cmd_apply(args):
         # two masters in use: one after the other, the second only when the first is back, never both away (careful.py)
         in_use = fleet.masters() if len(fleet.masters()) > 1 else []
         state = {}                      # a master in use this apply took or found away: why it is not well, "" when it is
-
-        def look(m):                    # one it has not taken: is it there, and well, now?
-            try:
-                tgt = remote.reach(m)
-                remote.run(tgt, "true")
-            except KiwiError:
-                return "is unreachable"
-            bad = carefulmod.master_back(m, tgt, carefulmod.heard(m, tgt), wait=0)
-            return "is not well (%s)" % ", ".join(bad) if bad else ""
         for i, h in enumerate(todo):
             left = ", ".join(x.name for x in todo[i + 1:]) or "none"
             mine = h.name in [m.name for m in in_use]
@@ -5446,7 +5439,8 @@ def cmd_apply(args):
             # is applied all the same (docs/design/two-masters.md): that is a person's word, never the control node's
             # own job for a master whose update waited (KIWI_CONTROL_OWN, control._run)
             alone_asked = len(todo) == 1 and os.environ.get("KIWI_CONTROL_OWN") != "1"
-            gone = carefulmod.other_masters_gone(h, in_use, state, look) if mine and not alone_asked else {}
+            gone = carefulmod.other_masters_gone(h, in_use, state, lambda m: carefulmod.look(m, remote.run, remote.reach)) \
+                if mine and not alone_asked else {}
             if gone:
                 alone.append(h.name)
                 util.warn("%s is the only master left: skipped, nothing changed there (%s; it gets its update when %s back and well)"
@@ -5455,7 +5449,7 @@ def cmd_apply(args):
                 continue
             before, began = (carefulmod.heard(h, remote.reach(h)), time.time()) if mine else (None, 0)
             asked, master = carefulmod.to_ask(r, roles, h)        # (a standby master: its containers only)
-            silent = []
+            own, silent = asked, []
             if master:
                 # the sites that do not answer through it before its apply (a machine that is off) do
                 # not stop the apply after it: asked once now, without waiting (28 Nov 2026, lemonaide off)
@@ -5502,14 +5496,10 @@ def cmd_apply(args):
                     util.say("%s: its OS update waits for a reboot: rebooting it" % h.name)
                     carefulmod.restart_and_wait(h, lambda: remote.reach(h), boot)
                     ports = carefulmod.ring_ports(h)
-                    bad = carefulmod.answers(h, remote.reach(h), asked) + (
-                        carefulmod.answers(h, remote.reach(h), [], script="PORTS=%s\n%s" % (" ".join(ports), carefulmod.RINGS_SCRIPT))
-                        if ports else []) + (
-                        carefulmod.answers(h, remote.reach(h), [n for n in every if n not in silent], script=carefulmod.MESH_SCRIPT)
-                        if master else [])       # (a master: the network's sites, its own among them, through its Pi-hole)
+                    bad = carefulmod.unwell(h, remote.reach(h), own, [n for n in every if n not in silent] if master else [])
                     if bad:
                         raise KiwiError("%s is back from its reboot, and not well: %s. Stopped here. Not touched: %s"
-                                        % (h.name, ", ".join(dict.fromkeys(bad)), left))
+                                        % (h.name, ", ".join(bad), left))
                     util.say("%s: back from its reboot, its disk unlocked%s, its services and containers well" % (
                         h.name, ", its %s" % util.count(len(ports), "Tang server answers", "Tang servers answer") if ports else ""))
             if mine:
@@ -9922,6 +9912,8 @@ def _move_part(args, part, src_name, dst_name, held=None):
                           "%s. %s the network is as before%s" % (util.in_words(why), runs, "" if not back else
                                                                  ". %s still has the app's leftovers: its Apply takes them off"
                                                                  % dst_name))
+    if p["carry"]:              # its backups on src are its history from now on: they age with the new ones (cmd_prune)
+        change_state(fleet, lambda state: partmove.note_move(state, part, src_name, dst_name, time.time()))
     # it runs on dst now: what it left on src, for the control node's record (it reads this line from the job's log)
     recorded = old is not None and bool(old["paths"] or old["volumes"] or old["outside"])
     if recorded:
@@ -10291,6 +10283,8 @@ def _switch(args, held):
                           "%s is on %s now, but %s could not be applied: its Apply tries again" % (part, dst_name, dst_name))
     if not runs:
         point()
+    if p["carry"]:              # (cmd_prune: its backups on src age with the new ones)
+        change_state(fleet, lambda state: partmove.note_move(state, part, src_name, dst_name, time.time()))
     # how long the part was away, said now: what follows only tells the other machines where it is
     util.say("%s runs on %s: it was away for %s. Now the machines the change reaches"
              % (part, dst_name, util.count(int(time.time() - began), "second")))
@@ -10536,11 +10530,42 @@ def cmd_netboot(args):
     netbootmod.boot_next(host, mac, True, restart=args.restart)
 
 
+def reboot_several(args, fleet, roles, ms, hosts):
+    """Several machines rebooted one after the other (careful.reboot): on the control node, where the network has one."""
+    from . import careful as carefulmod, power as powermod
+    if args.action != "restart":
+        raise KiwiError("power off takes one machine at a time")
+    if args.ssh:
+        raise KiwiError("--ssh goes with exactly one machine")
+    for e in check(fleet, roles, ms, hosts, strict=False):      # (nothing is written: a wrong setting is no reason to stay up)
+        util.warn(e)
+    names, me = [h.name for h in hosts], agentmod.control_host(fleet)
+    words = powermod.several(names, [h.name for h in hosts if unlock._way(h).startswith("by a person")],
+                             control=me is not None and me.name in names)
+    if args.porcelain:
+        print(json.dumps({"hosts": names, "action": args.action, "what": [words]}))
+        return
+    print(words)
+    sys.stdout.flush()
+    if args.dry_run:
+        return
+    if not args.yes:
+        raise KiwiError("nothing done: add --yes to reboot %s" % ", ".join(names))
+    if forward_to_control(fleet, "reboot", names, ""):
+        return
+    r = Renderer(fleet, roles, out_dir_for(args, fleet), None, ms)
+    r.scan()
+    carefulmod.reboot(fleet, roles, hosts, r, me=os.environ.get("KIWI_CONTROL_HOST"))
+
+
 def cmd_power(args):
-    """Switch a machine off or restart it, after saying what that means for it (power.py)."""
+    """Switch a machine off or restart it, or restart several, after saying what that means (power.py)."""
     from . import power as powermod
     fleet, roles, ms = load(args)
-    host = fleet.select([args.host])[0]
+    hosts = fleet.select(list(dict.fromkeys(args.host)))
+    if len(hosts) > 1:
+        return reboot_several(args, fleet, roles, ms, hosts)
+    host = hosts[0]
     if host.role in roles:
         rolesmod.resolve_settings(roles[host.role], host, ms)       # its modules: the control page, say
     words = powermod.what(host, roles, args.action)
@@ -10835,7 +10860,9 @@ def cmd_ring(args):
 
 def cmd_prune(args):
     """Old snapshots off the backup nodes. A machine can only add to its backups, so this
-    is done from here, where the seed is."""
+    is done from here, where the seed is. An app that moved has its history in two repositories: the
+    rules count both, and its old backups go as they would had it stayed (backup.outlived)."""
+    from . import partmove
     if args.every and args.dry_run:
         util.say("the timer on this controller would be set to prune every %s. Nothing done" % args.every
                  if args.every != "off" else "the timer on this controller that prunes would be removed. Nothing done")
@@ -10861,30 +10888,67 @@ def cmd_prune(args):
     flags = {"daily": args.keep_daily, "weekly": args.keep_weekly, "monthly": args.keep_monthly,
              "yearly": getattr(args, "keep_yearly", None)}
     failed, failed_by = [], {}
+    stores = [h for h in fleet.hosts.values() if h.hostname in by_hostname and "backup-server" in h.modules]
+    state, asked = fleet_state(fleet), {}
+
+    def repo_of(server, client):
+        """(the backup server's container runtime, a machine's repository there, its image, its password)"""
+        data = server.module_settings["backup-server"].get("data_dir") or "%s/kn-backup-server/data" % (
+            server.role_settings.get("docker_dir") or "/home/user/docker")
+        b = client.module_settings["backup"]
+        return server.role_settings.get("runtime") or "podman", "%s/%s" % (data, client.hostname), b["image"], b["repo_password"]
+
+    def later_of(server, part, since):
+        """An app's snapshots since it left a machine: from the repositories of the machines it moved to, on the same backup server
+        or else on another of theirs. One that cannot be read: said, and the old ones stay."""
+        found = []
+        for name, begin, end in since:
+            m = fleet.hosts.get(name)
+            if m is None or m.hostname not in by_hostname or "backup" not in m.modules:
+                continue
+            places = [s for s in sorted(stores, key=lambda s: s.name != server.name)
+                      if m.hostname in (s.module_settings["backup-server"].get("clients") or [])]
+            why = "no backup server holds them"
+            for s in places:
+                if (s.name, name, part) not in asked:
+                    try:
+                        asked[s.name, name, part] = backupmod.snapshots_in(
+                            remote.reach(s, args.ssh if s is server else None), *repo_of(s, m), m.hostname, part)
+                    except KiwiError as e:
+                        asked[s.name, name, part] = str(e).splitlines()[-1][:160]
+                got = asked[s.name, name, part]
+                if isinstance(got, list):
+                    found += [x for x in got if begin < backupmod.taken(x).timestamp() <= end]
+                    break
+                why = got
+            else:
+                util.warn("%s: %s's backups on %s could not be read (%s): the old ones of it stay" % (server.name, part, name, why))
+        return found
     for h in servers:
         cfg = h.module_settings["backup-server"]
         keep = {k: v if v is not None else int(cfg.get("keep_" + k, backupmod.KEEP[k]) or 0) for k, v in flags.items()}
         if not any(keep.values()):
             raise KiwiError("%s: keeping 0 days, weeks, months and years would keep nothing" % h.name)
-        data = cfg.get("data_dir") or "%s/kn-backup-server/data" % (h.role_settings.get("docker_dir") or "/home/user/docker")
         tgt = remote.reach(h, args.ssh)
+        offsite = "%s/kiwi/backup-offsite.sh" % (h.role_settings.get("docker_dir") or "/home/user/docker")
         for name in cfg.get("clients") or []:
             client = by_hostname.get(name)
             if client is None or "backup" not in client.modules:
                 util.warn("%s: %s is not a machine of this network with the backup app, so its repository password is not here" % (h.name, name))
                 continue
-            b = client.module_settings["backup"]
+            moved = [dict(x, later=later_of(h, x["part"], x["since"])) for x in partmove.left_behind(state, client.name)]
             try:
-                r = backupmod.prune_repository(tgt, h.role_settings.get("runtime") or "podman", "%s/%s" % (data, name),
-                                               b["image"], b["repo_password"], keep, args.dry_run)
+                r = backupmod.prune_repository(tgt, *repo_of(h, client), keep, args.dry_run, moved=moved, fewer=(
+                    "[ ! -x %(f)s ] || %(f)s fewer %(n)s </dev/null || :" % {"f": shlex.quote(offsite), "n": shlex.quote(name)}))
             except KiwiError as e:
                 util.warn("%s: %s: %s" % (h.name, name, e))
                 failed.append(name)
                 failed_by.setdefault(h.name, []).append(name)
                 continue
             freed = ", freed %s" % r["freed"] if r["freed"] else ""
-            util.say("%s: %s: %d backups kept, %d %s%s" % (h.name, name, r["kept"], r["removed"],
-                                                             "would go" if args.dry_run else "removed", freed))
+            util.say("%s: %s: %d backups kept, %d %s%s%s" % (
+                h.name, name, r["kept"], r["removed"], "would go" if args.dry_run else "removed", freed,
+                ", %d of them of apps that moved away" % r["moved"] if r.get("moved") else ""))
     if not args.dry_run:
         backupmod.record_prune(fleet, [h.name for h in servers], failed, failed_by=failed_by)
     if failed:
@@ -11542,7 +11606,7 @@ options, where a command reads them (kiwi-server <command> --help says which):
 # 1 Dec 2026, item 7). Every command still takes all seven, as before: a call that names one where it means nothing
 # runs. tests/test_cli_common.py holds each row to what the command's handler reads.
 COMMON = {
-    "output_dir": "access adopt apply build bundle check connect device list move mtu netboot next old-data onion openwrt preview "
+    "output_dir": "access adopt apply build bundle check connect device list move mtu netboot next old-data onion openwrt power preview "
                   "ram-watch remove render renumber script status switchover take-in update vps",
     "cache": "build desktop netboot render",
     "toolchain": "adopt apply build bundle check connect desktop doctor netboot next preview ram-watch render script "
@@ -12105,8 +12169,8 @@ def build_parser():
     s.add_argument("--lan", metavar="SUBNET", help="with --new: a LAN group, this subnet at a site (a guest Wi-Fi, a VLAN)")
     s.add_argument("--exit", metavar="MASTER", help="exit: with two masters in use, the master the group goes out to the Internet through "
                                                    "(without it: the network's first master)")
-    s = sub("power", cmd_power); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
-    s.add_argument("action", choices=["off", "restart"], help="off: power off; restart: reboot")
+    s = sub("power", cmd_power); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine", nargs="+")
+    s.add_argument("action", choices=["off", "restart"], help="off: power off; restart: reboot (several machines: one after the other)")
     s.add_argument("--yes", action="store_true", help="do it (without: only say what it means)")
     s.add_argument("--dry-run", action="store_true", help="only say what it means: nothing is done, also with --yes")
     s.add_argument("--ssh", metavar="USER@ADDR")

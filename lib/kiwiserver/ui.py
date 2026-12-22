@@ -213,6 +213,7 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "locked": bool(said.get("locked")), "output": said.get("output") or "", "pending": pending,
             "firmware": None, "last_seen": last_seen or 0, "wol": bool(listed.get("wol")),
             "luks_kept": bool(listed.get("luks_kept")),           # its LUKS password is on record: Show, logged
+            "opens": listed.get("opens") or "",                   # how its disk opens at boot (cli.disk_opens)
             "provider": listed.get("provider") or "",             # its hosting provider (vps.provider): Restart at provider
             # its reinstall over the network (GET /api/machines/NAME/netboot, `netboot --porcelain`): None when not asked
             "netboot": listed.get("netboot") if isinstance(listed.get("netboot"), dict) else None,
@@ -918,6 +919,8 @@ def machine_cells(m, net, now, masters):
     backup = ("%s ago" % short(b["age"]), "warn" if b["age"] > 172800 else "") if b and b.get("age") is not None else \
         ("never", "bad") if b else ("–", "")
     return {"name": m["name"], "go": "/hosts/%s" % m["name"], "tick": m["phase"] not in machtable.FRESH, "tags": more,
+            # for the question before Reboot: its disk waits for its LUKS password after; the control page goes with it
+            "waits": m["x"]["opens"].startswith("by a person"), "control": "control" in m["modules"],
             "sub": m["kind"], "tip": "%s reports from %s; its settings say %s" % (m["name"], m["site"], m.get("written_site"))
             if m.get("moved") else "",
             "state": ("secret store closed", "dim", "") if locked else
@@ -1008,7 +1011,11 @@ def machines(net, q="", now=None):
                                   dict(button("Update", "ticked:update", ask=["Update the ticked machines?",
                                                                               "OS and apps, one after the other; a reboot "
                                                                               "where an update needs it.", "Update"]),
-                                       tip="OS and app updates of the ticked machines, one after the other")],
+                                       tip="OS and app updates of the ticked machines, one after the other"),
+                                  # (the page's script puts the ticked machines' names into its question: power.several)
+                                  dict(button("Reboot", "ticked:reboot", ask=["Reboot the ticked machines?", "One after the other, the next "
+                                                                              "when the one before is back.", "Reboot"]),
+                                       tip="The ticked machines restart one after the other")],
                      "desktops": [dict(button("Update OS", "ticked:desk-update"), tip="The ticked desktops' OS update, now"),
                                   dict(button("Restart", "ticked:desk-restart", ask=["Restart the ticked desktops?", "Whoever is logged in has 5 "
                                                                                      "minutes to save. Only managed desktops restart.", "Restart"]),
@@ -1576,6 +1583,16 @@ RECOVERY_STEPS = {"snapshots": ("snapshots", "Restore…"), "rebuild": ("rebuild
 def no_answer(key, title, error):
     return {"key": key, "title": title, "sub": "", "parts": [{"kind": "status", "icon": "dialog-warning-symbolic",
                                                               "title": "No answer", "desc": error or ""}]}
+
+
+ROLE_WORDS = {"admin": "an admin", "operator": "an operator", "viewer": "a viewer"}
+
+
+def refused_place(needs, role=""):
+    """What the role of who asks may not do, said in place of the page asked for (may.py: the gate's 403)."""
+    return {"key": "refused", "title": "Not allowed", "sub": "", "parts": [
+        {"kind": "status", "icon": "dialog-warning-symbolic", "title": "Needs %s" % ROLE_WORDS.get(needs, needs),
+         "desc": "Your role is %s." % role if role else "You have no role."}]}
 
 
 def recovery(rep, error="", now=None):

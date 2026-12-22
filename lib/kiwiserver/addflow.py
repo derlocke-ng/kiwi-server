@@ -177,7 +177,7 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
         return [_f("name", "Name", required=True, default="router"),
                 _f("address", "IP address", required=True, placeholder="192.168.1.1"),
                 _f("password", "Root password", "password", "Used once to run its script there, kept nowhere.", required=True),
-                _f("full", "Traffic through the VPN", "choice", default="no", info=addone.TRAFFIC_INFO,
+                _f("full", "VPN traffic", "choice", default="no", info=addone.TRAFFIC_INFO,
                    choices=[{"value": "yes", "label": "Full tunnel"}, {"value": "no", "label": "Split tunnel"}])]
     if form == "desktop":
         from . import addone
@@ -187,7 +187,7 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
             out.append(_f("group", "Group", "choice", default=default_group or None, info=addone.GROUP_INFO,
                           choices=[{"value": g["name"], "label": g["name"] + (": %s" % g["says"] if g.get("says") else "")}
                                    for g in groups]))
-        return out + [_f("traffic", "Traffic through the VPN", "choice", default="network", info=addone.TRAFFIC_INFO,
+        return out + [_f("traffic", "VPN traffic", "choice", default="network", info=addone.TRAFFIC_INFO,
                          choices=[{"value": k, "label": t} for k, t in addone.TRAFFIC_CHOICES])]
     if form == "bare":
         return [name, os_pick]

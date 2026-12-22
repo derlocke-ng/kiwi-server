@@ -60,7 +60,7 @@ MANAGE_INFO_PHONE = ("May manage the network: the Kiwi app on it joins as contro
                      "On automatically for such a group.")
 MANAGE_INFO_PC = ("May manage the network: the Kiwi Server app on it joins as controller, with a controller invite "
                   "shown next. Only with a group that opens the admin services: the control page is one.")
-TRAFFIC = "Traffic through the VPN"
+TRAFFIC = "VPN traffic"
 TRAFFIC_CHOICES = (("everything", "Full tunnel"), ("network", "Split tunnel"))
 TRAFFIC_INFO = ("Full tunnel: all its traffic, the Internet too, goes through the VPN and exits at a master. Split "
                 "tunnel: only the network's machines, services and names go through the VPN, and its own Internet "

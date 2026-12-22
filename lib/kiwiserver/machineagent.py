@@ -15,7 +15,7 @@ import re
 import secrets as pysecrets
 import time
 
-from . import facts, modules as modmod, names as namesmod, remote, unitsh, util
+from . import facts, modules as modmod, names as namesmod, remote, spare, unitsh, util
 from .util import KiwiError
 
 DIR = "/etc/kiwi-server/agent"
@@ -888,16 +888,22 @@ def vpn_address(host):
 def addresses(fleet, host=None):
     """Where an agent asks for the control page when its name gives no answer: the control node's fixed LAN address, then
     its VPN one. `host`: a machine; it gets the LAN address where it stands on that LAN (its own fixed address in the same
-    network, or the same site without one), and none for itself. A desktop is somewhere else every day: it gets both. An
+    network, or the same site without one), and none for itself. After them the spare control node's, for the day it
+    took over: also on the spare's own machine. A desktop is somewhere else every day: it gets both. An
     address that is someone else's on another LAN has no certificate for the page: nothing is said to it. The owner, 13 Dec
     2026: crumble-b, the standby master, never reported: its VPN route leads into its own idle VPN server."""
     c = control_host(fleet)
-    if c is None or (host is not None and host.name == c.name):
+    if c is None:
         return []
     site = lambda h: str((h.cfg.get("network") or {}).get("site") or "home")     # noqa: E731
-    theirs, mine = lan_address(c), lan_address(host) if host is not None else None
-    near = host is None or (mine.ip in theirs.network if mine is not None and theirs is not None else site(host) == site(c))
-    return [a for a in dict.fromkeys([str(theirs.ip) if theirs is not None and near else "", vpn_address(c)]) if a]
+    mine, out = lan_address(host) if host is not None else None, []
+    for x in (c, spare.machine(fleet)):         # (the spare says "not the control node" until it took over)
+        if x is None or (host is not None and host.name == x.name == c.name):
+            continue
+        theirs = lan_address(x)
+        near = host is None or (mine.ip in theirs.network if mine is not None and theirs is not None else site(host) == site(x))
+        out += [str(theirs.ip) if theirs is not None and near else "", vpn_address(x)]
+    return [a for a in dict.fromkeys(out) if a]
 
 
 def install_text(fleet, host, ms):

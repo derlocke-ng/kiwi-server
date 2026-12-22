@@ -7,19 +7,21 @@ keep (a link, a client's server address) changes with the move. The machine's na
 stays as a second name where the module keeps one.
 
 The control page always has the network's name, `control.home`: machines, desktops, controllers and
-Kiwi point at it, and it stays right when another machine is the control node.
+Kiwi point at it, and it stays right when another machine is the control node. So has the page of its spare,
+`control-spare.home`; the spare's web server knows the control page's name too (its setting control_hostname).
 
 A module says how it is named with `named_by: {setting, word, url}` (kiwi-modules 0.103): the
 setting that holds its name, its own word, and whether the setting holds a URL. A name set by
 hand in that setting always counts.
 """
+from . import spare
 from .util import KiwiError
 
 KINDS = ("machine", "service")
 # these keep their machine's name: the backups point at the backup server's
 STAY = ("backup-server",)
 # and these never have it
-ALWAYS = ("control",)
+ALWAYS = ("control", "control-spare")
 
 
 def kind(host):
@@ -125,7 +127,7 @@ def assign(fleet, ms):
     """Write the names by service into the machines' settings as they are held in memory (never
     into the fleet file): every command then renders, checks and lists the part under that name.
     Returns {(machine, module): name}. Raises on names that clash."""
-    errs = errors(fleet, ms)
+    errs = errors(fleet, ms) + spare.errors(fleet)
     if errs:
         raise KiwiError("\n".join(errs))
     given = plan(fleet, ms)
@@ -135,4 +137,16 @@ def assign(fleet, ms):
         if not isinstance(raw, dict):
             continue
         raw[nb["setting"]] = ("https://" + name) if nb["url"] else name
+    page = control_page(fleet, ms, given)
+    for h in fleet.hosts.values():
+        if page and spare.MODULE in _listed(h) and _named(ms, spare.MODULE) is not None:
+            raw = h.role_settings_raw.setdefault(spare.MODULE, {})
+            if isinstance(raw, dict):
+                raw["control_hostname"] = page
     return given
+
+
+def control_page(fleet, ms, given=None):
+    """The control page's name, or None without a control node."""
+    host = next((h for h in fleet.hosts.values() if "control" in _listed(h)), None)
+    return name_of(fleet, host, "control", ms, given) if host is not None else None

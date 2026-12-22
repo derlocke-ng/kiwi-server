@@ -589,6 +589,16 @@ def scim_api(fleet_dir, what=None, key=None):
     return dict(state if status == 200 and isinstance(state, dict) else {}, **({"token": out["token"]} if out.get("token") else {}))
 
 
+def spare_api(fleet_dir, machine=None, key=None):
+    """The control node's spare (GET /api/spare): {machine, url, words, sent, choices}; `machine`: that one from now on, ""
+    for none (POST)."""
+    api, _key = api_for(fleet_dir, key, timeout=180)
+    status, out = api.call("GET", "/api/spare") if machine is None else api.call("POST", "/api/spare", {"machine": machine})
+    if status != 200 or not isinstance(out, dict):
+        raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    return out
+
+
 def rotation_api(fleet_dir, key=None):
     """The control node's rotations as its page shows them (GET /api/controllers, `rotation`): {ca: {waits, finishes,
     ...}, wireguard: [{name, waits, switch_waits, ...}]}, names and dates only."""

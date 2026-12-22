@@ -8508,6 +8508,7 @@ def make_app(control: Control):
                 "add-admin": {"href": "/controllers/admins"},
                 "admins-login": {"post": "/accounts/connect", "fields": {"name": os.environ.get("KIWI_CONTROL_HOST") or "", "note": "control-page"}},
                 "password-emergency": {"post": "/controllers/password-mode", "fields": {"emergency_only": rest}},
+                "spare-set": {"post": "/controllers/spare"},
                 "desk-save": {"post": "/desktops/%s/save" % host}, "desk-media": {"post": "/desktops/%s/media" % host},
                 "desk-media-drop": {"post": "/desktops/%s/media-drop" % host},
                 # a machine's install media (Install media): the file, fetched as its setup step does; removed from here
@@ -8692,6 +8693,7 @@ def make_app(control: Control):
             net["viewer"] = me
             for c in net["controllers"]:
                 c["me"] = c["name"] == me
+        net["spare"] = control.spare_state()
         place = uimod.controllers(net)
         tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
         common = dict(kw, tok=tok, ca=control.sshca(), old_store=bool(control.store.old_files()), invites=control.invites_out(),
@@ -8735,6 +8737,41 @@ def make_app(control: Control):
         except KiwiError as e:
             return controllers_page(request, error=str(e))
         return RedirectResponse("/controllers", status_code=303)
+
+    @app.post("/controllers/spare")
+    def spare_set(request: Request, machine: str = Form(""), csrf: str = Form("")):
+        """Which machine is the spare control node (Controllers, Spare control node)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            jid = control.set_spare(machine, u)
+        except KiwiError as e:
+            return controllers_page(request, error=str(e))
+        return RedirectResponse("/jobs/" + jid if jid else "/controllers", status_code=303)
+
+    @app.get("/api/spare")
+    def api_spare(request: Request):
+        """The spare control node: {spare: false, machine, url, sent, words, why, choices}. The spare's own page answers
+        at the same path with {spare: true, …}: where a controller asks when this page does not answer."""
+        if not bearer(request) and not user(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return control.spare_state()
+
+    @app.post("/api/spare")
+    async def api_spare_set(request: Request):
+        """{machine}: the spare control node from now on, "" for none; GET's answer, with the job that applies it."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None or not isinstance(body.get("machine"), str):
+            return JSONResponse({"error": "a JSON object: {machine}"}, status_code=400)
+        try:
+            jid = await run_in_threadpool(control.set_spare, body["machine"], who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return dict(control.spare_state(), job=jid)
 
     @app.get("/controllers/admins")
     def admins_add(request: Request):
@@ -9661,6 +9698,7 @@ def serve(control: Control, listen="127.0.0.1:8740", https=None, tls_dir=None):
     host, port = listen.rsplit(":", 1)
     stop = threading.Event()
     threading.Thread(target=control.loop, args=(stop,), daemon=True).start()
+    threading.Thread(target=control.spare_loop, args=(stop,), daemon=True).start()
     try:
         if https:
             shost, sport = https.rsplit(":", 1)

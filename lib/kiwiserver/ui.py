@@ -1942,6 +1942,7 @@ def vpn_group_place(name, d, choices):
 def device_row(d, groups=False):
     """A device's row of the Devices table (machtable.device_rows): its group, its VPN address on each master, its traffic;
     under ⋮ its QR code again, the other traffic, its VPN group (`groups`: the network has VPN groups), and Remove."""
+    from . import addone
     places = d.get("places") or []
     address = ", ".join("%s %s" % (p.get("address") or "–", p.get("master") or "") for p in places) if places else d.get("address")
     change = "full" if d.get("split") else "split"
@@ -1958,7 +1959,8 @@ def device_row(d, groups=False):
                       "do": "device-tunnel:%s" % d["name"],
                       "ask": ["Traffic through the VPN of %s: %s tunnel?" % (d["name"], change.capitalize()),
                               ("Everything, the Internet too, goes through the VPN." if change == "full"
-                               else "Only the network goes through the VPN; its own Internet stays as it is.") + again, "Change"]}]
+                               else "Only the network goes through the VPN; its own Internet stays as it is."
+                               + (" " + addone.TUNNEL_LOCK if d.get("own_key") else "")) + again, "Change"]}]
             + ([{"label": "VPN group…", "line": "A new VPN address in another group", "do": "device-group:%s" % d["name"]}]
                if groups and not d["name"].endswith("-join") else [])
             + ([{"label": "Lock tunnel" if d["tunnel_choice"] else "Allow tunnel change",

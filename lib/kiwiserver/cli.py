@@ -4866,7 +4866,8 @@ fi
 if [ -n "$back" ]; then         # a newer release: the units name the release before again
     for u in "$units/$c.container" "$units/$c-public.container"; do
         [ -f "$u" ] && [ "$(sed -n 's/^Image=//p' "$u" | head -n 1)" = "$name" ] || continue
-        (umask 077; sed "s|^Image=.*|Image=$was|" "$u" > "$u.kiwi-new") && { sync "$u.kiwi-new" 2>/dev/null || sync; } && mv -f "$u.kiwi-new" "$u"
+        (umask 077; sed "s|^Image=.*|Image=$was|" "$u" > "$u.kiwi-new$$") && [ -s "$u.kiwi-new$$" ] && { sync "$u.kiwi-new$$" 2>/dev/null || sync; } && mv -f "$u.kiwi-new$$" "$u"
+        rm -f "$u.kiwi-new$$"       # (its own name: the timer's run and the update's may do this at the same moment)
     done
     systemctl daemon-reload
     name=$was

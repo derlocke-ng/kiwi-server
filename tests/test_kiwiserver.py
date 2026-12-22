@@ -17030,8 +17030,9 @@ class TestControl(StoreBase):
         c.set_password(self.PW)
         st = store.Store.for_fleet(self.f.path)
         self.assertEqual([n for n, _k in st.ways()], ["desktop", "recovery", "control"])
-        on_disk = "".join(util.read_text(os.path.join(c.dir, f)) for f in os.listdir(c.dir))
-        self.assertRegex(on_disk.strip(), r"^[0-9a-f]{32}$")     # the salt, and only the salt
+        self.assertEqual(sorted(os.listdir(c.dir)), ["data-shape", "salt"])     # the salt, and which release wrote the folder
+        self.assertRegex(util.read_text(os.path.join(c.dir, "salt")).strip(), r"^[0-9a-f]{32}$")
+        self.assertRegex(util.read_text(os.path.join(c.dir, "data-shape")).strip(), r"^\d+ \d+\.\d+\.\d+$")
         c.set_password(self.PW + " changed")                     # again: the old way goes, the new one comes
         self.assertEqual([n for n, _k in st.ways()].count("control"), 1)
 
@@ -17545,7 +17546,7 @@ class TestControl(StoreBase):
         self.assertEqual(sorted(n for n in os.listdir(folder) if not os.path.islink(os.path.join(folder, n))),
                          [".kiwi-state.json", "control", "federation.yaml.age", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         self.assertEqual(json.loads(util.read_text(os.path.join(folder, ".kiwi-state.json"))), {"applied": {"a": 1700000000}})
-        self.assertEqual(sorted(os.listdir(c.dir)), ["audit.jsonl", "restored.json", "salt"])
+        self.assertEqual(sorted(os.listdir(c.dir)), ["audit.jsonl", "data-shape", "restored.json", "salt"])
         # nothing of it reaches the machines until a person publishes it (recovery audit, 9 Dec 2026)
         self.assertIsNotNone(c.restored())
         made = []
@@ -24165,7 +24166,7 @@ class TestFirstRunPage(StoreBase):
             self.assertEqual(got, "")
             self.assertNotIn(recovery, body)
             self.assertTrue(c2.fresh())
-            self.assertEqual(sorted(n for n in self.disk_of(folder) if n != "control/audit.jsonl"), [])
+            self.assertEqual(sorted(n for n in self.disk_of(folder) if n != "control/audit.jsonl"), ["control/data-shape"])
         with mock.patch.object(web, "COPY_MAX", 1000):      # a file that cannot be a copy: refused, whatever it holds
             for files in (copy, {"copy": ("big.iso", b"\0" * 200000)}):
                 status, body, _c = self.send("/setup/restore", form, files)
@@ -24175,7 +24176,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(status, 200)
         self.assertIn("did not arrive whole", body)
         self.assertTrue(c2.fresh())
-        self.assertEqual(sorted(n for n in self.disk_of(folder) if n != "control/audit.jsonl"), [])
+        self.assertEqual(sorted(n for n in self.disk_of(folder) if n != "control/audit.jsonl"), ["control/data-shape"])
         # the copy, the recovery key (as a person types it) and a new password
         status, where, cookie = self.send("/setup/restore", dict(form, recovery=" %s " % recovery.lower()), copy)
         self.assertEqual((status, where), (303, "/"))
@@ -24185,8 +24186,8 @@ class TestFirstRunPage(StoreBase):
         # at rest: the encrypted files only, as after a first run
         rest = self.disk_of(folder)
         # (and the note that the restored network waits to be published: a time, nothing secret)
-        self.assertEqual(sorted(rest), ["control/audit.jsonl", "control/restored.json", "control/salt", "fleet.yaml.age",
-                                        "secrets.age", "secrets.recipients"])
+        self.assertEqual(sorted(rest), ["control/audit.jsonl", "control/data-shape", "control/restored.json", "control/salt",
+                                        "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         for name, blob in rest.items():
             for plain in (b"203.0.113.7", b"AGE-SECRET-KEY", recovery.lower().encode(), new.encode(), self.PW.encode()):
                 self.assertNotIn(plain, blob, name)

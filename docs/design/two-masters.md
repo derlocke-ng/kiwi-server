@@ -300,9 +300,10 @@ masters. What the sections above say about Auto-connect off no longer holds:
   the file byte for byte until the network's part of it changes, and reports `killswitch aside
   SINCE`. A file that somebody else changed is still put back.
 - **A stopped `kiwi-killswitchd`** is reported (`killswitch stopped`) and, on a managed desktop,
-  started with the report after that. Not at once: `panic` stops the service before it removes the
-  rules. A panic that cannot be saved on a full or read-only disk leaves the service stopped, and
-  there the agent's own note, without which it starts nothing, cannot be kept either.
+  started with the report after that, while its table `inet kiwi_ks` is loaded. A plain stop leaves
+  the table, `panic` removes it: a panic that cannot be saved on a full or read-only disk leaves
+  the service stopped, and it stays so. Not at once, because `panic` stops the service before it
+  removes the table.
 - **Neither master answers:** the count of missed echoes starts again. It ran on while the network
   card was off, and the first master was left 1.4 s after the link was back.
 - **Tailscale** is stopped and masked on a managed desktop. `tailscaled` was what sent traffic
@@ -322,14 +323,45 @@ kiwi-killswitch, so nothing enforced it.
 - **The kill switch's release key is pinned** in `/etc/kiwi-updater/signers/` before the first
   install, and kiwi-updater runs with `--signed-only`. A key that root pinned already stays.
 - **It arms itself** from the network's file, which is there before it.
+- **Its app and Quick Settings switch are for the whole computer.** The people on a managed desktop
+  run no scripts from their own folders (the roles' fapolicyd rules), so a copy in each home does not
+  work. The agent makes `/etc/kiwi-killswitch/gui-for-all` before it installs, and kiwi-killswitch
+  (0.5.0 or later) then keeps one copy under `/usr/local`. The agent adds the extension to GNOME's
+  default list in dconf's system database.
 - **`leave` removes neither**: the kill switch may be in use with the person's own connection.
+
+### The tunnel on a managed desktop (22 December 2026)
+
+Machine agent 46. An admin sets full or split tunnel for each managed desktop, and whether its person
+may change it (`tunnel`, `tunnel_choice` in its block; before, `killswitch_mode`). The reason for a
+forced full tunnel: everybody leaves through the company's exit.
+
+| `tunnel`, `tunnel_choice` | `modes` | `default` | `choice` |
+|---|---|---|---|
+| `full`, false | `["full"]` | `full` | not there |
+| `split`, false | `["network"]` | `network` | not there |
+| `full` or `split`, true | `["full", "network"]` | the tunnel | `true` |
+| `off` | `["off"]` | `off` | not there |
+
+- **Always `locked: true`.** `choice` opens the pick between the file's modes and nothing else
+  (kiwi-killswitch 0.5.0). It is written whatever the version: an older kill switch takes no notice
+  of it and stays locked to `default`.
+- **`gateways` stay in every case**, also for a forced full tunnel: in the office the trusted gateway
+  carries the Internet, without the way through a master.
+- **The person's pick is the kill switch's**, not in the file. The agent follows `network_mode`, as on
+  any desktop, and reports it with `network_choice`.
+- **Its WireGuard config** names the network's ranges in either tunnel, so changing the tunnel needs
+  no new one.
 
 ### Enforce again (22 December 2026)
 
-Machine agent 46. A panic is ended from the control page: the order `enforce`, signed as every order is, for a managed
-desktop only (on a person's own, the kill switch is theirs). The agent picks the network's default mode
-(`kiwi-killswitch mode`), which ends the set-aside and leaves the network's file as it is. It reads the status again and
-reports a failure when the kill switch is still set aside. The desktop needs a way to the control node for it. After a
+Machine agent 47. A panic is ended from the control page: the order `enforce`, signed as every order is, for a managed
+desktop only (on a person's own, the kill switch is theirs). The agent starts the service when it is stopped, also
+without its firewall table: the report alone starts it only while the table is loaded, because a panic can leave it
+stopped on purpose. When the kill switch is set aside, the agent picks the network's default mode
+(`kiwi-killswitch mode`), which ends the set-aside and leaves the network's file as it is. A person who may choose
+starts with the default again then. A kill switch that was only stopped keeps the person's pick. The agent reads the
+status again and reports a failure when the kill switch is still set aside. The desktop needs a way to the control node for it. After a
 panic it has one only where the control page is reachable without the masters' connections.
 
 ### The exit per group (8 December 2026)

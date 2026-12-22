@@ -39,7 +39,7 @@ class AuditChainTest(unittest.TestCase):
 
     def test_an_untouched_log_shows_no_change(self):
         self.write(5, old=2)
-        got = auditchain.verify(self.log, self.key)
+        got = auditchain.verify(self.log, [self.key])
         self.assertEqual((got["lines"], got["chained"], got["signed"], got["broken"]), (7, 5, 5, []))
         self.assertEqual(got["since"], "2026-12-12T10:00:00+0100")
         self.assertIsNone(auditchain.key_from_seed(os.path.join(self.tmp, "nothing")))   # (store closed: no key)
@@ -51,7 +51,7 @@ class AuditChainTest(unittest.TestCase):
         e["what"] = "nothing happened"
         lines[2] = json.dumps(e)
         self.put(lines)
-        broken = auditchain.verify(self.log, self.key)["broken"]
+        broken = auditchain.verify(self.log, [self.key])["broken"]
         self.assertIn((3, "changed after it was written"), broken)
         self.assertIn((4, "the line before it was changed or removed"), broken)
 
@@ -59,14 +59,14 @@ class AuditChainTest(unittest.TestCase):
         self.write(5)
         lines = self.lines()
         self.put(lines[:2] + lines[3:])
-        self.assertEqual(auditchain.verify(self.log, self.key)["broken"], [(3, "the line before it was changed or removed")])
+        self.assertEqual(auditchain.verify(self.log, [self.key])["broken"], [(3, "the line before it was changed or removed")])
         self.put(lines[2:])                         # privacy.audit_days dropped the oldest
-        self.assertEqual(auditchain.verify(self.log, self.key)["broken"], [])
+        self.assertEqual(auditchain.verify(self.log, [self.key])["broken"], [])
 
     def test_a_line_written_while_the_store_was_closed_is_chained_but_not_signed(self):
         self.write(2)
         self.write(1, key=False)
-        got = auditchain.verify(self.log, self.key)
+        got = auditchain.verify(self.log, [self.key])
         self.assertEqual((got["chained"], got["signed"], got["broken"]), (3, 2, []))
 
 

@@ -73,10 +73,16 @@ def https_of(node):
     certificate names that address (the installers check it)."""
     at = lan_address(node)
     if not at:
-        raise KiwiError("%s: the netboot app needs its machine's static LAN address (network.address): the installers "
-                        "fetch a machine's own file from it over HTTPS, and its certificate names it" % node.name)
+        raise no("%s: the netboot app needs its machine's static LAN address (network.address): the installers "
+                 "fetch a machine's own file from it over HTTPS, and its certificate names it" % node.name,
+                 "%s has no static IP address" % node.name)
     port = int(((node.module_settings or {}).get("netboot") or {}).get("https_port") or HTTPS_PORT)
     return "https://%s:%d" % (at, port)
+
+
+def no(message, line):
+    """Why a machine cannot be reinstalled over the network: the sentence, and its few words for a machine's ⋮."""
+    return util.NamedError("cannot-netboot", message, line)
 
 
 def norm_mac(mac):
@@ -91,17 +97,17 @@ def mac_of(fleet, host, given=None):
     seen = learned.get(host.name) or {}
     mac = norm_mac(given or host.cfg["network"].get("mac") or seen.get("mac"))
     if not MAC.match(mac):
-        raise KiwiError("%s: its MAC address is not known: set it in its settings (network.mac, aa:bb:cc:dd:ee:ff), or "
-                        "apply it once: an apply learns it" % host.name)
+        raise no("%s: its MAC address is not known: set it in its settings (network.mac, aa:bb:cc:dd:ee:ff), or "
+                 "apply it once: an apply learns it" % host.name, "Set its MAC address in its settings first")
     for other in sorted(fleet.hosts):
         if other == host.name:
             continue
         if norm_mac(fleet.hosts[other].cfg["network"].get("mac")) == mac:
-            raise KiwiError("%s is the MAC address of %s (its network.mac), not of %s: its disk would be wiped"
-                            % (mac, other, host.name))
+            raise no("%s is the MAC address of %s (its network.mac), not of %s: its disk would be wiped"
+                     % (mac, other, host.name), "Its MAC address belongs to %s" % other)
         if norm_mac((learned.get(other) or {}).get("mac")) == mac:
-            raise KiwiError("%s is the MAC address of %s (learned by an apply), not of %s: its disk would be wiped"
-                            % (mac, other, host.name))
+            raise no("%s is the MAC address of %s (learned by an apply), not of %s: its disk would be wiped"
+                     % (mac, other, host.name), "Its MAC address belongs to %s" % other)
     return mac
 
 
@@ -205,16 +211,17 @@ def nodes(fleet, host, modules_of, via=None):
         if via not in fleet.hosts:
             raise KiwiError("no machine called %s" % via)
         if via == host.name:
-            raise KiwiError(itself)
+            raise no(itself, "It runs the netboot app itself")
         if "netboot" not in modules_of(fleet.hosts[via]):
             raise KiwiError("%s does not run the netboot app" % via)
         return [fleet.hosts[via]]
     out = [h for h in fleet.hosts.values() if h.name != host.name and not h.standby_of
            and str(h.cfg["network"].get("site") or "home") == site and "netboot" in modules_of(h)]
     if not out and "netboot" in modules_of(host):
-        raise KiwiError(itself)
+        raise no(itself, "It runs the netboot app itself")
     if not out:
-        raise KiwiError("%s: no machine at its site (%s) runs the netboot app: add netboot to a node there" % (host.name, site))
+        raise no("%s: no machine at its site (%s) runs the netboot app: add netboot to a node there" % (host.name, site),
+                 "No machine at its site runs the netboot app")
     return out
 
 
@@ -224,15 +231,16 @@ def check(fleet, host, modules_of, mac=None, via=None, said=None):
     `can` (GET /api/machines/NAME/netboot). `said(node)`: (what the node says of its disk, of its swap) for
     holder_refusal; None: not asked (a dry run, --out)."""
     if host.target not in KINDS:
-        raise KiwiError("%s: netboot installs CoreOS, uCore and Debian machines; %s is not one" % (host.name, host.target))
+        raise no("%s: netboot installs CoreOS, uCore and Debian machines; %s is not one" % (host.name, host.target),
+                 "Not for its operating system")
     mac = mac_of(fleet, host, mac)
     node = nodes(fleet, host, modules_of, via)[0]
     if not host.cfg.get("disk"):
-        raise KiwiError("%s: disk: is required (auto, or the disk its installer wipes)" % host.name)
+        raise no("%s: disk: is required (auto, or the disk its installer wipes)" % host.name, "Set its disk in its settings first")
     if said is not None:
         why = holder_refusal(node, *said(node))
         if why:
-            raise KiwiError(why)
+            raise no(why, "The disk of %s is not ready for it" % node.name)
     https_of(node)          # the installers fetch its own file from the node's static LAN address
     return node, mac
 

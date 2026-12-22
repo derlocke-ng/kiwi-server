@@ -15,10 +15,11 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
+import desktop_keys  # noqa: E402
 from kiwiserver import clientagent, machtable, ui  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
-KEY = "a-client-key-of-the-test"
+KEY = "clientdeskkey" + "x" * 19        # what the network below makes for it (Fleet.derive_secret): its profile names it
 CA = "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n"
 CONF_A = ("[Interface]\nPrivateKey = x\nAddress = 10.10.0.40/24\nDNS = 10.10.0.1\n[Peer]\nPublicKey = y\nPresharedKey = z\n"
           "AllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\nEndpoint = 203.0.113.10:51820\n")
@@ -126,13 +127,26 @@ class TestTheProfile(unittest.TestCase):
         split = CONF_A.replace("0.0.0.0/0, ::/0", "10.10.0.0/16")
         one = [("crumble", "kiwi-home", split, "10.10.0.0/16")]
         self.assertEqual(clientagent.killswitch_masters("home", {}, one, [])["default"], "network")     # added without --full
-        m = clientagent.killswitch_masters("home", {"kind": "managed", "killswitch_mode": "network"}, one, [])
-        self.assertEqual((m["modes"], m["default"], m["locked"]), (["network"], "network", True))
-        with self.assertRaisesRegex(KiwiError, "killswitch_mode"):
-            clientagent.killswitch_masters("home", {"kind": "managed", "killswitch_mode": "split"}, one, [])
-        # a person's own computer is never restricted (killswitch_modes, read until 2 Dec 2026, is not)
-        got = clientagent.killswitch_masters("home", {"killswitch_modes": ["off"], "killswitch_mode": "off"}, one, [])
-        self.assertEqual((got["modes"], got["locked"]), (["full", "network", "off"], False))
+        # a managed one (the owner, 22 Dec 2026): full or split as an admin set it, locked; with the choice its person picks
+        # between the two and nothing else (`choice`: kiwi-killswitch 0.5.0). The gateways stay in every case
+        for block, modes, default, choice in (({}, ["full"], "full", None), ({"tunnel": "split"}, ["network"], "network", None),
+                                              ({"tunnel": "off"}, ["off"], "off", None), ({"tunnel": False}, ["off"], "off", None),
+                                              ({"tunnel_choice": True}, ["full", "network"], "full", True),
+                                              ({"tunnel": "split", "tunnel_choice": True}, ["full", "network"], "network", True),
+                                              ({"tunnel": "off", "tunnel_choice": True}, ["off"], "off", None)):
+            m = clientagent.killswitch_masters("home", dict(block, kind="managed"), one, [MANGO])
+            self.assertEqual((m["modes"], m["default"], m["locked"], m.get("choice")), (modes, default, True, choice), block)
+            self.assertEqual([g["name"] for g in m["gateways"]], ["mango"])
+        for bad in ({"tunnel": "network"}, {"tunnel_choice": "maybe"}):
+            with self.assertRaisesRegex(KiwiError, "tunnel"):
+                clientagent.killswitch_masters("home", dict(bad, kind="managed"), one, [])
+        # a person's own computer is never restricted
+        got = clientagent.killswitch_masters("home", {"tunnel": "off", "tunnel_choice": True}, one, [])
+        self.assertEqual((got["modes"], got["locked"], "choice" in got), (["full", "network", "off"], False, False))
+        # without a kill switch there yet, its agent goes by the profile: the network's setting, not how its config was made
+        for block, mode in (({}, "full"), ({"tunnel": "split"}, "split")):
+            f = network_folder(clients={"desk": dict(block, kind="managed")})
+            self.assertEqual(lines_of(clientagent.profile(f, "desk", gateways=[MANGO]), "vpn_mode"), [mode])
 
     def test_the_file_keeps_to_kiwi_killswitchs_rules(self):
         """docs/network-masters.md there: no range, connection, name or domain twice; resolvers inside their master's
@@ -359,6 +373,24 @@ class TestTheSetting(unittest.TestCase):
         self.assertIn("lambda r, _p: change(auto=r.get_active())", gui)
         self.assertIn("info_button(uimod.AUTO_CONNECT_INFO)", gui)
 
+    def test_the_tunnel_in_force_shows_on_the_desktops_page(self):
+        """What the kill switch's status says (network_mode, network_choice), beside what the network set."""
+        got = clientagent.parse("network_mode network\nnetwork_choice true\n")
+        self.assertEqual((got["network_mode"], got["network_choice"]), ("network", True))
+        self.assertEqual(clientagent.parse("network_mode loud\nnetwork_choice yes\n"), {"vpn": []})
+        may = {"kind": "managed", "tunnel_choice": True}
+        for facts, block, words in (
+                ({}, may, None), ({"network_mode": "full"}, {}, "Full tunnel, set by its person"),
+                ({"network_mode": "full", "network_choice": False}, {"kind": "managed"}, "Full tunnel, set by the network"),
+                ({"network_mode": "network", "network_choice": True}, may, "Split tunnel, its person may change it"),
+                ({"network_mode": "full", "network_choice": False}, may, "Full tunnel, its person may change it once its profile is applied"),
+                ({"network_mode": "full"}, may, "Full tunnel, its person may change it after the desktop's next kill switch update")):
+            v = {"name": "desk", "block": block, "report": {"facts": facts, "seen": 0}, "row": {}}
+            rows = [r for g in ui.desktop_overview(v, {"takes": True, "disk": "", "updates": "", "agent": ""}, 0)
+                    if g.get("title") == "Status" for r in g["rows"]]
+            self.assertEqual([r.get("subtitle") or r.get("sub") or r.get("value") for r in rows if r.get("title") == "Tunnel"],
+                             [words] if words else [])
+
     def test_a_kill_switch_that_is_too_old_shows_on_the_desktops_page(self):
         v = {"name": "desk", "block": {}, "report": {"facts": {"killswitch": "old"}, "seen": 0}, "row": {}}
         said = {"takes": True, "disk": "", "updates": "", "agent": ""}
@@ -514,6 +546,7 @@ class Harness(unittest.TestCase):
             os.makedirs(os.path.join(self.t, d))
         self.w("agent/conf", "URL=https://control.home\nNAME=desk\n")
         self.w("agent/key", KEY, 0o600)
+        self.w("agent/sign.pem", desktop_keys.pair()[0], 0o600)
         self.w("agent/salt", "s\n")
         self.w("agent/ca.pem", CA)
         self.w("agent/facts.sh", "echo os Test\n")
@@ -541,6 +574,7 @@ class Harness(unittest.TestCase):
                        .replace("/etc/firefox", self.t + "/sys/firefox")
                        .replace("/usr/local/sbin/kiwi-killswitchd", self.t + "/bin/kiwi-killswitchd")
                        .replace("/usr/local/bin/kiwi", self.t + "/root-bin/kiwi")
+                       .replace("/usr/local/share/gnome-shell", self.t + "/gnome-shell")
                        .replace("/usr/share/kiwi-updater", self.t + "/share/kiwi-updater")
                        .replace("/etc/kiwi-updater", self.t + "/sys/kiwi-updater")
                        .replace("/run/kiwi-client", self.t + "/run/kiwi-client")
@@ -635,6 +669,14 @@ class Harness(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 
+    def wait_for(self, true):
+        """20 s at most, while `true` (a function, or None) is not true yet."""
+        import time
+        for _ in range(100):
+            if true is None or true():
+                break
+            time.sleep(0.2)
+
     def watching(self, seconds, then=None, until=None, **env):
         """The watch for some seconds (`then` runs after the first two), stopped with everything it started; `until`: longer,
         20 s at most, while that is not true yet (a machine with much to do is slower than the watch's own times)."""
@@ -648,10 +690,7 @@ class Harness(unittest.TestCase):
             if then:
                 then()
             time.sleep(seconds - 2)
-            for _ in range(100):
-                if until is None or until():
-                    break
-                time.sleep(0.2)
+            self.wait_for(until)
             self.assertIsNone(p.poll(), "the watch ended")
         finally:
             os.killpg(p.pid, signal.SIGKILL)
@@ -690,7 +729,7 @@ class TestTheAgent(Harness):
         and in each report, and takes no LAN as checked."""
         old = "it needs %s or later" % clientagent.KS_NEEDS
         self.assertIn("KS_NEEDS=%s " % clientagent.KS_NEEDS, clientagent.SCRIPT)   # (the one place in the script that names it)
-        self.assertIn("kiwi-killswitch here is too old for the network's policy: it needs $KS_NEEDS or later.", clientagent.SCRIPT)
+        self.assertIn("kiwi-killswitch here is too old for the network's policy: it needs $(ks_needs) or later.", clientagent.SCRIPT)
         self.assertNotIn("kiwi.manifest", clientagent.SCRIPT)                   # (not read where kiwi installed it any more)
         self.w("ks-status", FULL.replace("version = 0.4.5\n", ""))              # before 0.4.5: no `version`
         self.apply()
@@ -1020,7 +1059,13 @@ class TestTheAgent(Harness):
         self.says("10.10.0.1", 0)
         went = []
 
+        def looked():       # its start's two whole looks are over (the mode is the last that one writes): a whole one may ask
+            nm, mode = (os.path.join(self.t, p) for p in ("nm", "run/kiwi-client-watch/mode"))
+            return (self.read("nm").count("connection show --active") >= 2 and os.path.exists(mode)
+                    and os.stat(mode).st_mtime_ns >= os.stat(nm).st_mtime_ns)
+
         def gone():
+            self.wait_for(looked)
             self.w("silent", "10.10.0.1\n")
             went.append(time.time())
         self.watching(10, gone, until=lambda: "exit master crumble-b\n" in self.read("run/kiwi-client/connect"))
@@ -1635,6 +1680,7 @@ class TestTheAgent(Harness):
         self.w("ks-asked", "")
 
         def own():
+            self.wait_for(lambda: self.read("nm").count("connection show --active") >= 2)
             self.assertEqual(self.read("ks-asked").count("asked"), 1)           # once, at its start
             self.assertGreaterEqual(self.read("nm").count("connection show --active"), 2)       # (in several whole looks)
             self.w("ks-status", FULL.replace("= full", "= own"))
@@ -1667,7 +1713,7 @@ class TestTheAgent(Harness):
         self.w("bin/busctl", "#!/bin/bash\nexit 1\n", 0o755)                  # (the bus refuses the monitor)
         self.w("ks-asked", "")
         self.watching(4, lambda: self.w("ks-status", FULL.replace("= full", "= own")),
-                      until=lambda: "mode own\n" in self.read("run/kiwi-client/connect"))
+                      until=lambda: "mode own\n" in self.read("run/kiwi-client/connect") and self.read("ks-asked").count("asked") >= 3)
         self.assertGreaterEqual(self.read("ks-asked").count("asked"), 3)
         self.assertIn("mode own\n", self.read("run/kiwi-client/connect"))
 
@@ -1787,7 +1833,12 @@ class TestTheAgent(Harness):
         words = clientagent.killswitch_words({"facts": {"killswitch": said()}})
         self.assertEqual((words[0], words[1]), ("Kill switch not running", "bad"))
         self.assertLessEqual(len(words[2]), 140)
-        self.w("state/kind", "managed\n")                                       # a managed one: started again
+        self.w("state/kind", "managed\n")
+        self.w("bin/nft", "#!/bin/bash\n[ \"$*\" = 'list table inet kiwi_ks' ] && [ -e %s/table ]\n" % self.t, 0o755)
+        for _ in range(3):                                                      # its rules are gone: root's panic, not a plain stop
+            self.apply()
+        self.assertEqual((said(), "start kiwi-killswitchd.service" in self.read("systemctl")), ("stopped", False))
+        self.w("table", "")                                                     # a managed one with its rules loaded: started again
         self.w("no-start", "")
         self.apply()
         self.assertIn("systemctl start kiwi-killswitchd.service", self.read("systemctl"))
@@ -1808,6 +1859,27 @@ class TestTheAgent(Harness):
         self.w("state.kiwi-killswitchd.service", "activating\n")
         self.apply()
         self.assertIsNone(said())
+
+    def test_the_tunnel_in_force_is_in_its_report(self):
+        def said():
+            facts = (clientagent.FACTS % {"version": clientagent.VERSION}).replace("/var/lib/kiwi-client", self.t + "/state") \
+                .replace("/usr/local/sbin/kiwi-killswitchd", self.t + "/bin/kiwi-killswitchd")
+            r = subprocess.run(["bash", "-c", facts], env=dict(self.env(), d=self.t + "/agent"), capture_output=True, text=True, timeout=30)
+            got = clientagent.parse(r.stdout)
+            return got.get("network_mode"), got.get("network_choice")
+        self.apply()
+        self.assertEqual(said(), ("full", None))                                # (before 0.5.0: no word of a choice)
+        os.remove(os.path.join(self.t, "ks-status.sh")) if self.there("ks-status.sh") else None
+        self.w("ks-status", FULL.replace("= full", "= network") + "network_choice = True\n")
+        self.look(1000)
+        self.assertEqual(said(), ("network", True))
+        self.assertEqual(self.nd(), ("yes", "yes"))                             # its person's pick is followed: split tunnel
+        self.w("state/ks.stopped", "")                                          # (not of one that does not run)
+        self.assertEqual(said(), (None, None))
+        os.remove(os.path.join(self.t, "state", "ks.stopped"))
+        os.remove(os.path.join(self.t, "bin", "kiwi-killswitchd"))
+        self.look(1015)
+        self.assertEqual(said(), (None, None))
 
     def test_a_kill_switch_set_aside_is_said_and_not_undone_by_a_look(self):
         """`kiwi-killswitch panic` is root's way out of a file that locks a computer out: no protection until the network
@@ -1846,7 +1918,7 @@ class TestTheAgent(Harness):
         # the network sends changed settings: written, which ends it on the kill switch's side
         self.w("sys/kiwi-killswitch/network.json", before)
         self.w("state/killswitch.sum", hashlib.sha256(before.rstrip("\n").encode()).hexdigest() + "\n")
-        f = network_folder(clients={"desk": {"kind": "managed", "killswitch_mode": "network"}})
+        f = network_folder(clients={"desk": {"kind": "managed", "tunnel": "split"}})
         self.give(clientagent.profile(f, "desk", gateways=[MANGO]))
         self.apply()
         self.assertEqual(self.policy()["default"], "network")
@@ -1892,8 +1964,18 @@ cat T/ks-status
         self.assertIn("mode full\n", self.read("ks-ran"))
         self.assertFalse(self.there("state/ks.aside"))
         self.assertEqual(self.read("sys/kiwi-killswitch/network.json"), before)
+        # one that is only stopped, its firewall table gone (its report leaves it stopped): started, and its person's pick stays
+        self.w("ks-status", back.replace("network_mode = full", "network_mode = network") + "network_choice = True\n")
+        self.w("systemctl", "")
+        self.w("state/ks.stopped", "")
+        os.remove(os.path.join(self.t, "enabled.kiwi-killswitchd.service"))
+        self.assertIn("enforce: exit 0", order("e4"))
+        self.assertIn("systemctl start kiwi-killswitchd.service", self.read("systemctl"))
+        self.assertNotIn("mode ", self.read("ks-ran"))
+        self.assertFalse(self.there("state/ks.stopped"))
+        self.w("enabled.kiwi-killswitchd.service", "")
         self.w("ks-status", "")                                                 # one that says nothing
-        self.assertIn("enforce: exit 1", order("e4"))
+        self.assertIn("enforce: exit 1", order("e5"))
         self.assertNotIn("mode ", self.read("ks-ran"))
 
     def test_enforce_again_is_offered_where_it_ends_something(self):
@@ -1909,8 +1991,11 @@ cat T/ks-status
         got = place()
         self.assertEqual((got["sub"], got["buttons"][0]["label"], got["buttons"][0]["do"], got["buttons"][0]["ask"][2]),
                          ("Set aside 3 h ago", "Enforce again", "desk-order:enforce:annas-laptop", "Enforce again"))
-        for more in ({"kind": ""}, {"said": "stopped"}, {"agent": str(clientagent.ENFORCES - 1)}):
+        for more in ({"kind": ""}, {"said": "old"}, {"agent": str(clientagent.ENFORCES - 1)}):
             self.assertNotIn("buttons", place(**more), more)
+        got = place(said="stopped")                                             # stopped, which its agent alone may leave so
+        self.assertEqual((got["sub"], got["buttons"][0]["do"]), ("Not running", "desk-order:enforce:annas-laptop"))
+        self.assertIn("It was stopped there", got["buttons"][0]["ask"][1])
         self.assertEqual(place(said="aside")["sub"], "Set aside")               # (a report that does not say since when)
         self.assertIsNone(clientagent.killswitch_aside({"facts": {"killswitch": "old"}}))
 
@@ -1947,6 +2032,7 @@ mkdir -p T/root-bin && cp T/kiwi-root T/root-bin/kiwi && chmod 755 T/root-bin/ki
 """
 KIWI_ROOT = """#!/bin/bash
 echo "kiwi $*" >> T/kiwi-ran
+[ -f T/sys/kiwi-killswitch/gui-for-all ] && echo "for everybody" >> T/gui-ran
 [ -e T/kiwi-fails ] && { echo "warning: kiwi-killswitch: v0.4.5 is signed by SHA256:x, not by the key root trusts for it" >&2; exit 1; }
 case $1 in install|update) printf '#!/bin/bash\\nexit 0\\n' > T/bin/kiwi-killswitchd; chmod 755 T/bin/kiwi-killswitchd ;; esac
 """
@@ -1966,6 +2052,7 @@ class TestAManagedDesktopsKillSwitch(Harness):
         self.apply()
         os.remove(os.path.join(self.t, "bin", "kiwi-killswitchd"))
         self.w("state/kind", "managed\n")
+        self.w("ks-status", FULL.replace("0.4.5", clientagent.KS_MANAGED))
 
     def install(self):
         """`kiwi-client-agent ks-install`, by root (as the report's job starts it): its exit status."""
@@ -2027,7 +2114,7 @@ class TestAManagedDesktopsKillSwitch(Harness):
         self.assertEqual([x for x in os.listdir(os.path.join(self.t, "state")) if x.startswith("kiwi-updater.")], [])     # its copy is gone
         logged = self.read("logged")
         self.assertIn("kiwi (kiwi-updater) is installed for root, with root's own update timer", logged)
-        self.assertIn("kiwi-killswitch 0.4.5 is on this computer, from its signed release (kiwi install)", logged)
+        self.assertIn("kiwi-killswitch 0.5.0 is on this computer, from its signed release (kiwi install)", logged)
         # once more: kiwi is there, a key root pinned is left as it is, and the kill switch is only updated
         self.w("sys/kiwi-updater/signers/kiwi-killswitch", "another key\n")
         self.w("git", "")
@@ -2081,20 +2168,61 @@ class TestAManagedDesktopsKillSwitch(Harness):
         os.remove(os.path.join(self.t, "kiwi-fails"))
         self.assertEqual((self.install().returncode, self.said()), (0, None))   # and it says nothing of it once it worked
 
+    def test_its_app_and_switch_are_for_everybody_on_it(self):
+        """The settings app and the Quick Settings switch once, under /usr/local: a managed desktop's people run no scripts
+        from their own folders. kiwi-killswitch's installer puts them there while the file gui-for-all is there."""
+        self.assertEqual(self.install().returncode, 0)
+        self.assertEqual(self.read("gui-ran"), "for everybody\n")               # there before the installer runs
+        mark = os.path.join(self.t, "sys/kiwi-killswitch/gui-for-all")
+        self.assertEqual((os.path.getsize(mark), oct(os.stat(mark).st_mode & 0o777)), (0, "0o644"))
+        self.w("bin/dconf", '#!/bin/bash\necho "dconf $*" >> %s/dconf-ran\n' % self.t, 0o755)
+        self.w("bin/gsettings", '#!/bin/bash\n[ "$GSETTINGS_BACKEND" = memory ] && cat %s/extensions\n' % self.t, 0o755)
+        self.w("extensions", "['appindicatorsupport@rgcjonas.gmail.com']\n")
+        shell = "sys/dconf/db/local.d/40-kiwi-killswitch"
+        self.run_agent()
+        self.assertFalse(self.there(shell))                                     # (0.4.6 brings no extension for everybody)
+        self.w("gnome-shell/extensions/kiwi-killswitch@kiwi-network.eu/metadata.json", "{}")
+        self.run_agent()
+        # on for everybody, beside the extensions that the system has on
+        self.assertIn("[org/gnome/shell]\nenabled-extensions=['appindicatorsupport@rgcjonas.gmail.com', "
+                      "'kiwi-killswitch@kiwi-network.eu']\n", self.read(shell))
+        self.assertIn("system-db:local", self.read("sys/dconf/profile/user"))
+        self.w("extensions", "@as []\n")
+        self.run_agent()
+        self.assertIn("appindicatorsupport", self.read(shell))                  # (read once for each start)
+        self.assertEqual(self.read("dconf-ran"), "dconf update\n")
+        self.w("boot_id", "boot-2\n")
+        self.run_agent()
+        self.assertIn("enabled-extensions=['kiwi-killswitch@kiwi-network.eu']\n", self.read(shell))
+        self.w("extensions", "nonsense\n")                                      # what is no list changes nothing
+        self.w("boot_id", "boot-3\n")
+        self.run_agent()
+        self.assertIn("enabled-extensions=['kiwi-killswitch@kiwi-network.eu']\n", self.read(shell))
+        self.apply(fresh=True)                                                  # managed no more: its person's again
+        self.assertEqual((self.there(shell), os.path.exists(mark)), (False, False))
+
     def test_one_that_stays_too_old_says_so(self):
-        """Its newest release is older than this agent needs (0.4.4 while 0.4.5 was not out, 22 Dec 2026)."""
+        """Its newest release is older than this agent needs on a managed desktop (clientagent.KS_MANAGED), where a person's own
+        desktop takes it (KS_NEEDS)."""
         self.w("bin/kiwi-killswitchd", "#!/bin/bash\nexit 0\n", 0o755)
-        self.w("ks-status", FULL.replace("0.4.5", "0.4.4"))
-        self.w("state/ks.old", "")                                              # (as its look marks it)
+        self.w("ks-status", FULL.replace("0.4.5", "0.4.6"))
+        os.remove(os.path.join(self.t, "state", "kind"))
+        self.look(1000)
+        self.assertFalse(self.there("state/ks.old"))                            # a person's own: new enough
+        self.w("state/kind", "managed\n")
+        self.look(1015)
+        self.assertTrue(self.there("state/ks.old"))
+        self.assertIn("it needs 0.5.0 or later", self.read("logged"))
         r = self.install()
         self.assertEqual(r.returncode, 1)
         self.assertEqual(self.read("kiwi-ran"), "kiwi update --system --signed-only kiwi-killswitch\n")
-        self.assertEqual(self.said(), "old: its newest release, 0.4.4, is older than %s" % clientagent.KS_NEEDS)
-        words = clientagent.killswitch_words({"facts": {"killswitch": self.said()}})
-        self.assertEqual((words[0], words[1]), ("Kill switch too old: its newest release, 0.4.4, is older than 0.4.5", "warn"))
+        self.assertEqual(self.said(), "old: its newest release, 0.4.6, is older than %s" % clientagent.KS_MANAGED)
+        words = clientagent.killswitch_words({"facts": {"killswitch": self.said()}, "kind": "managed"})
+        self.assertEqual((words[0], words[1]), ("Kill switch too old: its newest release, 0.4.6, is older than 0.5.0", "warn"))
+        self.assertIn("needs kiwi-killswitch 0.5.0 or later", words[2])
         self.assertLessEqual(len(words[2]), 140)
-        self.assertIn("KS_NEEDS=%s " % clientagent.KS_NEEDS, clientagent.SCRIPT)
-        self.w("ks-status", FULL)                                               # the next release is out
+        self.assertIn("KS_MANAGED=%s " % clientagent.KS_MANAGED, clientagent.SCRIPT)
+        self.w("ks-status", FULL.replace("0.4.5", "0.5.0"))                     # the next release is out
         self.assertEqual((self.install().returncode, self.there("state/ks.why")), (0, False))
 
 

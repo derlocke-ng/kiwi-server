@@ -4,7 +4,8 @@
 #                                            (--no-link: none made, for SCIM: a link nobody reads stays valid a day)
 #   accounts.sh reset NAME                   a new link for an account (a lost password)
 #   accounts.sh list                         the accounts, one JSON object a line
-#   accounts.sh delete NAME
+#   accounts.sh delete NAME                  its name stays noted: the sign-up page gives it to nobody else, and create says so
+#   accounts.sh forget NAME                  the note goes too: no app keeps anything of that person any more
 #   accounts.sh update NAME DISPLAY [MAIL]   its display name and email address ("": as it is)
 #   accounts.sh disable|enable NAME          whether it may log in at all (Kanidm's expiry: 1970, or none)
 #   accounts.sh groups                       the groups with their members, as JSON (Kanidm's own too)
@@ -14,12 +15,13 @@
 #   accounts.sh desktop NAME on|off          whether it may log in to the network's managed computers
 #   accounts.sh member GROUP NAME on|off     whether the account is in a group (made when missing), e.g. games;
 #                                            tech: a terminal and KVM on the managed computers;
-#                                            admins: an admin in Forgejo, Nextcloud and Immich at the next sign-in
+#                                            admins: an admin in Forgejo, Nextcloud and Immich at the next sign-in;
+#                                            admins, operators, viewers: the role on the control page
 #   accounts.sh members GROUP                who is in it, as JSON
-#   accounts.sh oauth CLIENT NAME ORIGIN CALLBACK [CALLBACK…] [--pkce] [--group GROUP]
+#   accounts.sh oauth CLIENT NAME ORIGIN CALLBACK [CALLBACK…] [--pkce] [--group GROUP[,GROUP…]]
 #                                            a service that signs people in here (OpenID Connect); prints its secret.
 #                                            --pkce: the service sends a PKCE challenge (else Kanidm wants none)
-#                                            --group: only the group's members may sign in there (else everyone)
+#                                            --group: only these groups' members may sign in there (else everyone)
 #   accounts.sh setup                        the rules for everyone, and the sign-up page's token (every apply)
 # Each call takes the admin over afresh (its password is never kept: a new one each time) and
 # runs Kanidm's own command line in a container that is gone afterwards.
@@ -69,7 +71,7 @@ not_admins() {      # kiwi_not_admin: every person who is not in admins
 }
 # the rules for everyone, set again when the settings change: what a person needs to sign in,
 # how long a password is at least, and (Jabber) that LDAP takes the same password as the pages
-policy="{{ 'mfa' if second_factor else 'any' }} {{ password_min_length }} {{ 'jabber' if ldap else '' }} look2 admins3 computers1 tech1 {{ brand or 'Kiwi' }}"
+policy="{{ 'mfa' if second_factor else 'any' }} {{ password_min_length }} {{ 'jabber' if ldap else '' }} look2 admins3 computers1 tech1 roles1 {{ brand or 'Kiwi' }}"
 mark={{ docker_dir }}/{{ container_prefix }}-accounts/data/.kiwi-policy
 if [ "$policy" != "$(cat "$mark" 2>/dev/null)" ]; then
     k group account-policy enable idm_all_persons >/dev/null 2>&1 || true
@@ -91,6 +93,10 @@ if [ "$policy" != "$(cat "$mark" 2>/dev/null)" ]; then
     done
     k group account-policy enable computers >/dev/null 2>&1 || true
     k group account-policy allow-primary-cred-fallback computers true >/dev/null 2>&1 || true
+    # the people who manage the network without being an admin (the control page's roles): there to be picked
+    for g in operators viewers; do
+        k group get "$g" 2>&1 | grep -q "name: $g" || k group create "$g" >/dev/null 2>&1
+    done
     # the clients made before the network had admins: their claims too
     for c in $(k system oauth2 list 2>/dev/null | sed -n 's/^name: *//p'); do admins_claims "$c"; done
     not_admins
@@ -108,12 +114,50 @@ SVG
     ka system domain set-image /root/kiwi.svg svg >/dev/null 2>&1 || true
     printf '%s' "$policy" > "$mark"
 fi
+# Who may change their own user name at Kanidm: everyone, as it comes. Nextcloud knows people by that name (its user is
+# preferred_username): a person who took the name of one who had left opened that one's files (tried on 22 Dec 2026).
+# Kanidm has one rule for the user name and the display name, and none can be made beside it (its admin may not, 1.12.4):
+# the display name has a page of its own, /display-name (the sign-up page's container), which people sign in to
+self_names() {      # looked at with every apply: a new version of Kanidm sets its own groups right again
+    # (no answer is an error: taken for "nobody may" it would leave the rule open and say nothing)
+    who() {
+        in_group idm_people_self_name_write > "$work/self" || { echo "accounts: Kanidm did not say who may change their own user name" >&2; return 1; }
+        grep -qx idm_all_persons "$work/self" && now=everyone || now=nobody
+    }
+    who || exit 1
+    if [ "$now" != {{ 'everyone' if self_rename else 'nobody' }} ]; then
+        k group {{ 'add-members' if self_rename else 'remove-members' }} idm_people_self_name_write idm_all_persons >/dev/null 2>&1 || true
+        who || exit 1
+    fi
+    [ "$now" = {{ 'everyone' if self_rename else 'nobody' }} ] || { echo "accounts: Kanidm did not change who may change their own user name" >&2; exit 1; }
+{% if self_rename %}
+    ! k system oauth2 get kiwi-display-name 2>&1 | grep -q "^name: kiwi-display-name" || k system oauth2 delete kiwi-display-name >/dev/null 2>&1 || true
+{% else %}
+    k system oauth2 get kiwi-display-name 2>&1 | grep -q "^name: kiwi-display-name" ||
+        k system oauth2 create-public kiwi-display-name "Display name" "https://{{ id_host }}/display-name" >/dev/null 2>&1 || true
+    k system oauth2 set-landing-url kiwi-display-name "https://{{ id_host }}/display-name" >/dev/null 2>&1 || true
+    k system oauth2 add-redirect-url kiwi-display-name "https://{{ id_host }}/display-name/back" >/dev/null 2>&1 || true
+    k system oauth2 update-scope-map kiwi-display-name idm_all_persons openid profile >/dev/null 2>&1 || true
+    k system oauth2 prefer-short-username kiwi-display-name >/dev/null 2>&1 || true
+{% endif %}
+}
 token() {   # the link's token, out of what Kanidm prints
     k person credential create-reset-token "$1" --ttl "${2:-86400}" 2>/dev/null | grep -o 'token=[A-Za-z0-9_-]*' | head -1 | cut -d= -f2
 }
 name_ok() { echo "$1" | grep -Eq '^[a-z][a-z0-9_-]{1,31}$' || { echo "accounts: a name is 2-32 lowercase letters, digits, - and _" >&2; exit 2; }; }
 # Kanidm's own groups (its admins, its rules): never through this script
 not_own() { case $1 in idm_*|system_*|domain_*) echo "accounts: $1 is one of Kanidm's own groups" >&2; exit 2 ;; esac; }
+# The names of deleted accounts, "NAME DAY" a line: Nextcloud knows people by their name, and whoever takes it opens the earlier
+# person's files (tried on 22 Dec 2026). Written here only; the sign-up page's container reads them
+used={{ docker_dir }}/{{ container_prefix }}-accounts/names/used-names
+used_until() { sed -n "s/^$1 //p" "$used" 2>/dev/null | tail -1; }
+note_name() {       # NAME [DAY]: its line, or none without a day. Whole or as it was after a cut, and one run at a time
+    mkdir -p "${used%/*}" && (
+        umask 077; exec 9> "$used.lock" && flock -w 60 9 || exit 1
+        { [ ! -e "$used" ] || grep -v "^$1 " "$used" || [ $? = 1 ]; } > "$used.new" || exit 1
+        [ -z "${2:-}" ] || echo "$1 $2" >> "$used.new" || exit 1
+        sync "$used.new" && mv -T "$used.new" "$used" && sync "${used%/*}" )
+}
 is_person() { k person get "$1" 2>/dev/null | grep -Eq "^ *name: $1 *\$"; }
 case "${1:-}" in
     create)
@@ -121,8 +165,8 @@ case "${1:-}" in
         k person create "$2" "${3:-$2}" >/dev/null 2>&1 || { echo "accounts: $2 exists already" >&2; exit 3; }
         # an address nobody reads: apps like Forgejo want one, and the network sends no mail
         k person update "$2" --mail "${4:-$2@{{ id_host }}}" >/dev/null 2>&1 || true
-        if [ "${5:-}" = --no-link ]; then printf '{"name": "%s", "link": ""}\n' "$2"
-        else t=$(token "$2"); printf '{"name": "%s", "link": "%s%s"}\n' "$2" "$link" "$t"; fi ;;
+        t=""; [ "${5:-}" = --no-link ] || t=$link$(token "$2")
+        printf '{"name": "%s", "link": "%s", "used": "%s"}\n' "$2" "$t" "$(used_until "$2")" ;;       # (used: until that day)
     reset)
         name_ok "$2"; t=$(token "$2")
         [ -n "$t" ] || { echo "accounts: no account $2" >&2; exit 3; }
@@ -131,8 +175,14 @@ case "${1:-}" in
         k person list -o json 2>/dev/null | grep '^\[' || echo "[]" ;;
     delete)
         name_ok "$2"
-        k person delete "$2" 2>&1 | grep -q "deleted" || { echo "accounts: no account $2" >&2; exit 3; }
+        is_person "$2" || { echo "accounts: no account $2" >&2; exit 3; }
+        # noted first: cut off between the two, the name would be free without a note
+        note_name "$2" "$(date -u +%F)" || { echo "accounts: could not note the name $2 ($used): nothing is deleted" >&2; exit 4; }
+        k person delete "$2" 2>&1 | grep -q "deleted" || { echo "accounts: Kanidm did not delete $2" >&2; exit 4; }
         printf '{"name": "%s", "deleted": true}\n' "$2" ;;
+    forget)
+        name_ok "$2"; note_name "$2" || { echo "accounts: could not change $used" >&2; exit 4; }
+        printf '{"name": "%s", "forgotten": true}\n' "$2" ;;
     jabber)
         name_ok "$2"
         if ! k group get jabber 2>&1 | grep -q "^name: jabber\|name: jabber"; then
@@ -223,14 +273,20 @@ case "${1:-}" in
         for cb in "$@"; do                      # (not $url: that is Kanidm's own address)
             if [ "$cb" = --pkce ]; then pkce=on
             elif [ "$cb" = --group ]; then group=next
-            elif [ "$group" = next ]; then name_ok "$cb"; group=$cb
+            elif [ "$group" = next ]; then
+                echo "$cb" | grep -Eq '^[a-z][a-z0-9_-]{1,31}(,[a-z][a-z0-9_-]{1,31})*$' ||
+                    { echo "accounts: --group GROUP[,GROUP…], each 2-32 lowercase letters, digits, - and _" >&2; exit 2; }
+                group=$(echo "$cb" | tr ',' ' ')
             else k system oauth2 add-redirect-url "$c" "$cb" >/dev/null 2>&1 || true; fi
         done
+        [ "$group" != next ] || { echo "accounts: --group GROUP[,GROUP…]" >&2; exit 2; }
         if [ -n "$group" ]; then
-            # only the group's members: Kanidm turns everyone else away at its own page
-            k group get "$group" 2>&1 | grep -q "name: $group" || k group create "$group" >/dev/null 2>&1
+            # only these groups' members: Kanidm turns everyone else away at its own page
             k system oauth2 delete-scope-map "$c" idm_all_persons >/dev/null 2>&1 || true
-            k system oauth2 update-scope-map "$c" "$group" openid email profile groups >/dev/null 2>&1
+            for g in $group; do
+                k group get "$g" 2>&1 | grep -q "name: $g" || k group create "$g" >/dev/null 2>&1
+                k system oauth2 update-scope-map "$c" "$g" openid email profile groups >/dev/null 2>&1
+            done
         else
             k system oauth2 update-scope-map "$c" idm_all_persons openid email profile groups >/dev/null 2>&1
         fi
@@ -243,7 +299,8 @@ case "${1:-}" in
         [ -n "$s" ] || { echo "accounts: Kanidm gave no secret for $c" >&2; exit 1; }
         printf '{"client": "%s", "secret": "%s", "issuer": "https://{{ id_host }}/oauth2/openid/%s"}\n' "$c" "$s" "$c" ;;
     setup)
-        # the sign-up page's own service account: it may make people and their links, nothing else
+        self_names
+        # the sign-up page's own service account: it makes people and their links, and sets display names
         tok={{ docker_dir }}/{{ container_prefix }}-accounts/signup/token
         if [ ! -s "$tok" ]; then
             k service-account get kiwi-signup 2>&1 | grep -q "name: kiwi-signup" ||
@@ -256,5 +313,5 @@ case "${1:-}" in
         fi
         echo '{"setup": "done"}' ;;
     *)
-        sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+        sed -n '2,/accounts.sh setup/p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

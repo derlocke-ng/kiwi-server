@@ -1,10 +1,30 @@
 # Changelog
 
-## Unreleased
+## 2.416.0 — A spare control node, jobs that wait their turn
 
-- **An apply that changes nothing no longer builds the SELinux policy anew or reloads sshd** on a Fedora CoreOS machine with a moved SSH port. On a small master the build took 16 seconds at every apply, and what the master forwards stalled for a few seconds at its end.
-- **Machines and desktops ask a master whether it is stopping only when it does not answer a ping** (kiwi-stack 0.9.86, kiwi-modules 0.219.0, machine agent 36). With two masters in use every machine asked every 10 seconds, and Pi-hole keeps its log for 91 days: about 48 MB per machine on each master.
+- **A spare control node.** A second machine keeps the control node's data, encrypted, and says how old it is. It becomes the control node when a person says so: on its page, in Kiwi Server, on the command line or over the API. The one before becomes the spare when it comes back. Never two that act.
+- **The control page has one address:** `https://control.<domain>`, without the machine's name. It stays when another machine is the control node.
+- **Jobs wait in a queue** on the control node: in the order asked, yours before the ones it starts itself, past jobs on other machines. A waiting job says what it waits for, and *Stop* takes it out. A job's log is still there after the control service restarted, which is the end of every update.
+- **Two masters, never both away.** Update network takes the second master only when the first is back (VPN server, names, its peers, its report). A restart or a power off of one waits for the other, 10 minutes at most.
+- **One maintenance window for everything on a machine.** Where a network sets a window, the apps' weekly image update runs inside it (before: always Sunday 00:00). Two masters in use start theirs at least 30 minutes apart. A window moved to an earlier time no longer reboots a machine when the change arrives. A restart that waits for its window is no warning any more.
+- **A backup before a new version** (kiwi-stack 0.9.87, kiwi-modules 0.221.0): an app is backed up before its new version starts. If that backup fails, the app keeps the version it has and the rest of the apply goes on. When nothing is newer there is no backup and no restart.
+- **Reboot several machines at once:** tick them, or `kiwi-server machine restart NETWORK MACHINE MACHINE …`. One after the other, a master only while the other one is up, machines that wait for a LUKS password at the end, the control node last.
 - **The audit log says who, not only which controller.** Under Controllers each phone or computer gets its person: an account of the network, *Shared* (a computer names whoever is logged in there) or nobody. New entries, jobs and planned restarts name the person, and the entry keeps the controller behind its ⓘ. Older entries stay as they are.
+- **Roles, the rules:** every route and job of the control page has a rule for what a viewer, an operator and an admin may do. Nothing changes yet: every login is an admin's until the roles follow.
+- **Texts for people** on the control page, in Kiwi Server and in Kiwi: titles of at most three words, no cut sentences, no file names or setting keys. After an action one sentence says what was done, or why it was not.
+- **One name for each place** on the page, in Kiwi Server, on the command line and in the docs: *Disk unlock* (was NBDE), *Overview*, *Network settings*, *Activity*, *Recovery plan*. Settings and buttons say what they do, and Find still knows the old words.
+- **Command line:** each action has its own help (`kiwi-server secrets open --help`), a command shows only the common options it reads, and bash completion offers the actions. `--dry-run` says what a command would do and changes nothing, now also on `apply`, `update`, `remove`, `next`, `move`, `switchover`, `firmware`, `netboot`, `vps` and `accounts`. `kiwi-server device list` shows the devices on the VPN.
+- **Backups:** a move, a backup and a restore wait up to 15 minutes for a backup that runs on the machine, instead of failing. After an app moved, its old backups age out with the new ones. A backup server's page tells its own backups from those it stores for others.
+- **The offsite copy keeps its history through a power cut.** A backup store that was put aside and whose move finished without being noted ended, two nights later, with the new store over the old one: the old history could not be opened any more, and the run said it went well. Cut at every step of that move, the old store stays whole now.
+- **A user name stays with its person.** Only admins change it; everyone changes their own display name. Nextcloud knows people by the user name: whoever took a name somebody else had given up opened that person's files. `self_rename` brings the old way back.
+- **TURN with expiring logins:** the master's `turn` app and a hub share one secret; before, the login was fixed. `turn.username` and `turn.password` are gone: remove both from the master's `turn:` block in the fleet file; a login of your own becomes `turn.secret`.
+- **An apply that changes nothing leaves a machine alone:** no SELinux build and no sshd reload on a Fedora CoreOS machine with a moved SSH port (16 seconds on a small master), no restart of the machine agent's timer, no restart of systemd-resolved, no restart of a container whose image only has another name.
+- **Machines and desktops ask a master whether it is stopping only when it does not answer a ping.** With two masters in use every machine asked every 10 seconds, about 48 MB of Pi-hole log per machine on each master.
+- **Old images go** after an update that ended well: only those of the stack's own repositories, and never the one before. A control node held 80 images of its control service, 6.5 GB of them unused.
+- **The control node's own update** puts the image before back under the name its unit starts, when the new one does not answer.
+- **A machine that moved to another site** gets its new resolver and Tang server address within minutes, not with the next job.
+- **Security:** with `names: service`, Portainer's login page was open to VPN groups without the admin pages; it is closed to them. The control page no longer serves the list of its routes (`/openapi.json`) without a login. *Open in Kiwi app* names the app on Android, so no other app can take a phone's join code (Kiwi 0.1.344 or newer).
+- **Kiwi Server:** the action *invites* opens Controllers again instead of failing. Four pictures on its page in Kiwi Apps.
 
 ## 2.415.0 — Updates people do not notice
 

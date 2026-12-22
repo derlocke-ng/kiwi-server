@@ -1027,7 +1027,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(stored[-1]["sub"], "Nightly at 05:30 to dav.offsite.example")
         none = both("lychee")[1]["rows"][-1]
         self.assertEqual((none["sub"], none["buttons"][0]["label"], none["buttons"][0]["do"]),
-                         ("None yet: a WebDAV or SFTP account", "Set up…", "/hosts/lychee?tab=settings&section=mod:backup-server"))
+                         ("None yet: it takes a WebDAV or SFTP account", "Set up…", "/hosts/lychee?tab=settings&section=mod:backup-server"))
         # one that stores nobody's: its own only, and nothing of a standby where none is kept ready
         self.assertEqual([p.get("title") for p in ui.machine_backups(next(m for m in net["machines"] if m["name"] == "quince"), net)
                           if p["kind"] == "group"], ["Backups of quince", "Move app"])

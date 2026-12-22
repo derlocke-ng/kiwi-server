@@ -23597,6 +23597,7 @@ class TestFirstRunPage(StoreBase):
             self.c.logins(master)
 
     def test_a_part_is_brought_back_from_a_snapshot(self):
+        from kiwiserver import ui as uimod
         cookie, csrf = self.made()
         fleet = os.path.join(self.dir, "fleet.yaml")
         said = {"servers": [
@@ -23610,7 +23611,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(snaps["parts"]["vault"][0], ("2026-11-13T02:10:05Z", ["lychee"]))        # newest first
         self.assertEqual(snaps["missed"], ["backup.fig.home"])
         body = self.ask("/backups/papaya", cookie=cookie)[1]
-        self.assertIn(ui.local_time("2026-11-13T02:10:05Z"), body)          # (the time here, as Kiwi Server has it: the page said UTC)
+        self.assertIn(uimod.local_time("2026-11-13T02:10:05Z"), body)          # (the time here, as Kiwi Server has it: the page said UTC)
         self.assertRegex(body, r'<h2 title="cloud">[^<]*Nextcloud')         # (an app by its name)
         self.assertIn("Nothing found on backup.fig.home", body)
         self.assertIn("What it has now is replaced", body)

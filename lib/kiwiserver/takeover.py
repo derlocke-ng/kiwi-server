@@ -30,22 +30,36 @@ from .util import KiwiError
 TAKING = ".taking"
 LIST = "LIST"
 BACK = 15               # minutes after which the control node that was stopped for a handover starts again
-UNIT = "kn-control.service"
 STATE = spare.STATE
+# The control node's container by its machine's runtime, as its last apply wrote it (kiwi-stack's stack.env): under podman it is
+# a unit, under docker a part of one compose project, which starts it again at boot too. "$@" starts it
+RUNTIME = r'''c=kn-control
+if [ "$(sed -n 's/^STACK_RUNTIME=//p' /etc/kiwi-server/stack.env 2>/dev/null | tr -dc a-z)" = docker ]; then
+    runs() { [ "$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null)" = true ]; }
+    halt() { docker stop "$c" >/dev/null; }
+    anew() { docker restart "$c" >/dev/null; }
+    set -- docker start "$c"
+else
+    runs() { systemctl is-active --quiet "$c.service"; }
+    halt() { systemctl stop "$c.service"; }
+    anew() { systemctl restart "$c.service"; }
+    set -- systemctl start "$c.service"
+fi
+'''
 # On the control node's machine, as root: its jobs, then it stops, and its newest data comes as a tar behind one line
 HAND = r'''cd %(dir)s 2>/dev/null || { echo none; exit 0; }
-busy=$(cat /dev/shm/kn-control/working 2>/dev/null | head -c 300 | tr '\n' ' ')
-if [ -n "$busy" ] && [ %(force)d = 0 ] && systemctl is-active --quiet %(unit)s; then echo "busy $busy"; exit 0; fi
+''' + RUNTIME + r'''busy=$(cat /dev/shm/kn-control/working 2>/dev/null | head -c 300 | tr '\n' ' ')
+if [ -n "$busy" ] && [ %(force)d = 0 ] && runs; then echo "busy $busy"; exit 0; fi
 systemctl stop kiwi-control-back.timer 2>/dev/null; systemctl reset-failed kiwi-control-back.service 2>/dev/null
-systemd-run --quiet --collect --on-active=%(back)dmin --unit=kiwi-control-back systemctl start %(unit)s || { echo "failed its way back could not be set"; exit 0; }
-systemctl stop %(unit)s || { systemctl start %(unit)s; echo "failed it did not stop"; exit 0; }
+systemd-run --quiet --collect --on-active=%(back)dmin --unit=kiwi-control-back "$@" || { echo "failed its way back could not be set"; exit 0; }
+halt || { "$@" >/dev/null; echo "failed it did not stop"; exit 0; }
 echo handed; for f in %(files)s; do [ -f "$f" ] && echo "$f"; done | tar -cz -T -'''
-UNDO = r'''systemctl start %(unit)s && { systemctl stop kiwi-control-back.timer 2>/dev/null; echo started; }'''
+UNDO = RUNTIME + r'''"$@" >/dev/null && { systemctl stop kiwi-control-back.timer 2>/dev/null; echo started; }'''
 # It is the spare now: said on its disk first, then nothing of the open store stays, then it starts as the spare
 FINISH = r'''cd %(dir)s || exit 1; umask 077; mkdir -p control
 printf '%%s\n' %(charge)s > control/charge.new && sync control/charge.new && mv -f control/charge.new control/charge && sync control || exit 1
 rm -f control/auto.key control/auto.jwe control/auto.jwe.json; rm -rf /dev/shm/kn-control/* /dev/shm/kn-control/.[!.]*
-systemctl restart %(unit)s; systemctl stop kiwi-control-back.timer 2>/dev/null; echo spare'''
+''' + RUNTIME + r'''anew; systemctl stop kiwi-control-back.timer 2>/dev/null; echo spare'''
 
 
 def ram():
@@ -142,7 +156,7 @@ def unsent(fleet_dir):
 # ---- over SSH, run by the command line (control charge NETWORK hand|undo|finish) ------------------
 def hand(host, tgt, out, force, run):
     """The control node's machine `host` hands over: {state: handed, busy, failed or none, why}; its data into `out`."""
-    names = {"dir": shlex.quote(controlsync.remote_dir(host)), "unit": UNIT, "back": BACK, "force": 1 if force else 0,
+    names = {"dir": shlex.quote(controlsync.remote_dir(host)), "back": BACK, "force": 1 if force else 0,
              "files": " ".join(controlsync.ON_NODE + STATE)}
     said = run(tgt, HAND % names, None, timeout=240)
     line, _nl, data = said.partition(b"\n")

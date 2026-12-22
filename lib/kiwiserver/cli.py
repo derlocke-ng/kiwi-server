@@ -5688,7 +5688,7 @@ def control_charge(args, fleet_dir):
     script = takeover.UNDO if op == "undo" else takeover.FINISH if op == "finish" else None
     if script is None:
         raise KiwiError("control charge NETWORK register|hand|undo|finish|swap|forget")
-    named = {"unit": takeover.UNIT, "dir": shlex.quote(controlsync.remote_dir(old))}
+    named = {"dir": shlex.quote(controlsync.remote_dir(old))}
     if op == "finish":
         named["charge"] = shlex.quote(json.dumps({"role": chargemod.SPARE, "number": args.number, "name": args.name}, sort_keys=True))
     return {"state": remote.run(remote.reach(old, args.ssh), script % named, None, timeout=120).decode().strip()}

@@ -35,16 +35,28 @@ SSH = '''#!/bin/bash
 host=${@: -2:1}; host=${host#core@}; here=%(tmp)s/$host
 [ -e "$here/off" ] && exit 255
 script=${@: -1}; script=${script//\\/dev\\/shm\\/kn-control/$here/ram}; script=${script//\\/var\\/lib\\/kiwi-server\\/control/$here/register}
+script=${script//\\/etc\\/kiwi-server\\/stack.env/$here/stack.env}
 HERE=$here eval "$script"
 '''
 SYSTEMCTL = '''#!/bin/bash
 echo "systemctl $*" >> "$HERE/did"
+case "$*" in *kn-control.service) grep -qs docker "$HERE/stack.env" && { echo "Unit kn-control.service not loaded." >&2; exit 5; } ;; esac
 [ -e "$HERE/broken" ] && [ "$1" = "$(cat "$HERE/broken")" ] && exit 1
 case "$1 $2" in
     "stop kn-control.service") rm -f "$HERE/runs" ;;
     "start kn-control.service"|"restart kn-control.service") : > "$HERE/runs" ;;
     "is-active --quiet") [ -e "$HERE/runs" ] ;;
     "stop kiwi-control-back.timer") rm -f "$HERE/back" ;;
+esac
+'''
+DOCKER = '''#!/bin/bash
+echo "docker $*" >> "$HERE/did"
+grep -qs docker "$HERE/stack.env" || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+[ "${@: -1}" = kn-control ] || { echo "No such container" >&2; exit 1; }
+case "$1" in
+    inspect) if [ -e "$HERE/runs" ]; then echo true; else echo false; fi ;;
+    stop) rm -f "$HERE/runs"; echo kn-control ;;
+    start|restart) : > "$HERE/runs"; echo kn-control ;;
 esac
 '''
 SYSTEMD_RUN = '''#!/bin/bash
@@ -85,7 +97,7 @@ class Two(Net):
         os.makedirs(ram)
         shim, bin_ = os.path.join(self.tmp, "shim.py"), os.path.join(self.tmp, "bin")
         write(shim, SHIM % {"lib": os.path.join(ROOT, "lib"), "tmp": self.tmp})
-        for name, text in (("ssh", SSH % {"tmp": self.tmp}), ("systemctl", SYSTEMCTL), ("systemd-run", SYSTEMD_RUN), ("sudo", '#!/bin/bash\nexec "$@"\n')):
+        for name, text in (("ssh", SSH % {"tmp": self.tmp}), ("systemctl", SYSTEMCTL), ("docker", DOCKER), ("systemd-run", SYSTEMD_RUN), ("sudo", '#!/bin/bash\nexec "$@"\n')):
             write(os.path.join(bin_, name), text)
             os.chmod(os.path.join(bin_, name), 0o755)
         env = {"PATH": bin_ + ":" + os.environ["PATH"], "KIWI_STORE_RAM": ram, "KIWI_CONTROL_HOST": "papaya"}
@@ -340,6 +352,46 @@ class TestTakingOver(Two):
         self.assertFalse(os.path.exists(self.at("papaya", "back")))
 
 
+class TestUnderDocker(Two):
+    """The control node's stack under docker (`runtime: docker`): one compose project, no unit per container."""
+
+    def setUp(self):
+        super().setUp()
+        write(self.at("papaya", "stack.env"), "STACK_DIR=/x\nSTACK_RUNTIME=docker\n")
+        self.sent()
+
+    def test_it_hands_over_as_under_podman(self):
+        path = os.path.realpath(self.c.fleet_path)
+        util.write_text(path, util.read_text(path) + "# the last change\n")
+        self.c.save_fleet()
+        self.close_old()
+        self.assertEqual(self.take().error, "")
+        got, did = self.who(), self.did("papaya")
+        self.assertEqual((got["quince"]["role"], got["quince"]["free"], got["papaya"]["role"]), (charge.ACTING, True, charge.SPARE))
+        self.assertTrue(any(x.startswith("systemd-run") and x.endswith("docker start kn-control") for x in did), did)
+        self.assertIn("docker stop kn-control", did)
+        self.assertTrue(os.path.exists(self.at("papaya", "runs")))      # as the spare
+        self.assertFalse(os.path.exists(self.at("papaya", "back")))
+        c = self.control("quince")
+        c._adopt_open()
+        self.assertIn("# the last change", util.read_text(c.fleet_path))
+
+    def test_a_running_job_is_seen(self):
+        write(self.at("papaya", "ram", "working"), "apply gate\n")
+        t = self.take()
+        self.assertEqual((t.busy, self.who()["quince"]["role"]), ("busy", charge.SPARE))
+        self.assertIn("apply gate", t.error)
+        self.assertNotIn("docker stop kn-control", self.did("papaya"))
+
+    def test_an_error_lets_it_go_on(self):
+        self.close_old()
+        with mock.patch.object(takeover, "lay_out", side_effect=OSError("no space left")):
+            self.assertIn("no space left", self.take().error)
+        self.assertIn("docker stop kn-control", self.did("papaya"))
+        self.assertTrue(os.path.exists(self.at("papaya", "runs")))
+        self.assertFalse(os.path.exists(self.at("papaya", "back")))
+
+
 class TestCutOff(Two):
     """The spare's machine loses its power after each step; then it starts again."""
 
@@ -478,29 +530,52 @@ class TestAController(Net):
         self.enterContext(mock.patch.object(storemod, "keyring_key", return_value="KEY"))
         self.asked = []
 
-    def logins(self, answers):
+    def there(self, answers):
+        """{address: "acts", "spare" or "unknown"}; every other one is silent. None: where the name leads."""
         def login(api, name, key, scratch):
             self.asked.append(api.address)
             said = answers.get(api.address, "silent")
             if said != "acts":
                 raise util.NamedError(*{"silent": ("control-node-silent", "it does not answer"), "spare": ("not-in-charge", "it is not the control node now"),
                                         "unknown": ("unknown-controller", "it does not know desk")}[said])
-        return mock.patch.object(controlsync.Api, "login", login)
+
+        def call(api, method, path, body=None, timeout=None):
+            self.assertEqual((method, path), ("GET", "/api/charge"))
+            self.assertLessEqual(timeout, 8)            # (a machine that is off costs seconds, not the minute of a login)
+            if api.address not in answers:
+                raise util.NamedError("control-node-silent", "it does not answer")
+            return 200, {"role": charge.ACTING if answers[api.address] == "acts" else charge.SPARE, "number": 1, "name": "x"}
+        return mock.patch.multiple(controlsync.Api, login=login, call=call)
 
     def test_it_finds_the_one_that_took_over(self):
         for before in ("silent", "spare"):          # papaya is off, or it is the spare now and its name still leads there
             self.asked.clear()
-            with self.logins({None: before, "192.168.1.30": before, "10.8.0.40": "acts"}):
+            said = {"10.8.0.40": "acts"} if before == "silent" else {None: before, "192.168.1.30": before, "10.8.0.40": "acts"}
+            with self.there(said):
                 api, _key = controlsync.api_for(self.tmp)
             self.assertEqual((api.address, api.u.hostname), ("10.8.0.40", "control.kiwi"))
-        self.assertEqual(self.asked[0], None)       # the name first
+            self.assertEqual(self.asked, [None, "10.8.0.40"])       # the name first, then only where the control node is
+
+    def test_it_finds_it_from_the_vpn_once_its_own_data_names_it(self):
+        """The network file came from quince, and the name still leads to papaya: until the masters are applied, which goes
+        through the control node."""
+        self.net(papaya=self.node("10.8.0.30", "control-spare"),
+                 quince={"role": "node", "network": {"dhcp": False, "address": "192.168.1.40/24"}, "node": self.node("10.8.0.40", "control")})
+        with self.there({None: "spare", "10.8.0.30": "spare", "10.8.0.40": "acts"}):        # (not at home: no LAN address answers)
+            self.assertEqual(controlsync.api_for(self.tmp)[0].address, "10.8.0.40")
+
+    def test_a_controller_with_an_address_of_its_own_finds_it_too(self):
+        write(os.path.join(self.tmp, controlsync.REMOTE), json.dumps({"url": "https://control.kiwi", "name": "desk", "store": "s1", "address": "192.168.1.30"}))
+        with self.there({"192.168.1.40": "acts"}):
+            self.assertEqual(controlsync.api_for(self.tmp)[0].address, "192.168.1.40")
 
     def test_a_spare_that_did_not_take_over_is_no_control_node(self):
-        with self.logins({"10.8.0.40": "spare", "192.168.1.40": "spare"}), self.assertRaisesRegex(util.KiwiError, "does not answer"):
+        with self.there({"10.8.0.40": "spare", "192.168.1.40": "spare"}), self.assertRaisesRegex(util.KiwiError, "does not answer"):
             controlsync.api_for(self.tmp)
+        self.assertEqual(self.asked, [None])
 
     def test_an_unknown_controller_asks_nobody_else(self):
-        with self.logins({None: "unknown"}), self.assertRaisesRegex(util.KiwiError, "does not know"):
+        with self.there({None: "unknown"}), self.assertRaisesRegex(util.KiwiError, "does not know"):
             controlsync.api_for(self.tmp)
         self.assertEqual(self.asked, [None])
 

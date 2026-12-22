@@ -1396,6 +1396,8 @@ while, and when it is OK again. What everyone on your network sees without a log
     "job.html": """{% extends "base.html" %}{% set bar = {"title": title, "back": back, "to": place_name(back)} %}{% block main %}
 <p id="say" class="banner {{ 'ok' if job.state in ('ok', 'restarted') else 'bad' if job.state in ('failed', 'stopped') else 'warn' }}">{{ say[job.state] }}</p>
 {% if job.state == "running" %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? What it changed until now stays; the machine it works on may be half done, and the next Apply finishes it.')">{{ tok }}<button>Stop</button></form>{% endif %}
+{#- a job in the queue is taken out with the same button: it has not begun (docs/design/jobs.md) -#}
+{% if job.state == "waiting" %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? It has not begun: nothing changes.')">{{ tok }}<button>Stop</button></form>{% endif %}
 {#- each machine: how it went, why one failed, who is left (jobsummary.py); the full log behind it -#}
 {% set sm = job.summary or {} %}{% set steps = sm.steps or [] %}
 {% if steps %}<div class="list" id="steps">{% for x in steps %}<div class="row"><span class="dot {{ {'ok': 'ok', 'failed': 'bad', 'skipped': 'warn', 'running': 'busy'}.get(x.state, '') }}"></span>
@@ -1423,9 +1425,9 @@ if(up){setTimeout(()=>location.reload(),1500)}else setTimeout(away,3000)}
 async function poll(){let r;try{r=await fetch("/api/jobs/{{ job.id }}/log?offset="+off)}catch(e){r={ok:false,status:0}}
 if(!r.ok){if(r.status==401||r.status==404){if(since){location.reload();return}}return away()}
 let d;try{d=await r.json()}catch(e){return away()}
-log.textContent+=d.text;off=d.offset;el.textContent=say[d.state]||d.state;
+log.textContent+=d.text;off=d.offset;el.textContent=d.state=="waiting"&&d.waits?"Waiting: "+d.waits+".":say[d.state]||d.state;
 el.className="banner "+(d.state=="ok"||(d.state=="restarted"&&!{{ "true" if cut else "false" }})?"ok":d.state=="failed"?"bad":"warn");
-if(d.state!="{{ job.state }}"&&(d.state=="ok"||d.state=="failed"||d.state=="stopped"))return location.reload();
+if(d.state!="{{ job.state }}"&&(d.state=="ok"||d.state=="failed"||d.state=="stopped"||"{{ job.state }}"=="waiting"))return location.reload();
 const u=log.textContent.match(/https:\\/\\/[^\\s"']+/g),o=document.getElementById("open");
 if(u&&d.state=="running"){const a=document.getElementById("openlink");a.href=a.textContent=u[u.length-1];o.style.display=""}else o.style.display="none";
 if(d.state=="waiting"||d.state=="running")setTimeout(poll,1500)}
@@ -6166,7 +6168,8 @@ def make_app(control: Control):
         what = " ".join(j["hosts"]) or "all machines"
         said = "netboot-cancel" if j["action"] == "netboot" and j.get("module") == "cancel" else j["action"]
         title = "%s %s" % (VERB.get(said, said), what if j["action"] in ("status", "plan", "apply", "save", "setup", "build", "desk-build", "restore", "unlock", "wake", "remove", "start-new", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "netboot", "ai-load") else "")
-        say = {"waiting": "Waiting for another job to finish…", "running": "Working… this can take a few minutes.",
+        say = {"waiting": "Waiting: %s." % j["waits"] if j.get("waits") else "Waiting for another job to finish…",
+               "running": "Working… this can take a few minutes.",
                "ok": "Done.", "failed": "That did not work. Each machine below says why.",
                "restarted": "The control node restarted during this job: its own update. It is back.",
                "stopped": "Stopped. What it changed until then stays; Retry goes on with the machines left."}
@@ -6548,7 +6551,8 @@ def make_app(control: Control):
             head = {"Content-Disposition": 'attachment; filename="kiwi-%s.log"' % jid} if download else {}
             return PlainTextResponse(whole, headers=head)
         text, off = control.log(jid, offset)
-        return {"text": text, "offset": off, "state": control.job(jid)["state"]}
+        now = control.job(jid)
+        return {"text": text, "offset": off, "state": now["state"], "waits": now.get("waits") if now["state"] == "waiting" else None}
 
     @app.get("/api/status")
     @app.get("/api/v1/status")
@@ -9403,14 +9407,16 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=404)
 
     # (module: what a job is about where the action needs it, e.g. a netboot's "cancel" or reinstall; null otherwise)
-    JOB_FIELDS = ("id", "action", "hosts", "user", "person", "state", "started", "ended", "rc", "module", "summary", "restarts_control", "back", "unlocked")
+    JOB_FIELDS = ("id", "action", "hosts", "user", "person", "state", "started", "ended", "rc", "module", "summary", "restarts_control", "back", "unlocked",
+                  # its place in the queue (docs/design/jobs.md): who it yields to, and while it waits how many are before it
+                  "priority", "asked", "position", "waits")
 
     @app.get("/api/jobs")
     def api_jobs(request: Request):
         """The newest tasks (/api/v1/jobs): what each did, on which machines, how it ended. No output."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
-        return {"jobs": [{k: j.get(k) for k in JOB_FIELDS} for j in control.jobs(50)]}
+        return {"jobs": [{k: j.get(k) for k in JOB_FIELDS} for j in control.jobs(50)], "queue": control.queue()}
 
     @app.get("/api/jobs/{jid}")
     def api_job(request: Request, jid: str):

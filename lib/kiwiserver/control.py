@@ -422,6 +422,9 @@ class Control:
         self._procs = {}                      # a running job's id -> its process (Stop: control.stop)
         self._stopped = {}                    # a job's id -> who stopped it
         self._unwritten = {}                  # a job's id -> its state, when its file could not be written (RAM full)
+        self._queue = []                      # the jobs that wait for their turn, in their order (docs/design/jobs.md)
+        self._going = {}                      # a job past the queue, until its end: its id -> its machines, or EVERY
+        self._turns = threading.Condition()   # for both: the queue moves when a job ends, is stopped or is asked for
         self.look_lock = threading.Lock()     # one look at a time; it does not wait for a job (refresh_status)
         self._busy = None                     # the machines the running job works on; EVERY: all of them
         self._retrying = set()                # machines whose waiting apply this node started and that has not ended
@@ -3420,6 +3423,7 @@ class Control:
             hosts = [a for a in argv[argv.index("--update") + 1:] if not a.startswith("-")]    # (not its options)
         meta = {"id": jid, "action": action, "hosts": list(hosts), "user": user, "person": self.person_of(user),
                 "state": "waiting", "started": None, "ended": None, "rc": None,
+                "asked": self.clock(), "priority": "control" if user in self.OWN else "person",
                 # all else it was asked for (an app, a snapshot's time, set up but never install): Retry asks for the same
                 "ask": {k: v for k, v in (("at", at.strip()), ("module", module.strip()), ("only", bool(only))) if v}}
         if action in ("netboot", "old-data"):   # reinstall (restart: now) or cancel; the part: what its state and History say
@@ -3447,10 +3451,88 @@ class Control:
             with contextlib.suppress(OSError, ValueError):
                 self._keep(meta)
         t = threading.Thread(target=self._run, args=(meta, argv, secret), daemon=True)
-        t.start()
+        me = self._enqueue(meta, t)             # (before its thread runs: its place is the one it was asked at)
+        try:
+            t.start()
+        except RuntimeError:                    # (no thread to be had: it holds nobody up)
+            with self._turns:
+                if me in self._queue:
+                    self._queue.remove(me)
+            raise
         if wait:
             t.join()
         return jid
+
+    # ---- the queue (docs/design/jobs.md): which waiting job is next -------------------------------------------------
+    OWN = ("control", "riseup", "certificate", "runbook")       # who the control node's own jobs are asked by: after a person's
+    QUEUE_TICK = 5          # seconds between two looks of a waiting job at what it waits for
+
+    def _enqueue(self, meta, thread=None):
+        """A job into the queue, at its place: after the jobs of its priority that were asked before it; a person's before
+        the control node's own. One that waits for nothing (FREE) is never in it."""
+        if meta["action"] in self.FREE and meta.get("hosts"):
+            return None
+        me = {"id": meta["id"], "machines": self._machines_of(meta), "thread": thread,
+              "at": (meta.get("priority") == "control", meta.get("asked") or 0)}
+        with self._turns:
+            self._queue.insert(len([q for q in self._queue if q["at"] <= me["at"]]), me)
+        return me
+
+    @staticmethod
+    def _clash(a, b):
+        return a is EVERY or b is EVERY or bool(a & b)
+
+    def _before(self, me):
+        """How many jobs a waiting one waits for: the ones past the queue that work on its machines, and the ones before
+        it in the queue that do (it passes jobs on other machines, never one it would hold up). Called with _turns held."""
+        ahead = self._queue[:self._queue.index(me)]
+        return len([1 for m in self._going.values() if self._clash(m, me["machines"])]) \
+            + len([1 for q in ahead if self._clash(q["machines"], me["machines"])])
+
+    @contextlib.contextmanager
+    def _turn(self, meta):
+        """A job waits here for its turn and has it until it ends. While it waits, its entry says how many are before it
+        (`position`, `waits`). Stopped while it waits, it leaves the queue at once and never had a turn."""
+        with self._turns:
+            me = next((q for q in self._queue if q["id"] == meta["id"]), None)
+        if me is None:                          # (FREE: beside everything)
+            yield
+            return
+        said = None
+        with self._turns:
+            while meta["id"] not in self._stopped:
+                # (a job whose thread died before its turn holds nobody up)
+                self._queue[:] = [q for q in self._queue if q is me or q["thread"] is None or q["thread"].ident is None or q["thread"].is_alive()]
+                n = self._before(me)
+                if not n:
+                    self._going[meta["id"]] = me["machines"]
+                    break
+                if n != said:
+                    said = n
+                    meta.update(position=n, waits="%d job%s before it" % (n, "" if n == 1 else "s"))
+                    self._write(meta)
+                self._turns.wait(self.QUEUE_TICK)
+            self._queue.remove(me)
+            self._turns.notify_all()
+        for k in ("position", "waits"):
+            meta.pop(k, None)
+        try:
+            yield
+        finally:
+            with self._turns:
+                self._going.pop(meta["id"], None)
+                self._turns.notify_all()
+
+    def queue(self):
+        """The waiting jobs in their order: [{id, action, hosts, user, person, priority, asked, position, waits}]."""
+        with self._turns:
+            ids = [q["id"] for q in self._queue]
+        out = []
+        for jid in ids:
+            j = self.job(jid) or {}
+            if j.get("state") == "waiting":
+                out.append({k: j.get(k) for k in ("id", "action", "hosts", "user", "person", "priority", "asked", "position", "waits")})
+        return out
 
     @contextlib.contextmanager
     def _working_on(self, meta):
@@ -3502,7 +3584,11 @@ class Control:
         if meta["id"] in self._stopped:         # stopped while it waited for another job: not begun at all
             refuse = "stopped by %s before it began" % self._stopped[meta["id"]]
         free = meta["action"] in self.FREE and bool(meta.get("hosts"))
-        with (contextlib.nullcontext() if free else self.lock if mine is EVERY else self.lock.machines(mine)), \
+        # its turn in the queue, then the lock (which what changes the network's data holds too); one stopped while it
+        # waited takes neither and ends at once
+        with self._turn(meta), \
+                (contextlib.nullcontext() if free or meta["id"] in self._stopped
+                 else self.lock if mine is EVERY else self.lock.machines(mine)), \
                 self._working_on(meta):
             meta.update(state="running", started=self.clock())
             self._write(meta)
@@ -5371,6 +5457,8 @@ class Control:
             # not begun: it never will (Kiwi offers Stop while a job waits too); _run sees it before it starts anything,
             # and right after (a Stop in the instant between "running" and its process: CI, 13 Dec 2026)
             self._stopped[jid] = user
+            with self._turns:                   # (out of the queue at once: docs/design/jobs.md)
+                self._turns.notify_all()
             late = self._procs.get(jid)         # registered meanwhile, past _run's own look: signalled here
             if late is not None and late.poll() is None:
                 import signal

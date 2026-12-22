@@ -151,7 +151,9 @@ VERSION=%(version)s
 . "$d/conf" || exit 0
 st=/var/lib/kiwi-client; mkdir -p -m 0700 "$st" 2>/dev/null
 # a second way to the control node: its LAN address (LAN_AT=NAME:443:ADDRESS), where the site's DNS does not know the
-# network's names. Taken when the name gives no connection, and kept while it works, as the machines' agent does (agent 22)
+# network's names. Taken when the name gives no connection, and kept while it works, as the machines' agent does (agent 22).
+# With the kill switch in full it is reached while the network's gateway is trusted and the address is on this computer's own
+# LAN. While a master carries the Internet, only the gateways' check addresses are open on the LAN, and only to root
 lan_opt=()
 [ -n "${LAN_AT:-}" ] && [ -f "$st/via-lan" ] && lan_opt=(--resolve "$LAN_AT")
 luks() {        # the LUKS disk the system starts from (under /sysroot on Fedora Atomic, else /), and once bound the one with
@@ -266,6 +268,7 @@ if [ "${1:-}" = leave ]; then
         ls "$f"/kiwi-*.pem >/dev/null 2>&1 || continue
         rm -f "$f"/kiwi-*.pem; grep -q '"[^"]*/policies/kiwi-[a-z0-9-]*\.pem"\]}' "$f/policies.json" 2>/dev/null && rm -f "$f/policies.json"
     done
+    if [ -e "$st/tailscale.off" ] && systemctl unmask -q tailscaled.service 2>/dev/null; then echo "Tailscale is no longer masked (not started)"; fi
     rm -f /etc/default/grub.d/kiwi-clevis.cfg
     rm -rf "$d" "$st" /etc/systemd/system/kiwi-client-agent.service /etc/systemd/system/kiwi-client-agent.timer \
         /etc/systemd/system/kiwi-client-watch.service /run/kiwi-client-watch
@@ -561,7 +564,7 @@ desktop() {     # PROFILE: a managed computer's GNOME settings, and the ones its
 tailscale() {   # no|yes: a managed computer runs no Tailscale. Bluefin brings tailscaled, which tries its servers and asks the router
     # for a port (NAT-PMP) from the LAN address every few seconds: it was what left the desktop whenever the firewall was
     # open (the full test of 22 Dec 2026; the owner wants none). Stopped and masked, once; a person's own computer is
-    # left alone, and one that is managed no more has it as before
+    # left alone, and on one that is managed no more it is unmasked, and starts when its person says so
     if [ "$1" = no ]; then
         [ -e "$st/tailscale.off" ] && return 0
         systemctl cat tailscaled.service >/dev/null 2>&1 || return 0
@@ -1498,14 +1501,18 @@ fi
 # the network's new one for the one that opens the disk (17 Dec 2026). Asked once; "unknown" when its password does not open it
 [ -s "$st/disk.key" ] && [ ! -s "$st/disk.sum" ] && disk_known
 # its kill switch's service stopped (systemd starts no service again that was stopped on purpose; its rules stay loaded, and
-# nothing said so: the full test of 22 Dec 2026, F11): in this report, and on a managed computer started again
-if [ -x /usr/local/sbin/kiwi-killswitchd ] && ! systemctl is-active -q kiwi-killswitchd.service 2>/dev/null; then
-    [ -e "$st/ks.stopped" ] || { : > "$st/ks.stopped"; say "kiwi-killswitch does not run on this computer (kiwi-killswitchd.service)"; }
-    if [ "$(cat "$st/kind" 2>/dev/null)" = managed ] && systemctl start kiwi-killswitchd.service 2>/dev/null \
-            && systemctl is-active -q kiwi-killswitchd.service 2>/dev/null; then
-        rm -f "$st/ks.stopped"; say "kiwi-killswitch is started again: on a managed computer it runs"
-    fi
-else rm -f "$st/ks.stopped"; fi
+# nothing said so: the full test of 22 Dec 2026, F11): in this report, and on a managed computer started again with the next
+# one. Not at once: `kiwi-killswitch panic` stops it first and takes its rules away after that, and one that could not be
+# saved (a full or read-only disk) leaves it stopped as root's way out; there the note of it cannot be kept either
+case $([ -x /usr/local/sbin/kiwi-killswitchd ] && systemctl is-active kiwi-killswitchd.service 2>/dev/null) in
+    inactive|failed)
+        if [ ! -e "$st/ks.stopped" ]; then
+            : > "$st/ks.stopped"; say "kiwi-killswitch does not run on this computer (kiwi-killswitchd.service)"
+        elif [ "$(cat "$st/kind" 2>/dev/null)" = managed ] && systemctl start kiwi-killswitchd.service 2>/dev/null; then
+            rm -f "$st/ks.stopped"; say "kiwi-killswitch is started again: on a managed computer it runs"
+        fi ;;
+    *) rm -f "$st/ks.stopped" ;;
+esac
 # a LAN checked before this boot or this run of NetworkManager counts no more: out of the kill switch's file, also while the watch
 # does not run (written only when that changes it; review of 18 Dec 2026)
 ks_again

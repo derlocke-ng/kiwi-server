@@ -278,6 +278,36 @@ Machine agent 41, after kiwi-killswitch's own drills against agent 37:
   certificate, no answer at all (the record ends the second time in a row), and an answer
   without the network's certificate (the record ends at once).
 
+### The full test on a managed desktop (22 December 2026)
+
+Machine agent 42, after every way to break the kill switch was tried on a managed desktop with two
+masters. What the sections above say about Auto-connect off no longer holds:
+
+- **The watch always runs.** Auto-connect only decides whether the VPN is moved, to the other
+  master or to the network's gateway. Off, the first master carries the Internet on every LAN and
+  no LAN is checked. The kill switch's mode is followed at once in both cases.
+- **A connection that is not as its profile made it** is made again at the next whole look. The
+  agent keeps a checksum of what makes the connection the profile's (`vpn.made`, `vpn-b.made`:
+  the keys, the master's server, the ranges, the pre-shared key, the kill switch's mark) and
+  compares NetworkManager's file with it. Why: with the server set to another address, WireGuard
+  packets went there, and the kill switch, which reads the server from the connection, said
+  `protected`. `autoconnect` is read from the file as well, not from what the agent set last.
+- **In `off` every master's connection goes down.** The kill switch's status names the first
+  master's connection as `vpn` in `off` too, and the agent took it for the one its person protects.
+- **A panic is root's way out and stays.** `kiwi-killswitch panic` sets the network's file aside by
+  the SHA-256 of its bytes (`network_aside` in the status), so any write ends it, also one that
+  changes only the agent's own part (`prefer`, `verified`). While it is set aside, the agent keeps
+  the file byte for byte until the network's part of it changes, and reports `killswitch aside
+  SINCE`. A file that somebody else changed is still put back.
+- **A stopped `kiwi-killswitchd`** is reported (`killswitch stopped`) and, on a managed desktop,
+  started with the report after that. Not at once: `panic` stops the service before it removes the
+  rules. A panic that cannot be saved on a full or read-only disk leaves the service stopped, and
+  there the agent's own note, without which it starts nothing, cannot be kept either.
+- **Neither master answers:** the count of missed echoes starts again. It ran on while the network
+  card was off, and the first master was left 1.4 s after the link was back.
+- **Tailscale** is stopped and masked on a managed desktop. `tailscaled` was what sent traffic
+  from the LAN address whenever the firewall was open.
+
 ### The exit per group (8 December 2026)
 
 A group names the master its Internet goes through; without it, the network's first master:

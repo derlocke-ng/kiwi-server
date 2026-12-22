@@ -470,10 +470,10 @@ exit 0
 [ "$*" = "show -p InvocationID --value NetworkManager.service" ] && exec cat T/nm-run
 for a; do case $a in *.service|*.timer) u=$a ;; esac; done
 case "$*" in
-  *is-enabled*|*is-active*) [ -e "T/enabled.$u" ] ;;
+  *is-enabled*|*is-active*) if [ -e "T/enabled.$u" ]; then echo active; else echo "$(cat "T/state.$u" 2>/dev/null || echo inactive)"; exit 3; fi ;;
   "enable "*) : > "T/enabled.$u" ;;
   "disable "*) rm -f "T/enabled.$u" ;;
-  "start "*) [ -e T/no-start ] || : > "T/enabled.$u" ;;
+  "start "*) [ ! -e T/no-start ] && : > "T/enabled.$u" ;;
   "cat "*) [ -e "T/unit.$u" ] ;;
 esac
 ''',
@@ -892,6 +892,28 @@ class TestTheAgent(Harness):
         os.remove(path)
         self.look(1030)
         self.assertEqual(self.read("sys/kiwi-killswitch/network.json"), want)
+
+    def test_the_kill_switchs_file_is_mended_in_every_state(self):
+        """A file the kill switch refused (emptied) or no longer had (deleted) left the desktop on another version of the file
+        for good, and a deleted one was never written again: 333 s without a connection (the full test of 22 Dec 2026, F7 and
+        F8). Whatever the kill switch says of itself, the next look writes the file again; so does the minute's report."""
+        self.apply()
+        want, at = self.read("sys/kiwi-killswitch/network.json"), 1000
+        path = os.path.join(self.t, "sys/kiwi-killswitch/network.json")
+        for status in (FULL, FULL.replace("= full", "= network"), FULL.replace("= full", "= own"), FULL.replace("= full", "= off"),
+                       FULL + "network_error = it is not valid JSON (JSONDecodeError)\n",      # it refused the one there
+                       "version = 0.4.5\nnetwork = \nnetwork_mode = \n",                       # it has none any more
+                       FULL.replace("0.4.5", "0.4.4"), ""):                                    # an old one; no answer at all
+            for broken in ("", None):
+                for again in (lambda: self.look(at), self.apply):
+                    self.w("ks-status", status)
+                    if broken is None:
+                        os.remove(path)
+                    else:
+                        self.w("sys/kiwi-killswitch/network.json", broken)
+                    at += 15
+                    again()
+                    self.assertEqual(self.read("sys/kiwi-killswitch/network.json"), want, (status, broken))
 
     def test_a_connection_networkmanager_lost_is_made_again_without_the_control_node(self):
         """Both VPN connections deleted, away from home: the watch said "did not come up now: tried again in 30 s" for
@@ -1749,6 +1771,18 @@ class TestTheAgent(Harness):
         self.apply()
         self.assertIsNone(said())
         self.assertIn("kiwi-killswitch is started again", self.read("logged"))
+        # stopped once more: this report says so, the next one starts it. `kiwi-killswitch panic` stops it before it takes
+        # its rules away, and an agent that started it at once would come in between
+        os.remove(os.path.join(self.t, "enabled.kiwi-killswitchd.service"))
+        self.w("systemctl", "")
+        self.apply()
+        self.assertEqual((said(), "start kiwi-killswitchd.service" in self.read("systemctl")), ("stopped", False))
+        self.apply()
+        self.assertEqual((said(), "start kiwi-killswitchd.service" in self.read("systemctl")), (None, True))
+        os.remove(os.path.join(self.t, "enabled.kiwi-killswitchd.service"))     # one that is about to start is not a stopped one
+        self.w("state.kiwi-killswitchd.service", "activating\n")
+        self.apply()
+        self.assertIsNone(said())
 
     def test_a_kill_switch_set_aside_is_said_and_not_undone_by_a_look(self):
         """`kiwi-killswitch panic` is root's way out of a file that locks a computer out: no protection until the network
@@ -1814,6 +1848,11 @@ class TestTheAgent(Harness):
         self.apply()                                                            # managed no more: as it was before
         self.assertIn("systemctl unmask -q tailscaled.service", self.read("systemctl"))
         self.assertNotIn("start tailscaled", self.read("systemctl"))
+        self.give(managed)
+        self.apply()
+        self.w("systemctl", "")
+        self.assertIn("Tailscale is no longer masked", self.leave())            # and one that leaves the network
+        self.assertIn("systemctl unmask -q tailscaled.service", self.read("systemctl"))
 
 
 class TestOneMaster(Harness):

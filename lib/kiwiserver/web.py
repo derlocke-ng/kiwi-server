@@ -8347,7 +8347,7 @@ def make_app(control: Control):
         show = show if show in dict(timeline.FILTERS) else "all"
         if not classic(request):
             net, _ms, _st, _info = page_net()
-            place = uimod.audit_log(timeline.merge(jobs=control.jobs(40), log=control.audit_tail(200)), show)
+            place = uimod.audit_log(timeline.merge(jobs=control.jobs(40), log=control.audit_tail(200, ssh="beside")), show)
             body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/activity"))
             return page("ui.html", request, "/activity", live=True, adw=True, place=place, body=body, said="")
         show, days = audit_days(show)
@@ -9516,7 +9516,7 @@ def make_app(control: Control):
         Activity…): the newest tasks and the log of who did what. Names and times; no output, no secret."""
         if not bearer(request):
             return JSONResponse({"error": "who?"}, status_code=401)
-        return {"jobs": [{k: j.get(k) for k in JOB_FIELDS} for j in control.jobs(15)], "entries": control.audit_tail(40)}
+        return {"jobs": [{k: j.get(k) for k in JOB_FIELDS} for j in control.jobs(15)], "entries": timeline.fold(control.audit_tail(40, ssh="beside"))}
 
     EVENT_QUIET = 20            # seconds: a comment then, so that no proxy closes a quiet stream
 
@@ -9524,7 +9524,7 @@ def make_app(control: Control):
     def history_sources(name):
         """What a machine's History tab merges besides what the machine remembers itself: the audit log's lines
         about it and its newest jobs. One for the page and the API."""
-        return ([e for e in control.audit_tail(600) if name in (e.get("hosts") or [])],
+        return ([e for e in control.audit_tail(600, ssh="beside") if name in (e.get("hosts") or [])],
                 [j for j in control.jobs(40) if name in (j.get("hosts") or [])][:10])
 
     def merged_days(show, **sources):
@@ -9534,7 +9534,7 @@ def make_app(control: Control):
 
     def audit_days(show):
         """The Audit log page's days: the jobs and the audit log, merged. One for the page and the API."""
-        return merged_days(show, jobs=control.jobs(40), log=control.audit_tail(200))
+        return merged_days(show, jobs=control.jobs(40), log=control.audit_tail(200, ssh="beside"))
 
     def days_json(show, days):
         """The days as the page draws them: each entry's words, how it ended (`badge`, the page's word or ""), its

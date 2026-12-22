@@ -3069,7 +3069,7 @@ class Control:
         not here, a time to come or of more than 30 days ago, another `how`."""
         now = now if now is not None else time.time()
         machines = {h.get("name") for h in (self.fleet_info() or {}).get("hosts") or []}
-        have = {(e.get("user"), tuple(e.get("hosts") or []), e.get("what"), e.get("when")) for e in self.audit_tail(2000) if e.get("when")}
+        have = {(e.get("user"), tuple(e.get("hosts") or []), e.get("what"), e.get("when")) for e in self.audit_tail(2000, ssh=False) if e.get("when")}
         taken = ignored = 0
         for x in items[:self.UNLOCKS_MOST]:
             x = x if isinstance(x, dict) else {}
@@ -3158,20 +3158,34 @@ class Control:
         except (subprocess.TimeoutExpired, ValueError, IndexError, KeyError):
             return None
 
-    def audit_tail(self, n=50):
+    def audit_tail(self, n=50, ssh=True):
+        """The audit log's newest `n` lines, the newest first. `ssh`: what the machines told of who logged in there
+        (timeline.SSH_SAID), up to sshlogins.MOST_AN_HOUR lines an hour from each. True: lines as any other. "beside",
+        for a list people read: they are not counted, and those between the `n` lines come along (timeline.merge folds
+        them), so they push nothing else out. False, for a look for something else: without them."""
+        from . import timeline
         path = os.path.join(self.dir, "audit.jsonl")
         if not os.path.isfile(path):
             return []
-        out = []
+        out, counted = [], 0
         with open(path, errors="replace") as fh:
-            for x in fh.readlines()[-n:]:
-                try:            # a line cut off by a power cut is left out, not the whole history
-                    d = json.loads(x)
-                except ValueError:
-                    continue
-                if isinstance(d, dict):
+            lines = fh.readlines()
+        for x in reversed(lines[-n:] if ssh is True else lines):
+            try:            # a line cut off by a power cut is left out, not the whole history
+                d = json.loads(x)
+            except ValueError:
+                continue
+            if not isinstance(d, dict):
+                continue
+            if ssh is not True and d.get("what") in timeline.SSH_SAID:
+                if ssh:
                     out.append(d)
-        return out[::-1]
+                continue
+            if counted >= n:
+                break
+            counted += 1
+            out.append(d)
+        return out
 
     # ---- jobs -----------------------------------------------------------------------
     def argv(self, action, hosts=(), at="", module="", only=False, why="", job=""):
@@ -4550,7 +4564,7 @@ class Control:
     def last_logins(self, lines=5000):
         """{account name: "17 Dec 14:02"}: each admin's last login by account, from the audit log."""
         out = {}
-        for e in self.audit_tail(lines)[::-1]:
+        for e in self.audit_tail(lines, ssh=False)[::-1]:
             who = str(e.get("user") or "")
             if e.get("what") == "login" and who.startswith("account:"):
                 t = str(e.get("time") or "")
@@ -7567,7 +7581,7 @@ class Control:
         """[{key, text, at}], newest first: the last day's, 20 at most. Not what `who` did (the phone that asks knows)."""
         from . import timeline
         now = now if now is not None else time.time()
-        seen = [(timeline._ts(e.get("when") or e.get("time")), e) for e in reversed(self.audit_tail(1000))]
+        seen = [(timeline._ts(e.get("when") or e.get("time")), e) for e in reversed(self.audit_tail(1000, ssh=False))]
         seen = [(t, e) for t, e in seen if t and now - self.ODD_HOURS * 3600 <= t <= now + 300]
         out, wrong, restarts = [], [], []
         for t, e in seen:

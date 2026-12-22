@@ -72,6 +72,10 @@ KIND_OF = {"apply": "change", "setup": "change", "restore": "change", "move": "c
            "poweroff": "start", "unlock": "start", "disk unlocked": "start", "disk password refused": "start", "boot key differs": "start", "erase": "change", "firmware": "update", "firmware-now": "update",
            "netboot": "change", "netboot-cancel": "change", "ai-load": "change",
            "ssh login": "task", "ssh sudo": "task"}     # (somebody at a machine: no change of the network's own)
+# what a machine told of who logged in there (Control.ssh_logins): folded in a list for people (fold), and with what is
+# said about them not counted where the newest lines are asked for (Control.audit_tail): they push nothing else out
+SSH = ("ssh login", "ssh sudo")
+SSH_SAID = SSH + ("ssh logins left out",)
 FILTERS = (("all", "All"), ("changes", "Changes"), ("backups", "Backups"), ("problems", "Problems"))
 SAME = 900          # seconds: the control node's record and the machine's own of one thing
 
@@ -120,17 +124,47 @@ def person(who):
     return who[8:] if who.startswith("account:") else "network password" if who == "admin" else who
 
 
+def fold(log):
+    """The audit log's lines, the newest first, with the SSH logins folded for a list people read: one line per person,
+    machine and hour for the logins and one for the sudo runs, where the newest of them is. It carries `count` (how
+    many), `parts` (the programs run with sudo, the newest first) and `addresses` (where from). The log itself keeps
+    every entry; a line that is folded already stays as it is."""
+    out, lines = [], {}
+    for e in log or []:
+        if e.get("what") not in SSH:
+            out.append(e)
+            continue
+        key = (e["what"], e.get("user"), e.get("person"), e.get("as"), tuple(e.get("hosts") or []),
+               int(_ts(e.get("when") or e.get("time")) // 3600))
+        first = lines.get(key)
+        if first is None:
+            first = lines[key] = dict(e, count=0, parts=[], addresses=[])
+            out.append(first)
+        first["count"] += e.get("count") or 1
+        for name, own in (("parts", "part"), ("addresses", "address")):
+            for x in e.get(name) or ([e[own]] if e.get(own) else []):
+                if x not in first[name]:
+                    first[name].append(x)
+    return out
+
+
 def _logged(e):
     """A line of the control node's log: who did what there."""
     a = e.get("what") or ""
     if a == "netboot" and e.get("netboot") == "cancel":
         a = "netboot-cancel"
     who = str(e.get("person") or "") or person(e.get("user"))       # (whose the controller is; which one: `device`)
-    if e.get("address"):
+    if len(e.get("addresses") or []) > 1:                           # (SSH logins folded: fold)
+        who = "%s (%d addresses)" % (who, len(e["addresses"]))
+    elif e.get("address"):
         who = "%s (%s)" % (who, e["address"]) if who else e["address"]
     what = VERBS.get(a, a)
-    if e.get("part"):
+    if a == "ssh sudo" and e.get("parts"):
+        what += " · %s%s" % (", ".join(e["parts"][:3]), " +%d" % (len(e["parts"]) - 3) if len(e["parts"]) > 3 else "")
+    elif e.get("part"):
         what += " · %s" % e["part"]
+    if a == "ssh login" and (e.get("count") or 1) > 1:
+        what += " · %d times" % e["count"]
     if a in ("erase", "export") and e.get("name"):      # whom: the account's name, nothing more of the person
         what += " · %s" % e["name"]
     # told later than it happened (an unlock while the control node itself was down): in its place by when it happened
@@ -184,7 +218,7 @@ def _job(j):
 def merge(own=None, jobs=(), log=()):
     """One list, newest first: a task and its log line are one entry, and so are the control node's
     apply and the machine's own record of it (who from the one, what exactly from the other)."""
-    items = _one_per_job(log)
+    items = _one_per_job(fold(log))
     for j in (_job(x) for x in jobs or []):
         twin = next((i for i in items if i.get("job") == j["job"] and j["job"]), None) or \
             next((i for i in items if i.get("action") == j["action"] and not i["job"] and i["hosts"] == j["hosts"]

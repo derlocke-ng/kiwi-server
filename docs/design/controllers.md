@@ -218,23 +218,35 @@ everybody, and the logins and sudo runs stayed in each machine's journal.
 
 - **The machine tells.** Its agent (agent 6, `machineagent.py`, `logins`) reads the journal from a cursor it moves
   only when the control node took the report: `kiwi-login in TIME USER ADDRESS METHOD FINGERPRINT|- [ID]` and
-  `kiwi-login sudo TIME PROGRAM USER ADDRESS METHOD FINGERPRINT|- [ID]`. It asks for `_UID=0` (sshd's monitor, sudo
-  and logind write as root; any user writes entries that call themselves sshd) and for `-o json`, one object a
-  line, so no text becomes a record or a cursor of its own. Only the machine's admin (`ADMIN` in the agent's conf)
-  and root count; at most 100 lines a report, and the next report goes on after the last entry read. A sudo run is
-  found through its login's session, a program once per session, only at a terminal. Root logins with a forced
-  command are left out.
-- **The certificate names.** Every network has an SSH CA from its first run (`setup.make`).
+  `kiwi-login sudo TIME PROGRAM USER ADDRESS METHOD FINGERPRINT|- [ID]`. sshd's and logind's lines count only with
+  `_UID` 0 (any user writes entries that call themselves sshd). sudo writes with the user id of who called it (on a
+  real machine never root's): its line belongs to a login through `_SYSTEMD_SESSION`, which journald sets from the
+  process's cgroup. `-o json`, one object a line, so no text becomes a record or a cursor of its own; only a whole
+  line counts (journalctl is stopped after 15 seconds). Only the machine's admin (`ADMIN` in the agent's conf) and
+  root count; at most 100 lines a report, and the next report goes on after the last entry read. A program once
+  per session, only at a terminal. Root logins with a forced command are left out. A cursor journalctl refuses is
+  dropped: the agent begins from when it was written and says `kiwi-login lost TIME` until a report is taken. The
+  test runs the agent against the real journalctl on a journal file made with systemd-journal-remote.
+- **The certificate names.** Every network has an SSH CA from its first run (`setup.make`; `setup.trust` writes its
+  `@cert-authority` line into the network's known_hosts), and nothing makes one later: Create…, `sshca init` and
+  `POST /api/sshca` are gone.
   `sshca.own_certificate` signs the network's SSH key with it for one day, in RAM, with the identity
   `kiwi:CONTROLLER/ACCOUNT` (`kiwi:control` on the control node). Every ssh of a command carries it
   (`cli.ssh_configure`), and `kiwi-server ssh` gives a person's own shell the same.
-- **The control node writes** (`sshlogins.py`, `Control.ssh_logins`, with a report that is taken): `ssh login` and
-  `ssh sudo` with the machine, the address, `how`, the key's fingerprint and the identity. Who, the first that
-  fits: the certificate's controller with its person (the account in the identity counts only where the controller
-  is shared; the audit log's own names, `admin` or `scim`, are no controller's); the name of an `admin.ssh_keys`
-  key; for the network's own key the device at that VPN address; the network's SSH key; any other key; a password.
-  A controller that is none any more is named as its certificate says, with no person. The same login (the key
-  counts) once an hour, 60 entries per machine and hour, then `ssh logins left out` once.
+- **The control node writes** (`sshlogins.py`, `Control.ssh_logins`): `ssh login` and `ssh sudo` with the machine, the
+  address, `how`, the key's fingerprint and the identity. Before a report is left out as too soon: that one is
+  answered as taken too, and the agent moves its cursor. A line is written whatever its shape (an address with a
+  zone as sshd names a neighbour, `fe80::…%enp1s0`; other characters as `?`). Who, the first that fits: the
+  certificate's controller with its person (the account in the identity counts only where the controller is shared;
+  the audit log's own names, `admin` or `scim`, are no controller's); the name of an `admin.ssh_keys` key, unless
+  it is the audit log's own, an account's, a controller's or a device's; for the network's own key the device at
+  that VPN address; the network's SSH key; any other key; a password. A controller that is none any more is named
+  as its certificate says, with no person. The same login (the key counts) once an hour by the logins' own times,
+  60 entries per machine and hour by the control node's clock, then `ssh logins left out` once.
+- **What is shown** (`timeline.fold`): one row per person, machine and hour for the logins, one for the sudo runs,
+  with a count. `Control.audit_tail(n, ssh="beside")` does not count these lines, so a list for people (the Audit
+  log, a machine's History, `/api/activity`) loses no other entry to them; the looks for something else (`odd`,
+  the last logins) read without them. The log keeps every entry.
 - **Left out**: `kiwi:control`, the network's key without a certificate from the control node's own addresses (a
   machine that does not trust the SSH CA yet), and other users than the machine's admin and root.
 - **Limits.** An entry is the machine's word. The SSH CA is every controller's: the name is what kiwi-server says of

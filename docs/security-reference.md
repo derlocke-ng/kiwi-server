@@ -474,20 +474,27 @@ key logged in. The network therefore records SSH logins centrally:
 
 - Each machine's agent reads its journal once a minute and tells the control node who
   logged in by SSH since its last report, and which programs they ran with `sudo` at a
-  terminal. It reads only entries that processes of `root` wrote (sshd, sudo, logind),
-  and only logins of the machine's admin user and `root`. Logins with a forced command
-  (backups, standbys) are left out.
+  terminal. A login counts only when a process of `root` wrote it (sshd, logind), and
+  only for the machine's admin user and `root`. A `sudo` run counts by the session of
+  the login it belongs to. Logins with a forced command (backups, standbys) are left
+  out.
 - The control node writes them into its audit log as *Logged in by SSH* and *Ran with
   sudo*, with the machine, the address the login came from, and who it was. The same
-  login is one entry per hour, and one machine writes at most 60 entries per hour; then
-  one entry says that more came.
+  login is one entry per hour, by the time of the login: a machine that could not report
+  for a while brings what happened meanwhile. One machine writes at most 60 entries per
+  hour; then one entry says that more came (*SSH logins left out*). The same entry says
+  when a machine's agent lost its place in the journal and logins may be missing.
+- The *Audit log* page shows one row per person, machine and hour: *Logged in by SSH ·
+  4 times*, and the programs of that hour in one *Ran with sudo* row. The log itself
+  keeps every entry, and these rows take no place from other entries.
 - **Who it was.** Every network has an SSH CA from its first run. kiwi-server logs in with
   a certificate that is valid for one day and names the controller and the account logged
   in at that computer. The audit log then shows the controller's person (Controllers,
   *Person…*), with the controller behind the ⓘ. Without a certificate it names the SSH
-  key from `admin.ssh_keys` by its name. For the network's own key it names the device
-  with that address on the VPN, else *network SSH key*. Any other login is *SSH key* or
-  *password*.
+  key from `admin.ssh_keys` by its name (the last words of its line), unless that is the
+  name of a controller, a device or an account: then it is *SSH key*. For the network's
+  own key it names the device with that address on the VPN, else *network SSH key*. Any
+  other login is *SSH key* or *password*.
 - `kiwi-server ssh <fleet> <machine>` opens a shell with that certificate, so your own
   logins are named too. Plain `ssh` with the network's key is named by the VPN device it
   comes from, when the machine sees that address.

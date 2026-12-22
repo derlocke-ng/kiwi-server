@@ -142,6 +142,43 @@ class WordsTest(unittest.TestCase):
         self.assertEqual((got["what"], got["who"], got["time"]), ("Logged in by SSH", "network SSH key (10.8.0.5)", "2026-12-22T10:00:00+0100"))
 
 
+class FoldTest(unittest.TestCase):
+    """What a list for people shows of the SSH logins (timeline.fold): the audit log keeps every entry."""
+
+    def said(self, hour, minute, what="ssh login", user="carlas-pc", person="carla", host="fig", **more):
+        return dict({"time": "2026-12-22T%02d:%02d:00+0100" % (hour, minute), "user": user, "person": person, "what": what,
+                     "hosts": [host], "address": "10.8.0.5", "how": "certificate", "as": "core"}, **more)
+
+    def test_one_row_per_person_machine_and_hour(self):
+        """The second review: one machine at its 60 entries an hour filled the Activity page's 200 lines in 3.3 hours."""
+        log = [self.said(11, 5),                                                # the newest first, as the tail gives it
+               {"time": "2026-12-22T10:59:00+0100", "user": "admin", "what": "login", "address": "10.8.0.9"},
+               self.said(10, 50, what="ssh sudo", part="vi"),
+               self.said(10, 40, address="192.168.2.7"),
+               self.said(10, 31, what="ssh sudo", part="systemctl"), self.said(10, 30),
+               self.said(10, 20, host="olive"), self.said(10, 10, user="office-pc", person="bert"),
+               self.said(10, 9, **{"as": "root", "part": "as root"}), self.said(10, 8, what="ssh sudo", part="systemctl"),
+               self.said(10, 7, what="ssh sudo", part="bash"), self.said(10, 6, what="ssh sudo", part="less"),
+               {"time": "2026-12-22T10:05:00+0100", "user": "control", "what": "ssh logins left out", "hosts": ["fig"],
+                "part": "more than 60 in an hour: the rest is in its journal"}]
+        got = timeline.fold(log)
+        self.assertEqual([(e["what"], e.get("person") or e["user"], e.get("hosts"), e["time"][11:16], e.get("count")) for e in got],
+                         [("ssh login", "carla", ["fig"], "11:05", 1), ("login", "admin", None, "10:59", None),
+                          ("ssh sudo", "carla", ["fig"], "10:50", 5), ("ssh login", "carla", ["fig"], "10:40", 2),
+                          ("ssh login", "carla", ["olive"], "10:20", 1), ("ssh login", "bert", ["fig"], "10:10", 1),
+                          ("ssh login", "carla", ["fig"], "10:09", 1), ("ssh logins left out", "control", ["fig"], "10:05", None)])
+        self.assertEqual(len(log), 13)                                          # (the log's own entries are not changed)
+        self.assertNotIn("count", log[0])
+        self.assertEqual(timeline.fold(got), got)                               # folded once more: the same
+        rows = {(r["what"], r["who"], r["time"][11:16]) for r in timeline.merge([], [], log) if r["action"].startswith("ssh")}
+        self.assertEqual(rows, {("Logged in by SSH", "carla (10.8.0.5)", "11:05"),
+                                ("Ran with sudo · vi, systemctl, bash +1", "carla (10.8.0.5)", "10:50"),
+                                ("Logged in by SSH · 2 times", "carla (2 addresses)", "10:40"),
+                                ("Logged in by SSH", "carla (10.8.0.5)", "10:20"), ("Logged in by SSH", "bert (10.8.0.5)", "10:10"),
+                                ("Logged in by SSH · as root", "carla (10.8.0.5)", "10:09"),
+                                ("SSH logins left out · more than 60 in an hour: the rest is in its journal", "control", "10:05")})
+
+
 def entry(n, comm, message, at=1797950000, uid=0, **more):
     """One line of `journalctl -o json`. `uid`: whose process wrote it, as journald itself says (_UID): sshd's monitor
     and logind are root's, sudo writes with the user id of who called it."""
@@ -697,6 +734,37 @@ class ControlTest(WebBase):
         self.assertEqual([(e["user"], e["what"], e["hosts"], e["part"]) for e in self.said()],
                          [("control", "ssh logins left out", ["fig"], "it lost its place in its journal: some may be missing")])
         self.assertEqual(timeline._logged(self.said()[0])["what"], "SSH logins left out · it lost its place in its journal: some may be missing")
+
+    def test_ssh_logins_push_nothing_out_of_a_list_for_people(self):
+        """The second review: 60 entries an hour from one machine, and the Activity page's 200 lines held nothing else
+        after 3.3 hours; the look for what is odd (1000 lines for a day) went 16 hours back."""
+        self.c.audit("admin", "changed the control password")
+        self.c.audit("control", "restarted unasked", hosts=["fig"])
+        at = int(time.time()) - 5
+        for n in range(sshlogins.MOST_AN_HOUR + 5):
+            self.tell(login(ident="kiwi:carlas-pc/carla", address="10.8.1.%d" % (n + 1), at=at))
+        self.c.audit("account:anna", "login")
+        # every entry is in the log
+        whats = [e["what"] for e in self.said()]
+        self.assertEqual((whats.count("ssh login"), whats.count("ssh logins left out")), (sshlogins.MOST_AN_HOUR, 1))
+        # a list for people: the newest three lines that are no SSH logins, and the SSH logins between them come along
+        got = self.c.audit_tail(3, ssh="beside")
+        self.assertEqual([e["what"] for e in got if not e["what"].startswith("ssh")], ["login", "restarted unasked", "changed the control password"])
+        self.assertEqual(len(got), 3 + sshlogins.MOST_AN_HOUR + 1)
+        rows = timeline.merge([], [], got)
+        self.assertEqual(sorted(r["what"] for r in rows if r["action"].startswith("ssh")),
+                         ["Logged in by SSH · %d times" % sshlogins.MOST_AN_HOUR, "SSH logins left out · more than 60 in an hour: the rest is in its journal"])
+        self.assertEqual(len(rows), 5)
+        # a look for something else: without them
+        self.assertEqual([e["what"] for e in self.c.audit_tail(3, ssh=False)], ["login", "restarted unasked", "changed the control password"])
+        self.assertEqual([e["what"] for e in self.c.audit_tail(2)], ["login", "ssh logins left out"])        # (as before: every line)
+        others = [e for e in self.said()[::-1] if not e["what"].startswith("ssh")]
+        with mock.patch.object(type(self.c), "audit_tail", lambda s, n=50, ssh=True: [] if ssh else others):
+            self.assertEqual({x["text"] for x in self.c.odd()}, {"fig restarted, and nobody had asked for it", "The control page's password was changed"})
+        # and the page's Audit log shows the logins as one row
+        body = self.ask("/activity")[1]
+        self.assertIn("Logged in by SSH · %d times" % sshlogins.MOST_AN_HOUR, body)
+        self.assertEqual(body.count("Logged in by SSH"), 1)
 
     def test_the_keys_the_machines_let_in(self):
         """Control._ssh_keys: the network's own SSH key and the ones somebody put into the settings, by fingerprint."""

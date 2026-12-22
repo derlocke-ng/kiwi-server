@@ -617,7 +617,7 @@ class TestTheControlNodeHears(Base):
 
 
     def test_the_masters_pieces_say_it(self):
-        """The master's VPN server gets what each linked network is told (kiwi-modules' vpn-server 1.9.0)."""
+        """The master's VPN server gets what each linked network is told (kiwi-modules' vpn-server 1.11.0)."""
         from kiwiserver import cli
         import argparse
         fleet, roles, ms = cli.load(argparse.Namespace(fleet=self.f.path, roles_dir=None))

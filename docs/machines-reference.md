@@ -163,7 +163,9 @@ machines).
 `updates.days: []` means any day; `updates.enabled: false` turns all of it
 off. Every apply brings a changed window to the machine: its reboot timer (or
 Zincati's settings) and the script that reboots it are written anew, and the
-timer is off while updates are. An older machine gets the current reboot rules
+timer is off while updates are. A window moved to an earlier day of the week
+does not reboot the machine when the change arrives: its next reboot is in the
+next window. An older machine gets the current reboot rules
 below on its next apply.
 
 **The apps' images** are updated once a week by a timer of their own
@@ -714,7 +716,8 @@ with that CA certificate; polkit asks for the password of the desktop's user. A 
 once, within a day. kiwi-server need not be on the desktop. A new code: the desktop's page, its
 menu, *Enrolment code*.
 
-**Or from a controller:**
+**Or from a controller** that is joined to the control node (`install` and `invite` get the enrolment there;
+elsewhere they say that it has to join first):
 
 ```bash
 kiwi-server client add fleet.yaml desk --vpn
@@ -725,8 +728,8 @@ kiwi-server client install fleet.yaml desk --here
 `--vpn` puts it on the VPN (`--group` its group; `--tunnel full` or `--tunnel split`: everything
 through the VPN, or only the network; see [The tunnel](#the-tunnel)). With a control node, `client add` adds it there and
 prints its enrolment code, once (`--porcelain`: as JSON). `client invite --code` prints the enrolment code
-instead of the command. `install --here` puts the machine agent on the computer you run it on
-(`sudo` asks for your password); `--ssh USER@ADDRESS` puts it on another one.
+instead of the command. `install --here` enrols the computer you run it on and puts the machine
+agent on it (`sudo` asks for your password); `--ssh USER@ADDRESS` does it on another one.
 `client invite fleet.yaml NAME` prints the one-time enrolment command, as the control page shows
 it. `client list` shows the desktops with their last report. `client remove` takes a desktop out
 of the fleet file and off the VPN.
@@ -887,7 +890,7 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
   has an unreachable route for all of IPv6 while it is up, so no IPv6 traffic leaves the desktop
   beside the tunnel (machine agent 42 or later).
 - With [kiwi-killswitch](https://github.com/derlocke-ng/kiwi-killswitch) on the desktop (0.4.5
-  or later), the kill switch decides what goes through the VPN:
+  or later; 0.5.0 on a managed desktop), the kill switch decides what goes through the VPN:
   full tunnel (`full`: everything; the Internet only through the VPN, or through one of the
   network's gateway nodes on a LAN that the machine agent checked), split tunnel (`network`:
   only the network; the Internet the desktop's own way), or off (`off`). In both tunnel modes
@@ -905,8 +908,7 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
   they install it: `kiwi install kiwi-killswitch`.
 - On a managed desktop the kill switch's settings app and its switch in GNOME's Quick Settings are
   installed once for everybody, under `/usr/local`, and stay at the version of its service. The
-  agent asks for that with the file `/etc/kiwi-killswitch/gui-for-all`; kiwi-killswitch 0.5.0 or
-  later acts on it. The switch is on for everybody, except for a person who has turned GNOME extensions
+  agent asks for that with the file `/etc/kiwi-killswitch/gui-for-all`. The switch is on for everybody, except for a person who has turned GNOME extensions
   on or off before: they turn it on themselves. Machine agent 45 or later.
 - *Auto-connect* is on unless you turn it off: see below.
 - On a managed desktop it stops and masks Tailscale's service (`tailscaled.service`), which
@@ -1003,8 +1005,8 @@ agent 44 this service did not run with Auto-connect off.
 - **The kill switch's file.** The agent writes `/etc/kiwi-killswitch/network.json` in version 2
   (kiwi-killswitch's
   [A network with several masters](https://github.com/derlocke-ng/kiwi-killswitch/blob/main/docs/network-masters.md)),
-  which names every master. Machine agent 41 or later needs kiwi-killswitch 0.4.5 or later, and
-  reads the version from the kill switch's status (`version`). With an older one the agent
+  which names every master. Machine agent 41 or later needs kiwi-killswitch 0.4.5 or later (on a
+  managed desktop 0.5.0, from machine agent 45 on), and reads the version from the kill switch's status (`version`). With an older one the agent
   writes the same file, says so in its journal and on the desktop's page (*Kill switch*: too
   old), and treats no LAN as the network's own. The kill switch keeps the mode a person picked
   for as long as the file exists, so the agent replaces the file and never removes it while the

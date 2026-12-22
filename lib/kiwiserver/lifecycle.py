@@ -27,17 +27,18 @@ def _ago(seconds):
 
 
 def story(name, applied_at, media_at, answers, waits_at=None, encrypted=False, now=None):
-    """{stage, text} for a machine whose media are newer than its last apply, else None.
-    `answers`: the look reached its system. `waits_at`: where its boot system answers."""
+    """{stage, text, title, line} for a machine whose media are newer than its last apply, else None: the sentence, and
+    its two short texts for the places. `answers`: the look reached its system. `waits_at`: where its boot system answers."""
     now = now or time.time()
     if not media_at or (applied_at and applied_at >= media_at):
         return None
-    made = "Its install media were made %s ago" % _ago(now - media_at)
+    ago = _ago(now - media_at)
+    made, line = "Its install media were made %s ago" % ago, "Install media made %s ago" % ago
     again = " (it was set up before: this is a reinstall)" if applied_at else ""
     if answers:
-        return {"stage": "installed", "text": "%s%s. It runs from them and is not set up yet: Apply it." % (made, again)}
+        return {"stage": "installed", "title": "Not set up yet", "line": "It is installed: apply it", "text": "%s%s. It runs from them and is not set up yet: Apply it." % (made, again)}
     if waits_at:
-        return {"stage": "waits", "text": "%s%s. Its first start waits at %s for its LUKS password." % (made, again, waits_at)}
+        return {"stage": "waits", "title": "Waits for unlock", "line": "First start after its install", "text": "%s%s. Its first start waits at %s for its LUKS password." % (made, again, waits_at)}
     wait = ("it is being installed, or it waits at boot for its LUKS password" if encrypted
             else "it is being installed, or has not started from them yet")
-    return {"stage": "installing", "text": "%s%s and it has been unreachable since: %s." % (made, again, wait)}
+    return {"stage": "installing", "title": "Being installed", "line": line, "text": "%s%s and it has been unreachable since: %s." % (made, again, wait)}

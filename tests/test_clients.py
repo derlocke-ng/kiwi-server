@@ -13,6 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
+import desktop_keys  # noqa: E402
 from kiwiserver import clientagent, machineagent  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
@@ -52,6 +53,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.w = w
         w("agent/conf", "URL=https://control.test\nNAME=desk\n")
         w("agent/key", KEY, 0o600)
+        w("agent/sign.pem", desktop_keys.pair()[0], 0o600)
         w("agent/salt", "s\n")
         w("agent/ca.pem", "")
         w("agent/facts.sh", "echo os Test\n")
@@ -227,32 +229,32 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.w("profile", newer.decode())
         self.w("profile.sign", clientagent.profile_signature(KEY, "desk", newer))
         self.answer("profile " + hashlib.sha256(newer).hexdigest())
-        installer = "cat > %s/run/installed-with-key\n" % self.t
+        installer = "echo \"installed $(cat)\" > %s/run/installed\n" % self.t
         self.w("agent.new", installer)
         self.w("agent.sign", clientagent.agent_signature(KEY, "desk", installer.encode()))
         curl = self.read("bin/curl").replace("case $u in */api/client/profile)",
                                               'case $u in */api/client/agent) cp %(t)s/agent.new "$o"; printf "X-Kiwi-Sign: %%s\\r\\n" "$(cat %(t)s/agent.sign)" > "$h"; printf 200 ;;\n  */api/client/profile)' % {"t": self.t})
         self.w("bin/curl", curl, 0o755)
         self.run_agent()
-        self.assertEqual(self.read("run/installed-with-key"), KEY)          # the installer ran, the key on its stdin
+        self.assertEqual(self.read("run/installed"), "installed \n")         # the installer ran, and brings no key: it has its own
         self.assertIn("its agent is version %d now" % (clientagent.VERSION + 1), self.read("logged"))
         self.assertFalse(os.path.exists(os.path.join(self.t, "state", "profile.sum")))   # the new one applies it once more
         # a fetch that failed is asked for again with the next report, though the profile stays the same
         self.w("state/profile.sum", hashlib.sha256(newer).hexdigest() + "\n")
         self.w("agent.sign", "not-its-signature")
-        os.remove(os.path.join(self.t, "run", "installed-with-key"))
+        os.remove(os.path.join(self.t, "run", "installed"))
         self.run_agent()
-        self.assertFalse(os.path.exists(os.path.join(self.t, "run", "installed-with-key")))
+        self.assertFalse(os.path.exists(os.path.join(self.t, "run", "installed")))
         self.w("agent.sign", clientagent.agent_signature(KEY, "desk", installer.encode()))
         self.run_agent()
-        self.assertEqual(self.read("run/installed-with-key"), KEY)
+        self.assertEqual(self.read("run/installed"), "installed \n")
         # one not signed by the control node is left
-        os.remove(os.path.join(self.t, "run", "installed-with-key"))
+        os.remove(os.path.join(self.t, "run", "installed"))
         if os.path.exists(os.path.join(self.t, "state", "profile.sum")):
             os.remove(os.path.join(self.t, "state", "profile.sum"))
         self.w("agent.sign", clientagent.agent_signature("other", "desk", installer.encode()))
         self.run_agent()
-        self.assertFalse(os.path.exists(os.path.join(self.t, "run", "installed-with-key")))
+        self.assertFalse(os.path.exists(os.path.join(self.t, "run", "installed")))
         self.assertIn("its new agent is not signed by the control node", self.read("logged"))
 
     def test_a_named_master_is_asked_for_before_the_connection_is_made(self):
@@ -394,6 +396,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
 
     def with_disk_password(self, key):
         import hashlib
+        self.w("agent/facts.sh", 'echo os Test\n[ -s %(t)s/state/disk.sum ] && echo "disk $(cut -c1-16 %(t)s/state/disk.sum)"\n' % {"t": self.t})
         body = self.profile.decode().replace("ca ", "disk_password %s\nca " % key, 1).encode()
         self.w("profile", body.decode())
         self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
@@ -401,7 +404,8 @@ class TestClientProfileAndOrders(unittest.TestCase):
 
     def test_a_new_luks_password_is_given_to_the_disk_with_the_one_it_has(self):
         """New LUKS password, or a desktop under a removed one's name (17 Dec 2026): the agent adds the new one with the one
-        its disk has, checks it, and takes the old one off; its Clevis key stays. Its report says which one it has."""
+        its disk has, checks it, and takes the old one off once a report that names the new one was taken; its Clevis key
+        stays."""
         self.clevis_stub()
         self.cryptsetup_stub("old-password-23", "clevis-key")
         self.w("state/disk.key", "old-password-23")
@@ -973,6 +977,7 @@ class TestClientAgent(unittest.TestCase):
             os.chmod(os.path.join(self.t, p), mode)
         w("agent/conf", "URL=https://control.test\nNAME=pentest-1\n")
         w("agent/key", KEY, 0o600)
+        w("agent/sign.pem", desktop_keys.pair()[0], 0o600)
         w("agent/salt", "the-salt\n")
         w("agent/ca.pem", "")
         w("agent/facts.sh", clientagent.FACTS % {"version": clientagent.VERSION})
@@ -1025,9 +1030,15 @@ class TestClientAgent(unittest.TestCase):
     def test_it_reports_signed_with_its_own_key(self):
         head, body = self.run_agent()
         self.assertEqual(head["X-Kiwi-Client"], "pentest-1")
-        self.assertIsNone(clientagent.check(KEY, "pentest-1", head["X-Kiwi-Time"], head["X-Kiwi-Sign"], body))
-        self.assertEqual(clientagent.check("another key", "pentest-1", head["X-Kiwi-Time"], head["X-Kiwi-Sign"], body),
-                         "the signature is not this client's")
+        public, held = desktop_keys.pair()[1], clientagent.held_sum(KEY)
+
+        def check(public=public, what="report", name="pentest-1", held=held, body=body):
+            return clientagent.check(public, what, name, head["X-Kiwi-Time"], held, head["X-Kiwi-Sign"], body)
+        self.assertEqual(head["X-Kiwi-Answers"], held)
+        self.assertIsNone(check())
+        for other in ({"public": desktop_keys.pair("other")[1]}, {"public": ""}, {"what": "profile"}, {"name": "pentest-2"},
+                      {"held": "0" * 16}, {"body": body + b"x"}, {"body": None}):
+            self.assertEqual(check(**other), "the signature is not this client's", other)
         with open(os.path.join(self.t, "run", "logged")) as f:
             self.assertIn("report to https://control.test: 200", f.read())    # said once, when it changes
         facts = clientagent.parse(body.decode())
@@ -1059,14 +1070,26 @@ class TestClientAgent(unittest.TestCase):
         self.assertIsNone(said(exit="none\n"))                          # only the network through the VPN: no master carries it
         self.assertEqual(clientagent.parse("exit c\nexit a\n").get("exit"), "a")      # nothing else is taken
 
-    def test_a_clients_report_never_passes_for_a_machines(self):
-        """The same key, the same body: a client's signature is not a machine's, nor the other way round."""
-        when, body = str(int(time.time())), b"facts\n"
-        machine = machineagent.signature(KEY, "pentest-1", when, "", body)
-        self.assertNotEqual(machine, clientagent.signature(KEY, "pentest-1", when, body))
-        self.assertEqual(clientagent.check(KEY, "pentest-1", when, machine, body), "the signature is not this client's")
-        self.assertIn("apart", clientagent.check(KEY, "pentest-1", str(int(time.time()) - 3600),
-                                                 clientagent.signature(KEY, "pentest-1", str(int(time.time()) - 3600), body), body))
+    def test_a_request_is_checked_before_its_signature_is(self):
+        when, body = int(time.time()), b"facts\n"
+        public, pem = desktop_keys.pair()[1], os.path.join(self.t, "agent", "sign.pem")
+
+        def check(when, body, sign=None):
+            sign = sign or desktop_keys.headers(pem, "report", "pentest-1", when, KEY, body)["X-Kiwi-Sign"]
+            return clientagent.check(public, "report", "pentest-1", when, clientagent.held_sum(KEY), sign, body)
+        self.assertIsNone(check(when, body))
+        self.assertIn("apart", check(when - 3600, body))
+        self.assertEqual(check(when, b"x" * (clientagent.LIMIT + 1)), "too big")
+        for bad in ("0" * 64, "not base64 at all", machineagent.signature(KEY, "pentest-1", when, "", body)):
+            self.assertEqual(check(when, body, bad), "the signature is not this client's")
+
+    def test_only_a_p256_public_key_is_a_signing_key(self):
+        import base64
+        public = desktop_keys.pair()[1]
+        self.assertEqual(clientagent.public_key(public.encode() + b"\n"), public)
+        other = base64.b64encode(desktop_keys.openssl("pkey", "-pubout", "-outform", "DER", data=desktop_keys.openssl("genpkey", "-algorithm", "ed25519")))
+        for text in ("", "hello", public[:-8], public + public, other, base64.b64encode(b"\0" * 91), b"\xff\xfe"):
+            self.assertIsNone(clientagent.public_key(text), text)
 
     def test_the_box_is_a_salted_sum_of_the_boards_id(self):
         """The same board gives the same sum in this network and another in the next: the sum alone
@@ -1087,7 +1110,7 @@ class TestClientAgent(unittest.TestCase):
         self.assertIn('URL=https://control.papaya.home\nNAME=pentest-1\nAT=""\n', s)            # (no control node here)
         self.assertIn(clientagent.salt(f), s)
         self.assertIn("-----END CERTIFICATE-----\nKIWI_EOF", s)
-        self.assertNotIn(clientagent.key(f, "pentest-1"), s)           # the key comes on stdin
+        self.assertNotIn(clientagent.answers_key(f, "pentest-1"), s)   # what an enrolment brings comes on stdin
         self.assertIn("key=$(cat)", s)
         for text in (s, clientagent.SCRIPT % {"dir": "/etc/kiwi-client", "version": 1, "cil": clientagent.CIL}, clientagent.FACTS % {"version": 1}):
             r = subprocess.run(["bash", "-n"], input=text, capture_output=True, text=True)
@@ -1097,8 +1120,8 @@ class TestClientAgent(unittest.TestCase):
 
     def test_the_join_script_carries_the_key_and_the_command_the_ca(self):
         f = FakeFleet({"kali": {}})
-        s = clientagent.join_script(f, "kali", "https://control.papaya.home", "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----")
-        self.assertIn("key='%s'\n" % clientagent.key(f, "kali"), s)
+        s = clientagent.join_script(f, "kali", "https://control.papaya.home", "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----", "0ne")
+        self.assertIn("key='0ne %s'\n" % clientagent.answers_key(f, "kali"), s)
         self.assertNotIn("key=$(cat)", s)
         self.assertEqual(subprocess.run(["bash", "-n"], input=s, text=True, capture_output=True).returncode, 0)
         c = clientagent.join_command("https://control.papaya.home", "abc_DEF-123", "QUJD")

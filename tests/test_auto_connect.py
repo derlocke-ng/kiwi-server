@@ -15,10 +15,11 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
+import desktop_keys  # noqa: E402
 from kiwiserver import clientagent, machtable, ui  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
-KEY = "a-client-key-of-the-test"
+KEY = "clientdeskkey" + "x" * 19        # what the network below makes for it (Fleet.derive_secret): its profile names it
 CA = "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n"
 CONF_A = ("[Interface]\nPrivateKey = x\nAddress = 10.10.0.40/24\nDNS = 10.10.0.1\n[Peer]\nPublicKey = y\nPresharedKey = z\n"
           "AllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\nEndpoint = 203.0.113.10:51820\n")
@@ -545,6 +546,7 @@ class Harness(unittest.TestCase):
             os.makedirs(os.path.join(self.t, d))
         self.w("agent/conf", "URL=https://control.home\nNAME=desk\n")
         self.w("agent/key", KEY, 0o600)
+        self.w("agent/sign.pem", desktop_keys.pair()[0], 0o600)
         self.w("agent/salt", "s\n")
         self.w("agent/ca.pem", CA)
         self.w("agent/facts.sh", "echo os Test\n")
@@ -727,7 +729,7 @@ class TestTheAgent(Harness):
         and in each report, and takes no LAN as checked."""
         old = "it needs %s or later" % clientagent.KS_NEEDS
         self.assertIn("KS_NEEDS=%s " % clientagent.KS_NEEDS, clientagent.SCRIPT)   # (the one place in the script that names it)
-        self.assertIn("kiwi-killswitch here is too old for the network's policy: it needs $KS_NEEDS or later.", clientagent.SCRIPT)
+        self.assertIn("kiwi-killswitch here is too old for the network's policy: it needs $(ks_needs) or later.", clientagent.SCRIPT)
         self.assertNotIn("kiwi.manifest", clientagent.SCRIPT)                   # (not read where kiwi installed it any more)
         self.w("ks-status", FULL.replace("version = 0.4.5\n", ""))              # before 0.4.5: no `version`
         self.apply()
@@ -1977,6 +1979,7 @@ class TestAManagedDesktopsKillSwitch(Harness):
         self.apply()
         os.remove(os.path.join(self.t, "bin", "kiwi-killswitchd"))
         self.w("state/kind", "managed\n")
+        self.w("ks-status", FULL.replace("0.4.5", clientagent.KS_MANAGED))
 
     def install(self):
         """`kiwi-client-agent ks-install`, by root (as the report's job starts it): its exit status."""
@@ -2038,7 +2041,7 @@ class TestAManagedDesktopsKillSwitch(Harness):
         self.assertEqual([x for x in os.listdir(os.path.join(self.t, "state")) if x.startswith("kiwi-updater.")], [])     # its copy is gone
         logged = self.read("logged")
         self.assertIn("kiwi (kiwi-updater) is installed for root, with root's own update timer", logged)
-        self.assertIn("kiwi-killswitch 0.4.5 is on this computer, from its signed release (kiwi install)", logged)
+        self.assertIn("kiwi-killswitch 0.5.0 is on this computer, from its signed release (kiwi install)", logged)
         # once more: kiwi is there, a key root pinned is left as it is, and the kill switch is only updated
         self.w("sys/kiwi-updater/signers/kiwi-killswitch", "another key\n")
         self.w("git", "")
@@ -2126,19 +2129,27 @@ class TestAManagedDesktopsKillSwitch(Harness):
         self.assertEqual((self.there(shell), os.path.exists(mark)), (False, False))
 
     def test_one_that_stays_too_old_says_so(self):
-        """Its newest release is older than this agent needs (0.4.4 while 0.4.5 was not out, 22 Dec 2026)."""
+        """Its newest release is older than this agent needs on a managed desktop (clientagent.KS_MANAGED), where a person's own
+        desktop takes it (KS_NEEDS)."""
         self.w("bin/kiwi-killswitchd", "#!/bin/bash\nexit 0\n", 0o755)
-        self.w("ks-status", FULL.replace("0.4.5", "0.4.4"))
-        self.w("state/ks.old", "")                                              # (as its look marks it)
+        self.w("ks-status", FULL.replace("0.4.5", "0.4.6"))
+        os.remove(os.path.join(self.t, "state", "kind"))
+        self.look(1000)
+        self.assertFalse(self.there("state/ks.old"))                            # a person's own: new enough
+        self.w("state/kind", "managed\n")
+        self.look(1015)
+        self.assertTrue(self.there("state/ks.old"))
+        self.assertIn("it needs 0.5.0 or later", self.read("logged"))
         r = self.install()
         self.assertEqual(r.returncode, 1)
         self.assertEqual(self.read("kiwi-ran"), "kiwi update --system --signed-only kiwi-killswitch\n")
-        self.assertEqual(self.said(), "old: its newest release, 0.4.4, is older than %s" % clientagent.KS_NEEDS)
-        words = clientagent.killswitch_words({"facts": {"killswitch": self.said()}})
-        self.assertEqual((words[0], words[1]), ("Kill switch too old: its newest release, 0.4.4, is older than 0.4.5", "warn"))
+        self.assertEqual(self.said(), "old: its newest release, 0.4.6, is older than %s" % clientagent.KS_MANAGED)
+        words = clientagent.killswitch_words({"facts": {"killswitch": self.said()}, "kind": "managed"})
+        self.assertEqual((words[0], words[1]), ("Kill switch too old: its newest release, 0.4.6, is older than 0.5.0", "warn"))
+        self.assertIn("needs kiwi-killswitch 0.5.0 or later", words[2])
         self.assertLessEqual(len(words[2]), 140)
-        self.assertIn("KS_NEEDS=%s " % clientagent.KS_NEEDS, clientagent.SCRIPT)
-        self.w("ks-status", FULL)                                               # the next release is out
+        self.assertIn("KS_MANAGED=%s " % clientagent.KS_MANAGED, clientagent.SCRIPT)
+        self.w("ks-status", FULL.replace("0.4.5", "0.5.0"))                     # the next release is out
         self.assertEqual((self.install().returncode, self.there("state/ks.why")), (0, False))
 
 

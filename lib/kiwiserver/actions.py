@@ -205,7 +205,7 @@ ACTIONS = {
         "ring": ("<name>|all [machine...]", "the Tang keys of a Tang server, and every disk bound to it bound again",
                  "--skip --why"),
         "ca": ("", "a new CA beside the old one; both are trusted until --finish",
-               "--key-type --finish --undo --why --tell"),
+               "--key-type --finish --undo --skip --why --tell"),
         "wireguard": ("<master>", "a master's WireGuard key: announced, then --switch, then --finish",
                       "--switch --finish --back --cancel --why --tell"),
         "vpn-key": ("<master>", "the same as wireguard", "--switch --finish --back --cancel --why --tell"),

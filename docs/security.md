@@ -59,6 +59,8 @@ An account's group at the accounts gives its role. Set it under **Accounts**, th
 | Manage controllers, the network password, the secret store; rotate keys | | | yes |
 | See or download a secret: passwords, logins, install media, the network's data | | | yes |
 
+Roles count for phones and computers from the first person you set there. Before that, every phone needs Kiwi v0.1.407 or newer.
+
 The control page shows people only what their role may do. Each time a secret is shown or downloaded, the audit log names
 the person. A phone or computer that manages the network has the role of the person set for it under **Controllers**.
 

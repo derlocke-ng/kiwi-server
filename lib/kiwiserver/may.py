@@ -23,7 +23,9 @@ MAY = (("read", "viewer"),            # see the network: machines, services, dev
 LEAST = dict(MAY)
 
 # the groups of the network's accounts that give a role (the accounts app, Kanidm): the highest one counts
-GROUPS = {"admins": "admin", "operators": "operator", "viewers": "viewer"}
+GROUPS = {"admins": "admin", "operators": "operator"}
+# the most a shared controller has, whoever it names: what it names is its own word (X-Kiwi-Person)
+SHARED_MOST = "operator"
 
 # rules that are no word of MAY:
 OPEN = "open"       # no role is asked: the route checks for itself (a machine's signature, a setup code, an invite, the
@@ -146,7 +148,7 @@ ROUTES.update(_routes(
     "GET:/scim/v2 POST:/scim/v2 PUT:/scim/v2 PATCH:/scim/v2 DELETE:/scim/v2",
     "GET:/scim/v2/{rest:path} POST:/scim/v2/{rest:path} PUT:/scim/v2/{rest:path} PATCH:/scim/v2/{rest:path}",
     "DELETE:/scim/v2/{rest:path}"))
-ROUTES.update(_routes(SELF, "POST:/logout"))
+ROUTES.update(_routes(SELF, "POST:/logout GET:/api/me"))
 ROUTES.update(_routes(WATCH, "GET:/api/watch"))
 ROUTES.update(_routes(
     JOB,

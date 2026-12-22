@@ -67,6 +67,8 @@ class PersonTest(WebBase):
         for name in ("pixel", "lime"):
             self.c.store.add(name, storemod.keygen(self.c.store.pq())[1])
         self.c.note_kind("pixel", "phone")
+        self.c.role_note("anna", "admins", True)
+        self.c.role_note("bert", "operators", True)
 
     def call(self, who, method, path, body=None, logged_in=""):
         headers = {"Authorization": "Bearer " + self.c._controller_token(who), "Content-Type": "application/json"}
@@ -84,28 +86,34 @@ class PersonTest(WebBase):
 
     def test_a_phone_is_annas(self):
         self.c.audit("pixel", "before")
+        self.c.set_person("lime", "anna")                       # (the first one, on the page: tests/test_may.py)
         status, out = self.call("lime", "POST", "/api/controllers/pixel/person", {"person": "anna"})
         self.assertEqual((status, {c["name"]: c.get("person") for c in out["controllers"]}["pixel"]), (200, "anna"))
-        self.assertEqual(self.last(), [("lime", None, "pixel: anna's")])
+        self.assertEqual(self.last(), [("lime", "anna", "pixel: anna's")])
         self.c.audit("pixel", "after")
-        self.assertEqual(self.last(3), [("pixel", "anna", "after"), ("lime", None, "pixel: anna's"), ("pixel", None, "before")])
+        self.assertEqual(self.last(4), [("pixel", "anna", "after"), ("lime", "anna", "pixel: anna's"), ("admin", None, "lime: anna's"),
+                                        ("pixel", None, "before")])
         jid = self.c.start("status", [], user="pixel", wait=True)
         self.assertEqual((self.c.job(jid)["user"], self.c.job(jid)["person"]), ("pixel", "anna"))
         self.assertEqual(next(j for j in self.call("lime", "GET", "/api/jobs")[1]["jobs"] if j["id"] == jid)["person"], "anna")
         # removed: whoever gets the name next is asked anew
         self.c.remove("pixel", "lime")
-        self.assertEqual(self.c.controller_persons(), {})
+        self.assertEqual(self.c.controller_persons(), {"lime": "anna"})
 
     def test_a_shared_computer_says_who_is_logged_in(self):
-        self.assertEqual(self.call("lime", "POST", "/api/controllers/lime/person", {"person": "*"}, "bert")[0], 200)
-        self.assertEqual(self.call("lime", "POST", "/api/controllers/pixel/person", {"person": "anna"}, "bert")[0], 200)
-        self.assertEqual(self.last(), [("lime", "bert", "pixel: anna's")])
-        self.call("lime", "POST", "/api/controllers/pixel/person", {"person": "-"})             # (it says nobody: its own name)
-        self.assertEqual(self.last(), [("lime", None, "pixel: nobody's")])
-        self.call("lime", "POST", "/api/controllers/pixel/person", {"person": "anna"}, 'x"<script>')
-        self.assertEqual(self.last(), [("lime", None, "pixel: anna's")])
-        self.call("pixel", "POST", "/api/controllers/lime/person", {"person": "-"}, "bert")     # (pixel is anna's, whatever it says)
-        self.assertEqual(self.last(), [("pixel", "anna", "lime: nobody's")])
+        """...and is an operator at most by it (tests/test_may.py): what it does there, the audit log names its person for."""
+        has_it = lambda who, said="": self.call(who, "POST", "/api/v1/ack", {"key": "machine:olive"}, said)     # noqa: E731
+        self.c.set_person("lime", "*")
+        self.assertEqual(has_it("lime", "bert")[0], 200)
+        self.assertEqual(self.last(), [("lime", "bert", "has it: olive")])
+        self.assertEqual(has_it("lime", "anna")[0], 200)
+        self.assertEqual(self.last(), [("lime", "anna", "has it: olive")])
+        self.assertEqual(has_it("lime")[0], 403)                                # (it says nobody: no role)
+        self.assertEqual(has_it("lime", 'x"<script>')[0], 403)                  # (no account's name: nobody)
+        self.assertEqual(self.last(), [("lime", "anna", "has it: olive")])
+        self.c.set_person("pixel", "anna")
+        self.assertEqual(has_it("pixel", "bert")[0], 200)                       # (pixel is anna's, whatever it says)
+        self.assertEqual(self.last(), [("pixel", "anna", "has it: olive")])
 
     def test_what_is_refused(self):
         self.assertEqual(self.call("lime", "POST", "/api/controllers/olive/person", {"person": "anna"})[0], 404)

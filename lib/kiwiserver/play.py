@@ -128,9 +128,16 @@ def discover(issuer, ca, opener=None):
 
 
 def finish(conf, client, secret, code, verifier, back, ca, group, opener=None):
-    """The person who signed in, once the accounts gave the code back: the code traded for a
-    token over TLS (the client's secret with it), then the person's name and groups asked for.
-    Only a member of `group` gets a name back."""
+    """The person who signed in (signed_in), when a member of `group`: only such a one gets a name back."""
+    name, groups = signed_in(conf, client, secret, code, verifier, back, ca, opener=opener)
+    if group not in groups:
+        raise KiwiError("%s is not in the account group %s: the people who run the network can add you" % (name, group))
+    return name
+
+
+def signed_in(conf, client, secret, code, verifier, back, ca, opener=None):
+    """(the person who signed in, their groups), once the accounts gave the code back: the code traded for a
+    token over TLS (the client's secret with it), then the person's name and groups asked for."""
     auth = base64.b64encode(("%s:%s" % (urllib.parse.quote(client, safe=""), urllib.parse.quote(secret, safe=""))).encode()).decode()
     form = urllib.parse.urlencode({"grant_type": "authorization_code", "code": code, "redirect_uri": back,
                                    "code_verifier": verifier, "client_id": client}).encode()
@@ -143,9 +150,7 @@ def finish(conf, client, secret, code, verifier, back, ca, group, opener=None):
     groups = {str(g).split("@")[0] for g in me.get("groups") or []}
     if not NAME.match(name):
         raise KiwiError("the accounts named nobody")
-    if group not in groups:
-        raise KiwiError("%s is not in the account group %s: the people who run the network can add you" % (name, group))
-    return name
+    return name, groups
 
 
 def servers(info, status, extra=()):

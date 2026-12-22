@@ -47,9 +47,8 @@ class WordsTest(unittest.TestCase):
         self.assertEqual((may.least_of(["admin", ""]), may.least_of([]), may.least_of(["admin", "root"])), ("", "", ""))
 
     def test_the_highest_group_gives_the_role(self):
-        self.assertEqual(may.role_of_groups(["admins@id.papaya.example", "viewers@id.papaya.example", "games"]), "admin")
-        self.assertEqual(may.role_of_groups(["operators", "viewers"]), "operator")
-        self.assertEqual(may.role_of_groups(["viewers@id.papaya.example"]), "viewer")
+        self.assertEqual(may.role_of_groups(["admins@id.papaya.example", "operators@id.papaya.example", "games"]), "admin")
+        self.assertEqual(may.role_of_groups(["operators", "tech"]), "operator")
         self.assertEqual((may.role_of_groups(["games", "tech", "idm_admins"]), may.role_of_groups([]), may.role_of_groups(None)), ("", "", ""))
 
     def test_every_job_and_every_order_has_its_rule(self):
@@ -148,7 +147,7 @@ class GateTest(WebBase):
     def test_every_route_as_every_role(self):
         counts = {}
         for role in ("admin", "operator", "viewer", ""):
-            with mock.patch.object(self.c, "role_of", lambda who, role=role: role):
+            with mock.patch.object(self.c, "role_of", lambda who, role=role, **kw: role):
                 for method, path, rule in self.walk():
                     passes, needs = self.expected(rule, role)
                     status, body = self.send(method, path)
@@ -164,7 +163,7 @@ class GateTest(WebBase):
         self.assertGreater(counts["viewer", True], 100)                     # (what a viewer reads, and what is open)
 
     def test_nobody_logged_in_gets_the_routes_own_answer(self):
-        with mock.patch.object(self.c, "role_of", lambda who: ""):
+        with mock.patch.object(self.c, "role_of", lambda who, **kw: ""):
             for method, path, _rule in self.walk():
                 self.assertEqual(self.send(method, path, {}), (200, {"ran": True}), path)
                 self.assertEqual(self.send(method, path, {"Cookie": "kiwi_session=made|up|1|x"})[0], 200, path)
@@ -173,7 +172,7 @@ class GateTest(WebBase):
     def test_a_controller_by_its_token_and_two_ways_in(self):
         token = {"Authorization": "Bearer " + self.c._controller_token("pixel")}
         roles = {"admin": "admin", "pixel": "viewer"}
-        with mock.patch.object(self.c, "role_of", lambda who: roles[who]):
+        with mock.patch.object(self.c, "role_of", lambda who, **kw: roles[who]):
             self.assertEqual(self.send("GET", "/api/machines", token), (200, {"ran": True}))
             self.assertEqual(self.send("POST", "/api/check", token), (403, {"error": "role", "needs": "operator"}))
             self.assertEqual(self.send("GET", "/api/fleet", token), (403, {"error": "role", "needs": "admin"}))
@@ -189,15 +188,15 @@ class GateTest(WebBase):
         watch = {"Authorization": "Bearer " + self.c.watch_token("pixel")}
         for role, said in (("viewer", (200, {"ran": True})), ("admin", (200, {"ran": True})),
                            ("", (403, {"error": "role", "needs": "viewer"}))):
-            with mock.patch.object(self.c, "role_of", lambda who, role=role: role):
+            with mock.patch.object(self.c, "role_of", lambda who, role=role, **kw: role):
                 self.assertEqual(self.send("GET", "/api/watch", watch), said, role)
         # (no token, or one that is none: the route's own 401)
-        with mock.patch.object(self.c, "role_of", lambda who: ""):
+        with mock.patch.object(self.c, "role_of", lambda who, **kw: ""):
             self.assertEqual(self.send("GET", "/api/watch", {"Authorization": "Bearer made-up"}), (200, {"ran": True}))
 
     def test_a_role_that_changed_counts_at_the_next_request(self):
         now = ["admin"]
-        with mock.patch.object(self.c, "role_of", lambda who: now[0]):
+        with mock.patch.object(self.c, "role_of", lambda who, **kw: now[0]):
             self.assertEqual(self.send("POST", "/api/settings")[0], 200)
             now[0] = "operator"                     # (the same login)
             self.assertEqual(self.send("POST", "/api/settings"), (403, {"error": "role", "needs": "admin"}))
@@ -224,7 +223,7 @@ class RoutesTest(WebBase):
         util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps(self.info))
 
     def as_role(self, role):
-        return mock.patch.object(self.c, "role_of", lambda who: role)
+        return mock.patch.object(self.c, "role_of", lambda who, **kw: role)
 
     def call(self, method, path, body=None, cookie=False):
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
@@ -441,8 +440,241 @@ class RoutesTest(WebBase):
         for path in ("/api/machines", "/api/status", "/api/controllers", "/api/accounts", "/api/settings", "/api/fleet", "/api/jobs"):
             self.assertNotIn(self.call("GET", path)[0], (401, 403), path)
         self.assertEqual(self.c.role_of("admin"), "admin")
-        self.assertEqual(self.c.role_of("pixel"), "admin")
-        self.assertEqual(self.c.role_of("account:anna"), "admin")
+        self.assertEqual(self.c.role_of("pixel", controller=True), "admin")          # (no controller has a person: as before)
+
+
+def people(**groups):
+    """The accounts' list as Kanidm says it: name=[its groups]."""
+    return [{"name": [n], "displayname": [n], "memberof": ["%s@id.papaya.example" % g for g in gs]} for n, gs in sorted(groups.items())]
+
+
+PEOPLE = people(anna=["admins", "games"], olga=["operators"], bert=["games"], carl=["admins", "operators"])
+
+
+@unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
+class WhoHasWhichRoleTest(WebBase):
+    """The roles of the accounts' groups, of controllers by their person, while the accounts are down, for a person
+    whose role changes while logged in, and for the last admin."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.admin = self.cookie
+        self.c.kiwi = [sys.executable, "-c", "print('{}')"]          # (the accounts' command: done, nothing said)
+        self.now = [self.c.clock()]
+        self.c.clock = lambda: self.now[0]
+        self.c.has_accounts = lambda: True
+        self.c.look = lambda *a, **kw: None                          # (Check now: no look outlives the test)
+        for name in ("pixel", "lime", "fig"):
+            self.c.store.add(name, storemod.keygen(self.c.store.pq())[1])
+        self.c.note_kind("pixel", "phone")
+
+    def read(self, listed=PEOPLE):
+        with mock.patch.object(self.c, "accounts_read", lambda *a: listed):
+            self.c.roles_read()
+
+    def me(self, who=None, said="", cookie=None):
+        headers = {"Accept": "application/json"}
+        if who:
+            headers["Authorization"] = "Bearer " + self.c._controller_token(who)
+        if said:
+            headers["X-Kiwi-Person"] = said
+        if cookie:
+            headers["Cookie"] = cookie
+        return self.get("/api/me", headers)
+
+    def get(self, path, headers, method="GET", body=None):
+        req = urllib.request.Request(self.url + path, headers=dict(headers, **({"Content-Type": "application/json"} if body is not None else {})),
+                                     data=json.dumps(body).encode() if body is not None else None, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read() or b"{}")
+
+    def login(self, name, groups):
+        return "kiwi_session=" + self.c.login_person(name, "10.0.0.9", groups)
+
+    def test_an_accounts_groups_give_its_role(self):
+        gone = people(dora=["admins"])
+        gone[0]["account_expire"] = ["1970-01-01T00:00:00Z"]          # disabled: it stays in its groups
+        self.read(PEOPLE + gone)
+        self.assertEqual([self.c.account_role(n) for n in ("anna", "olga", "bert", "carl", "dora", "nobody", "")],
+                         ["admin", "operator", "", "admin", "", "", ""])
+        self.assertEqual(self.c.admin_accounts(), ["anna", "carl"])
+        kept = json.loads(util.read_text(os.path.join(self.c.dir, "roles.json")))
+        self.assertEqual(kept["groups"], {"anna": ["admins"], "carl": ["admins", "operators"], "olga": ["operators"]})    # names, nothing else
+        self.assertEqual(os.stat(os.path.join(self.c.dir, "roles.json")).st_mode & 0o777, 0o600)
+        self.assertEqual(self.me(cookie=self.admin), (200, {"role": "admin", "name": "admin", "person": "", "may": may.may("admin")}))
+        olga = self.login("olga", ["operators@id.papaya.example", "games@id.papaya.example"])
+        self.assertEqual(self.me(cookie=olga), (200, {"role": "operator", "name": "account:olga", "person": "olga",
+                                                      "may": ["read", "jobs", "updates"]}))
+        self.assertEqual(self.get("/api/status", {"Cookie": olga})[0], 200)
+        self.assertEqual(self.get("/api/settings", {"Cookie": olga}), (403, {"error": "role", "needs": "admin"}))
+        self.assertEqual(self.me(), (401, {"error": "who?"}))
+        # no group that gives a role: no login, and the audit log says so
+        self.assertIsNone(self.c.login_person("bert", "10.0.0.9", ["games@id.papaya.example"]))
+        self.assertEqual([(e["user"], e["what"]) for e in self.c.audit_tail(1)], [("account:bert", "login refused: no role")])
+        self.assertIsNone(self.c.login_person("bert", "10.0.0.9", []))
+
+    def test_the_accounts_do_not_answer(self):
+        self.read()
+        self.c.set_person("pixel", "olga")
+        olga = self.login("olga", ["operators"])
+        self.assertEqual(self.me(cookie=olga)[0], 200)                # (she is at work)
+        with mock.patch.object(self.c, "accounts_read", mock.Mock(side_effect=controlmod.KiwiError("no answer"))):
+            self.now[0] += 700
+            with self.assertRaises(controlmod.KiwiError):
+                self.c.roles_tick()
+            self.assertEqual((self.me(cookie=olga)[1]["role"], self.me("pixel")[1]["role"]), ("operator", "operator"))
+        # (Kanidm said nothing and the accounts' script gave an empty list: no answer either)
+        self.read([])
+        self.assertEqual(self.c.account_role("anna"), "admin")
+        # the control node restarted meanwhile: the roles as last read count, for a controller with a person too
+        again = controlmod.Control(self.f.path, kiwi_cmd=self.c.kiwi, run_dir=os.path.join(self.tmp, "ram2"))
+        again.accounts_read = mock.Mock(side_effect=controlmod.KiwiError("no answer"))
+        self.assertEqual([again.account_role(n) for n in ("anna", "olga", "bert")], ["admin", "operator", ""])
+        self.assertEqual((again.role_of("pixel", controller=True), again.role_of("account:olga")), ("operator", "operator"))
+        again.accounts_read.assert_not_called()                      # (asking for a role never waits for the accounts)
+
+    def test_a_role_that_changes_while_logged_in(self):
+        self.read()
+        self.c.set_person("pixel", "olga")
+        olga = self.login("olga", ["operators"])
+        both = lambda: (self.me(cookie=olga)[1].get("role"), self.me("pixel")[1].get("role"))        # noqa: E731
+        self.assertEqual(both(), ("operator", "operator"))
+        self.c.accounts("member", "admins", "olga", "on", user="admin")         # through this control node: at once
+        self.assertEqual(both(), ("admin", "admin"))
+        self.assertEqual(self.get("/api/settings", {"Cookie": olga})[0] == 403, False)
+        self.c.accounts("member", "admins", "olga", "off", user="admin")
+        self.assertEqual(both(), ("operator", "operator"))
+        self.assertEqual(self.get("/api/settings", {"Cookie": olga}), (403, {"error": "role", "needs": "admin"}))
+        self.c.accounts("group", "admins", "add", "olga", "bert", user="scim")  # a directory's way (SCIM)
+        self.assertEqual((both(), self.c.account_role("bert")), (("admin", "admin"), "admin"))
+        self.c.accounts("group", "admins", "remove", "olga", "bert", user="scim")
+        self.assertEqual((both(), self.c.account_role("bert")), (("operator", "operator"), ""))
+        # changed at the accounts themselves: found within ten minutes, while she is at work
+        with mock.patch.object(self.c, "accounts_read", lambda *a: people(anna=["admins"], olga=["admins"])):
+            self.now[0] += 601
+            self.c.roles_tick()
+        self.assertEqual(both(), ("admin", "admin"))
+        with mock.patch.object(self.c, "accounts_read", mock.Mock(side_effect=AssertionError("asked every minute"))):
+            self.now[0] += 60
+            self.c.roles_tick()
+        # the last group gone: her login ends, her controller has no role
+        self.c.accounts("member", "admins", "olga", "off", user="admin")
+        self.assertEqual(self.me(cookie=olga), (401, {"error": "who?"}))
+        self.assertEqual(self.me("pixel")[1], {"role": "", "may": [], "name": "pixel", "person": "olga"})
+        self.assertEqual(self.get("/api/status", {"Authorization": "Bearer " + self.c._controller_token("pixel")}),
+                         (403, {"error": "role", "needs": "viewer"}))
+        self.assertIn("ended the logins of account:olga: no role any more", [e["what"] for e in self.c.audit_tail(3)])
+        # deleted: the same
+        carl = self.login("carl", ["admins"])
+        self.c.accounts("delete", "carl", user="admin")
+        self.assertEqual((self.me(cookie=carl)[0], self.c.account_role("carl")), (401, ""))
+
+    def test_a_controller_has_its_persons_role(self):
+        self.read()
+        token = lambda who: {"Authorization": "Bearer " + self.c._controller_token(who)}      # noqa: E731
+        # nobody has a person: every controller is an admin, as before
+        self.assertEqual([self.me(n)[1]["role"] for n in ("pixel", "lime", "fig")], ["admin"] * 3)
+        self.assertEqual((self.c.role_of("control", controller=True), self.c.role_of("recovery", controller=True)), ("admin", "admin"))
+        self.c.set_person("fig", "-")                                           # (nobody's: no person either)
+        self.assertEqual(self.me("pixel")[1]["role"], "admin")
+        # the first person: from then on a controller without one has no role
+        self.c.set_person("pixel", "olga")
+        self.assertEqual([self.me(n)[1]["role"] for n in ("pixel", "lime", "fig")], ["operator", "", ""])
+        self.assertEqual(self.get("/api/machines", token("lime")), (403, {"error": "role", "needs": "viewer"}))
+        self.assertEqual(self.get("/api/check", token("pixel"), "POST", {})[0], 200)
+        self.assertEqual(self.get("/api/fleet", token("pixel")), (403, {"error": "role", "needs": "admin"}))
+        self.c.set_person("lime", "anna")
+        self.assertEqual((self.me("lime")[1]["role"], self.get("/api/fleet", token("lime"))[0]), ("admin", 200))
+        self.c.set_person("lime", "bert")                                       # an account without a role
+        self.assertEqual(self.me("lime")[1], {"role": "", "may": [], "name": "lime", "person": "bert"})
+        # the page's login is the way back for an admin, whatever the controllers are
+        self.assertEqual(self.me(cookie=self.admin)[1]["role"], "admin")
+
+    def test_a_shared_controller_is_no_admin_by_naming_one(self):
+        self.read()
+        self.c.set_person("lime", "*")
+        token = {"Authorization": "Bearer " + self.c._controller_token("lime")}
+        for said, role in (("anna", "operator"), ("carl", "operator"), ("olga", "operator"), ("bert", ""), ("", ""), ("root", "")):
+            self.assertEqual(self.me("lime", said)[1], {"role": role, "may": may.may(role), "name": "lime", "person": said}, said)
+            self.assertEqual(self.get("/api/fleet", dict(token, **({"X-Kiwi-Person": said} if said else {})))[0], 403, said)
+            self.assertEqual(self.get("/api/settings", dict(token, **({"X-Kiwi-Person": said} if said else {})))[0], 403, said)
+        self.assertEqual(self.get("/api/check", dict(token, **{"X-Kiwi-Person": "anna"}), "POST", {})[0], 200)
+        self.assertEqual(self.get("/api/check", dict(token, **{"X-Kiwi-Person": "bert"}), "POST", {}), (403, {"error": "role", "needs": "operator"}))
+        # its watch token names nobody: it reads, as who made it could
+        watch = {"Authorization": "Bearer " + self.c.watch_token("lime")}
+        status, got = self.get("/api/watch", watch)
+        self.assertEqual((status, got["joining"]), (200, []))
+        self.assertEqual(self.c.role_of("lime", controller=True, watch=True), "viewer")
+
+    def test_nobody_locks_their_controller_out_with_the_first_person(self):
+        self.read()
+        with self.assertRaises(util.NamedError) as e:
+            self.c.set_person("pixel", "olga", "lime", True)                    # lime has no person itself
+        self.assertIn("the first person is set on the control page", str(e.exception))
+        self.assertEqual(self.c.controller_persons(), {})
+        status, said = self.get("/api/controllers/pixel/person", {"Authorization": "Bearer " + self.c._controller_token("lime")}, "POST",
+                                {"person": "olga"})
+        self.assertEqual((status, "the first person" in said["error"]), (404, True))
+        self.c.set_person("lime", "anna", "lime", True)                         # its own first: it keeps its role
+        self.c.set_person("pixel", "olga", "lime", True)
+        self.assertEqual(self.c.controller_persons(), {"lime": "anna", "pixel": "olga"})
+        # the page's form posted with a controller's token (Kiwi) is a controller's too
+        self.c.set_person("lime", "", "admin")
+        self.c.set_person("pixel", "", "admin")
+        token = self.c._controller_token("lime")
+        req = urllib.request.Request(self.url + "/controllers/person", data=urllib.parse.urlencode({"name": "pixel", "person": "olga"}).encode(),
+                                     headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            self.assertIn("the first person is set on the control page", r.read().decode())
+        self.assertEqual(self.c.controller_persons(), {})
+        self.c.set_person("lime", "anna", "admin")
+        self.c.set_person("pixel", "olga", "admin")
+        self.c.set_person("lime", "", "admin")
+        self.c.set_person("pixel", "", "admin")
+        self.c.set_person("pixel", "olga", "admin")                             # the page's login may
+        self.assertEqual(self.c.controller_persons(), {"pixel": "olga"})
+
+    def test_the_last_admin_is_never_locked_out(self):
+        self.read(people(anna=["admins"], olga=["operators"]))
+        self.c.set_password_emergency(True)
+        self.c.admin_client = lambda: {"client": "x", "secret": "y", "issuer": "z"}
+        self.c.admin_back = lambda: "https://control.papaya.example/login/back"
+        with mock.patch.object(self.c, "accounts_answer", lambda: True):
+            self.assertIsNone(self.c.login(self.PW, "10.0.0.7"))                 # anna logs in with her account
+            self.c.accounts("member", "admins", "anna", "off", user="admin")    # the last admin's group taken away
+            self.assertEqual(self.c.admin_accounts(), [])
+            token = self.c.login(self.PW, "10.0.0.7")                            # the password is an admin's way in again
+            self.assertEqual(self.c.role_of(self.c.session(token)), "admin")
+        # whatever the controllers' persons are, the password's login and the recovery key stay admins
+        self.c.set_person("pixel", "olga")
+        self.assertEqual([self.c.role_of("admin"), self.c.role_of("recovery", controller=True), self.c.role_of("control", controller=True)],
+                         ["admin"] * 3)
+
+    def test_a_controller_is_not_taken_for_the_pages_login_by_its_name(self):
+        """A joining computer names itself: one called admin is a controller like any other."""
+        self.read()
+        self.c.store.add("admin", storemod.keygen(self.c.store.pq())[1])
+        self.c.set_person("pixel", "olga")                                      # (persons are in use)
+        self.assertEqual(self.me("admin")[1], {"role": "", "may": [], "name": "admin", "person": ""})
+        self.c.set_person("admin", "olga")
+        self.assertEqual(self.me("admin")[1]["role"], "operator")
+        self.assertEqual(self.get("/api/fleet", {"Authorization": "Bearer " + self.c._controller_token("admin")}),
+                         (403, {"error": "role", "needs": "admin"}))
+        self.assertEqual(self.me(cookie=self.admin)[1], {"role": "admin", "may": may.may("admin"), "name": "admin", "person": ""})
+        self.assertEqual((self.c.role_of("pixel"), self.c.role_of("account:"), self.c.role_of("")), ("", "", ""))     # (no login of the page)
+
+    def test_the_accounts_page_gives_the_group(self):
+        asked = []
+        with mock.patch.object(self.c, "accounts", lambda *argv, user="admin": asked.append(argv) or {}):
+            token = {"Authorization": "Bearer " + self.c._controller_token("pixel")}
+            self.assertEqual(self.get("/api/accounts", token, "POST", {"op": "operators", "name": "Olga"})[0], 200)
+            self.assertEqual(self.get("/api/accounts", token, "POST", {"op": "operators", "name": "olga", "note": "off"})[0], 200)
+        self.assertEqual(asked, [("member", "operators", "olga", "on"), ("member", "operators", "olga", "off")])
 
 
 if __name__ == "__main__":

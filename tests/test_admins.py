@@ -86,6 +86,11 @@ class AdminsPageTest(WebBase):
         self.c.set_password_emergency(True)
         self.accounts_on()
         with mock.patch.object(self.c, "accounts_answer", lambda: True):
+            # no account is an admin: the password is the only way in, whatever the switch says (the last admin)
+            self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
+            self.c.role_note("olga", "operators", True)
+            self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
+            self.c.role_note("anna", "admins", True)
             self.assertIsNone(self.c.login(self.PW, "10.0.0.1"))
             self.assertIn("log in with your account", self.c.login_why)
         self.assertIn("login refused: network password is for emergencies", [e.get("what") for e in self.c.audit_tail(5)])

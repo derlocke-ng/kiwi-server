@@ -18909,24 +18909,25 @@ class TestWeb(WebBase):
         client = {"client": "control-page-a", "secret": "s", "issuer": "https://id.a.kiwi/oauth2/openid/control-page-a"}
         got = {}
 
-        def finish(conf, cl, secret, code, verifier, back, ca, group):
-            got.update(code=code, back=back, group=group)
-            return "anna"
+        def signed_in(conf, cl, secret, code, verifier, back, ca):
+            got.update(code=code, back=back)
+            return "anna", {"admins", "games"}
         with mock.patch.object(self.c, "admin_client", lambda: client), \
                 mock.patch.object(self.c, "admin_back", lambda: "https://control.a.kiwi/login/back"), \
                 mock.patch.object(self.c, "play_conf", lambda issuer: {"authorization_endpoint": "https://id.a.kiwi/ui/oauth2"}), \
-                mock.patch.object(playmod, "verifier_of", lambda *a: "v"), mock.patch.object(playmod, "finish", finish):
+                mock.patch.object(playmod, "verifier_of", lambda *a: "v"), mock.patch.object(playmod, "signed_in", signed_in):
             mine, self.cookie = self.cookie, None
             self.assertIn('href="/login/account">Log in with account', self.ask("/login")[1])
             code, where = self.ask("/login/account")[:2]
             self.assertEqual(code, 303)
             self.assertTrue(where.startswith("https://id.a.kiwi/ui/oauth2?"))
             self.assertEqual(self.ask("/login/back?code=c&state=x")[:2], (303, "/"))
-            self.assertEqual(got, {"code": "c", "back": "https://control.a.kiwi/login/back", "group": "admins"})
+            self.assertEqual(got, {"code": "c", "back": "https://control.a.kiwi/login/back"})
             self.assertTrue(self.cookie and self.cookie != mine)               # (a session of anna's)
+            self.assertEqual(self.c.role_of("account:anna"), "admin")          # (by her groups, as the sign-in said them)
         self.assertEqual(self.c.audit_tail(1)[0]["user"], "account:anna")
         with mock.patch.object(self.c, "locked", lambda: True):
-            self.assertIsNone(self.c.login_person("anna"))         # (a closed store opens with the password only)
+            self.assertIsNone(self.c.login_person("anna", groups=["admins"]))         # (a closed store opens with the password only)
 
     def test_a_controller_gets_every_place_as_the_page_draws_it_and_runs_its_buttons(self):
         """Kiwi, 12 Dec 2026 (the owner: "it's nothing like the webui at all"): a place route asked with Accept:

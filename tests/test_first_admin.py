@@ -79,7 +79,7 @@ class FirstAdminTest(unittest.TestCase):
         g = ui.admins_group({"state": "on", "people": [{"name": "anna", "link": c.first_admin()["link"]}]})
         self.assertEqual([(b["label"], b["do"]) for b in g["rows"][0]["buttons"]], [("Set password", "https://id.x/ui/reset?token=t")])
         c._token = lambda who, t: "tok"
-        c.login_person("anna")                                  # its first login: the link goes
+        c.login_person("anna", groups=["admins"])                                  # its first login: the link goes
         self.assertIsNone(c.first_admin())
 
     def test_it_waits_for_the_accounts_app(self):

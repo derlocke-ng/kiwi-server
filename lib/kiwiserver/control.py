@@ -476,8 +476,8 @@ class Control:
         self._hoster = {}                     # the first run: a sign-in at a hoster, by its handle (hoster_start)
         self._sums = {}                       # install media's SHA-256 by path, with the size and time they were taken at
         self._ended = {}                      # account:<name> -> since when none of its logins counts (sessions_end)
-        self._live = {}                       # account:<name> -> its login's last use (admins_tick looks at these)
-        self._admins_looked = 0
+        self._live = {}                       # account:<name> -> its login's last use (roles_tick looks at these)
+        self._roles_lock = threading.Lock()   # roles.json: one writer at a time
         self._accounts_kept = {}              # the Accounts page's reads: argv -> (until, answer); "down" -> (until, error)
         self._play_last = {}                  # the game page: (machine, container) -> when it was last clicked
         self._play_conf = (0, None)           # the accounts' OpenID configuration, as last asked: (until, conf)
@@ -2329,8 +2329,9 @@ class Control:
             recent.append(now)
             self.audit(who, "login failed", address=address)
             return None
-        if not was_locked and who == "admin" and self.password_emergency() and self.accounts_answer():
-            # (backlog 184: admins log in with their account; the password while the store is closed or the accounts are down)
+        if not was_locked and who == "admin" and self.password_emergency() and self.admin_accounts() and self.accounts_answer():
+            # (backlog 184: admins log in with their account; the password while the store is closed, the accounts are
+            # down, or no account is an admin: the last admin is never locked out)
             self.audit(who, "login refused: network password is for emergencies", address=address)
             self.login_why = "Emergency only: log in with your account."
             return None
@@ -2406,25 +2407,24 @@ class Control:
         if self._live.pop(who, None) is not None:
             self.audit("control", "ended the logins of %s%s" % (who, ": " + why if why else ""))
 
-    def admins_tick(self, now=False):
-        """Every ten minutes while an account is logged in here: is it still in the control page's admin group? What this
-        node itself changes ends a login at once (accounts); this finds what was changed at the accounts, by the command
-        line or by a directory. Accounts that do not answer end nobody's login."""
-        live = [u for u, t in self._live.items() if t > self.clock() - SESSION_IDLE_MINUTES * 60]
-        if self.locked() or not live or (not now and self._admins_looked > self.clock() - 600):
+    def roles_tick(self, now=False):
+        """Every ten minutes while a person is at work here (an account's login, a controller with a person): the roles
+        read anew from the accounts, and the logins of an account that has none any more end. What this node itself
+        changes counts at once (accounts); this finds what was changed at the accounts, by the command line or by a
+        directory. Accounts that do not answer change nobody's role and end nobody's login (KiwiError)."""
+        idle = self.clock() - SESSION_IDLE_MINUTES * 60
+        live = [u for u, t in self._live.items() if t > idle]
+        if self.locked():
             return
-        self._admins_looked = self.clock()
-        from . import scim
-        group = str((self.admin_client() or {}).get("group") or "admins")
-        if now:
-            self._accounts_kept.pop(("list",), None)
-        people = self.accounts_read("list") or []
-        # (a disabled account stays in its groups: its dates say that it may not log in)
-        may = {(p.get("name") or [""])[0] for p in people if scim.active(p, self.clock())
-               and any(str(g).split("@")[0] == group for g in p.get("memberof") or [])}
+        self.role_groups()
+        never = not self._roles_read and (self.admin_client() or self.persons_in_use())
+        if not (live or self._at_work > idle or never) or (not now and self._roles_looked > self.clock() - 600):
+            return
+        self._roles_looked = self.clock()
+        self.roles_read()
         for who in live:
-            if people and who[8:] not in may:
-                self.sessions_end(who[8:], "no longer in %s, or disabled" % group)
+            if not self.account_role(who[8:]):
+                self.sessions_end(who[8:], "no role any more, or disabled")
 
     def csrf(self, token):
         """What a form of this session carries, so that only a page of ours can post for it: of the
@@ -2601,7 +2601,7 @@ class Control:
         if str(user).startswith("account:"):        # a controller stays when its maker's login ends: looked at now
             try:
                 self._live[user] = self.clock()
-                self.admins_tick(now=True)
+                self.roles_tick(now=True)
             except KiwiError:
                 pass                                # (the accounts do not answer: the login is what there is)
             if user in self._ended and user not in self._live:
@@ -2688,18 +2688,115 @@ class Control:
         return SAID_PERSON.get() if person == self.SHARED else "" if person == self.NOBODY else person
 
     # ---- roles (may.py; docs/design/controllers.md, Roles) ----------------------------------------------------------
-    def role_of(self, who):
-        """The role of who asks: the network password's login ("admin"), an account's ("account:NAME"), a controller
-        by its name. Everybody who gets in is an admin, as before: the roles of the accounts' groups come next."""
-        return "admin"
+    _roles = None           # {account: its groups that give a role}, as last read from the accounts (roles.json)
+    _roles_read = 0         # ...and when; 0: never
+    _roles_looked = 0       # when the accounts were last asked for them (roles_tick)
+    _at_work = 0            # when a controller with a person last asked
+    _roles_lock = threading.Lock()
 
-    def set_person(self, controller, person, user="admin"):
-        """Whose a controller is, from now on: what the audit log has of it before stays as it was."""
+    def _roles_file(self):
+        return os.path.join(self.dir, "roles.json")
+
+    def role_groups(self):
+        """{account: its groups that give a role (may.GROUPS)}, as the accounts last said. Kept in roles.json (names
+        only), so it counts while the accounts do not answer and after a restart."""
+        if self._roles is None:
+            try:
+                got = json.loads(util.read_text(self._roles_file()))
+                self._roles = {str(n): sorted(str(g) for g in gs) for n, gs in got["groups"].items() if gs}
+                self._roles_read = float(got.get("at") or 0)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                self._roles, self._roles_read = {}, 0
+        return self._roles
+
+    def _roles_put(self, groups):
+        groups = {n: sorted(set(gs)) for n, gs in groups.items() if gs}
+        with self._roles_lock:
+            self._roles, self._roles_read = groups, self.clock()
+            os.makedirs(self.dir, exist_ok=True)
+            util.write_text(self._roles_file(), json.dumps({"at": int(self._roles_read), "groups": groups}, sort_keys=True) + "\n", 0o600)
+
+    def roles_read(self):
+        """The roles asked of the accounts and kept. KiwiError when they do not answer; an empty list is no answer
+        either (the accounts' script gives one when Kanidm says nothing): what was read last stays."""
+        from . import may, scim
+        self._accounts_kept.pop(("list",), None)
+        people = self.accounts_read("list") or []
+        if not people:
+            return
+        groups = {}
+        for p in people:        # (a disabled account stays in its groups: its dates say that it may not log in)
+            name = (p.get("name") or [""])[0]
+            mine = {str(g).split("@")[0] for g in p.get("memberof") or []} & set(may.GROUPS)
+            if name and mine and scim.active(p, self.clock()):
+                groups[name] = mine
+        self._roles_put(groups)
+
+    def role_note(self, name, group=None, on=False):
+        """What this node itself just learned of an account's groups, at once: in or out of `group`; no group: gone
+        (deleted, disabled). Its logins end when no role is left."""
+        from . import may
+        groups = {n: set(gs) for n, gs in self.role_groups().items()}
+        mine = groups.pop(name, set()) if group is not None else set()
+        groups.pop(name, None)
+        if group is not None:
+            mine = ((mine | {group}) if on else (mine - {group})) & set(may.GROUPS)
+            if mine:
+                groups[name] = mine
+        if {n: sorted(gs) for n, gs in groups.items()} != self.role_groups():
+            self._roles_put(groups)
+        if not mine:
+            self.sessions_end(name, "no role any more" if group is not None else "deleted or disabled")
+
+    def account_role(self, name):
+        """An account's role, by its groups as last read: admin, operator, viewer or "" (none)."""
+        from . import may
+        return may.role_of_groups(self.role_groups().get(str(name or "")) or [])
+
+    def admin_accounts(self):
+        return sorted(n for n in self.role_groups() if self.account_role(n) == "admin")
+
+    def persons_in_use(self, persons=None):
+        """Does a controller of the network have a person (an account, or shared)? Then none is an admin without one."""
+        persons = self.controller_persons() if persons is None else persons
+        return any(p not in ("", self.NOBODY) for p in persons.values())
+
+    def role_of(self, who, controller=False, watch=False):
+        """The role of who asks ("": none). The page's login: the network password's ("admin") is an admin's, an
+        account's ("account:NAME") its groups'. `controller`: a controller by its name, never taken for a login of the
+        page whatever it is called. It has its person's role; a shared one the role of the account it names,
+        may.SHARED_MOST at most (what it names is its own word); one without a person is an admin while no controller
+        has a person, as before, and has no role once one has. `watch`: asked with its watch token, which names
+        nobody: a shared controller's reads (who made the token could)."""
+        from . import may
+        who = str(who or "")
+        if not controller:
+            return "admin" if who == "admin" else self.account_role(who[8:]) if who.startswith("account:") else ""
+        if who in ("control", "recovery"):      # the control node's own key (the network password's), the recovery key
+            return "admin"
+        persons = self.controller_persons()
+        person = persons.get(who) or ""
+        if person in ("", self.NOBODY):
+            return "" if self.persons_in_use(persons) else "admin"
+        self._at_work = self.clock()
+        if person == self.SHARED:
+            said = self.account_role(SAID_PERSON.get())
+            return may.least_of([said, may.SHARED_MOST]) or ("viewer" if watch else "")
+        return self.account_role(person)
+
+    def set_person(self, controller, person, user="admin", by_controller=False):
+        """Whose a controller is, from now on: what the audit log has of it before stays as it was. `by_controller`:
+        `user` is a controller (whatever it is called), not the page's login."""
         person = str(person or "").strip().lower()
         if controller not in dict(self.controllers()) or controller in ("control", "recovery"):
             raise util.NamedError("no-such-controller", "no such controller: %s" % controller)
         if person not in ("", self.SHARED, self.NOBODY) and not PERSON.fullmatch(person):
             raise KiwiError("a person is an account's name")
+        if person not in ("", self.NOBODY) and by_controller and user not in ("control", "recovery", controller) \
+                and not self.persons_in_use():
+            # (from then on no controller without a person has a role: the one asking would have locked itself out)
+            raise util.NamedError("first-person", "the first person is set on the control page: %s has none itself and would "
+                                                  "have no role after this" % user)
         with self.lock:
             persons = self.controller_persons()
             if persons.get(controller, "") == person:
@@ -4045,13 +4142,22 @@ class Control:
             raise util.failed(r.stderr, "not done")
         if words and words[0] not in ("list", "invites", "requests", "where", "groups", "members"):
             self._accounts_kept = {}          # something changed: the page asks anew
+        from . import may
+        try:
+            said = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
+        except (ValueError, IndexError):
+            said = {}
+        said = said if isinstance(said, dict) else {}
         if words[:1] in (["delete"], ["disable"]) and len(words) > 1:
-            self.sessions_end(words[1], "%sd" % words[0])
-        elif words[:1] == ["member"] and len(words) > 3 and words[3] == "off" and \
-                words[1] == str((self.admin_client() or {}).get("group") or "admins"):
-            self.sessions_end(words[2], "no longer in %s" % words[1])
-        elif words[:1] == ["group"] or words[:1] == ["update"]:     # (a directory's: whoever it was, the next tick looks)
-            self._admins_looked = 0
+            self.role_note(words[1])
+        elif words[:1] == ["member"] and len(words) > 2 and words[1] in may.GROUPS:
+            # (as the accounts say it is now; an answer without that: as it was asked)
+            self.role_note(words[2], words[1], (said.get("member") or (words[3] if len(words) > 3 else "on")) == "on")
+        elif words[:1] == ["group"] and len(words) > 3 and words[1] in may.GROUPS and words[2] in ("add", "remove"):
+            for name in words[3:]:
+                self.role_note(name, words[1], words[2] == "add" if "members" not in said else name in said["members"])
+        if words[:1] in (["group"], ["update"], ["enable"], ["import"], ["member"], ["delete"], ["disable"]):
+            self._roles_looked = 0      # (the next tick looks: what a read under way just then kept is set right)
         if words and words[0] in ("invite", "revoke", "accept", "deny", "create", "link", "delete", "jabber", "desktop", "connect", "member",
                                   "update", "disable", "enable", "group"):
             self.audit(user, "accounts: %s%s" % ("XMPP " if "--jabber" in argv else "", words[0]),
@@ -4525,11 +4631,19 @@ class Control:
         except (OSError, ValueError, AttributeError):
             return False
 
-    def login_person(self, person, address="?"):
-        """A session for an admin who signed in with their account (its group checked by the accounts): the audit log
-        names them, account:<name>. Only while the store is open."""
+    def login_person(self, person, address="?", groups=()):
+        """A session for a person who signed in with their account: the audit log names them, account:<name>. `groups`:
+        the account's groups as the sign-in just said them; its role is theirs (may.GROUPS), and without one there is
+        no login. Only while the store is open."""
+        from . import may
         if self.locked() or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", person or ""):
             return None
+        mine = {str(g).split("@")[0] for g in groups or ()} & set(may.GROUPS)
+        if not mine:
+            self.audit("account:" + person, "login refused: no role", address=address)
+            return None
+        if sorted(mine) != self.role_groups().get(person):
+            self._roles_put(dict(self.role_groups(), **{person: mine}))
         who = "account:" + person
         if self._ended.get(who) == int(self.clock()):       # (put back within the second its logins ended)
             self._ended[who] -= 1
@@ -8099,8 +8213,8 @@ class Control:
                     self.prune_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the backup servers' prune: %s" % e)
-                try:                            # who is logged in with an account: still an admin?
-                    self.admins_tick()
+                try:                            # who is at work with an account: the role it has now
+                    self.roles_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: who may still manage the network: %s" % e)
                 try:                            # first-run's admin account, once the Accounts app is set up

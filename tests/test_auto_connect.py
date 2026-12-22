@@ -608,8 +608,17 @@ class Harness(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 
-    def watching(self, seconds, then=None, **env):
-        """The watch for some seconds (`then` runs after the first two), stopped with everything it started."""
+    def wait_for(self, true):
+        """20 s at most, while `true` (a function, or None) is not true yet."""
+        import time
+        for _ in range(100):
+            if true is None or true():
+                break
+            time.sleep(0.2)
+
+    def watching(self, seconds, then=None, until=None, **env):
+        """The watch for some seconds (`then` runs after the first two), stopped with everything it started; `until`: longer,
+        20 s at most, while that is not true yet (a machine with much to do is slower than the watch's own times)."""
         import signal
         import time
         self.w("nm", "")
@@ -620,6 +629,7 @@ class Harness(unittest.TestCase):
             if then:
                 then()
             time.sleep(seconds - 2)
+            self.wait_for(until)
             self.assertIsNone(p.poll(), "the watch ended")
         finally:
             os.killpg(p.pid, signal.SIGKILL)
@@ -942,10 +952,16 @@ class TestTheAgent(Harness):
         self.says("10.10.0.1", 0)
         went = []
 
+        def looked():       # its start's two whole looks are over (the mode is the last that one writes): a whole one may ask
+            nm, mode = (os.path.join(self.t, p) for p in ("nm", "run/kiwi-client-watch/mode"))
+            return (self.read("nm").count("connection show --active") >= 2 and os.path.exists(mode)
+                    and os.stat(mode).st_mtime_ns >= os.stat(nm).st_mtime_ns)
+
         def gone():
+            self.wait_for(looked)
             self.w("silent", "10.10.0.1\n")
             went.append(time.time())
-        self.watching(10, gone)
+        self.watching(10, gone, until=lambda: "exit master crumble-b\n" in self.read("run/kiwi-client/connect"))
         self.assertEqual((self.read("state/exit"), self.nd()), ("b\n", ("yes", "no")))
         # its quick looks ask no master whether it stops: the watch is one process, and each one after its first whole look
         # did, and waited for the answer of a master that was gone (found with two real masters, 22 Dec 2026)
@@ -1235,11 +1251,11 @@ class TestTheAgent(Harness):
         self.w("ks-status", FULL.replace("not checked", "trusted"))             # (it says so whatever the file says)
         self.at_home()
         self.monitor()
-        self.watching(4)
+        self.watching(4, until=lambda: "verified" in self.policy() and self.there("run/kiwi-client/connect"))
         self.assertEqual(self.policy()["verified"]["gateway"], "mango")
         self.assertEqual((self.read("state/exit"), self.nd()), ("", ("no", "yes")))    # no signal came: the master keeps it
         self.w("act.enp1s0", ACT + "8\n")                                      # the next LAN: checked, and now it signals
-        self.watching(4, lambda: self.w("ks-signal", ""))
+        self.watching(4, lambda: self.w("ks-signal", ""), until=lambda: "exit gateway mango\n" in self.read("run/kiwi-client/connect"))
         self.assertEqual((self.read("state/exit"), self.nd()), ("gw\n", ("yes", "yes")))
 
     def test_two_sites_with_the_same_router_address_are_told_apart_by_the_mac_address(self):
@@ -1557,11 +1573,12 @@ class TestTheAgent(Harness):
         self.w("ks-asked", "")
 
         def own():
+            self.wait_for(lambda: self.read("nm").count("connection show --active") >= 2)
             self.assertEqual(self.read("ks-asked").count("asked"), 1)           # once, at its start
             self.assertGreaterEqual(self.read("nm").count("connection show --active"), 2)       # (in several whole looks)
             self.w("ks-status", FULL.replace("= full", "= own"))
             self.w("ks-signal", "")
-        self.watching(4, own)
+        self.watching(4, own, until=lambda: "mode own\n" in self.read("run/kiwi-client/connect"))
         self.assertEqual(self.read("ks-asked").count("asked"), 2)               # and once more, when it signalled
         self.assertIn("connection down kiwi-home\n", self.read("nm"))          # (followed within the second)
         self.assertIn("mode own\n", self.read("run/kiwi-client/connect"))
@@ -1577,7 +1594,8 @@ class TestTheAgent(Harness):
         self.w("active", "kiwi-home\nkiwi-home-b\n")
         self.monitor(every=0.8)
         self.w("ks-asked", "")
-        self.watching(6, lambda: self.w("ks-status", FULL.replace("= full", "= own")), KIWI_KS_POLL="3")
+        self.watching(6, lambda: self.w("ks-status", FULL.replace("= full", "= own")), KIWI_KS_POLL="3",
+                      until=lambda: "mode own\n" in self.read("run/kiwi-client/connect"))
         self.assertIn(self.read("ks-asked").count("asked"), (2, 3))
         self.assertIn("mode own\n", self.read("run/kiwi-client/connect"))
 
@@ -1587,7 +1605,8 @@ class TestTheAgent(Harness):
         self.monitor(every=0.8)
         self.w("bin/busctl", "#!/bin/bash\nexit 1\n", 0o755)                  # (the bus refuses the monitor)
         self.w("ks-asked", "")
-        self.watching(4, lambda: self.w("ks-status", FULL.replace("= full", "= own")))
+        self.watching(4, lambda: self.w("ks-status", FULL.replace("= full", "= own")),
+                      until=lambda: "mode own\n" in self.read("run/kiwi-client/connect") and self.read("ks-asked").count("asked") >= 3)
         self.assertGreaterEqual(self.read("ks-asked").count("asked"), 3)
         self.assertIn("mode own\n", self.read("run/kiwi-client/connect"))
 
@@ -1699,7 +1718,8 @@ class TestOneMaster(Harness):
     def test_the_watch_looks_without_a_second_master(self):
         self.apply()
         self.w("active", "kiwi-home\n")
-        self.watching(4, lambda: (self.w("ks-status", FULL.replace("= full", "= network")), self.w("ks-signal", "")))
+        self.watching(4, lambda: (self.w("ks-status", FULL.replace("= full", "= network")), self.w("ks-signal", "")),
+                      until=lambda: "mode network\n" in self.read("run/kiwi-client/connect"))
         self.assertEqual((self.read("state/exit"), self.nd()[0]), ("none\n", "yes"))
         self.assertNotIn("kiwi-home-b", self.read("nm"))
 

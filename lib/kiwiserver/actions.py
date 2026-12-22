@@ -17,6 +17,8 @@ COMMANDS = {
     "ai": ("the local AI of a machine", "ai {action} <network> <machine> {args}"),
     "device": ("the devices on the VPN: phones, tablets, laptops, routers", "device {action} <network> {args}"),
     "toolchain": ("the build tools: butane, coreos-installer, xorriso", "toolchain {action}"),
+    "control": ("the control node, and this controller's network data against its own", "control {action} <network> {args}"),
+    "desktop": ("the desktops: people's computers with Kiwi Agent", "desktop {action} <network> {args}"),
 }
 
 # command -> action -> (its own arguments, what it does, the options that mean something for it)
@@ -77,6 +79,56 @@ ACTIONS = {
         "qr": ("<file>", "a WireGuard config as a QR code, for the Kiwi app or the WireGuard app (old name: qr)",
                "--png --svg"),
     },
+    "control": {
+        "push": ("", "the network data to the control node (encrypted)",
+                 "--force --keep --dir --to --ssh --by-ssh --identity"),
+        "pull": ("", "the control node's network data to this controller",
+                 "--force --keep --dir --to --ssh --by-ssh --identity"),
+        "diff": ("", "the network data here against the control node's", "--to --ssh --identity --porcelain"),
+        "join": ("[link]", "Join as controller, with a controller invite from the control page",
+                 "--name --address --identity --dir --force"),
+        "invite": ("", "a controller invite for one more controller: it works once, for fifteen minutes",
+                   "--identity --porcelain"),
+        "invites": ("", "the controller invites that are out (--withdraw ID: void one)",
+                    "--withdraw --identity --porcelain"),
+        "controllers": ("", "the controllers the control node knows (--remove NAME: remove one there)",
+                        "--remove --person --identity --porcelain"),
+        "admins": ("", "the control page's admins, and whether the network password is for emergencies only",
+                   "--emergency --identity --porcelain"),
+        "scim": ("[new|withdraw]", "the SCIM token for Entra ID and Okta: its state, a new one (shown once), none",
+                 "--identity --porcelain"),
+        "add": ("phone|vpn|desktop|managed <name>", "add a device or a desktop through the control node",
+                "--group --manage --traffic --identity --porcelain"),
+        "settings": ("", "changed settings (JSON on stdin) to the control node, as its Settings saves them",
+                     "--identity --porcelain"),
+        "run": ("<job> [machine...]", "a job on the control node, as the control page's buttons start it",
+                "--part --action --identity"),
+        "activity": ("", "the audit log: jobs, and who did what", "--identity --porcelain"),
+        "events": ("", "the control node's events as they come, a line each", "--identity"),
+        "ack": ("<incident>", "acknowledge an incident the control node told", "--identity"),
+        "order": ("<machine> update|restart|start|stop [container]", "a job for a machine agent", "--identity"),
+        "orders": ("<machine>", "the jobs a machine agent has", "--identity --porcelain"),
+        "ring": ("", "the control node's own Tang servers: where each answers, as JSON", "--to"),
+        "requests": ("", "who asks to join as controller through the synced folder", "--dir --porcelain"),
+        "accept": ("<name>", "that controller may open the network data (a synced folder)", "--dir"),
+        "deny": ("<name>", "that controller is denied (a synced folder)", "--dir"),
+    },
+    "desktop": {
+        "add": ("<name>", "a desktop: a person's computer with Kiwi Agent, which reports to the control node",
+                "--vpn --full --managed --group --porcelain"),
+        "list": ("", "the desktops and what they report", "--porcelain"),
+        "set": ("<name> KEY=VALUE...", "its settings, as its Settings on the control page", ""),
+        "invite": ("<name>", "its one-time shell command for a computer without kiwi-server (or --link, --code)",
+                   "--link --code"),
+        "install": ("<name> --here|--ssh USER@ADDR", "Kiwi Agent onto this computer, or onto another over SSH",
+                    "--here --ssh"),
+        "iso": ("<name>", "its install media: the desktop joins at its first start",
+                "--system --container --base --output --days --keymap --timezone --luks-password-file --admin-key "
+                "--cache --toolchain --image --verbose"),
+        "remove": ("<name>", "unenroll it: its reports are refused, its place on the VPN is gone", "--ssh"),
+        "policy": ("<name>", "its Clevis policy, as JSON", ""),
+        "joined": ("<name>", "", ""),
+    },
     "toolchain": {
         "status": ("", "which build tools are here, native or in the container image (the default)",
                    "--toolchain --image --porcelain"),
@@ -102,11 +154,12 @@ ARGUMENTS = {
 ACTION_WORD = ("action", "what", "state")       # the parser's names for the action word
 
 # the names actions had before the word list of 8 Dec 2026 (cli.NEW_ACTIONS, the other way round): both run
-OLD_NAMES = {"secrets": {"unlock": "open", "lock": "close", "move-pq": "rekey"}}
+OLD_NAMES = {"secrets": {"unlock": "open", "lock": "close", "move-pq": "rekey"}, "control": {"watch": "events"}}
 # an action whose usage differs from its command's: no network to it
 USAGES = {("device", "qr"): "device qr <file>", ("secrets", "autolock"): "secrets autolock -"}
 # what every action takes; --quiet is every command's
 EVERY = ("--quiet",)
+WIDE = 46       # a usage up to this long has its line beside it
 
 
 def name_of(cmd, word):
@@ -123,10 +176,11 @@ def usage(cmd, action):
 
 def command_help(cmd):
     """`kiwi-server secrets --help`: its actions, a line each."""
-    rows = [(usage(cmd, a), what) for a, (_args, what, _opts) in ACTIONS[cmd].items() if what]
-    width = max(len(u) for u, _w in rows) + 2
+    rows = [(usage(cmd, a), what + _old(cmd, a)) for a, (_args, what, _opts) in ACTIONS[cmd].items() if what]
+    width = min(max(len(u) for u, _w in rows), WIDE) + 2
     out = ["kiwi-server %s: %s" % (cmd, COMMANDS[cmd][0]), ""]
-    out += ["  %s%s" % (u.ljust(width), what + _old(cmd, u.split()[2])) for u, what in rows]
+    for u, what in rows:            # a long usage: its line below it, as in kiwi-server help all
+        out += ["  %s%s" % (u.ljust(width), what)] if len(u) + 2 <= width else ["  " + u, "  %s%s" % (" " * width, what)]
     out += ["", "The options of each: kiwi-server %s <action> --help" % cmd]
     if "<network>" in COMMANDS[cmd][1]:
         out[-1] += "; <network> may be left out (kiwi-server help network)"

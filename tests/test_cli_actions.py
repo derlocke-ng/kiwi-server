@@ -17,7 +17,7 @@ SUBS = front._subs(PARSER)
 COMMON = {"-o", "--output-dir", "--cache", "--toolchain", "--image", "--porcelain", "--quiet", "-v", "--verbose",
           "-h", "--help"}
 # commands with an action word whose table comes with the next changes (this list ends empty)
-LATER = {"control", "desktop", "sshca", "rotate", "container", "power", "ring"}
+LATER = {"sshca", "rotate", "container", "power", "ring"}
 
 
 def main(*words):
@@ -105,7 +105,7 @@ class TestHelp(unittest.TestCase):
                 self.assertEqual(lines[0], "kiwi-server %s: %s" % (cmd, actions.COMMANDS[cmd][0]))
                 listed = [ln.split()[2] for ln in lines if ln.startswith("  kiwi-server %s " % cmd)]
                 self.assertEqual(listed, [a for a, row in rows.items() if row[1]])
-                self.assertTrue(all(len(ln) <= 150 for ln in lines), [ln for ln in lines if len(ln) > 150])
+                self.assertTrue(all(len(ln) <= 140 for ln in lines), [ln for ln in lines if len(ln) > 140])
                 self.assertEqual(main("help", cmd)[1], out)
                 self.assertEqual(main(cmd, "-h")[1], out)
 
@@ -176,13 +176,16 @@ class TestHelp(unittest.TestCase):
         self.assertEqual(main("secrets", "open", F, "--help")[1], want)                # the network named
         self.assertEqual(main("secrets", "--help", "open")[1], want)
         self.assertEqual(main("secrets", "open", F, "--for", "1h", "-h")[1], want)
-        self.assertEqual(main("client", "--help")[0], 0)                               # (an old command name)
+        self.assertEqual(main("client", "iso", "--help"), main("desktop", "iso", "--help"))    # (an old command name)
+        self.assertEqual(main("control", "watch", F, "--help"), main("control", "events", "--help"))
         rc, out, _err = main("secrets", "shwo", "--help")                              # no such action: the list
         self.assertEqual((rc, out), (0, main("secrets", "--help")[1]))
 
     def test_what_is_no_help_goes_to_the_parser_as_it_is(self):
         for words in (["secrets", "open", F], ["secrets", "unlock", F, "--for", "1h"], ["vps", "list", F, "--porcelain"],
                       ["secrets", "show", F, "papaya", "--idle", "5m"],     # another action's option: taken as before
+                      ["control", "run", F, "apply", "papaya"], ["control", "watch", F], ["client", "list", F, "--porcelain"],
+                      ["control", "join", F, "https://control.papaya.home/join#abc"],
                       ["ai", "models", F, "lemon"], ["device", "qr", "/tmp/x/phone.conf", "--png"], ["toolchain", "build"]):
             with self.subTest(words):
                 self.assertEqual(front.rewrite(words, PARSER), words)

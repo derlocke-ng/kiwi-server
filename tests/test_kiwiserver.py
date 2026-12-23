@@ -19978,6 +19978,25 @@ class TestWeb(WebBase):
             self.assertEqual(len(saved), 1)
         self.assertNotIn("disk-plain", json.dumps((self.c.status() or {})["hosts"][0]["problems"]))   # gone from the pages
 
+    def test_a_machine_without_a_backup_is_one_row_until_somebody_says_no(self):
+        """Overview's Not backed up: to Backups, and Not needed in its ⋮, from the page and from Kiwi."""
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.wait_look()
+        a = {"name": "a", "hostname": "a.home", "role": "node", "phase": "applied", "modules": ["cloud"], "sites": [],
+             "unbacked": ["cloud"]}
+        m = {"name": "m", "hostname": "m.home", "role": "master", "phase": "applied", "modules": [], "sites": [], "unbacked": []}
+        util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"hosts": [a, m]}))
+        body = self.ask("/?look=shared")[1]
+        self.assertIn("Not backed up", body)
+        self.assertIn("a: cloud", body)
+        tok = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
+        saved = []
+        with mock.patch.object(self.c, "save_settings", lambda host, changes, user="admin": saved.append((host, changes)) or ["quiet"]), \
+                mock.patch.object(self.c, "look", lambda: None):
+            self.assertEqual(self.ask("/hosts/a/quiet", {"key": "no-backup", "csrf": tok})[0], 303)
+        self.assertEqual(saved, [("a", {("quiet",): ["no-backup"]})])
+        self.assertNotIn("Not backed up", self.ask("/?look=shared")[1])
+
     def test_auto_unlock_is_switched_on_the_disk_unlock_page(self):
         """The owner, 23 Nov 2026: switch auto-unlock per machine by stopping a ring. A machine with a
         ring of its own gets the switch; on the page it stops or starts that ring, or runs it a while."""
@@ -28000,6 +28019,20 @@ class TestRecovery(Base):
         _rep, checks = self.report(self.network(quince=ctl))
         self.assertNotIn("control-places:quince", checks)
 
+    def test_what_nobody_backs_up_is_listed_until_somebody_says_no(self):
+        """`list`'s unbacked, for Overview's one row: the apps that keep data, on a machine without the backup app."""
+        def listed(**change):
+            f = self.network(**change)
+            for h in f.hosts.values():
+                h.modules = list(recovery._resolved(f, self.roles, self.ms)[h.name].modules)
+            return {n: cli.unbacked(h, self.ms) for n, h in f.hosts.items()}
+        got = listed()
+        self.assertEqual((got["quince"], got["papaya"]), (["vault"], []))        # (papaya has the backup app)
+        quince = self.network().raw["hosts"]["quince"]
+        self.assertEqual(listed(quince=dict(quince, quiet=["no-backup"]))["quince"], [])
+        _r, checks = self.report(self.network(quince=dict(quince, quiet=["no-backup"])))
+        self.assertIs(checks["data:quince"]["ok"], False)                       # the Recovery plan goes on naming it
+
     def test_a_standby_has_its_part_made_and_not_started(self):
         """keep_ready: the standby renders the part as the machine that runs it has it (its settings, its
         secrets), made and not started; a switch starts it there (kiwi-stack ready start)."""
@@ -28256,6 +28289,41 @@ class TestRecovery(Base):
         self.assertIn("vault", after["quince"]["node"]["modules"])
         self.assertNotIn("vault", after["papaya"]["node"]["modules"])
         self.assertIn("Should papaya be reachable again, apply it", buf.getvalue())
+
+    def test_a_lost_machine_whose_backups_were_on_itself_gives_nothing(self):
+        """The plan says so before anything is applied, and one that was never set up is refused."""
+        raw = self.network().raw["hosts"]
+        papaya, quince = raw["papaya"], raw["quince"]
+        taker = dict(quince, node=dict(quince["node"], modules=["vpn-client", "reverse-proxy", "backup"],
+                                       backup={"servers": ["https://backup.lychee.kiwi"]}))
+
+        def away(tgt, script, data=None):
+            raise KiwiError("ssh: connect to host papaya port 22: No route to host")
+
+        def said(f, *more):
+            out = io.StringIO()
+            with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@%s" % h.name), mock.patch.object(remote, "run", away), \
+                    contextlib.redirect_stdout(out), contextlib.suppress(SystemExit):
+                args = cli.build_parser().parse_args(["move", f.path, "vault", "papaya", "quince", "--porcelain"] + list(more))
+                args.fn(args)
+            return json.loads(out.getvalue())       # (nothing beside it: a certificate made on the way was said there too)
+        self.assertEqual(said(self.network(quince=taker), "--gone")["stops"], [])
+        for servers, stops in ((["https://backup.papaya.kiwi"], True), (["https://backup.papaya.kiwi", "https://backup.lychee.kiwi"], False)):
+            own = dict(papaya, node=dict(papaya["node"], modules=papaya["node"]["modules"] + ["backup-server"],
+                                         **{"backup": {"servers": servers}, "backup-server": {"clients": ["papaya.kiwi"]}}))
+            f = self.network(quince=taker, papaya=own)
+            before = util.read_text(f.path)
+            self.assertEqual(said(f, "--gone")["stops"],
+                             ["papaya's backups are only on papaya itself: there is nothing to take vault from"] if stops else [])
+            self.assertEqual(util.read_text(f.path), before)
+        f = self.network(installed=False, quince=taker)
+        cli.record_applied(f, "quince")
+        self.assertEqual(said(f, "--gone")["stops"], ["papaya is not set up yet"])
+        # in the apps the switch has its name, and no command is typed
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "lychee"}):
+            f = self.network(quince=taker)
+            self.assertIn('if it is lost, "Use last backup" takes vault from its newest backup', said(f)["stops"][0])
+            self.assertNotIn("kiwi-server", " ".join(said(f, "--gone")["notes"]))
 
     def test_a_moved_part_keeps_what_the_store_keeps_for_it_by_hand(self):
         """A password set by hand and kept in the secret store (Vaultwarden's admin token) and the
@@ -29058,6 +29126,35 @@ class TestRecovery(Base):
         self.assertEqual(unlock.control_rings(config.Fleet.load(with_control("house, home")[0].path).hosts["papaya"]),
                          ["house", "home"])
 
+    def test_a_master_behind_an_ip_address_is_named_while_someone_would_lose_it(self):
+        def said(at, second=False, away=False):
+            f = self.network()
+            data = yaml.safe_load(util.read_text(f.path))
+            sorbet = data["hosts"]["sorbet"]
+            sorbet["master"]["vpn-server"]["wg_host"] = at
+            if second:
+                data["hosts"]["peach"] = json.loads(json.dumps(sorbet))
+            if away:
+                data["hosts"]["quince"]["network"] = dict(data["hosts"]["quince"].get("network") or {}, site="office")
+            write(f.path, yaml.safe_dump(data))
+            fleet = config.Fleet.load(f.path)
+            self.assertEqual(len(fleet.masters()), 2 if second else 1)
+            got = recovery.endpoint_check(fleet, self.roles, fleet.hosts["sorbet"])
+            return got[0] if got else None
+        alone = said("203.0.113.7")                                             # one master: everything hangs on it
+        self.assertEqual((alone["ok"], alone["title"], alone["line"]),
+                         (False, "Public endpoint of sorbet", "An IP address: nobody finds it at another one"))
+        self.assertIn("Point a DNS name at it", alone["fix"])
+        self.assertEqual(alone["do"], [{"label": "VPN server settings", "do": "/hosts/sorbet?tab=settings&section=mod:vpn-server"}])
+        self.assertIsNone(said("203.0.113.7", second=True))                     # two, and every machine at one place
+        self.assertIs(said("203.0.113.7", second=True, away=True)["ok"], False)
+        self.assertIs(said("2001:db8::7")["ok"], False)
+        self.assertIs(said("vpn.example.org")["ok"], True)                      # a name moves with it
+        self.assertIsNone(said(""))
+        # the first run says it where the address is asked for, on every surface (the question's own help)
+        asked = {q["id"]: q for step in setupmod.questions(setupmod.detect(probe=False)) for q in step["questions"]}
+        self.assertIn("by a name they also find it at another IP address", asked["master_address"]["help"])
+
     def test_the_master_its_vpn_state_its_reinstall_and_a_master_in_memory(self):
         f = self.network()
         _r, checks = self.report(f)
@@ -29160,6 +29257,52 @@ class TestRecovery(Base):
         recovery.record_copy(f, ["lychee"])
         rep, _c = self.report(f)
         self.assertIn("restore --ssh core@192.168.2.61", next(k for k in rep["cases"] if k["id"] == "network")["how"][0]["command"])
+
+    def test_a_lost_control_node_has_a_case_of_its_own(self):
+        """Its spare takes over; without one the network comes back from a network backup (docs/recovery.md)."""
+        from kiwiserver import ui as uimod
+        raw = self.network().raw["hosts"]
+
+        def runs(name, part):
+            block = raw[name]["node"]
+            return dict(raw[name], node=dict(block, modules=block["modules"] + [part]))
+
+        def case(f):
+            return next((k for k in self.report(f)[0]["cases"] if k["id"] == "control"), None)
+        self.assertIsNone(case(self.network()))                                     # no control node: no case
+        self.assertIsNone(case(self.network(installed=False, papaya=runs("papaya", "control"))))
+        f = self.network(papaya=runs("papaya", "control"))
+        alone = case(f)
+        self.assertEqual((alone["title"], alone["auto"], alone["more"]), ("Control node lost", "Machines keep running, changes wait", ""))
+        self.assertEqual([(h["label"], h["app"], h["page"]) for h in alone["how"]],
+                         [("Restore network", "restore-copy", None), ("Publish network", None, None), ("Set up papaya", None, None),
+                          ("Spare control node", None, "/controllers")])
+        self.assertEqual(alone["how"][-1]["command"], "kiwi-server control spare fleet.yaml <machine>")
+        self.assertIn("Never switch the lost machine on again", alone["how"][2]["info"])
+        recovery.record_copy(f, ["lychee"])                                         # where its newest network backup is, as in the case beside it
+        rep, _c = self.report(f)
+        by = {k["id"]: k["how"][0] for k in rep["cases"] if k["id"] in ("control", "network")}
+        self.assertEqual((by["control"]["command"], by["control"]["info"]), (by["network"]["command"], by["network"]["info"]))
+        self.assertIn("lychee", by["control"]["info"])
+        # a spare: it comes first, and the network backup only when that one is lost too
+        f = self.network(papaya=runs("papaya", "control"), quince=runs("quince", "control-spare"))
+        spare = case(f)
+        self.assertEqual([(h["label"], h["app"], h["page"]) for h in spare["how"]],
+                         [("Take over", None, "/controllers"), ("Rebuild papaya", "rebuild:papaya", "/hosts/papaya#rebuild"),
+                          ("Restore network", "restore-copy", None)])
+        self.assertEqual(spare["how"][0]["command"], "kiwi-server control take-over fleet.yaml")
+        self.assertEqual(spare["how"][0]["line"], "By quince, the spare, with the network password")
+        self.assertIn("https://control-spare.", spare["how"][0]["info"])
+        self.assertEqual(spare["how"][1]["line"], "Then it is the spare, data from its backups")
+        self.assertEqual(spare["more"], "quince has its data and waits for you.")
+        # one that was chosen and never installed has nothing to take over with
+        f = self.network(installed=False, papaya=runs("papaya", "control"), quince=runs("quince", "control-spare"))
+        cli.record_applied(f, "papaya", "lychee", "sorbet")
+        self.assertEqual([h["label"] for h in case(f)["how"]], ["Restore network", "Publish network", "Set up papaya"])
+        # drawn as the others: a button at each step that has a way
+        rows = next(r for r in uimod.recovery(self.report(self.network(papaya=runs("papaya", "control"), quince=runs(
+            "quince", "control-spare")))[0])["parts"][1]["rows"] if r["title"] == "Control node lost")["expand"]
+        self.assertEqual([b["do"] for r in rows for b in r.get("buttons") or []], ["/controllers", "rebuild:papaya", "restore"])
 
     def test_a_machine_that_is_not_installed_yet_is_no_gap(self):
         """Nothing is lost with it, and nothing of it is proven: one line names the machines, and what the others need

@@ -228,6 +228,7 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "netboot": listed.get("netboot") if isinstance(listed.get("netboot"), dict) else None,
             # its local AI: engine, ai.model, Studio's context, whether it has Studio's key (`list`'s ai; backlog 41)
             "ai": listed.get("ai") if isinstance(listed.get("ai"), dict) else None,
+            "unbacked": list(listed.get("unbacked") or []),       # what it keeps while nobody turned its backups on (cli.unbacked)
             # a backup server's offsite copy: {place, time} (`list`'s offsite); None: it is no backup server
             "offsite": listed.get("offsite") if isinstance(listed.get("offsite"), dict) else None,
             # the control node's (engine_words): in the page's listing, in the last look it gives Kiwi Server
@@ -431,6 +432,21 @@ def store_tile(store, locked):
     return {"value": "closed", "label": "secret store", "level": "warn", "go": None, "tip": ""} if store and locked else None
 
 
+def unbacked_part(net):
+    """Overview's one row for the machines that keep data and have no backup app: nobody turned their backups on. No
+    warning, since nothing is wrong now: it stays until they have one, or somebody says that a machine needs none (⋮, kept
+    as a muted warning of that machine). Without a master no backup can go anywhere: nothing to say yet."""
+    ms = [m for m in net["machines"] if m.get("unbacked") and m["phase"] not in machtable.FRESH + ("invalid",)]
+    if not ms or not any(m["role"] == "master" for m in net["machines"]):
+        return []
+    names = [m["name"] for m in ms]
+    return [group("Backups", [row("Not backed up", "%s: %s" % (names[0], facts.listed(ms[0]["unbacked"], 36)) if len(names) == 1
+                                  else facts.listed(names, 50), mark=("for", "unbacked"),
+                                  buttons=[button("Set up…", "/backups")],
+                                  menu=[{"label": "Not needed", "line": "%s stays without a backup" % n, "do": "mute:%s:no-backup" % n}
+                                        for n in names])], key="unbacked")]
+
+
 def home(net):
     ms, locked = net["machines"], net.get("locked")
     n, c = numbers(ms), counts(net)
@@ -521,6 +537,7 @@ def home(net):
     if limits:
         parts.append(group("Kill switch limits", [row(x["title"], x["line"], dot="warn", lines=0, info=x["info"]) for x in limits],
                            desc="For this network's desktops", key="limits"))
+    parts += unbacked_part(net)
     parts.append({"kind": "slot", "name": "next"})          # Getting started / What next: each side's own guide
     parts.append({"kind": "slot", "name": "picture", "title": "Network map",
                   "desc": "Green: up. Grey: down or not installed. Dashed: remote site."})
@@ -1635,6 +1652,12 @@ STANDBY_DESC = "Replica every minute, manual switchover, no automatic failover."
 MOVE_DESC = "To another machine, with its data, passwords and address."
 
 
+def lost(m):
+    """Does this machine look lost: set up once, and the last look got no answer? Not one that waits for unlock, is switched
+    off or restarts, and not one nobody looked at yet."""
+    return bool(not m["new"] and m["answered"] and not m["ok"] and m["state"] == "down" and not m["locked"])
+
+
 def machine_backups(m, net):
     """A machine's Backups tab, the same on every side. Each group says what it does and for which machine (the owner, 19
     Dec 2026: he took Move app's two lists for backup targets, could not tell whose backups the page is about, and found
@@ -1649,19 +1672,25 @@ def machine_backups(m, net):
     if m["facts"].get("backup_store") or m.get("offsite") is not None:
         parts.append(group("Stored on %s" % name, stored_rows(m, net), desc="Backups it keeps, by machine",
                            info=STORED_INFO, link="modules/backup-server/module.yaml", key="stored"))
-    if m["ok"] and m["phase"] not in machtable.FRESH:
-        parts.append(group("Move app", [row("App and destination", "Preview first, then the move", buttons=[button("Move…", "move:" + name, "flat")])],
-                           desc=MOVE_DESC, key="move", where="app"))
+    if not m["new"] and m["phase"] not in machtable.FRESH:
+        # one that does not answer too: lost, its apps go to another machine from their last backup (the plan asks the
+        # machine itself, and refuses that while it answers)
+        gone = lost(m)
+        said = "%s is unreachable: from its last backup" % name if gone else MOVE_DESC
+        parts.append(group("Move app", [row("App and destination", "Preview first, then the move",
+                                            buttons=[button("Move…", ("move-gone:" if gone else "move:") + name, "flat")])],
+                           desc=said, key="move", where="app"))
         targets = (net.get("move_to") or {}).get(name)
         if targets:
             titles = net.get("titles") or {}
-            parts.append({"kind": "form", "title": "Move app", "desc": MOVE_DESC, "key": "move", "do": "move-plan:" + name, "where": "page",
+            parts.append({"kind": "form", "title": "Move app", "desc": said, "key": "move", "do": "move-plan:" + name, "where": "page",
                           "submit": button("Preview move", "move-plan"),
                           "fields": [{"name": "part", "label": "App", "kind": "choice",
                                       "options": [(x, titles.get(x) or x) for x in m["modules"]]},
                                      {"name": "to", "label": "Destination", "kind": "choice", "options": [(x, x) for x in targets]},
-                                     {"name": "gone", "label": "Use last backup", "kind": "check",
+                                     {"name": "gone", "label": "Use last backup", "kind": "check", "value": "1" if gone else "",
                                       "hint": "Only if %s is lost: later changes are gone" % name}]})
+    if m["ok"] and m["phase"] not in machtable.FRESH:
         rows = []
         for x in (net.get("standby") or {}).get(name) or []:
             age = x.get("age")
@@ -3764,6 +3793,9 @@ def spare_parts(s):
          "fields": [{"name": "machine", "label": "Machine", "kind": "choice", "options": [("", "None")] + options, "value": now}]}]
 
 
+FORGOTTEN = "Forgotten: a new one with the recovery key"
+
+
 def controllers(net):
     """The controllers and what to do about them, as the owner approved them (8 Dec 2026, PR 576): a group's heading has
     its title, its ⓘ and small flat buttons; every row is a name and what it is. The same groups in the same order on
@@ -3833,13 +3865,17 @@ def controllers(net):
                                                     else "Network password", buttons=[button("Log out", "logout")]),
                                                 # a new one on the page too (the research of 13 Dec 2026, D2: Kiwi Server only)
                                                 go_row("Recovery key", "Opens the store if all controllers are lost",
-                                                       "New…", "/controllers/recovery")],
+                                                       "New…", "/controllers/recovery"),
+                                                go_row("Network password", FORGOTTEN, "New…", "/recover")],
                            info="Its key opens the secret store. The control page has none of its own: there the network password does."
                            if me else
                                 "No controller key: the password opens the store; it closes when idle."))
     else:
+        # (a network password is a control node's: without one there is none to forget)
         parts.append(group("This controller", [go_row("Secret store", "Timeout, key password, recovery key",
-                                                      "Open…", "store-dialog")],
+                                                      "Open…", "store-dialog")] + (
+                                              [go_row("Network password", FORGOTTEN, "New…", "network-password")]
+                                              if net.get("joined") else []),
                            info="The secret store opens with this controller's key, in its keyring."))
     # a lost controller is rare: its steps are behind a controller's ⋮, under Recovery and in Find, not a group of their
     # own here (the owner, 9 Dec 2026: it "looks like it will crash by itself"); here only while a rotation waits
@@ -4167,6 +4203,8 @@ def find_index(net, settings=()):
             out.append(("action", "Logins of %s…" % h, "user names and passwords", "logins:" + h))
         if not m["new"]:
             out.append(("action", "Apply %s" % h, "asks first", "apply:" + h))
+            if lost(m) and m["phase"] not in machtable.FRESH:
+                out.append(("action", "Move app from %s…" % h, "from its last backup", "move-gone:" + h))
             if m["ok"]:
                 out.append(("action", "Move app from %s…" % h, "to another machine", "move:" + h))
                 out.append(("action", "Reboot %s" % h, "asks first", "machine:reboot:" + h))

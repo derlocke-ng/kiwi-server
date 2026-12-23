@@ -46,7 +46,7 @@ Take these answers for the first network. Everything else has an answer that wor
 | Question | Answer |
 |---|---|
 | Where it runs (the master) | *A rented server at netcup*, or *A rented server somewhere else* |
-| Public IP address | the IPv4 address your hosting provider shows. With a login at netcup you pick the server from a list |
+| Public IP address | a DNS name of yours that points at the server, or the IPv4 address your hosting provider shows. Only with a name do your machines and devices find the server at another IP address. With a login at netcup you pick the server from a list |
 | How your devices reach the Internet on the VPN | *Through the master's own connection* is the fastest. Riseup hides the master's address and is slower |
 | Preset of the machine on site, or *What this machine does* | *Files, passwords and gateway (one machine does both)*. Take *Files and passwords* when your router should stay in charge of the local network |
 | Apps | the preset's are ticked, and *accounts* on the first machine that keeps files. Tick what else the machine runs: `immich` for photos, `paperless` for documents, `git`, `games` and more ([what each one does](apps.md)). You can add and remove apps later too |

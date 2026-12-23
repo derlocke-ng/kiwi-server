@@ -132,7 +132,7 @@ ROUTES.update(_routes(
     "GET:/login POST:/login GET:/login/account GET:/login/back GET:/recover POST:/recover",
     "GET:/setup POST:/setup POST:/setup/fetch POST:/setup/hoster GET:/setup/hoster/{handle} POST:/setup/restore",
     "GET:/api/setup POST:/api/setup POST:/api/setup/code POST:/api/setup/restore POST:/api/setup/hoster GET:/api/setup/hoster/{handle}",
-    "POST:/api/join-me POST:/api/adopt",
+    "POST:/api/join-me POST:/api/adopt POST:/api/recover",
     # for everyone on the network, and for the Internet where the network says so
     "GET:/healthz GET:/status GET:/start GET:/status/public GET:/start/public GET:/api/registry GET:/api/registry/public",
     "GET:/api/ca GET:/api/client/ca GET:/ack GET:/audit",

@@ -802,9 +802,10 @@ def questions(found=None):
              "help": "Log in at the hosting provider in your browser. Kiwi Server then lists your servers and takes the address "
                      "of the one you pick; nothing is changed there yet. Without it, type the address below."},
             {"id": "master_address", "label": "Public IP address", "required": True, "when": "master_where in %s" % ",".join(list(providers.PROVIDERS) + ["vps", "home"]),
-             "help": "A rented server: the IPv4 address your hosting provider shows for it, like 203.0.113.7. At home: a name "
-                     "from a dynamic DNS service that points at your router, like myhome.example.org. Your phones and "
-                     "machines connect to it."},
+             "help": "A rented server: a DNS name of yours that points at it, or the IPv4 address your hosting provider shows, "
+                     "like 203.0.113.7. At home: a name from a dynamic DNS service that points at your router, like "
+                     "myhome.example.org. Your phones and machines connect to it: by a name they also find it at another IP "
+                     "address, by an IP address only there."},
             {"id": "exit", "label": "How your devices reach the Internet on the VPN", "type": "choice", "default": "riseup", "when": "master_where in %s" % ",".join(list(providers.PROVIDERS) + ["vps", "home"]),
              "options": [{"value": "riseup", "label": "Through Riseup (free, no account; run by volunteers, slower)"},
                          {"value": "direct", "label": "Through the master's own connection (simplest)"}] + [

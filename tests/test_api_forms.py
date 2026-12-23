@@ -20,7 +20,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
-from kiwiserver import store, timeline, util  # noqa: E402
+from kiwiserver import cli, controlsync, store, timeline, util  # noqa: E402
 
 NEW_PW = "another long password"
 MACHINES = [{"name": "papaya", "hostname": "papaya.home", "role": "node", "modules": ["cloud", "backup"], "sites": [], "next": ""},
@@ -32,6 +32,10 @@ class TestApiForms(WebBase):
     def setUp(self):
         super().setUp()
         self.enterContext(mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None))
+
+    def init(self, *a, **k):
+        self.recovery = super().init(*a, **k)
+        return self.recovery
 
     def call(self, method, path, body=None, token="tok", cookie=False):
         """(status, the answer as JSON, its headers)."""
@@ -256,6 +260,56 @@ class TestApiForms(WebBase):
         text = everything()
         for secret in (self.PW, NEW_PW):
             self.assertNotIn(secret, text)
+
+    def test_a_forgotten_password_with_the_recovery_key(self):
+        """As the login page's Forgot the password?, for a controller: the store may be closed; what is wrong changes nothing."""
+        everything = self.caught()
+        self.closed_again()
+        good = {"recovery": self.recovery, "new": NEW_PW}
+        self.assertEqual(self.call("POST", "/api/recover", good, token=None)[0], 401)
+        self.assertEqual(self.call("POST", "/api/recover", good, token="not-a-token")[0], 401)
+        for body, said in ((dict(good, new="short"), "12 characters at least"),
+                           (dict(good, again=NEW_PW + "x"), "the two new passwords are not the same"),
+                           (dict(good, recovery=self.PW), "not this network's recovery key"),
+                           (dict(good, recovery=None), "a JSON object"), (b"not json", "a JSON object")):
+            st, out, _h = self.call("POST", "/api/recover", body)
+            self.assertEqual(st, 400, out)
+            self.assertIn(said, out["error"])
+        self.assertTrue(self.c.locked())                                    # nothing opened or changed it so far
+        self.assertIsNotNone(self.c.login(self.PW))
+        self.c.lock_store()
+        st, out, _h = self.call("POST", "/api/recover", dict(good, again=NEW_PW))
+        self.assertEqual((st, out), (200, {"changed": True}))               # (no login of the page in it)
+        self.assertFalse(self.c.locked())
+        self.assertIn("the recovery key set a new control password", [x["what"] for x in self.c.audit_tail(5)])
+        self.c.lock_store()
+        self.assertIsNone(self.c.login(self.PW))
+        self.assertIsNotNone(self.c.login(NEW_PW))
+        text = everything()
+        for secret in (self.PW, NEW_PW, self.recovery):
+            self.assertNotIn(secret, text)
+
+    def test_a_wrong_recovery_key_is_taken_five_times(self):
+        self.closed_again()
+        for _ in range(5):
+            self.assertIsNone(self.c.reset_password("AGE-SECRET-KEY-1NOTTHEONE", NEW_PW, "127.0.0.1"))
+        st, out, _h = self.call("POST", "/api/recover", {"recovery": self.recovery, "new": NEW_PW})
+        self.assertEqual(st, 400, out)                                      # the right one neither, for ten minutes
+        self.assertIsNone(self.c.login(NEW_PW))
+
+    def test_the_command_hands_both_to_the_control_node(self):
+        """`control new-password` (Kiwi Server's Network password, New…): a line each on stdin, none among the arguments."""
+        self.closed_again()
+        api = controlsync.Api(self.url)
+        api.token = "tok"
+        for given, rc in (("%s\nshort\n" % self.recovery, 1), ("%s\n%s\n" % (self.recovery, NEW_PW), 0)):
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(controlsync, "api_for", lambda *a, **k: (api, "key")), mock.patch.object(sys, "stdin", io.StringIO(given)), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(cli.main(["control", "new-password", self.f.path]) or 0, rc, err.getvalue())
+            self.assertNotIn(self.recovery, out.getvalue() + err.getvalue())
+        self.c.lock_store()
+        self.assertIsNotNone(self.c.login(NEW_PW))
 
     # ---- Controllers: the SSH CA ------------------------------------------------------------------------------------
     def fake_sshca(self):

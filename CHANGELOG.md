@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.422.0 — Your own LUKS password, a recovery key you can try, and a recovery without dead ends
+
+- **LUKS password:** type your own for a machine, or leave the field empty and one is generated, before its install and later. Letters, digits and signs of a US keyboard only: a boot screen cannot type others.
+- **Recovery:** Move app from an unreachable machine on the control page, in Kiwi Server and in Kiwi; the case of a lost control node in the Recovery plan; a new network password with the recovery key in Kiwi Server and with `kiwi-server control new-password`; a check for a master whose public endpoint is an IP address; one row on Overview for data nobody backs up.
+- **Recovery key:** *Try…* in the Recovery plan compares the one you kept with the network's: nothing is opened or changed, and the day is kept. *Ways in* below lists every key and password and what it opens. Also `kiwi-server recovery NETWORK --try`.
+- **Restore a network** on a new control node from Kiwi (`POST /api/setup/restore`).
+- **First machine on a site:** it takes its LUKS password over Boot SSH from the start, so Kiwi can unlock it after a power cut.
+- **Second master:** *Use as master…* puts a standby master in use from the control page and Kiwi Server, with a preview first. *Give addresses* then gives every machine and device its VPN address there.
+- **Offboarding:** a VPN device that was cut off stays off, also when a master's VPN server starts anew, on every master and standby master. *Skip* puts it back, as does `kiwi-server device cut … --undo`. A rotation of the service secrets names the machines it skipped.
+- **Secret store:** a controller opens it with the network password also when the control node cannot tell yet whose that controller is, so no phone is locked out after an update.
+- **Network backup:** it gets every file, also one that is replaced in that moment; what is no file is left out and named.
+- **kiwi-modules 0.227.0** and **kiwi-stack 0.9.91**.
+
 ## 2.421.0 — One way to add a machine, a recovery key that is asked back, rotations side by side
 
 - **Add machine and Add device are the same steps** on the control page, in Kiwi Server and for the phone app, with the same fields and words.

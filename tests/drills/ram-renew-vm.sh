@@ -18,7 +18,7 @@
 #   spoilt    a new image that does not start: back on the one before after 15 minutes, and said
 # Every start pulls the master's container images again (its RAM is empty): from a store of the drill's on this host (WORKDIR/images,
 # a registry that asks Docker Hub once), so they cross the line to the Internet at the first start only. Fedora's two live ISOs
-# (1 GB each) come from its own server, checked by their signatures. WORKDIR takes about 8 GB, all steps about 90 minutes.
+# (1 GB each) come from its own server, checked by their signatures. WORKDIR takes about 8 GB, all steps about 80 minutes.
 # The VM host's own work goes first: no start with less than 6 GB free or a load of 16, and a load that stays there for a minute
 # ends the drill, the VM off.
 set -euo pipefail

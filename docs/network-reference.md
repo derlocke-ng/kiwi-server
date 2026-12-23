@@ -531,7 +531,11 @@ plain WireGuard app can tell two masters apart by range only, so through the sec
 master it reaches each machine at its place in that range, which the second master
 translates. Its VPN server listens at its standby address (`vpn-server.wg_host`).
 The VPN groups are the same on both masters; groups in the first master's own block
-move to the defaults, so both have them.
+move to the defaults, so both have them. It also starts with the first master's
+key at a commercial VPN provider. Give it one of its own (`vpn-client`,
+*WireGuard private key*): Mullvad, for one, asks for a separate key for each device
+and names connectivity issues otherwise. `validate` and the preview say so until it
+has one. An OpenVPN login has no such key.
 
 `--dry-run` says all of that and what comes next, and changes nothing. On the control
 page it is *Use as master…* in the ⋮ of the standby master, in Kiwi Server in the ⋮ of its

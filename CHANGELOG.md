@@ -1,5 +1,34 @@
 # Changelog
 
+## 2.417.0 — Logins by person, a rotation that loses nothing, desktops that look after themselves
+
+- **SSH logins by person.** The audit log records who logged in to a machine by SSH and which programs they ran there with `sudo`. Every new network gets an SSH CA at its first run. kiwi-server logs in with a one-day certificate that names the controller, and `kiwi-server ssh <network> <machine>` opens a shell named the same way. The control node's own logins are left out.
+- **Rotate the service secrets no longer cuts off desktops:** a desktop has a signing key of its own, made when it is enrolled, and a new seed does not touch it. Each takes a new LUKS password while it is on, however long it was off, and the page shows the one that opens its disk at any moment. Data disks, game servers' passwords, onion addresses and the virtual IP's password keep their value. The page names the desktops that have not taken theirs.
+- **A new seed loses nothing:** a machine that was skipped in one rotation takes the next one; an app that is switched off, a data disk that is away and a desktop that is removed keep their passwords in the secret store; a password changed halfway is tried again; *Rotate* pressed twice makes one new seed. Every seed from before stays in the secret store, set aside with its date.
+- **Offboarding:** *Service secrets* is done only when every machine and every app has the new ones; what kept its value is named, on *Rotate keys* too, with **Retry**. A spare control node that takes over during a rotation goes on with the offboarding.
+- **A new recovery key opens the network's data at once.** Before, it did only after the next change of a setting. The spare control node drops what the old key opened.
+- **A change of who opens the secret store reaches every copy:** a sync encrypts the store for the merged list, also when no secret changed.
+- **Desktops, full or split tunnel:** an admin sets it for each managed desktop, and whether its person may change it.
+- **Desktops, the kill switch looks after itself:** a managed desktop's agent installs kiwi-killswitch from its signed release and updates one that is too old. It puts the kill switch's file and the VPN connection back when they were changed or lost, starts a kill switch that was stopped, and runs no Tailscale there. *Enforce again* does it from the page. The page says when the kill switch refused the network's file, why, and when there is none.
+- **Desktops, two masters:** the Internet moves to the other master 6 to 7 seconds after a master is gone. A gateway stands in for the VPN only on a LAN the agent has checked, again every 20 seconds.
+- **Desktops, limits:** *Overview* says when the network has more gateways, machines on one moving address, subnets or DNS servers than the kill switch on its desktops takes.
+- **Desktops, IPv6:** with a full tunnel and without kiwi-killswitch no IPv6 traffic leaves beside the VPN.
+- **Backups and Recovery in plainer words:** what is late, what is lost and what to do. *Restore…* is a button of its own at each machine. The steps for a lost site no longer promise data of a machine without backups, and no longer reinstall the machines of another site. An offsite copy that is late is reported.
+- **Compliance counts what was seen:** a backup, an offsite copy or a restore test that is only set up is "no evidence" until a status check saw it.
+- **An app that stays down because its restore broke off** says so on Home and with its machine's backups, with *Restore again* and *Start anyway*.
+- **Restarts:** a restart of several machines says for each who unlocked its disk. After its own start the control node asks its machines first and lists nothing as open before they have reported. Open pages say when the control node restarts on purpose, by whom, and load again when it is back.
+- **The control page can change its name without losing anyone:** machines report to the address before until the new one takes their reports, the page is served at its former names until each desktop reported at the new one, and desktops move over by themselves. An apply says that the address changes.
+- **The spare control node:** a control node that was replaced refuses every read and change over the API by name and says where the control node is. During an update the spare does not take over data of a newer release that it cannot read; it says which machine to update.
+- **A word after every action,** once, on the page and in Kiwi Server: what came of it, or why it was not done.
+- **Times** on the control page, in the app and on the command line are in the network's time zone. The control node showed some in UTC and reported a sleeping machine as unreachable for the hour between.
+- **A setting saved while the list of machines is worked out** is no longer missing under *Not applied yet* for up to an hour.
+- **Public apps on the VPN** (kiwi-modules 0.222.0): Paste, Paperless and BTCPay with a public name answer directly on the VPN, under a second name that follows the app's own access rule.
+- **The reverse proxy takes a new address or certificate without a restart** (kiwi-stack 0.9.88), also while restarts wait for the update window. An apply on docker replaces only the containers that changed.
+- **A machine that is not installed yet** no longer offers Reboot, Power off, Apply and Update. **Data disks:** the last one taken out of `mounts` leaves the machine's `/etc/fstab` and `/etc/crypttab` too.
+- **The control service's unit names one exact release:** an update with no newer release restarts nothing.
+- **Erase everywhere with Immich 4:** the person's shared albums go at once.
+- **Docs:** proposals for IPv6, another VPN subnet or domain, read commands in one grammar, a security key for the secret store, and two accounts apps.
+
 ## 2.416.0 — A spare control node, jobs that wait their turn
 
 - **A spare control node.** A second machine keeps the control node's data, encrypted, and says how old it is. It becomes the control node when a person says so: on its page, in Kiwi Server, on the command line or over the API. The one before becomes the spare when it comes back. Never two that act.

@@ -358,10 +358,10 @@ forced full tunnel: everybody leaves through the company's exit.
 Machine agent 47. A panic is ended from the control page: the order `enforce`, signed as every order is, for a managed
 desktop only (on a person's own, the kill switch is theirs). The agent starts the service when it is stopped, also
 without its firewall table: the report alone starts it only while the table is loaded, because a panic can leave it
-stopped on purpose. When the kill switch is set aside, the agent picks the network's default mode
-(`kiwi-killswitch mode`), which ends the set-aside and leaves the network's file as it is. A person who may choose
-starts with the default again then. A kill switch that was only stopped keeps the person's pick. The agent reads the
-status again and reports a failure when the kill switch is still set aside. The desktop needs a way to the control node for it. After a
+stopped on purpose. When the kill switch is set aside, the agent writes the network's file afresh, the same settings with one
+more line end: a set-aside is of the file's exact bytes, so it ends. The agent never picks a mode (`kiwi-killswitch mode`), which
+would keep the network's default as the person's own pick, and a default an admin changes later would not reach the desktop. What
+a person who may choose had picked stays. The agent reads the status again and reports a failure when the kill switch is still set aside. The desktop needs a way to the control node for it. After a
 panic it has one only where the control page is reachable without the masters' connections.
 
 ### The exit per group (8 December 2026)

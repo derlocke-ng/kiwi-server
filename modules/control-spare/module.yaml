@@ -4,7 +4,7 @@ module:
   name: control-spare
   title: Spare control node
   summary: "Waits until a person takes over"
-  version: 1.0.0
+  version: 1.1.0
   description: "A second machine that can become the control node (docs/design/control-twice.md in kiwi-server). It receives the network data from the control node, encrypted, and does nothing with it until a person takes over: on its page, control-spare.<domain>, with the control page's password. Its web server has the control page's name too, so that it answers there from the moment it took over."
   category: system
   node_types: [node]
@@ -41,7 +41,7 @@ nginx:
     server: "{{ container_prefix }}-control:8740"
   server_name: "{{ spare_hostname or 'control-spare.' ~ hostname }}"
   # the control page's own name: the network's DNS leads there after this machine took over
-  also: "{{ control_hostname }}"
+  also: "{{ control_hostname }} {{ former_hostnames }}"
   proxy_pass: "http://control"
   client_max_body_size: "65m"      # a network backup is 64 MB at most
   proxy_read_timeout: 300s
@@ -101,6 +101,12 @@ settings:
     help: "Filled in by kiwi-server: the control page's name."
     default: ""
     pattern: '[a-z0-9.-]*'
+  - key: former_hostnames
+    group: Generated
+    label: Former host names
+    help: "Filled in by kiwi-server: names of the control page from before, served while a desktop uses them."
+    default: ""
+    pattern: '[a-z0-9. -]*'
   - key: ram_mb
     type: int
     label: RAM for the open secret store (MiB)

@@ -4,7 +4,7 @@ module:
   name: fail2ban
   title: fail2ban
   summary: "Locks out addresses that guess passwords"
-  version: 1.0.1
+  version: 1.0.2
   description: "Bans addresses that keep failing to log in over SSH, and slows down any one address that opens SSH connections too fast; on a master with public services also scanners and bad requests there. fail2ban runs on the machine's network and reads sshd's log, which a small systemd unit copies out of the journal, and nginx's."
   category: security
   node_types: [master, node]
@@ -124,7 +124,7 @@ settings:
     type: int
     group: Generated
     label: Banned addresses kept, in days
-    help: "How long fail2ban remembers the addresses it banned (its database) and keeps its own log, which names them. kiwi-server fills it in from the fleet file's privacy.logs_days. A ban that grows each time an address comes back looks back as far. An address it banned stays in its database these days plus three times its last ban, so up to three times the longest ban (bantime_max) plus these days; an address banned for good (a ban of -1) stays for good. 0: as the image has it, a day in its database and up to eight weeks of its log."
+    help: "How long fail2ban remembers the addresses it banned (its database) and keeps its own log, which names them, and the copy of sshd's log it reads. kiwi-server fills it in from the fleet file's privacy.logs_days. A ban that grows each time an address comes back looks back as far. An address it banned stays in its database these days plus three times its last ban, so up to three times the longest ban (bantime_max) plus these days; an address banned for good (a ban of -1) stays for good. 0: as the image has it, a day in its database and up to eight weeks of its log."
     default: 0
   - key: image
     group: Advanced

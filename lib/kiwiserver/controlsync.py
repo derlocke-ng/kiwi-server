@@ -685,6 +685,15 @@ def spare_api(fleet_dir, machine=None, key=None):
     return out
 
 
+def former_api(fleet_dir, remove=None, key=None):
+    """[{name, desktops}]: the control page's former names (GET /api/control/former); `remove`: that one ends (POST)."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("GET", "/api/control/former") if not remove else api.call("POST", "/api/control/former", {"remove": remove})
+    if status != 200 or not isinstance(out, dict):
+        raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    return out.get("former") or []
+
+
 def rotation_api(fleet_dir, key=None):
     """The control node's rotations as its page shows them (GET /api/controllers, `rotation`): {ca: {waits, finishes,
     ...}, wireguard: [{name, waits, switch_waits, ...}]}, names and dates only."""
@@ -1066,13 +1075,23 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None):
         raise util.NamedError("changed-both-sides", "changed on both sides since the last sync: %s. Which counts for that? "
                               "kiwi-server control push --keep here keeps this controller's, --keep there %s; everything "
                               "else is merged either way" % (", ".join(both), other))
-    merge.put_tree(fleet_dir, fleet_name, PLAIN, merged, st=st)
-    for name in ("secrets.recipients", "control/salt"):
-        if name in merged:
-            dest = os.path.join(fleet_dir, name)
+    with st.alone():
+        # the merged list of keys first, then the store, encrypted for it: also when only the list changed, and in a store
+        # that is closed (put_tree encrypts all of that one)
+        listed = merged.get("secrets.recipients")
+        other_keys = listed is not None and listed != here.get("secrets.recipients")
+        if other_keys:
+            util.write_text(st.changing, "", 0o600)
+            util.write_bytes(st.recipients, listed, 0o644)
+        merge.put_tree(fleet_dir, fleet_name, PLAIN, merged, st=st)
+        if "control/salt" in merged:
+            dest = os.path.join(fleet_dir, "control/salt")
             os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
-            util.write_bytes(dest, merged[name], 0o644 if name == "secrets.recipients" else 0o600)
-    st.sync()
+            util.write_bytes(dest, merged["control/salt"], 0o600)
+        if st.is_open():
+            st.sync()               # (and what the note says)
+        elif other_keys:
+            os.remove(st.changing)
     return theirs
 
 

@@ -144,7 +144,7 @@ class TestSeedKept(Seeds):
             self.assertIn("of a seed this network does not know (0123456789ab)", out + err)
             has[0] = first
             rc, out, err = self.run_cli("rotate", self.f.path, "seed")
-        self.assertEqual((rc, len(ran), applied), (0, 1, ["fig"]), out + err)
+        self.assertEqual((rc, len(ran), applied), (0, 2, ["fig"]), out + err)               # (its admin's password and its database's)
 
     def test_a_password_changed_halfway_is_tried_again(self):
         self.f = self.seed_fleet()
@@ -231,7 +231,8 @@ class TestSeedKept(Seeds):
         self.assertTrue(any("from before: fig immich (switched off)" in x for x in said), said)
         self.assertEqual(rotate.left_behind(self.now(), self.ms), ["fig immich (switched off)"])
         self.edit(lambda h: h["node"]["modules"].append("immich"))
-        self.assertEqual((rotate.left_behind(self.now(), self.ms), rotate.stuck(self.now(), self.ms)), ([], [("fig", "immich.db_password")]))
+        self.assertEqual((rotate.left_behind(self.now(), self.ms), rotate.stuck(self.now(), self.ms)),
+                         ([], [("fig", "immich.admin_password"), ("fig", "immich.db_password")]))
         self.changed()
         self.assertEqual((rotate.left_behind(self.now(), self.ms), rotate.stuck(self.now(), self.ms)), ([], []))
 
@@ -360,7 +361,7 @@ class TestSeedKept(Seeds):
         nothing()                                       # (switched off there: neither)
         self.on("plum")
         self.turn()                                     # a new seed, and its database did not answer
-        self.assertEqual(rotate.stuck(self.now(), self.ms), [("plum", "immich.db_password")])
+        self.assertEqual(rotate.stuck(self.now(), self.ms), [("plum", "immich.admin_password"), ("plum", "immich.db_password")])
 
     def test_back_after_a_move_and_a_new_seed_only_the_data_opens_with_what_it_had(self):
         """What a restart changes is the new one there too: nothing on the old machine's disk needs the one from before."""
@@ -402,7 +403,7 @@ class TestSeedKept(Seeds):
         self.turn(before=other)
         self.assertEqual(rotate.load(self.now()).get("other"), "begun there")
         rotate._change(self.now(), lambda s: s.pop("other"))
-        self.assertEqual(rotate.stuck(self.now(), self.ms), [("fig", "immich.db_password")])
+        self.assertEqual(rotate.stuck(self.now(), self.ms), [("fig", "immich.admin_password"), ("fig", "immich.db_password")])
         rotate.seed_again(self.now(), self.ms, lambda _n: 0, other, say=lambda _x: None)
         self.assertEqual(rotate.load(self.now()).get("other"), "begun there")
 

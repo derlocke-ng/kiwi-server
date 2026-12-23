@@ -22783,15 +22783,15 @@ class TestRotate(Base):
         before = lambda n: self.rotate.in_place(f, f.hosts[n], "core@sh3", self.roles, self.ms, said.append, run)       # noqa: E731
         apply = lambda n: applied.append(n) or 0        # noqa: E731
         self.assertEqual(self.rotate.seed(f, self.ms, apply, say=said.append, before=before), [])
-        self.assertEqual(self.rotate.stuck(f, self.ms), [("sh3", "immich.db_password"), ("sh3", "paperless.db_password")])
+        self.assertEqual(self.rotate.stuck(f, self.ms), [("sh3", "%s.%s" % (a, k)) for a in ("immich", "paperless") for k in ("admin_password", "db_password")])
         seed = util.read_bytes(os.path.join(self.tmp, "secrets", "seed"))
         applied.clear()
         self.assertEqual(self.rotate.seed_again(f, self.ms, apply, before, say=said.append), ["sh3"])
         self.assertEqual(applied, [])                                          # nothing changed there: no apply
         down.remove("immich")
         self.assertEqual(self.rotate.seed_again(f, self.ms, apply, before, say=said.append), ["sh3"])
-        self.assertEqual((applied, self.rotate.stuck(f, self.ms)), (["sh3"], [("sh3", "paperless.db_password")]))
-        self.assertIn("still the old value: sh3 paperless.db_password", said[-1])
+        self.assertEqual((applied, self.rotate.stuck(f, self.ms)), (["sh3"], [("sh3", "paperless.admin_password"), ("sh3", "paperless.db_password")]))
+        self.assertIn("still the old value: sh3 paperless.admin_password", said[-1])
         down.clear()
         self.assertEqual(self.rotate.seed_again(f, self.ms, lambda n: 1, before, say=said.append), ["sh3"])      # changed, not applied
         self.assertIn("its files are not", said[-1])

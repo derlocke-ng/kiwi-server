@@ -217,14 +217,14 @@ OWN_KEY = "%s made its own WireGuard key; its WireGuard config is on the phone."
 
 
 def join_configs(parts):
-    """One config for a device on several masters (docs/design/two-masters.md): [(config, mesh)]
-    with the exit's master first, each config issued by its master with the same key. One
-    [Interface] with an address in each master's range (the range's size, so that what goes to a
-    range leaves from the address there: a master drops what comes from the other one's range),
-    every DNS server, the smallest MTU; one [Peer] per master. The first keeps what its config
-    sends through it (the Internet too, for a device that sends everything); the others their
-    range only."""
-    key, addresses, dns, mtus, peers = None, [], [], [], []
+    """One config for a device on several masters (docs/design/one-address.md): [(config, range)] with the exit's
+    master first, each config issued by its master with the same key and the same address. One [Interface] with the
+    device's one address (at the size of the VPN subnet), every DNS server, the smallest MTU; one [Peer] per master.
+    The first keeps what its config sends through it (the Internet too, for a device that sends everything); each other
+    one carries its range only. WireGuard gives a range to one peer: an app that follows the masters moves the first
+    peer's ranges to the master in use, which takes the device at the same address."""
+    key, addresses, dns, mtus, peers, own = None, [], [], [], [], None
+    nets = [ipaddress.ip_network(m, strict=False) for _t, m in parts]
     for i, (text, mesh) in enumerate(parts):
         secs = _sections(text)
         iface = next((p for n, p in secs if n == "Interface"), None)
@@ -241,7 +241,13 @@ def join_configs(parts):
             if n == "Address":
                 for a in (x.strip() for x in v.split(",") if x.strip()):
                     ip = ipaddress.ip_interface(a).ip
-                    addresses.append("%s/%d" % (ip, net.prefixlen) if ip in net else a)
+                    if own is None:
+                        own = ip
+                        inside = next((n for n in nets if ip in n), None)       # the VPN subnet: the first master's range
+                        addresses.append("%s/%d" % (ip, inside.prefixlen) if inside is not None else a)
+                    elif ip != own:
+                        raise KiwiError("the masters gave the device different VPN addresses (%s, %s): it has one, on every master"
+                                        % (own, ip))
             elif n == "DNS":
                 dns += [x.strip() for x in v.split(",") if x.strip() and x.strip() not in dns]
             elif n == "MTU":
@@ -263,8 +269,8 @@ def exit_first(config_text, meshes, first):
     """A device's one config (join_configs) with another master's peer first: the one that carries the Internet
     now (its group's exit changed). `meshes`: the range of each master in use; `first`: the range of the master
     that is to come first. No master is asked: the peers stay, only their order and what each carries change.
-    Its address and DNS server in that range come first too: what leaves for the Internet leaves from the address
-    in the exit's range (a master drops what comes from another one's). A config with one peer is returned as it is."""
+    The DNS server in that range comes first too. The device's one address stays. A config with one peer is returned
+    as it is."""
     secs = _sections(config_text)
     iface = next((p for n, p in secs if n == "Interface"), None)
     peers = [p for n, p in secs if n == "Peer"]
@@ -307,6 +313,51 @@ def exit_first(config_text, meshes, first):
     for p in out:
         lines += [""] + ["[Peer]"] + ["%s = %s" % kv for kv in p]
     return "\n".join(lines) + "\n"
+
+
+def described(config_text, masters, vpn_subnet):
+    """What a device's config is, in plain fields, for an app that carries it (GET /api/devices/NAME; docs/api.md):
+    {address, vpn_subnet, masters: [{name, public_key, endpoint, address, dns, range, translated}]}. `address`: the
+    device's one VPN address, the same on every master. `masters`: the config's peers in its order (the first carries
+    the Internet when the device sends everything). `range`: what the config sends to that master of the network: the
+    VPN subnet for the first master in use; for another one its own range, which it translates to the VPN subnet, each
+    address at the same place (`translated`). Every master takes the device at its one address, so an app may give the
+    VPN subnet, and the Internet, to whichever peer answers. `masters`: [{name, mesh, address, wg_host}]
+    (cli.masters_seen), the network's first master first."""
+    secs = _sections(config_text)
+    iface = next((p for n, p in secs if n == "Interface"), [])
+    address = next((v.split(",")[0].strip().split("/")[0] for n, v in iface if n == "Address"), "")
+    try:
+        subnet = ipaddress.ip_network(str(vpn_subnet), strict=False)
+    except ValueError:
+        subnet = None
+    out = []
+    from . import machtable
+    # (which master a peer is: by its Endpoint, else by the range it carries, as after a master's new public address)
+    whose = iter(machtable.peer_masters(config_text, masters))
+    for n, peer in secs:
+        if n != "Peer":
+            continue
+        p = dict(peer)
+        end = str(p.get("Endpoint") or "")
+        name = next(whose, "")
+        m = next((x for x in masters or [] if x.get("name") == name), None) or {}
+        first = bool(masters) and m.get("name") == masters[0].get("name")
+        rng, own, dns = str(m.get("mesh") or ""), str(m.get("address") or ""), str(m.get("address") or "")
+        translated = False
+        if m and not first and subnet is not None:
+            try:
+                net = ipaddress.ip_network(rng, strict=False)
+                translated = net != subnet
+                if translated and m.get("dns"):
+                    dns = str(m["dns"])
+                elif translated and own:    # where it answers itself in its own range (kiwi-modules: vpn-server's phones_ip)
+                    dns = str(net.network_address + (int(ipaddress.ip_address(own)) - int(subnet.network_address)))
+            except ValueError:
+                pass
+        out.append({"name": str(m.get("name") or ""), "public_key": str(p.get("PublicKey") or ""), "endpoint": end,
+                    "address": own, "dns": dns, "range": rng if m else "", "translated": translated})
+    return {"address": address, "vpn_subnet": str(subnet) if subnet is not None else "", "masters": out}
 
 
 def _same(value, net):

@@ -49,14 +49,15 @@ def _key(session_key):
     return hmac.new(session_key, b"kiwi game page 1", hashlib.sha256).digest()
 
 
-def token(session_key, name, now=None):
+def token(session_key, name, now=None, hours=HOURS):
     now = int(now if now is not None else time.time())
-    body = "%s|%d" % (name, now + HOURS * 3600)
+    body = "%s|%d" % (name, now + hours * 3600)
     return "%s|%s" % (body, hmac.new(_key(session_key), body.encode(), hashlib.sha256).hexdigest())
 
 
-def who(session_key, tok, now=None):
-    """The person a game page's token belongs to, or None."""
+def who(session_key, tok, now=None, ended=None):
+    """The person a game page's token belongs to, or None. `ended(name)`: when their account was last disabled or deleted;
+    a token from before that is nobody's."""
     parts = (tok or "").split("|")
     if len(parts) != 3 or not NAME.match(parts[0]):
         return None
@@ -65,20 +66,22 @@ def who(session_key, tok, now=None):
         alive = int(parts[1]) > (now if now is not None else time.time())
     except ValueError:
         return None
-    return parts[0] if alive and hmac.compare_digest(good, parts[2]) else None
+    if not alive or not hmac.compare_digest(good, parts[2]):
+        return None
+    return None if ended and int(parts[1]) - HOURS * 3600 <= ended(parts[0]) else parts[0]
 
 
 def csrf(session_key, tok):
     return hmac.new(_key(session_key), ("csrf|%s" % (tok or "")).encode(), hashlib.sha256).hexdigest()
 
 
-def begin(session_key, client, issuer_conf, back):
+def begin(session_key, client, issuer_conf, back, scope="openid profile groups"):
     """(where the browser goes to sign in, the state cookie that remembers it): PKCE S256, a
     state and a nonce, the verifier kept in the signed cookie for the way back."""
     verifier = pysecrets.token_urlsafe(48)
     state = pysecrets.token_urlsafe(24)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
-    q = {"response_type": "code", "client_id": client, "redirect_uri": back, "scope": "openid profile groups",
+    q = {"response_type": "code", "client_id": client, "redirect_uri": back, "scope": scope,
          "state": state, "nonce": pysecrets.token_urlsafe(16), "code_challenge": challenge, "code_challenge_method": "S256"}
     body = "%s|%s|%d" % (state, verifier, int(time.time()) + 600)
     cookie = "%s|%s" % (body, hmac.new(_key(session_key), ("state|" + body).encode(), hashlib.sha256).hexdigest())
@@ -129,13 +132,13 @@ def discover(issuer, ca, opener=None):
 
 def finish(conf, client, secret, code, verifier, back, ca, group, opener=None):
     """The person who signed in, once the accounts gave the code back: the code traded for a
-    token over TLS (the client's secret with it), then the person's name and groups asked for.
-    Only a member of `group` gets a name back."""
+    token over TLS (the client's secret with it; a public client has none, PKCE stands for it), then
+    the person's name and groups asked for. Only a member of `group` gets a name back (None: everyone)."""
     auth = base64.b64encode(("%s:%s" % (urllib.parse.quote(client, safe=""), urllib.parse.quote(secret, safe=""))).encode()).decode()
     form = urllib.parse.urlencode({"grant_type": "authorization_code", "code": code, "redirect_uri": back,
                                    "code_verifier": verifier, "client_id": client}).encode()
-    tok = _get(conf["token_endpoint"], ca, {"Authorization": "Basic " + auth,
-                                            "Content-Type": "application/x-www-form-urlencoded"}, form, opener=opener)
+    head = {"Authorization": "Basic " + auth} if secret else {}
+    tok = _get(conf["token_endpoint"], ca, dict(head, **{"Content-Type": "application/x-www-form-urlencoded"}), form, opener=opener)
     if not tok.get("access_token"):
         raise KiwiError("the accounts gave no token")
     me = _get(conf["userinfo_endpoint"], ca, {"Authorization": "Bearer " + tok["access_token"]}, opener=opener)
@@ -143,7 +146,7 @@ def finish(conf, client, secret, code, verifier, back, ca, group, opener=None):
     groups = {str(g).split("@")[0] for g in me.get("groups") or []}
     if not NAME.match(name):
         raise KiwiError("the accounts named nobody")
-    if group not in groups:
+    if group is not None and group not in groups:
         raise KiwiError("%s is not in the account group %s: the people who run the network can add you" % (name, group))
     return name
 

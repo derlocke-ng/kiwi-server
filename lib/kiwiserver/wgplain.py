@@ -1,6 +1,6 @@
 """The master's VPN server without wg-easy (docs/design/wireguard-plain.md, decided by the owner on 12 Dec 2026).
 
-With vpn-server's `wg_easy` off the master runs plain WireGuard. Its peers are kept here, in the network's data, in the
+A master runs plain WireGuard unless vpn-server's `wg_easy` is on. Its peers are kept here, in the network's data, in the
 same file and shape the fleet kept as wg-easy's copy (`secrets/wg-easy/<master>.json`: {server: {privateKey,
 publicKey, address}, clients: {id: {name, address, privateKey, publicKey, preSharedKey, enabled, ...}}}), so a master
 that switches has nothing to convert. Its `wg0.conf` is rendered from that file into `secrets/wg-easy/<name>.conf`,
@@ -28,9 +28,9 @@ ALLOWED = "0.0.0.0/0, ::/0"
 
 
 def plain(host):
-    """Whether this master (or standby) runs plain WireGuard: its vpn-server's wg_easy is off."""
+    """Whether this master (or standby) runs plain WireGuard: always, unless its vpn-server's wg_easy is on."""
     vs = (getattr(host, "module_settings", None) or {}).get("vpn-server") or {}
-    return "vpn-server" in (getattr(host, "modules", None) or []) and vs.get("wg_easy") is False
+    return "vpn-server" in (getattr(host, "modules", None) or []) and not vs.get("wg_easy")
 
 
 def owner(host):
@@ -114,6 +114,13 @@ class Peers:
         if c is None:
             raise KiwiError("%s: no VPN peer %s" % (self.name, cid))
         dns = str(self.vs.get("server_ip") or self.state["server"].get("address") or "10.8.0.1")
+        if self.vs.get("phones_subnet"):    # a second master: asked in its range for phones, it answers in that range
+            try:
+                to = ipaddress.ip_network(str(self.vs["phones_subnet"]), strict=False)
+                frm = ipaddress.ip_network(self.fleet.mesh_default(), strict=False)
+                dns = str(to.network_address + (int(ipaddress.ip_address(dns)) - int(frm.network_address)))
+            except ValueError:
+                pass
         mtu = self.vs.get("wg_mtu")
         return ("[Interface]\nPrivateKey = %s\nAddress = %s/24\nDNS = %s\n%s\n[Peer]\nPublicKey = %s\nPresharedKey = %s\n"
                 "AllowedIPs = %s\nPersistentKeepalive = %d\nEndpoint = %s:%s\n") % (
@@ -167,7 +174,9 @@ class Peers:
     def free_address(self):
         """The first free address of the default pattern (wg-easy 7's WG_DEFAULT_ADDRESS, 10.8.0.x: 2 and on)."""
         pattern = str(self.vs.get("wg_default_address") or "10.8.0.x")
+        from . import cli
         taken = {c.get("address") for c in self.state["clients"].values()} | {self.state["server"].get("address")}
+        taken |= {cli.master_address(self.fleet, m) for m in self.fleet.masters()}       # a master's own is no peer's
         for n in range(2, 255):
             a = pattern.replace("x", str(n))
             if a not in taken:

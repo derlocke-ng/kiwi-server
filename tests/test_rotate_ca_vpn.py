@@ -143,7 +143,7 @@ class TestWireguardRotation(Base):
         from kiwiserver import wgeasy
         self.old = wgeasy.public_key(self.old_private)
         self.f = self.fleet({"defaults": self.base_defaults(master={"mesh_subnet": "10.9.0.0/16"}), "hosts": {
-            "gate": {"role": "master", "target": "debian", "master": self.master()}},
+            "gate": {"role": "master", "target": "debian", "master": self.master(**{"vpn-server": dict(self.master()["vpn-server"], server_ip="10.9.0.1")})}},
             "clients": {"desk": {}}})
         rolesmod = __import__("kiwiserver.roles", fromlist=["x"])
         for h in self.f.hosts.values():
@@ -172,12 +172,12 @@ class TestWireguardRotation(Base):
         devices = rotate.wireguard(self.f, "gate", say=said.append)
         self.assertEqual(devices, ["phone"])                             # the desktop's agent follows; "other" is elsewhere
         e = rotate.wireguard_under_way(self.f)["gate"]
-        self.assertEqual((e["address"], e["old"], e["switched"]), ("10.8.0.1", self.old, None))       # its vpn-server.server_ip
+        self.assertEqual((e["address"], e["old"], e["switched"]), ("10.9.0.1", self.old, None))       # its vpn-server.server_ip
         self.assertEqual(oct(os.stat(self.f.resolve_path("secrets/wg-easy/gate.next.key")).st_mode & 0o777), "0o600")
-        self.assertEqual(rotate.next_lines(self.f), "10.8.0.1 %s %s\n" % (self.old, e["new"]))
+        self.assertEqual(rotate.next_lines(self.f), "10.9.0.1 %s %s\n" % (self.old, e["new"]))
         self.assertIn("The WireGuard key of the master gate", dict((w, s) for w, s, _h in rotate.plan(self.f)))
         prof = clientagent.profile(config.Fleet.load(self.f.path), "desk").decode()
-        self.assertIn("\nvpn_next a 10.8.0.1 %s %s\n" % (self.old, e["new"]), prof)
+        self.assertIn("\nvpn_next a 10.9.0.1 %s %s\n" % (self.old, e["new"]), prof)
         # the switch: the master's VPN server with the new key, then every config the network keeps
         with mock.patch.object(remote, "run", self.fake_run):
             devices = rotate.wireguard(self.f, "gate", reach=lambda h: "root@gate", switch=True, say=said.append)
@@ -481,7 +481,8 @@ class _Rotations(Base):
         from kiwiserver import wgeasy
         self.old_private = rotate.new_private_key()
         self.old = wgeasy.public_key(self.old_private)
-        hosts = {"gate": {"role": "master", "target": "debian", "master": self.master(),
+        vs = dict(self.master()["vpn-server"], server_ip="10.9.0.1")
+        hosts = {"gate": {"role": "master", "target": "debian", "master": self.master(**{"vpn-server": vs}),
                           "standby": {"gateb": {"network": {"address": "203.0.113.9/24"}}}},
                  "ctl": {"role": "bare"}, "deb2": {"role": "bare"}, "off": {"role": "bare"}, "fresh": {"role": "bare"}}
         self.f = self.fleet({"defaults": self.base_defaults(master={"mesh_subnet": "10.9.0.0/16"}), "hosts": hosts,

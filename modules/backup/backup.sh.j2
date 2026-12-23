@@ -559,12 +559,8 @@ stack_up() {
 {% if runtime == 'podman' %}
     systemctl start kiwi-stack.target
 {% else %}
-    local m s down=()
-    for m in "${MODULES[@]}"; do            # (only what is in the stack now: compose refuses a name it does not know)
-        [[ -e $DIR/not-back/$m ]] || continue
-        for s in ${SERVICES[$m]}; do down+=(--scale "$s=0"); done
-    done
-    docker compose --file {{ docker_dir }}/docker-compose.yml up --detach "${down[@]}" >/dev/null
+    # (it leaves out what is in not-back, and an app that has to go through the VPN and has no way into it)
+    /usr/local/bin/kiwi-stack up >/dev/null
 {% endif %}
 }
 

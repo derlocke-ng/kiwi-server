@@ -35,6 +35,12 @@ class Fleet:
     def standbys(self, name):
         return [h for h in self.hosts.values() if h.standby_of == name]
 
+    def mesh_default(self):
+        return "10.8.0.0/16"
+
+    def mesh_of(self, _master):
+        return self.mesh_default()
+
     def host(self, name, role, server_ip="", standby_of=None, **kw):
         h = types.SimpleNamespace(
             name=name, hostname=name + ".lab", role=role, fleet=self, standby_of=standby_of, target="debian", cfg={}, admin={},

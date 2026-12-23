@@ -71,26 +71,85 @@ iptables -A INPUT -i wg0 -p tcp --dport 80 -j DROP
 iptables -A INPUT -i wg0 -p tcp --dport 443 -j DROP
 {% endif %}
 
-{% if unlock_tunnels %}
+{% set boot = mesh_subnet | boot_range %}
+{% if unlock_tunnels and boot %}
 {% set t_ports = unlock_tunnels | map('int') | unique | sort | list %}
-# Unlock tunnels (kiwi-server, backlog 209): a machine that waits at boot dials this master's sshd and offers its boot
-# system's SSH on a port of its own at {{ docker_gateway }}, the master's side of the stack network. A VPN client reaches
-# that port here, at {{ server_ip }}: the control node and the admin groups{{ ', and the plain VPN subnet' if admin_from_mesh else '' }}.
-# Only bytes pass: the SSH inside is the boot system's own, with its own host key. Only the ports given out
-# ({{ t_ports | join(', ') }}), and the master's own firewall lets nothing but this container reach them.
+{% set boot_phones = (boot | parallel([mesh_subnet, phones_subnet]))[1] if phones_subnet and boot else '' %}
+# A name while it waits (kiwi-server docs/design/one-address.md, NAME-boot; unlock-kit.md): a machine that waits at boot dials
+# this master's sshd and offers its boot system's SSH on a port of its own at {{ docker_gateway }}, the master's side of the
+# stack network. A VPN client reaches it at an address of its own, port 22: the place in {{ boot }} that the port has
+# after 61000. From the control node and the admin groups{{ ', and the plain VPN subnet' if admin_from_mesh else '' }}; for everyone else, and while the
+# machine does not wait, the address refuses. Only bytes pass: the SSH inside is the boot system's own, with its own host
+# key. Only the ports given out ({{ t_ports | join(', ') }}), and the master's own firewall lets nothing but this container
+# reach them.
 {% set t_from = [] %}
 {% for ip, name in dns_records if name.split('.')[0] == 'control' and ip != server_ip %}{% set _ = t_from.append(ip) %}{% endfor %}
 {% for gname, g in all_groups.items() if g.get('admin') and g.get('subnet') %}{% set _ = t_from.append(g.get('subnet')) %}{% endfor %}
 {% if admin_from_mesh %}{% set _ = t_from.append(wg_subnet) %}{% endif %}
+iptables -t nat -N KIWI_BOOT 2>/dev/null || iptables -t nat -F KIWI_BOOT
+{% for port in t_ports %}
+{% set at = port | boot_address(mesh_subnet) %}
+{% if at %}
+iptables -t nat -A KIWI_BOOT -p tcp -d {{ at }} -j DNAT --to-destination {{ docker_gateway }}:{{ port }}
+{% if boot_phones %}
+iptables -t nat -A KIWI_BOOT -p tcp -d {{ (at | parallel([mesh_subnet, phones_subnet]))[1] }} -j DNAT --to-destination {{ docker_gateway }}:{{ port }}
+{% endif %}
+{% else %}
+# port {{ port }}: no place in {{ boot }}, left out
+{% endif %}
+{% endfor %}
+{% for src in t_from | unique %}
+iptables -t nat -A PREROUTING -i wg0 -s {{ src }} -d {{ boot }} -p tcp --dport 22 -j KIWI_BOOT
+{% if boot_phones %}
+iptables -t nat -A PREROUTING -i wg0 -s {{ src }} -d {{ boot_phones }} -p tcp --dport 22 -j KIWI_BOOT
+{% endif %}
+{% endfor %}
 {% for chunk in t_ports | batch(15) %}
 {% set t_dports = chunk | join(',') %}
-{% for src in t_from | unique %}
-iptables -t nat -A PREROUTING -i wg0 -s {{ src }} -d {{ server_ip }} -p tcp -m multiport --dports {{ t_dports }} -j DNAT --to-destination {{ docker_gateway }}
-{% endfor %}
 iptables -t nat -A POSTROUTING -o eth0 -d {{ docker_gateway }} -p tcp -m multiport --dports {{ t_dports }} -m conntrack --ctstate DNAT -j SNAT --to-source {{ container_ip }}
 # before the rule that keeps VPN clients off the stack network
-iptables -I FORWARD 1 -i wg0 -o eth0 -d {{ docker_gateway }} -p tcp -m multiport --dports {{ t_dports }} -m conntrack --ctstate DNAT --ctorigdst {{ server_ip }} -j ACCEPT
+iptables -I FORWARD 1 -i wg0 -o eth0 -d {{ docker_gateway }} -p tcp -m multiport --dports {{ t_dports }} -m conntrack --ctstate DNAT --ctorigdstport 22 -j ACCEPT
 {% endfor %}
+# nothing else is at a boot address: refused at once, never sent on into the VPN
+iptables -I FORWARD 1 -i wg0 -d {{ boot }} -p tcp -j REJECT --reject-with tcp-reset
+iptables -I FORWARD 2 -i wg0 -d {{ boot }} -j REJECT --reject-with icmp-port-unreachable
+
+{% endif %}
+{% if phones_subnet and phones_ip %}
+{% set mesh_bits = (mesh_subnet | string).split('/')[1] %}
+# One address per machine (kiwi-server docs/design/one-address.md). A phone with the plain WireGuard app can tell two
+# masters apart by range only, so through this master it reaches the network at {{ phones_subnet }}: each machine at the
+# place it has in {{ mesh_subnet }}, translated here. The phone itself appears at the same place in {{ phones_subnet }}, so that
+# the answer comes back through this master; a machine's rules count it as the address it has. This master answers
+# there itself at {{ phones_ip }}, and its DNS gives names the addresses of the range a question came in on: wg0 has
+# both addresses with their ranges' sizes (wg-quick gave the first one a /24).
+ip addr add {{ server_ip }}/{{ mesh_bits }} dev wg0 2>/dev/null || true
+{% if mesh_bits != '24' %}
+ip addr del {{ server_ip }}/24 dev wg0 2>/dev/null || true
+{% endif %}
+ip addr add {{ phones_ip }}/{{ (phones_subnet | string).split('/')[1] }} dev wg0 2>/dev/null || true
+iptables -t nat -A PREROUTING -i wg0 -d {{ phones_ip }} -j RETURN
+iptables -t nat -A PREROUTING -i wg0 -d {{ phones_subnet }} -j NETMAP --to {{ mesh_subnet }}
+iptables -t nat -A POSTROUTING -o wg0 -s {{ mesh_subnet }} -m conntrack --ctstate DNAT --ctorigdst {{ phones_subnet }} -j NETMAP --to {{ phones_subnet }}
+# What this master asks itself counts as asked at {{ server_ip }}: its host and its stack's containers ask its DNS at the
+# stack address, and what runs beside the VPN server at 127.0.0.1. Neither is in a range, so the DNS gave them both
+# addresses of a name in turn, and the one in {{ phones_subnet }} leads nowhere from here: it is translated for what
+# comes in on wg0 only. Every name this master looks up has its one address.
+for proto in udp tcp; do
+  iptables -t nat -A PREROUTING ! -i wg0 -p $proto --dport 53 -m addrtype --dst-type LOCAL -j DNAT --to-destination {{ server_ip }}
+  iptables -t nat -A OUTPUT -d 127.0.0.0/8 -p $proto --dport 53 -j DNAT --to-destination {{ server_ip }}
+done
+
+{% endif %}
+{% set names_ip = mesh_subnet | names_address %}
+{% if names_ip and has_dns and (module_config.get('dns') or {}).get('network_mode') == 'vpn-server' %}
+# This master's DNS server at one more address, the same on every master of the network (kiwi-server
+# docs/design/one-address.md): who asks {{ names_ip }} is answered by the master its VPN goes through, and has nothing to change
+# when that is another one (Android ends every connection of a VPN whose name servers change). It is on this interface
+# only and no master sends it on. Names and ping, nothing else of this master.
+{# (with a range for phones: the size of the VPN subnet, or the DNS gives a name both of its addresses here) #}
+ip addr add {{ names_ip }}/{{ (mesh_subnet | string).split('/')[1] if phones_subnet else '32' }} dev wg0 2>/dev/null || true
+for proto in udp tcp; do iptables -I INPUT 1 -i wg0 -d {{ names_ip }} -p $proto ! --dport 53 -j REJECT; done
 
 {% endif %}
 {% if unlock_relay or local_rings %}

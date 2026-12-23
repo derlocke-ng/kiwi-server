@@ -115,7 +115,7 @@ class TestSeedKept(Seeds):
         def before(_n):
             g = self.now()
             rotate.in_place(g, g.hosts["fig"], "core@fig", self.roles, self.ms, lambda _x: None,
-                            lambda _t, _s, data: db.__setitem__(0, data.decode().strip()))
+                            lambda _t, _s, data: db.__setitem__(0, data.decode().split()[0]))
         self.assertEqual(self.turn(lambda _n: self.takes(first), before=before)[0], [])
         self.assertEqual(self.password(), db[0])
 
@@ -144,7 +144,7 @@ class TestSeedKept(Seeds):
             self.assertIn("of a seed this network does not know (0123456789ab)", out + err)
             has[0] = first
             rc, out, err = self.run_cli("rotate", self.f.path, "seed")
-        self.assertEqual((rc, len(ran), applied), (0, 1, ["fig"]), out + err)
+        self.assertEqual((rc, len(ran), applied), (0, 2, ["fig"]), out + err)               # (its admin's password and its database's)
 
     def test_a_password_changed_halfway_is_tried_again(self):
         self.f = self.seed_fleet()
@@ -153,7 +153,7 @@ class TestSeedKept(Seeds):
         def run(tgt, script, _d):
             if tgt != "sh3":
                 return
-            ran.append(script.split("exec -e NEW ")[1].split()[0])
+            ran.append(script.split(" sh -c ")[0].split()[-1])
             if ran[-1].endswith("-database") and broken[0]:
                 raise KiwiError("exit 255: connection closed")
 
@@ -166,7 +166,7 @@ class TestSeedKept(Seeds):
         self.assertEqual(rotate.seed_pending(self.now()), ["sh3"])
         broken[0] = False
         self.assertEqual(self.turn(before=before)[0], [])
-        self.assertEqual(len([x for x in ran if x.endswith("-database")]), 2)
+        self.assertEqual(len([x for x in ran if x.endswith("-database")]), 3)        # (twice while it does not work)
         self.assertNotIn("sh3.kiwi/cloud/database_password", self.now().pins())
 
     def changed(self, n="fig", run=lambda *_a: None):
@@ -231,9 +231,75 @@ class TestSeedKept(Seeds):
         self.assertTrue(any("from before: fig immich (switched off)" in x for x in said), said)
         self.assertEqual(rotate.left_behind(self.now(), self.ms), ["fig immich (switched off)"])
         self.edit(lambda h: h["node"]["modules"].append("immich"))
-        self.assertEqual((rotate.left_behind(self.now(), self.ms), rotate.stuck(self.now(), self.ms)), ([], [("fig", "immich.db_password")]))
+        self.assertEqual((rotate.left_behind(self.now(), self.ms), rotate.stuck(self.now(), self.ms)),
+                         ([], [("fig", "immich.admin_password"), ("fig", "immich.db_password")]))
         self.changed()
         self.assertEqual((rotate.left_behind(self.now(), self.ms), rotate.stuck(self.now(), self.ms)), ([], []))
+
+    # ---- an app's admin: the command ends with 77 when neither value signs in (kiwi-modules, docs/development.md)
+    def admin(self):
+        """Immich's admin password, changed where it lives, as its module says it."""
+        s = next(s for s in self.ms.get("immich").settings if s.key == "admin_password")
+        for k, v in (("rotate", "exec"), ("rotate_steps", [{"in": "immich", "name": "", "run": "change-password $NEW"}])):
+            self.enterContext(mock.patch.object(s, k, v, create=True))
+        self.one(["immich"])
+        self.fetches()
+        self.has, self.line = self.now().derive_secret("fig.kiwi", "immich", "admin_password"), True
+
+        def run(_t, script, data):
+            if "change-password" not in script:
+                return
+            new, old = data.decode().split()[:2]
+            if self.has == old:
+                self.has = new
+            e = KiwiError("the command there")
+            e.status = 255 if not self.line else 0 if self.has == new else 77
+            if e.status:
+                raise e
+        return lambda n: self.changed(n, run)
+
+    def again(self, before):
+        said = []
+        return rotate.seed_again(self.now(), self.ms, lambda _n: 0, before, say=said.append), said
+
+    def test_an_admin_with_a_password_of_their_own_ends_the_rotation(self):
+        before = self.admin()
+        self.has = "a-person-s-own"
+        said = self.turn(before=before)[1]
+        self.assertTrue(any("none of the network's passwords signs in as admin, look in the app: fig immich" in x for x in said), said)
+        self.assertEqual((self.has, rotate.stuck(self.now(), self.ms)), ("a-person-s-own", []))
+        self.assertEqual(self.again(before)[0], [])
+        # the generated one again, by the person: the next new seed looks once more
+        self.has = self.now().derive_secret("fig.kiwi", "immich", "admin_password")
+        said = self.turn(before=before)[1]
+        self.assertEqual(self.has, self.now().derive_secret("fig.kiwi", "immich", "admin_password"))
+        self.assertFalse(any("signs in as admin" in x for x in said), said)
+        self.assertFalse([k for k in self.now().pins() if k.startswith((".tried/", ".theirs/"))])
+
+    def test_a_password_that_was_set_and_whose_answer_never_came(self):
+        """The line breaks after the change, both times, and another new seed comes before anybody tries again."""
+        before = self.admin()
+        self.line = False
+        self.turn(before=before)
+        self.turn(before=before)
+        self.assertEqual(rotate.stuck(self.now(), self.ms), [("fig", "immich.admin_password")])
+        self.line = True
+        self.turn(before=before)
+        self.assertEqual((self.has, rotate.stuck(self.now(), self.ms)),
+                         (self.now().derive_secret("fig.kiwi", "immich", "admin_password"), []))
+
+    def test_an_app_restored_from_a_backup_from_before_two_rotations(self):
+        """Its admin has the password it had then: the next new seed knows that one too."""
+        before = self.admin()
+        first = self.has
+        self.turn(before=before)
+        self.turn(before=before)
+        self.assertNotEqual(self.has, first)
+        self.has = first                    # kiwi-stack restore immich
+        said = self.turn(before=before)[1]
+        self.assertEqual((self.has, rotate.stuck(self.now(), self.ms)),
+                         (self.now().derive_secret("fig.kiwi", "immich", "admin_password"), []))
+        self.assertFalse(any("signs in as admin" in x for x in said), said)
 
     # ---- an app that was moved (partmove)
     def two(self):
@@ -271,6 +337,14 @@ class TestSeedKept(Seeds):
         self.assertEqual([x for x in rotate.stuck(self.now(), self.ms) if x[0] == "fig"], [])
         self.assertNotEqual(self.there("fig"), old)
 
+    def test_a_password_that_was_never_confirmed_moves_along(self):
+        keys, g = self.two(), self.now()
+        self.now().change_pins(lambda pins: pins.update({".tried/fig.kiwi/immich/admin_password": "between", ".theirs/fig.kiwi/immich/admin_password": "1"}))
+        partmove.pin_secrets(g, "immich", g.hosts["fig"], g.hosts["plum"], keys)
+        partmove.leave_secrets(self.now(), "immich", g.hosts["fig"], keys)
+        self.assertEqual({k: v for k, v in self.now().pins().items() if k.startswith((".tried/", ".theirs/"))},
+                         {".tried/plum.kiwi/immich/admin_password": "between"})
+
     def moved(self):
         keys, g = self.two(), self.now()
         partmove.pin_secrets(g, "immich", g.hosts["fig"], g.hosts["plum"], keys)
@@ -287,7 +361,7 @@ class TestSeedKept(Seeds):
         nothing()                                       # (switched off there: neither)
         self.on("plum")
         self.turn()                                     # a new seed, and its database did not answer
-        self.assertEqual(rotate.stuck(self.now(), self.ms), [("plum", "immich.db_password")])
+        self.assertEqual(rotate.stuck(self.now(), self.ms), [("plum", "immich.admin_password"), ("plum", "immich.db_password")])
 
     def test_back_after_a_move_and_a_new_seed_only_the_data_opens_with_what_it_had(self):
         """What a restart changes is the new one there too: nothing on the old machine's disk needs the one from before."""
@@ -329,7 +403,7 @@ class TestSeedKept(Seeds):
         self.turn(before=other)
         self.assertEqual(rotate.load(self.now()).get("other"), "begun there")
         rotate._change(self.now(), lambda s: s.pop("other"))
-        self.assertEqual(rotate.stuck(self.now(), self.ms), [("fig", "immich.db_password")])
+        self.assertEqual(rotate.stuck(self.now(), self.ms), [("fig", "immich.admin_password"), ("fig", "immich.db_password")])
         rotate.seed_again(self.now(), self.ms, lambda _n: 0, other, say=lambda _x: None)
         self.assertEqual(rotate.load(self.now()).get("other"), "begun there")
 

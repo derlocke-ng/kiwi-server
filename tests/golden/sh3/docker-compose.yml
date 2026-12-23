@@ -1,46 +1,6 @@
-# kiwi-server stack for sh3.home (node) — modules: vpn-client, reverse-proxy, cloud, vault, portainer
+# kiwi-server stack for sh3.home (node) — modules: mesh, reverse-proxy, cloud, vault, portainer
 # Generated; edit the fleet file and render again instead of this file.
 services:
-  kn-vpn-client:
-    image: docker.io/qmcgaw/gluetun:v3
-    container_name: kn-vpn-client
-    cap_add:
-    - NET_ADMIN
-    devices:
-    - /dev/net/tun:/dev/net/tun
-    environment:
-    - VPN_SERVICE_PROVIDER=custom
-    - VPN_TYPE=wireguard
-    - TZ=Europe/Berlin
-    - WIREGUARD_MTU=1376
-    - WIREGUARD_PERSISTENT_KEEPALIVE_INTERVAL=10s
-    - DNS_UPSTREAM_RESOLVERS=cloudflare
-    - BLOCK_MALICIOUS=off
-    - HEALTH_RESTART_VPN=off
-    - FIREWALL_VPN_INPUT_PORTS=80,443,22
-    networks:
-      knet-node:
-        ipv4_address: 172.128.0.2
-    sysctls:
-    - net.ipv4.ip_forward=1
-    - net.ipv4.tcp_mtu_probing=1
-    - net.ipv4.tcp_base_mss=1024
-    restart: unless-stopped
-    labels:
-      kiwi.update.go-back: 'true'
-    oom_score_adj: -500
-    logging:
-      driver: json-file
-      options:
-        max-size: 10m
-    volumes:
-    - /home/user/docker/kn-vpn-client/post-rules.txt:/iptables/post-rules.txt:z
-    - /home/user/docker/kn-vpn-client/wg0.conf:/gluetun/wireguard/wg0.conf:z
-    extra_hosts:
-    - sh3.home:172.128.0.5
-    - cloud.sh3.home:172.128.0.5
-    - vault.sh3.home:172.128.0.5
-    - portainer.sh3.home:172.128.0.5
   kn-nginx:
     image: docker.io/library/nginx:1-alpine
     container_name: kn-nginx

@@ -38,11 +38,11 @@ hosts:
   lime:                            # a gateway node
     role: node
     node:
-      preset: gateway                # vpn-client, dns, dhcp-relay, reverse-proxy, gateway, portainer
+      preset: gateway                # mesh, dns, dhcp-relay, reverse-proxy, gateway, portainer
       vpn_ip: 10.8.0.6
       pub_iface: eth0
-      vpn-client: { wireguard_config: secrets/lime.home.conf } # the client config wg-easy issued (optional:
-                                                              # secrets/<hostname>.conf is found by itself)
+      mesh: { config_a: secrets/lime.home.conf }  # the WireGuard config its master issued (optional:
+                                                 # secrets/<hostname>.conf is found by itself)
       dns: { pihole_password: … }
       downloader: { download_dir: /mnt/data/downloads, transmission_password: … }
       sftp: { sftp_password: … }
@@ -50,9 +50,9 @@ hosts:
     role: node
     ucore: { image: ghcr.io/ublue-os/ucore-hci:stable }
     node:
-      preset: cloud                  # vpn-client, reverse-proxy, cloud, vault, portainer
+      preset: cloud                  # mesh, reverse-proxy, cloud, vault, portainer
       vpn_ip: 10.8.0.25              # optional too: the config's Address is the mesh address
-                                     # (no vpn-client line: `kiwi-server enroll papaya` wrote secrets/papaya.home.conf)
+                                     # (no mesh line: `kiwi-server enroll papaya` wrote secrets/papaya.home.conf)
       cloud: { nextcloud_datadir: /mnt/data/nextcloud, memory_limit: 8192M }
 ```
 
@@ -115,7 +115,7 @@ A node is any module set:
 
 - `preset: gateway | cloud | minimal` picks the usual shape.
 - `modules:` replaces the list outright. A cloud node that also downloads is
-  `modules: [vpn-client, reverse-proxy, cloud, vault, downloader]` plus the
+  `modules: [mesh, reverse-proxy, cloud, vault, downloader]` plus the
   downloader's settings.
 - The renderer refuses two modules that publish the same port of the machine.
 - `node-gw` and `node-cloud` remain as names for the first two presets.
@@ -155,10 +155,11 @@ network:
 An app answers at one of them only with its `listen` setting: its ports are bound
 to that address (`node: { paste: { listen: 192.168.20.5 } }`).
 
-What an app opens on the Internet leaves through the machine's VPN client with its
+What an app opens on the Internet leaves through the VPN with its
 `through_vpn` setting (`node: { paste: { through_vpn: true } }`), and not at all while
 the VPN is down. The way in stays as it is. Every app has the setting; `downloader`,
-`tor`, `onion` and `btcpay` always work that way.
+`tor`, `onion` and `btcpay` always work that way. The machine then runs `vpn-client`
+instead of the `mesh` app.
 
 Static IP addresses without typing them: `network: { dhcp: false, gateway: …,
 iprange: 192.168.1.20-192.168.1.99 }` in the defaults hands each machine with a
@@ -202,8 +203,10 @@ By hand, never recreate a container that shares another's network namespace
 `service:km-vpn-server`, which docker refuses to start. `docker rm` it and run
 `docker compose up -d` without `--no-deps`, or `kiwi-stack restart`.
 
-SSH to a node over the VPN is one DNAT rule: `vpn-client: { extra_dnat_rules:
-["2222/tcp:172.128.0.1:22"] }` (the docker gateway is the machine itself).
+From the VPN a node answers on 80 and 443, on 22 for SSH, and on the ports its apps name.
+More ports: `mesh: { vpn_ports: [8080/tcp, 27015-27020/udp] }`. No SSH over the VPN:
+`mesh: { mesh_ssh: false }`. `vpn-client` has the same two settings.
+The machine's page lists them at *Open on the VPN*.
 
 ## Migrating a v1 machine
 

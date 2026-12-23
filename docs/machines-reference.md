@@ -315,6 +315,13 @@ certificates the network keeps of it. `watch --timer on` checks every minute
 while this controller is on. `ram.copy_to_ram` is off by default (the OS image
 is read from the medium); on, it is copied into RAM, which needs 3 GiB or more.
 
+The master starts from the same OS image every time. Its page, Kiwi Server and
+`kiwi-server status` say which one and how old it is. Once a day the machine
+fetches Fedora's stream file (`builds.coreos.fedoraproject.org`) and says when a
+newer release is out. After 14 days that is the warning *Update overdue*, as
+*Reboot overdue* is for a machine whose update waits for its reboot.
+Compliance counts both under *Update windows*.
+
 ## Running machines
 
 Once a machine runs, the fleet file stays the source. Change a setting, add
@@ -993,10 +1000,13 @@ two.
 
 The machine agent runs a second service, `kiwi-client-watch`, as root, with Auto-connect on or
 off. It looks at once when NetworkManager reports a change (another Wi-Fi, a cable, a resume from
-sleep) and when the kill switch reports one (another mode, a gateway it no longer trusts), and
-every 15 seconds otherwise (every 20 seconds on a LAN it checked). With two masters and
-Auto-connect on it also sends, every 2 seconds, an ICMP echo to the master in use. Before machine
-agent 44 this service did not run with Auto-connect off.
+sleep) and when the kill switch reports one (another mode, a gateway it no longer trusts). Every
+15 seconds (every 20 seconds on a LAN it checked) it compares the kernel's routes and link
+counters and its own files with the last look, and looks again when one of them changed. It also
+looks every 5 minutes, and every 15 seconds while it does not get these reports. With two masters
+and Auto-connect on it also sends, every 2 seconds, an ICMP echo to the master in use. While
+nothing changes this takes less than 0.5 % of one CPU core (machine agent 51 or later). Before
+machine agent 44 this service did not run with Auto-connect off.
 
 - **The kill switch's mode.** In `full` and `network` the agent keeps the masters' connections
   up, and in `network` none of them is the default route. When the kill switch is set to `own`

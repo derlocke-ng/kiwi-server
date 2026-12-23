@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sys
+import threading
 import unittest
 from unittest import mock
 
@@ -34,6 +35,13 @@ class TestJobLogKept(WebBase):
         self.addCleanup(env.stop)
         self.c = self.control()
         self.assertTrue(self.c.login(self.PW))
+
+    def over(self, jid):
+        """Waits until the job is through and its thread has written its entry and its log: not while they are taken away."""
+        eventually(lambda: self.c.job(jid)["state"] != "running")
+        for t in threading.enumerate():
+            if "(_run)" in t.name:
+                t.join(20)
 
     def control(self):
         fake = [sys.executable, "-c", "import sys; print('ran', *sys.argv[1:])"]
@@ -99,7 +107,7 @@ class TestJobLogKept(WebBase):
         for d in (self.c.logs_dir, os.path.join(self.c.dir, "jobs")):
             shutil.copytree(d, os.path.join(middle, os.path.basename(d)))
         open(go, "w").close()
-        eventually(lambda: self.c.job(jid)["state"] != "running")
+        self.over(jid)
         for d in (self.c.logs_dir, os.path.join(self.c.dir, "jobs")):
             shutil.rmtree(d)
             shutil.copytree(os.path.join(middle, os.path.basename(d)), d)
@@ -163,7 +171,7 @@ class TestJobLogKept(WebBase):
         for d in (self.c.logs_dir, os.path.join(self.c.dir, "jobs")):
             shutil.copytree(d, os.path.join(middle, os.path.basename(d)))
         open(go, "w").close()
-        eventually(lambda: self.c.job(jid)["state"] != "running")
+        self.over(jid)
         for d in (self.c.logs_dir, os.path.join(self.c.dir, "jobs")):
             shutil.rmtree(d)
             shutil.copytree(os.path.join(middle, os.path.basename(d)), d)

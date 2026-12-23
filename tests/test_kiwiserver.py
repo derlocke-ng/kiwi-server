@@ -5203,6 +5203,24 @@ class TestSetup(Base):
         self.assertIn(node, got[0])
         self.assertGreater(len(got[0]), 1)
 
+    def test_a_setting_saved_while_the_list_is_worked_out_is_not_missed(self):
+        """23 Dec 2026: the list had read the network's file, somebody saved a setting, and then the fingerprints were taken
+        from the file as it was by then: what the old file gave was kept under the new one's fingerprint. For up to an
+        hour a saved setting did not wait for its apply, or one that was applied still did."""
+        dest = self.made_up()
+        roles = rolesmod.discover()
+        self.applied(dest, roles)
+        self.assertEqual(self.since(dest, roles), ([], []))
+        fleet = config.Fleet.load(dest)                 # (the list has read it)
+        data = yaml.safe_load(util.read_text(dest))
+        data["hosts"]["quince"].setdefault("node", {}).setdefault("portainer", {})["image"] = "portainer/portainer-ce:2.0"
+        write(dest, yaml.safe_dump(data, sort_keys=False))
+        self.assertEqual(cli.since_apply(fleet, roles, cli.Renderer(fleet, roles, os.path.join(self.tmp, "out"), None, cli.modset(fleet))),
+                         ([], []))                      # what it read, and the next one sees the setting
+        self.assertEqual(self.since(dest, roles), (["quince"], []))
+        self.applied(dest, roles)
+        self.assertEqual(self.since(dest, roles), ([], []))
+
     def made_up(self):
         """The made-up network of these tests with its machines' places on the VPN: the fleet file."""
         answers = os.path.join(self.tmp, "answers.json")

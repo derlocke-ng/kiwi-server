@@ -10,6 +10,7 @@ the role (`node-cloud:`, `master:`) and is described by that role's role.yaml â€
 this module only merges those blocks; roles.py validates them.
 """
 import contextlib
+import hashlib
 import ipaddress
 import difflib
 import json
@@ -1075,12 +1076,15 @@ class Fleet:
         if not os.path.isfile(path):
             raise KiwiError("fleet file not found: %s" % util.shown_path(os.path.abspath(path)))
         try:
-            data = yaml.load(util.read_text(path), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))     # libyaml: 10x
+            text = util.read_text(path)
+            data = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))     # libyaml: 10x
         except yaml.YAMLError as e:
             raise KiwiError("%s: not valid YAML: %s" % (path, e))
         from . import federation
         federation.inject(os.path.dirname(os.path.abspath(path)), data)
-        return cls(path, data)
+        fleet = cls(path, data)
+        fleet.text_sum = hashlib.sha256(text.encode()).hexdigest()      # of the file as it was read (cli._inputs_now)
+        return fleet
 
     def resolve_path(self, p):
         p = os.path.expanduser(str(p))

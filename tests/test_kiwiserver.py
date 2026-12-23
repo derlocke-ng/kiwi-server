@@ -18044,7 +18044,8 @@ class TestControlSync(StoreBase):
         self.assertEqual(n.reload_if_pushed(), "reloaded")
         self.assertFalse(os.path.lexists(there))
         self.assertIsNone(n.reload_if_pushed())                  # taken: not a push any more
-        self.assertFalse(n._pushed())
+        job = n.job(n.start("status", wait=True))
+        self.assertEqual(job["state"], "ok", job)
         util.write_text(there, "elm: {domain: elm.home}\n", 0o600)
         n._keep_in_ram("federation.yaml")
         n.save_fleet()

@@ -100,7 +100,7 @@ def made_up_recovery(with_do=False):
                                     {"id": "data", "ok": True, "title": "Backup of quince", "line": "5 hours ago, to lychee", "fix": ""}],
             "cases": [{"id": "network", "title": "Network data lost", "auto": "Machines keep running",
                        "how": [{"label": "Restore network", "command": "x", "page": None, "app": "restore-copy"},
-                               {"label": "Download network backup", "command": "x", "page": "/backups/network.tar", "app": "copy"}]},
+                               {"label": "Backup to file", "command": "x", "page": "/backups/network.tar", "app": "copy"}]},
                       {"id": "machine", "title": "Machine lost", "auto": "The other machines keep running",
                        "how": [{"label": "Rebuild quince", "command": "x", "page": "/hosts/quince#rebuild", "app": "rebuild:quince"},
                                {"label": "quince's app elsewhere", "command": "x", "page": "/hosts/quince?tab=services#move",
@@ -707,7 +707,7 @@ class PlacesTest(unittest.TestCase):
         place = ui.recovery(made_up_recovery(), now=121)
         ready, cases = [p for p in place["parts"] if p["kind"] == "group"]
         self.assertEqual(ready["title"], "Readiness")
-        self.assertTrue(ready["desc"].startswith("1 gap, each with what to do"))
+        self.assertTrue(ready["desc"].startswith("1 gap, with what to do"))
         self.assertIn("checked 2 min ago", ready["desc"])
         self.assertEqual([r["icon"][:2] for r in ready["rows"]], [["dialog-warning-symbolic", "warn"],
                                                                   ["dialog-question-symbolic", "dim"], ["emblem-ok-symbolic", "ok"]])
@@ -1727,7 +1727,7 @@ class SharedPageTest(unittest.TestCase):
         self.assertIn("Add controller…</button>", body.split("Controllers</h2>")[1].split('<div class="boxed-list">')[0])     # in the heading
         status, body = case.ask("/controllers/lost")            # Rotate keys, from kiwiserver.ui as Kiwi Server's dialog
         self.assertEqual(status, 200)
-        for title in ("SSH keys", "Service secrets", "Control page password"):
+        for title in ("SSH keys", "Service secrets", "Network password"):
             self.assertIn('<h2 class="heading">%s</h2>' % title, body)
         self.assertIn('name="action" value="rotate"', body)
         self.assertIn('action="/controllers/password"', body)

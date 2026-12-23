@@ -64,7 +64,7 @@ page with it and its second factor. The network password stays for emergencies.
 At the end the **recovery key** is shown once. Write it down; the control page and Kiwi Server then ask for its last 8
 characters. It is the only way back when every device that manages the network is lost, so keep it on paper, or in a
 password manager that runs on none of the network's machines. The same goes for a **network backup** (*Backups →
-Download network backup*): the recovery key opens it, and the two together are the whole network.
+Backup to file*): the recovery key opens it, and the two together are the whole network.
 
 ## Build the machines
 

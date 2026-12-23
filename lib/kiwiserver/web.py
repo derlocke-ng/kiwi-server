@@ -625,7 +625,7 @@ Where its SSH has another port: 203.0.113.40:2222.</p>
 <input id="f-at" name="machine" value="{{ back_machine }}" autocapitalize="off" spellcheck="false" required>
 <label for="f-key">Recovery key</label><p class="muted" style="margin:0 0 4px">It starts with AGE-SECRET-KEY-.</p>
 <input id="f-key" name="recovery" autocomplete="off" required>
-<label for="f-pw">Control page password</label><p class="muted" style="margin:0 0 4px">The one the control page had last. It stays the password.</p>
+<label for="f-pw">Network password</label><p class="muted" style="margin:0 0 4px">As it was last. It stays the same.</p>
 <input id="f-pw" type="password" name="password" autocomplete="current-password" required>
 <label for="f-code">Setup code</label>{{ info("Shown where the control page was started: its terminal, or the log of kn-control.") }}
 <input id="f-code" name="code" value="{{ back_code }}" required>
@@ -633,7 +633,7 @@ Where its SSH has another port: 203.0.113.40:2222.</p>
 <div class="actions"><button class="primary">Restore network</button></div></form>
 <details{% if back_error and back_file %} open{% endif %}><summary>From a file…</summary>
 <p>Without that password, or when none of its machines can be reached. You need two things: a <strong>network backup</strong>
-(a file named <code>fleet-….tar</code>, from <em>Download network backup</em> on the Backups page, or kept on one of your machines) and
+(a file named <code>fleet-….tar</code>, from <em>Backup to file</em> on the Backups page, or kept on one of your machines) and
 its <strong>recovery key</strong>, the one you wrote down when the network was made.</p>
 <p class="muted">An older <code>fleet-….tar.enc</code> opens with its <strong>backup passphrase</strong> instead.
 This machine then makes a new recovery key.</p>
@@ -658,8 +658,8 @@ This machine then makes a new recovery key.</p>
 </script>
 <label for="b-code">Setup code</label>{{ info("Shown where the control page was started: its terminal, or the log of kn-control.") }}
 <input id="b-code" name="code" value="{{ back_code }}" required>
-<label for="b-pw">New control page password</label><p class="muted" style="margin:0 0 4px">12 characters at least.
-The password of the page you had before stops working.</p>
+<label for="b-pw">New network password</label><p class="muted" style="margin:0 0 4px">12 characters at least.
+The network password from before stops working.</p>
 <input id="b-pw" type="password" name="password" autocomplete="new-password" required>
 <label for="b-pw2">The password again</label><input id="b-pw2" type="password" name="again" autocomplete="new-password" required>
 <label style="display:flex;gap:8px;align-items:flex-start;font-weight:400"><input type="checkbox" name="unsigned" value="1" style="width:auto;margin-top:3px">
@@ -696,7 +696,7 @@ The password of the page you had before stops working.</p>
 {% if step.id == "keys" %}
 <label for="code">Setup code</label>{{ info("Shown where the control page was started: its terminal, or the log of kn-control.") }}
 <input id="code" name="code" value="{{ values.get('code', '') }}">{% if errors.get("code") %}<p class="bad">{{ errors.code }}</p>{% endif %}
-<label for="pw">Control page password</label><p class="muted" style="margin:0 0 4px">12 characters at least. It opens
+<label for="pw">Network password</label><p class="muted" style="margin:0 0 4px">12 characters at least. It opens
 the secret store after every reboot of this machine.</p>
 <input id="pw" type="password" name="password" autocomplete="new-password">
 {% if errors.get("password") %}<p class="bad">{{ errors.password }}</p>{% endif %}
@@ -804,7 +804,7 @@ the secret store after every reboot of this machine.</p>
     "recovery.html": """{% extends "base.html" %}{% set bar = {"title": "Your network is restored" if restored else "Your network is made"} %}{% block main %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 <div class="card"><p><strong>{{ "New r" if restored else "R" }}ecovery key. Write it down now</strong>, on paper or in a password manager.
-It is shown once. If you forget the control page password, it is the only way back into the secret store.</p>
+It is shown once. If you forget the network password, it is the only way back into the secret store.</p>
 <p>Keep it outside the machines it opens: a password manager that runs on one of them is lost with it.</p>
 {% if restored %}<p>The network backup had no secret store: this machine made one. From now on this key opens your network
 backups, not the backup passphrase.</p>{% endif %}
@@ -1608,10 +1608,10 @@ backs that up instead (the old backups stay until the retention policy prunes th
 <div class="list"><div class="row"><span class="rt">The network's settings and keys, as one encrypted file.
 <small><strong>A network backup and your recovery key are the whole network</strong>, so keep one somewhere else than on this machine:
 a USB stick, another computer.</small></span>
-<span class="ra"><a class="btn primary" href="/backups/network.tar">Download network backup</a>
+<span class="ra"><a class="btn primary" href="/backups/network.tar">Backup to file</a>
 <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="backup"><button>Network backup</button></form></span></div></div>
-<p class="muted small" style="margin:-8px 0 0">"Download network backup" gives you the file as it is now. "Network backup" puts one on each of your machines that is
-set up. Only the recovery key opens a network backup: the control page password does not.</p>
+<p class="muted small" style="margin:-8px 0 0">"Backup to file" gives you the file as it is now. "Network backup" puts one on each of your machines that is
+set up. Only the recovery key opens a network backup: the network password does not.</p>
 <details><summary>Restoring</summary><p class="muted">A file: open the service (Nextcloud, Immich…) and use its
 own trash or versions first. A whole app as it was on another day: "Restore…" at its machine above.
 A machine that was lost: rebuild it (Overview lists the setup steps); it fetches its data by itself. The network: a new
@@ -1907,7 +1907,7 @@ desktops follow by themselves within a few minutes. Finish, a day after they all
 <input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="back"><button class="small">Restore old key</button></form>{% endif %}
 {% if w.devices and w.begun %}<p class="muted small" style="margin:4px 0 0">{{ "Need" if w.switched else "After the switch, these need" }} their new WireGuard config (Devices, its QR code):
 {{ w.devices|join(", ") }}. A device with only a WireGuard app does not follow by itself.</p>{% endif %}</div>{% endfor %}</div></details>{% endif %}
-<details class="lf"><summary class="li"><span><b>{{ n0 + (1 if rot.ca else 0) + (1 if rot.wireguard else 0) + 1 }}. Control page password</b><small>The password of this page</small></span><span class="go">›</span></summary><div class="lb">
+<details class="lf"><summary class="li"><span><b>{{ n0 + (1 if rot.ca else 0) + (1 if rot.wireguard else 0) + 1 }}. Network password</b><small>Logs in to this page</small></span><span class="go">›</span></summary><div class="lb">
 <form method="post" action="/controllers/password">{{ tok }}
 <input type="password" name="old" placeholder="Current password" autocomplete="current-password" required>
 <input type="password" name="new" placeholder="New password (12 characters or more)" autocomplete="new-password" minlength="12" required>
@@ -1944,14 +1944,14 @@ anything new. It still knows what it saw before; if that controller was lost or 
 {% if done %}<p class="banner ok">The keys are hybrid now: classical and post-quantum combined.</p>
 <div class="card">{% if done.dropped %}<p>These no longer open the secret store. Each joins again as controller with a controller invite
 (<a href="/controllers">Add controller</a>): <strong>{{ done.dropped|join(", ") }}</strong>.</p>{% endif %}
-<p>The control page password stays the same. The old recovery key opens only the network backups made before.</p>
+<p>The network password stays the same. The old recovery key opens only the network backups made before.</p>
 {% if done.old %}<p class="muted">The secret store as it was stays beside the new one until you delete it (Controllers).</p>{% endif %}</div>
 {% elif key %}<div class="card"><p><strong>New recovery key. Write it down now</strong>, on paper or in a password manager.</p>
 <pre style="white-space:pre-wrap;word-break:break-all">{{ key }}</pre>
 <p class="muted small">Nothing changes until you press the button below.</p>
 <form method="post" action="/controllers/move" autocomplete="off">{{ tok }}
 <label for="mv-typed">Its last 8 characters</label><input id="mv-typed" name="typed" required minlength="8" maxlength="8" autocomplete="off">
-<label for="mv-pw">Control page password</label><input id="mv-pw" type="password" name="password" autocomplete="current-password" required>
+<label for="mv-pw">Network password</label><input id="mv-pw" type="password" name="password" autocomplete="current-password" required>
 <button class="primary">Rekey to hybrid</button></form></div>
 {% elif plan["keys"] == "combined" %}<div class="card"><p>The secret store's keys are hybrid: classical and post-quantum combined.</p>
 {% if plan.old %}<p class="muted">The secret store as it was before the rekey stays beside it until you delete it (Controllers).</p>{% endif %}</div>
@@ -1961,7 +1961,7 @@ anything new. It still knows what it saw before; if that controller was lost or 
 <li>{% if plan.join_again %}These can no longer open the secret store and join again as controller with a controller invite:
 <strong>{{ plan.join_again|join(", ") }}</strong>. On a phone, the Kiwi app joins again the same way.
 {% else %}No controller has to join again.{% endif %}</li>
-<li>The control page password stays the same.</li>
+<li>The network password stays the same.</li>
 <li>The secret store as it is stays beside the new one until you delete it.</li></ul>
 {% if plan.can %}<form method="post" action="/controllers/move-key">{{ tok }}<button class="primary">Show recovery key</button></form>
 {% else %}<p class="banner bad">{{ plan.why }}</p>{% endif %}</div>{% endif %}{% endblock %}""",
@@ -1974,7 +1974,7 @@ anything new. It still knows what it saw before; if that controller was lost or 
 <p class="muted small">Nothing changes until you press the button below.</p>
 <form method="post" action="/controllers/recovery" autocomplete="off">{{ tok }}
 <label for="rc-typed">Its last 8 characters</label><input id="rc-typed" name="typed" required minlength="8" maxlength="8" autocomplete="off">
-<label for="rc-pw">Control page password</label><input id="rc-pw" type="password" name="password" autocomplete="current-password" required>
+<label for="rc-pw">Network password</label><input id="rc-pw" type="password" name="password" autocomplete="current-password" required>
 <button class="primary">Replace key</button></form></div>
 {% else %}<div class="card"><p>The recovery key opens the network's secret store when every controller is lost. A new one replaces
 it: for one that is lost, or seen by someone.</p>
@@ -4521,7 +4521,7 @@ def make_app(control: Control):
         if not u:
             return login_page()
         if control.recovery_kept(typed, csrf, u, address(request)):
-            return went(request, "/", "The recovery key is kept: your network starts here.")
+            return went(request, "/", "Recovery key kept.")
         key = control.recovery_again(csrf)
         if not key:         # shown more than a quarter of an hour ago: if it was not kept, a new one takes its place
             return recovery_page(request, error="The recovery key is no longer shown. Not kept? Make a new one here.")
@@ -7063,7 +7063,7 @@ def make_app(control: Control):
 
     @app.post("/api/store/open")
     async def api_store_open(request: Request):
-        """{password}: the secret store opened with the page's password by a controller (Kiwi, when the control node
+        """{password}: the secret store opened with the network password by a controller (Kiwi, when the control node
         restarted and its store is closed), with the login's checks: five wrong ones from one address in ten
         minutes wait. {open: true}; 403 for a wrong password or while it waits. The audit log names the controller."""
         who = bearer(request)
@@ -9723,7 +9723,7 @@ def make_app(control: Control):
 
     @app.get("/controllers/lost")
     def controllers_lost(request: Request):
-        """Rotate keys (a lost or stolen controller): the rotations and the control page's password, Kiwi Server's dialog
+        """Rotate keys (a lost or stolen controller): the rotations and the network password, Kiwi Server's dialog
         as a page."""
         if not user(request):
             return login_page()
@@ -9938,7 +9938,7 @@ def make_app(control: Control):
     # ---- Controllers' forms as JSON (Kiwi): the page's own functions, checks and words ------------------------
     @app.post("/api/control/password")
     async def api_control_password(request: Request):
-        """{old, new, again?} -> {changed: true}: the control page's password, as Controllers' *Change password*
+        """{old, new, again?} -> {changed: true}: the network password, as Controllers' *Change password*
         (control.change_password: the same checks and words; `again`, when given, must be `new`). Audited under the
         controller asking; neither password goes into a log, the audit log or an answer."""
         who = bearer(request)

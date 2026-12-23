@@ -471,7 +471,7 @@ first-node)
     code=$(grep -aoE 'Setup code: [0-9a-f-]+' "$log" | tail -1 | cut -d' ' -f3)
     [ -n "$code" ] && kill -0 "$(cat qemu.pid 2>/dev/null)" 2>/dev/null || { say "FAIL run install first: its VM must be running"; exit 1; }
     t0=$(date +%s); rm -f "$jar"
-    # a throwaway network: its page password is kept beside the disks, for a look by hand afterwards
+    # a throwaway network: its network password is kept beside the disks, for a look by hand afterwards
     (umask 077; head -c 18 /dev/urandom | base64 | tr -d '/+=' > page-password)
     # 1. the questions
     curl -sk -o page-setup.html --max-time 30 "$base/setup"
@@ -618,7 +618,7 @@ alone)
     }
     alone_checks
     # the disk: the stick's TPM gave way to the key for the console (no ring in a network of one),
-    # and the page shows that key among the machine's logins, after the page password
+    # and the page shows that key among the machine's logins, after the network password
     out=$(sh_vm 'd=$(blkid -c /dev/null -t TYPE=crypto_LUKS -o device | head -n1); echo "dev $d"; clevis luks list -d "$d"')
     printf '%s\n' "$out" | sed 's/^/    /'
     grep -q '^dev /dev/' <<< "$out" && ! grep -q tpm2 <<< "$out"; check $? "the disk is encrypted, and its TPM opens it no more"

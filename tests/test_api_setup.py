@@ -208,7 +208,7 @@ class TestFirstRunApi(StoreBase):
         self.assertEqual(st, 200)
         self.assertIn("logged in with its controller key", said)
         self.assertIn("this controller", said)
-        self.assertNotIn("logged in with the control page password", said)
+        self.assertNotIn("logged in with the network password", said)
         self.assertNotIn('"logout"', said)
         self.assertEqual(st, 200, ctl)
         self.assertEqual([r["name"] for r in ctl["controllers"] if r["me"]], ["phone"])

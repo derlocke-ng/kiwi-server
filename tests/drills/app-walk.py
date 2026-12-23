@@ -187,7 +187,7 @@ def script(win):
             menus = {n for n, r in rows.items() if any(getattr(m, "ks_for", "") == "controller" for m in walk(r))}
             if sorted(rows) != ["bens-pixel", "control", "desktop", "office-laptop", "recovery"] or menus != {"bens-pixel", "office-laptop"} \
                     or not any(isinstance(x, Gtk.Label) and x.get_label() == "this controller" for x in walk(rows["desktop"])) \
-                    or rows["control"].get_subtitle() != "Control node password":
+                    or rows["control"].get_subtitle() != "Network password":
                 raise RuntimeError("Controllers lists %s, with ⋮ on %s" % (sorted(rows), sorted(menus)))
             # Add controller… in the header of Controllers, the invites not used yet a group of their own, each with
             # ⋮ Revoke…; no "Add controller" or "In sync" group any more, and Network data says where it is kept

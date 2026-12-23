@@ -493,6 +493,45 @@ def health(now):
                            "from": now - 2400, "to": now - 1800 if WELL else None}]}
 
 
+def recovery(status_file):
+    """The made-up network's recovery report, `recovery --porcelain`'s own answer: its machines written as a fleet file
+    (each with its backup server, papaya's offsite copy, two disks that Tang servers unlock), with what they said last."""
+    import contextlib
+    import io
+    import tempfile
+    from kiwiserver import cli, fleetstate
+    to = {"sorbet": "lychee", "papaya": "lychee", "lychee": "papaya", "quince": "lychee", "kumquat": "papaya", "lime": "lychee"}
+    lines = ["defaults:", "  domain: example", "hosts:"]
+    for name, role, modules, _sites, _state, _problems, _f in MACHINES:
+        lines += ["  %s:" % name, "    role: %s" % role, "    target: ucore"]
+        if name in ("papaya", "quince"):
+            lines += ["    unlock: {rings: [lychee, lime]}"]
+        lines += ["    %s:" % role, "      modules: [%s]" % ", ".join(modules)]
+        if name in to:
+            lines += ["      backup: {servers: ['https://backup.%s.example'], restore_test: %s}" % (to[name], "weekly" if name == "papaya" else "'off'")]
+        if name == "papaya":
+            lines += ["      backup-server: {offsite_url: 'https://dav.offsite.example/kiwi', offsite_user: kiwi}"]
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "fleet.yaml")
+        with open(path, "w") as fh:
+            fh.write("\n".join(lines) + "\n")
+        now = time.time()
+        fleetstate.change(d, lambda st: st.update(applied={m[0]: now - 40 * 86400 for m in MACHINES}, copy={"hosts": {"lychee": now - 7 * 3600}}))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.main(["recovery", path, "--porcelain", "--status", status_file])
+        return json.loads(out.getvalue())
+
+
+def snapshots(host):
+    """`backups HOST --porcelain`: a week of nights of the machine's apps, on its backup server."""
+    apps = {"papaya": ("cloud", "vault", "immich", "paperless"), "quince": ("vault",)}.get(host, ("vpn-server",))
+    night = time.time() - 5 * 3600
+    return {"servers": [{"server": "backup.lychee.example", "ok": True, "snapshots": [
+        {"module": m, "time": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(night - n * 86400 + i * 60))}
+        for i, m in enumerate(apps) for n in range(7)]}]}
+
+
 def fleet_yaml():
     lines = ["defaults:", "  domain: example", "hosts:"]
     for name, role, modules, _sites, _state, _problems, _f in MACHINES:
@@ -767,7 +806,7 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
 
 def compliance():
     """Compliance at a glance for the made-up network (conformity.checks on made-up facts): a store with hybrid keys,
-    backups everywhere but one at the same site, logs kept a week, the BSI profile on one proxy of two."""
+    backups everywhere but one at the same site, a copy at the other site nobody has seen yet, logs kept a week, the BSI profile on one proxy of two."""
     import types
     from kiwiserver import conformity
     machines = [{"name": n, "disk": "accepted" if n == "lime" else "encrypted", "public": n in ("sorbet", "papaya"),
@@ -782,5 +821,8 @@ def compliance():
     hosts = {n: types.SimpleNamespace(module_settings=s, role="master" if n == "sorbet" else "node", cfg={},
                                       target="coreos" if n == "quince" else "debian") for n, s in sets.items()}
     fleet = types.SimpleNamespace(defaults={"privacy": {"logs_days": 7, "dns_days": 7, "audit_days": 365}})
-    found = conformity.checks(facts, hosts, fleet, pq=True)
+    # the last look: every machine answered, both backups of last night are there, papaya's copy at the other site not yet
+    proof = {"said": {n: {"ok": True, "facts": {}} for n, *_ in MACHINES}, "data": {"papaya": True, "quince": True},
+             "copies": {"papaya": None, "quince": False}, "tests": {"papaya": True}}
+    found = conformity.checks(facts, hosts, fleet, pq=True, proof=proof)
     return {"checks": found, "score": conformity.score(found)}

@@ -163,20 +163,21 @@ class TestDesktopSettingsApi(NodeApi):
     def test_as_its_settings_show_them(self):
         st, out = self.call("GET", "/api/desktops/office/settings")
         self.assertEqual(st, 200, out)
-        self.assertEqual(out, {"desktop": "office", "settings": {"managed": True, "killswitch_mode": "full", "rings": [], "apps": [],
+        self.assertEqual(out, {"desktop": "office", "settings": {"managed": True, "tunnel": "full", "tunnel_choice": False, "rings": [], "apps": [],
                                                                 "auto_connect": True},
                                "rings": machtable.rings_of(self.fleet_file())})
         self.assertEqual(self.call("GET", "/api/desktops/annas-laptop/settings")[1]["settings"],
-                         {"managed": False, "killswitch_mode": "", "rings": [], "apps": [], "auto_connect": True})
+                         {"managed": False, "tunnel": "", "tunnel_choice": False, "rings": [], "apps": [], "auto_connect": True})
 
     def test_saved_as_its_settings_save_them(self):
-        st, out = self.call("PUT", "/api/desktops/annas-laptop/settings", {"managed": True, "killswitch_mode": "network"})
+        st, out = self.call("PUT", "/api/desktops/annas-laptop/settings", {"managed": True, "tunnel": "split", "tunnel_choice": True})
         self.assertEqual(st, 200, out)
-        self.assertEqual(out["settings"], {"managed": True, "killswitch_mode": "network", "rings": [], "apps": [], "auto_connect": True})
-        self.assertEqual(self.fleet_file()["clients"]["annas-laptop"], {"kind": "managed", "killswitch_mode": "network"})
+        self.assertEqual(out["settings"], {"managed": True, "tunnel": "split", "tunnel_choice": True, "rings": [], "apps": [],
+                                           "auto_connect": True})
+        self.assertEqual(self.fleet_file()["clients"]["annas-laptop"], {"kind": "managed", "tunnel": "split", "tunnel_choice": True})
         self.assertEqual(self.audit(), [("phone", "changed the settings of the desktop annas-laptop")])
-        self.assertEqual(self.call("PUT", "/api/desktops/annas-laptop/settings", {"killswitch_mode": "full"})[1]["settings"]
-                         ["killswitch_mode"], "full")
+        self.assertEqual(self.call("PUT", "/api/desktops/annas-laptop/settings", {"tunnel": "full", "tunnel_choice": False})[1]["settings"]
+                         ["tunnel"], "full")
         self.assertEqual(self.fleet_file()["clients"]["annas-laptop"], {"kind": "managed"})
         # Auto-connect (backlog 196, 18 Dec 2026): on unless turned off, and only off is written
         self.assertIs(self.call("PUT", "/api/desktops/annas-laptop/settings", {"auto_connect": False})[1]["settings"]["auto_connect"], False)
@@ -188,8 +189,10 @@ class TestDesktopSettingsApi(NodeApi):
                                  ({"managed": "yes"}, "managed", "true or false"),
                                  ({"auto_connect": "on"}, "auto_connect", "true or false"),
                                  ({"rings": "infra"}, "rings", "a list"),
-                                 ({"managed": False, "killswitch_mode": "off"}, "killswitch_mode", "the kill switch of an unmanaged desktop"),
-                                 ({"killswitch_mode": "half"}, "killswitch_mode", "full (full tunnel), network"),
+                                 ({"managed": False, "tunnel": "off"}, "tunnel", "the tunnel of an unmanaged desktop"),
+                                 ({"tunnel_choice": "yes"}, "tunnel_choice", "true or false"),
+                                 ({"tunnel": "off", "tunnel_choice": True}, "tunnel_choice", "no user choice"),
+                                 ({"tunnel": "half"}, "tunnel", "full, split or off"),
                                  ({"rings": ["away"]}, "rings", "no Tang server called away"),
                                  ({"apps": "org.gimp.GIMP"}, "apps", "a list of Flatpak app ids"),
                                  ({"apps": ["gimp"]}, "apps", "'gimp' is not a Flatpak app id")):
@@ -205,7 +208,7 @@ class TestDesktopSettingsApi(NodeApi):
         rings = machtable.rings_of(old)
         new = copy.deepcopy(old)
         new["clients"]["annas-laptop"] = machtable.desk_install(machtable.desk_settings(
-            new["clients"]["annas-laptop"], managed=True, mode="off", rings=rings[:1], network_rings=rings),
+            new["clients"]["annas-laptop"], managed=True, tunnel="split", choice=True, rings=rings[:1], network_rings=rings),
             keymap="de", wifi={"ssid": "Home", "password": "a wifi password"}, network={"address": "192.168.1.40/24",
                                                                                         "gateway": "192.168.1.1"})
         new["clients"]["office"] = machtable.desk_settings(new["clients"]["office"], managed=False, network_rings=rings)

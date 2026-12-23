@@ -382,7 +382,7 @@ class OffboardTest(WebBase):
         self.assertEqual(self.call("annas-pixel", {}, name="dora")[0], 404)
         self.c.charge.over = (1, "quince")                  # (another machine took over: refused, not "no such account")
         code, said = self.call("annas-pixel", {"rotate": []})
-        self.assertEqual((code, said["error"]), (400, "quince is the control node now"))
+        self.assertEqual((code, said["error"]), (409, "not-in-charge"))
         self.c.charge.over = None
         self.assertIn("nothing to rotate", self.call("annas-pixel", {"rotate": ["everything"]})[1]["error"])
         self.assertEqual((self.asked, self.states()), ([], None))

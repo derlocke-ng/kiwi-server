@@ -328,27 +328,27 @@ class TestDesktopSet(NodeBase):
     def test_sent_as_its_settings_save_them(self):
         before = util.read_text(self.copy)
         with mock.patch.object(controlsync, "settings_api", self.node()):
-            rc, out, err = self.run_cli("desktop", "set", self.copy, "office", "managed=yes", "killswitch_mode=network",
+            rc, out, err = self.run_cli("desktop", "set", self.copy, "office", "managed=yes", "tunnel=split",
                                         "rings=", "keymap=de", "network=192.168.1.40/24,192.168.1.1,192.168.1.2",
-                                        "wifi=Home", stdin="a wifi password\n")
+                                        "wifi=Home", "--tunnel-choice", "on", stdin="a wifi password\n")
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.sent, [
-            {"desktop": "office", "settings": {"managed": True, "killswitch_mode": "network", "rings": []}},
+            {"desktop": "office", "settings": {"managed": True, "tunnel": "split", "tunnel_choice": True, "rings": []}},
             {"desktop": "office", "install": {"keymap": "de", "network": {"address": "192.168.1.40/24", "gateway": "192.168.1.1",
                                                                          "dns": ["192.168.1.2"]},
                                               "wifi": {"ssid": "Home", "password": "a wifi password"}}}])
-        self.assertIn("office: saved on the control node: managed, killswitch_mode, rings, keymap, network, wifi", out + err)
+        self.assertIn("office: saved on the control node: managed, tunnel, rings, tunnel_choice, keymap, network, wifi", out + err)
         self.assertNotIn("a wifi password", out + err)
         self.assertEqual(self.steps, ["push", "settings", "pull"])
         self.assertEqual(util.read_text(self.copy), before)
 
     def test_a_refusal_there_is_said_with_its_field(self):
-        no = "the kill switch of an unmanaged desktop is its person's: the network sets it on a managed desktop"
+        no = "the tunnel of an unmanaged desktop is its person's: the network sets it on a managed desktop"
         with mock.patch.object(controlsync, "settings_api", self.node({"saved": [], "done": 0, "error": no,
-                                                                       "wrong": {"killswitch_mode": no}, "host": "desk"})):
-            rc, _out, err = self.run_cli("desktop", "set", self.copy, "desk", "killswitch_mode=off")
+                                                                       "wrong": {"tunnel": no}, "host": "desk"})):
+            rc, _out, err = self.run_cli("desktop", "set", self.copy, "desk", "tunnel=off")
         self.assertEqual(rc, 1)
-        self.assertIn("desk: killswitch_mode: the kill switch of an unmanaged desktop", err)
+        self.assertIn("desk: tunnel: the tunnel of an unmanaged desktop", err)
 
     def test_a_control_node_that_does_not_answer_changes_nothing_here(self):
         before = util.read_text(self.copy)
@@ -361,19 +361,19 @@ class TestDesktopSet(NodeBase):
     def test_kiwi_no_forward_keeps_it_here_with_the_same_checks(self):
         os.environ["KIWI_NO_FORWARD"] = "1"
         with mock.patch.object(controlsync, "settings_api", mock.Mock(side_effect=AssertionError("sent"))):
-            rc, out, err = self.run_cli("desktop", "set", self.copy, "office", "killswitch_mode=off", "keymap=de", "wifi=Home",
+            rc, out, err = self.run_cli("desktop", "set", self.copy, "office", "tunnel=off", "keymap=de", "wifi=Home",
                                         stdin="first password\n")
             self.assertEqual(rc, 0, err)
-            self.assertEqual(self.clients()["office"], {"kind": "managed", "killswitch_mode": "off", "install": {
+            self.assertEqual(self.clients()["office"], {"kind": "managed", "tunnel": "off", "install": {
                 "keymap": "de", "wifi": {"ssid": "Home", "password": "first password"}}})
-            self.assertIn("office: killswitch_mode, keymap, wifi saved in", out + err)
+            self.assertIn("office: tunnel, keymap, wifi saved in", out + err)
             # its name again without a password: the one it has, as on the page; then none, and back to the defaults
             self.assertEqual(self.run_cli("desktop", "set", self.copy, "office", "wifi=Home", stdin="\n")[0], 0)
             self.assertEqual(self.clients()["office"]["install"]["wifi"], {"ssid": "Home", "password": "first password"})
             self.assertEqual(self.run_cli("desktop", "set", self.copy, "office", "wifi=", "keymap=", "managed=no")[0], 0)
             self.assertEqual(self.clients()["office"], {})
             before = util.read_text(self.copy)
-            for argv, why in ((("desk", "killswitch_mode=off"), "the kill switch of an unmanaged desktop is its person's"),
+            for argv, why in ((("desk", "tunnel=off"), "the tunnel of an unmanaged desktop is its person's"),
                               (("desk", "rings=away"), "no Tang server called away"),
                               (("desk", "keymap=DE!"), "its keyboard is a layout's short name"),
                               (("desk", "managed=maybe"), "managed=yes or managed=no"),

@@ -29,12 +29,17 @@ def parse(text):
     return (int(m.group(1)), m.group(2) or "") if m else (0, "")
 
 
-def read(d):
-    """The shape the folder `d` carries; 0 when it carries none (written before there was a mark)."""
+def mark(d):
+    """The mark in the folder `d`, one line; "" when it carries none (written before there was a mark)."""
     try:
-        return parse(util.read_text(os.path.join(d, MARK)))[0]
+        return util.read_text(os.path.join(d, MARK)).strip()
     except (OSError, ValueError):
-        return 0
+        return ""
+
+
+def read(d):
+    """The shape the folder `d` carries; 0 when it carries none."""
+    return parse(mark(d))[0]
 
 
 def keep(d):
@@ -43,6 +48,14 @@ def keep(d):
     if had < SHAPE:
         util.write_text(os.path.join(d, MARK), "%d %s\n" % (SHAPE, VERSION), 0o600)
     return had, max(had, SHAPE)
+
+
+def unread(text, me):
+    """Why the machine `me`, on this release, cannot read a folder whose mark is `text`; "" when it can. For the spare control
+    node: while a network is updated the control node may run a newer release than its spare (takeover.py)."""
+    has, wrote = parse(text)
+    return "" if has <= SHAPE else "%s wrote it, and %s has %s, which cannot read it: update %s first" % (
+        "kiwi-server " + wrote if wrote else "a newer kiwi-server", me or "this machine", VERSION, me or "it")
 
 
 def said(d):

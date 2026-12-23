@@ -1180,6 +1180,136 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
 
 
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
+class TestListOfKeys(TestMoveThroughTheNode):
+    """Both copies' lists of the store's keys changed since the last sync, at the control node and on a controller: merge.merge_ways."""
+
+    def setUp(self):
+        super().setUp()
+        # the controller's open store lies in a folder of its own, as on another machine (the control node's is open already)
+        home, node = store.Store._home_runtime, os.path.realpath(self.tmp)
+        patch = mock.patch.object(store.Store, "_home_runtime", lambda st: home(st) + ("" if os.path.realpath(st.dir) == node else "-pc"))
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.pc_store = store.Store.for_fleet(self.pc_fleet)
+        self.changed("a first change")
+        self.push()                             # (what both have now is what they compare with next)
+        self.cli_ok("secrets", "open", self.pc_fleet)
+
+    def cli_ok(self, *args):
+        rc, out, err = self.cli_in("", *args)
+        self.assertEqual(rc, 0, out + err)
+
+    def changed(self, what):
+        with open(self.pc_fleet, "a") as f:
+            f.write("# %s\n" % what)
+
+    def push(self, *more):
+        self.cli_ok("control", "push", self.pc_fleet, *more)
+        self.c.reload_if_pushed()
+
+    def join(self, name, public=None):
+        public = public or store.keygen(False)[1]
+        self.c.store.add(name, public)
+        self.c._for_the_keys_now()
+        return public
+
+    def listed(self):
+        self.assertEqual(self.pc_store.ways(), self.c.store.ways())
+        return sorted(n for n, _k in self.c.store.ways())
+
+    def opens_with(self, *passwords):
+        self.c.lock_store()
+        self.c.failures.clear()             # (the tries before are no guesses)
+        return [p for p in passwords if self.c.login(p)]
+
+    def test_removed_after_a_sync_whose_answer_was_lost(self):
+        call = controlsync.Api.call
+
+        def lost(api, method, path, body=None, timeout=None):
+            out = call(api, method, path, body, timeout)
+            if method == "PUT" and path == "/api/fleet":
+                raise KiwiError("the control node did not answer")
+            return out
+        for again in (False, True):
+            with self.subTest(joined_again=again):
+                public = self.join("tablet")
+                self.changed("a setting, tablet %s" % again)
+                with mock.patch.object(controlsync.Api, "call", lost):
+                    self.assertEqual(self.cli_in("", "control", "push", self.pc_fleet)[0], 1)
+                self.c.reload_if_pushed()
+                self.assertIn("tablet", dict(self.pc_store.ways()))
+                self.c.remove("tablet")
+                if again:
+                    self.join("tablet", public)
+                self.push()
+                self.assertEqual(self.listed(), ["control", "desktop", "laptop", "recovery"] + ["tablet"] * again)
+
+    def test_a_controller_removed_there_and_another_added_here(self):
+        for keep in ((), ("--keep", "here"), ("--keep", "there")):
+            with self.subTest(keep):
+                self.join("old")
+                self.cli_ok("control", "pull", self.pc_fleet)
+                self.c.remove("old")
+                self.pc_store.add("new", store.keygen(False)[1])
+                self.push(*keep)
+                self.assertEqual(self.listed(), ["control", "desktop", "laptop", "new", "recovery"])
+                self.assertEqual(self.opens_with(PW), [PW])
+                self.c.remove("new")
+                self.cli_ok("control", "pull", self.pc_fleet)
+
+    def test_a_new_password_there_and_a_controller_here(self):
+        now = PW
+        for keep in ((), ("--keep", "here"), ("--keep", "there")):
+            with self.subTest(keep):
+                new = "a password, %s" % ("".join(keep) or "none")
+                self.c.change_password(now, new)
+                self.pc_store.add("tablet", store.keygen(False)[1])
+                self.push(*keep)
+                self.assertEqual(self.opens_with(now, new), [new])
+                self.assertEqual(self.listed(), ["control", "desktop", "laptop", "recovery", "tablet"])
+                now = new
+                self.c.remove("tablet")
+                self.cli_ok("control", "pull", self.pc_fleet)
+
+    def test_another_password_on_each_side(self):
+        """The network password is changed on the control page only: the question names it, and a push of another is refused."""
+        self.c.change_password(PW, "the page's password")
+        self.control(self.pc_fleet).set_password("the controller's password")
+        rc, out, err = self.cli_in("", "control", "push", self.pc_fleet)
+        self.assertEqual(rc, 1)
+        self.assertIn("changed on both sides since the last sync: the network password. Which counts", out + err)
+        self.push("--keep", "there")
+        self.assertEqual(self.opens_with("the page's password", "the controller's password"), ["the page's password"])
+        self.control(self.pc_fleet).set_password("the controller's password")
+        self.join("tablet")
+        rc, out, err = self.cli_in("", "control", "push", self.pc_fleet)
+        self.assertEqual(rc, 1)
+        self.assertIn("another key for the control node: nothing was taken", out + err)
+        self.assertEqual(self.opens_with("the page's password", "the controller's password"), ["the page's password"])
+
+    def test_a_backup_and_a_rekey_with_a_removed_one(self):
+        from kiwiserver import backup
+        self.join("old")
+        self.c.remove("old")
+        gone = store.list_removed(util.read_text(self.c.store.recipients))
+        self.assertIn(False, gone.values())
+        self.cli_ok("control", "pull", self.pc_fleet)
+        _said, files = backup.read_copy(backup.create_copy(config.Fleet.load(self.pc_fleet)))
+        self.assertEqual(store.list_removed(files["secrets.recipients"].decode()), gone)
+        rec = store.keygen(True)[0]
+        rc, out, err = self.move(rec)
+        self.assertEqual(rc, 0, out + err)
+        now = store.list_removed(util.read_text(self.c.store.recipients))
+        self.assertLessEqual(set(gone), set(now))
+        self.assertIs(dict((k, b) for (k, _t), b in now.items())[store.key_sum(store.public_of(self.held))], False)      # (its key of before)
+        self.assertEqual(self.listed(), ["control", "desktop", "recovery"])
+
+
+# (the class above borrows the two machines, not the tests of the rekey)
+for _name in [n for n in dir(TestMoveThroughTheNode) if n.startswith("test_")]:
+    setattr(TestListOfKeys, _name, None)
+
+
 class TestStoreMovePage(Cuts, Moves, WebBase):
     def api(self, method, path, token=None, body=None):
         headers = {"Authorization": "Bearer " + token} if token else {}

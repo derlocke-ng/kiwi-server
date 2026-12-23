@@ -168,12 +168,12 @@ siehe {{ files.backup }}. Die Verfahren stehen in {{ files.crypto }}.
 
 {% set withdata = f.backups|selectattr("parts")|list %}
 {% set without = withdata|rejectattr("backed")|list %}
-- **Sicherungen:** {{ withdata|length - without|length }} von {{ withdata|length }} Maschinen mit Daten sichern sie jede Nacht; Einzelheiten in {{ files.backup }}.
+- **Sicherungen:** {{ withdata|length - without|length }} von {{ withdata|length }} Maschinen mit Daten sind dafür eingerichtet, sie jede Nacht zu sichern; was gelaufen ist, steht in {{ files.backup }}.
 {% if without %}
   **Lücke:** {{ without|map(attribute="machine")|list|names("und") }} {{ "hat" if without|length == 1 else "haben" }} Daten ohne Sicherung.
 {% endif %}
 {% for s in f.stores if s.offsite %}
-- **Eine Kopie an einem anderen Ort:** {{ s.machine }} kopiert jede Sicherung, die sie hält, jede Nacht zu {{ s.offsite.name or s.offsite.host }}.
+- **Eine Kopie an einem anderen Ort:** {{ s.machine }} ist dafür eingerichtet, jede Sicherung, die sie hält, jede Nacht zu {{ s.offsite.name or s.offsite.host }} zu kopieren.
 {% endfor %}
 {% if f.standbys %}
 - **Standby-Maschinen** für den Master: {% for a, b in f.standbys %}{{ b }} für {{ a }}{{ ", " if not loop.last }}{% endfor %}.
@@ -202,8 +202,13 @@ Kontrollseite und Kiwi Server zurück. Zugesagte Wiederherstellungszeiten: {{ w.
 ## 7. Regelmäßige Überprüfung (Art. 32 Abs. 1 lit. d)
 
 - *Recovery* auf der Kontrollseite sagt, ob die Sicherungen, die Kopien des Netzwerks und die
-  Tang-Server das Netzwerk zurückbringen würden, und was fehlt. Es liest nur die Dateien des Netzwerks.
-- **Lücke:** kiwi-server testet eine Wiederherstellung noch nicht von selbst.
+  Tang-Server das Netzwerk zurückbringen würden, und was fehlt. Es liest die Dateien des Netzwerks und die letzte Abfrage.
+{% set tested = withdata|selectattr("servers")|selectattr("tested")|map(attribute="machine")|list %}
+{% if tested %}
+- **Test der Wiederherstellung:** {{ tested|names("und") }} {{ "testet" if tested|length == 1 else "testen" }} jede Woche eine App; die Ergebnisse stehen in {{ files.backup }}, Abschnitt *Tests*.
+{% else %}
+- **Lücke:** keine Maschine testet eine Wiederherstellung automatisch: die Einstellung *Restore test* ist aus.
+{% endif %}
 
 | Datum | Was getestet wurde | Ergebnis | Von |
 |---|---|---|---|

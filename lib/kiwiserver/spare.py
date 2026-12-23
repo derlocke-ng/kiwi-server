@@ -21,7 +21,7 @@ import shutil
 import tarfile
 import time
 
-from . import controlsync, remote, store as storemod, util
+from . import controlsync, remote, shape as shapemod, store as storemod, util
 from .util import KiwiError
 
 MODULE = "control-spare"
@@ -240,13 +240,15 @@ def net_digest(folder):
     return hashlib.sha256(_sums(_read(folder, controlsync.ON_NODE))).hexdigest()
 
 
-def send(host, tgt, work, url="", me="", now=None, run=remote.run, number=0):
-    """What `stage` laid out to the spare `host`, when it does not have it. "kept" (it had it), "sent", "none": its
+def send(host, tgt, work, url="", me="", now=None, run=remote.run, number=0, page="", mark=""):
+    """What `stage` laid out to the spare `host`, when it does not have it. `url`: the control page's address; `page`: the
+    spare's own; `mark`: the shape of its folder (shape.py), readable without a key. "kept" (it had it), "sent", "none": its
     container is not there yet, or "acting": it is a control node by its own file (charge.py)."""
     out = os.path.join(work, "out")
     files = {os.path.relpath(os.path.join(base, f), out): util.read_bytes(os.path.join(base, f)) for base, _d, fs in os.walk(out) for f in fs}
     digest = hashlib.sha256(files[SUMS]).hexdigest()
-    about = json.dumps({"control": me, "spare": host.name, "url": url, "digest": digest, "number": int(number),
+    about = json.dumps({"control": me, "spare": host.name, "url": url, "page": page, "digest": digest, "number": int(number), "shape": mark,
+                        "timezone": str(util.zone() or ""),
                         "at": int(time.time() if now is None else now)}).encode() + b"\n"
     names = {"dir": shlex.quote(controlsync.remote_dir(host)), "digest": digest}
     said = run(tgt, TICK % names, about, timeout=60).decode().split()
@@ -258,22 +260,31 @@ def send(host, tgt, work, url="", me="", now=None, run=remote.run, number=0):
 
 
 # ---- the spare's side ----------------------------------------------------------------------
+def about(fleet_dir):
+    """The control node's last word (ABOUT), {} without one."""
+    try:
+        got = json.loads(util.read_text(os.path.join(fleet_dir, FOLDER, ABOUT)))
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def received(fleet_dir):
-    """What the control node sent: {control, url, at, digest, dir, wrong}. `at`: when it last said that this is its newest;
-    `wrong`: why nobody can take over with it, "" when it is whole. None: nothing came yet."""
+    """What the control node sent: {control, url, timezone, at, digest, dir, wrong, newer}. `at`: when it last said that this is its newest;
+    `wrong`: why nobody can take over with it, "" when it is whole; `newer`: because a newer release wrote it. None: nothing
+    came yet."""
     folder = os.path.join(fleet_dir, FOLDER)
     try:
         digest = util.read_text(os.path.join(folder, "now")).strip()
     except OSError:
         return None
-    try:
-        about = json.loads(util.read_text(os.path.join(folder, ABOUT)))
-        about = about if isinstance(about, dict) else {}
-    except (OSError, ValueError):
-        about = {}
-    out = {"control": str(about.get("control") or ""), "url": str(about.get("url") or ""), "digest": digest, "number": int(about.get("number") or 0),
-           "at": int(about.get("at") or 0) if about.get("digest") == digest else 0, "dir": os.path.join(folder, digest)}
-    return dict(out, wrong=wrong(out["dir"], digest))
+    word = about(fleet_dir)
+    out = {"control": str(word.get("control") or ""), "url": str(word.get("url") or ""), "digest": digest, "number": int(word.get("number") or 0),
+           "timezone": str(word.get("timezone") or ""),
+           "at": int(word.get("at") or 0) if word.get("digest") == digest else 0, "dir": os.path.join(folder, digest)}
+    # (a mark sent later than the folder is no way around this: takeover.readable looks at the one in the folder too)
+    newer = shapemod.unread(str(word.get("shape") or ""), str(word.get("spare") or ""))
+    return dict(out, newer=bool(newer), wrong=newer or wrong(out["dir"], digest))
 
 
 def wrong(folder, digest):
@@ -348,7 +359,7 @@ def said(state, now=None):
     sent = "network data sent %s" % heard(state.get("sent"), now) if state.get("sent") else "no network data sent yet"
     if state.get("unsent"):
         sent += "; it keeps changes of %s that never came here" % ", ".join(
-            time.strftime("%d %b %H:%M", time.localtime(t)) for t in state["unsent"][:3])
+            util.at(t, "%d %b %H:%M") for t in state["unsent"][:3])
     if state.get("why"):
         return "bad" if not state.get("sent") else "warn", "%s: %s" % (state["why"], sent)
     if state.get("none"):

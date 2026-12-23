@@ -94,7 +94,7 @@ JOBS = {
 }
 
 # ---- orders for a machine's agent and for Kiwi Agent (machineagent.ORDERS, clientagent.ORDERS) ------------------------
-ORDERS = {"restart": "jobs", "start": "jobs", "stop": "jobs", "again": "jobs", "profile": "jobs",
+ORDERS = {"restart": "jobs", "start": "jobs", "stop": "jobs", "again": "jobs", "profile": "jobs", "enforce": "jobs",
           "update": "updates", "held": "updates"}
 
 
@@ -232,7 +232,10 @@ ROUTES.update(_routes(
     "DELETE:/api/controllers/{name} POST:/api/controllers/{name}/person POST:/api/control/password",
     # the spare control node chosen, and "this is the control node" said again after another one took over
     "POST:/controllers/spare POST:/api/spare POST:/controllers/act-again POST:/api/charge/again",
-    "POST:/api/invite GET:/api/invites DELETE:/api/invites/{invite_id} POST:/api/sshca",
+    "POST:/api/invite GET:/api/invites DELETE:/api/invites/{invite_id}",
+    # a person who managed the network leaves: their controllers end and the keys are rotated (offboard.py)
+    "GET:/accounts/offboard/{name} POST:/accounts/offboard/{name} POST:/accounts/offboard/{name}/{what}",
+    "GET:/api/accounts/offboard POST:/api/accounts/offboard/{name}",
     # the secret store
     "POST:/lock POST:/api/store/lock POST:/api/store/close GET:/api/store POST:/api/store/delete-old",
     "POST:/api/store/move GET:/api/store/move/{move_id} POST:/api/store/move/{move_id}/cancel POST:/api/store/rekey",

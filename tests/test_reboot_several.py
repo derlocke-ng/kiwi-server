@@ -434,8 +434,9 @@ class TestTheControlNode(WebBase):
             token = re.search(r'name="csrf" value="([^"]+)"', self.ask("/machines")[1]).group(1)
             code, where = self.ask("/run-many", [("csrf", token), ("action", "reboot"), ("host", a), ("host", b)])
             self.assertEqual((code, where), (303, "/jobs/20261222-100000-abc"))
-            code, said = self.ask("/run", [("csrf", token), ("action", "poweroff"), ("host", a), ("host", b)])
-            self.assertEqual(code, 400)
+            code, where = self.ask("/run", [("csrf", token), ("action", "poweroff"), ("host", a), ("host", b)])
+            self.assertEqual((code, where.split("?answer=")[0]), (303, "/machines"))           # back, with why not
+            self.assertIn("one machine at a time, not 2", self.ask(where)[1])
         self.assertEqual(started, [("reboot", [a, b])])
 
 

@@ -1,6 +1,7 @@
 """One definition of a place (lib/kiwiserver/ui.py), drawn by Kiwi Server and by the control page (uihtml.py): the
 places from the made-up network say what Kiwi Server says, every `do` has a way on each side or is the other side's,
 and the page draws them (KIWI_UI=shared) with the same groups, rows and buttons."""
+import datetime
 import json
 import os
 import re
@@ -27,7 +28,7 @@ def made_up_net(**more):
                  "controllers": [{"name": "desktop", "words": "", "kind": "computer", "me": True, "removable": False},
                                  {"name": "office-laptop", "words": "", "kind": "computer", "me": False, "removable": True}],
                  "spare": {"machine": "quince", "choices": ["quince"], "words": "network data sent 10 s ago", "url": "https://control-spare.example"},
-                 "sshca": {"made": False}, "keys": "classic"}, **more)
+                 "sshca": {"made": True, "fingerprint": "SHA256:x"}, "keys": "classic"}, **more)
 
 
 def every(parts):
@@ -272,6 +273,17 @@ def places():
     yield ui.accounts({"available": False}), ("app", "page")
     # SCIM token… (Accounts ⋮): none yet, one made, a new one shown once
     yield ui.scim_place({"url": "https://control.papaya.example/scim/v2", "made": None}), ("app", "page")
+    steps = [{"key": "ssh", "title": "SSH keys", "why": "They held the network's data", "on": True},
+             {"key": "seed", "title": "Service secrets", "why": "Not seen by them", "on": False}]
+    hand = [{"key": "ssh-keys", "title": "Added SSH keys", "why": "Is one theirs? anna@lime", "do": "/settings"},
+            {"key": "xmpp", "title": "XMPP account", "why": "Kept apart from this account", "do": ""}]
+    hand.append({"key": "added:carlas-ipad", "title": "carlas-ipad", "why": "VPN device they added on 2026-12-20", "do": "device-remove:carlas-ipad"})
+    yield ui.offboard_place({"name": "carla", "display": "Carla Weiss", "record": None, "admin": True, "shared": [], "devices": ["carlas-pixel"],
+                             "unset": ["thinkpad"], "controllers": [{"name": "carlas-pixel", "kind": "phone"}], "steps": steps, "hand": hand}), ("app", "page")
+    done = [{"key": "account", "title": "Account", "state": "ok"}, {"key": "controller:carlas-pixel", "title": "carlas-pixel", "state": "failed", "error": "x"}]
+    yield ui.offboard_place({"name": "carla", "display": "Carla Weiss", "record": {"name": "carla", "steps": done + [
+        dict(s, state=st, job="20261222-100000-abcdef") for s, st in zip(steps * 3, ("running", "failed", "waiting", "skipped", "begun"))],
+        "hand": [dict(hand[0], done=False), dict(hand[1], done=True), dict(hand[2], done=False)]}}), ("app", "page")
     yield ui.scim_place({"url": "https://control.papaya.example/scim/v2", "made": {"made": 1766000000, "by": "kiwi-phone"}},
                         {"title": "SCIM token", "text": "Shown once. Secret Token in Entra ID or Okta", "value": "tok-xyz",
                          "note": "The one before no longer works"}), ("app", "page")
@@ -285,7 +297,6 @@ def places():
     yield ui.home(net), ("app", "page")
     for side in ("app", "page"):            # (a place made for one side: what is in it is that side's)
         yield ui.controllers(dict(net, side=side)), (side,)
-        yield ui.controllers(made_up_net(sshca={"made": True, "fingerprint": "SHA256:x"}, side=side)), (side,)
         yield ui.controllers(made_up_net(locked=True, side=side)), (side,)
         # the spare control node: the other one is not heard, and (Kiwi Server) the control node is silent
         yield ui.controllers(made_up_net(side=side, spare=dict(net["spare"], holds="quince, the other control node, does not answer"))), (side,)
@@ -337,6 +348,32 @@ class PlacesTest(unittest.TestCase):
         self.assertIn("machine:luks:%s" % m["name"], menu)
         m["luks_kept"] = False
         self.assertNotIn("machine:luks:%s" % m["name"], [e["do"] for e in ui.machine_place(net, m["name"])["menu"]])
+
+    def test_a_machine_that_is_not_installed_has_nothing_to_reboot(self):
+        """Its ⋮ offered Reboot, Power off, Apply again and Update, and each ended in a failed job (a review, 22 Dec 2026)."""
+        net = made_up_net(checked=1)
+        runs = ["reboot", "poweroff", "apply", "update", "mtu"]
+        installed = net["machines"][1]
+        for m, has in ((installed, True), (dict(installed, new=True, state="new", ok=False, answered=False, phase="install", pending=""), False)):
+            m["role"] = "node"
+            place = ui.machine_place(dict(net, machines=[m]), m["name"])
+            keys = [e["do"].split(":")[1] for e in place["menu"]]
+            self.assertEqual([k for k in runs if k in keys], runs if has else [])
+            for k in ("media", "inspect", "netboot", "rebuild", "remove"):
+                self.assertIn(k, keys)
+            rows = [r for p in place["parts"] if p.get("title") == "Actions" for r in p["rows"]]
+            why = [r["sub"] for r in rows if r["title"].startswith("Reboot")]
+            self.assertEqual(why, [] if has else ["Not installed yet: its Next step comes first"])
+            note = next(p["text"] for p in place["parts"] if p["kind"] == "note")
+            self.assertEqual(note.startswith("Reboot, Power off and more"), has, note)
+
+    def test_never_installed_is_one_that_never_answered(self):
+        """A look it did not answer is no answer; a machine that waits for its LUKS password is installed."""
+        for said, seen, applied, new in ((None, 0, 0, True), ({"ok": False, "state": "down"}, 0, 0, True), ({"ok": True}, 0, 0, False),
+                                         ({"ok": False}, 5, 0, False), ({"ok": False}, 0, 5, False), ({"ok": False, "locked": True}, 0, 0, False),
+                                         ({"ok": False, "stage": "waits"}, 0, 0, False)):
+            self.assertEqual(ui.not_installed("install", said, seen, applied), new, (said, seen, applied))
+        self.assertFalse(ui.not_installed("applied", None, 0, 0))
 
     def test_power_on_apply_over_ip_and_reboot_now_are_shared_rows(self):
         """The research of 13 Dec 2026 (D7): Power on, Apply over IP address and Install and reboot now were the page's
@@ -613,21 +650,21 @@ class PlacesTest(unittest.TestCase):
         place = ui.backups(made_up_net())
         groups = [p["title"] for p in place["parts"] if p["kind"] == "group"]
         self.assertEqual(groups[0], "Network backup")
-        # every machine in one list with its ⓘ once (the UX review of 8 Dec 2026): Back up now beside it, Restore… under ⋮
+        # every machine in one list with its ⓘ once (the UX review of 8 Dec 2026): Back up now beside it, and
+        # Restore… (the owner, 22 Dec 2026: "give Restore its own button"; it was behind ⋮)
         self.assertEqual(groups, ["Network backup", "Machines", "Backup servers"])
         rows = next(p for p in place["parts"] if p.get("title") == "Machines")["rows"]
         quince = next(r for r in rows if r["title"] == "quince")
-        self.assertEqual([b["label"] for b in quince["buttons"]], ["Back up now"])
-        self.assertEqual(quince["menu"][0]["label"], "Restore…")
+        self.assertEqual([(b["label"], b["do"]) for b in quince["buttons"]], [("Back up now", "backup-now:quince"), ("Restore…", "snapshots:quince")])
         # then where else it could back up to (backlog 114), each with its question; four at most
-        more = quince["menu"][1:]
+        more = quince["menu"]
         self.assertTrue(1 <= len(more) <= 4, more)
         self.assertTrue(all(e["label"].startswith("Back up to ") and e["do"].endswith(":quince") and e["ask"] for e in more), more)
         self.assertEqual(sum(1 for p in place["parts"] if p.get("info")), 3)
         # where they are kept is a list of its own: whose backups, the space left, and the way to the offsite copy
         kept = next(p for p in place["parts"] if p.get("title") == "Backup servers")["rows"]
         self.assertEqual([r["title"] for r in kept], ["papaya", "Offsite copy of papaya", "lychee", "Offsite copy of lychee"])
-        self.assertEqual(kept[0]["sub"], "For lychee, kumquat\n590.0 GiB free")
+        self.assertEqual(kept[0]["sub"], "Backups of lychee, kumquat\n590.0 GiB free")
         self.assertEqual([(b["label"], b["do"]) for r in kept for b in r["buttons"]], [
             ("Prune now", "prune:papaya"), ("Change…", "/hosts/papaya?tab=settings&section=mod:backup-server"),
             ("Prune now", "prune:lychee"), ("Set up…", "/hosts/lychee?tab=settings&section=mod:backup-server")])
@@ -979,7 +1016,7 @@ class PlacesTest(unittest.TestCase):
         anna = next(r for p in place["parts"] if p.get("title") == "Accounts" for r in p["rows"] if r["title"] == "anna")
         self.assertEqual([x["title"] for x in anna["expand"]], ["Admin", "Desktop login", "Tech", "Game page"])
         self.assertEqual(anna["expand"][0]["switch"]["do"], "account-group:admins:on:anna")
-        self.assertEqual([e["label"] for e in anna["menu"]], ["Erase everywhere…", "Delete…"])      # (destructive last)
+        self.assertEqual([e["label"] for e in anna["menu"]], ["Offboard…", "Erase everywhere…", "Delete…"])      # (destructive last)
         none = ui.accounts({"available": False})["parts"][0]
         self.assertEqual((none["kind"], none["buttons"][0]["do"]), ("status", "/machines"))
         shown = ui.accounts(made_up_accounts(shown={"title": "An invite code", "value": "kiwi-1", "text": "Give it", "note": "Once"}))
@@ -1027,7 +1064,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(stored[-1]["sub"], "Nightly at 05:30 to dav.offsite.example")
         none = both("lychee")[1]["rows"][-1]
         self.assertEqual((none["sub"], none["buttons"][0]["label"], none["buttons"][0]["do"]),
-                         ("None yet: a WebDAV or SFTP account", "Set up…", "/hosts/lychee?tab=settings&section=mod:backup-server"))
+                         ("None yet: it takes a WebDAV or SFTP account", "Set up…", "/hosts/lychee?tab=settings&section=mod:backup-server"))
         # one that stores nobody's: its own only, and nothing of a standby where none is kept ready
         self.assertEqual([p.get("title") for p in ui.machine_backups(next(m for m in net["machines"] if m["name"] == "quince"), net)
                           if p["kind"] == "group"], ["Backups of quince", "Move app"])
@@ -1063,6 +1100,12 @@ class PlacesTest(unittest.TestCase):
             walk(place, place.get("key"))
         self.assertEqual(found, [])
 
+    def test_the_time_of_a_backup_has_its_year_when_that_is_another(self):
+        now = datetime.datetime(2026, 12, 22, 12).timestamp()
+        self.assertEqual(ui.local_time("2026-11-10T19:01:07.123456789", now), "Tue 10 Nov 19:01")
+        self.assertEqual(ui.local_time("2025-11-10T19:01:07", now), "Mon 10 Nov 2025 19:01")
+        self.assertEqual(ui.local_time("no time at all, no", now), "no time at all, ")
+
     def test_an_age_has_no_zero_and_a_backup_says_where_it_went(self):
         """The owner, 22 Dec 2026: "Backup 5 h 0 min ago" and "lychee 5 h 0 min ago" under it."""
         self.assertEqual([ui.duration(s) for s in (40, 300, 5 * 3600, 5 * 3600 + 720, 3 * 86400, 3 * 86400 + 3600)],
@@ -1074,6 +1117,16 @@ class PlacesTest(unittest.TestCase):
         m = next(x for x in made_up_net()["machines"] if x["name"] == "papaya")
         self.assertEqual([(r["title"], r["sub"]) for r in ui.backup_rows(m)], [("Backup 5 h ago", "To lychee")])
         self.assertEqual(ui.backup_rows(m, listed=True)[0]["sub"], "Backup 5 h ago to lychee")
+        # Restore… where there is something to restore; no ⋮ where nothing is in it, and its place stays empty
+        never = dict(m, facts=dict(m["facts"], backup={"last": None, "age": None, "copies": [], "held": ""}))
+        rebuilt = dict(m, facts=dict(m["facts"], backup={"last": None, "age": None, "copies": [], "held": "papaya was rebuilt"}))
+        for machine, has in ((m, ["Back up now", "Restore…"]), (never, ["Back up now"]), (rebuilt, ["Back up now", "Restore…"])):
+            r = ui.backup_rows(machine, listed=True)[0]
+            self.assertEqual(([b["label"] for b in r["buttons"]], r["menu"], r["gap"]), (has, [], True))
+        # a late one says so in words, not only with its red dot; none yet is no "Backup never"
+        for age, last, says in ((3 * 86400 + 3600, 1, "Late: last backup 3 d 1 h ago"), (None, None, "No backup yet")):
+            old = dict(m, facts=dict(m["facts"], backup=dict(m["facts"]["backup"], age=age, last=last, copies=[])))
+            self.assertEqual((ui.backup_rows(old, listed=True)[0]["sub"], ui.backup_rows(old, listed=True)[0]["dot"]), (says, "bad"))
 
     def test_an_apps_settings_keep_their_own_headings(self):
         """A backup server's offsite fields stood in one row of thirteen, after the rare ones (the owner, 19 Dec 2026): what
@@ -1363,6 +1416,44 @@ class PlacesTest(unittest.TestCase):
                                     "the page has no way for %r" % do)
         self.assertGreater(len(seen), 10)
 
+    def test_what_a_side_draws_by_hand_is_all_of_it(self):
+        """A way for a `do` is no button for it: Kiwi Server knew ticked:update and drew a bar of its own without it
+        (22 Dec 2026). It draws the Machines table by hand (a table without widths, build_machines_page), so each field of
+        the table that has actions is read from the model there, or its actions are on it under these window actions."""
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
+            app = fh.read()
+        by_hand = app[app.index("    def build_machines_page(self"):app.index("    def render_machines_classic(self")]
+        own = {"update-all": '"win.update-all"', "add:machine": '"win.add-host"', "render-all": '"win.render-all"', "build-all": '"win.build-all"',
+               "/settings": ""}                 # (Defaults is a place of its sidebar)
+        tables = [p for place, sides in places() if "app" in sides for p in every(place["parts"]) if p["kind"] == "table" and not p.get("widths")]
+        self.assertTrue(tables)
+        for t in tables:
+            for field, holds in t.items():
+                todo = dos({"parts": [dict({"kind": "table"}, **{field: holds})]}) if field not in ("kind", "rows") else []
+                if not todo or 't["%s"]' % field in by_hand or (field == "bar" and "uimod.ticked_bar()" in by_hand):
+                    continue
+                for do in todo:
+                    self.assertIn(do, own, "Kiwi Server's Machines does not draw %r of the table's %s" % (do, field))
+                    self.assertIn(own[do], by_hand, "Kiwi Server's Machines has no button for %r" % do)
+
+    def test_the_bar_for_the_ticked_ones(self):
+        """Each button of it does something on each side, and asks the model's question on the page too (Update and a
+        desktop's Restart ran at once there)."""
+        from kiwiserver import control
+        bar = ui.ticked_bar()
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
+            app = re.search(r'"ticked": lambda: \{.*?\}\[rest\]', fh.read(), re.S).group(0)
+        with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py")) as fh:
+            page = fh.read()
+        page = page[page.index("    async def run_many("):page.index('    @app.get("/jobs/{jid}")')]
+        html = str(uihtml.draw(ui.machines(made_up_net())["parts"], SheetCtx()))
+        for b in bar["machines"] + bar["desktops"]:
+            what = b["do"].split(":", 1)[1]
+            self.assertIn('"%s":' % what, app)
+            self.assertTrue(what in control.MANY or '"%s"' % what in page, what)
+            drawn = re.search(r'<button[^>]*name="action" value="%s"[^>]*>' % what, html).group(0)
+            self.assertEqual("data-ask=" in drawn, bool(b.get("ask")), drawn)
+
     def test_find_ranks_as_kiwi_server_did(self):
         net = made_up_net()
         index = ui.find_index(net, ui.settings_index(form.BASE_GROUPS, {}, net))
@@ -1597,7 +1688,7 @@ class SharedPageTest(unittest.TestCase):
         saved = []                          # (the same handler as the page's own form: only what changed is written)
         with mock.patch.object(case.c, "save_settings", lambda host, changes, user="admin": saved.append((host, changes)) or ["x"]):
             code, where = case.ask("/hosts/papaya/settings", {"csrf": csrf, "then": "", "f:timezone": "Europe/Paris"})[:2]
-        self.assertEqual((code, where), (303, "/hosts/papaya/settings?saved=1"))
+        self.assertEqual((code, where.split("&answer=")[0]), (303, "/hosts/papaya/settings?saved=1"))
         self.assertEqual(saved, [("papaya", {("timezone",): "Europe/Paris"})])
         self.assertIn("Saved.", case.ask(where)[1])
         # lychee has reported from the friend's for two days (the made-up `reported`): one quiet row, and its Take posts
@@ -1616,7 +1707,7 @@ class SharedPageTest(unittest.TestCase):
         saved.clear()
         with mock.patch.object(case.c, "save_settings", lambda host, changes, user="admin": saved.append((host, changes)) or ["x"]):
             code, where = case.ask("/hosts/lychee/settings", {"csrf": csrf, "f:network.site": "friend"})[:2]
-        self.assertEqual((code, where), (303, "/hosts/lychee/settings?saved=1"))
+        self.assertEqual((code, where.split("&answer=")[0]), (303, "/hosts/lychee/settings?saved=1"))
         self.assertEqual(saved, [("lychee", {("network", "site"): "friend"})])
         self.assertIn('<div class="settings', case.ask("/hosts/papaya/settings?look=classic")[1] + '<div class="settings')
         case.c.accounts = madeup.accounts                       # Accounts: the made-up sign-up (as page-tour.py)
@@ -1640,7 +1731,7 @@ class SharedPageTest(unittest.TestCase):
         asked = []
         with mock.patch.object(case.c, "save_access", lambda changes, **kw: asked.append((changes, kw)) or []):
             code, where = case.ask("/access", {"csrf": csrf, "apps.family": "yes", "p.family": ""})[:2]
-        self.assertEqual((code, where), (303, "/access"))
+        self.assertEqual((code, where.split("&")[0]), (303, "/access?saved=0"))
         self.assertEqual(asked[0][0]["family"]["reach"], ["apps"])
         status, body = case.ask("/federation")           # Linked networks: none yet, and what to do
         self.assertEqual(status, 200)

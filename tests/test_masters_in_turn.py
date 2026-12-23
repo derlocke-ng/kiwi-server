@@ -143,14 +143,16 @@ class TestAMasterIsBack(unittest.TestCase):
         self.assertEqual(careful.other_masters_gone(node, both, {"gate": "is unreachable"}, look), {})       # any other machine goes on
         self.assertEqual(careful.other_masters_gone(gate, [], {}, look), {})                                 # one master
 
-    def run_script(self, podman, runtime="podman"):
+    def run_script(self, podman, runtime="podman", script=None):
+        """What a script says on a master whose stack runs under `runtime`; the other program is there too (uCore)."""
         d = tempfile.mkdtemp()
-        for name, body in ((runtime, podman),) + ((("podman", "exit 0\n"),) if runtime != "podman" else ()):
-            with open(os.path.join(d, name), "w") as f:         # (under docker: podman is installed too and runs nothing)
-                f.write("#!/bin/sh\n" + body)
+        util.write_text(os.path.join(d, "stack.env"), "STACK_RUNTIME=%s\n" % runtime)
+        for name in ("podman", "docker"):
+            with open(os.path.join(d, name), "w") as f:
+                f.write("#!/bin/sh\n" + (podman if name == runtime else "exit 0\n"))
             os.chmod(os.path.join(d, name), 0o755)
-        r = subprocess.run(["sh", "-c", "DOMAIN=home\nHEARD='%s %s'\n%s" % (A, B, careful.BACK_SCRIPT)], capture_output=True, text=True,
-                           env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"]))
+        r = subprocess.run(["sh", "-c", script or "DOMAIN=home\nHEARD='%s %s'\n%s" % (A, B, careful.BACK_SCRIPT)], capture_output=True, text=True,
+                           env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"], KIWI_STACK_ENV=os.path.join(d, "stack.env")))
         return r.stdout.splitlines()
 
     def test_the_script_asks_the_vpn_server_and_the_pihole(self):
@@ -172,19 +174,9 @@ class TestAMasterIsBack(unittest.TestCase):
         self.assertEqual(self.run_script(podman(30, "echo 192.0.2.1"))[0], "bad dns:leaving")
         gone = 'case "$*" in "ps --format {{.Names}}") echo km-nginx ;; esac\n'
         self.assertEqual(self.run_script(gone), ["bad vpn-server:down dns:down", "started ", "shook 0"])
-        d = tempfile.mkdtemp()                                                               # no VPN server here: said so
-        with open(os.path.join(d, "podman"), "w") as f:
-            f.write("#!/bin/sh\n" + gone)
-        os.chmod(os.path.join(d, "podman"), 0o755)
-        heard = subprocess.run(["sh", "-c", careful.HEARD_SCRIPT], capture_output=True, text=True,
-                               env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"])).stdout
-        self.assertEqual(heard.splitlines(), ["started -", "heard"])
-        with open(os.path.join(d, "docker"), "w") as f:                                      # ...and one under docker
-            f.write("#!/bin/sh\n" + podman(30, ":"))
-        os.chmod(os.path.join(d, "docker"), 0o755)
-        heard = subprocess.run(["sh", "-c", careful.HEARD_SCRIPT], capture_output=True, text=True,
-                               env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"])).stdout
-        self.assertEqual(heard.splitlines(), ["started 2026-12-2217:00:01+0100CET", "heard %s %s " % (A, B)])
+        self.assertEqual(self.run_script(gone, script=careful.HEARD_SCRIPT), ["started -", "heard"])     # no VPN server here: said so
+        self.assertEqual(self.run_script(podman(30, ":"), "docker", careful.HEARD_SCRIPT),               # ...and one under docker
+                         ["started 2026-12-2217:00:01+0100CET", "heard %s %s " % (A, B)])
 
 
 class TestUpdateTakesThemInTurn(Base):
@@ -196,6 +188,7 @@ class TestUpdateTakesThemInTurn(Base):
             "gate": {"role": "master", "master": self.master()},
             "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}}})
         self.away, self.events, self.back, self.agent = set(), [], {}, None
+        self.asked, self.said, self.prints = ([], False), (lambda *a, **k: []), b""
 
     def run_cli(self, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -204,7 +197,7 @@ class TestUpdateTakesThemInTurn(Base):
             name = tgt.split("@")[-1].split(".")[0]
             if name in self.away:
                 raise KiwiError("%s: ssh: connect to host %s port 22: Connection timed out" % (tgt, tgt.split("@")[-1]))
-            return b""
+            return self.prints
 
         def role(tgt, script, prefix="", **k):
             name = tgt.split("@")[-1].split(".")[0]
@@ -220,8 +213,8 @@ class TestUpdateTakesThemInTurn(Base):
             for p in (mock.patch.object(remote, "run", run), mock.patch.object(remote, "run_apart", apart(role)),
                       mock.patch.object(remote, "answering", lambda h: remote.target(h)),
                       mock.patch.object(connectmod, "resolves", lambda n, s: True),
-                      mock.patch.object(careful, "to_ask", lambda r, roles, h: ([], False)),
-                      mock.patch.object(careful, "answers", lambda *a, **k: []),
+                      mock.patch.object(careful, "to_ask", lambda r, roles, h: self.asked),
+                      mock.patch.object(careful, "answers", lambda *a, **k: self.said(*a, **k)),
                       mock.patch.object(careful, "heard", lambda h, tgt, **k: ("one", [A])),
                       mock.patch.object(careful, "master_back", back),
                       contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
@@ -247,6 +240,41 @@ class TestUpdateTakesThemInTurn(Base):
         steps = jobsummary.summarize(["gate", "gate-b"], (out + err).splitlines(), "failed")
         self.assertEqual([(s["name"], s["state"]) for s in steps["steps"]], [("gate", "failed"), ("gate-b", "left")])
         self.assertEqual(steps["steps"][0]["error"], "its VPN server is not up; its Pi-hole does not answer")
+
+    def test_what_it_says_of_the_networks_services(self):
+        """22 Dec 2026: "the network's services answer through it" was said also when nobody had been asked: no Pi-hole ran."""
+        self.asked, looks = ([], True), []
+
+        def said(h, tgt, names, script=None, wait=careful.WAIT, **k):
+            if script is not careful.MESH_SCRIPT:
+                return []
+            looks.append((h.name, "before" if not wait else "after", len(names)))
+            return self.mesh.get("before" if not wait else "after", [])
+        self.said, every = said, ["pihole.gate.home", "vault.quince.home"]
+        with mock.patch.object(careful, "network_names", lambda r: list(every)):
+            self.mesh = {"before": ["vault.quince.home:000"]}
+            rc, out, err = self.run_cli("apply", self.f.path, "--careful", "gate")
+            self.assertEqual(rc, 0, err)
+            self.assertIn("; the network's 1 service answers through it (not vault.quince.home, silent before its apply too)", out)
+            self.assertEqual(looks, [("gate", "before", 2), ("gate", "after", 1)])
+            self.mesh = {"after": ["dns:down"]}                     # it ran before the apply, and does not now
+            rc, out, err = self.run_cli("apply", self.f.path, "--careful", "gate")
+            self.assertEqual(rc, 1)
+            self.assertIn("gate is applied, and its Pi-hole does not run: the network's services cannot be asked through it. Stopped "
+                          "here. Not touched: none", err)
+            self.mesh = {"before": ["dns:down"]}                    # nor before: not this apply's doing, and said
+            rc, out, err = self.run_cli("apply", self.f.path, "--careful", "gate")
+            self.assertEqual(rc, 0, err)
+            self.assertIn("; none of the network's services answered through it before its apply: not asked", out)
+            self.assertNotIn("services answer through it", out)
+
+    def test_check_fails_where_no_name_was_asked(self):
+        """It ended well with "all 0 checks pass"."""
+        self.prints = b"skip no Pi-hole runs\n"
+        rc, out, err = self.run_cli("check", self.f.path, "gate", "--no-public")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAILED gate    no Pi-hole runs: the names were not asked", out)
+        self.assertIn("1 of 1 checks failed: gate: no Pi-hole runs", err)
 
     def test_a_first_one_that_does_not_report_stops_it_too(self):
         reports = os.path.join(self.tmp, "reports")

@@ -360,7 +360,7 @@ class TestAnUpdateThatReboots(Base):
         f, asked = self.manage_fleet(), []
 
         def answers(host, tgt, names, script=None, **kw):
-            asked.append((host.name, list(names), "pihole" if "podman exec" in (script or "") else "itself"))
+            asked.append((host.name, list(names), "pihole" if script is careful.MESH_SCRIPT else "itself"))
             return []
         with mock.patch.object(remote, "run", lambda *a, **k: b""), mock.patch.object(remote, "answering", lambda h: remote.target(h)), \
                 mock.patch.object(remote, "run_apart", tk.apart(lambda *a, **k: 0)), mock.patch.object(connect, "resolves", lambda n, s: True), \

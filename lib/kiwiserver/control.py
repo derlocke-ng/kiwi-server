@@ -7607,8 +7607,16 @@ class Control:
         return {n for n, j in last.items() if j["action"] == "adopt" and j.get("state") == "failed"}
 
     def jobs(self, n=20):
-        names = sorted((f for f in os.listdir(self.jobs_dir) if f.endswith(".json")), reverse=True)[:n]
-        return [json.loads(util.read_text(os.path.join(self.jobs_dir, f))) for f in names]
+        """The `n` newest jobs, the newest first: this service's own, and the ended ones kept on the disk (_keep), which are
+        all there is after a restart of it. One whose file could not be written: as it is in memory (_write)."""
+        at = {f[:-5]: os.path.join(d, f) for d in (os.path.join(self.dir, "jobs"), self.jobs_dir) if os.path.isdir(d)
+              for f in os.listdir(d) if f.endswith(".json")}
+        out = []
+        for jid in sorted(set(at) | set(self._unwritten), reverse=True)[:n]:
+            meta = self._unwritten.get(jid)
+            with contextlib.suppress(FileNotFoundError):        # (an old one swept away in this moment)
+                out.append(dict(meta) if meta else json.loads(util.read_text(at[jid])))
+        return out
 
     # ---- the looks it takes by itself ------------------------------------------------
     @staticmethod

@@ -846,6 +846,8 @@ def seed(fleet, ms, apply, names=(), waive=(), why="", say=util.say, before=None
         def change(s):
             if s.get("seed") and n not in s["seed"]["done"]:
                 s["seed"]["done"].append(n)
+                if not applied:
+                    s["seed"].setdefault("skipped", []).append(n)
             if applied:
                 s["seed_again"] = [x for x in s.get("seed_again") or [] if x != n]
         return _change(fleet, change)
@@ -886,9 +888,13 @@ def seed(fleet, ms, apply, names=(), waive=(), why="", say=util.say, before=None
                 _finished(s, "seed", s["seed"].get("started"))
                 s["last"]["seed_from"] = s["seed"]["from"]
                 s["seed"] = None
+        skipped = [n for n in fleet.hosts if n in (state["seed"].get("skipped") or [])]
         state = _change(fleet, end)
         keep()
-        say("every machine runs with the new service secrets; nothing takes the old seed any more, and the secret store keeps it")
+        say("%s with the new service secrets; nothing takes the old seed any more, and the secret store keeps it" % (
+            "every machine runs" if not skipped else "every other machine runs" if len(skipped) < len(fleet.hosts) else "no machine runs yet"))
+        if skipped:
+            say("skipped, with their service secrets from before until their next apply: %s" % ", ".join(skipped))
         for line in seed_kept_words(fleet, ms):
             say(line)
     return left

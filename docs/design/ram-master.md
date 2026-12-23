@@ -87,6 +87,10 @@ image, booted. Backups are the `backup` app's settings. `coreos.stream`, `kernel
   files stay in RAM. After a reboot, or for whoever takes the disk, it is noise, as RAM is.
   Off unless a disk is named.
 
+- **The OS image's age** (`osimage.py`, 23 December 2026): Zincati leaves live systems alone and
+  nothing is ever staged, so a master stood three weeks on an image with a known kernel hole and
+  every surface called it up to date. The machine asks Fedora's stream file itself, once a day.
+
 ## Later
 
 - **The phoenix spin**: an OS image like it with the master's container images inside, so nothing

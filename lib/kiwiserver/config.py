@@ -30,7 +30,7 @@ TARGETS = {
     "ucore":  "uCore — Fedora CoreOS that rebases itself onto a ghcr.io/ublue-os/ucore image",
     "debian": "Debian stable (trixie) netinst with a preseed — unattended-upgrades",
     "armbian": "Armbian on a board (Odroid, Banana Pi): the board's own disk image with the first boot written in",
-    "coreos-ram": "Fedora CoreOS live, in RAM: every boot starts from the OS image, the state on one partition (masters)",
+    "coreos-ram": "Fedora CoreOS live, in RAM: every boot starts from the OS image, nothing stays on a disk (masters)",
 }
 
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")

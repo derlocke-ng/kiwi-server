@@ -707,7 +707,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/access` | `{who: {name: {reach, peers, internet, admin, exit, subnet}}, new, new_as, new_lan}` gives `{saved}`. What a name leaves out stays as it is; `reach` lists machines, services like `cloud.papaya`, ports like `papaya:22`, `apps` or `all`; `subnet` is a LAN group's subnet at home. `new` makes a group that starts with `new_as` (nothing, apps, all); when `who` names the new group too, it starts with what is given there instead, as `kiwi-server access … --new` makes it. With `new_lan` (a subnet at home) the new group is a LAN group. A switch that is not `true` or `false`, or a `subnet` for a VPN group, gives 400 with `wrong` (`{"kids.admin": why}`) |
 | `POST /api/onion` | `{what, client, remove, anyway, new_address}` gives `{saved, address, clients, old}`: one onion service (`what` is `<service>.<machine>`) changed as `kiwi-server onion` changes it, from what the network has: made, or one more authorized `client`; `remove` takes it away, with `client` that client only; `new_address` gives it its next address (`old` stops answering with the next apply); `anyway` makes it although its pages were not seen to work through Tor. Its other clients stay as they are. 400 says why not |
 | `POST /api/masters` | `{name, in_use: true, vpn_subnet}`: the standby master `name` becomes a second master in use, as `kiwi-server masters NETWORK NAME --in-use` makes it ([two masters](network-reference.md#a-standby-master-as-a-second-master-in-use)), written in the audit log under the controller. Its VPN subnet is `vpn_subnet`, else the next free /16. Gives `name`, `first` (its first master), `subnet`, `first_subnet`, `address` (its VPN address), `wg_host`, `places` (`machines`, `desktops` and `devices` with no place on it yet), `mesh` (the nodes without the `mesh` app) and `warnings` (`{machine, text}`, as validate says them). Its apply and the nodes' are jobs (`POST /api/jobs`). A machine that is no standby master, one without an address of its own, or a third master in use gives 400. Going back to a standby master is not built |
-| `GET /api/federation` | the linked networks: per name `domain`, `mesh`, `share`, `from`, `exit`, `internet`, and its CA as *Linked networks* offers it: `ca` (the certificate, only when this network's devices may import it), `ca_mark`, `ca_why` (why not, in the page's words) |
+| `GET /api/federation` | the linked networks: per name `domain`, `mesh`, `share`, `from`, `exit`, `internet`, and its CA as *Linked networks* offers it: `ca` (the certificate, only when this network's devices may import it), `ca_mark`, `ca_why` (why not, in the page's words), `ca_since` (the day it said over the link that it has this one, else `""`), `ca_changed` (`true`: it has another CA that nothing proves, its link file is needed again) |
 | `POST /api/federation` | `{name: {share, from, exit, internet}}`: what this network opens to a linked one, which of the linked network's addresses this network lets in (its Allowed IPs), whether this network uses it as its exit to the Internet. Gives `{saved: true, apply}`: `apply` the machines whose *Apply* brings the change to them (the master, and the machines something is shared of, when they wait for one; start it with `POST /api/jobs` `{action: apply, hosts}`), else `[]` |
 | `POST /api/federation/invite` | this network's link file, as *Download link file* under *Link a new network* gives it: `{card, qr, until}`. `card` is the text the other network's admin pastes; `qr` is it as a QR code (SVG), empty when it is too long for one, which a link file with the network's CA certificate is (about 2.4 KB); `until` is `null`: a link file holds nothing secret and does not run out. Nothing changes. 409: the network cannot be linked as it is (no master, the secret store closed) |
 | `POST /api/federation/accept` | `{card, again}`: the other network's link file taken, as *Link network* takes it, written in the audit log under the controller. Gives the linked network's row as `GET /api/federation` has it (nothing is shared with it yet) with `network` (its name here), `said` (the page's lines about it, in words: no file to edit, no command), `again` and `apply`: the machines whose *Apply* brings the link to them (the master, when it waits for one; start it with `POST /api/jobs` `{action: apply, hosts}`), else `[]`. The control node does not apply automatically after a link. A network linked already gives 409 with `network`; `again: true` takes its link file again, for its new address, link key or CA. 409 too when another linked network has its VPN subnet. 400 gives `{error, wrong: {card}}`: not a link file, or one that is not taken. The certificates a linked network sends back are taken the same way. `signed` is `{file, text}` when the other network has this network's domain: the certificates this network's CA signed for the names your devices give its machines, for the other network's admin to take as a link file; shown once, kept nowhere. Else `null` |
@@ -854,7 +854,9 @@ of your own in `admin.ssh_keys` is yours to rotate
 
 Two controllers can share a network through a folder that Nextcloud, Syncthing
 or the like keeps the same on both. The network lies there encrypted: whoever
-runs the syncing can delete it or put back an older version, not read it.
+runs the syncing can delete it or put back an older version, not read it. When you
+remove a controller, take away its access to the folder too, where the folder is shared
+(in Nextcloud, for example).
 
 1. On the controller that has the network, in Kiwi Server: *Controllers*, **Without a
    control node: a synced folder** (`kiwi-server control push <fleet> --dir FOLDER`).
@@ -892,11 +894,21 @@ kiwi-server control push ~/kiwi/fleet.yaml    # after changing the fleet here
 
 Both merge the same way, also over `--ssh`: the fleet file key by key, the known hosts line by
 line, the secret store's JSON maps (MACs, pins) key by key with the later entry winning, a
-login token by its time. When a file is left that both sides changed, they name it and stop;
-then `push --keep here` keeps this controller's version of that file, `--keep there` the
-other's, and every other change of both sides is kept either way (in Kiwi Server:
-*Controllers*, *Compare with the other copy*). `pull --force` or `push --force` still takes
-one side's network data whole. The node takes a push while its secret store is open. A new
+login token by its time, the secret store's list of keys name by name: who joined on either
+side is in, who was removed on either side is out. When both sides gave one name another key (two
+new network passwords, say), or a setting two values, they name the file and stop; then
+`push --keep here` takes this controller's value, `--keep there` the other's, and every other
+change of both sides is kept either way (in Kiwi Server: *Controllers*, *Compare network data*).
+A file that is no list of settings, and a network file with comments between its lines, is taken
+whole from the side that counts; what that leaves out of the network file is named. `pull --force`
+or `push --force` still takes one side's network data whole.
+
+A copy that never synced with this control node or folder (one restored from a network backup,
+for example) does not know what was removed since. Its first `push` or `pull` keeps everything
+of both sides and names what only one of them had: machines, devices, linked networks and
+controllers by name, secret files by number. Remove again what was removed before.
+
+The node takes a push while its secret store is open. A new
 password (`--set-password`, then push) closes the secret store until that password logs in.
 
 What the network remembers about its machines is kept by the control node alone: when

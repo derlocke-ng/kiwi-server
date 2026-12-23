@@ -3401,13 +3401,24 @@ GONE_ASK = ("Is the other machine off?", "Automatic jobs then start here. Only w
 TAKE_INFO = "The spare becomes the control node. The control node before becomes the spare when it is back."
 
 
+FORMER_INFO = "The control page had this name before. It is served until every desktop has reported at the present one."
+
+
+def former_parts(rows):
+    """Controllers' Former address: the names the control page had, while desktops know no other (names.former)."""
+    return [group("Former address", [row(x["name"], "Still used by " + ", ".join(x["desktops"]) if x["desktops"] else "Used by no desktop", lines=0,
+                                         mark=("former", x["name"]), buttons=[button("End…", "former-end:" + x["name"], "", ask=[
+                                             "End %s?" % x["name"], "A desktop that still uses it then needs a new enrolment code.", "End"])])
+                                     for x in rows], info=FORMER_INFO)] if rows else []
+
+
 def spare_parts(s):
     """Controllers' Spare control node (docs/design/control-twice.md): which machine, and how old its network data is.
     `s`: Control.spare_state(); None where there is no control node to ask. `silent`: the control node does not answer and
     its spare does (cli.control_spare): Take over."""
     if not s or not (s.get("machine") or s.get("choices")):
-        return []
-    held = [group("Automatic jobs", [row("Paused", s["holds"], lines=0, dot="warn", mark=("spare", "paused"),
+        return former_parts((s or {}).get("former") or [])
+    held = former_parts(s.get("former") or []) + [group("Automatic jobs", [row("Paused", s["holds"], lines=0, dot="warn", mark=("spare", "paused"),
                                          buttons=[button("Other is off…", "spare-gone", "", GONE_ASK)])])] if s.get("holds") else []
     if s.get("silent"):
         fields = [{"kind": "password", "name": "password", "label": "Control page password", "required": True, "autocomplete": "current-password"}]

@@ -677,6 +677,15 @@ def spare_api(fleet_dir, machine=None, key=None):
     return out
 
 
+def former_api(fleet_dir, remove=None, key=None):
+    """[{name, desktops}]: the control page's former names (GET /api/control/former); `remove`: that one ends (POST)."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("GET", "/api/control/former") if not remove else api.call("POST", "/api/control/former", {"remove": remove})
+    if status != 200 or not isinstance(out, dict):
+        raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    return out.get("former") or []
+
+
 def rotation_api(fleet_dir, key=None):
     """The control node's rotations as its page shows them (GET /api/controllers, `rotation`): {ca: {waits, finishes,
     ...}, wireguard: [{name, waits, switch_waits, ...}]}, names and dates only."""

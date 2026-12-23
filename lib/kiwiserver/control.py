@@ -446,6 +446,7 @@ class Control:
         self._reported_at = {}                # machine -> when its last report was taken
         self._asks_from = clock()             # since when this node takes reports (asking)
         self._reported_to = {}                # machine -> (the name of this page it reported to, since when) (reported_to)
+        self._desk_at = {}                    # desktop -> the name of this page it reported at last (client_at)
         self._down = {}                       # machine -> {why, by, at, boot, job}: it goes down on purpose (down())
         self._ends_here = {}                  # job -> what it says of this node's own restart, which it ends with (ending())
         self._down_person = {}                # (machine, at) -> whether its disk then waits for a person
@@ -4349,7 +4350,56 @@ class Control:
                "unsent": (self.charge.said(name) or {}).get("unsent") or [], "why": got.get("why") or "", "choices": info.get("spare_choices") or []}
         out["level"], out["words"] = spare.said(out, self.clock()) if name else ("", "")
         out["holds"] = self.charge.holds()
+        out["former"] = self.former_names()
         return out
+
+    def former_names(self):
+        """[{name, desktops}]: the names this page had before and is still served at, with the desktops that know no other."""
+        from . import config, fleetstate, machineagent, names
+        state = fleetstate.read(self.fleet_dir)
+        if not state.get("control_names") and not state.get("control_url"):
+            return []
+        try:
+            fleet = config.Fleet.load(self.fleet_path)
+            page = names.host_in(machineagent.url(fleet, self._modules()))
+            return [{"name": n, "desktops": names.needs(fleet, state, n)} for n in names.former_in(state, fleet, page)]
+        except (KiwiError, OSError, ValueError):
+            return []
+
+    def end_former(self, name, user="admin"):
+        """A person ends a former name: it goes with the next apply. A desktop that knows no other needs a new enrolment code."""
+        from . import fleetstate, names
+        if name not in [x["name"] for x in self.former_names()]:
+            raise KiwiError("the control page has no former name %s" % (name or "")[:100])
+        if name not in (fleetstate.read(self.fleet_dir).get("control_names") or []):
+            raise KiwiError("%s is the control page's name until its machine is applied" % name)
+        fleetstate.change(self.fleet_dir, lambda state: names.end(state, [name]))
+        self.audit(user, "the control page's former name %s ends" % name)
+        self.fleet_info(fresh=True)
+
+    def client_at(self, name, address, enrolled=True):
+        """A desktop reported at this name of the page (the request's Host), or its enrolment code names it (`enrolled`: False:
+        it has no key yet, so it reports nowhere else). Only a name the page has or had: the Host is not in what the desktop signs."""
+        from . import config, fleetstate, machineagent, names
+        at = names.host_in(address)
+        if not at or self._desk_at.get(name) == at:
+            return
+        try:
+            state = fleetstate.read(self.fleet_dir)
+            page = names.host_in(machineagent.url(config.Fleet.load(self.fleet_path), self._modules()))
+            if at not in [page, names.host_in(state.get("control_url"))] + list(state.get("control_names") or []):
+                return
+            before = (state.get("desktop_at") or {}).get(name)
+            if before != at:
+                def note(st):
+                    st.setdefault("desktop_at", {})[name] = at
+                    if at == page:          # (a page applied by a release that did not note its name)
+                        st.setdefault("control_url", "https://" + page)
+                fleetstate.change(self.fleet_dir, note)
+            if enrolled:
+                self._desk_at[name] = at
+        except (KiwiError, OSError, ValueError) as e:       # (its next report notes it)
+            util.warn("control: where %s reports: %s" % (name, e))
 
     def set_spare(self, name, user="admin"):
         """Which machine is the spare ("": none), into the fleet file; the machines it concerns are applied. The job's id,
@@ -6962,7 +7012,7 @@ class Control:
 
     def _client_profile(self, name):
         """(the client's profile, its sha256), kept while the fleet's files stay."""
-        from . import clientagent, config, federation as fedmod
+        from . import clientagent, config, federation as fedmod, machineagent
 
         def make():
             fleet = config.Fleet.load(self.fleet_path)
@@ -6974,7 +7024,8 @@ class Control:
             gateways = clientagent.gateways_of(hosts, lambda n: self._last_fact(n, "mac"))
             # (where it reports from: with more gateways than its kill switch takes, its own site's first, clientagent.own_first)
             place = str(self._desk_facts(name).get("place") or "") if len(gateways) > clientagent.KS_GATEWAYS else ""
-            body = clientagent.profile(fleet, name, linked, self._client_unlock(fleet, name), managed, gateways, agent, place)
+            body = clientagent.profile(fleet, name, linked, self._client_unlock(fleet, name), managed, gateways, agent, place,
+                                       page=(machineagent.url(fleet, self._modules()), machineagent.addresses(fleet)))
             return {"body": body.decode(), "sum": hashlib.sha256(body).hexdigest()}
         # (the agent its last report names: one before 27 keeps the LUKS password its disk has, clientagent.disk_password_for)
         agent = str(self._desk_facts(name).get("agent") or "")
@@ -7185,6 +7236,8 @@ class Control:
                 "mac": clientagent.code_mac(code, util.read_bytes(ca))}
             util.write_text(self._invites_path(), json.dumps(held) + "\n", 0o600)
         self.audit(user, "made the enrolment code of the desktop %s (one use, %d hours)" % (name, hours))
+        if not (self._client_keys().get(name) or {}).get("public"):
+            self.client_at(name, url, enrolled=False)
         command = clientagent.join_command(url, code, base64.b64encode(util.read_bytes(ca)).decode())
         # `both`: (the command for a terminal, the link, the join code as the page shows it), all for the
         # same one-time code. The page and the app show the code; the command is the CLI's

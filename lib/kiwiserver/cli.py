@@ -715,6 +715,7 @@ class Renderer:
                 ordered = self.ms.resolve(spec.modules, spec.node_type, spec.without)
                 _up, blocks = rr.nginx_blocks(spec, ordered, rr.base_context(spec, ordered))
                 self.aliases.update(b["alias"] for b in blocks if b.get("alias") and b["alias"] != b["server_name"])
+                self.aliases.update(str((h.module_settings.get("control") or {}).get(namesmod.FORMER) or "").split())     # (names of the page before)
                 mesh_only += modmod.Renderer(self.ms).mesh_only_names(spec)
                 if role.node_type != "master":      # its public names (with a public proxy) and the ports its modules ask for
                     public, ports = modmod.Renderer(self.ms).exposure(spec)
@@ -728,7 +729,8 @@ class Renderer:
                 # the control page's name at its spare: in the certificate and in its web server, and the records lead to
                 # the control node (docs/design/control-twice.md)
                 if sparemod.MODULE in h.modules:
-                    self._waits[h.hostname] = [(h.module_settings.get(sparemod.MODULE) or {}).get("control_hostname")]
+                    self._waits[h.hostname] = " ".join(
+                        str((h.module_settings.get(sparemod.MODULE) or {}).get(k) or "") for k in ("control_hostname", namesmod.FORMER)).split()
                     names = [n for n in names if n not in self._waits[h.hostname]]
                 for n in names:
                     if "*" not in n and (n == h.hostname or n.endswith(inside)) and (spec.vpn_ip, n) not in recs:
@@ -2466,7 +2468,7 @@ def record_control_url(fleet, ms, name):
     c = agentmod.control_host(fleet)
     if c is not None and c.name == name:
         try:
-            change_state(fleet, lambda state: state.update(control_url=agentmod.url(fleet, ms)))
+            change_state(fleet, lambda state: namesmod.applied(state, fleet, namesmod.host_in(agentmod.url(fleet, ms))))
         except OSError:
             pass
 
@@ -2649,7 +2651,7 @@ def record_rendered(fleet, name, script):
         pass
 
 
-RENDERED_NOTES = ("applied", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "control_url")     # notes of applies and renders: no input of one
+RENDERED_NOTES = ("applied", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "control_url", "control_names", "desktop_at")     # notes of applies and renders: no input of one
 
 
 def inputs_key(fleet, ms, hosts=True):
@@ -2680,6 +2682,9 @@ def inputs_key(fleet, ms, hosts=True):
                 continue
             with open(os.path.join(folder, f), "rb") as fh:
                 put("file", f, hashlib.sha256(fh.read()).hexdigest())
+    page = namesmod.host_in(agentmod.url(fleet, ms)) if agentmod.control_host(fleet) is not None else ""
+    if page and namesmod.former(fleet, page):       # (from the notes left out below: names the control page is still served at)
+        put("former names", *namesmod.former(fleet, page))
     put("state", json.dumps({k: v for k, v in fleet_state(fleet).items() if k not in RENDERED_NOTES}, sort_keys=True))
     tree("secrets", os.environ.get("KIWI_SECRETS_DIR") or fleet.resolve_path("secrets"))
     tree("roles", rolesmod.roles_dir())
@@ -5341,6 +5346,13 @@ def cmd_apply(args):
         hosts += [s for h in list(hosts) for s in fleet.standbys(h.name) if s not in hosts]
     if args.ssh and len(hosts) != 1:
         raise KiwiError("--ssh goes with exactly one machine")
+    if not args.no_run and len(hosts) == len(fleet.hosts):
+        over = namesmod.settle(fleet)
+        if over:            # (rendered without them: the names are in the settings as they are loaded)
+            util.say("no desktop uses %s any more: the control page is no longer served there" % ", ".join(over))
+            args.hosts = [h.name for h in hosts]
+            fleet, roles, ms = load(args)
+            hosts = fleet.select(args.hosts)
     check(fleet, roles, ms, hosts)
     r = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet))
     refuse_names_left_out(fleet, r, hosts)
@@ -5941,6 +5953,23 @@ def control_spare(args, fleet_dir, key):
         util.say("%s is the spare control node%s" % (got["machine"], ": " + got["words"] if got.get("words") else ""))
 
 
+def control_former(args, fleet_dir, key):
+    """control former NETWORK [--remove NAME]: the names the control page is still served at for desktops that know no other."""
+    from . import controlsync
+    if not to_control_node(fleet_dir):
+        raise KiwiError("this network has no control node to ask")
+    rows = controlsync.former_api(fleet_dir, args.remove, key)
+    if args.porcelain:
+        print(json.dumps({"former": rows}))
+        return
+    if args.remove:
+        util.say("%s is not served any more with the control node's next apply" % args.remove)
+    for x in rows:
+        util.say("%s: still used by %s" % (x["name"], ", ".join(x["desktops"]) or "no desktop"))
+    if not rows and not args.remove:
+        util.say("the control page has no former name")
+
+
 def control_take_over(args, fleet_dir, key):
     """control take-over NETWORK [--force]: asks the spare control node, with the control page's password. Works while the
     control node does not answer: the spare's address comes from the network data here."""
@@ -6140,6 +6169,9 @@ def cmd_control(args):
         else:
             n = controlsync.pull_dir(fleet_dir, fleet_name, folder, args.force, key, keep=getattr(args, "keep", None))
             util.say("nothing new there: the network data here is newer, kiwi-server control push %s sends it" % fleet_name if n is None else "%d files from %s: the network data here is the folder's now" % (n, folder) if n else "in sync with %s" % folder)
+        return
+    if args.action == "former":         # the control page's former names (names.former): listed; --remove NAME ends one
+        control_former(args, fleet_dir, key)
         return
     if args.action == "spare":          # the spare control node (spare.py): which machine, how old its data is; MACHINE or off
         control_spare(args, fleet_dir, key)
@@ -12210,12 +12242,13 @@ def build_parser():
     s = sub("control", cmd_control)
     s.add_argument("action", choices=["push", "pull", "diff", "join", "invite", "requests", "accept", "deny", "ring", "activity", "run",
                                       "events", "watch", "ack", "order", "orders", "add", "invites", "controllers", "admins", "settings",
-                                      "scim", "spare", "spare-send", "charge", "take-over", "offboard"],
+                                      "scim", "spare", "former", "spare-send", "charge", "take-over", "offboard"],
                    help="events: the control node's events as they come (old name: watch); activity: the audit log; "
                         "ring: its Tang servers; order, orders: a job for a machine agent, and its jobs; add: a device or "
                         "desktop through the control node; invites: the controller invites that are out; controllers: the "
                         "controllers the control node knows; settings: changed settings (JSON on stdin) saved there; "
                         "scim: the SCIM token for Entra ID and Okta; spare: the machine that can become the control node; "
+                        "former: the control page's names from before that desktops still use; "
                         "take-over: that machine becomes the control node now (asks for the control page's password); "
                         "offboard: an account's access ends and what it could know is rotated (without --yes: only listed)")
     s.add_argument("fleet", metavar="network")
@@ -12230,7 +12263,7 @@ def build_parser():
                    help="add: everything (full tunnel) or network (split tunnel); default: full for a phone or device, split for a desktop; Kiwi sets its phone's")
     s.add_argument("--withdraw", metavar="ID", help="invites: void this controller invite (its id, as the list shows it)")
     s.add_argument("--emergency", choices=["on", "off"], help="admins: the network password for emergencies only (on), or the daily login (off)")
-    s.add_argument("--remove", metavar="NAME", help="controllers: remove this controller there (never the one asking, the "
+    s.add_argument("--remove", metavar="NAME", help="former: stop serving this name; controllers: remove this controller there (never the one asking, the "
                                                     "control node's own key or the recovery key)")
     s.add_argument("--yes", action="store_true", help="offboard: do it (without: only listed)")
     s.add_argument("--dry-run", action="store_true", help="offboard: only listed, also with --yes")

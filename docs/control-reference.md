@@ -1180,8 +1180,20 @@ It asks at the new one first, every minute, and reports to the one before while 
 the signatures are checked the same way at both. An apply says when the address changes. A machine that still reports to the
 address before after 15 minutes says so on its page and in the audit log.
 
-This is the machine agent of servers. The one on desktops has only the address that its installation
-or its last own update brought: after the change a desktop needs a new enrolment code.
+A desktop does the same (desktop agent version 49 and later). Its profile, which the control node signs, names the control
+page's address. The desktop asks at a new one first and keeps the one before until the new one took a report.
+
+A desktop can be off for months while the name changes. The control node therefore goes on serving its former names, with DNS
+records, certificate and access rules, until every desktop has reported at another one. The former name goes with the next
+apply of the whole network after that. *Controllers*, *Former address* names the desktops that still use it, and *End* stops
+serving it; the control node's next apply does that. A desktop that still used it then needs a new enrolment code.
+
+```bash
+kiwi-server control former ~/kiwi/fleet.yaml                                  # the former names, and who uses them
+kiwi-server control former ~/kiwi/fleet.yaml --remove control.old.example     # ends one
+```
+
+A computer with Kiwi Server and a phone with Kiwi keep the address they joined with. After the change they join again.
 
 ## Jobs for the machine agent
 

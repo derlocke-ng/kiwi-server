@@ -50,7 +50,8 @@ LIMIT = 64 * 1024
 # tunnel in force and whether its person may change it (kiwi-killswitch's network_mode, network_choice)
 # 47: a managed desktop takes "enforce": its kill switch, set aside by root's panic or stopped, runs and applies the network's
 # settings again
-VERSION = 47        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 49: its profile names the control page's address: a new one is asked first and counts once it took a report
+VERSION = 49        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -1574,6 +1575,35 @@ renew() {       # VERSION: a newer agent from the control node, signed for this 
     else say "its new agent did not install: $(tail -n 2 "$err" | tr '\n' ' ' | cut -c1-160)"; fi
     rm -f "$p" "$h"
 }
+page_ok() {     # URL ADDRESSES: an https address of a name, and IP addresses: they go into $d/conf, which this script reads as shell
+    case $1 in https://*[!A-Za-z0-9.:-]*|https://) return 1 ;; https://*) ;; *) return 1 ;; esac
+    case $2 in *[!0-9a-fA-F.:\ ]*) return 1 ;; esac
+}
+page_said() {   # PROFILE: where it says the control page is now, when that is not what this agent has: tried with each report (report)
+    local to at
+    read -r to at <<< "$(sed -n 's/^control //p' "$1" | head -n 1)"
+    if [ -z "$to" ] || [ "$to $at" = "$URL ${AT:-}" ] || ! page_ok "$to" "$at"; then rm -f "$st/control.next"; return 0; fi
+    printf '%%s\n' "$to $at" > "$st/control.next.new" && put "$st/control.next"
+}
+page_at() {     # URL ADDRESSES: ask there from now on in this run
+    URL=$1 AT=$2
+    case " $AT " in *" ${at:-none} "*) ;; *) at= ;; esac
+    way "$at"
+}
+report() {      # its report, into $out. The control page has another address (its name changed): asked there first, with the same CA
+    # and the same signatures. The one before counts until the new one took a report; the control node serves it until then
+    local to ats url=$URL was=${AT:-}
+    if [ -s "$st/control.next" ] && read -r to ats < "$st/control.next" && page_ok "$to" "$ats"; then
+        page_at "$to" "$ats"; by send
+        if [ "$out" = 200 ]; then
+            (umask 077; printf 'URL=%%s\nNAME=%%s\nAT="%%s"\n' "$URL" "$NAME" "$AT" > "$d/conf.new") && put "$d/conf" && rm -f "$st/control.next"
+            [ "$URL" = "$url" ] || say "the control page is at $URL now (it was at $url)"
+            return 0
+        fi
+        page_at "$url" "$was"
+    fi
+    by send
+}
 profile() {     # the profile from the control node, signed for this computer; applied when it is new
     local p h code got sum hdr ak
     p=$(mktemp); h=$(mktemp); asks profile
@@ -1585,6 +1615,7 @@ profile() {     # the profile from the control node, signed for this computer; a
         # the service secrets were rotated: another key for the control node's answers, from the next run on, and that at once
         ak=$(sed -n 's/^answers_key //p' "$p" | head -n 1 | tr -cd 'A-Za-z0-9')
         if [ -n "$ak" ] && [ "$ak" != "$held" ]; then (umask 077; printf '%%s' "$ak" > "$d/key.new") && put "$d/key" && AGAIN=1; fi
+        page_said "$p"
         NETWORK=$(sed -n 's/^network //p' "$p" | tr -cd 'a-z0-9-'); NETWORK=${NETWORK:-kiwi}
         if apply "$p" && [ -z "${DISK_WAITS:-}" ]; then echo "$sum" > "$st/profile.sum"; say "its profile is applied (${sum:0:12})"; fi
         av=$(sed -n 's/^agent_version //p' "$p" | tr -cd '0-9')
@@ -1735,7 +1766,7 @@ enrolled() {    # does it have a signing key the control node knows? An enrolmen
     [ -s "$d/sign.pem" ]
 }
 out=
-if enrolled; then by send
+if enrolled; then report
 elif [ -z "$out" ]; then out="no signing key: this computer needs an enrolment code (the control page, its page, Enrolment code)"; fi
 # refused: the control node's reason with it (a clock that is off, a key that is not this client's, a code used up);
 # not reached: curl's own (no name, no route, a certificate it does not trust)
@@ -1868,11 +1899,14 @@ if [ -n "$key" ]; then
     rm -f %(dir)s/sign.next         # (a pair made for an earlier code: every code makes a new one)
     printf '%%s' "${key%%%% *}" > %(dir)s/first.new && mv %(dir)s/first.new %(dir)s/first
 fi
-cat > %(dir)s/conf <<'KIWI_EOF'
+if [ -n "$key" ] || ! grep -q '^URL=https://.' %(dir)s/conf 2>/dev/null; then       # (a newer agent keeps the address that took its reports)
+    cat > %(dir)s/conf <<'KIWI_EOF'
 URL=%(url)s
 NAME=%(name)s
 AT="%(at)s"
 KIWI_EOF
+    rm -f /var/lib/kiwi-client/control.next
+fi
 cat > %(dir)s/salt <<'KIWI_EOF'
 %(salt)s
 KIWI_EOF
@@ -2757,7 +2791,7 @@ def own_first(fleet, gateways, place):
     return behind + near + [g for g in gateways if g not in behind and g not in near]
 
 
-def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agent=None, place=None):
+def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agent=None, place=None, page=None):
     """The client's profile, as the agent reads it: one fact a line. The network's CA; its VPN (a
     WireGuard config, as NetworkManager imports it) when it has a place on the VPN, with how much
     goes through it: `split` only the network, `full` everything (the config's own AllowedIPs say
@@ -2769,6 +2803,8 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agen
     lines = ["profile 1", "network %s" % re.sub(r"[^a-z0-9-]", "", domain.split(".")[0].lower()),
              "connection %s" % connectmod.connection_name(domain), "agent_version %d" % VERSION,
              "answers_key " + answers_key(fleet, name)]
+    if page and page[0]:        # (where the control page is now, with its addresses: agent 49 goes there once it answered)
+        lines.append("control " + " ".join([page[0]] + list(page[1])))
     if os.path.isfile(ca_path):
         lines.append("ca " + base64.b64encode(util.read_bytes(ca_path)).decode())
     conf = vpn_conf_path(fleet, name)

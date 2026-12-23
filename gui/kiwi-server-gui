@@ -11465,6 +11465,8 @@ class Window(Adw.ApplicationWindow):
             "controller-roles": lambda: self.controller_roles(rest),
             "spare-set": lambda typed: (self.spawn(["control", "spare", path, str((typed or {}).get("machine") or "") or "off"],
                                                    "Setting the spare control node…"), setattr(self, "_controllers_asked", False)),
+            "former-end": lambda: (self.spawn(["control", "former", path, "--remove", rest], "Ending the former address…"),
+                                   setattr(self, "_controllers_asked", False)),
             "spare-gone": lambda: (self.spawn(["control", "spare", path, "--gone"], "Starting automatic jobs…"),
                                    setattr(self, "_controllers_asked", False)),
             "spare-take": lambda typed: (self.spawn(["control", "take-over", path], "The spare control node takes over…",

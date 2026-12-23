@@ -34,6 +34,7 @@ import tarfile
 import zlib
 import tempfile
 import time
+import yaml
 
 from . import VERSION, remote, store as storemod, util
 from .util import KiwiError
@@ -479,6 +480,56 @@ def restore_copy(data, identity, into, unsigned_ok=False):
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         util.write_bytes(path, blob, 0o600)
     return fleet_name, sorted(list(kept) + list(plain))
+
+
+WHOSE = "controllers.json"      # in the secret store: whose the controllers are, and whether roles count (Control._whose)
+
+
+def _with_accounts(fleet_path):
+    """Is the accounts app in this network, whose groups give the roles? True as well when that cannot be told."""
+    from . import config, modules as modmod, roles as rolesmod
+    try:
+        if not (yaml.safe_load(util.read_text(fleet_path)) or {}).get("hosts"):
+            return False                                # (no machine yet, so no app: Fleet.load refuses such a file)
+        fleet, roles, ms = config.Fleet.load(fleet_path), rolesmod.discover(), modmod.discover()
+        unsure = False
+        for h in fleet.hosts.values():
+            if h.role in roles and not h.standby_of:
+                try:
+                    rolesmod.resolve_settings(roles[h.role], h, ms)
+                except KiwiError:       # (a module of the network's own sources, a file that is not here: its apps are not known)
+                    unsure = True
+            if "accounts" in (h.modules or []) or "accounts" in ((h.role_settings_raw or {}).get("modules") or []):
+                return True
+        return unsure
+    except (KiwiError, OSError, ValueError, AttributeError, TypeError, yaml.YAMLError) as e:
+        util.warn("restore: whether this network has the accounts app could not be told: %s" % e)
+        return True
+
+
+def roles_restored(fleet_path, st):
+    """Whether roles count for the controllers of a network just restored, by its own switch in its secret store (`st`,
+    open): True, False (an admin had turned them off, or there is no accounts app), or "again". That is a network backup
+    from before the first person was set, or without the record: nobody can tell whether roles counted later, so they are
+    turned on here. No controller is an admin by a restore; the persons are set again with the network password."""
+    path = os.path.join(st.dir, "secrets", WHOSE)
+    try:
+        got = json.loads(util.read_text(path))
+        controllers = got["controllers"]
+        roles = got.get("roles")
+        if not isinstance(controllers, dict) or roles not in (True, False, None):
+            raise ValueError
+    except FileNotFoundError:
+        controllers, roles = {}, None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return "again"          # (there but unreadable: no controller has a role by it)
+    if roles is not None:
+        return roles
+    if not _with_accounts(fleet_path):
+        return False
+    util.write_text(path, json.dumps({"roles": True, "controllers": controllers}, sort_keys=True) + "\n", 0o600)
+    st.sync()
+    return "again"
 
 
 def recovery_key(path=None, passphrase_path=None):

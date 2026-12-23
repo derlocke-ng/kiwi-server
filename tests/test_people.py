@@ -488,7 +488,7 @@ class TestPeople(unittest.TestCase):
         from kiwiserver import control
         c, runs = control.Control.__new__(control.Control), []
         c.now, c.clock, c._people_looked = 0, lambda: c.now, 0
-        c.people_soon, c.locked = lambda: runs.append(c.now), lambda: False
+        c.people_soon, c.locked, c._persons_gone = lambda: runs.append(c.now), lambda: False, lambda: None
         c.has_accounts = c.has_public_accounts = lambda: True
         self.net.accounts = KiwiError("the admin could not log in")
         self.net.settle()

@@ -72,6 +72,9 @@ WORDS = (
     # the network's data
     (r"downloaded a network backup", "Network backup downloaded", ""),
     (r"the daily network backup", "Network backup", "Daily"),
+    (r"the pushed network data has a new controller key: (.+)", "Controller {0} added", "By pushed network data"),
+    (r"the pushed network data no longer has the controller (.+)", "Controller {0} removed", "By pushed network data"),
+    (r"the network backup had two keys for (.+?): .*", "Spare key removed", "The restored network has one for {0}"),
     (r"pushed the network data", "Network data pushed", ""), (r"took the pushed network data", "Network data taken", ""),
     (r"fetched the fleet", "Network data fetched", ""),
     (r"a controller's network data is taken in; .*", "Controller's data taken", "Unsaved changes from here are kept beside it"),
@@ -163,6 +166,11 @@ WORDS = (
     (r"accounts: (?:XMPP |public )?enable", "Account enabled", "{name}"), (r"accounts: (?:XMPP |public )?(?:member|group)", "Account groups changed", "{name}"),
     (r"accounts: (?:XMPP |public )?jabber", "XMPP account changed", "{name}"), (r"accounts: (?:XMPP |public )?desktop", "Desktop login changed", "{name}"),
     (r"accounts: (?:XMPP |public )?connect", "Single sign-on set", "{name}"), (r"accounts: a name in use before", "Account name reused", "{name}"),
+    # roles
+    (r"controllers' roles on", "Controller roles on", "A controller has its person's role"),
+    (r"controllers' roles off: .*", "Controller roles off", "Every controller is an admin"),
+    (r"the restored network knows no controller's person: .*", "Persons not known", "Set each controller's person again"),
+    (r"login refused: no role", "Login refused", "The account has no role"),
     # a person who managed the network leaves (offboard.py)
     (r"offboarding begun", "Offboarding begun", "{name}"), (r"offboarding finished", "Offboarding finished", "{name}"),
     (r"offboarding: retry (.+)", "Offboarding step retried", "{name}: {0}"),

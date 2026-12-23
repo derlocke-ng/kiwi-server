@@ -647,12 +647,16 @@ def offboard_api(fleet_dir, name, body=None, key=None):
     return out
 
 
-def admins_api(fleet_dir, emergency=None, key=None):
+def admins_api(fleet_dir, emergency=None, key=None, roles=None):
     """Controllers' Admins as the control node has them (GET /api/controllers, `admins`); with `emergency` ("on"/"off")
-    the network password is set to emergencies only, or back to the daily login, first."""
+    the network password is set to emergencies only, or back to the daily login, first; with `roles` ("on"/"off") the controllers' roles are turned on or off."""
     api, _key = api_for(fleet_dir, key)
     if emergency in ("on", "off"):
         status, out = api.call("POST", "/api/controllers/password", {"emergency_only": emergency == "on"})
+        if status != 200:
+            raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    if roles in ("on", "off"):
+        status, out = api.call("POST", "/api/controllers/roles", {"on": roles == "on"})
         if status != 200:
             raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
     status, out = api.call("GET", "/api/controllers")
@@ -1797,6 +1801,26 @@ def trade_state(fleet_dir, api):
     return True
 
 
+def recovery_api(fleet_dir, fleet_name, password, recovery, key=None):
+    """A new recovery key through the control node: it gets the public half, the copy key and the network password, never the
+    recovery key itself. Then this copy takes the node's. NamedError "recovery-not-sent": both keys are to be kept for now."""
+    api, key = api_for(fleet_dir, key)
+    try:
+        status, out = api.call("POST", "/api/store/recovery", {"password": password or "", "recovery": storemod.public_of(recovery),
+                                                                "copy_key": storemod.copy_key_from(recovery)})
+    except (KiwiError, OSError) as e:       # (it may have the new one: only its answer is missing)
+        raise util.NamedError("recovery-not-sent", "keep both recovery keys: the control node did not say whether it took the new one (%s)" % e)
+    if status != 200 and out.get("both"):
+        raise util.NamedError("recovery-not-sent", str(out.get("error") or "keep both recovery keys"))
+    if status != 200:
+        raise KiwiError("%s: the old recovery key is still the one" % _said(status, out))
+    try:
+        pull_api(fleet_dir, fleet_name, key=key)
+    except (KiwiError, OSError) as e:
+        raise util.NamedError("recovery-not-sent", "keep both recovery keys: the control node opens with the new one, and the secret store of this "
+                              "controller still opens with the old one, until a sync with it has gone through (%s)" % e)
+
+
 def push_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
     if settle_pending(fleet_dir, fleet_name):
         return 0
@@ -1840,7 +1864,7 @@ def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None)
     if status == 409:
         raise KiwiError(CHANGED_NOW % util.do("Sync now", "kiwi-server control push"))
     if status != 200:
-        raise KiwiError("the control node did not take the push (%d)" % status)
+        raise KiwiError("the control node did not take the push (%s)" % _said(status, out))
     _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), out["revision"])
     _save_base(fleet_dir, fleet_name, st, _key)
     return len(blobs), api

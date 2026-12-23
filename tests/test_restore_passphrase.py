@@ -49,10 +49,10 @@ class OlderKindBase(StoreBase):
                 t.join(20)
         super().tearDown()
 
-    def older_copy(self):
+    def older_copy(self, hosts=None):
         """A network without a secret store, its network backup of the older kind: (the bytes, the fleet file's bytes)."""
         write(os.path.join(self.tmp, "notes", "router.txt"), "192.168.1.1\n")        # backup.extra: no place on a node
-        f = self.fleet({"defaults": self.base_defaults(backup={"extra": ["notes"]}), "hosts": {"a": {}}})
+        f = self.fleet({"defaults": self.base_defaults(backup={"extra": ["notes"]}), "hosts": hosts or {"a": {}}})
         self.assertFalse(backup.has_store(f))
         data = backup.create(f, PASSPHRASE)
         self.assertEqual(backup.kind(data), "passphrase")
@@ -78,6 +78,32 @@ class OlderKindBase(StoreBase):
 
 
 class TestOlderKindOnThePage(OlderKindBase):
+    def test_whether_the_accounts_app_is_there(self):
+        def there(hosts):
+            return backup._with_accounts(self.fleet({"defaults": self.base_defaults(), "hosts": hosts}).path)
+        self.assertFalse(there({"a": {}}))
+        self.assertTrue(there({"a": {}, "b": {"role": "node", "node": {"modules": ["accounts"]}}}))
+        self.assertTrue(there({"a": {"role": "node", "node": {"modules": ["no-such-module"]}}}))      # not known: as if it were there
+        write(os.path.join(self.tmp, "cut.yaml"), "hosts: {a: [")
+        self.assertTrue(backup._with_accounts(os.path.join(self.tmp, "cut.yaml")))
+        write(os.path.join(self.tmp, "none.yaml"), "hosts: {}\n")
+        self.assertFalse(backup._with_accounts(os.path.join(self.tmp, "none.yaml")))
+
+    def test_with_the_accounts_app_no_controller_is_an_admin_by_it(self):
+        """No record of whose the controllers are in it: roles count after the restore, and the persons are set again."""
+        data, _fleet_file = self.older_copy({"a": {"role": "node", "node": {"modules": ["accounts"]}}})
+        c, _folder = self.node()
+        c.restore_run(c.setup_code(), NEW, data, PASSPHRASE, address="10.0.0.9")
+        self.assertIn("knows no controller's person: set them again", json.dumps(c.audit_tail(20)))
+        self.assertTrue(c.roles_on())
+        c.store.add("lime", store.keygen(c.store.pq())[1])
+        self.assertEqual((c.role_of("lime", controller=True), c.role_of("control", controller=True)), ("", "admin"))
+        self.assertTrue(c.persons_gone())
+        c.lock_store()
+        self.assertEqual(c.role_of("lime", controller=True), "")
+        self.assertTrue(c.login(NEW, "10.0.0.10"))
+        self.assertTrue(c.roles_on())
+
     def test_a_passphrase_copy_comes_back_with_a_new_store_and_a_new_recovery_key(self):
         data, fleet_file = self.older_copy()
         c, folder = self.node()
@@ -116,7 +142,7 @@ class TestOlderKindOnThePage(OlderKindBase):
         self.assertFalse(c.locked())
         self.assertIsNotNone(c.restored())                  # nothing reaches the machines until a person publishes it
         # at rest: the encrypted files only, as after a first run or a copy with its store
-        self.assertEqual(sorted(disk_of(folder)), ["control/audit.jsonl", "control/data-shape", "control/restored.json", "control/salt",
+        self.assertEqual(sorted(disk_of(folder)), ["control/audit.jsonl", "control/controller-persons.json", "control/data-shape", "control/restored.json", "control/salt",
                                                    "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         self.assertFalse(os.path.exists(os.path.join(c.run, "restore-run")))
         self.assertEqual(self.plain_left([b"private", b"S" * 32, b"PrivateKey=x", PASSPHRASE.encode(), NEW.encode(),
@@ -133,6 +159,7 @@ class TestOlderKindOnThePage(OlderKindBase):
         self.assertEqual(sorted(config.Fleet.load(os.path.join(folder, "fleet.yaml")).hosts), ["a"])
         said = json.dumps(c.audit_tail(20))
         self.assertIn("of the older kind", said)
+        self.assertNotIn("knows no controller's person", said)          # (no accounts app: nothing gives a role)
         self.assertIn("1 of its files have no place on a control node", said)      # notes/router.txt
         for secret in (PASSPHRASE, NEW, recovery, "not the passphrase"):
             self.assertNotIn(secret, said)
@@ -161,7 +188,7 @@ class TestOlderKindOnThePage(OlderKindBase):
         self.assertIsNone(got)                              # its recovery key stays the one: no new one to show
         self.assertTrue(token)
         self.assertEqual([n for n, _k in c.store.ways()], ["recovery", "control"])
-        self.assertEqual(sorted(disk_of(folder)), ["control/audit.jsonl", "control/data-shape", "control/restored.json", "control/salt",
+        self.assertEqual(sorted(disk_of(folder)), ["control/audit.jsonl", "control/controller-persons.json", "control/data-shape", "control/restored.json", "control/salt",
                                                    "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         self.assertNotIn("older kind", json.dumps(c.audit_tail(5)))
 
@@ -286,7 +313,7 @@ class TestOlderKindOnThePage(OlderKindBase):
         fresh_again()
         recovery, token = c.restore_run(c.setup_code(), NEW, data, PASSPHRASE, address="10.0.0.12")
         self.assertTrue(recovery and token)
-        self.assertEqual(sorted(disk_of(folder)), ["control/audit.jsonl", "control/data-shape", "control/restored.json", "control/salt",
+        self.assertEqual(sorted(disk_of(folder)), ["control/audit.jsonl", "control/controller-persons.json", "control/data-shape", "control/restored.json", "control/salt",
                                                    "fleet.yaml.age", "secrets.age", "secrets.recipients"])
 
     def test_a_power_cut_while_the_files_move_in_is_undone_at_the_next_start(self):
@@ -486,7 +513,7 @@ class TestOlderKindThroughTheForm(OlderKindBase):
         self.assertFalse(self.c.fresh())
         # the recovery key on the page opens the store that is on the disk now
         self.assertTrue(store.decrypt_file(recovery, os.path.join(self.folder, store.FILE)))
-        self.assertEqual(sorted(disk_of(self.folder)), ["control/audit.jsonl", "control/data-shape", "control/restored.json", "control/salt",
+        self.assertEqual(sorted(disk_of(self.folder)), ["control/audit.jsonl", "control/controller-persons.json", "control/data-shape", "control/restored.json", "control/salt",
                                                         "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         self.assertEqual(self.plain_left([b"private", b"S" * 32, PASSPHRASE.encode(), NEW.encode(), recovery.encode()]), [])
         req = urllib.request.Request(self.url + "/", headers={"Cookie": cookie})

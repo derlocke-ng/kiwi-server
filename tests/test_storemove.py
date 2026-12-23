@@ -650,6 +650,7 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
         util.write_text(os.path.join(self.pc, controlsync.REMOTE), json.dumps(
             {"url": self.url, "name": "desktop", "store": self.sid}), 0o600)
         controlsync._set_stamp(self.pc, controlsync.here_digest(self.pc, "fleet.yaml"), controlsync.node_digest(self.tmp))
+        controlsync.note_known(self.tmp, controlsync.node_digest(self.tmp))     # (that sync, as the control node remembers it)
         self.pc_fleet = os.path.join(self.pc, "fleet.yaml")
         self.held = store.keyring_get(self.sid)
         # the node's move, held by the test (hold_node): begun, let go, ended; requests whose answer was lost
@@ -678,7 +679,7 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
     def test_a_new_recovery_key_made_on_a_controller_is_the_control_nodes_at_once(self):
         """Kiwi Server and the command line: the old one opened the control node until the next change was sent there."""
         key = store.keygen(False)[0]
-        rc, out, err = self.cli_in(key + "\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
+        rc, out, err = self.cli_in(key + "\n" + PW + "\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
         self.assertEqual(rc, 0, out + err)
         self.c.reload_if_pushed()
         self.assertFalse(self.c.locked())
@@ -757,6 +758,7 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
         self.c.accounts, self.c.set_unlock_key = (lambda *a, **k: None), (lambda *a, **k: None)
 
         def before():
+            self.c.set_person("desktop", "anna")            # (the roles count from here on: the one that syncs is an admin's)
             for way, (_secret, public) in keys.items():
                 self.c.store.add("pc-" + way, public)
                 self.c.set_person("pc-" + way, "carla-" + way)
@@ -782,11 +784,36 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
                 self.assertEqual(self.opens(keys[way][0], files), files)
 
     def test_a_new_recovery_key_made_while_the_control_node_does_not_answer(self):
-        with mock.patch.object(controlsync, "push_api", side_effect=KiwiError("no answer")):
-            rc, out, err = self.cli_in(store.keygen(False)[0] + "\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
+        """Its answer does not come (it may have taken the key), or the fetch after it fails: both keys are to be kept, and one
+        of them opens all of it."""
+        real = controlsync.Api.call
+
+        def silent(api, method, path, body=None, timeout=None):
+            out = real(api, method, path, body, timeout)
+            if path == "/api/store/recovery":
+                raise util.NamedError("control-node-silent", "no answer")
+            return out
+        for what, value, said in (("call", silent, "did not say whether it took the new one (no answer)"),
+                                  ("pull_api", mock.Mock(side_effect=KiwiError("no answer")), "until a sync with it has gone through (no answer)")):
+            old, new = self.recovery, store.keygen(False)[0]
+            self.assertTrue(self.c.login(PW))
+            with mock.patch.object(controlsync.Api if what == "call" else controlsync, what, value):
+                rc, out, err = self.cli_in(new + "\n" + PW + "\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
+            self.assertEqual(rc, 1)
+            self.assertIn("keep both recovery keys: ", out + err)
+            self.assertIn(said, out + err)
+            self.recovery = self.one_key_opens_all(old, new, what, reset=False)
+            self.assertEqual(self.recovery, new)
+        rc, out, err = self.cli_in("", "control", "pull", self.pc_fleet)
+        self.assertEqual(rc, 0, out + err)
+        store.decrypt_file(new, os.path.join(self.pc, "secrets.age"))
+
+    def test_a_wrong_password_changes_no_recovery_key(self):
+        new = store.keygen(False)[0]
+        rc, out, err = self.cli_in(new + "\n" + "not the password\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
         self.assertEqual(rc, 1)
-        self.assertIn("keep both recovery keys: ", out + err)
-        self.assertIn("still opens with the old one, until a sync with it has gone through (no answer)", out + err)
+        self.assertIn("the old recovery key is still the one", out + err)
+        self.assertEqual(self.one_key_opens_all(self.recovery, new, "refused", reset=False), self.recovery)
 
     def test_the_power_cut_at_every_write_on_the_control_nodes_command_line(self):
         old, took = self.recovery, set()
@@ -813,8 +840,9 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
         for everywhere in (False, True):
             for n in range(1, 40):
                 new, when = store.keygen(False)[0], "cut at write %d%s" % (n, " on both" if everywhere else "")
+                self.assertTrue(self.c.login(PW), when)
                 with self.cut(n, everywhere) as seen:
-                    self.cli_in(new + "\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
+                    self.cli_in(new + "\n" + PW + "\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
                 st = store.Store.for_fleet(self.pc_fleet)
                 self.dark(st)
                 if everywhere:
@@ -1056,6 +1084,18 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
         with self.assertRaisesRegex(KiwiError, "does not open"):
             store.decrypt_file(shown, self.c.store.file)
 
+    def test_whose_a_controller_is_goes_with_it_to_its_new_key(self):
+        """The one that asked keeps its person with its new key; those that join again are asked about anew."""
+        self.c.has_accounts, self.c.accounts_read = (lambda: True), (lambda *a: [{"name": ["anna"], "memberof": ["admins"]}])
+        self.c.store.add("lime", store.keygen(False)[1])
+        for name in ("desktop", "lime"):
+            self.c.set_person(name, "anna")
+        rec, new = store.keygen(True)[0], store.keygen(True)[1]
+        self.c._keys_move(PW, "desktop", "?", None, store.public_of(rec), store.copy_key_from(rec), {"desktop": new})
+        self.assertEqual(self.c.controller_persons(), {"desktop": "anna"})
+        self.c.store.add("lime", store.keygen(True)[1])
+        self.assertEqual([self.c.role_of(n, controller=True) for n in ("desktop", "lime")], ["admin", ""])
+
     def test_a_key_with_its_own_password_settles_at_the_next_unlock(self):
         """A background sync cannot open the new key without its password: the next unlock asks it, and
         then asks the node."""
@@ -1219,38 +1259,35 @@ class TestListOfKeys(TestMoveThroughTheNode):
                 self.c.remove("new")
                 self.cli_ok("control", "pull", self.pc_fleet)
 
-    def test_a_new_password_on_one_side_and_a_controller_on_the_other(self):
+    def test_a_new_password_there_and_a_controller_here(self):
         now = PW
         for keep in ((), ("--keep", "here"), ("--keep", "there")):
-            for side in ("page", "controller"):
-                with self.subTest(keep=keep, side=side):
-                    new, name = "a password %s, %s" % (side, "".join(keep) or "none"), "tablet-" + side
-                    if side == "page":
-                        self.c.change_password(now, new)
-                        self.pc_store.add(name, store.keygen(False)[1])
-                    else:
-                        self.control(self.pc_fleet).set_password(new)
-                        self.join(name)
-                    self.push(*keep)
-                    self.assertEqual(self.opens_with(now, new), [new])
-                    self.assertEqual(self.listed(), ["control", "desktop", "laptop", "recovery", name])
-                    now = new
-                    self.c.remove(name)
-                    self.cli_ok("control", "pull", self.pc_fleet)
+            with self.subTest(keep):
+                new = "a password, %s" % ("".join(keep) or "none")
+                self.c.change_password(now, new)
+                self.pc_store.add("tablet", store.keygen(False)[1])
+                self.push(*keep)
+                self.assertEqual(self.opens_with(now, new), [new])
+                self.assertEqual(self.listed(), ["control", "desktop", "laptop", "recovery", "tablet"])
+                now = new
+                self.c.remove("tablet")
+                self.cli_ok("control", "pull", self.pc_fleet)
 
     def test_another_password_on_each_side(self):
-        for keep in ("here", "there"):
-            with self.subTest(keep):
-                self.c.change_password(PW, "the page's password")
-                self.control(self.pc_fleet).set_password("the controller's password")
-                rc, out, err = self.cli_in("", "control", "push", self.pc_fleet)
-                self.assertEqual(rc, 1)
-                self.assertIn("changed on both sides since the last sync: the network password. Which counts", out + err)
-                self.push("--keep", keep)
-                kept = "the controller's password" if keep == "here" else "the page's password"
-                self.assertEqual(self.opens_with("the page's password", "the controller's password"), [kept])
-                self.c.change_password(kept, PW)
-                self.cli_ok("control", "pull", self.pc_fleet)
+        """The network password is changed on the control page only: the question names it, and a push of another is refused."""
+        self.c.change_password(PW, "the page's password")
+        self.control(self.pc_fleet).set_password("the controller's password")
+        rc, out, err = self.cli_in("", "control", "push", self.pc_fleet)
+        self.assertEqual(rc, 1)
+        self.assertIn("changed on both sides since the last sync: the network password. Which counts", out + err)
+        self.push("--keep", "there")
+        self.assertEqual(self.opens_with("the page's password", "the controller's password"), ["the page's password"])
+        self.control(self.pc_fleet).set_password("the controller's password")
+        self.join("tablet")
+        rc, out, err = self.cli_in("", "control", "push", self.pc_fleet)
+        self.assertEqual(rc, 1)
+        self.assertIn("another key for the control node: nothing was taken", out + err)
+        self.assertEqual(self.opens_with("the page's password", "the controller's password"), ["the page's password"])
 
     def test_an_older_copy_put_back(self):
         """In a synced folder and at the control node, with a change here and without: merged, never taken whole."""

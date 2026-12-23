@@ -176,7 +176,8 @@ def join_mac(code, *parts):
 
 
 FIRST_RESERVED = ("control", "recovery", "desktop")      # the store's own ways: no controller is called so
-OWN_USERS = ("admin", "control", "recovery", "scim", "starter", "?")     # who the audit log names that is no controller
+OWN_USERS = ("admin", "control", "recovery", "scim", "starter", "?",     # who the audit log names that is no controller
+             "riseup", "certificate", "runbook")                         # (and who starts a job without a person: AUTOMATIC)
 
 
 # the account that is logged in at a shared controller, as it says with a request (web.py, bearer): for that request only
@@ -430,6 +431,7 @@ class Control:
         self.watch_seconds = watch_seconds
         self._riseup_at = 0         # when Riseup certificates were last looked at (loop)
         self.clock = clock
+        self._no_ones, self._over_ids, self._ids = set(), set(), {}     # (_nobodys, persons_over, _persons_ids)
         self.lock = Gate()                    # alone for what changes the fleet; jobs on different machines side by side
         self._ending = threading.Lock()       # what a job does when it ends, one job at a time
         self._working = {}                    # a running job's id -> its machines, or EVERY
@@ -518,12 +520,12 @@ class Control:
         self._named = False                   # the masters' DNS servers lead the control page's name here (names_tick)
         self._sums = {}                       # install media's SHA-256 by path, with the size and time they were taken at
         self._ended = {}                      # account:<name> -> since when none of its logins counts (sessions_end)
-        self._live = {}                       # account:<name> -> its login's last use (admins_tick looks at these)
+        self._live = {}                       # account:<name> -> its login's last use (roles_tick looks at these)
+        self._roles_lock = threading.Lock()   # roles.json: one writer at a time
         self._people_kept = (None, {})        # the state file's mark, and whose rights ended when (ended_since)
         self._people_looked = 0               # people_tick: the last look at who may do what in the apps
         self._people_again = False
         self.people_work = threading.Lock()
-        self._admins_looked = 0
         self._accounts_kept = {}              # the Accounts page's reads: argv -> (until, answer); "down" -> (until, error)
         self._play_last = {}                  # the game page: (machine, container) -> when it was last clicked
         self._play_conf = (0, None)           # the accounts' OpenID configuration, as last asked: (until, conf)
@@ -947,8 +949,11 @@ class Control:
             util.write_bytes(os.path.join(tmp, "fleet.yaml"), plain[fleet_name], 0o600)
             opened = True
             st.unlock(recovery)
+            twice = st.one_key_each(recovery=storemod.public_of(recovery))
             self._keep_restored(tmp, st, password, {names[n]: plain[n] for n in names if n in plain}, plain.get(state_name),
                                 backupmod.made_at(archive))
+            for n in twice:
+                self.audit("admin", "the network backup had two keys for %s: one is left" % n)
         finally:
             if opened:                      # whatever went wrong: nothing of it stays open in RAM
                 shutil.rmtree(st.runtime(), ignore_errors=True)
@@ -1076,6 +1081,7 @@ class Control:
         the page's new password as a way into the store, the keyring's way gone. `plain`: {"fleet.yaml": bytes, and
         "federation.yaml" when there is one}; `state`: the fleet's .kiwi-state.json; `made`: when the network backup was made. Nothing reaches the machines until
         a person publishes it (restored)."""
+        from . import backup as backupmod
         marker = os.path.join(self.dir, self.RESTORED)
         staging = os.path.join(self.fleet_dir, self.STAGING)
         # first: should even the undoing below fail, what is left is paused (fails closed)
@@ -1085,6 +1091,7 @@ class Control:
             os.makedirs(staging, mode=0o700)
             made = Control(os.path.join(tmp, "fleet.yaml"), run_dir=os.path.join(tmp, "run"))
             made.set_password(password)     # in place of an older page's password
+            roles = backupmod.roles_restored(os.path.join(tmp, "fleet.yaml"), st)
             if any(name == "desktop" for name, _key in st.ways()):
                 st.remove("desktop")        # a keyring's way: there is no keyring on a node
             st.lock()
@@ -1124,6 +1131,8 @@ class Control:
             finally:
                 os.close(fd)
             os.rmdir(staging)
+        if roles == "again":
+            self.audit("admin", "the restored network knows no controller's person: set them again")
 
     @staticmethod
     def _lost(fleet_path, state):
@@ -1261,6 +1270,7 @@ class Control:
                 self._for_the_keys_now()
             except (KiwiError, OSError) as e:       # (a full disk: open all the same, and the note stays)
                 util.warn("control: the network's files are not encrypted for the store's new keys yet: %s" % e)
+        self._whose_copy()
 
     # what _saved and _age say lies beside the open files, in RAM as they are: the open store outlives a restart of the
     # container (KIWI_STORE_RAM, 12 Dec 2026), and a process that did not know these two saved no change of the network's
@@ -1283,6 +1293,7 @@ class Control:
             got = json.loads(util.read_text(os.path.join(ram, self.NOTE)))
             self._saved = {str(k): str(v) for k, v in got["saved"].items()}
             self._age = {str(k): str(v) for k, v in got["age"].items()}
+            self._whose_copy()
         except (OSError, ValueError, KeyError, AttributeError, TypeError):
             # a process from before 2.369.0 left no note: what is open is what the network runs on. The file on the disk
             # may hold a controller's push nobody took in: it is kept beside, not lost
@@ -1678,6 +1689,19 @@ class Control:
                             % self.MOVE_KEY_MINUTES)
         if "".join(str(typed).split()).upper() != secret[-8:].upper():
             raise KiwiError("those are not the last 8 characters of the new recovery key: nothing changed")
+        public = storemod.public_of(secret)
+        try:
+            self.recovery_take(password, public, storemod.copy_key_from(secret), user, address)
+        finally:
+            if ("recovery", public) in self.store.ways():       # (in place, also when what comes after it failed)
+                self._recovery_key = None
+        return True
+
+    def recovery_take(self, password, public, copy_key, user="admin", address="?"):
+        """A new recovery key in place of the old one, made and kept elsewhere (this node gets its public half and its copy key
+        only): the one way for it, with the network password (replace refuses a push with another)."""
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
         now = self.clock()
         recent = [t for t in self.failures.get(address, []) if now - t < 600]
         self.failures[address] = recent
@@ -1688,16 +1712,16 @@ class Control:
             self.audit(user, "a new recovery key refused: the password is not right", address=address)
             raise KiwiError("the password is not right: nothing changed")
         with self.lock:
+            if self._pushed():
+                raise KiwiError("the network data was just pushed: try again")
             util.write_text(self._keys_note, "", 0o600)
-            self.store.new_recovery(secret=secret)
-            self._recovery_key = None
+            self.store.take_recovery(public, copy_key)
             self.audit(user, "a new recovery key", address=address)
             try:
                 self._for_the_keys_now()    # (without them the new recovery key opened the store and not the network's settings)
             except (KiwiError, OSError) as e:       # (a full disk; the note stays)
-                raise KiwiError("keep both recovery keys: the new one is in place, but the network's settings are not encrypted for it "
-                                "yet (%s). The next change of a setting does it" % e)
-        return True
+                raise util.NamedError("recovery-not-sent", "keep both recovery keys: the new one is in place, but the network's settings are not encrypted for it "
+                                                           "yet (%s). The next change of a setting does it" % e)
 
     MOVES_KEPT = "moves.json"   # in control/: the ids given up for good (no secret), across restarts
 
@@ -1848,6 +1872,11 @@ class Control:
             if self._pushed():
                 raise KiwiError("a controller sent its network data just now: try again in a moment")
             self.save_fleet()
+            if stay:                            # whose they are goes with them to their new keys
+                new = {n: hashlib.sha256((storemod.public_of(k) if storemod.is_identity(k) else str(k).strip()).encode()).hexdigest()
+                       for n, k in stay.items()}
+                self._whose_put(lambda got: [e.update(keys=sorted(set(e.get("keys") or []) | {new[n]}))
+                                             for n, e in got["controllers"].items() if n in new])
             also = {self._fleet_file(n) + ".age": util.read_bytes(self._fleet_file(n))
                     for n in self._saved if os.path.isfile(self._fleet_file(n))}
             got = self.store.move_pq(dict(stay, control=key), recovery=recovery, copy_key=copy_key, also=also,
@@ -2430,7 +2459,8 @@ class Control:
         jid = self.job_id()
         selfupdate.started(self.dir, jid, VERSION)
         try:
-            self.start("update", user=who, self_first=False, job=jid)
+            with self.done_for(who, got.get("person") or ""):       # (a shared controller: the person it named then)
+                self.start("update", user=who, self_first=False, job=jid)
         except Exception:
             selfupdate.started(self.dir, None, VERSION)     # not started: the next tick tries again
             raise
@@ -2558,8 +2588,10 @@ class Control:
             recent.append(now)
             self.audit(who, "login failed", address=address)
             return None
-        if not was_locked and who == "admin" and self.password_emergency() and self.accounts_answer():
-            # (backlog 184: admins log in with their account; the password while the store is closed or the accounts are down)
+        if not was_locked and who == "admin" and self.password_emergency() and self.admin_accounts() and self.accounts_answer() \
+                and self._admin_now():
+            # (backlog 184: admins log in with their account; the password while the store is closed, the accounts are
+            # down, or no account is an admin: the last admin is never locked out)
             self.audit(who, "login refused: network password is for emergencies", address=address)
             self.login_why = "Emergency only: log in with your account."
             return None
@@ -2570,6 +2602,16 @@ class Control:
         threading.Thread(target=self.arm_auto, daemon=True).start()     # the ring, if one is named
         # (in the second the password changed: after it, or this login would have ended with the old one's)
         return self._token("admin", max(int(now), self._ended.get("admin", -1) + 1))
+
+    def _admin_now(self):
+        """Is an account an admin as the accounts say it this moment? The kept roles can be an hour old. An answer without any
+        account is an accounts app that was set up anew: nobody can log in with one. No answer: as it was kept."""
+        try:
+            if not self.roles_read():
+                return False
+        except KiwiError:
+            pass
+        return bool(self.admin_accounts())
 
     def open_store(self, password, who, address="?"):
         """The secret store opened with the page's password by a controller (Kiwi: POST /api/store/open), with the
@@ -2668,6 +2710,7 @@ class Control:
         def work():
             try:
                 self.people_access(True)
+                self._persons_gone()
             except (KiwiError, OSError, subprocess.SubprocessError) as e:       # (the next tick tries again)
                 self._people_looked = 0
                 util.warn("control: what people may do in the apps: %s" % e)
@@ -2678,6 +2721,7 @@ class Control:
         directory's own tool changed there, an account whose last day has come)."""
         if self.locked() or not (self.has_accounts() or self.has_public_accounts()):
             return
+        self._persons_gone()
         s = self.people_access() or {}
         wait = 300 if s.get("waiting") or s.get("unread") else 3600
         if self.clock() - self._people_looked >= wait:
@@ -2693,25 +2737,25 @@ class Control:
         if self._live.pop(who, None) is not None:
             self.audit("control", "ended the logins of %s%s" % (who, ": " + why if why else ""))
 
-    def admins_tick(self, now=False):
-        """Every ten minutes while an account is logged in here: is it still in the control page's admin group? What this
-        node itself changes ends a login at once (accounts); this finds what was changed at the accounts, by the command
-        line or by a directory. Accounts that do not answer end nobody's login."""
-        live = [u for u, t in self._live.items() if t > self.clock() - SESSION_IDLE_MINUTES * 60]
-        if self.locked() or not live or (not now and self._admins_looked > self.clock() - 600):
+    def roles_tick(self, now=False):
+        """The roles read anew from the accounts: every ten minutes while a person is at work here (an account's login, a
+        controller with a person), every hour else where a network uses roles, so that who comes back does not have a role
+        that ended meanwhile. The logins of an account that has none any more end. What this node itself changes counts at
+        once (accounts); this finds what was changed at the accounts, by the command line or by a directory. Accounts that
+        do not answer end nobody's login (KiwiError); how long a role counts then: account_role."""
+        idle = self.clock() - SESSION_IDLE_MINUTES * 60
+        live = [u for u, t in self._live.items() if t > idle]
+        if self.locked():
             return
-        self._admins_looked = self.clock()
-        from . import scim
-        group = str((self.admin_client() or {}).get("group") or "admins")
-        if now:
-            self._accounts_kept.pop(("list",), None)
-        people = self.accounts_read("list") or []
-        # (a disabled account stays in its groups: its dates say that it may not log in)
-        may = {(p.get("name") or [""])[0] for p in people if scim.active(p, self.clock())
-               and any(str(g).split("@")[0] == group for g in p.get("memberof") or [])}
-        for who in live:
-            if people and who[8:] not in may:
-                self.sessions_end(who[8:], "no longer in %s, or disabled" % group)
+        self.role_groups()
+        busy = bool(live) or self._at_work > idle
+        used = busy or bool(self.admin_client()) or self.roles_on()
+        if not used or (not now and self._roles_looked > self.clock() - (600 if busy or not self._roles_read else 3600)):
+            return
+        self._roles_looked = self.clock()
+        for who in live if self.roles_read() else []:
+            if not self.account_role(who[8:]):
+                self.sessions_end(who[8:], "no role any more, or disabled")
 
     def csrf(self, token):
         """What a form of this session carries, so that only a page of ours can post for it: of the
@@ -2889,10 +2933,10 @@ class Control:
         if str(user).startswith("account:"):        # a controller stays when its maker's login ends: looked at now
             try:
                 self._live[user] = self.clock()
-                self.admins_tick(now=True)
+                self.roles_tick(now=True)
             except KiwiError:
                 pass                                # (the accounts do not answer: the login is what there is)
-            if user in self._ended and user not in self._live:
+            if self.account_role(user[8:]) != "admin" or (user in self._ended and user not in self._live):
                 raise KiwiError("%s may not manage the network any more" % user[8:])
         fp = hashlib.sha256(self.ca_pem().encode()).hexdigest()[:util.CA_MARK_DIGITS]
         raw = "".join(pysecrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(20))
@@ -2935,8 +2979,9 @@ class Control:
 
     def withdraw_invites_of(self, who, person=""):
         """The invites this user or controller made that are still out, and the ones `person` made wherever: void."""
-        for j in [j for j in self._joins.values() if j.get("by") == who or (person and j.get("person") == person)]:
-            self.withdraw_invite(j["id"], "control")
+        for j in [j for j in list(self._joins.values()) if j.get("by") == who or (person and j.get("person") == person)]:
+            with contextlib.suppress(util.NamedError):      # (used or withdrawn in this moment)
+                self.withdraw_invite(j["id"], "control")
 
     def barred(self):
         """(controllers, accounts) of the people who are being offboarded (offboard.py): refused from the moment it began.
@@ -2976,16 +3021,156 @@ class Control:
     # is logged in there, which it says with each request) or "-" (nobody: its own name, as before; asked no more).
     SHARED, NOBODY = "*", "-"
 
+    # Kept in the secret store beside the controllers' keys (secrets/controllers.json), so it goes where they go: into the
+    # network backup, to a restored control node, to the other controllers. A copy lies in the control node's own folder
+    # for while the store is closed. {"roles": true once they count, false when an admin turned them off, "controllers":
+    # {name: {"person": account, "*" or "-", "keys": [sums of the keys it is about]}}}. An entry counts only for a
+    # controller with that key: another one that gets the name later never has its person.
+    WHOSE = "controllers.json"
+
     def _persons_file(self):
         return os.path.join(self.dir, "controller-persons.json")
 
-    def controller_persons(self):
-        """{controller: account, "*" or "-"}; one that nobody was asked about yet is not in it."""
+    def _whose_file(self):
+        return os.path.join(self.fleet_dir, "secrets", self.WHOSE)
+
+    @staticmethod
+    def _whose_read(path):
+        """What one of the two files says; None when it cannot be read; FileNotFoundError when it is not there."""
         try:
-            got = json.loads(util.read_text(self._persons_file()))
+            got = json.loads(util.read_text(path))
+        except FileNotFoundError:
+            raise
         except (OSError, ValueError):
-            return {}
-        return got if isinstance(got, dict) else {}
+            return None
+        ok = isinstance(got, dict) and (got.get("roles") is None or isinstance(got["roles"], bool)) and isinstance(got.get("controllers"), dict) \
+            and all(isinstance(e, dict) for e in got["controllers"].values())
+        return got if ok else None
+
+    def _whose(self):
+        """The record of whose the controllers are; None when it cannot be known now. That is never read as "nobody has a
+        person": who is asked then has no role (role_of)."""
+        whole = self.store is not None and self.store.is_open() and os.path.isfile(self.store._digest_file())
+        if whole:                               # (its files are all there: not one that is just being opened)
+            try:
+                return self._whose_read(self._whose_file())
+            except FileNotFoundError:
+                pass
+        try:
+            return self._whose_read(self._persons_file())
+        except FileNotFoundError:
+            # an open store without it, and no copy: a network where nobody was asked yet
+            return {"controllers": {}} if whole and self.store.is_open() else None
+
+    def _whose_copy(self):
+        """The copy for a closed store, as the store has it now (each time it opens, and after a change)."""
+        now = self._whose()
+        if now is None:
+            util.warn("control: whose the controllers are cannot be read: none has a role until an admin sets it again")
+            return
+        try:
+            self._whose_copied(now)
+        except (KiwiError, OSError) as e:
+            util.warn("control: whose the controllers are was not copied for a closed store: %s" % e)
+
+    def _whose_copied(self, now):
+        if (now["controllers"] or now.get("roles") is not None) and not self.locked() and not os.path.isfile(self._whose_file()):
+            util.write_text(self._whose_file(), json.dumps(now, sort_keys=True) + "\n", 0o600)     # (a store that came without it)
+            self.store.sync()
+        try:
+            same = self._whose_read(self._persons_file()) == now
+        except FileNotFoundError:
+            same = False
+        if not same:
+            os.makedirs(self.dir, exist_ok=True)
+            util.write_text(self._persons_file(), json.dumps(now, sort_keys=True) + "\n", 0o600)
+
+    def _whose_put(self, change):
+        """The record changed by `change(record)`, into the store and then into the copy; under self.lock. Entries of keys
+        that are no controller's any more go with it. One that cannot be read starts anew, with the roles on."""
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        path = self._whose_file()
+        before = util.read_bytes(path) if os.path.isfile(path) else None
+        got = self._whose()
+        got = {"roles": True, "controllers": {}} if got is None else json.loads(json.dumps(got))
+        change(got)
+        sums = self._key_sums()
+        got["controllers"] = {n: e for n, e in got["controllers"].items() if n in sums and sums[n] in (e.get("keys") or [])}
+        try:
+            util.write_text(path, json.dumps(got, sort_keys=True) + "\n", 0o600)
+            self.store.sync()
+        except (KiwiError, OSError):            # (not saved: as it was, so the store and what counts stay one)
+            if before is None:
+                os.remove(path)
+            else:
+                util.write_bytes(path, before, 0o600)
+            raise
+        self._whose_copy()
+
+    def _key_sums(self):
+        """{controller: the sum of its key}."""
+        return {n: hashlib.sha256(str(k).encode()).hexdigest() for n, k in self.controllers()}
+
+    _no_ones, _over_ids, _ids = frozenset(), frozenset(), {}      # (a Control made without its files, as some tests do)
+
+    def controller_persons(self, whose=None):
+        """{controller: account, "*" or "-"}; one that nobody was asked about yet is not in it."""
+        return {n: p for n, (p, _e) in self._persons_kept(whose).items()}
+
+    def _persons_kept(self, whose=None):
+        """{controller: (whose it is, its entry)}. One of an account that is gone is nobody's at once, also before that is
+        written (_nobodys)."""
+        whose = whose or self._whose() or {"controllers": {}}
+        sums = self._key_sums() if whose["controllers"] else {}
+        return {n: (self.NOBODY if sums[n] in self._no_ones else str(e["person"]), e) for n, e in whose["controllers"].items()
+                if e.get("person") and n in sums and sums[n] in (e.get("keys") or [])}
+
+    def roles_on(self, whose=None):
+        """Do roles count for the controllers? From the first person on (set_person), until an admin turns them off
+        (set_roles): also when no controller with a person is left. True while that cannot be read."""
+        whose = whose or self._whose()
+        return whose is None or whose.get("roles") is True
+
+    def persons_gone(self):
+        """Do roles count while not one controller has a person? After a restore from a network backup without them
+        (backup.roles_restored), or with a record that cannot be read: an admin sets them again on the page."""
+        if self.locked():
+            return False
+        whose = self._whose()
+        return self.roles_on(whose) and any(n not in ("control", "recovery") for n, _k in self.controllers()) \
+            and not (whose and self.controller_persons(whose))
+
+    def set_roles(self, on, user="admin", by_controller=False):
+        """The controllers' roles on or off. Off: every controller is an admin, whoever's it is; the persons stay, for the
+        audit log. `by_controller`: `user` is a controller, which must stay an admin by it."""
+        if on and not self.has_accounts():
+            raise KiwiError("roles need the Accounts app: an account's groups give them")
+        if on:
+            self._roles_known()
+        with self.lock:
+            whose = self._whose()
+            if whose is not None and whose.get("roles") is bool(on):
+                return
+            if on and by_controller and user not in ("control", "recovery"):
+                self._stays_admin(user, self.controller_persons(whose).get(user))
+            self._whose_put(lambda got: got.update(roles=bool(on)))
+        self._roles_said_on(user, on)
+
+    def _roles_known(self):
+        """The accounts' roles read once, for a network that never did: roles are about to count for the controllers."""
+        self.role_groups()
+        if not self._roles_read:
+            try:
+                self.roles_read()
+            except KiwiError as e:
+                util.warn("control: the accounts' roles were not read: %s" % e)
+
+    def _stays_admin(self, controller, person):
+        """KiwiError when this controller would be no admin once roles count: nobody locks themselves out."""
+        if person in (None, "", self.NOBODY, self.SHARED) or self.account_role(person) != "admin":
+            raise util.NamedError("first-person", "%s would have no admin role after this: set its person to an account in admins "
+                                                  "first, or do this on the control page" % controller)
 
     def person_of(self, controller):
         """The account behind what a controller does now, or "". Never for the page's own users (the network password's
@@ -3012,29 +3197,129 @@ class Control:
         from . import offboard
         return offboard.Offboarding(self)
 
-    def set_person(self, controller, person, user="admin"):
-        """Whose a controller is, from now on: what the audit log has of it before stays as it was."""
+    def set_person(self, controller, person, user="admin", by_controller=False):
+        """Whose a controller is, from now on: what the audit log has of it before stays as it was. `by_controller`:
+        `user` is a controller (whatever it is called), not the page's login."""
         person = str(person or "").strip().lower()
         if controller not in dict(self.controllers()) or controller in OWN_USERS:
             raise util.NamedError("no-such-controller", "no such controller: %s" % controller)
         if person not in ("", self.SHARED, self.NOBODY) and not PERSON.fullmatch(person):
             raise KiwiError("a person is an account's name")
         who = self.person_of(user)          # (before the write: whose the asking controller is now)
+        gives = person not in ("", self.NOBODY) and self.has_accounts()
+        if gives and not self.roles_on():
+            self._roles_known()
         with self.lock:
-            persons = self.controller_persons()
-            if persons.get(controller, "") == person:
-                return
+            whose = self._whose()
+            # the first person turns the roles on; not without the accounts app, whose groups give them: the audit log
+            # names the person then, and every controller stays an admin
+            first = gives and whose is not None and whose.get("roles") is None
             # nobody says whose their own controller is: one that made itself somebody else's was no longer its
             # person's when that person was offboarded, and the audit log named the other one (22 Dec 2026)
-            mine = persons.get(controller) or ""
+            mine = "" if whose is None else self.controller_persons(whose).get(controller) or ""
             if user == controller or (mine not in ("", self.SHARED, self.NOBODY) and mine in (who, str(user)[8:] if str(user).startswith("account:") else "")):
                 raise KiwiError("This is your own controller: another admin sets whose it is.")
-            persons.pop(controller, None)
-            if person:
-                persons[controller] = person
-            util.write_text(self._persons_file(), json.dumps(persons, sort_keys=True) + "\n", 0o600)
+            if first and by_controller and user not in ("control", "recovery"):
+                self._stays_admin(user, None)
+            if whose is not None and mine == person and not first:
+                return
+
+            def change(got):
+                got["controllers"].pop(controller, None)
+                if person:
+                    got["controllers"][controller] = {"person": person, "keys": [self._key_sums()[controller]]}
+                    if self._ids.get(person):       # (the account itself: the next one of this name is somebody else)
+                        got["controllers"][controller]["id"] = self._ids[person]
+                if first:
+                    got["roles"] = True
+            self._whose_put(change)
+            self._no_ones.discard(self._key_sums().get(controller))
+        if person not in ("", self.SHARED, self.NOBODY) and person not in self._ids:
+            self._roles_looked = 0              # (its id with the next look at the accounts: _persons_ids)
+        self._person_said(user, controller, person, who)
+        if first:
+            self.audit(user, "controllers' roles on", person=who)
+
+    def persons_over(self, names, ids=()):
+        """These accounts are deleted, or new: the controllers of who had the name are nobody's from now on, so that the next
+        person of that name does not lend them a role. `ids`: the deleted accounts this is for, each only once (a later
+        person of the name keeps theirs)."""
+        self._nobodys(c for c, (p, _e) in self._persons_kept().items() if p in set(names))
+        self._over_ids.update(ids)
+        for n in names:
+            self._ids.pop(n, None)
+        return self._nobodys_put()
+
+    def _nobodys(self, controllers):
+        """These controllers are nobody's, at once: a job that runs holds the lock, and the record is written after it
+        (_nobodys_put, tried at every tick)."""
+        controllers = set(controllers)
+        if controllers:
+            self._no_ones.update(s for c, s in self._key_sums().items() if c in controllers)
+
+    def _nobodys_put(self, wait=5):
+        """What _nobodys said, into the record: the controllers it was written for."""
+        whose = self._whose()
+        if whose is None or self.locked():
+            return []
+
+        def due():
+            now = self._whose() or {"controllers": {}}
+            return sorted(c for c, (p, e) in self._persons_kept(now).items() if p == self.NOBODY != e["person"]), \
+                self._over_ids - set(now.get("over") or [])
+        if not any(due()) or not self.lock.acquire(timeout=wait):
+            return []
+        try:
+            hers, new = due()
+
+            def change(got):
+                for c in hers:
+                    got["controllers"][c]["person"] = self.NOBODY
+                    got["controllers"][c].pop("id", None)
+                got["over"] = sorted(set(got.get("over") or []) | new)
+            if hers or new:
+                self._whose_put(change)
+                self._no_ones.difference_update(s for c, s in self._key_sums().items() if c in hers)
+        finally:
+            self.lock.release()
+        for c in hers:
+            self._person_said("control", c, self.NOBODY, "")
+        return hers
+
+    def _persons_gone(self):
+        """The accounts that were deleted elsewhere (the command line, a directory, the accounts app itself), as the last
+        look at them says (people.look); and what waited for the lock."""
+        from . import fleetstate
+        gone = (fleetstate.read(self.fleet_dir).get("people") or {}).get("gone") or {}
+        done = set((self._whose() or {}).get("over") or []) | self._over_ids
+        new = {i: e.get("name") for i, e in gone.items() if isinstance(e, dict) and e.get("why") == "deleted" and i not in done}
+        self.persons_over(set(new.values()), new)
+
+    def _persons_ids(self, ids):
+        """`ids` {account: its id}, as just read with the roles. A controller whose person's name is another account's by
+        now is nobody's, however the first one went (erased, deleted with Kanidm's own tool, renamed); one whose person's
+        id is not kept yet gets it, when no job holds the lock."""
+        self._ids = ids
+        kept = {c: (p, e.get("id")) for c, (p, e) in self._persons_kept().items() if p in ids}
+        self._nobodys(c for c, (p, i) in kept.items() if i and i != ids[p])
+        self._nobodys_put(wait=0)
+        if any(not i for _p, i in kept.values()) and not self.locked() and self.lock.acquire(timeout=0):
+            try:
+                def change(got):
+                    for c, (p, i) in kept.items():
+                        e = got["controllers"].get(c) or {}
+                        if not i and e.get("person") == p and not e.get("id"):
+                            e["id"] = ids[p]
+                self._whose_put(change)
+            finally:
+                self.lock.release()
+
+    def _person_said(self, user, controller, person, who=None):
         self.audit(user, "%s: %s" % (controller, {"": "person not set", self.SHARED: "shared, by the account logged in",
                                                   self.NOBODY: "nobody's"}.get(person, "%s's" % person)), person=who)
+
+    def _roles_said_on(self, user, on):
+        self.audit(user, "controllers' roles %s" % ("on" if on else "off: every controller is an admin"))
 
     def join(self, code, name, key, address="?", client=""):
         """A computer joins with an invite. The invite is the owner's yes: it was made on the
@@ -3197,9 +3482,7 @@ class Control:
             self._for_the_keys_now()
             if name in self.controller_kinds():
                 self.note_kind(name)
-            persons = self.controller_persons()
-            if persons.pop(name, None):         # (another one that gets this name is asked about anew)
-                util.write_text(self._persons_file(), json.dumps(persons, sort_keys=True) + "\n", 0o600)
+            self._whose_put(lambda got: got["controllers"].pop(name, None))      # (another of this name is asked about anew)
         self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Recovery plan: "
                          "Controller lost)" % name)
         try:                            # its SSH key leaves every boot system too (the unlock kit)
@@ -3274,6 +3557,8 @@ class Control:
                 self.save_fleet()
             if base != controlsync.node_digest(self.fleet_dir):
                 return None
+            persons, roles = self.controller_persons(), self.roles_on()
+            joined, gone = self._push_checked(files["secrets.recipients"])
             with self.store.alone():        # (no other command here saves the open store over it)
                 notes = []
                 if files["secrets.recipients"] != util.read_bytes(self.store.recipients):
@@ -3294,14 +3579,156 @@ class Control:
             new = controlsync.node_digest(self.fleet_dir)
         controlsync.note_known(self.fleet_dir, since if re.fullmatch(r"[0-9a-f]{64}", since) else "", new)
         self.audit(name, "pushed the network data")
-        self.reload_if_pushed()
+        for n in joined:
+            self.audit(name, "the pushed network data has a new controller key: %s" % n, host=n)
+        for n in gone:
+            self.audit(name, "the pushed network data no longer has the controller %s" % n, host=n)
+        if self.reload_if_pushed() == "reloaded":
+            now = self.controller_persons()
+            for n in sorted(set(now) | set(persons)):
+                if now.get(n, "") != persons.get(n, "") and n not in gone:
+                    self._person_said(name, n, now.get(n, ""))
+            if self.roles_on() != roles:
+                self._roles_said_on(name, not roles)
         return new
 
+    def _push_checked(self, recipients):
+        """([names with a new key], [names that are gone]) of a push's list of who opens the store. KiwiError, and nothing is
+        taken: a name twice, or another key for the control node or the recovery key. Those two open the store and log in as an
+        admin whatever anybody's role is, so each changes on its own way only, with the network password."""
+        try:
+            text = recipients.decode()
+        except UnicodeDecodeError:
+            text = ""
+        new, here = dict(self.store.ways_checked(text)), dict(self.store.ways()) if self.store.exists() else {}
+        if new.get("control") != here.get("control"):
+            raise util.NamedError("push-control-key", "the pushed network data has another key for the control node: nothing was taken. The network password "
+                                                      "is changed on the control page (Controllers)")
+        if new.get("recovery") != here.get("recovery"):
+            raise util.NamedError("push-recovery-key", "the pushed network data has another recovery key: nothing was taken. A new recovery key goes "
+                                                       "through the control node: %s" % util.do("Controllers, New recovery key", "kiwi-server secrets recovery"))
+        return sorted(n for n, k in new.items() if here.get(n) != k), sorted(set(here) - set(new))
+
     # ---- roles (may.py; docs/design/controllers.md, Roles) ----------------------------------------------------------
-    def role_of(self, who):
-        """The role of who asks: the network password's login ("admin"), an account's ("account:NAME"), a controller
-        by its name. Everybody who gets in is an admin, as before: the roles of the accounts' groups come next."""
-        return "admin"
+    _roles = None           # {account: its groups that give a role}, as last read from the accounts (roles.json)
+    _roles_read = 0         # ...and when; 0: never
+    _roles_said = {}        # {account: when its groups were learned beside that (its login, a change made here)}
+    # hours the roles as last read count while the accounts do not answer: an operator can stop the machine the accounts
+    # run on, or the way to it, so a role that was taken away there must not last as long as they do not answer. An
+    # admin's lasts longer: somebody has to mend the accounts. After it: the network password, the recovery key.
+    ROLES_KEPT_HOURS = 12
+    ADMIN_KEPT_HOURS = 7 * 24
+    _roles_looked = 0       # when the accounts were last asked for them (roles_tick)
+    _at_work = 0            # when a controller with a person last asked
+    _roles_lock = threading.Lock()
+
+    def _roles_file(self):
+        return os.path.join(self.dir, "roles.json")
+
+    def role_groups(self):
+        """{account: its groups that give a role (may.GROUPS)}, as the accounts last said. Kept in roles.json (names
+        only), so it counts while the accounts do not answer and after a restart."""
+        if self._roles is None:
+            try:
+                got = json.loads(util.read_text(self._roles_file()))
+                self._roles = {str(n): sorted(str(g) for g in gs) for n, gs in got["groups"].items() if gs}
+                self._roles_read = float(got.get("at") or 0)
+                self._roles_said = {str(n): float(t) for n, t in (got.get("said") or {}).items()}
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                self._roles, self._roles_read, self._roles_said = {}, 0, {}
+        return self._roles
+
+    def _roles_put(self, groups, said=None):
+        """The roles kept: all of them just read, or (`said`) only this account's groups learned. The controller invites of
+        who was an admin and is none now are void: what joined with one would be a controller with everything."""
+        from . import may
+        groups = {n: sorted(set(gs)) for n, gs in groups.items() if gs}
+        with self._roles_lock:
+            admins = {n for n, gs in self.role_groups().items() if may.role_of_groups(gs) == "admin"}
+            now = self.clock()
+            if said is None:
+                self._roles_read, self._roles_said = now, {}
+            else:
+                self._roles_said = dict({n: t for n, t in self._roles_said.items() if n in groups}, **{said: now})
+            self._roles = groups
+            os.makedirs(self.dir, exist_ok=True)
+            util.write_text(self._roles_file(), json.dumps({"at": int(self._roles_read), "groups": groups, "said": self._roles_said},
+                                                           sort_keys=True) + "\n", 0o600)
+        for n in sorted(n for n in admins if may.role_of_groups(groups.get(n) or []) != "admin"):
+            self.withdraw_invites_of("account:" + n, n)
+
+    def roles_read(self):
+        """The roles asked of the accounts and kept. KiwiError when they do not answer; an empty list is no answer
+        either (the accounts' script gives one when Kanidm says nothing): what was read last stays. True: read."""
+        from . import may, scim
+        self._accounts_kept.pop(("list",), None)
+        people = self.accounts_read("list") or []
+        if not people:
+            return False
+        groups = {}
+        for p in people:        # (a disabled account stays in its groups: its dates say that it may not log in)
+            name = (p.get("name") or [""])[0]
+            mine = {str(g).split("@")[0] for g in p.get("memberof") or []} & set(may.GROUPS)
+            if name and mine and scim.active(p, self.clock()):
+                groups[name] = mine
+        # (before the roles: a new person of a name does not lend theirs to the old one's controllers)
+        self._persons_ids({p["name"][0]: p["uuid"][0] for p in people if p.get("name") and p.get("uuid")})
+        self._roles_put(groups)
+        return True
+
+    def role_note(self, name, group=None, on=False):
+        """What this node itself just learned of an account's groups, at once: in or out of `group`; no group: gone
+        (deleted, disabled). Its logins end when no role is left."""
+        from . import may
+        groups = {n: set(gs) for n, gs in self.role_groups().items()}
+        mine = groups.pop(name, set()) if group is not None else set()
+        groups.pop(name, None)
+        if group is not None:
+            mine = ((mine | {group}) if on else (mine - {group})) & set(may.GROUPS)
+            if mine:
+                groups[name] = mine
+        if {n: sorted(gs) for n, gs in groups.items()} != self.role_groups():
+            self._roles_put(groups, said=name)
+        if not mine:
+            self.sessions_end(name, "no role any more" if group is not None else "deleted or disabled")
+
+    def account_role(self, name):
+        """An account's role, by its groups as last read: admin, operator, viewer or "" (none). One that was learned more
+        than ROLES_KEPT_HOURS ago (an admin's: ADMIN_KEPT_HOURS) does not count any more (the accounts do not answer)."""
+        from . import may
+        name = str(name or "")
+        role = may.role_of_groups(self.role_groups().get(name) or [])
+        learned = max(self._roles_read, self._roles_said.get(name, 0))
+        kept = self.ADMIN_KEPT_HOURS if role == "admin" else self.ROLES_KEPT_HOURS
+        return role if abs(self.clock() - learned) <= kept * 3600 else ""
+
+    def admin_accounts(self):
+        return sorted(n for n in self.role_groups() if self.account_role(n) == "admin")
+
+    def role_of(self, who, controller=False, watch=False):
+        """The role of who asks ("": none). The page's login: the network password's ("admin") is an admin's, an
+        account's ("account:NAME") its groups'. `controller`: a controller by its name, never taken for a login of the
+        page whatever it is called. It has its person's role; a shared one the role of the account it names,
+        may.SHARED_MOST at most (what it names is its own word); one without a person has none. While roles do not count
+        for controllers (roles_on: no person was ever set, or an admin turned them off) every one is an admin. `watch`: asked with its watch token, which names
+        nobody: a shared controller's reads (who made the token could)."""
+        from . import may
+        who = str(who or "")
+        if not controller:
+            return "admin" if who == "admin" else self.account_role(who[8:]) if who.startswith("account:") else ""
+        if who in ("control", "recovery"):      # the control node's own key (the network password's), the recovery key
+            return "admin"
+        whose = self._whose()
+        if not self.roles_on(whose):
+            return "admin"
+        person = self.controller_persons(whose).get(who) or "" if whose is not None else ""
+        if person in ("", self.NOBODY):
+            return ""
+        self._at_work = self.clock()
+        if person == self.SHARED:
+            said = self.account_role(SAID_PERSON.get())
+            return may.least_of([said, may.SHARED_MOST]) or ("viewer" if watch else "")
+        return self.account_role(person)
 
     # ---- audit ----------------------------------------------------------------------
     AUDIT_LOOK_EVERY = 3600     # seconds: how often a written line also looks for lines older than privacy.audit_days
@@ -3805,13 +4232,14 @@ class Control:
     AUTOMATIC = ("control", "riseup", "certificate", "runbook")     # who starts a job without a person
 
     def start(self, action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None, why="",
-              self_first=True, job=None, until=0):
+              self_first=True, job=None, step=False, until=0):
         """A job in a thread; its id. The jobs wait for each other. `secret`: given to the command on
         its stdin and kept nowhere (a machine's login password for adopt). `why`: a step of a rotation
         the control node takes by itself (rotation_tick). Update network with a newer release out: this node
         updates itself first and the network's update follows after its restart (selfupdate.py; `self_first`
         False: the update itself, as handed over). `job`: its id, made beforehand (job_id) by who names it
-        somewhere before it can end. `until`: when the maintenance window it was started in ends (image_tick)."""
+        somewhere before it can end. `step`: of an offboarding, which goes on also without who began it (_may_no_more).
+        `until`: when the maintenance window it was started in ends (image_tick)."""
         # a copy pushed over SSH a moment ago is the one this job works with, not the one still open
         # here (lab, 8 Dec 2026: an apply right after a push rendered the machine without its new part)
         self.reload_if_pushed(wait=False)
@@ -3827,7 +4255,7 @@ class Control:
         if action == "update" and not hosts and self_first and me:
             to = self.newest_release()
             if to and selfupdate.takes(VERSION, to):
-                selfupdate.hand_over(self.dir, user, VERSION, to, time.time())
+                selfupdate.hand_over(self.dir, user, VERSION, to, time.time(), person=self.person_of(user))
                 return self.start("self-update", [me], user=user, wait=wait, at=to)
         if action not in ORDERED:       # (not where the order says something: a move's machine it leaves, then where it goes)
             hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
@@ -3840,6 +4268,10 @@ class Control:
                 "asked": self.clock(), "priority": "control" if user in self.OWN else "person",
                 # all else it was asked for (an app, a snapshot's time, set up but never install): Retry asks for the same
                 "ask": {k: v for k, v in (("at", at.strip()), ("module", module.strip()), ("only", bool(only))) if v}}
+        if step:
+            meta["step"] = True
+        if any(n == user for n, _k in self.controllers()):
+            meta["controller"] = True           # (gone from the list when the job's turn comes: _may_no_more)
         if until:
             meta["until"] = int(until)
         if action in ("netboot", "old-data"):   # reinstall (restart: now) or cancel; the part: what its state and History say
@@ -3929,6 +4361,10 @@ class Control:
                     meta["refused"] = refused
                     break
                 if not n and not hold:
+                    refused = self._may_no_more(meta)
+                    if refused:
+                        meta["refused"] = refused
+                        break
                     self._going[meta["id"]] = me["machines"]
                     # from now: the other master's restart waits for this one (a job of several machines takes each
                     # down at its own turn, and says so then)
@@ -3953,6 +4389,28 @@ class Control:
             with self._turns:
                 self._going.pop(meta["id"], None)
                 self._turns.notify_all()
+
+    def _may_no_more(self, meta):
+        """Why a job that waited is not begun: who asked for it may not start it any more (another role, a deleted or
+        disabled account). "" when it goes on. What this node does by itself asks nobody."""
+        from . import may
+        who, needs = str(meta.get("user") or ""), may.job_needs(meta["action"], (meta.get("ask") or {}).get("at") or "")
+        # (a click on the game page: play_start asked for its group; a step of an offboarding goes on without who began it)
+        if who in self.OWN or who in self.AUTOMATIC or who.startswith("play:") or meta.get("step"):
+            return ""
+        account, page = who[8:] if who.startswith("account:") else "", who == "admin" or who.startswith("account:")
+        names, (controllers, accounts) = dict(self.controllers()), self.barred()
+        gone = names and who not in names and (meta.get("controller") or self.roles_on())
+        if (not page and (who in controllers or gone)) or {account, meta.get("person") or ""} & set(accounts):
+            return "%s may not do this any more: nothing was done" % (meta.get("person") or account or who)
+        if not needs:
+            return ""
+        said = SAID_PERSON.set(meta.get("person") or "")        # (a shared controller: the person it named then)
+        try:
+            role = self.role_of(who, controller=not page)
+        finally:
+            SAID_PERSON.reset(said)
+        return "" if may.allows(role, needs) else "%s may not do this any more: nothing was done" % (meta.get("person") or who.split(":")[-1])
 
     def _other_master(self, meta, me, masters):
         """The hold of a job that takes a master in use down (a restart, a power-off) while the other one is down on
@@ -4107,7 +4565,9 @@ class Control:
                  else self.lock if mine is EVERY else self.lock.machines(mine)), \
                 self._as_it_begins(not free and meta["id"] not in self._stopped and not meta.get("refused")), \
                 self._working_on(meta):
-            refuse = refuse or meta.pop("refused", None)        # (a hold that ended without what it waited for: _turn)
+            # (a hold that ended without what it waited for: _turn; and who may do it is asked again: a controller is
+            # removed under the lock this job waited for)
+            refuse = refuse or meta.pop("refused", None) or self._may_no_more(meta)
             meta.update(state="running", started=self.clock())
             self._write(meta)
             if meta["action"].startswith("rotate") and not refuse:      # what somebody knew is made new: the spare knows first
@@ -4194,6 +4654,11 @@ class Control:
                         util.warn("control: what waits for its apply was not written: %s" % e)
                 if meta["action"] == "erase":
                     self._accounts_kept = {}        # the Accounts page asks anew
+                    with contextlib.suppress(OSError, ValueError, KiwiError):
+                        said = self._erase_said(meta)
+                        if any(re.split("[:@]", k)[0] == "accounts" for k in said.get("erased") or []):     # (deleted with it)
+                            self._nobodys(c for c, (p, _e) in self._persons_kept().items() if p == said["name"])
+                            self.role_note(said["name"])
                 self._gen += 1          # whatever a job did: nothing that was read before it is kept
                 meta.update(state="ok" if rc == 0 else "stopped" if meta["id"] in self._stopped else "failed",
                             ended=self.clock(), rc=rc)
@@ -4219,6 +4684,9 @@ class Control:
         kept = {}
         with contextlib.suppress(OSError, ValueError):  # (the job's result and why, beyond a restart of this node)
             kept = self._keep(meta)
+        if meta["action"] == "erase":
+            with contextlib.suppress(OSError, ValueError, KiwiError):
+                self._nobodys_put()
         said = kept.get("summary") or {}
         why = {k: v for k, v in (("error", said.get("stopped")), ("left", said.get("left"))) if v}
         if meta["action"] in CHANGES:           # how it ended, in the log that outlives a restart (a machine's History)
@@ -5115,15 +5583,28 @@ class Control:
             self._accounts_kept = {}          # something changed: the page asks anew
         if told:
             self.people_soon()
+        from . import may
+        try:
+            said = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
+        except (ValueError, IndexError):
+            said = {}
+        said = said if isinstance(said, dict) else {}
         if "--public" in argv:                  # (a public account's: it gives no way in here, whatever its name)
             pass
         elif words[:1] in (["delete"], ["disable"]) and len(words) > 1:
-            self.sessions_end(words[1], "%sd" % words[0])
-        elif words[:1] == ["member"] and len(words) > 3 and words[3] == "off" and \
-                words[1] == str((self.admin_client() or {}).get("group") or "admins"):
-            self.sessions_end(words[2], "no longer in %s" % words[1])
-        elif words[:1] == ["group"] or words[:1] == ["update"]:     # (a directory's: whoever it was, the next tick looks)
-            self._admins_looked = 0
+            self.role_note(words[1])
+            if words[0] == "delete":
+                self.persons_over([words[1]])
+        elif words[:1] == ["create"] and len(words) > 1:        # (who had the name before is somebody else)
+            self.persons_over([words[1]])
+        elif words[:1] == ["member"] and len(words) > 2 and words[1] in may.GROUPS:
+            # (as the accounts say it is now; an answer without that: as it was asked)
+            self.role_note(words[2], words[1], (said.get("member") or (words[3] if len(words) > 3 else "on")) == "on")
+        elif words[:1] == ["group"] and len(words) > 3 and words[1] in may.GROUPS and words[2] in ("add", "remove"):
+            for name in words[3:]:
+                self.role_note(name, words[1], words[2] == "add" if "members" not in said else name in said["members"])
+        if "--public" not in argv and words[:1] in (["group"], ["update"], ["enable"], ["import"], ["member"], ["delete"], ["disable"]):
+            self._roles_looked = 0      # (the next tick looks: what a read under way just then kept is set right)
         if words and words[0] in ("invite", "revoke", "accept", "deny", "create", "link", "delete", "jabber", "desktop", "connect", "member",
                                   "update", "disable", "enable", "group"):
             self.audit(user, "accounts: %s%s" % ("XMPP " if "--jabber" in argv else "public " if "--public" in argv else "", words[0]),
@@ -5511,15 +5992,16 @@ class Control:
         whether account login is on, and whether the network password is for emergencies only."""
         if self.locked():
             return {"state": "locked"}
+        more = {"emergency_only": self.password_emergency(), "roles": self.roles_on()}
         if not self.has_accounts():
-            return {"state": "none", "emergency_only": self.password_emergency()}
+            return dict(more, state="none")
         if self.accounts_wait():
-            return {"state": "waits", "host": self.accounts_wait(), "emergency_only": self.password_emergency()}
+            return dict(more, state="waits", host=self.accounts_wait())
         from . import ui as uimod
         try:
             people = uimod.account_people(self.accounts_read("list"))
         except KiwiError as e:
-            return {"state": "down", "why": str(e).splitlines()[-1], "emergency_only": self.password_emergency()}
+            return dict(more, state="down", why=str(e).splitlines()[-1])
         last = self.last_logins()
         admins = [dict(p, last=last.get(p["name"])) for p in people if p["admin"]]
         first = self.first_admin()
@@ -5527,7 +6009,7 @@ class Control:
             if first and p["name"] == first["name"]:
                 p["link"] = first["link"]
         return {"state": "on" if self.admin_client() and self.admin_back() else "off", "people": admins, "all": people,
-                "emergency_only": self.password_emergency(), "control_host": os.environ.get("KIWI_CONTROL_HOST") or ""}
+                "control_host": os.environ.get("KIWI_CONTROL_HOST") or "", **more}
 
     def first_admin(self):
         """First-run's admin account and its password link ({name, link}), kept until its first login or a day."""
@@ -5601,14 +6083,22 @@ class Control:
         except (OSError, ValueError, AttributeError):
             return False
 
-    def login_person(self, person, address="?"):
-        """A session for an admin who signed in with their account (its group checked by the accounts): the audit log
-        names them, account:<name>. Only while the store is open."""
+    def login_person(self, person, address="?", groups=()):
+        """A session for a person who signed in with their account: the audit log names them, account:<name>. `groups`:
+        the account's groups as the sign-in just said them; its role is theirs (may.GROUPS), and without one there is
+        no login. Only while the store is open."""
+        from . import may
         if self.locked() or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", person or ""):
             return None
         if person in self.barred()[1]:          # being offboarded: not while the accounts have not disabled it either
             self.audit("account:" + person, "login refused: being offboarded", address=address)
             return None
+        mine = {str(g).split("@")[0] for g in groups or ()} & set(may.GROUPS)
+        if not mine:
+            self.audit("account:" + person, "login refused: no role", address=address)
+            return None
+        if sorted(mine) != self.role_groups().get(person) or not self.account_role(person):    # (or read too long ago)
+            self._roles_put(dict(self.role_groups(), **{person: mine}), said=person)
         who = "account:" + person
         if self._ended.get(who) == int(self.clock()):       # (put back within the second its logins ended)
             self._ended[who] -= 1
@@ -9969,8 +10459,8 @@ class Control:
                     self.people_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: what people may do in the apps: %s" % e)
-                try:                            # who is logged in with an account: still an admin?
-                    self.admins_tick()
+                try:                            # who is at work with an account: the role it has now
+                    self.roles_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: who may still manage the network: %s" % e)
                 # who is being offboarded: their VPN devices off again, the next rotation (behind charge.holds() above: only

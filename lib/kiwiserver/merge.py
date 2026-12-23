@@ -38,7 +38,7 @@ def _is_token(path):
 
 
 def _token_at(data):
-    """When a login token was kept (its "at"), 0 when it does not say."""
+    """When a login token was kept, or a login's key made (its "at"), 0 when it does not say."""
     try:
         return int(json.loads(data.decode()).get("at") or 0)
     except (ValueError, AttributeError, TypeError):
@@ -170,7 +170,9 @@ def merge_yaml(b, h, t, keep=None):
 WAYS, SALT = "secrets.recipients", "control/salt"
 NEVER_OUT = ("control", "recovery")         # the network password's key and the recovery key: only their own commands replace them
 # what is made together with one of the two, and good for nothing beside another one: it comes from the side whose key counts
-WITH = {SALT: "control", "secrets/copy-login.json": "control", "secrets/" + storemod.COPY_KEY: "recovery"}
+COPY_LOGIN = "secrets/copy-login.json"
+ITS_OWN = (COPY_LOGIN, "secrets/controllers.json")      # what the control node writes itself: nothing a person added or misses
+WITH = {SALT: "control", COPY_LOGIN: "control", "secrets/" + storemod.COPY_KEY: "recovery"}
 
 
 def _key_words(name):
@@ -291,7 +293,7 @@ def one_sided(merged, *sides):
         if names:
             out.append("%s %s%s" % (one if len(names) == 1 else more, ", ".join(names[:most]),
                                     " and %d more" % (len(names) - most) if len(names) > most else ""))
-    files = [p for p in merged if p.startswith("secrets/") and not any(p in x for x in sides)]
+    files = [p for p in merged if p.startswith("secrets/") and p not in ITS_OWN and not any(p in x for x in sides)]
     if files:
         out.append("%d file%s in the secret store" % (len(files), "" if len(files) == 1 else "s"))
     return out
@@ -356,8 +358,9 @@ def merge(base, here, there, keep=None):
             lines += [x for x in t.decode(errors="replace").splitlines() if x not in lines]
             pick = ("\n".join(lines) + "\n").encode()
             theirs.append(path)
-        elif _is_token(path) and h is not None and t is not None:
-            # a login both sides renewed (netcup's refresh token changes when it is used): the newer
+        elif (_is_token(path) or path == COPY_LOGIN) and h is not None and t is not None:
+            # a login both sides renewed (netcup's refresh token changes when it is used), or the key a login on the control
+            # node made from the password and the recovery key (the next one makes it again when it is not theirs): the newer
             pick = h if _token_at(h) > _token_at(t) else t
             if pick is t:
                 theirs.append(path)

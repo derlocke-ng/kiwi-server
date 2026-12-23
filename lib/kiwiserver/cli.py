@@ -4927,6 +4927,19 @@ def secrets_store(args):
         if args.make:                   # a new key on stdout for the app to show; nothing changes yet
             print(store.keygen(st.pq())[0])          # of the store's kind
             return
+        if controlsync.remote_of(st.dir):       # (joined to a control node: made and kept here, put in place there)
+            lines = sys.stdin.read().splitlines() if args.key_stdin else []
+            kept = keeper(getattr(args, "out", None)) if not args.key_stdin else None
+            pw = (lines + ["", ""])[1] if args.key_stdin else getpass.getpass("Network password: ")
+            secret = lines[0].strip() if lines else store.keygen(st.pq())[0]
+            if not store.is_identity(secret) or store.is_pq(secret) != st.pq():
+                raise KiwiError("that is not a recovery key of this secret store's kind")
+            if kept and not kept(secret):
+                raise KiwiError("nothing changed: the old recovery key is still the one")
+            controlsync.recovery_api(st.dir, os.path.basename(args.fleet), pw, secret, key=st.identity(args.identity) if args.identity else None)
+            util.say("the secret store opens with the new recovery key, and network backups are signed with it from now on; "
+                     "the old one opens only the network backups made before today")
+            return
         if not st.is_open():
             st.unlock(st.identity(args.identity))
         controlsync.seals(st.dir, os.path.basename(args.fleet))
@@ -6542,13 +6555,14 @@ def cmd_control(args):
             util.say("no controller invite is out")
         return
     if args.action == "admins":         # Controllers' Admins on the control node; --emergency on|off: the network password's use
-        got = controlsync.admins_api(fleet_dir, getattr(args, "emergency", None), key)
+        got = controlsync.admins_api(fleet_dir, getattr(args, "emergency", None), key, getattr(args, "roles", None))
         if args.porcelain:
             print(json.dumps({"admins": got}))
             return
         for p in got.get("people") or []:
             print("%-20s %s" % (p["name"], ("last login " + p["last"]) if p.get("last") else "no login yet"))
         print("network password: %s" % ("emergency only" if got.get("emergency_only") else "daily login"))
+        print("controller roles: %s" % ("on" if got.get("roles") else "off (every controller is an admin)"))
         return
     if args.action == "offboard":       # a person who managed the network leaves (offboard.py, on the control node)
         name, body = (args.link or "").strip().lower(), {}
@@ -11844,6 +11858,11 @@ def restore_copy(args, name, data, into):
                  "kiwi-server secrets close there, then kiwi-server secrets open %s" % fleet_path)
         return
     st.unlock(identity)
+    for n in st.one_key_each(recovery=store.public_of(identity)):
+        util.warn("this network backup had two keys for %s: one is left" % n)
+    if backupmod.roles_restored(fleet_path, st) == "again":
+        util.say("this network backup knows no controller's person: on the control page, log in with the network password and set "
+                 "them under Controllers. Until then only the network password and the recovery key are an admin's")
     way = keyring_way(st, socket.gethostname().split(".")[0])
     if way:
         util.say("the secret store is open, and this controller's keyring holds a controller key for it now (%s)" % way)
@@ -12767,7 +12786,8 @@ def build_parser():
                    help="add: everything (full tunnel) or network (split tunnel); default: full for a phone or device, split for a desktop; Kiwi sets its phone's")
     s.add_argument("--withdraw", metavar="ID", help="invites: void this controller invite (its id, as the list shows it)")
     s.add_argument("--emergency", choices=["on", "off"], help="admins: the network password for emergencies only (on), or the daily login (off)")
-    s.add_argument("--remove", metavar="NAME", help="former: end this name; controllers: remove this one (never the one asking); "
+    s.add_argument("--roles", choices=["on", "off"], help="admins: a controller has its person's role (on), or every one is an admin (off)")
+    s.add_argument("--remove", metavar="NAME", help="former: end this name; controllers: remove this one (not the one asking); "
                                                     "publish: remove these first (NAME,NAME)")
     s.add_argument("--yes", action="store_true", help="offboard, publish: do it (without: only listed)")
     s.add_argument("--dry-run", action="store_true", help="offboard: only listed, also with --yes")

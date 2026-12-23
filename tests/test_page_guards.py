@@ -214,51 +214,51 @@ class HowLongALoginCounts(StoreBase):
 
     def test_no_admin_any_more_no_login_any_more(self):
         for argv in (("member", "admins", "mira", "off"), ("delete", "mira"), ("disable", "mira")):
-            mira, ben = self.c.login_person("mira"), self.c.login_person("ben")
+            mira, ben = self.c.login_person("mira", groups=["admins"]), self.c.login_person("ben", groups=["admins"])
             self.now[0] += 5
             self.assertEqual((self.c.session(mira), self.c.session(ben)), ("account:mira", "account:ben"))
             fresh = self.c.refresh(mira)
             self.c.accounts(*argv)
             self.assertEqual([self.c.session(t) for t in (mira, fresh, ben)], [None, None, "account:ben"], argv)
             self.assertIsNone(self.c.refresh(mira))
-            again = self.c.login_person("mira")                 # an admin again: a new login counts, at once
+            again = self.c.login_person("mira", groups=["admins"])                 # an admin again: a new login counts, at once
             self.assertEqual(self.c.session(again), "account:mira")
             self.now[0] += 5
         self.c.accounts("member", "games", "mira", "off")        # another group: nothing to do with it
         self.assertEqual(self.c.session(again), "account:mira")
 
     def test_changed_at_the_accounts_it_is_found_within_ten_minutes(self):
-        mira = self.c.login_person("mira")
+        mira = self.c.login_person("mira", groups=["admins"])
         self.c.session(mira)
         with mock.patch.object(self.c, "accounts_read", lambda *a: self.people("mira", "ben")):
-            self.c.admins_tick()
+            self.c.roles_tick()
         self.assertEqual(self.c.session(mira), "account:mira")
         self.now[0] += 60
         with mock.patch.object(self.c, "accounts_read", side_effect=AssertionError("asked every minute")):
-            self.c.admins_tick()
+            self.c.roles_tick()
         self.now[0] += 600
         with mock.patch.object(self.c, "accounts_read", side_effect=KiwiError("no answer")), self.assertRaises(KiwiError):
-            self.c.admins_tick()
+            self.c.roles_tick()
         self.assertEqual(self.c.session(mira), "account:mira")   # accounts that are down throw nobody out
         self.now[0] += 601
         with mock.patch.object(self.c, "accounts_read", lambda *a: self.people("ben")):
-            self.c.admins_tick()
+            self.c.roles_tick()
         self.assertIsNone(self.c.session(mira))
 
     def test_an_account_disabled_at_the_accounts_is_logged_out_too(self):
         """It stays in its groups, only its date says that it may not log in."""
-        mira, ben = self.c.login_person("mira"), self.c.login_person("ben")
+        mira, ben = self.c.login_person("mira", groups=["admins"]), self.c.login_person("ben", groups=["admins"])
         self.c.session(mira), self.c.session(ben)
         people = self.people("mira", "ben")
         people[0]["account_expire"] = ["1970-01-01T00:00:00Z"]
         people[1]["account_expire"] = ["2099-01-01T00:00:00Z"]
         with mock.patch.object(self.c, "accounts_read", lambda *a: people):
-            self.c.admins_tick()
+            self.c.roles_tick()
         self.assertEqual((self.c.session(mira), self.c.session(ben)), (None, "account:ben"))
 
     def test_an_invite_ends_with_who_made_it(self):
         self.c.ca_pem = lambda: "pem"
-        self.c.login_person("mira")
+        self.c.login_person("mira", groups=["admins"])
         with mock.patch.object(self.c, "accounts_read", lambda *a: self.people("mira")):
             self.c.new_invite("https://x", "account:mira")
         self.c.new_invite("https://x", "admin")
@@ -268,11 +268,14 @@ class HowLongALoginCounts(StoreBase):
 
     def test_a_controller_invite_is_for_who_is_an_admin_now(self):
         self.c.ca_pem = lambda: "pem"
-        self.c.login_person("mira")
+        self.c.login_person("mira", groups=["admins"])
         with mock.patch.object(self.c, "accounts_read", lambda *a: self.people("mira")):
             self.assertIn("#join=", self.c.new_invite("https://x", "account:mira"))
         with mock.patch.object(self.c, "accounts_read", lambda *a: self.people("ben")), self.assertRaises(KiwiError):
             self.c.new_invite("https://x", "account:mira")
+        self.c.login_person("olga", groups=["operators"])
+        with self.assertRaises(KiwiError):                                          # (a role, and not that one)
+            self.c.new_invite("https://x", "account:olga")
         self.assertIn("#join=", self.c.new_invite("https://x", "admin"))          # (the network's password)
 
     def test_a_controllers_token_is_kept_nowhere_and_bound_to_its_key(self):

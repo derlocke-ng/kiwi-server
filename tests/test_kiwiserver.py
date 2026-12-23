@@ -17425,7 +17425,8 @@ class TestControl(StoreBase):
         c.kiwi = [sys.executable, "-c", "import re, sys; from kiwiserver import export as e; "
                   "open(%r, 'w').write(str(bool(e.PASSWORD.match(sys.stdin.readline().strip())))); "
                   "print('Accounts (Kanidm) on lychee: their account, 1 group'); print(%r)" % (got, json.dumps(said))]
-        with mock.patch.dict(os.environ, {"PYTHONPATH": os.path.join(ROOT, "lib")}):
+        # (who asks for it is asked again when its turn comes: ada is an admin here)
+        with mock.patch.dict(os.environ, {"PYTHONPATH": os.path.join(ROOT, "lib")}), mock.patch.object(c, "account_role", lambda n: "admin" if n == "ada" else ""):
             answer = c.export_person("dora", ["accounts@lychee", "signup@lychee"], user="account:ada")
             self.assertRegex(answer["password"], r"^([a-km-np-x2-9]{4}-){4}[a-km-np-x2-9]{4}$")
             for _ in range(1200):         # until its end is in the audit log (written a moment after its state)
@@ -17750,7 +17751,7 @@ class TestControl(StoreBase):
         self.assertEqual(sorted(n for n in os.listdir(folder) if not os.path.islink(os.path.join(folder, n))),
                          [".kiwi-state.json", "control", "federation.yaml.age", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         self.assertEqual(json.loads(util.read_text(os.path.join(folder, ".kiwi-state.json"))), {"applied": {"a": 1700000000}})
-        self.assertEqual(sorted(os.listdir(c.dir)), ["audit.jsonl", "data-shape", "restored.json", "salt"])
+        self.assertEqual(sorted(os.listdir(c.dir)), ["audit.jsonl", "controller-persons.json", "data-shape", "restored.json", "salt"])
         # nothing of it reaches the machines until a person publishes it (recovery audit, 9 Dec 2026)
         self.assertIsNotNone(c.restored())
         made = []
@@ -18784,6 +18785,7 @@ class WebBase(StoreBase):
         fake = [sys.executable, "-c", "import sys; print('ran', *sys.argv[1:])"]
         self.c = controlmod.Control(self.f.path, kiwi_cmd=fake, run_dir=os.path.join(self.tmp, "ram"))
         self.c.set_password(self.PW)
+        self.c._whose_copy()                                     # (as each time its store opens: nobody was asked yet)
         store.Store.for_fleet(self.f.path).lock()                # as on a node that just started
         self.server, port = serve_app(self, web.make_app(self.c), port=self.PORT, log_level="error")
         self.url = "http://127.0.0.1:%d" % port
@@ -19654,24 +19656,25 @@ class TestWeb(WebBase):
         client = {"client": "control-page-a", "secret": "s", "issuer": "https://id.a.kiwi/oauth2/openid/control-page-a"}
         got = {}
 
-        def finish(conf, cl, secret, code, verifier, back, ca, group):
-            got.update(code=code, back=back, group=group)
-            return "anna"
+        def signed_in(conf, cl, secret, code, verifier, back, ca):
+            got.update(code=code, back=back)
+            return "anna", {"admins", "games"}
         with mock.patch.object(self.c, "admin_client", lambda: client), \
                 mock.patch.object(self.c, "admin_back", lambda: "https://control.a.kiwi/login/back"), \
                 mock.patch.object(self.c, "play_conf", lambda issuer: {"authorization_endpoint": "https://id.a.kiwi/ui/oauth2"}), \
-                mock.patch.object(playmod, "verifier_of", lambda *a: "v"), mock.patch.object(playmod, "finish", finish):
+                mock.patch.object(playmod, "verifier_of", lambda *a: "v"), mock.patch.object(playmod, "signed_in", signed_in):
             mine, self.cookie = self.cookie, None
             self.assertIn('href="/login/account">Log in with account', self.ask("/login")[1])
             code, where = self.ask("/login/account")[:2]
             self.assertEqual(code, 303)
             self.assertTrue(where.startswith("https://id.a.kiwi/ui/oauth2?"))
             self.assertEqual(self.ask("/login/back?code=c&state=x")[:2], (303, "/"))
-            self.assertEqual(got, {"code": "c", "back": "https://control.a.kiwi/login/back", "group": "admins"})
+            self.assertEqual(got, {"code": "c", "back": "https://control.a.kiwi/login/back"})
             self.assertTrue(self.cookie and self.cookie != mine)               # (a session of anna's)
+            self.assertEqual(self.c.role_of("account:anna"), "admin")          # (by her groups, as the sign-in said them)
         self.assertEqual(self.c.audit_tail(1)[0]["user"], "account:anna")
         with mock.patch.object(self.c, "locked", lambda: True):
-            self.assertIsNone(self.c.login_person("anna"))         # (a closed store opens with the password only)
+            self.assertIsNone(self.c.login_person("anna", groups=["admins"]))         # (a closed store opens with the password only)
 
     def test_a_controller_gets_every_place_as_the_page_draws_it_and_runs_its_buttons(self):
         """Kiwi, 12 Dec 2026 (the owner: "it's nothing like the webui at all"): a place route asked with Accept:
@@ -25226,8 +25229,8 @@ class TestFirstRunPage(StoreBase):
         # at rest: the encrypted files only, as after a first run
         rest = self.disk_of(folder)
         # (and the note that the restored network waits to be published: a time, nothing secret)
-        self.assertEqual(sorted(rest), ["control/audit.jsonl", "control/data-shape", "control/restored.json", "control/salt",
-                                        "fleet.yaml.age", "secrets.age", "secrets.recipients"])
+        self.assertEqual(sorted(rest), ["control/audit.jsonl", "control/controller-persons.json", "control/data-shape", "control/restored.json", "control/salt", "fleet.yaml.age",
+                                        "secrets.age", "secrets.recipients"])
         for name, blob in rest.items():
             for plain in (b"203.0.113.7", b"AGE-SECRET-KEY", recovery.lower().encode(), new.encode(), self.PW.encode()):
                 self.assertNotIn(plain, blob, name)

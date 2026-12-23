@@ -697,7 +697,7 @@ class TestItWaits(Two):
     def test_no_timer_starts_anything_before_it_is_confirmed(self):
         self.assertEqual(sorted(set(self.round(self.c, "quince may be the control node"))), ["refresh_status", "tell"])
         did = self.round(self.c, "")        # the same round once it is sure: they all run
-        self.assertTrue({"rotation_tick", "offboarding", "admins_tick", "copy_tick", "sweep_soon", "refresh_status"} <= set(did), did)
+        self.assertTrue({"rotation_tick", "offboarding", "roles_tick", "copy_tick", "sweep_soon", "refresh_status"} <= set(did), did)
 
 
 class TestAnOffboarding(Two):

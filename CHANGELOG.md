@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Keys of the secret store:** when both sides changed who opens it, a sync makes the two lists one, key by key. It asks only when both gave one name another key. `control push` and `control pull` over SSH keep what another controller pushed in between.
+- **`kiwi-server secrets remove`** no longer removes the recovery key, nor the network password's key while there is a control node.
+- **Linked networks, a rotated CA:** the control nodes of two linked networks tell each other over the link: the new CA, and the certificates each signed for the other's machines. Finishing the rotation waits for them; *Skip* leaves one out. No new link file.
+- **A master in RAM says how old its OS image is:** its page, Kiwi Server and `status` name the image and its age, and warn when a newer one has been out for two weeks. Compliance counts OS updates that wait that long.
+
 ## 2.417.0 — Logins by person, a rotation that loses nothing, desktops that look after themselves
 
 - **SSH logins by person.** The audit log records who logged in to a machine by SSH and which programs they ran there with `sudo`. Every new network gets an SSH CA at its first run. kiwi-server logs in with a one-day certificate that names the controller, and `kiwi-server ssh <network> <machine>` opens a shell named the same way. The control node's own logins are left out.

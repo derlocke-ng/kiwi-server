@@ -1,0 +1,30 @@
+#!/usr/bin/bash
+# {{ hostname }}'s Immich: what a person of the network's accounts may do here (docs/modules.md, "When a person leaves").
+#   immich.sh end ID…       sessions, API keys and a password of its own gone; its public links stay (told as "open")
+#   immich.sh begin ID…     nothing: Immich has no switch for a user, the accounts let them sign in again
+#   immich.sh noadmin ID…   no admin any more, open sessions too
+# Never by the user's status or deletedAt: Immich deletes such a user's photos after some days.
+set -euo pipefail
+[[ $({{ runtime }} container inspect -f '{{ '{{.State.Running}}' }}' {{ container_prefix }}-immich-db 2>/dev/null) == true ]] || { echo "Immich does not run" >&2; exit 75; }
+op=$1; shift
+case $op in
+end) sql=$(cat <<'SQL'
+with s as (delete from session where "userId" in (select id from who) returning "userId"),
+     k as (delete from api_key where "userId" in (select id from who) returning "userId"),
+     p as (update "user" set password = '' where id in (select id from who) and password <> '' returning id as "userId")
+select distinct 'changed ' || who.oid from who join (table s union table k union table p) x on x."userId" = who.id;
+select 'open ' || who.oid || ' links ' || count(*) from who join shared_link l on l."userId" = who.id
+where l."expiresAt" is null or l."expiresAt" > now() group by who.oid;
+SQL
+) ;;
+begin) sql= ;;
+noadmin) sql="update \"user\" set \"isAdmin\" = false where \"isAdmin\" and id in (select id from who) returning 'changed ' || \"oauthId\";" ;;
+*) exit 2 ;;
+esac
+{{ runtime }} exec -i {{ container_prefix }}-immich-db psql -U immich -d immich -v ON_ERROR_STOP=1 -qAt -v ids="$*" <<SQL
+begin;
+create temp table who on commit drop as select id, "oauthId" as oid from "user" where "oauthId" <> '' and "oauthId" = any(string_to_array(:'ids', ' '));
+$sql
+commit;
+select 'done';
+SQL

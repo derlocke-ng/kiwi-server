@@ -4,7 +4,7 @@ module:
   name: git
   title: Git (Forgejo)
   summary: "A home for your code, like GitHub"
-  version: 1.2.0
+  version: 1.3.0
   description: "Forgejo, git hosting with a web page, behind the reverse proxy at git.<hostname>; git over SSH on a port of its own"
   category: productivity
   node_types: [node]
@@ -26,11 +26,16 @@ firewall:
 templates:
   compose: docker-compose.yml.j2
   start: start.sh.j2
+  people: people.sh.j2
 
 outputs:
   start: { path: "{{ container_prefix }}-git/start.sh", mode: 0755 }
+  # ends a person's access here, and an admin's rights (kiwi-server accounts)
+  people: { path: "kiwi/people/git.sh", mode: 0700, when: any_accounts }
 
 derived:
+  # who signs people in here beside Forgejo itself: the accounts app, the public accounts, or both
+  any_accounts: "{{ accounts_client or public_accounts_client }}"
   git_host: "{{ git_hostname or 'git.' ~ hostname }}"
   admin_address: "{{ admin_email or 'admin@' ~ hostname }}"
 

@@ -408,23 +408,22 @@ def note_given(fleet, ms, hosts):
 
 
 def set_aside(fleet, ms, host):
-    """A machine leaves the network: its databases' passwords and its data disks' keys, the ones it has now and the ones noted
-    before, under removed/ with the date. How many."""
+    """A machine leaves the network: its databases' passwords, its data disks' keys and its onion services' keys, the ones it
+    has now and the ones noted before, under removed/ with the date. How many."""
     if not fleet.has_seed() and not fleet.pins():
         return 0
-    own = host.hostname + "/"
+    own = (host.hostname + "/", "onion/%s/" % host.name)        # (its onion services' addresses and client keys: by its name)
+    of = lambda pins, mark="": [k for k in pins if k.startswith(tuple(mark + o for o in own))]     # noqa: E731
     have = {k: v for k, v in (_kept_of(fleet, ms, [host]) if fleet.has_seed() else {}).items() if k.startswith(own)}
 
     def aside(pins):
-        for k in [k for k in pins if k.startswith(GIVEN + own)]:
+        for k in of(pins, GIVEN):
             have.setdefault(k[len(GIVEN):], pins.pop(k))
-        for k in [k for k in pins if k.startswith(own)]:
+        for k in of(pins) + of(pins, TRIED):
             have[k] = pins.pop(k)
-        for k in [k for k in pins if k.startswith(TRIED + own)]:
-            have[k] = pins.pop(k)
-        for k in [k for k in pins if k.startswith(THEIRS + own)]:
+        for k in of(pins, THEIRS):
             del pins[k]
-        for k in [k for k in pins if k.startswith(config.MOVED + own)]:
+        for k in of(pins, config.MOVED):
             have.setdefault(k[len(config.MOVED):], pins.pop(k))
         for k, v in have.items():
             config.pin_aside(pins, k, v)

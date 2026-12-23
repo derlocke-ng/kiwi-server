@@ -188,34 +188,52 @@ def tmp_name(path):
     return "%s.%d-%d.tmp" % (path, os.getpid(), threading.get_ident())
 
 
-def being_written(name):
-    """Is `name` a tmp_name (kiwimodules' too)? It is gone a moment later, or a crash left it: nobody's file, and who walks a folder
-    that others write into passes it by."""
-    return re.search(r"\.\d+-\d+\.tmp$", name) is not None
+NEXT = re.compile(r"\.\d+-\d{9,}\.tmp$")          # tmp_name's: a process and a thread (its number is an address)
 
 
 def names(folder):
-    """The names in `folder` while others put files in their place there (write_text: a next file, renamed). One look can miss such a
-    file: its new entry lands where the look has been already (23 Dec 2026: one look in ten on a disk that is written all the time,
-    none in RAM). So it looks until three looks in a row say nothing new, and takes a next file's own name too."""
-    seen, same = set(), 0
-    while same < 3:
-        now = {re.sub(r"\.\d+-\d+\.tmp$", "", n) for n in os.listdir(folder)}
+    """The names in `folder` while others put files in their place there (write_text: a next file, renamed): without the next files,
+    also one that a crash left. One look can miss a file that is replaced: its new entry lands where the look has been already
+    (23 Dec 2026: one look in ten on a disk that is written without a pause, none in RAM). So it looks until three looks in a row
+    say nothing new. A name that was there and is gone stays in the list: whoever reads it finds out (whole)."""
+    own, seen, same = set(), set(), 0
+    for _ in range(1000):
+        look = os.listdir(folder)
+        now = {NEXT.sub("", n) for n in look}
+        own |= {n for n in look if not NEXT.search(n)}
         same = same + 1 if now <= seen else 1
         seen |= now
-    return sorted(n for n in seen if os.path.lexists(os.path.join(folder, n)))
+        if same == 3:
+            break
+    return sorted(n for n in seen if n in own or os.path.lexists(os.path.join(folder, n)))
 
 
 def walk(root):
-    """os.walk(root) with names(): without the writers' next files, and with every other one."""
-    if not os.path.isdir(root):
-        return
+    """os.walk(root) with names(). A folder that goes away on the way is an error, not an empty one."""
     here = names(root)
     dirs = [n for n in here if os.path.isdir(os.path.join(root, n))]
     yield root, dirs, [n for n in here if n not in dirs]
     for d in dirs:
         if not os.path.islink(os.path.join(root, d)):
             yield from walk(os.path.join(root, d))
+
+
+def whole(root, read):
+    """read(root), a folder that others write into, with every file of it: when one goes away on the way (another writer renamed or
+    removed it), all is read once more. After five times, or when the folder itself is gone: FileNotFoundError, never a part."""
+    import time
+    for left in (4, 3, 2, 1, 0):
+        try:
+            was = os.stat(root)
+            got = read(root)
+            now = os.stat(root)
+            if (was.st_dev, was.st_ino) != (now.st_dev, now.st_ino):
+                raise FileNotFoundError("%s was put in another place while it was read" % root)
+            return got
+        except (FileNotFoundError, NotADirectoryError):
+            if not left:
+                raise
+        time.sleep(0.05)
 
 
 def settle(tmp, path):

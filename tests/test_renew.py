@@ -437,6 +437,10 @@ class TestWhatIsShown(unittest.TestCase):
         self.assertIn("did not answer within 15 minutes", p["text"])
         new, problems, notes = self.rows(was, quiet=["image-failed"])
         self.assertEqual((new, problems, [n.title for n in notes]), (False, [], ["OS update failed"]))
+        # it has just started and not asked yet (the drill, 23 Dec 2026); on the newest image by hand, it is no news any more
+        for image, said in ((dict(self.IMAGE, newer="", waits=0), True), (dict(self.IMAGE, version=NEW, newer="", waits=0), False)):
+            problems = []
+            self.assertEqual((renew.told(image, was, problems, [], (), True), len(problems)), (said, int(said)))
         # a release after that one: it is news again, no failure
         self.assertEqual(self.rows(dict(was, version="45.20261125.3.0"))[1][0]["key"], "image-waits")
 

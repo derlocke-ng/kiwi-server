@@ -101,7 +101,8 @@ def alone(fleet, name):
 def told(image, was, problems, notes, quiet, can):
     """A machine's rows about its OS image, with what only the network knows (`problems` and `notes` in place): `was`: the
     last image that did not work there (failed()), `can`: Update can bring it one. True when that is a new problem."""
-    if was and was.get("version") == image.get("newer"):
+    # (just started it has not asked yet whether a newer one is out: what the network remembers says it at once)
+    if was and (was.get("version") == image.get("newer") or not image.get("newer") and osimage.newer(was.get("version"), image["version"])):
         problems[:] = [p for p in problems if p["key"] != "image-waits"]
         notes[:] = [n for n in notes if getattr(n, "title", "") != "Update pending"]
         p = facts.problem("warn", "OS image %s did not work there (%s): it runs %s again" % (was["version"], was.get("why") or "?", image["version"]),

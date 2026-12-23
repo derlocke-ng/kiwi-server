@@ -27761,7 +27761,8 @@ class TestFirstRunPage(StoreBase):
         self.assertIn('<span class="dot "></span>%s will keep data, and no other machine is set to back it up' % self.node(), body)
         self.assertIn("Give it the backup app and a backup server before the first apply.", body)
         self.assertNotIn("and has no backup", body)
-        self.assertIn("Only the control node opens the secret store, besides the recovery key", body)
+        self.assertIn("One key opens the secret store besides the recovery key", body)
+        self.assertIn("It is opened by the control node.", body)
         self.assertIn('<span class="dot "></span>Recovery key unverified', body)     # grey: cannot tell
         node, master = self.node(), next(n for n, h in self.data()["hosts"].items() if h["role"] == "master")
         for link in ("/backups/network.tar", "/devices", "/controllers"):

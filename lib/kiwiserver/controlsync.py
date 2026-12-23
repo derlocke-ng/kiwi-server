@@ -2151,8 +2151,9 @@ def _from_folder(fleet_dir, st, folder, key=None, keep=None):
     if not right or max(right) != max(keys):
         if not keep:
             raise util.NamedError("changed-both-sides", "changed on both sides since the last sync: who can open the secret store. The "
-                                  "folder was saved by a controller that does not know it yet. Which counts for that? kiwi-server control "
-                                  "push --keep here puts this controller's network data there, --keep there takes the folder's into it")
+                                  "folder was saved by a controller that does not know it yet, or by one that was removed. Which counts for "
+                                  "that? kiwi-server control push --keep here puts this controller's network data there, --keep there takes "
+                                  "the folder's into it")
         if keep == "here":
             return {}, there, [x for x in before if x in knows]
     _note_folder(fleet_dir, _with(knows, *before, there))
@@ -2178,7 +2179,10 @@ def _push_dir(fleet_dir, fleet_name, folder, force=False, keep=None, key=None):
     _here, then = _stamp(fleet_dir, FOLDER_STAMP)
     if force:
         manifest, got, there = _folder_now(fleet_dir, folder, force)
-        before = [x for x in _before(manifest) if x in _folder_known(fleet_dir)]
+        knows = _folder_known(fleet_dir) + [then]
+        before = [x for x in _before(manifest) if x in knows]
+        if there not in knows and not _signed_with(_signing_keys(fleet_dir, st, key)[0], manifest):
+            got = {}            # (nobody of the network saved it: it does not become one of the folder's revisions)
     else:
         got, there, before = _from_folder(fleet_dir, st, folder, key, keep)
     if got and there != then and not force:       # another computer saved there: the two become one here

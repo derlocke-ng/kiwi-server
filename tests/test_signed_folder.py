@@ -121,9 +121,18 @@ class TestSigned(Case):
                     self.assertEqual((rc, REFUSED in out), (1, True), out)
                 self.assertEqual(util.read_text(self.laptop), at_laptop)
                 self.assertNotIn("extra", dict(self.st.ways()))
-        # this controller's counts, and the laptop takes it
+        # this controller's counts, and the laptop takes it; what was there before counts as little as it did, for both
+        self.put(right)
+        another_name()
+        was = self.older("was")
         self.ok(self.here("push", "--force"))
         self.ok(self.laptop_does("pull"))
+        now = self.older("now")
+        self.put(was)
+        for rc, out in ((lambda got: (got[0], got[2]))(self.here("pull")), self.laptop_does("pull")):
+            self.assertEqual((rc, REFUSED in out), (1, True), out)
+        self.put(now)
+        self.ok(self.here("pull"))
         self.assertEqual(util.read_text(os.path.join(os.path.dirname(self.laptop), "secrets", "own.conf")), "another_history")
         self.assertEqual(self.listed(), ["desktop", "laptop", "recovery"])
 

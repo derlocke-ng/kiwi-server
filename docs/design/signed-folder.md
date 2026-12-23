@@ -25,8 +25,8 @@ list of keys included. With a control node nothing changes: it knows each contro
 |---|---|
 | has a revision this controller took, saved, or read in a signed manifest (`control/folder-revisions`) | taken, or merged as an older copy that was put back |
 | is signed with the newest key here | taken or merged |
-| is signed with an older key only: saved by a controller that does not know yet who left | a person says which side counts, as for any setting both sides changed. *This one's*: the folder gets this controller's data, and the other controller brings its changes with its next sync |
-| has none of these signatures | refused, nothing is taken. **Sync** the controller that saved it last, or `control push --force` puts this one's there |
+| is signed with an older key only: saved by a controller that does not know yet who left, or by the one who left | a person says which side counts, as for any setting both sides changed. *This one's*: the folder gets this controller's data, and the other controller brings its changes with its next sync |
+| has none of these signatures | refused, nothing is taken. **Sync** the controller that saved it last, or `control push --force` puts this one's there. What was there does not become one of the folder's revisions |
 
 - **The first time.** A computer that joins has nothing to check with. It takes what its key opens when the signature fits the
   key in that same store: all of it was saved by one who has the store.

@@ -910,8 +910,8 @@ In Accounts, at the person: ⋮, **Disable…**; **Enable** undoes it. `kiwi-ser
 disable NAME` does the same. Delete, SCIM and an offboarding end the access in the same way. No
 step here deletes data.
 
-An app keeps sessions, API tokens and SSH keys of its own, which go on without the account. So
-Kiwi ends them in each app, by the account's id:
+An app keeps sessions, API tokens and SSH keys of its own. Kiwi ends them in each app, by the
+account's id:
 
 | App | What ends | After Enable |
 |---|---|---|

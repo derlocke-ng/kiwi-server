@@ -5981,7 +5981,7 @@ def cmd_apply(args):
             if master:
                 # the sites that do not answer through it before its apply (a machine that is off) do
                 # not stop the apply after it: asked once now, without waiting (28 Nov 2026, lemonaide off)
-                every = carefulmod.network_names(r)
+                every = carefulmod.names_through(r, fleet, h)
                 silent = carefulmod.silent(h, remote.reach(h), every)
             one(h, "")
             if h.name in failed:

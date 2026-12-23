@@ -105,7 +105,7 @@ class Desktop:
 
     def installed(self, script, cut=0):
         """The install script an enrolment code gives, up to where it wrote its keys: what comes after are the agent's own files."""
-        part = script[:script.index("cat > /etc/kiwi-client/conf")].replace("/etc/kiwi-client", self.t + "/agent")
+        part = script[:script.index('if [ -n "$key" ] || ! grep')].replace("/etc/kiwi-client", self.t + "/agent")
         self.test.assertRegex(part, r"\nkey='[0-9a-f]{64} [A-Za-z0-9]{32}'\n")
         part = part[part.index("key='"):]
         self.w("cut/at", str(cut) if cut else "")
@@ -234,7 +234,7 @@ class TestDesktop(StoreBase):
         self.assertEqual((self.desk.keys(), self.desk.read("state/disk.key")), ([want], want), when)
         self.assertEqual(self.c.desk_luks(NAME), (want, True), when)
         self.assertEqual(self.c.rotation()["seed_desktops"], [], when)
-        self.assertEqual([k for k in fleet.pins() if NAME in k and not k.startswith((".luks/", ".again/", ".signing-key/", "removed/") + ((".enrol/",) if code else ()))], [], when)
+        self.assertEqual([k for k in fleet.pins() if NAME in k and not k.startswith((".luks/", ".again/", ".signing-key/", "removed/", ".had-disk/") + ((".enrol/",) if code else ()))], [], when)
         self.assertEqual(self.desk.read("state/disk.old"), "", when)
 
     # ---- a desktop that is on ----------------------------------------------------------------------------------
@@ -259,7 +259,7 @@ class TestDesktop(StoreBase):
         logged = self.desk.read("logged")
         self.assertIn("its disk has its new LUKS password", logged)
         self.assertNotIn(self.desk.read("agent/key"), logged)
-        self.assertEqual([v for k, v in self.fleet_now().pins().items() if k.startswith("removed/")], [password])     # set aside, not gone
+        self.assertEqual([v for k, v in self.fleet_now().pins().items() if k.startswith("removed/") and "/client-disk/" in k], [password])     # set aside, not gone
 
     def asks(self, pem, what="report", answers=None, body=b"os Test\n"):
         """(status, text) of a request signed with this private key (a path)."""

@@ -88,6 +88,9 @@ If a phone, a computer or a machine is lost or stolen, remove it first and then 
 If you told somebody a machine's or a desktop's LUKS password, so that they could type it at the machine, give it a new one afterwards:
 its ⋮ menu, **New LUKS password…**. It goes on running.
 
+A machine's LUKS password can be one of your own, 12 characters or more: type it there. Leave the fields empty and one is generated. For a
+machine that is not installed yet the entry is **LUKS password…**, and its first apply puts yours on the disk.
+
 ## If you run it for a company
 
 [For companies](companies.md) says what the GDPR, NIS2, DIN SPEC 27076 and others ask for, what your network already covers, and which papers it

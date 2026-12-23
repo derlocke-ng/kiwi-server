@@ -2046,6 +2046,9 @@ def cmd_list(args):
                      "opens": disk_opens(fleet, h), "unlock_ssh": unlock.takes_password(h),
                      # a LUKS password of it is in the network's secrets (yes or no, never the password): its Show button
                      "luks_kept": unlock._way(h) not in ("not encrypted", "in RAM") and bool(luks.shown_key(h)),
+                     # its disk is encrypted, whatever is kept of it: a LUKS password of a person's own can be set for it, and
+                     # one is waiting for the disk (yes or no, never the password)
+                     "luks_disk": unlock._way(h) not in ("not encrypted", "in RAM"), "luks_waits": bool(luks.chosen(h)),
                      "over_vpn": joinmod.wanted(h),         # installed over the VPN: it comes by itself, no address to look up
                      "vpn_ip": mesh_ip,
                      # the control page's address, on the machine that runs it
@@ -9400,6 +9403,19 @@ def cmd_rotate(args):
         desks = clientagent.names(fleet)
         names = [n for n in args.hosts if n not in fleet.hosts and n in desks]
         hosts = fleet.select([n for n in args.hosts if n not in names]) if len(names) < len(args.hosts) else []
+        if args.own:            # a password of the person's own, on the input: into the store, and from there to the disk
+            if len(hosts) != 1 or names:
+                raise KiwiError("--own is for one machine: a LUKS password of your own is typed for each")
+            if unlock._way(hosts[0]) in ("not encrypted", "in RAM"):
+                raise KiwiError("%s has no encrypted disk" % hosts[0].name)
+            luks.choose(hosts[0], getpass.getpass("Its new LUKS password: ") if sys.stdin.isatty() else sys.stdin.readline())
+            st = store.Store.for_fleet(fleet.path)
+            if st.exists():
+                st.sync()
+            if not luks.current_key(hosts[0]) or luks.at_first_boot(hosts[0]):
+                share(args.fleet, "push")
+                util.say("%s: its first apply gives its disk %s" % (hosts[0].name, "this LUKS password" if luks.chosen(hosts[0]) else "a generated LUKS password"))
+                return
         if forward_to_control(fleet, "rotate-luks", [h.name for h in hosts] + names, ""):
             return
         for n in names:         # a desktop: the next one is made here, its agent gives it to its disk (agent 27)
@@ -13102,6 +13118,7 @@ def build_parser():
     s.add_argument("--skip", "--waive", dest="waive", action="append", metavar="MACHINE",
                    help="skip this machine (retired, or about to be reinstalled); --waive is its old name")
     s.add_argument("--why", help="a note for the audit log, e.g. laptop lost")
+    s.add_argument("--own", action="store_true", help="luks: a LUKS password of your own, typed or on the input; without, one is generated")
     s.add_argument("--anew", metavar="MACHINES", help="luks: on these (a,b), a new LUKS password that waits from a run cut "
                                                       "off is finished, then replaced by another (offboarding)")
     s.add_argument("--again", action="store_true", help="seed: no new seed; the secrets that kept their value at the last one "

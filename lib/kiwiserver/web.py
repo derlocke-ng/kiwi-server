@@ -3427,6 +3427,7 @@ def make_app(control: Control):
                         "here": bool(h.get("here")), "lost": bool(h.get("lost")), "moving": h["name"] in moving, "adopts": machtable.not_adopted(h) and h.get("phase") != "invalid",
                         "again": h["name"] in again and h.get("phase") in ("enroll", "build", "install"), "wol": bool(h.get("wol")),
                         "opens": h.get("opens") or "", "unlock_ssh": bool(h.get("unlock_ssh")), "luks_kept": bool(h.get("luks_kept")),
+                        "luks_disk": bool(h.get("luks_disk")), "luks_waits": bool(h.get("luks_waits")),
                         "over_vpn": bool(h.get("over_vpn")) and h.get("role") != "master", "control_url": h.get("control_url") or "",
                         "locked": bool((s or {}).get("locked")), "stage": (s or {}).get("stage") or "",
                         "waiting": h["name"] in waits,
@@ -5753,6 +5754,34 @@ def make_app(control: Control):
             jid = keep_ready(name, part, to, u)
         except KiwiError as e:
             return went(request, "/hosts/%s/move?part=%s&to=%s" % (name, urllib.parse.quote(part), urllib.parse.quote(to)), error=e)
+        return RedirectResponse("/jobs/" + jid, status_code=303)
+
+    @app.get("/hosts/{name}/luks-new")
+    def luks_new_page(request: Request, name: str):
+        """New LUKS password for a machine's disk (kiwiserver.ui.luks_new_place): a place, for the page and Kiwi."""
+        if not user(request):
+            return login_page()
+        m = next((x for x in page_net()[0]["machines"] if x["name"] == name), None) if HOST.fullmatch(name) else None
+        if m is None or not m.get("luks_disk"):
+            return RedirectResponse("/hosts/" + name if m else "/machines", status_code=303)
+        return shared_place(request, "/machines", uimod.luks_new_place(m))
+
+    @app.post("/hosts/{name}/luks-new")
+    def luks_new_do(request: Request, name: str, new: str = Form(""), again: str = Form(""), csrf: str = Form("")):
+        """New LUKS password: the one typed, or a generated one where nothing is typed (Control.luks_new)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        here = "/hosts/%s/luks-new" % name
+        if new.strip() != again.strip():
+            return went(request, here, error="The two passwords are not the same.")
+        try:
+            jid = control.luks_new(name, new, u, address(request))
+        except KiwiError as e:
+            return went(request, here, error=e, status=404 if util.named(e, "no-such-machine") else 400)
+        if not jid:
+            return went(request, "/hosts/" + name, say="Saved: its first apply gives it to the disk." if new.strip() else
+                        "None of your own: its first apply gives it a generated one.")
         return RedirectResponse("/jobs/" + jid, status_code=303)
 
     @app.post("/hosts/{name}/netboot")
@@ -8881,7 +8910,7 @@ def make_app(control: Control):
             if not m.get("role"):
                 continue                    # a look at a machine the fleet file no longer names
             listed = {k: m.get(k) for k in ("role", "standby_of", "hostname", "modules", "phase", "site", "reported", "vpn_ip", "applied",
-                                            "wol", "engine", "luks_kept", "opens", "provider", "ai", "offsite")}
+                                            "wol", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "provider", "ai", "offsite")}
             listed["netboot"] = reinstalls.get(m["name"])
             x = uimod.machine(m["name"], listed, said.get(m["name"]), changed=changed, last_seen=m.get("seen") or 0, locked=locked)
             x["firmware"], x["page"], x["waiting"], x["moving"] = m.get("firmware"), m, bool(m.get("waiting")), m.get("moving")
@@ -8969,6 +8998,8 @@ def make_app(control: Control):
             if verb == "rotate":            # Rotate keys' steps (kiwiserver.ui.rotate_job): /run as the page's buttons
                 j = uimod.rotate_job(rest)
                 return {"post": "/run", "fields": j["fields"]} if j else None
+            if verb == "luks-new-save":
+                return {"post": "/hosts/%s/luks-new" % host}
             if verb == "machine":
                 key = rest.split(":")[0]
                 if key in ("rebuild", "remove"):
@@ -8979,8 +9010,8 @@ def make_app(control: Control):
                     return {"href": "/hosts/%s/server" % host}
                 if key == "luks":           # shown on its page once, in the audit log
                     return {"href": "/hosts/%s?show=luks" % host}
-                if key == "luks-new":
-                    return dict(run("rotate-luks"), confirm=uimod.luks_new_ask(host))
+                if key == "luks-new":       # one of a person's own, or a generated one: a form, so a page of its own
+                    return {"href": "/hosts/%s/luks-new" % host}
                 if key == "netboot":        # (the model's question, with its switch: restart=1)
                     return {"post": "/hosts/%s/netboot" % host}
                 if key == "media":          # Kiwi Server's submenus: a place of their own each, with their entries

@@ -25364,8 +25364,8 @@ class TestFirstRunPage(StoreBase):
         for wrong, sent, reason in ((dict(form, code="0000-0000"), copy, "code"), (form, {}, "copy"), (dict(form, again="another, long too"), copy, "password"),
                                     (dict(form, recovery=store.keygen(pq)[0]), copy, "copy-key-wrong"), (form, unsigned, "unsigned-copy"),
                                     (dict(form, controller_name="pixel"), copy, "controller-name"),           # another phone has it
-                                    (dict(form, controller_name="recovery"), copy, "controller"), (dict(form, controller_key="x"), copy, "controller"),
-                                    (dict(form, controller_name="", controller_key=""), copy, "controller"),
+                                    (dict(form, controller_name="recovery"), copy, "controller-refused"), (dict(form, controller_key="x"), copy, "controller-refused"),
+                                    (dict(form, controller_name="", controller_key=""), copy, "controller-refused"),
                                     *([(dict(form, controller_key=other), copy, "controller-key")] if other else [])):
             status, body, cookie = self.send("/api/setup/restore", wrong, sent)
             got = json.loads(body)

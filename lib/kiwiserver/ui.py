@@ -50,7 +50,7 @@ import re
 import time
 import urllib.parse
 
-from . import addflow, addone, areas, bootopen, facts, health, machtable, may, scim, timeline, util
+from . import addflow, addone, areas, bootopen, facts, health, luks as luksmod, machtable, may, scim, timeline, util
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
@@ -221,6 +221,7 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "opened": said.get("opened") if isinstance(said.get("opened"), dict) else None,       # (the control node's: opened_row)
             "firmware": None, "last_seen": last_seen or 0, "wol": bool(listed.get("wol")),
             "luks_kept": bool(listed.get("luks_kept")),           # its LUKS password is on record: Show, logged
+            "luks_disk": bool(listed.get("luks_disk")), "luks_waits": bool(listed.get("luks_waits")),    # New LUKS password…
             "opens": listed.get("opens") or "",                   # how its disk opens at boot (cli.disk_opens)
             "provider": listed.get("provider") or "",             # its hosting provider (vps.provider): Restart at provider
             # its reinstall over the network (GET /api/machines/NAME/netboot, `netboot --porcelain`): None when not asked
@@ -672,9 +673,11 @@ def as_line(bits, most=TEXT_LIMITS["line"]):
 
 def machine_menu(m):
     """The entries of areas.MACHINE_MENU this machine has: an app's side and the page's offer the same ones."""
-    return [e for e in areas.MACHINE_MENU
+    return [("luks-new", "LUKS password…", "Your own, or a generated one", e[3]) if m["new"] and e[0] == "luks-new" else e
+            for e in areas.MACHINE_MENU
             if (e[0] != "mtu" or m["role"] == "node") and (e[0] not in ("vps-restart", "vps-server") or m.get("provider"))
-            and (e[0] not in ("luks", "luks-new") or m.get("luks_kept"))
+            and (e[0] != "luks" or m.get("luks_kept"))
+            and (e[0] != "luks-new" or m.get("luks_kept") or m["new"] and m.get("luks_disk"))
             and not (m["new"] and e[0] in areas.MACHINE_MENU_INSTALLED)]
 
 
@@ -2248,10 +2251,31 @@ ORDER_STATES = {"ok": "done", "failed": "failed", "gone": "not taken", "waiting"
 DESK_EXIT_INFO = ("Full tunnel: everything of it goes through the VPN, through the master its group uses as exit (the first "
                   "master, unless the group names another), and through the other while that one is unreachable. Its "
                   "machine agent moves it.")
-def luks_new_ask(name):
-    """What New LUKS password asks first, on the page and in Kiwi Server."""
-    return ("Give %s a new LUKS password? The old one opens its disk no longer. It goes on running, and its Tang servers go on "
-            "unlocking it." % name)
+LUKS_NEW_INFO = "The old one opens its disk no longer. It goes on running, and its Tang servers go on unlocking it."
+LUKS_FIRST_INFO = "Its first apply gives it to the disk. Until then the one-time password of its install media opens it."
+LUKS_KEYS_INFO = "Typed at its boot screen, whose keyboard may be a US one: y, z and symbols can be elsewhere there."
+LUKS_WAITS = "One of your own is set: its disk gets it at its next apply."
+
+
+def luks_new_fields():
+    """New LUKS password's two fields, on the page, in Kiwi Server and in Kiwi: empty, and one is generated."""
+    return [{"kind": "password", "name": "new", "label": "LUKS password", "hint": "empty: generated", "minlength": luksmod.OWN_LENGTH,
+             "autocomplete": "new-password"},
+            {"kind": "password", "name": "again", "label": "LUKS password again", "minlength": luksmod.OWN_LENGTH,
+             "autocomplete": "new-password"}]
+
+
+def luks_new_place(m):
+    """New LUKS password for a machine's disk: one of a person's own, or a generated one (the owner, 23 Dec 2026). A machine
+    that is not set up yet gets its own one at its first apply."""
+    name, first = m["name"], bool(m.get("new"))
+    title = "LUKS password" if first else "New LUKS password"
+    parts = [{"kind": "form", "title": "", "do": "luks-new-save:" + name, "key": "luks-new", "info": LUKS_FIRST_INFO if first else LUKS_NEW_INFO,
+              "submit": button("Save" if first else "New LUKS password", "luks-new-save:" + name, "suggested"), "fields": luks_new_fields()},
+             {"kind": "note", "text": LUKS_KEYS_INFO, "links": []}]
+    if m.get("luks_waits"):
+        parts.insert(0, {"kind": "note", "text": LUKS_WAITS, "links": []})
+    return {"key": "luks-new", "title": title, "sub": name, "back": {"to": "/hosts/" + name, "label": name}, "parts": parts}
 
 
 MACHINE_LUKS_INFO = ("What opens its disk when nothing else can: typed at its screen, or sent by Unlock disk. "

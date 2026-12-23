@@ -38,6 +38,7 @@ WORDS = (
     (r"secrets kept in the store", "Secrets stored", "{name}"),
     (r"logins shown", "Logins shown", "{host}"),
     (r"LUKS password shown", "LUKS password shown", "{host}"),
+    (r"own LUKS password set", "Own LUKS password set", "{host}"),
     (r"rescue password shown", "Rescue password shown", "{host}"),
     (r"(.+) shown, secrets masked", "{0} shown", "{host}, secrets masked"),
     (r"watch token made", "Watch token made", ""), (r"watch token withdrawn", "Watch token withdrawn", ""),

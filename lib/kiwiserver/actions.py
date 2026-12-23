@@ -221,7 +221,7 @@ ACTIONS = {
         "wireguard": ("<master>", "a master's WireGuard key: announced, then --switch, then --finish",
                       "--switch --finish --back --cancel --why --tell"),
         "vpn-key": ("<master>", "the same as wireguard", "--switch --finish --back --cancel --why --tell"),
-        "luks": ("<machine...>", "a new LUKS password for its disk, the old one out", "--anew"),
+        "luks": ("<machine...>", "a new LUKS password for its disk, the old one out", "--own --anew"),
     },
     "power": {
         "off": ("", "power it off (without --yes: only say what that means)", "--yes --dry-run --ssh --porcelain"),

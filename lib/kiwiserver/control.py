@@ -1093,7 +1093,7 @@ class Control:
         if any(k == key for _n, k in known):
             return
         for why in first_controller_problems((name, key), st.pq()).values():
-            raise util.NamedError("controller-key" if storemod.is_public(key) and storemod.is_pq(key) != st.pq() else "controller", why)
+            raise util.NamedError("controller-key" if storemod.is_public(key) and storemod.is_pq(key) != st.pq() else "controller-refused", why)
         if name in {n for n, _k in known} | set(((restored._whose() or {}).get("controllers") or {})):
             raise util.NamedError("controller-name", "the network has a controller named %s already: take another name" % name)
         st.add(name, key)
@@ -6767,6 +6767,30 @@ class Control:
         if h is None or unlock._way(h) in ("not encrypted", "in RAM"):
             return None
         return luks.shown_key(h) or None
+
+    def luks_new(self, name, password, user="admin", address="?"):
+        """New LUKS password for a machine's disk: a person's own (`password`), or "" for a generated one. The own one goes into
+        the secret store first (luks.choose); the job gives it to the disk. The job's id, or None for a machine that is not
+        set up yet: its first apply gives it."""
+        from . import config, luks, unlock
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        with self.lock:
+            h = config.Fleet.load(self.fleet_path).hosts.get(name)
+            if h is None:
+                raise util.NamedError("no-such-machine", "no such machine: %s" % name)
+            if unlock._way(h) in ("not encrypted", "in RAM"):
+                raise KiwiError("%s has no encrypted disk" % name)
+            had = bool(luks.chosen(h))
+            luks.choose(h, password)
+            if had or luks.chosen(h):
+                self.store.sync()
+            chosen, fresh = bool(luks.chosen(h)), not luks.current_key(h) or luks.at_first_boot(h)
+        if chosen:
+            self.audit(user, "own LUKS password set", hosts=[name], address=address)
+        if fresh:
+            return None
+        return self.start("rotate-luks", [name], user=user)
 
     def desk_password(self, name):
         """A desktop's LUKS password, when the network keeps it: the one that opens its disk as far as the network knows

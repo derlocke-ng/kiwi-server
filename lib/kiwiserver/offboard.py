@@ -399,7 +399,7 @@ class Offboarding:
             for s in rec["steps"]:
                 if s["key"] == "luks":
                     s["anew"] = [h for h in s.get("hosts") or []
-                                 if os.path.isfile(os.path.join(self.c.fleet_dir, "secrets", "luks", "%s.renew" % h))]
+                                 if any(os.path.isfile(os.path.join(self.c.fleet_dir, "secrets", "luks", "%s.%s" % (h, k))) for k in ("renew", "own"))]
             self._write(rec)
 
     def cut(self, asked=False):

@@ -13118,7 +13118,7 @@ class Window(Adw.ApplicationWindow):
                 "vps-restart": lambda: self.vps_restart_ask(name),
                 "vps-server": lambda: ServerDialog(self, name).present(self),
                 "luks": lambda: self.show_luks(name),
-                "luks-new": (lambda: self.luks_new_ask(name)) if answers else None,
+                "luks-new": (lambda: self.luks_new_ask(name)) if answers or m["new"] else None,
                 "rebuild": lambda: RebuildDialog(self, name).present(self),
                 "remove": self.remove_host_dialog}
         reinstall = uimod.netboot_entry(m)
@@ -13928,12 +13928,44 @@ class Window(Adw.ApplicationWindow):
         dlg.present(self)
 
     def luks_new_ask(self, name):
-        dlg = Adw.AlertDialog(heading="New LUKS password", body=uimod.luks_new_ask(name))
+        """New LUKS password: a person's own, typed twice, or a generated one where nothing is typed (uimod.luks_new_place)."""
+        from kiwiserver import luks as luksmod
+        place = uimod.luks_new_place(self.ui_machine(name))
+        form = next(p for p in place["parts"] if p["kind"] == "form")
+        dlg = Adw.AlertDialog(heading=place["title"], body="\n\n".join([form["info"]] + [p["text"] for p in place["parts"] if p["kind"] == "note"]))
+        rows, box, wrong = {}, Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE), Gtk.Label(
+            css_classes=["error"], wrap=True, visible=False)
+        for f in form["fields"]:
+            rows[f["name"]] = Adw.PasswordEntryRow(title="%s (%s)" % (f["label"], f["hint"]) if f.get("hint") else f["label"])
+            box.append(rows[f["name"]])
+        both = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        both.append(box)
+        both.append(wrong)
+        dlg.set_extra_child(both)
         dlg.add_response("cancel", "Cancel")
-        dlg.add_response("new", "New LUKS password")
+        dlg.add_response("new", form["submit"]["label"])
         dlg.set_response_appearance("new", Adw.ResponseAppearance.SUGGESTED)
         dlg.set_close_response("cancel")
-        dlg.connect("response", lambda _d, r: r == "new" and self.spawn(["rotate", self.doc.path, "luks", name], "Giving a new LUKS password to %s…" % name))
+
+        def looked(*_a):
+            new, again = (rows[k].get_text().strip() for k in ("new", "again"))
+            why = (luksmod.own_problem(new) if new else "") or ("The two passwords are not the same." if again and new != again else "")
+            wrong.set_text(why[:1].upper() + why[1:])
+            wrong.set_visible(bool(why))
+            dlg.set_response_enabled("new", not why and new == again)
+
+        def go(_d, r):
+            if r != "new":
+                return
+            own = rows["new"].get_text().strip()
+            first = place["title"] != "New LUKS password"
+            if own or first:
+                self.spawn(["rotate", self.doc.path, "luks", name, "--own"], "Giving %s your LUKS password…" % name, secret=own)
+            else:
+                self.spawn(["rotate", self.doc.path, "luks", name], "Giving a new LUKS password to %s…" % name)
+        for r in rows.values():
+            r.connect("changed", looked)
+        dlg.connect("response", go)
         dlg.present(self)
 
     def show_luks(self, name):

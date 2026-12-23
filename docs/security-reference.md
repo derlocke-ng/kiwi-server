@@ -274,6 +274,10 @@ on one node runs a *Tang server*, and another machine's `unlock:` block binds it
 - Somebody was told a machine's LUKS password, or typed it on site: *New LUKS password* in the
   machine's ⋮ menu (`kiwi-server rotate <fleet> luks <host>`) replaces it while the machine runs. The new
   one is in the secret store before the disk changes, and a run that was cut off goes on with it.
+  It is generated, or your own: typed in the dialog, or with `--own` at a prompt or on the input. Your own
+  one has 12 to 512 characters: letters without accents, digits, spaces and the usual symbols, since a boot
+  screen cannot type others. Its keyboard may be a US one, where y, z and symbols are elsewhere. Until the
+  disk has it, it waits in `secrets/luks/<host>.own`, and the machine's next apply puts it in; the install media never hold it.
   A desktop's is the same in its ⋮ menu (`rotate <fleet> luks <desktop>`); its machine agent changes
   its disk with its next report.
 - A machine that cannot reach the Tang server at boot, such as a master on the

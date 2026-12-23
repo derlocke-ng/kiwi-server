@@ -17,7 +17,8 @@ case "$*" in
     "connection import type wireguard file "*) grep -q PrivateKey "$6" || { echo "Error: failed to import" >&2; exit 1; }
         u=$(printf '%08d-1111-4111-8111-111111111111' "$(wc -l < "$T/profiles")"); n=${6##*/}; echo "$u:${n%.conf}" >> "$T/profiles"
         echo "Connection '${n%.conf}' ($u) successfully added." ;;
-    "connection delete uuid "*) sed -i "/^$4:/d" "$T/profiles" ;;
+    "connection delete uuid "*) [ -e "$T/cut" ] && { kill -9 $PPID; exit 1; }
+        sed -i "/^$4:/d" "$T/profiles" ;;
 esac
 '''
 OLD = "5ba078d1-6950-45e6-9605-7685e845afab"
@@ -59,6 +60,14 @@ class TestSwap(unittest.TestCase):
         self.assertNotIn("delete", calls)
         with open(os.path.join(self.t, "err")) as f:
             self.assertIn("failed to import", f.read())                             # the reason is there to be said
+
+    def test_a_power_cut_between_the_two_leaves_both_and_the_next_one_puts_it_right(self):
+        with open(os.path.join(self.t, "cut"), "w"):
+            pass
+        _rc, left, _c = self.swap([OLD + ":kiwi-net"])
+        self.assertEqual([x.split(":")[1] for x in left], ["kiwi-net"] * 2)      # never none; which one stays: test_auto_connect.py
+        os.remove(os.path.join(self.t, "cut"))
+        self.assertEqual(len(self.swap(left)[1]), 1)
 
     def test_the_first_one_and_leftovers(self):
         self.assertEqual([x.split(":")[1] for x in self.swap([])[1]], ["kiwi-net"])

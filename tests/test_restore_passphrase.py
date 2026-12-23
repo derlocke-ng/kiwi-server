@@ -571,8 +571,12 @@ class TestOlderKindThroughTheForm(OlderKindBase):
         try:
             slow.sendall(b"POST /setup/restore HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1000000\r\n"
                          b"Content-Type: multipart/form-data; boundary=x\r\n\r\n--x\r\n")
-            for _ in range(50):         # until it holds the one place: asked with a form without a network backup, which restores
-                if self.send(fields, {})[0] == 429:      # nothing (a whole one that got there first was taken, 23 Dec 2026)
+            held = 0
+            for _ in range(80):         # until it holds the one place: asked with a form without a network backup, which restores
+                # nothing (a whole one that got there first was taken, 23 Dec 2026). Three times in a row: a place is given back
+                # just after its answer, so one 429 may still be about the question before
+                held = held + 1 if self.send(fields, {})[0] == 429 else 0
+                if held == 3:
                     break
                 time.sleep(0.1)
             status, body, _h, cookie = self.send(fields, copy)

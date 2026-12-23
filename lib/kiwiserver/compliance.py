@@ -392,6 +392,8 @@ def gather(fleet, roles, ms, now=None, hosts=None):
             accounts = {"machine": h.name, "second_factor": bool(s.get("second_factor")), "signup": bool(s.get("signup", True)),
                         "min_length": int(s.get("password_min_length") or 12)}
             break
+    from . import people as peoplemod
+    peoplemod.connected(fleet, hosts.values())
     signed_in = sorted({m for h in hosts.values() for m in h.modules if _set(h, m).get("accounts_client")})
     control = None
     for h in hosts.values():

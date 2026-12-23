@@ -242,6 +242,7 @@ class Renewal:
                 self.ready()
                 if self.look()[1] == "ready":       # (what it holds in RAM, once more: peers that came while it uploaded)
                     self.keep()
+                self.say("its OS update waits for a reboot: rebooting it from the new image")      # (jobsummary.py reads it)
             self._down()
             self.client.power(sid, False)
         self.client.attach_iso(sid, key)

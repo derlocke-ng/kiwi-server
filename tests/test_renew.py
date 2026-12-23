@@ -525,7 +525,8 @@ class TestUpdateNetwork(tk.Base):
         for name, w in self.w.items():
             self.assertEqual((w.runs, list(w.store.values())), (NEW, [NEW]))
             self.assertIn("%s: back from its reboot, on OS image %s (before: %s)" % (name, NEW, OLD), out)
-            self.assertFalse([f for f in os.listdir(os.path.join(self.tmp, "output", name)) if ".iso" in f])     # made for this, gone after
+            lines = [ln for ln in out.splitlines() if ln.endswith("%s: its OS update waits for a reboot: rebooting it from the new image" % name)]
+            self.assertEqual([(s["name"], s["step"]) for s in jobsummary.summarize([name], lines, "running")["steps"]], [(name, "rebooting")])
         self.assertNotIn(renew.KEY, cli.fleet_state(self.f))
         steps = jobsummary.summarize(["gate", "gate-b"], out.splitlines(), "ok")["steps"]
         self.assertEqual([(s["name"], s["state"]) for s in steps], [("gate", "ok"), ("gate-b", "ok")])

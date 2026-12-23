@@ -369,6 +369,8 @@ def answers():
     # reported from there for two days (the control node's `reported`, in `list`): its page offers Take friend
     for h in hosts:
         h["site"] = "friend" if h["name"] == "kumquat" else "home"
+        if h["name"] in ("papaya", "quince"):       # (their disks are encrypted: New LUKS password…)
+            h.update(luks_disk=True, luks_kept=True)
         if h["name"] == "lychee":
             h["reported"] = {"site": "friend", "since": int(time.time()) - 2 * 86400}
     hosts.append(dict(next(h for h in hosts if h["name"] == "sorbet"), name="sorbet-b", standby_of="sorbet", address="192.168.1.70"))

@@ -2340,7 +2340,7 @@ class TestTheQuietWatch(Harness):
         def then():
             import time
             self.quiet()
-            self.w("silent", "10.10.0.1\n10.11.0.1\n")
+            self.w("silent", "10.10.0.1\n10.11.0.2\n")
             self.wait_for(lambda: self.there("run/kiwi-client-watch/exit.quiet"))
             time.sleep(1)
             self.w("run/kiwi-client-watch/exit.quiet", "%d\n" % (time.time() - 100))
@@ -2348,6 +2348,7 @@ class TestTheQuietWatch(Harness):
             self.w("started", "")
             time.sleep(8)
             self.assertEqual(set(self.started()), {"ping", "stat", "date"}, self.started())        # (date: the tests' clock)
+            self.assertEqual(self.read("state/exit"), "")
             self.w("silent", "10.10.0.1\n")
             t = time.time()
             self.wait_for(lambda: self.read("state/exit") == "b\n")

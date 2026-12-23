@@ -68,7 +68,7 @@ def main():
                 self.trusts()
                 self.at_home()
             if a.state == "away":
-                self.w("silent", "10.10.0.1\n10.11.0.1\n")
+                self.w("silent", "10.10.0.1\n10.11.0.2\n")
             if a.count:
                 for name in COUNTED + ["ping", "nmcli", "systemctl", "ip", "curl", "kiwi-killswitch"]:
                     path = os.path.join(self.t, "bin", name)

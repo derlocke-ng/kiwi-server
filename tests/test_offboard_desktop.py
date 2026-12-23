@@ -6,12 +6,13 @@ import io
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 import test_new_seed  # noqa: E402
-from kiwiserver import cli, offboard, store as storemod  # noqa: E402
+from kiwiserver import cli, offboard, remote, store as storemod, util  # noqa: E402
 
 
 class WholeFlowTest(test_new_seed.TestDesktop):
@@ -43,10 +44,11 @@ class WholeFlowTest(test_new_seed.TestDesktop):
         self.assertEqual(rec["also"], ["seed"])
         self.o.tick()
         self.assertEqual([j["action"] for j in self.jobs], ["rotate-seed"])
-        self.rotate()                                       # what its job does
+        self.rotate()                                       # what its job does; no app's database answers
         self.jobs[0]["state"] = "ok"
         self.o.tick()
-        self.assertEqual((self.step("seed")["state"], self.step("luks")["state"]), ("ok", "running"))
+        self.assertEqual((self.step("seed")["state"], self.step("luks")["state"]), ("failed", "running"))
+        self.assertRegex(self.step("seed")["error"], "^Still the old value: papaya cloud$")
         self.assertEqual((self.jobs[1]["action"], self.jobs[1]["hosts"]), ("rotate-luks", [test_new_seed.NAME]))
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             cli.main(["rotate", self.c.fleet_path, "luks", test_new_seed.NAME])
@@ -63,6 +65,18 @@ class WholeFlowTest(test_new_seed.TestDesktop):
         self.assertNotEqual(self.desk.read("agent/key"), key)
         self.o.tick()
         self.assertEqual((self.step("luks")["state"], self.step("luks")["waits"], len(self.jobs)), ("ok", [], 2))
+        self.o.mark("carla", "seed", "retry", "annas-pc")   # the databases answer again
+        self.o.tick()
+        self.assertEqual([j["action"] for j in self.jobs], ["rotate-seed", "rotate-luks", "rotate-seed"])
+        seed, main = util.read_bytes(os.path.join(self.c.fleet_dir, "secrets", "seed")), cli.main
+        with mock.patch.object(remote, "reach", lambda h, *_a: "core@" + h.name), mock.patch.object(remote, "run", lambda *_a, **_k: b""), \
+                mock.patch.object(cli, "main", lambda argv=None: 0 if argv[0] == "apply" else main(argv)), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            main(["rotate", self.c.fleet_path, "seed", "--again"])
+        self.jobs[2]["state"] = "ok"
+        self.o.tick()
+        self.assertEqual((self.step("seed")["state"], self.step("seed")["error"], len(self.jobs)), ("ok", "", 3))
+        self.assertEqual(util.read_bytes(os.path.join(self.c.fleet_dir, "secrets", "seed")), seed)      # no other new seed
 
 
 for _name in [n for n in dir(test_new_seed.TestDesktop) if n.startswith("test_")]:

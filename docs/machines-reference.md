@@ -1046,7 +1046,8 @@ agent 44 this service did not run with Auto-connect off.
   network sends changed kill switch settings. Machine agent 44 or later. On a managed desktop, *Enforce
   again* in the desktop's *Kill switch* row on the control page and in Kiwi Server, or `kiwi-server control order
   fleet.yaml NAME enforce`, applies the network's settings again (machine agent 47 or later). It also starts a kill switch that is stopped. When those settings
-  are what locked the desktop out, change them first.
+  are what locked the desktop out, change them first. The desktop gets the job only while it reaches the control node
+  without its VPN, for example on the control node's LAN: after a panic its VPN connections are down.
 - **The LAN beside the kill switch.** In `full`, the desktop reaches the control node at its LAN
   address while the kill switch trusts the network's gateway and the control node is on the
   desktop's own LAN. While a master carries the Internet, only the gateways' check addresses are
@@ -1061,8 +1062,9 @@ agent 44 this service did not run with Auto-connect off.
   8 DNS servers for one master, 256 gateways, 16 MAC addresses and 4 check addresses at one
   gateway, and a file of up to 256 KiB. It refuses a file with more. The file never has more: with more gateways than that, a desktop gets the gateway it
   reports from behind first, then the others of that site, then the rest up to the limit.
-  `kiwi-server validate` warns when the network has more gateways, or more machines that hold
-  one moving address, than the kill switch takes.
+  *Overview* on the control page and in Kiwi Server (*Kill switch limits*) and `kiwi-server validate`
+  say when the network has more than that: gateways, machines that hold one moving address, or
+  subnets and DNS servers in a desktop's WireGuard config.
 - **The kill switch's status.** The agent reads it when the kill switch sends its D-Bus signal
   `Changed`, when the kill switch starts or stops, and every 5 minutes. It follows the signals
   with `busctl`; while that does not work, it reads the status with every look.

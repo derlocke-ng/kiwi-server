@@ -19,7 +19,8 @@ For each machine, one master after the other, so that its tunnel to the other ma
    tunnels' gate knows both keys. When one of these machines cannot be reached, it stops here: nothing has changed
    for the machine.
 3. **The network's data names the new key** in the machine's VPN config: the public half and an empty `PrivateKey`
-   line. The secret store is written to the disk now.
+   line. The secret store is written to the disk now, and the spare control node gets it: a takeover in the middle
+   of the rotation finds both keys. The job waits for the spare a minute at most, goes on without it and says so.
 4. **The machine gets the config** with an update. It fills its private key in, keeps the config it had, and starts
    the tunnel again, in its maintenance window if it has one. When the master stays silent for 150 seconds the
    machine takes the other config, and so on.
@@ -33,7 +34,7 @@ says that its new key works.
 `tests/test_machine_key.py` cuts the run before and after every call to a machine and every write of the secret
 store, once with the unwritten changes lost and once with them there. After each cut the machine must be on the
 VPN of both masters and of the standby master, also once every master has its data from the network again, and the
-next run must finish.
+next run must finish. The same holds when the spare control node takes over at any of these moments.
 
 | Cut after | What is there | What the next run does |
 |---|---|---|

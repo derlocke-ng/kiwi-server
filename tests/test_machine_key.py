@@ -315,6 +315,45 @@ class MachineKeyTest(Case):
                 self.assertNobodyOut(note + " finished")
                 self.assertDone("deb", note=note)
 
+    def test_the_spare_control_node_takes_over_at_every_step(self):
+        """The spare has the network data from before the job, and what the job had it given since (spare_knows): with that on
+        every master nobody is off the VPN, whatever step the takeover came at, and the rotation is finished from there."""
+        def knows():
+            self.w.point("the spare is asked")
+            shutil.rmtree(spare)
+            shutil.copytree(self.w.disk, spare)
+            self.w.point("the spare has it")
+            return ""
+        spare = os.path.join(self.tmp, "spare")
+        with mock.patch.object(machinekey, "spare_knows", knows):
+            self.new()
+            shutil.copytree(self.w.disk, spare)
+            self.rotate()
+            steps = self.w.n
+            self.assertGreater(steps, 90)
+            for n in range(1, steps + 1):
+                self.new()
+                shutil.rmtree(spare)
+                shutil.copytree(self.w.disk, spare)
+                self.w.cut_at = n
+                with self.assertRaises(Cut) as cut:
+                    self.rotate()
+                note = "(taken over at %d, %s)" % (n, cut.exception)
+                shutil.rmtree(self.f.dir)
+                shutil.copytree(spare, self.f.dir)
+                self.w.pieces(lambda: self.assertNobodyOut(note + " with the masters' pieces"))
+                self.assertNobodyOut(note + " with its pieces")
+                if n % 7 == 0:
+                    self.assertEqual(self.rotate(), [], note)
+                    self.assertNobodyOut(note + " finished")
+                    self.assertDone("deb", "sky", note=note)
+
+    def test_a_spare_that_is_off_is_said_once_and_does_not_stop_it(self):
+        with mock.patch.object(machinekey, "spare_knows", lambda: "it does not answer"):
+            self.assertEqual(self.rotate(), [])
+        self.assertDone("deb", "sky")
+        self.assertEqual(len([x for x in self.said if "the spare control node does not have the new WireGuard keys yet (it does not answer)" in x]), 1)
+
     def test_a_master_that_starts_again_in_between(self):
         """run.sh reads its pairs again, and has heard nobody yet: the old key stays until the machine is heard."""
         self.w.held = True                                  # (its restart waits for the maintenance window)

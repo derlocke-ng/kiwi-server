@@ -2025,6 +2025,7 @@ trial() {       # DEST NEW
     end_trial "$n"; mkdir -p "$t" || return 1
     cat "$1" > "$t/one"; cat "$2" > "$t/two"; date +%s > "$t/since"; echo "$SILENT" > "$t/wait"
     cat "$SYS/kiwi-$n/ifindex" > "$t/ifindex" 2>/dev/null
+    [ "$(cat "$1")" = "$(cat "$t/one")" ] && [ "$(cat "$2")" = "$(cat "$t/two")" ] || { end_trial "$n"; return 1; }       # (a full disk)
     sync -- "$t"/* 2>/dev/null
     printf '%s\n' "$1" > "$t/dest.new" && place "$t/dest.new" "$t/dest"        # (last: without it there is no trial)
     if [ -e "$W/back-$n" ]; then rm -f -- "${W:?}/back-$n"; fi
@@ -2068,9 +2069,11 @@ swap() {        # TRIAL: the other config in the place of the one that is there
     local dest other tmp ep
     dest=$(cat "$1/dest"); other=$1/two
     [ "$(private_in "$dest")" = "$(private_in "$1/two")" ] && other=$1/one
+    # (a trial whose files are not all there, cut off while it went: the config in place stays)
+    [ -n "$(private_in "$other")" ] || { end_trial "${1##*/}"; return 1; }
     tmp=$(mktemp -p "${dest%/*}" .kiwi-wg.XXXXXX) || return 1
     ep=$(endpoint_in "$dest")           # (where the tunnel goes now: a switch to the standby master writes it there)
-    sed "s|^\([[:space:]]*Endpoint[[:space:]]*=[[:space:]]*\).*|\1$ep|" "$other" > "$tmp"
+    sed "s|^\([[:space:]]*Endpoint[[:space:]]*=[[:space:]]*\).*|\1$ep|" "$other" > "$tmp" || { rm -f -- "${tmp:?}"; return 1; }
     chmod --reference="$dest" "$tmp" 2>/dev/null; chown --reference="$dest" "$tmp" 2>/dev/null
     place "$tmp" "$dest"
 }

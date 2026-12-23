@@ -504,6 +504,7 @@ class Control:
         self._hoster = {}                     # the first run: a sign-in at a hoster, by its handle (hoster_start)
         self._spare = {}                      # the spare control node as it answered last (spare_tick)
         self._spare_net = None, 0             # the network data as it was last read for it, encrypted, and when that was the newest
+        self._spare_had = None                # the network data the spare said last that it has (_spare_files)
         self._spare_jobs = 0                  # the jobs that hold the lock now (_as_it_begins)
         self._spare_book = threading.Lock()   # for the number
         self._spare_turn = threading.Lock()   # one word to the spare at a time: its loop's, an offboarding's, a job's
@@ -4004,7 +4005,7 @@ class Control:
             # a log that cannot be written (the RAM disk full, the research of 13 Dec 2026): the job ends as failed and
             # says so, never "running" for ever with its thread gone
             try:
-                with open(os.open(log, os.O_WRONLY | os.O_CREAT, 0o600), "w") as fh:
+                with open(os.open(log, os.O_WRONLY | os.O_CREAT, 0o600), "w") as fh, self._spare_asked(meta, env):
                     try:
                         if refuse or meta["id"] in self._stopped:      # (also stopped in the moment it got its turn)
                             fh.write((refuse or "stopped by %s before it began" % self._stopped[meta["id"]]) + "\n")
@@ -4583,6 +4584,43 @@ class Control:
             return files, int(self.clock())
         return (files, at) if self._spare_jobs else (None, 0)
 
+    SPARE_ASKS = ("rotate-machine-key",)    # the jobs that ask for it themselves, machine after machine (machinekey.spare_knows)
+
+    @contextlib.contextmanager
+    def _spare_asked(self, meta, env):
+        """While such a job runs: when it asks, the spare gets what is on the disk by then, not what was there when the job
+        began. The job has the node to itself and waits for the answer, so all of it is of one moment."""
+        if meta["action"] not in self.SPARE_ASKS or not self.charge.asks():
+            yield
+            return
+        from . import machinekey
+        folder, done = tempfile.mkdtemp(prefix="spare-ask-", dir=self.run), threading.Event()
+
+        def answer():
+            last = ""
+            while not done.wait(0.2):
+                try:
+                    ask = util.read_text(os.path.join(folder, "ask"))
+                    if ask == last:
+                        continue
+                    last, files = ask, spare.net_files(self.fleet_dir)
+                    self._spare_net = files, int(self.clock())
+                    self.spare_first()
+                    why = "" if self._spare_had is files or not self.spare_name() else self._spare.get("why") or "it does not answer"
+                    util.write_text(os.path.join(folder, "said"), "%s\n%s" % (ask, why), 0o600)
+                except FileNotFoundError:
+                    pass
+                except Exception as e:      # noqa: BLE001 -- said; the job goes on without an answer
+                    util.warn("control: the spare control node: %s" % e)
+        env[machinekey.SPARE_ASK] = folder
+        t = threading.Thread(target=answer, daemon=True)
+        t.start()
+        try:
+            yield
+        finally:
+            done.set()
+            shutil.rmtree(folder, ignore_errors=True)
+
     SPARE_FIRST = 60        # seconds something waits at most until the spare knows of it
 
     def spare_first(self):
@@ -4631,7 +4669,7 @@ class Control:
         before = self._spare if self._spare.get("machine") == name else {}
         now = {"machine": name, "did": got.get("did") or "", "why": str(got.get("why") or ""), "sent": before.get("sent") or 0}
         if got.get("did") in ("kept", "sent"):
-            now["sent"] = at
+            now["sent"], self._spare_had = at, files
             has, path = spare.net_digest(os.path.join(work, "out")), os.path.join(self.dir, "spare-has")
             if not os.path.isfile(path) or util.read_text(path).strip() != has:
                 util.write_text(path, has + "\n", 0o600)

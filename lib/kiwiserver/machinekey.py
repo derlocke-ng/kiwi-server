@@ -23,6 +23,8 @@ WHAT = "machine_key"
 PAIRED = 40         # seconds a master may take until its VPN server has a pair (run.sh looks every 10 s)
 ANSWERED = 60       # seconds after an apply until the machine's tunnel is expected with its next key
 LOOK = 3
+SPARE_ASK = "KIWI_SPARE_ASK"        # a folder of the control node's while it runs this as a job: spare_knows
+SPARE_WAIT = 75     # seconds until its answer at most (Control.spare_first takes 60)
 
 HAS = "test -x /usr/local/bin/kiwi-stack && /usr/local/bin/kiwi-stack wg-key has %s >/dev/null 2>&1 && echo yes || echo no"
 MAKE = "/usr/local/bin/kiwi-stack wg-key make"
@@ -30,6 +32,29 @@ TIDY = "/usr/local/bin/kiwi-stack wg-key tidy"
 # the pairs a master's VPN server has: "OLD NEW ADDRESS old|new" a line (vpn-server's run.sh)
 PAIRS = ('[ -f /etc/kiwi-server/stack.env ] && . /etc/kiwi-server/stack.env\n'
          '"${STACK_RUNTIME:-podman}" exec "${STACK_PREFIX:-km}-vpn-server" cat /run/kiwi-next')
+
+
+def spare_knows(wait=SPARE_WAIT):
+    """The control node that runs this as a job gives its spare what is on the disk by now, and answers when the spare has
+    it: a spare that takes over in the middle knows both keys of a machine. "" (also without a spare), else why it has it not."""
+    folder = os.environ.get(SPARE_ASK)
+    if not folder:
+        return ""
+    ask = "%d.%d" % (os.getpid(), time.monotonic_ns())
+    try:
+        util.write_text(os.path.join(folder, "ask"), ask, 0o600)
+        end = time.monotonic() + wait
+        while time.monotonic() < end:
+            try:
+                got = util.read_text(os.path.join(folder, "said")).split("\n", 1)
+            except OSError:
+                got = [""]
+            if got[0] == ask:
+                return got[1].strip()
+            time.sleep(0.2)
+    except OSError as e:
+        return str(e)
+    return "the control node did not say"
 
 
 def _now():
@@ -92,6 +117,15 @@ class Rotation:
         self.reach = reach or remote.reach
         self._keep, self._rotate = keep, rotate
         self.state = rotate.load(fleet)
+        self._spare = ""
+
+    def tell_spare(self):
+        """Before a machine gets its next key: the spare control node has both. One that is off does not stop it; it is said."""
+        why = spare_knows()
+        if bool(why) != bool(self._spare):
+            self.say("the spare control node does not have the new WireGuard keys yet (%s): until it does, do not take over with it" % why
+                     if why else "the spare control node has the new WireGuard keys")
+        self._spare = why
 
     def save(self):
         self._rotate._save(self.fleet, self.state)
@@ -278,6 +312,7 @@ class Rotation:
             self.prepare(host, m, here)
             if self.settle(host, m) == "":      # (an earlier run came this far)
                 continue
+            self.tell_spare()
             if apply(host.name) != 0:
                 return "its update did not finish"
             self.state = self._rotate.load(self.fleet)      # (an apply notes things of its own)

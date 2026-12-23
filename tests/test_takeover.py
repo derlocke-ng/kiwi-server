@@ -8,6 +8,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from unittest import mock
@@ -730,7 +731,8 @@ class TestAnOffboarding(Two):
             self.c.set_person(name, whose)
         o = offboard.Offboarding(self.c)
         o.begin("carla", ["ssh", "seed"], "annas-pc")
-        self.assertEqual(len(o.tick()), 1)
+        with mock.patch.object(self.c.charge, "holds", lambda: ""):     # (the spare confirms it: spare_loop)
+            self.assertEqual(len(o.tick()), 1)
         states = self.states(self.c)
         self.assertEqual((states["account"], states["controller:carlas-pc"], states["ssh"], states["seed"]), ("ok", "ok", "running", "waiting"))
 
@@ -755,6 +757,105 @@ class TestAnOffboarding(Two):
         self.round(c, real=("offboarding", "start"))
         self.assertEqual([(j["action"], j["user"]) for j in jobs.values()], [("rotate", "annas-pc")])      # its job ended with papaya: once more
         self.assertEqual((self.states(c)["ssh"], self.states(c)["seed"], asked), ("running", "waiting", []))
+
+    def two_admins(self):
+        for name, whose in (("carlas-pc", "carla"), ("annas-pc", "anna")):
+            self.c.store.add(name, storemod.keygen(self.c.store.pq())[1])
+            self.c.note_kind(name, "computer")
+            self.c.set_person(name, whose)
+        self.sent()                                         # quince has everything of the time before
+        self.c.charge.ask = lambda *a, **k: dict(charge.read(self.new, spare=True), unsent=[])
+        self.c.charge.tick(None)
+        self.assertEqual(self.c.charge.holds(), "")
+        self.asked, self.jobs = self.accounts_of(self.c)
+
+    def taken_over(self):
+        """papaya is gone for good; quince as the control node."""
+        self.close_old()
+        write(self.at("papaya", "off"), "")
+        self.assertEqual(self.take().error, "")
+        c = self.control("quince")
+        c._adopt_open()
+        self.accounts_of(c)
+        return c
+
+    def test_the_control_node_is_lost_during_the_first_rotation(self):
+        """The rotation's job holds the network's data from its start to its end, and nothing of it goes to the spare
+        meanwhile: quince knew of no offboarding, and carla's controller was one again."""
+        from kiwiserver import offboard
+        self.two_admins()
+        real, got, end = self.c.start, threading.Event(), threading.Event()
+        self.addCleanup(end.set)
+
+        def start(*a, **k):                                 # as Control._run
+            jid = real(*a, **k)
+
+            def job():
+                with self.c.lock:
+                    got.set()
+                    end.wait(60)
+            threading.Thread(target=job, daemon=True).start()
+            self.assertTrue(got.wait(10))
+            return jid
+        self.c.start = start
+        o = offboard.Offboarding(self.c)
+        o.begin("carla", ["ssh", "seed"], "annas-pc")
+        self.assertEqual(len(o.tick()), 1)
+        end.set()
+        c = self.taken_over()
+        self.assertEqual([r["name"] for r in c.offboarding().under_way()], ["carla"])
+        self.assertIn("carla", c.barred()[1])
+        self.assertNotIn("carlas-pc", dict(c.controllers()))
+        self.assertIn("annas-pc", dict(c.controllers()))
+
+    def test_a_spare_that_does_not_answer_holds_no_offboarding_up(self):
+        from kiwiserver import offboard
+        self.two_admins()
+        o = offboard.Offboarding(self.c)
+        o.begin("carla", ["ssh"], "annas-pc")
+        with mock.patch.object(self.c, "spare_tick", side_effect=OSError("no route")) as told:
+            self.assertEqual(len(o.tick()), 1)
+            self.assertEqual(o.tick(), [])                  # nothing was removed in this look: nothing to tell
+        self.assertEqual(told.call_count, 1)
+        hangs = threading.Event()                           # nor one that took the connection and says nothing
+        self.addCleanup(hangs.set)
+        with mock.patch.object(self.c, "spare_tick", hangs.wait), mock.patch.object(self.c, "SPARE_FIRST", 0.1):
+            self.c.spare_first()
+
+    def test_begun_while_a_long_job_runs(self):
+        """A removal waits for the job that runs. The spare hears of the offboarding all the same: the network's data as it
+        was when the job began, never a pair of two moments."""
+        from kiwiserver import offboard
+        self.two_admins()
+        before = {n: util.read_bytes(os.path.join(self.old, n)) for n in ("fleet.yaml.age", "secrets.age")}
+        with mock.patch.object(self.c, "EXPORT_WAIT", 0.1), self.c.lock, self.c._as_it_begins(True):
+            write(os.path.join(self.old, "secrets", "new"), "of a machine the network file does not name yet")
+            self.c.store.sync()
+            self.assertNotEqual(util.read_bytes(os.path.join(self.old, "secrets.age")), before["secrets.age"])
+            offboard.Offboarding(self.c).begin("carla", ["ssh"], "annas-pc")
+            told = self.c._spare["sent"]
+            self.c.clock = lambda: told + 900
+            self.c.spare_tick()
+            self.assertEqual(self.c._spare["why"], "")
+            self.assertLess(self.c._spare["sent"], told + 900)      # (said as of the job's start: it is not the newest)
+            got = spare.received(self.new)
+            self.assertLess(got["at"], told + 900)
+            self.assertEqual({n: util.read_bytes(os.path.join(got["dir"], n)) for n in before}, before)
+        c = self.taken_over()
+        self.assertIn("carla", c.barred()[1])
+        self.assertIn("carlas-pc", c.barred()[0])           # its key is in the store still: refused, and removed by the next look
+
+    def test_a_rotation_tells_the_spare_first(self):
+        """Controllers, Remove…, then Rotate keys: the removal is with the spare before the new keys are made."""
+        done = []
+        meta = lambda action: {"id": "job-" + action, "action": action, "hosts": [], "user": "admin", "state": "waiting", "ask": {}}  # noqa: E731
+        os.makedirs(self.c.jobs_dir, exist_ok=True)
+        with mock.patch.object(self.c, "spare_tick", lambda: done.append(self.c._spare_jobs)):
+            for action in ("rotate", "rotate-seed", "rotate-ring"):
+                self.c._run(meta(action), ["true"])
+            self.assertEqual(done, [1, 1, 1])
+            self.c._run(meta("status"), ["true"])
+        self.assertEqual((done, self.c._spare_jobs), ([1, 1, 1], 0))
 
     def test_the_spare_waits_until_it_is_the_one(self):
         """papaya did not answer: it may still run, so quince does nothing by itself yet; a person's click there counts."""

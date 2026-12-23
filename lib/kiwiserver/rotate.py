@@ -457,6 +457,41 @@ def behind(fleet, state=None):
     return [n for n in fleet.hosts if n in names]
 
 
+def resolve(fleet, roles, ms):
+    """Each machine's apps worked out (roles.resolve_settings): without them no generated secret is found on it. The names of
+    the machines whose settings do not resolve; the others are."""
+    from . import roles as rolesmod
+    unknown = []
+    for h in fleet.hosts.values():
+        try:
+            rolesmod.resolve_settings(roles[h.role], h, ms)
+        except (KiwiError, KeyError):
+            unknown.append(h.name)
+    return unknown
+
+
+def lacking(fleet, ms, unknown=()):
+    """[(machine, app)]: what has not followed the last new seed: an app whose secret still has its value from before (stuck),
+    and a machine without the files of a changed one (behind; the app is ""). Of a machine whose settings do not resolve
+    (`unknown`, see resolve): the apps that something is still kept for. Nothing while a rotation is under way: that one has
+    its own list (seed_pending)."""
+    state, pins = load(fleet), fleet.pins()
+    if state.get("seed"):
+        return []
+    out = [(n, s.partition(".")[0]) for n, s in stuck(fleet, ms) if n not in unknown]
+    for h in [fleet.hosts[n] for n in unknown]:
+        for host, module, key in [k.split("/") for k in sorted(pins) if k.count("/") == 2]:
+            if host == h.hostname and module in ms.modules \
+                    and any(s.key == key and getattr(s, "rotate", "") == "exec" for s in ms.get(module).settings):
+                out.append((h.name, module))
+    return list(dict.fromkeys(out + [(n, "") for n in behind(fleet, state)]))
+
+
+def lacking_words(left):
+    """lacking's answer as names in a list: "fig immich", "fig (not applied)"."""
+    return ["%s %s" % (n, app) if app else "%s (not applied)" % n for n, app in left]
+
+
 def seed_again(fleet, ms, apply, before, names=(), say=util.say, keep=lambda: None):
     """The secrets that kept their value at the last new seed (stuck), tried again on their machines: `before(name)` changes
     them where they live, `apply(name)` brings the files. No new seed. Which machine it is at is kept first (`keep` writes
@@ -711,10 +746,11 @@ def wireguard_under_way(fleet, state=None):
     return {m: e for m, e in (state.get("wireguard") or {}).items() if e}
 
 
-def overview(fleet):
+def overview(fleet, ms=None, unknown=()):
     """What Rotate keys shows without a control node, from the network's folder (the control node's own, with who each
     step waits for: Control.rotation): the machines still on old keys, when each was last done, the CA and the masters
-    whose VPN server the network keeps (secrets/wg-easy/MASTER.json)."""
+    whose VPN server the network keeps (secrets/wg-easy/MASTER.json). `ms`, `unknown`: the modules, and whose settings do not
+    resolve (resolve), for the service secrets that kept their value."""
     from . import clientagent
     state = load(fleet)
     last = state.get("last") or {}
@@ -733,6 +769,7 @@ def overview(fleet):
             masters.append({"name": m, "begun": e.get("begun"), "switched": e.get("switched"), "last": last.get("wireguard:" + m)})
     return {"pending": pending(fleet, state), "last": last.get("ssh"), "seed_pending": seed_pending(fleet, state),
             "seed_last": last.get("seed"), "seed_desktops": seed_desktops(fleet.pins(), clientagent.names(fleet)),
+            "seed_left": lacking_words(lacking(fleet, ms, unknown)) if ms is not None else [],
             "rings": [{"name": r, "pending": ring_pending(fleet, r, state), "under_way": bool((state.get("rings") or {}).get(r)),
                        "last": last.get("ring:" + r)} for r in named],
             "ca": ca, "wireguard": masters}
@@ -1166,9 +1203,9 @@ def waits_words(waits):
     return ", ".join("%s (%s)" % (n, why) for n, why in waits)
 
 
-def plan(fleet, control_ways=(), ms=None):
+def plan(fleet, control_ways=(), ms=None, unknown=()):
     """[(what, state, how)]: what a computer that managed this network could read, and how
-    each is replaced."""
+    each is replaced. `unknown`: the machines whose settings do not resolve (resolve)."""
     from . import clientagent, onion
     state = load(fleet)
     last = state.get("last") or {}
@@ -1195,6 +1232,9 @@ def plan(fleet, control_ways=(), ms=None):
                 else "rotated %s" % timeline.said_at(last["seed"], "%Y-%m-%d") if last.get("seed") else "never rotated")
         if follow:
             rows.append(("Service secrets (%d kinds)" % len(follow), when, "rotate seed"))
+        left = lacking_words(lacking(fleet, ms, unknown))
+        if left:
+            rows.append(("Service secrets from before the rotation", ", ".join(left), "rotate seed --again"))
         desks = seed_desktops(fleet.pins(), clientagent.names(fleet))
         if desks:
             rows.append(("LUKS passwords of the desktops", "from before the rotation: %s" % ", ".join(desks),

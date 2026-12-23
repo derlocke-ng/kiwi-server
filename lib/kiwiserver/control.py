@@ -500,7 +500,10 @@ class Control:
         self._joining = ""                    # ... and the one taking it in right now (its slow SSH step)
         self._hoster = {}                     # the first run: a sign-in at a hoster, by its handle (hoster_start)
         self._spare = {}                      # the spare control node as it answered last (spare_tick)
-        self._spare_net = None                # the network data it was sent last, encrypted (_spare_files)
+        self._spare_net = None, 0             # the network data as it was last read for it, encrypted, and when that was the newest
+        self._spare_jobs = 0                  # the jobs that hold the lock now (_as_it_begins)
+        self._spare_book = threading.Lock()   # for the number
+        self._spare_turn = threading.Lock()   # one word to the spare at a time: its loop's, an offboarding's, a job's
         self._forgot = {}                     # a machine that was the spare -> when it was last told to forget
         # which of the two is the control node, and whether this one may act by itself (charge.py)
         self.charge = chargemod.Charge(self.fleet_dir, os.environ.get("KIWI_CONTROL_HOST") or "control", self._masters_told,
@@ -1910,8 +1913,37 @@ class Control:
                                                  if not e.get("new") or e["new"] not in phones.get(d, [])]},
                                     **((steps.get("wireguard") or {}).get(m) or {})))
         return {"pending": waits("ssh"), "last": last.get("ssh"), "seed_pending": waits("seed"), "seed_last": last.get("seed"),
-                "seed_desktops": self._seed_desktops(),
+                "seed_desktops": self._seed_desktops(), "seed_left": self._seed_left_or_none(),
                 "rings": rings, "ca": ca, "wireguard": masters}
+
+    def with_apps(self):
+        """(the network's data with each machine's apps worked out, the modules, the machines whose settings do not resolve)."""
+        from . import cli, config, roles as rolesmod, rotate as rotatemod
+        fleet = config.Fleet.load(self.fleet_path)
+        ms = cli.modset(fleet)
+        return fleet, ms, rotatemod.resolve(fleet, rolesmod.discover(), ms)
+
+    def seed_left(self):
+        """What has not followed the last new seed, by name (rotate.lacking): "fig immich", "fig (not applied)"."""
+        from . import rotate as rotatemod
+        return rotatemod.lacking_words(rotatemod.lacking(*self.with_apps()))
+
+    def _seed_left_or_none(self):
+        """The same for a page's row, read once; [] while the network's data cannot be read."""
+        if self.locked():
+            return []
+        try:
+            return self._read_once("seed-left", self.seed_left)
+        except (KiwiError, OSError, ValueError, KeyError):
+            return []
+
+    def seed_waits(self):
+        """The machines that have not reported with the report key of the last new seed: the files of now are not there (one
+        that was skipped), or its next report says that they are. Only the ones whose agent has to have them."""
+        from . import config, rotate as rotatemod
+        fleet = config.Fleet.load(self.fleet_path)
+        old = {k.split("/")[2] for k in fleet.pins() if k.startswith(".old-key/machine/")}
+        return [n for n in rotatemod.agent_reports(fleet, self.reports_dir, self.agents_seen())[0] if fleet.hosts[n].hostname in old]
 
     def _seed_desktops(self):
         """The desktops that still have a LUKS password or the key of their answers from before a new seed (rotate.seed_desktops); not one
@@ -3910,10 +3942,13 @@ class Control:
         with self._turn(meta), \
                 (contextlib.nullcontext() if free or meta["id"] in self._stopped or meta.get("refused")
                  else self.lock if mine is EVERY else self.lock.machines(mine)), \
+                self._as_it_begins(not free and meta["id"] not in self._stopped and not meta.get("refused")), \
                 self._working_on(meta):
             refuse = refuse or meta.pop("refused", None)        # (a hold that ended without what it waited for: _turn)
             meta.update(state="running", started=self.clock())
             self._write(meta)
+            if meta["action"].startswith("rotate") and not refuse:      # what somebody knew is made new: the spare knows first
+                self.spare_first()                                      # that they are out (a controller removed a moment ago)
             going = meta["action"] in self.GOING and len(meta["hosts"]) == 1      # (of several each at its turn: _told_down)
             if going and not refuse:
                 for h in meta["hosts"]:
@@ -4408,23 +4443,74 @@ class Control:
             chargemod.note_holder(self.fleet_dir, name, self._page_urls(info), info.get("spare_at") or [])
         return self.start("apply", [n for n in (name, was) if n], user=user)
 
+    def _spare_read(self):
+        """The network data as it rests here, all of one moment, and the time. Called with the lock held."""
+        if not self.locked() and not self._pushed():
+            self.save_fleet()
+        self._spare_net = spare.net_files(self.fleet_dir), int(self.clock())
+        return self._spare_net
+
+    @contextlib.contextmanager
+    def _as_it_begins(self, holds):
+        """While jobs hold the lock (`holds`): the network data as it was before the first of them that run now. What ends
+        somebody's access takes the lock alone, so all of it that was done is in there."""
+        if holds:
+            with self._spare_book:
+                if not self._spare_jobs:
+                    self._spare_net = None, 0
+                    try:
+                        if self.charge.asks():          # (without a spare: nothing to read)
+                            self._spare_read()
+                    except (KiwiError, OSError) as e:
+                        util.warn("control: the network data for the spare control node: %s" % e)
+                self._spare_jobs += 1
+        try:
+            yield
+        finally:
+            if holds:
+                with self._spare_book:
+                    self._spare_jobs -= 1
+
     def _spare_files(self):
-        """The network data for the spare, all of one moment: read with the lock, as export() does. While a job holds it: the
-        files on the disk if they are still those of the last time, else None (a job writes the secret store and the network
-        file one after the other, and the spare would keep the pair if this node died between the two)."""
-        if self.lock.acquire(timeout=self.EXPORT_WAIT):
+        """(the network data for the spare, all of one moment; when that was the newest): read with the lock, as export() does.
+        While a job holds it: as it was when the job began. A job writes the secret store and the network file one after the
+        other, and the spare would keep the pair if this node died between the two; what the control node knows beside them (who
+        is being offboarded since) goes along as it is now. While something else holds it for long: the files of the last time
+        if they are the same, else (None, 0)."""
+        if not self._spare_jobs and self.lock.acquire(timeout=self.EXPORT_WAIT):
             try:
-                if not self.locked() and not self._pushed():
-                    self.save_fleet()
-                self._spare_net = spare.net_files(self.fleet_dir)
-                return self._spare_net
+                return self._spare_read()
             finally:
                 self.lock.release()
-        return self._spare_net if spare.net_files(self.fleet_dir) == self._spare_net else None
+        files, at = self._spare_net
+        if spare.net_files(self.fleet_dir) == files:
+            return files, int(self.clock())
+        return (files, at) if self._spare_jobs else (None, 0)
+
+    SPARE_FIRST = 60        # seconds something waits at most until the spare knows of it
+
+    def spare_first(self):
+        """The spare is told what is so now, before something that a takeover in its middle has to know of. One that does not
+        answer holds nothing up: it is waited for SPARE_FIRST seconds, and its loop goes on asking it."""
+        if self.locked() or self.charge.over is not None:
+            return
+
+        def tell():
+            try:
+                self.spare_tick()
+            except Exception as e:      # noqa: BLE001 -- said, never what waits for it
+                util.warn("control: the spare control node: %s" % e)
+        t = threading.Thread(target=tell, daemon=True)
+        t.start()
+        t.join(self.SPARE_FIRST)
 
     def spare_tick(self):
         """The network data to the spare, and its word that it has it (spare.send). What the page's own key does not open is
         not sent: nobody could take over with it."""
+        with self._spare_turn:
+            self._spare_tell()
+
+    def _spare_tell(self):
         name = self.spare_name()
         self._forget_others(name)
         if not name:
@@ -4432,15 +4518,15 @@ class Control:
             return
         work = os.path.join(self.run, "spare")
         os.makedirs(work, mode=0o700, exist_ok=True)
-        files = self._spare_files()
-        if files is None:                   # a job is at it: the spare keeps what it has until that ended
+        files, at = self._spare_files()
+        if files is None:                   # it is being written: the spare keeps what it has until the next look
             return
         got = {}
         try:
             info = self.fleet_info() or {}
             chargemod.note_holder(self.fleet_dir, name, self._page_urls(info), info.get("spare_at") or [])
             spare.stage(self.fleet_dir, work, self._key(), self.clock(), files)
-            r = subprocess.run(list(self.kiwi) + ["control", "spare-send", self.fleet_path, "--dir", work,
+            r = subprocess.run(list(self.kiwi) + ["control", "spare-send", self.fleet_path, "--dir", work, "--at", str(at),
                                                   "--number", str(self.charge.now()["number"])], capture_output=True,
                                text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=600)
             got = json.loads(r.stdout) if r.returncode == 0 else {"why": util.failed(r.stderr, "it was not asked", 200)}
@@ -4449,7 +4535,7 @@ class Control:
         before = self._spare if self._spare.get("machine") == name else {}
         now = {"machine": name, "did": got.get("did") or "", "why": str(got.get("why") or ""), "sent": before.get("sent") or 0}
         if got.get("did") in ("kept", "sent"):
-            now["sent"] = int(self.clock())
+            now["sent"] = at
             has, path = spare.net_digest(os.path.join(work, "out")), os.path.join(self.dir, "spare-has")
             if not os.path.isfile(path) or util.read_text(path).strip() != has:
                 util.write_text(path, has + "\n", 0o600)
@@ -4460,6 +4546,7 @@ class Control:
     def spare_loop(self, stop):
         """The spare's own timer: the look at the machines may take minutes, and a change should not wait for it."""
         seen, at, asked, glanced = None, 0, None, time.monotonic()
+        from . import offboard
         while not stop.is_set():
             try:
                 shut = self.locked()        # (the masters are asked with the store open only: then it asks again at once)
@@ -4479,7 +4566,7 @@ class Control:
                     continue
                 if self.name_me():
                     self.publish()          # (the new names are made now, and offered once this node acts)
-                mark = self._rev_disk()
+                mark = self._rev_disk([os.path.join("control", offboard.FILE)])       # (who is refused: at once too)
                 if mark != seen or time.monotonic() - at >= self.SPARE_EVERY:
                     seen, at = mark, time.monotonic()
                     self.spare_tick()
@@ -4648,11 +4735,11 @@ class Control:
         self.charge.gone()
         return True
 
-    def _rev_disk(self):
-        """The encrypted network data on this disk, by time and size."""
+    def _rev_disk(self, also=()):
+        """The encrypted network data on this disk, and the files `also`, by time and size."""
         from . import controlsync
         out = []
-        for name in controlsync.ON_NODE:
+        for name in controlsync.ON_NODE + tuple(also):
             try:
                 st = os.stat(os.path.join(self.fleet_dir, name))
                 out.append((st.st_mtime_ns, st.st_size))

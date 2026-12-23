@@ -61,7 +61,11 @@ password keeps its value and the rotation ends without it. `kiwi-server rotate N
 changes only these, without another new seed: per machine, the machine is noted (`seed_again` in
 `secrets/rotation.json`), the passwords are changed where they live, the machine is applied, and the
 note goes. After a power cut between the change and the apply, or an apply that failed, the next
-`--again` applies that machine. Offboarding does not count the service secrets as done before no
+`--again` applies that machine. On a controller the control node has each of these steps before the
+next one begins. When it does not answer, `--again` changes nothing.
+
+*Rotate keys* lists what is left as *Old secrets* with **Retry**, and `kiwi-server rotate NETWORK`
+names it too. Offboarding does not count the service secrets as done before no
 machine is left ([controllers.md](controllers.md)); its **Retry** is this command.
 
 ## A desktop

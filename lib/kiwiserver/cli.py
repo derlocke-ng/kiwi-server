@@ -6163,7 +6163,7 @@ def cmd_control(args):
         settings_errors(roles, ms, h)
         try:
             did = sparemod.send(h, remote.reach(h, args.ssh), args.dir, agentmod.url(fleet, ms) or "", agentmod.control_host(fleet).name,
-                                number=args.number or 0, page=sparemod.url(fleet, ms),
+                                now=int(args.at) if args.at else None, number=args.number or 0, page=sparemod.url(fleet, ms),
                                 mark=shapemod.mark(os.path.join(fleet_dir, "control")))
             print(json.dumps({"machine": h.name, "did": did}))
         except (KiwiError, OSError) as e:
@@ -8647,6 +8647,20 @@ def share(fleet_path, action):
     return True
 
 
+def shared_too(fleet_path, keep):
+    """`keep` (the open secret store onto the disk), and then the control node has the step too: it makes the machines' files,
+    and goes on when this computer is lost in the middle. One that does not answer ends nothing: a database may have its new
+    password by now, and the machine's files have to follow."""
+    def both():
+        kept = keep()
+        try:
+            share(fleet_path, "push")
+        except (KiwiError, OSError) as e:
+            util.warn("the control node does not have this step yet: %s" % e)
+        return kept
+    return both
+
+
 def _rotation_waits(args, fleet, what, master=None):
     """[(name, why)]: who finishing a rotation of the CA (what "ca") or of a master's WireGuard key waits for, as the
     control node knows it from its agents' reports: on the control node itself (KIWI_AGENT_REPORTS), or asked over
@@ -8698,20 +8712,16 @@ def cmd_rotate(args):
     if args.action and share(args.fleet, "pull"):      # before anything is made: this copy is the newest
         util.say("in sync with the other controllers")
     fleet, roles, ms = load(args)
-    for h in fleet.hosts.values():
-        try:
-            rolesmod.resolve_settings(roles[h.role], h, ms)
-        except (KiwiError, KeyError):
-            pass
+    unknown = rotate.resolve(fleet, roles, ms)
     if not args.action and getattr(args, "porcelain", False):
         # Rotate keys as JSON (Kiwi Server's dialog, kiwiserver.ui.rotate_keys): the control node's word with who each
         # step waits for, else what this network's folder says
         fleet_dir = os.path.dirname(os.path.abspath(args.fleet))
-        print(json.dumps(controlsync.rotation_api(fleet_dir) if controlsync.remote_of(fleet_dir) else rotate.overview(fleet)))
+        print(json.dumps(controlsync.rotation_api(fleet_dir) if controlsync.remote_of(fleet_dir) else rotate.overview(fleet, ms, unknown)))
         return
     if not args.action:
         ways = [n for n, _k in store.Store.for_fleet(args.fleet).ways()] if store.Store.for_fleet(args.fleet).exists() else []
-        for what, state, how in rotate.plan(fleet, ways, ms):
+        for what, state, how in rotate.plan(fleet, ways, ms, unknown):
             print("%-48s %s" % (what, "  ".join(x for x in (state, how) if x)))
         return
     if args.action == "ring":
@@ -8833,11 +8843,14 @@ def cmd_rotate(args):
             keep()              # before the control node, a machine or a desktop hears of it
             if share(args.fleet, "push"):       # the others first, as with the keys
                 util.say("the other controllers and the control node know the new seed")
+        keep = shared_too(args.fleet, keep)
 
         def apply(name):
             return main(["apply", args.fleet, name])
         def before(name):
             h = fleet.hosts[name]
+            if args.again:      # the control node knows which machine this is at, or nothing is changed there
+                share(args.fleet, "push")
             try:
                 rotate.in_place(fleet, h, remote.reach(h), roles, ms, keep=keep)
             except KiwiError:

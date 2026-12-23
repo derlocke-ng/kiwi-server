@@ -72,7 +72,7 @@ The machines keep running and keep backing up. Only changes have to wait.
    on its page.
 2. Enter the address of one of your other machines, for example the rented server's, your recovery key, and the control page's password. The
    machine then fetches the newest network backup automatically. Without the password, choose **From a file…** and use the network backup you kept.
-3. Check on Overview whether all your machines are there. Then press **Publish network**.
+3. Check on Overview whether all your machines are there. Untick the controllers you removed since that network backup, then press **Publish network**.
 4. Press **Set up** on the card *This machine takes the place of …*. Never switch the lost machine on again after that.
 
 If it was stolen, rotate the keys as for a stolen controller.

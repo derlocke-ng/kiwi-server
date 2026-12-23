@@ -236,6 +236,13 @@ LISTEN_SETTING = {
     "default": "", "pattern": r"([0-9]{1,3}\.){3}[0-9]{1,3}",
 }
 
+def _each_names(entries):
+    """The setting every `each:` names, in a part of module.yaml."""
+    if isinstance(entries, dict):
+        return [str(entries["each"])] if entries.get("each") else [n for v in entries.values() for n in _each_names(v)]
+    return [n for v in entries for n in _each_names(v)] if isinstance(entries, list) else []
+
+
 class Module:
     def __init__(self, path, source=None):
         self.dir = path
@@ -317,6 +324,13 @@ class Module:
         self.bind_mounts = list(st.get("bind_mounts") or [])
         self.volumes = [str(v) for v in (st.get("volumes") or [])]
         self.backup = meta.get("backup") or None     # what restic keeps of this module
+        # an entry with `each:` stands for every value of a setting: a name that is none made nothing, and said nothing
+        kinds = {s.key: s.type for s in self.settings}
+        for where, entries in [("outputs", self.outputs), ("storage.bind_mounts", self.bind_mounts), ("backup", self.backup)]:
+            for name in _each_names(entries):
+                if kinds.get(name) not in ("list", "map", "object"):
+                    raise KiwiError("modules/%s/module.yaml %s: each: %s" % (self.name, where, "%s is no list or map setting" % name
+                                                                             if name in kinds else "there is no setting %s" % name))
         # how the part is named on the network: {setting, word, url}. `setting` holds its name (a host
         # name, or a URL with `url: true`); `word` is its own word, as in <word>.<machine>.<domain>
         nb = meta.get("named_by") or None
@@ -1090,7 +1104,7 @@ class Renderer:
                          "mesh_only": bool(self.expand(str(e.get("mesh_only") or ""), ctx, what).strip()),
                          "server_name": self.expand(e["server_name"], ctx, what),
                          # its name on the VPN, when it has a public one: that name sends the browser on (301)
-                         "alias": self.expand(str(e.get("alias") or ""), ctx, what).strip(),
+                         "alias": self.expand(str(e.get("alias") or ""), ctx, what).strip(), "same_as": "",
                          "proxy_pass": proxy_pass,
                          "websocket": bool(e.get("websocket", False)),
                          "hsts": None if hsts is None else bool(hsts),   # None: the module setting decides
@@ -1119,6 +1133,14 @@ class Renderer:
                     if more != s["server_name"]:
                         servers.append(dict(s, server_name=more, alias="",
                                             cors=self.cors_block(e.get("cors"), ctx, what, len(servers))))
+                # a service with a public name answers at this one on the VPN as well: the public name leads through the master for
+                # everyone, at home too. For apps that take several addresses; one with a single address keeps `alias`.
+                # `same_as`: whoever may open the public name may open this one, and it is no service of its own (kiwi-server)
+                near = str(e.get("vpn_name") or "")
+                if near and not (s["server_name"] + ".").endswith(".%s." % spec.domain):
+                    servers.append(dict(s, server_name="%s.%s" % (near, spec.hostname), site=near, alias="", onion=False, same_as=s["server_name"],
+                                        comment=s["comment"] + ", on the VPN without the way through the master",
+                                        cors=self.cors_block(e.get("cors"), ctx, what, len(servers))))
         return upstreams, servers
 
     def cors_block(self, cors, ctx, what, number):

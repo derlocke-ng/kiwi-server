@@ -1287,6 +1287,52 @@ class TestListOfKeys(TestMoveThroughTheNode):
         self.assertIn("another key for the control node: nothing was taken", out + err)
         self.assertEqual(self.opens_with("the page's password", "the controller's password"), ["the page's password"])
 
+    def test_an_older_copy_put_back(self):
+        """In a synced folder and at the control node, with a change here and without: merged, never taken whole."""
+        folder, old = os.path.join(self.tmp, "shared"), os.path.join(self.tmp, "older")
+        for own in (False, True):
+            with self.subTest(folder=True, own_change=own):
+                self.pc_store.add("old", store.keygen(False)[1])
+                self.cli_ok("control", "push", self.pc_fleet, "--dir", folder)
+                shutil.rmtree(old, ignore_errors=True)
+                shutil.copytree(folder, old)
+                rc, out, err = self.cli_in("", "secrets", "remove", self.pc_fleet, "old")
+                self.assertEqual(rc, 0, out + err)
+                self.assertIn("take away its access to that folder", out + err)
+                self.cli_ok("control", "push", self.pc_fleet, "--dir", folder)
+                shutil.rmtree(folder)
+                shutil.copytree(old, folder)
+                if own:
+                    self.changed("a setting here")
+                self.cli_ok("control", "pull", self.pc_fleet, "--dir", folder)
+                self.assertNotIn("old", dict(self.pc_store.ways()))
+                self.assertNotIn("# old (", util.read_text(os.path.join(folder, "secrets.recipients")))
+        self.push()
+        with self.subTest("the control node"):
+            self.join("old")
+            self.cli_ok("control", "pull", self.pc_fleet)
+            kept = {n: util.read_bytes(os.path.join(self.tmp, n)) for n in ("secrets.age", "secrets.recipients", "fleet.yaml.age")}
+            self.c.remove("old")
+            self.cli_ok("control", "pull", self.pc_fleet)
+            for n, data in kept.items():
+                util.write_bytes(os.path.join(self.tmp, n), data, 0o600)
+            self.c.reload_if_pushed()
+            self.assertIn("old", dict(self.c.store.ways()))
+            self.cli_ok("control", "pull", self.pc_fleet)
+            self.c.reload_if_pushed()
+            self.assertEqual(self.listed(), ["control", "desktop", "laptop", "recovery"])
+
+    def test_the_command_line_keeps_the_two_keys_nobody_replaces(self):
+        for name, words in (("control", "a new password replaces it"), ("recovery", "make a new one, which replaces it")):
+            rc, out, err = self.cli_in("", "secrets", "remove", self.pc_fleet, name)
+            self.assertEqual(rc, 1)
+            self.assertIn(words, out + err)
+        self.assertEqual(self.listed(), ["control", "desktop", "laptop", "recovery"])
+        # without a control node the password's key is no way into anything: it may go
+        with mock.patch.object(cli, "has_control_node", lambda path: False):
+            self.cli_ok("secrets", "remove", self.pc_fleet, "control")
+        self.assertTrue(cli.has_control_node(self.pc_fleet))
+
     def test_a_backup_and_a_rekey_with_a_removed_one(self):
         from kiwiserver import backup
         self.join("old")

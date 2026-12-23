@@ -18883,7 +18883,19 @@ class TestMadeUpNetwork(unittest.TestCase):
         self.assertTrue(madeup.move_plan("vault", "lychee", "papaya")["stops"])           # lychee has no vault
         r = subprocess.run([sys.executable, os.path.join(ROOT, "tests", "drills", "madeup.py"), "status", "x", "--porcelain"],
                            capture_output=True, text=True)
-        self.assertEqual(json.loads(r.stdout), status)
+
+        def same(a, b):
+            """Equal, but for the moment each was made at (its times are counted from now)."""
+            if isinstance(a, dict) and isinstance(b, dict):
+                return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+            if isinstance(a, list) and isinstance(b, list):
+                return len(a) == len(b) and all(map(same, a, b))
+            if type(a) in (int, float) and type(b) in (int, float) and min(a, b) > 1.5e9:
+                return abs(a - b) < 300
+            return a == b
+        said = json.loads(r.stdout)
+        self.assertTrue(same(said, status) or self.assertEqual(said, status))
+        self.assertFalse(same(said, dict(status, hosts=status["hosts"][1:])))
 
     def test_with_a_second_master_too(self):
         """KIWI_PREVIEW_TWO: a second master in use, for the pictures of the two-masters view."""

@@ -50,7 +50,7 @@ import re
 import time
 import urllib.parse
 
-from . import areas, facts, health, machtable, util
+from . import areas, facts, health, machtable, timeline, util
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
@@ -271,6 +271,17 @@ def tags(modules, facts=None):
 def capital(text):
     text = str(text or "")
     return text[:1].upper() + text[1:]
+
+
+def job_ended(what, ok, said=""):
+    """How a job ended, in one line, from what it was said to do ("Backing up papaya…"): done, or failed and why, its last
+    `error:` or else its last line."""
+    what = str(what or "").rstrip("…. ") or "The job"
+    if ok:
+        return what + ": done"
+    lines = [x.strip() for x in str(said or "").splitlines() if x.strip()]
+    why = next((x[7:] for x in reversed(lines) if x.startswith("error: ")), lines[-1] if lines else "")
+    return what + ": failed" + (": " + why if why else "")
 
 
 def settings_problem(name):
@@ -529,8 +540,8 @@ def home(net):
 def incident_row(e):
     """An incident: a machine the network needs is gone, since when, who acknowledged it, else its Acknowledge; what the
     look at it found behind the ⓘ."""
-    at = time.localtime(e.get("since") or 0)
-    since = "Since %s" % time.strftime("%H:%M" if at[:3] == time.localtime()[:3] else "%d %b %H:%M", at) if e.get("since") else ""
+    at = e.get("since") or 0
+    since = "Since %s" % util.at(at, "%H:%M" if util.local(at).date() == util.local(time.time()).date() else "%d %b %H:%M") if at else ""
     return row("%s is unreachable" % str(e.get("key") or "").partition(":")[2], " · ".join(x for x in (
         since, "acknowledged by %s" % e["by"] if e.get("by") else "") if x), info=info_of(e.get("text")), dot="bad",
                buttons=[] if e.get("by") else [button("Acknowledge", "ack:%s" % (e.get("key") or ""))])
@@ -567,7 +578,7 @@ def summary(net, n):
 def checked_line(net):
     if net.get("polling") and not net.get("checked"):
         return "checking the machines…"
-    return "checked %s" % time.strftime("%H:%M:%S", time.localtime(net["checked"])) if net.get("checked") else ""
+    return "checked %s" % util.at(net["checked"], "%H:%M:%S") if net.get("checked") else ""
 
 
 # ---- a machine ----
@@ -686,9 +697,7 @@ def netboot_entry(m):
 def clock_at(t, now=None):
     """HH:MM of a time ahead, "tomorrow HH:MM" when it is not today."""
     now = now or time.time()
-    at = time.localtime(t)
-    hhmm = time.strftime("%H:%M", at)
-    return hhmm if time.localtime(now)[:3] == at[:3] else "tomorrow " + hhmm
+    return util.at(t) if util.local(now).date() == util.local(t).date() else "tomorrow " + util.at(t)
 
 
 def netboot_banner(m, now=None):
@@ -1672,7 +1681,7 @@ def server_place(name, server, shown=None):
         parts.append({"kind": "banner", "title": server["error"], "level": "bad"})
     rows = [row("New server snapshot", "A copy of its disk now, while it runs", buttons=[button("Take", "run:vps-snapshot:%s" % name)])]
     for s in server.get("snapshots") or []:
-        when = str(s.get("creationTime") or "")[:16].replace("T", " ")
+        when = timeline.said_at(s.get("creationTime"))
         rows.append(row(str(s.get("name") or ""), " · ".join(x for x in (when, str(s.get("description") or "")) if x),
                         buttons=[button("Go back…", "vps-revert:%s:%s" % (s.get("name"), name))]))
     parts.append(group("", rows))
@@ -2365,7 +2374,7 @@ def desktop_jobs(v):
         return [{"kind": "status", "icon": "document-open-recent-symbolic", "title": "Not known",
                  "desc": v.get("why") or "The control node did not answer."}]
     rows = [row(ORDER_WORDS.get(o.get("what"), o.get("what") or "?"),
-                " · ".join(x for x in (time.strftime("%d %b %H:%M", time.localtime(int(o.get("at") or 0))),
+                " · ".join(x for x in (util.at(int(o.get("at") or 0), "%d %b %H:%M"),
                                        ORDER_STATES.get(o.get("state"), o.get("state") or ""), o.get("said") or "") if x),
                 lines=0, pills=[("failed", "bad")] if o.get("state") == "failed" else [])
             for o in orders]
@@ -2478,7 +2487,6 @@ def audit_log(items, show="all", missing=(), host=None):
     """The audit log as Kiwi Server has it (kiwiserver.timeline: the control node's tasks and its log, and a machine's own
     journal when it is a machine's): the filters as linked toggle buttons, then a group per day, newest first, each
     thing a row with when and who, and its state where it did not just work. `items`: timeline.merge's."""
-    from . import timeline
     shown = timeline.keep(items, show)
     parts = [{"kind": "filters", "items": [{"label": label, "on": key == show, "do": "show:%s" % key} for key, label in timeline.FILTERS],
               "info": "What was done here, by whom, newest first." + ("" if host else " A machine's own audit log is on its page.")}]
@@ -2778,7 +2786,7 @@ def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=N
                                     lines=0, buttons=[button("Apply" if len(apply) == 1 else "Apply %s" % m, "apply:" + m, "suggested")
                                                       for m in apply])], where="page"))
     if error:
-        parts.append(group("", [failed("Not saved", error)]))
+        parts.append(group("", [failed("Not read", error)]))
     if not partners:
         parts.append({"kind": "status", "icon": "network-workgroup-symbolic", "title": "No linked networks",
                       "desc": "Each reaches only what you share with it; one can be the other's exit.",
@@ -2971,6 +2979,112 @@ def account_erase_place():
          "fields": [{"name": "name", "label": "Their account's name", "pattern": "[a-z][a-z0-9_-]{1,31}", "required": True}]}]}
 
 
+OFFBOARD_INFO = "Jobs of the control node, one after the other; a restart does not stop them. Off: not rotated, they may still know it."
+OFFBOARD_ACCESS_INFO = ("At once: no login with this account anywhere, their logins here end, their controllers and VPN devices are removed. "
+                        "Their files stay.")
+OFFBOARD_STATES = {"ok": ("done", "ok"), "running": ("running", "dim"), "waiting": ("waiting", "dim"), "failed": ("failed", "bad"),
+                   "skipped": ("not rotated", "dim"), "begun": ("under way", "dim")}
+OFFBOARD_NONE = "None is set as theirs: Controllers, Person…"
+OFFBOARD_LAST = "Network password is emergency only: no page login is left"
+
+
+def offboard_named(c):
+    """A controller the audit log names them at, and that is somebody else's now ({name, person, day})."""
+    return "%s's now. They used it on %s" % (c["person"], c["day"])
+
+
+def offboard_place(v):
+    """Offboard NAME (offboard.py, backlog 184): what ends and what is made new, with one button; once it is under way the
+    same lists with how far each is. `v`: Offboarding.view."""
+    name, rec = v["name"], v.get("record")
+    head = {"key": "account-offboard", "back": BACK_TO_ACCOUNTS, "sub": v["display"] if v.get("display") not in (None, "", name) else ""}
+    if rec:
+        return dict(head, title="Offboarding %s" % name, parts=_offboard_state(name, rec))
+    access = [row("Account", "Disabled, no admin any more" if v.get("admin") else "Disabled: no login anywhere")]
+    if v.get("last_admin"):
+        access.insert(0, row("Last admin", OFFBOARD_LAST, lines=0, dot="bad", go="/controllers"))
+    access += [row(c["name"], "Controller: removed") for c in v["controllers"]]
+    access += [row(d, "VPN device: removed") for d in v["devices"]]
+    if not v["controllers"]:
+        access.append(row("No controllers", OFFBOARD_NONE, lines=0, go="/controllers"))
+    # (a controller nobody was asked about may be theirs: it stays, unless a person says whose it is first)
+    access += [row(c, "Controller without a person: it stays", lines=0, go="/controllers") for c in v.get("unset") or []]
+    access += [row(c["name"], offboard_named(c), lines=0, go="/controllers") for c in v.get("named") or []]
+    go = button("Offboard…", "account-offboard-go:" + name, "destructive", [
+        "Offboard %s?" % name, "Their access ends now. Then the control node rotates what is switched on.", "Offboard"])
+    parts = [group("Access", access, info=OFFBOARD_ACCESS_INFO)]
+    if v["hand"]:
+        parts.append(group("By hand", [row(h["title"], h["why"], lines=0, info=info_of(h.get("info"))) for h in v["hand"]],
+                           desc="What only you can change. Listed until done."))
+    parts.append({"kind": "form", "title": "Rotate", "do": "account-offboard-go:" + name, "info": OFFBOARD_INFO, "submit": go,
+                  "fields": [dict({"name": "rotate:" + s["key"], "label": s["title"], "kind": "check", "value": s["on"], "hint": s["why"]},
+                                  **({"with": "rotate:" + s["with"]} if s.get("with") else {})) for s in v["steps"]]})
+    return dict(head, title="Offboard %s" % name, parts=parts)
+
+
+def _offboard_state(name, rec):
+    def line(s):
+        said, kind = OFFBOARD_STATES[s["state"]]
+        kindof, tag, rest, buttons, menu = s["key"].partition(":")[0], "%s:%s" % (name, s["key"]), "", [], []
+        sub = {"account": "Disabled", "controller": "Controller: removed", "device": "VPN device: removed"}.get(kindof) or s.get("why") or ""
+        if kindof == "device" and s["state"] != "ok" and "cut" in s:       # (what the last look found on the masters)
+            sub = "Off the VPN. Removed after the job that runs" if s["cut"] else "Still on the VPN: a master did not answer"
+        elif kindof == "controller" and s["state"] == "waiting":
+            sub = "Refused. Removed after the job that runs"
+        waits, error = s.get("waits") or [], str(s.get("error") or "")
+        if s["state"] == "failed":
+            sub, rest = beside(error)       # (whole in the line, or behind the ⓘ; where it is about names, the line has some of them)
+            if rest and s.get("pins") and error.startswith("Still"):
+                sub = "Still the old value: %s" % facts.listed(s["pins"], TEXT_LIMITS["sub"] - 21)
+            elif rest and waits:
+                sub = "No report: %s" % facts.listed(waits, TEXT_LIMITS["sub"] - 11)
+        if s["state"] == "begun" and kindof == "luks":      # its job is over; a desktop's disk takes it with its next report
+            sub = "Waits for a report of: %s" % facts.listed(waits, TEXT_LIMITS["sub"] - 23)
+            rest = "" if sub.endswith(": " + ", ".join(waits)) else info_of("Desktops that wait: %s" % ", ".join(waits))
+        elif s["state"] == "begun":         # its job is over, the rotation is not: Rotate keys says who it waits for
+            sub = "A rotation from before ends first, then a new one" if s.get("older") else "Done once every machine has the new one"
+            buttons.append(button("Rotate keys", "lost", "flat"))
+        if s["state"] == "failed":
+            buttons.append(button("Retry", "offboard-retry:" + tag))
+        elif s["state"] == "skipped":
+            buttons.append(button("Rotate", "offboard-retry:" + tag))
+        if s.get("job") and s["state"] in ("running", "failed"):
+            buttons.append(button("Job", "offboard-job:" + s["job"], "flat"))
+        if s["state"] in ("failed", "waiting", "begun") and kindof != "account" and (s.get("with") not in going or s.get("pins")):
+            menu.append({"label": "Skip", "line": "It stays as it is", "do": "offboard-skip:" + tag})
+        return row(s["title"], sub, pills=[(said, kind)], buttons=buttons, menu=menu, info=rest)
+
+    def hand(h):
+        if h["done"]:
+            return []
+        if h["key"].startswith("added:"):       # a VPN device they added: Devices' own Remove…, with its question
+            d = h["key"][len("added:"):]
+            first = [button("Remove…", "device-remove:" + d, "flat", ["Take %s off the VPN?" % d, "Its connection stops working at once.", "Remove"])]
+        else:
+            first = [button("Open", h["do"], "flat")] if h.get("do") else []
+        return first + [button("Done", "offboard-done:%s:%s" % (name, h["key"]))]
+    going = {s["key"] for s in rec["steps"] if s["state"] != "skipped"}
+    ends = [s for s in rec["steps"] if s["key"].partition(":")[0] in ("account", "controller", "device")]
+    parts = [group("Access", [line(s) for s in ends]), group("Rotate", [line(s) for s in rec["steps"] if s not in ends], info=OFFBOARD_INFO)]
+    if rec["hand"]:
+        parts.append(group("By hand", [row(h["title"], h["why"], lines=0, pills=[("done", "ok")] if h["done"] else [], buttons=hand(h),
+                                           info=info_of(h.get("info"))) for h in rec["hand"]]))
+    return parts
+
+
+def offboard_rows(recs):
+    """Accounts' group while somebody is being offboarded: who, and what is left."""
+    rows = []
+    for r in recs or []:
+        steps = [s for s in r["steps"] if s["state"] != "skipped"]
+        done, bad = sum(s["state"] == "ok" for s in steps), sum(s["state"] == "failed" for s in steps)
+        hand = sum(not h["done"] for h in r["hand"])
+        said = ["%d of %d done" % (done, len(steps))] + (["%d failed" % bad] if bad else []) + (["%d by hand" % hand] if hand else [])
+        rows.append(row(r["name"], " · ".join(said), dot="bad" if bad else "", buttons=[button("Open", "account-offboard:" + r["name"])],
+                        go="account-offboard:" + r["name"]))
+    return rows
+
+
 SCIM_INFO = ("SCIM 2.0 for Entra ID and Okta via their on-premises provisioning agent: accounts created, changed, "
              "disabled, deleted; group members.")
 
@@ -2990,7 +3104,7 @@ def scim_place(v, shown=None):
     rows = [row("Tenant URL", url, copy=True, lines=0, gap=bool(made),
                 buttons=[button("Copy", "copy:" + url, icon="edit-copy-symbolic")] if url else [])]
     if made:
-        rows.append(row("Token", "Made %s by %s" % (time.strftime("%d %b %Y", time.localtime(made.get("made") or 0)), made.get("by") or "?"),
+        rows.append(row("Token", "Made %s by %s" % (util.at(made.get("made") or 0, "%d %b %Y"), made.get("by") or "?"),
                         buttons=[button("New token", "scim-make", "", ["Replace the SCIM token?", "The current token stops working.",
                                                                        "Replace"])],
                         menu=[{"label": "Withdraw…", "line": "Provisioning stops", "do": "scim-drop", "apart": True,
@@ -3074,6 +3188,9 @@ def accounts(v, now=None):
                            + (_requests(jwaiting, True, now) if jwaiting else []),
                            desc="They signed up at %s/join and wait for your answer." % site if site else "",
                            info="Accept creates the account; the user sets a password via the reset link shown with their request code. No email.", link="docs/roles-reference.md#accounts"))
+    leaving = {r["name"] for r in v.get("offboarding") or []}
+    if leaving:
+        parts.append(group("Offboarding", offboard_rows(v["offboarding"])))
     rows = []
     for p in people:
         rights = [x for x, on in (("admin", p["admin"]), ("tech", p.get("tech")), ("desktop login", p["computers"]), ("game page", p.get("games"))) if on]
@@ -3091,7 +3208,9 @@ def accounts(v, now=None):
         rows.append(row(p["name"], " · ".join(x for x in (p["display"] if p["display"] != p["name"] else "", "XMPP" if p["jabber"] else "") if x),
                         pills=[(x, "dim") for x in rights], expand=inside, mark=("account", p["name"]),
                         buttons=[button("Reset link", "account-link:" + p["name"])],
-                        menu=[{"label": "Erase everywhere…", "line": "All app data, then the account",
+                        menu=([] if p["name"] in leaving or not v.get("offboards", True) else [
+                              {"label": "Offboard…", "line": "Ends access, rotates what they knew", "do": "account-offboard:" + p["name"]}]) + [
+                              {"label": "Erase everywhere…", "line": "All app data, then the account",
                                "do": "account-erase:" + p["name"], "apart": True},
                               {"label": "Delete…", "line": "The account only: their files stay in the apps", "do": "account-delete:" + p["name"], "apart": True,
                                "ask": ["Delete the account %s?" % p["name"], "Its person can no longer log in anywhere. Their files in "
@@ -3276,8 +3395,9 @@ def controllers(net):
         rows.append(row("No list of controllers here", "The control node keeps it, and this network has none yet."))
     people = (net.get("admins") or {}).get("state") in ("on", "off")        # (the network has accounts, and they answer)
     for x in c if isinstance(c, list) else []:
+        # (not for the controller asking: nobody sets whose their own controller is, Control.set_person)
         whose = [{"label": "Person…", "line": "Who the audit log names", "do": "controller-person:%s" % x["name"]}] \
-            if people and "person" in x else []
+            if people and "person" in x and not x.get("me") else []
         rows.append(row(x["name"], " · ".join(w for w in (x.get("words") or areas.controller_words(x["name"], x.get("kind")),
                                                           of_person(x.get("person")), "admin here" if x.get("admin_here") else "") if w),
                         tag="this controller" if x.get("me") else "", mark=("controller", x["name"]), gap=True,
@@ -3302,7 +3422,7 @@ def controllers(net):
     if inv:
         parts.append(group("Controller invites", [
             row(i.get("for") or "a controller",
-                " · ".join(x for x in ("until %s" % time.strftime("%H:%M", time.localtime(int(i.get("expires") or 0))),
+                " · ".join(x for x in ("until %s" % util.at(int(i.get("expires") or 0)),
                                        "made by %s" % (i.get("by") or "?"), "a phone's QR code" if i.get("phone") else "") if x),
                 mark=("invite", i["id"]),
                 menu=[{"label": "Revoke…", "line": "Invalidated" + (", with its one-time VPN" if i.get("phone") else ""),
@@ -3353,10 +3473,6 @@ def controllers(net):
                            desc="In the secret store, which is closed."))
     elif ca is None:
         parts.append(group("SSH CA", [], info=SSHCA_INFO, link=link, desc="Asking…"))
-    elif not ca.get("made"):
-        parts.append(group("SSH CA", [row("SSH CA", "None yet", gap=True, buttons=[button(
-            "Create…", "sshca-init", "", ["Create the network's SSH CA?", "Each machine takes it at its next apply.", "Create"])])],
-            info=SSHCA_INFO, link=link))
     else:
         parts.append(group("SSH CA", [row("SSH CA", "Fingerprint %s" % (ca.get("fingerprint") or ""), gap=True),
                                       row("Trust SSH CA", button_row=True, go="sshca-trust", where="app"),
@@ -3417,7 +3533,7 @@ def rotate_job(rest):
 
 
 def _day(t):
-    return (t or "")[:10]
+    return timeline.said_at(t, "%Y-%m-%d")
 
 
 def _names(xs, n=4):
@@ -3951,17 +4067,13 @@ def page_warning(listed, installed=True):
     return re.sub(r" ?\((?:[a-z][a-z_-]*\.)+[a-z_]+[^()]*\)", "", util.without_command(said[0])).strip() if said else ""
 
 
-def settings_saved(host, saved, running, error="", warning=""):
+def settings_saved(host, saved, running, warning=""):
     """What the page says after Save: saved, and what brings it to the machines; Apply is the call to action only then,
     and only where a machine is set up (owner, 8 Dec 2026: Apply only when something waits). Else the machine's first
     warning, as Kiwi Server's banner over its Settings says it (its maintenance window where a Tang server's machine
     restarts, say)."""
-    if error:
-        return [group("", [failed("Not saved", error)], where="page")]
-    if warning and saved not in ("0", "1"):
+    if warning and saved != "1":
         return [group("", [dict(failed("Check its settings", warning), icon=["dialog-warning-symbolic", "warn", ""])], where="page")]
-    if saved == "0":
-        return [group("", [row("Nothing was changed.", icon=["dialog-information-symbolic", "dim", ""])], where="page")]
     if saved != "1":
         return []
     ok = ["emblem-ok-symbolic", "ok", ""]

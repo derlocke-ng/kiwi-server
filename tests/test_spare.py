@@ -36,7 +36,8 @@ class TestData(StoreBase):
         self.dir, self.there = os.path.join(self.tmp, "node"), os.path.join(self.tmp, "kn-control")
         os.makedirs(self.dir)
         os.makedirs(self.there)
-        write(os.path.join(self.dir, "fleet.yaml"), "hosts: {}\n")
+        write(os.path.join(self.dir, "fleet.yaml"), "defaults: {timezone: Pacific/Auckland}\nhosts: {}\n")
+        self.addCleanup(util.network_zone, util._network["path"])
         write(os.path.join(self.dir, "secrets", "seed"), "S" * 32)
         self.store = storemod.Store(self.dir)
         self.store.init()
@@ -72,7 +73,8 @@ class TestData(StoreBase):
         self.assertIsNone(spare.received(self.there))
         self.assertEqual(self.send(), "sent")
         got = spare.received(self.there)
-        self.assertEqual((got["control"], got["url"], got["at"], got["wrong"]), ("papaya", "https://control.kiwi", 1000, ""))
+        self.assertEqual((got["control"], got["url"], got["timezone"], got["at"], got["wrong"]),
+                         ("papaya", "https://control.kiwi", "Pacific/Auckland", 1000, ""))
         for name in controlsync.ON_NODE:
             here = os.path.join(self.dir, name)
             if os.path.isfile(here):
@@ -528,6 +530,13 @@ class TestPage(unittest.TestCase):
         self.assertEqual((got["spare"], got["control"], got["ready"], got["old"], got["at"]), (True, "papaya", True, False, 4990))
         self.received(at=4000)
         self.assertTrue(json.loads(self.ask("GET", "/api/v1/spare")[1])["old"])
+        # its time is the network's: the spare's container runs in UTC, and the network's file is closed there
+        path = os.path.join(self.tmp, "spare", "about.json")
+        about = json.loads(util.read_text(path))
+        for zone, when in (("Pacific/Auckland", "01 Jan 13:06"), ("Nowhere/None", None)):
+            write(path, json.dumps(dict(about, timezone=zone)))
+            text = self.ask("GET", "/")[1]
+            self.assertIn("as of %s" % (when or ""), text)
         # a word about another state than the one here is no word about this one
         self.received(digest="0" * 64)
         self.assertEqual(json.loads(self.ask("GET", "/api/spare")[1])["at"], 0)

@@ -650,7 +650,7 @@ class Offboarding:
                     with self.c.done_for(rec["by"], rec.get("person")):
                         # (luks: the machines whose new one waited when they left: not gone on with, luks.renew)
                         jid = self.c.start(action, hosts, user=rec["by"],
-                                           module=what if goes == "module" else "", at=again or ",".join(s.get("anew") or []))
+                                           module=what if goes == "module" else "", at=again or ",".join(s.get("anew") or []), step=True)
                 except (KiwiError, OSError, ValueError) as e:
                     s.update(state="failed", at=int(self.c.clock()), error=str(e)[:300])
                     self._write(rec)
@@ -698,6 +698,8 @@ class Offboarding:
                 other = next((t for t in rec["steps"] if t["key"] == s.get("with")), None)
                 if what == "skip" and other is not None and other["state"] != "skipped" and not s.get("pins") and not s.get("waits"):
                     raise KiwiError("%s: skip %s first" % (TIED, other["title"]))
+                if what == "retry":         # (who goes on with it: who began it may be no admin any more)
+                    rec.update(by=user, person=self.c.person_of(user))
                 s.update(state="waiting" if what == "retry" else "skipped", error="", tries=0, again=0, older=False)
                 for t in rec["steps"] if what == "retry" else ():       # (and what it goes with, when that was left out)
                     if t.get("with") == key and t["state"] == "skipped":

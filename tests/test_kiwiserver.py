@@ -8847,7 +8847,7 @@ class TestCompletion(unittest.TestCase):
 
     def test_rotate_offers_its_kinds(self):
         self.assertEqual(self.complete("kiwi-server", "rotate", "fleet.yaml", ""),
-                         ["ssh", "seed", "ring", "ca", "wireguard", "vpn-key", "luks"])
+                         ["ssh", "seed", "machine-key", "ring", "ca", "wireguard", "vpn-key", "luks"])
 
 
 class TestMovePlan(Base):
@@ -17250,7 +17250,7 @@ class TestControl(StoreBase):
         self.assertIsNone(c.login(self.PW, "1.1.1.1"))           # the old one opens nothing
         self.assertTrue(c.login("another long password", "1.1.1.2"))
         self.assertFalse(c.locked())
-        self.assertEqual(c.rotation(), {"pending": [], "last": None, "seed_pending": [], "seed_last": None, "seed_desktops": [],
+        self.assertEqual(c.rotation(), {"pending": [], "last": None, "seed_pending": [], "seed_last": None, "machine_pending": [], "machine_last": None, "seed_desktops": [],
                                         "seed_left": [], "seed_off": [], "rings": [], "ca": None, "wireguard": []})
         write(os.path.join(self.tmp, "secrets", "rotation.json"),
               json.dumps({"ssh": {"done": ["a"]}, "seed": {"done": []}, "last": {"seed": "2026-11-13T10:00:00"}}))
@@ -17259,7 +17259,7 @@ class TestControl(StoreBase):
             self.assertEqual(rot.pop("seed_left"), [])           # (while one is under way, seed_pending is the list)
             self.assertEqual(rot.pop("seed_off"), [])
             self.assertEqual(rot, {"pending": ["b"], "last": None, "seed_pending": ["a", "b"],
-                                            "seed_last": "2026-11-13T10:00:00", "seed_desktops": [], "rings": [], "ca": None, "wireguard": []})
+                                            "seed_last": "2026-11-13T10:00:00", "machine_pending": [], "machine_last": None, "seed_desktops": [], "rings": [], "ca": None, "wireguard": []})
         self.assertEqual(c.argv("rotate-seed", ["b"])[-7:], ["rotate", self.f.path, "seed", "--asked", config.Fleet.load(self.f.path).seed_id(), "--waive", "b"])
         self.assertEqual(c.argv("rotate", ["b"])[-5:], ["rotate", self.f.path, "ssh", "--waive", "b"])   # the page's Leave out
         self.assertEqual(c.argv("rotate-ring", [], module="house")[-4:], ["rotate", self.f.path, "ring", "house"])
@@ -20270,7 +20270,7 @@ class TestWeb(WebBase):
                 mock.patch.object(self.c, "controllers", lambda: list(ways)), \
                 mock.patch.object(self.c, "remove", lambda name, user="admin": removed.append((name, user)) or ways.remove(
                     next(w for w in ways if w[0] == name))):
-            rot = {"pending": ["fig"], "last": 1765000000, "seed_pending": [], "seed_last": None, "seed_desktops": [],
+            rot = {"pending": ["fig"], "last": 1765000000, "seed_pending": [], "seed_last": None, "machine_pending": [], "machine_last": None, "seed_desktops": [],
                    "seed_left": ["fig immich"], "seed_off": ["fig paperless (switched off)"],
                    "rings": [{"name": "infra", "pending": ["fig"], "under_way": True, "last": None}]}
             with mock.patch.object(self.c, "rotation", lambda: rot):
@@ -23076,6 +23076,14 @@ class TestRotate(Base):
         sh = self.stack_vars(f, "sh3")
         self.assertIn("KS_SEED_FROM='%s'" % f.seed_from(), sh)
         self.assertIn("KS_SEED_ID='%s'" % f.seed_id(), sh)
+        # a machine that was off through two rotations has the seed before the last one: both are named
+        first, second = f.seed_from(), f.seed_id()
+        self.rotate.seed_begin(f, self.ms)
+        f = config.Fleet.load(f.path)
+        self.assertIn("KS_SEED_FROM='%s %s'" % (first, second), self.stack_vars(f, "sh3"))         # while it is under way
+        self.rotate.seed(f, self.ms, lambda n: 0, say=lambda _x: None)
+        f = config.Fleet.load(f.path)
+        self.assertEqual(f.seed_from(), "%s %s" % (first, second))                                  # and after it
 
     def test_the_seed_command_tells_the_others_and_applies_each_machine(self):
         f = self.seed_fleet()
@@ -25918,9 +25926,10 @@ class TestFirstRunPage(StoreBase):
         # its first pieces: the whole role, and the agent put in place with its key
         self.assertEqual(whole(), [os.path.join(eng, "%s-%s.new" % (first["plain"], first["secret"]))])
         self.assertEqual(util.read_text(os.path.join(m, "agent-key")), key)
-        self.assertEqual(reported()["agent"], 9)       # (2: the whole role; 3: what a rotation waits for; 4: it binds its Tang
+        self.assertEqual(reported()["agent"], 10)      # (2: the whole role; 3: what a rotation waits for; 4: it binds its Tang
         #        servers; 5: it takes the network's names; 6: its neighbours at its site; 8: it says who logged in by SSH;
-        #        9: it reports to the control page's address before until a new one answers)
+        #        9: it reports to the control page's address before until a new one answers;
+        #        10: its WireGuard keys)
         self.assertGreaterEqual(reported()["agent"], pieces.WHOLE_AGENT)
         # and the network remembers what it has: an apply of that role script would have given it the same
         from kiwiserver import fleetstate

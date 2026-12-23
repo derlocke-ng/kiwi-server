@@ -14,6 +14,7 @@ overlap (a new CA, cross-signed by the old one, both trusted until finish); the 
 three steps (announced to every machine and desktop, switched on the master, finished), so that
 the machines follow by themselves even when the control node is reachable only through the VPN.
 """
+import datetime
 import json
 import os
 import re
@@ -608,6 +609,21 @@ def in_place(fleet, h, tgt, roles, ms, say=util.say, run=None, keep=lambda: None
     return changed
 
 
+def media_outdated(state, name, made):
+    """Were install media made (`made`: the file's time) before a key they carry was replaced? The machine's WireGuard key
+    (machinekey.py notes when the network's data named another one), or the seed: the one-time key they report with, a
+    desktop's LUKS password."""
+    seed, last = state.get("seed") or {}, state.get("last") or {}
+    for at in (((state.get("machine_key") or {}).get("named") or {}).get(name), seed.get("started"),
+               (state.get("began") or {}).get("seed") or last.get("seed")):
+        try:
+            if at and made < datetime.datetime.fromisoformat(at).timestamp():       # (with its time zone; without one: this computer's)
+                return True
+        except (ValueError, OverflowError):
+            pass
+    return False
+
+
 def _from_before(fleet, pins):
     """is_old(module, key, value): is this pin from before a new seed? Not when it is what the seed of now gives one of the
     machines: an app that was moved keeps the value of the machine it came from. Each secret is derived once for all pins."""
@@ -1018,7 +1034,9 @@ def overview(fleet, ms=None, unknown=()):
             m = f[:-len(".json")]
             e = (state.get("wireguard") or {}).get(m) or {}
             masters.append({"name": m, "begun": e.get("begun"), "switched": e.get("switched"), "last": last.get("wireguard:" + m)})
+    from . import machinekey
     return {"pending": pending(fleet, state), "last": last.get("ssh"), "seed_pending": seed_pending(fleet, state),
+            "machine_pending": machinekey.pending(fleet, state), "machine_last": last.get("machine-key"),
             "seed_last": last.get("seed"), "seed_desktops": seed_desktops(fleet.pins(), clientagent.names(fleet)),
             "seed_left": lacking_words(lacking(fleet, ms, unknown)) if ms is not None else [],
             "seed_off": left_behind(fleet, ms, unknown) if ms is not None else [],
@@ -1232,6 +1250,11 @@ def wireguard(fleet, master, reach=None, switch=False, finish=False, back=False,
                 "the control node switches it once every machine and desktop has it" if entry.get("switch") == "window" else
                 "it switches when a person says so")))
         return plain_devices(fleet, entry["new"] if entry.get("switched") else entry["old"])
+    from . import machinekey
+    both = machinekey.on_master(state, master)
+    if both:
+        raise KiwiError("%s get%s a new WireGuard key on %s: finish that first"
+                        % (", ".join(both), "s" if len(both) == 1 else "", master))
     copy = _wg_copy(fleet, master)
     if not os.path.isfile(copy):
         raise KiwiError("%s: its VPN server's state is not in the network data yet (secrets/wg-easy/%s.json): apply it once"
@@ -1514,7 +1537,11 @@ def plan(fleet, control_ways=(), ms=None, unknown=()):
     else:
         rows.append(("Generated passwords (databases, admin logins)", "", "rotate seed"))
     rows.append(("LUKS passwords of the machines and desktops", "", "rotate luks <name>, or New LUKS password on its page"))
-    rows.append(("WireGuard keys of the machines", "not built yet", "a later release"))
+    from . import machinekey
+    waits = machinekey.pending(fleet, state)
+    if waits or any(machinekey.tunnels(fleet, h) for h in fleet.hosts.values()):
+        rows.append(("WireGuard keys of the machines", "under way: %s still on the old ones" % ", ".join(waits) if waits else
+                     "rotated %s" % timeline.said_at(last["machine-key"], "%Y-%m-%d") if last.get("machine-key") else "never rotated", "rotate machine-key"))
     wg = wireguard_under_way(fleet, state)
     for m in sorted(x.name for x in fleet.hosts.values()
                     if "vpn-server" in (x.modules or []) and not getattr(x, "standby_of", None)):

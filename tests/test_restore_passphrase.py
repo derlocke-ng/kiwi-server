@@ -2,6 +2,7 @@
 backup passphrase) restored on a new control node's first page, as one with a secret store is: unpacked in RAM, its
 secrets/ made a secret store, a new recovery key shown once, nothing in the clear on the disk (Control.restore_run,
 /setup/restore). A copy with its store comes back as before."""
+import contextlib
 import errno
 import io
 import json
@@ -35,7 +36,7 @@ def disk_of(folder):
         for f in files:
             path = os.path.join(root, f)
             if not os.path.islink(path):
-                with open(path, "rb") as fh:
+                with contextlib.suppress(FileNotFoundError), open(path, "rb") as fh:     # (the control node's look renames its own meanwhile)
                     found[os.path.relpath(path, folder)] = fh.read()
     return found
 

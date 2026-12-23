@@ -111,9 +111,10 @@ def read(d):
         return None
 
 
-def hand_over(d, user, frm, to, now):
-    """The network's update, waiting for the control node's restart on the newer release."""
-    util.write_text(_path(d), json.dumps({"user": user, "from": frm, "to": to, "at": now, "ended": None}), 0o600)
+def hand_over(d, user, frm, to, now, person=""):
+    """The network's update, waiting for the control node's restart on the newer release. `person`: whom `user` did it for
+    (a shared controller names one)."""
+    util.write_text(_path(d), json.dumps({"user": user, "person": person, "from": frm, "to": to, "at": now, "ended": None}), 0o600)
 
 
 def ended(d, now):

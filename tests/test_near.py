@@ -116,6 +116,19 @@ class TestNeighbours(Base):
         self.assertEqual(near.total(text), pieces.checksum(text.encode()))
         self.assertEqual(near.total(""), "-")
 
+    def test_a_machine_whose_key_was_made_on_it_stays_a_neighbour(self):
+        """After `rotate machine-key` its config names the public half only (wgeasy.with_own_key): the others get that one."""
+        f = self.network()
+        told = self.told(lime=report(HOME, lan="192.168.1.20"), nashi=report(HOME, lan="192.168.1.21"))
+        before, own = near.neighbours(f, told, "nashi"), near.neighbours(f, told, "lime")
+        path, new = f.resolve_path("secrets/lime.kiwi.conf"), wgeasy.public_key(key_of("lime-2"))
+        with open(path) as fh:
+            text = wgeasy.with_own_key(fh.read(), new, key_of("shared"))
+        self.assertEqual(wgeasy.private_key(text) or "", "")
+        write(path, text)
+        self.assertEqual(near.neighbours(f, told, "nashi"), [before[0].replace(wgeasy.public_key(key_of("lime")), new)])
+        self.assertEqual(near.neighbours(f, told, "lime"), own)
+
     def test_no_direct_connection_where_the_access_rules_forbid_the_pair(self):
         """A machine whose group is given less than the whole of the other one: the masters' rules keep that group to
         what it was given, and on a direct connection they would not see it."""
@@ -334,7 +347,7 @@ class TestAgentTakesItsNeighbours(unittest.TestCase):
     def test_it_reports_where_the_machines_at_its_site_reach_it(self):
         self.run_agent()
         sent = self.read("report")
-        self.assertIn("kiwi-engine agent 9\n", sent)
+        self.assertIn("kiwi-engine agent 10\n", sent)
         self.assertNotIn("kiwi-engine site", sent)                                    # no mesh app that listens: nothing said
         write(os.path.join(self.t, "run/site"), "port 51830\nkumquat master\nnashi direct\nnot a line of it\n../x direct\n")
         self.run_agent()

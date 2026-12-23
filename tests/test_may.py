@@ -1369,6 +1369,170 @@ class WhoHasWhichRoleTest(WebBase):
         self.assertEqual(self.c.job(b)["state"], "failed")
         self.assertIn("may not do this any more", self.c.log(b)[0])
 
+    def ended(self, jid):
+        for _ in range(400):
+            job = self.c.job(jid) or {}
+            if job.get("state") not in ("waiting", "running"):
+                break
+            time.sleep(0.1)
+        return job.get("state"), self.c.log(jid)[0]
+
+    def behind_a_job(self, user, then):
+        """`user`'s rotation waits behind a job that runs, and `then` happens meanwhile: how the rotation ended."""
+        self.c.argv = lambda action, *a, **kw: [sys.executable, "-c", "import time; time.sleep(2)" if action == "check" else "print('ran')"]
+        first = self.c.start("check", user="admin")
+        for _ in range(100):
+            if self.c.job(first)["state"] == "running":
+                break
+            time.sleep(0.05)
+        jid = self.c.start("rotate", user=user)
+        t = threading.Thread(target=then, daemon=True)
+        t.start()
+        got = self.ended(jid)
+        t.join(20)
+        return got
+
+    def test_a_controller_removed_or_offboarded_meanwhile_starts_nothing(self):
+        """A controller is removed under the lock its own job waits for; an offboarding ends its person before that."""
+        for roles in (True, False):
+            for name in ("pixel", "lime", "fig"):
+                if name not in dict(self.c.controllers()):
+                    self.c.store.add(name, storemod.keygen(self.c.store.pq())[1])
+            self.read(people(anna=["admins"], olga=["admins"]))
+            for name, person in (("pixel", "olga"), ("lime", "anna")):
+                self.c.set_person(name, person)
+            self.c.set_roles(roles)
+            state, said = self.behind_a_job("pixel", lambda: self.c.remove("pixel", "account:anna"))
+            self.assertEqual((state, "may not do this any more" in said, "ran" in said.splitlines()), ("failed", True, False), roles)
+            self.assertEqual(self.behind_a_job("lime", lambda: None)[0], "ok", roles)
+            self.c.set_person("fig", "olga")
+            for user in ("fig", "account:olga"):
+                self.c._barred = (set(), set())
+                state, said = self.behind_a_job(user, lambda: setattr(self.c, "_barred", ({"fig"}, {"olga"})))
+                self.assertEqual((state, "may not do this any more" in said), ("failed", True), (user, roles))
+            self.c._barred = (set(), set())
+
+    def test_the_game_page_goes_on_with_roles(self):
+        from kiwiserver import play
+        self.read(people(anna=["admins"], bert=["games"]))
+        self.c.argv = lambda *a, **kw: [sys.executable, "-c", "print('ran')"]
+        self.c.set_person("pixel", "anna")
+        self.assertTrue(self.c.roles_on())
+        with mock.patch.object(play, "allowed", lambda *a, **kw: True):
+            self.assertEqual(self.ended(self.c.play_start("bert", "papaya", "kn-minecraft", "start"))[0], "ok")
+
+    def test_an_offboarding_goes_on_without_who_began_it(self):
+        """Its rotation is the network's: done also when its admin is none any more; Retry is by who pressed it."""
+        self.c.argv = lambda *a, **kw: [sys.executable, "-c", "raise SystemExit(%d)" % fails[0]]
+        fails, now = [1], people(anna=["operators"], bo=["admins"])
+        self.read(people(anna=["admins"], bo=["admins"], olga=["admins"]))
+        self.c.set_person("lime", "bo")
+        o = self.c.offboarding()
+        with self.c.offboard_lock:
+            o._write({"name": "olga", "display": "Olga", "begun": int(self.c.clock()), "by": "account:anna", "person": "anna", "ended": None,
+                      "steps": [{"key": "ssh", "title": "SSH keys", "why": "x", "state": "waiting"}], "hand": [], "also": [], "rotated": {"ssh": [None, None]}})
+        self.read(now)
+        with mock.patch.object(self.c, "accounts_read", lambda *a: now):
+            (jid,) = o.tick()
+            state, said = self.ended(jid)
+            self.assertEqual((state, "may not" in said), ("failed", False))
+            o.tick()
+            o.mark("olga", "ssh", "retry", "account:bo")
+            fails[0] = 0
+            (jid,) = o.tick()
+            self.assertEqual((self.ended(jid)[0], self.c.job(jid)["user"]), ("ok", "account:bo"))
+
+    def test_update_network_goes_on_for_the_person_a_shared_controller_named(self):
+        from kiwiserver import selfupdate
+        self.c.argv = lambda *a, **kw: [sys.executable, "-c", "print('ran')", "--update", "papaya"]
+        self.read(people(anna=["admins"], olga=["operators"]))
+        self.c.set_person("lime", "anna")
+        self.c.set_person("pixel", "*")
+        said = controlmod.SAID_PERSON.set("olga")
+        try:
+            with mock.patch.object(self.c, "newest_release", lambda: "99.0.0"), mock.patch.object(selfupdate, "takes", lambda *a: True), \
+                    mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "papaya"}):
+                self.ended(self.c.start("update", user="pixel"))
+        finally:
+            controlmod.SAID_PERSON.reset(said)
+        self.assertEqual(selfupdate.read(self.c.dir)["person"], "olga")
+        with mock.patch.object(selfupdate, "due", lambda d, *a: dict(selfupdate.read(d), moved=True)):
+            jid = self.c.handed_tick()
+        self.assertEqual((self.ended(jid)[0], self.c.job(jid)["person"]), ("ok", "olga"))
+
+    ID = "11111111-1111-1111-1111-%012d"
+
+    def with_ids(self, listed, **ids):
+        return [dict(p, uuid=[self.ID % ids[p["name"][0]]]) for p in listed]
+
+    def test_the_next_person_of_a_name_is_somebody_else(self):
+        """Erased, or deleted with Kanidm's own tool: no list of deleted accounts names them. The account's id does."""
+        self.read(self.with_ids(people(anna=["admins"], olga=["admins"]), anna=1, olga=2))
+        self.c.set_person("pixel", "olga")
+        self.c.set_person("fig", "anna")
+        self.read(people(anna=["admins"]))                                      # (gone, and nobody said so)
+        self.assertEqual(self.roles_of("pixel", "fig"), ["", "admin"])
+        self.read(self.with_ids(people(anna=["admins"], olga=["admins"]), anna=1, olga=3))
+        self.assertEqual(self.roles_of("pixel", "fig"), ["", "admin"])
+        self.assertEqual(self.c._whose()["controllers"]["pixel"]["person"], "-")
+        self.c.set_person("pixel", "olga")                                      # hers, says an admin
+        self.read(self.with_ids(people(anna=["admins"], olga=["admins"]), anna=1, olga=3))
+        self.assertEqual(self.roles_of("pixel"), ["admin"])
+
+    def test_an_id_that_was_not_known_comes_with_the_next_look(self):
+        self.read(people(anna=["admins"], olga=["admins"]))
+        self.c.set_person("pixel", "olga")
+        self.assertEqual(self.c._roles_looked, 0)
+        self.read(self.with_ids(people(anna=["admins"], olga=["admins"]), anna=1, olga=2))
+        self.assertEqual(self.c._whose()["controllers"]["pixel"]["id"], self.ID % 2)
+        self.read(self.with_ids(people(anna=["admins"], olga=["admins"]), anna=1, olga=3))
+        self.assertEqual(self.roles_of("pixel"), [""])
+
+    def test_a_new_account_has_no_controllers_of_an_older_one(self):
+        self.read(people(anna=["admins"], olga=["admins"]))
+        self.c.set_person("pixel", "olga")
+        self.c.accounts("create", "olga", "Olga", user="admin")
+        self.assertEqual((self.c.controller_persons(), self.roles_of("pixel")), ({"pixel": "-"}, [""]))
+
+    def test_an_erase_ends_the_role_and_the_controllers(self):
+        self.read(people(anna=["admins"], olga=["admins"], bo=["admins"]))
+        for name, person in (("pixel", "olga"), ("lime", "bo"), ("fig", "anna")):
+            self.c.set_person(name, person)
+        for name, erased in (("olga", ["cloud@papaya", "accounts@papaya"]), ("bo", ["cloud@papaya"])):       # (bo's account stays)
+            said = json.dumps({"erase": name, "erased": erased, "kept": [], "failed": [], "by_hand": []})
+            self.c.argv = lambda *a, **kw: [sys.executable, "-c", "print(%r)" % said]                       # noqa: B023
+            self.assertEqual(self.ended(self.c.start("erase", user="account:anna", at=name))[0], "ok")
+        self.assertEqual([self.c.account_role(n) for n in ("olga", "bo")], ["", "admin"])
+        for _ in range(100):
+            if self.c._whose()["controllers"]["pixel"]["person"] == "-":        # (written once the job let go of the lock)
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.c.controller_persons(), {"pixel": "-", "lime": "bo", "fig": "anna"})
+
+    def test_nobodys_at_once_while_a_job_runs(self):
+        """The control node's loop looks after the machines too: it does not wait for a job's end. The role ends all the same."""
+        from kiwiserver import fleetstate
+        self.read(people(anna=["admins"], olga=["admins"]))
+        self.c.set_person("pixel", "olga")
+        gone = {"people": {"gone": {"id-1": {"name": "olga", "day": "2026-12-20", "why": "deleted"}}}}
+        with mock.patch.object(fleetstate, "read", lambda *a, **kw: gone):
+            with self.c.lock:
+                began = time.monotonic()
+                self.c.accounts("delete", "bert", user="scim")                  # (no controllers of theirs: nothing to wait for)
+                self.assertLess(time.monotonic() - began, 4)
+                began = time.monotonic()
+                self.c._persons_gone()
+                self.assertLess(time.monotonic() - began, 8)
+                self.assertEqual((self.roles_of("pixel"), self.c._whose()["controllers"]["pixel"]["person"]), ([""], "olga"))
+            self.c._persons_gone()
+            self.assertEqual(self.c._whose()["controllers"]["pixel"]["person"], "-")
+            self.assertEqual(self.c._whose()["over"], ["id-1"])
+            self.assertFalse(self.c._no_ones)
+
+    def test_no_controller_is_called_as_what_starts_jobs_by_itself(self):
+        for name in self.c.AUTOMATIC + self.c.OWN:
+            self.assertIn(name, controlmod.OWN_USERS)
+
     def test_a_controller_is_not_taken_for_the_pages_login_by_its_name(self):
         """A joining computer names itself: one called admin is a controller like any other."""
         self.read()

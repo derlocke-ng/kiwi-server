@@ -74,7 +74,7 @@ class Peers:
 
     # ---- wgeasy.WgEasy's calls ----
     def clients(self):
-        return [dict({k: v for k, v in c.items() if k not in ("privateKey", "preSharedKey")}, id=cid)
+        return [dict({k: v for k, v in c.items() if k not in ("privateKey", "preSharedKey", "next")}, id=cid)
                 for cid, c in self.state["clients"].items()]
 
     def client(self, name):
@@ -142,6 +142,30 @@ class Peers:
         self.save()
         return "given"
 
+    def next_key(self, name, public):
+        """A machine's next key beside the one it has (machinekey.py), with a preshared key of its own; None: forgotten.
+        True when that changed something."""
+        c = next((c for c in self.state["clients"].values() if c.get("name") == name), None)
+        if c is None:
+            raise KiwiError("%s: no VPN peer %s" % (self.name, name))
+        if public is None:
+            if not c.pop("next", None):
+                return False
+        else:
+            if any(public in (x.get("publicKey"), (x.get("next") or {}).get("publicKey")) for x in self.state["clients"].values()):
+                raise KiwiError("%s: %s's next WireGuard key is on its VPN already" % (self.name, name))
+            c["next"] = {"publicKey": public, "preSharedKey": new_key()[0]}
+        self.save()
+        return True
+
+    def take_next(self, name):
+        """The next key is the machine's key from here on; the one before is no peer any more."""
+        c = next(c for c in self.state["clients"].values() if c.get("name") == name)
+        new = c.pop("next")
+        c.update(publicKey=new["publicKey"], preSharedKey=new["preSharedKey"], privateKey="",
+                 updatedAt=time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()))
+        self.save()
+
     def set_server_key(self, private):
         """A new key of the master itself (rotate): the peers keep theirs, each config gets the new public key."""
         self.state["server"]["privateKey"], self.state["server"]["publicKey"] = private, wgeasy.public_key(private)
@@ -187,6 +211,10 @@ def server_conf(state, name):
         if c.get("preSharedKey"):
             out.append("PresharedKey = %s" % c["preSharedKey"])
         out.append("AllowedIPs = %s/32" % c["address"])
+        new = c.get("next")
+        if new:         # its next key (machinekey.py): run.sh gives it the address when the machine sends with it
+            out += ["", "# Next = %s %s %s/32" % (c["publicKey"], new["publicKey"], c["address"]), "[Peer]",
+                    "PublicKey = %s" % new["publicKey"], "PresharedKey = %s" % new["preSharedKey"]]
     return "\n".join(out) + "\n"
 
 

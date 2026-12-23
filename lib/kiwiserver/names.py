@@ -14,8 +14,9 @@ A module says how it is named with `named_by: {setting, word, url}` (kiwi-module
 setting that holds its name, its own word, and whether the setting holds a URL. A name set by
 hand in that setting always counts.
 
-The control page's name can change (`control_hostname`; another domain). A desktop that is off then knows only the one before,
-so the control node goes on serving its former names (`former`) until each desktop has reported at another one.
+The control page's name can change (`control_hostname`). A desktop that is off then knows only the one before, so the control
+node goes on serving its former names (`former`) until each desktop has reported at another one. Only names in the network's
+domain: after a change of the domain the one before has no DNS record, and the network's CA does not vouch for it.
 """
 import os
 import re
@@ -106,7 +107,7 @@ def words(fleet, ms):
             if name and not name.endswith("." + h.hostname):
                 out[name] = _named(ms, module)["word"]
             if module == "control" and name:        # (who may open the page may open it at its former names)
-                out.update({n: _named(ms, module)["word"] for n in former(fleet, name)})
+                out.update({n: _named(ms, module)["word"] for n in former(fleet, name) if n not in _wanted(fleet, ms, given)})
     return out
 
 
@@ -131,7 +132,20 @@ def errors(fleet, ms):
                             "name (its setting %s)" % (name, seen[name][1], seen[name][0], module, h.name,
                                                        _named(ms, module)["setting"]))
             seen.setdefault(name, (h.name, module))
+    # a former name of the control page is taken while a desktop still needs it
+    page, state = control_page(fleet, ms, given), fleetstate.read(fleet.dir)
+    for name in former_in(state, fleet, page) if page else []:
+        who = "the machine %s" % machines[name] if name in machines else "%s on %s" % (seen[name][1], seen[name][0]) if name in seen else ""
+        desks = needs(fleet, state, name) if who else []
+        if desks:
+            errs.append("the name %s is wanted twice: by %s and as the control page's former name, which %s still use%s. Give it another name, "
+                        "or end the former one (Controllers, Former address)" % (name, who, ", ".join(desks), "" if len(desks) > 1 else "s"))
     return errs
+
+
+def _wanted(fleet, ms, given):
+    """The names of the machines and of their parts."""
+    return {h.hostname for h in fleet.hosts.values()} | {name_of(fleet, h, m, ms, given) for h in fleet.hosts.values() for m in _listed(h)}
 
 
 def assign(fleet, ms):
@@ -149,7 +163,8 @@ def assign(fleet, ms):
             continue
         raw[nb["setting"]] = ("https://" + name) if nb["url"] else name
     page = control_page(fleet, ms, given)
-    before = former(fleet, page) if page else []
+    # (one that no desktop needs is free: errors)
+    before = [n for n in former(fleet, page) if n not in _wanted(fleet, ms, given)] if page else []
     for h in fleet.hosts.values():
         if page and spare.MODULE in _listed(h) and _named(ms, spare.MODULE) is not None:
             raw = h.role_settings_raw.setdefault(spare.MODULE, {})
@@ -217,12 +232,28 @@ def applied(state, fleet, page):
         state.pop("control_names", None)
 
 
+def _inside(fleet, name):
+    """Is the name in the domain of the control page's machine? Only such a one has a DNS record and a place in the certificate."""
+    host = next((h for h in fleet.hosts.values() if "control" in _listed(h)), None)
+    domain = str(host.cfg.get("domain") or "") if host is not None else ""
+    return bool(domain) and name.endswith("." + domain)
+
+
+def cut_off(fleet, page):
+    """(the page's name before, the desktops that know no other), where the new one leaves the network's domain behind: that
+    name is not served. ("", []) for every other change."""
+    state = fleetstate.read(fleet.dir)
+    was = host_in(state.get("control_url"))
+    desks = needs(fleet, state, was) if was and was != page and not _inside(fleet, was) else []
+    return (was, desks) if desks else ("", [])
+
+
 def former_in(state, fleet, page):
     was = host_in(state.get("control_url"))
     names = {n for n in state.get("control_names") or [] if n and host_in(n) == n}
     if was and was != page and needs(fleet, state, was):
         names.add(was)
-    return sorted(names - {page})
+    return sorted(n for n in names if n != page and _inside(fleet, n))
 
 
 def settle(fleet):

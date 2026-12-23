@@ -105,7 +105,7 @@ class Desktop:
 
     def installed(self, script, cut=0):
         """The install script an enrolment code gives, up to where it wrote its keys: what comes after are the agent's own files."""
-        part = script[:script.index("cat > /etc/kiwi-client/conf")].replace("/etc/kiwi-client", self.t + "/agent")
+        part = script[:script.index('if [ -n "$key" ] || ! grep')].replace("/etc/kiwi-client", self.t + "/agent")
         self.test.assertRegex(part, r"\nkey='[0-9a-f]{64} [A-Za-z0-9]{32}'\n")
         part = part[part.index("key='"):]
         self.w("cut/at", str(cut) if cut else "")

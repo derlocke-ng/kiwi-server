@@ -1085,8 +1085,10 @@ gw_answers() {  # DEVICE CHECKS: a machine of the network answers at one of thes
     # exactly these until the LAN is checked. 0: one does. 2: none does, and one answered otherwise: with a certificate
     # that is not of the network's CA or not for that name, or with no TLS (curl's 35, 51, 60, 83). 1: none does, and
     # nothing answered at any (no connection, none in time)
+    # (the address from its settings: the watch runs on while a report moves it to the control page's new one)
     local host a name rc other=
-    host=${URL#https://}; host=${host%%%%/*}; host=${host%%%%:*}
+    host=$(sed -n 's/^URL=//p' "$d/conf" 2>/dev/null | head -n 1); host=${host:-$URL}
+    host=${host#https://}; host=${host%%%%/*}; host=${host%%%%:*}
     for a in $(printf '%%s' "$2" | tr ',' ' '); do
         name=$host; case $a in *=*) name=${a#*=}; a=${a%%%%=*} ;; esac
         case $name in ""|*[!A-Za-z0-9.-]*) continue ;; esac

@@ -2484,8 +2484,13 @@ def control_url_moves(fleet, ms, names):
     now = agentmod.url(fleet, ms) if c is not None else None
     if not was or not now or was == now:
         return ""
-    return "the control page's address changes from %s to %s: the machines report to the one before until %s is applied%s" % (
+    said = "the control page's address changes from %s to %s: the machines report to the one before until %s is applied%s" % (
         was, now, c.name, "" if c.name in names else ", which this run does not do")
+    name, desks = namesmod.cut_off(fleet, namesmod.host_in(now))
+    if desks:
+        said += ". %s is outside the network's domain and is not served after that: of the desktops that know it (%s), one that is off " \
+                "until then needs a new enrolment code" % (name, ", ".join(desks))
+    return said
 
 
 def _modules_of(host):
@@ -5966,7 +5971,12 @@ def control_former(args, fleet_dir, key):
     from . import controlsync
     if not to_control_node(fleet_dir):
         raise KiwiError("this network has no control node to ask")
-    rows = controlsync.former_api(fleet_dir, args.remove, key)
+    rows = controlsync.former_api(fleet_dir, None, key)
+    if args.remove:
+        out = next((x["desktops"] for x in rows if x["name"] == args.remove), [])
+        if out and not args.porcelain:
+            util.say("%s still use%s %s: each needs a new enrolment code then" % (", ".join(out), "" if len(out) > 1 else "s", args.remove))
+        rows = controlsync.former_api(fleet_dir, args.remove, key)
     if args.porcelain:
         print(json.dumps({"former": rows}))
         return

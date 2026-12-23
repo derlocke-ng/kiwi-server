@@ -444,6 +444,9 @@ be older than they are, and an app moved since would start again on its old mach
 left there. Overview says so in a banner; once you have checked what changed since that network
 backup, **Publish network** lets the machines follow it, as after any change.
 
+A network backup from before the control page got another name brings the former name back, and desktops that moved to the new
+one do not find the page. Set the new name again (the control app's `control_hostname`) and apply the control node.
+
 The control node makes a network backup automatically once a day (to `backup.hosts`, or to every
 machine that is set up), beside the one each Apply makes and **Back up the network now**.
 
@@ -1200,6 +1203,10 @@ A desktop can be off for months while the name changes. The control node therefo
 records, certificate and access rules, until every desktop has reported at another one. The former name goes with the next
 apply of the whole network after that. *Controllers*, *Former address* names the desktops that still use it, and *End* stops
 serving it; the control node's next apply does that. A desktop that still used it then needs a new enrolment code.
+While a desktop uses a former name, no machine and no app can take it.
+
+Only names in the network's domain are kept. After a change of the domain itself the name before is not served any more: the
+apply names the desktops, and one that was off until then needs a new enrolment code.
 
 ```bash
 kiwi-server control former ~/kiwi/fleet.yaml                                  # the former names, and who uses them

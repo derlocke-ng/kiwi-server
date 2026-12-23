@@ -109,7 +109,8 @@ class CaWordsTest(unittest.TestCase):
         self.assertEqual((ok, page), (False, "its link file brought no CA: take their link file again to bring it"))
         self.assertIsNone(COMMAND.search(page))
         # the control node's reading of it (/federation, /api/federation's ca_why): the page's words, and that none came
-        node = types.SimpleNamespace(fleet_info=lambda: {"domain": "home"}, federation=lambda: {"kiwi2": {"domain": "internal"}})
+        node = types.SimpleNamespace(fleet_info=lambda: {"domain": "home"}, federation=lambda: {"kiwi2": {"domain": "internal"}},
+                                     _links_refused={})
         got = controlmod.Control.partner_cas(node)["kiwi2"]
         self.assertEqual((got["offered"], got["why"], got["missing"], got["pem"]), (False, page, True, ""))
 
@@ -314,7 +315,6 @@ CLI_ONLY = {
     ("cli.py", "which Tang server? kiwi-server rotate"): USAGE,
     ("cli.py", "which master? kiwi-server rotate"): USAGE,
     ("cli.py", "which app? kiwi-server backups"): USAGE,
-    ("controlsync.py", "and so did the network data here, since they last agreed"): SYNC,
     ("controlsync.py", "changed on both sides since the last sync"): SYNC,
     ("front.py", "which network? This computer knows"): FRONT,
     ("front.py", "which network? Name its fleet file"): FRONT,

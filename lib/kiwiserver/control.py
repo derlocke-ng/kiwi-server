@@ -455,6 +455,8 @@ class Control:
         self._down = {}                       # machine -> {why, by, at, boot, job}: it goes down on purpose (down())
         self._ends_here = {}                  # job -> what it says of this node's own restart, which it ends with (ending())
         self._down_person = {}                # (machine, at) -> whether its disk then waits for a person
+        self._links_new, self._links_refused = set(), {}      # linked networks heard since links_tick; what was not taken of each
+        self._links_said, self._links_other = {}, False       # what each one, and each machine's alias_cert, said last; something else since
         self._page_name = ("", 0)             # (the page's name as the network's file has it, since when) (old_address)
         self._engine_said = {}                # machine -> what its last kept report said of its pieces (pieces.said)
         self._host_keys_asked = {}            # machine -> the SSH host key its pieces were last made again for
@@ -517,6 +519,10 @@ class Control:
         self._ended = {}                      # account:<name> -> since when none of its logins counts (sessions_end)
         self._live = {}                       # account:<name> -> its login's last use (roles_tick looks at these)
         self._roles_lock = threading.Lock()   # roles.json: one writer at a time
+        self._people_kept = (None, {})        # the state file's mark, and whose rights ended when (ended_since)
+        self._people_looked = 0               # people_tick: the last look at who may do what in the apps
+        self._people_again = False
+        self.people_work = threading.Lock()
         self._accounts_kept = {}              # the Accounts page's reads: argv -> (until, answer); "down" -> (until, error)
         self._play_last = {}                  # the game page: (machine, container) -> when it was last clicked
         self._play_conf = (0, None)           # the accounts' OpenID configuration, as last asked: (until, conf)
@@ -1241,6 +1247,12 @@ class Control:
         for name in FLEET_FILES:
             path = self._fleet_file(name)
             if not os.path.isfile(path + ".age"):
+                # the last linked network was removed on a controller, whose push took the file away. Kept in mind, it looked
+                # like a push not taken yet for good: no job ran and nothing changed here was saved
+                self._saved.pop(name, None)
+                self._age.pop(name, None)
+                if os.path.islink(path):
+                    os.remove(path)
                 continue
             data = storemod.decrypt_file(identity, path + ".age")
             util.write_bytes(os.path.join(ram, name), data, 0o600)
@@ -2051,7 +2063,7 @@ class Control:
         """{"ca": {waits, finishes}, "wireguard": {master: {switch_waits, waits, window, switches, finishes}}}:
         who a step waits for ([{name, why}]) and when the control node takes it by itself (finishes, switches: a
         time; window: the master's maintenance window as a person reads it). `note`: the times are kept (the loop)."""
-        from . import config, pieces, rotate as rotatemod
+        from . import config, linkinfo, pieces, rotate as rotatemod
         if self.locked():
             return {}
         now = self.clock() if now is None else now
@@ -2079,8 +2091,9 @@ class Control:
             return m["ready"] + self.finish_after if m["ready"] else None
         if rotatemod.certs.under_way(rotatemod.ca_dir(fleet)):
             parts = {n: (pieces.read_sums(self.pieces_dir, n) or {}).get("parts") or {} for n in machines}
-            waits = rotatemod.ca_waits(fleet, machines, desktops, parts=parts)
-            out["ca"] = {"waits": [{"name": n, "why": w} for n, w in waits],
+            linked = linkinfo.waits(fleet, self.links_dir)
+            waits = rotatemod.ca_waits(fleet, machines, desktops, parts=parts) + linked
+            out["ca"] = {"waits": [{"name": n, "why": w} for n, w in waits], "linked": [n for n, _w in linked],
                          "finishes": ready("ca", (state.get("ca") or {}).get("begun") or "?", waits)}
             out["ca"]["finishes_words"] = when(out["ca"]["finishes"])
         out["wireguard"] = {}
@@ -2578,8 +2591,66 @@ class Control:
         return self._token(got[0], got[1])
 
     def _has_ended(self, got):
-        since = self._ended.get(got[0])
-        return since is not None and (got[1] is None or got[1] <= since)
+        since = max(self._ended.get(got[0]) or 0, self.ended_since(got[0][8:]) if got[0].startswith("account:") else 0)
+        return bool(since) and (got[1] is None or got[1] <= since)
+
+    def ended_since(self, name):
+        """When the rights of this account ended last, as the network's state has it (people.over): a computer's command
+        line writes it there too. 0: never. Read again only when the file is another one."""
+        path = os.path.join(self.fleet_dir, ".kiwi-state.json")
+        try:
+            st = os.stat(path)
+            mark = (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            return 0
+        if self._people_kept[0] != mark:
+            from . import fleetstate
+            self._people_kept = (mark, (fleetstate.read(self.fleet_dir).get("people") or {}).get("ended") or {})
+        at = self._people_kept[1].get(name)
+        return min(int(at), int(self.clock())) if isinstance(at, (int, float)) else 0
+
+    def people_access(self, now=False):
+        """What disabled and deleted accounts may still do in the apps (people.py), as the page shows it. `now`: worked out
+        and told to the apps that need it first."""
+        from . import fleetstate, people
+        if now:
+            if not self.people_work.acquire(blocking=False):
+                self._people_again = True               # (the one at work began before this change: once more after it)
+                return None
+            try:
+                while True:
+                    self._people_again, self._people_looked = False, self.clock()
+                    for kind in ([[]] if self.has_accounts() and not self.accounts_wait() else []) + (
+                            [["--public"]] if self.has_public_accounts() and not self.accounts_wait("accounts-public") else []):
+                        r = subprocess.run(list(self.kiwi) + ["accounts", self.fleet_path, "access", "--later"] + kind, capture_output=True,
+                                           text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=1800)
+                        if r.returncode:
+                            util.warn("control: what people may do in the apps: %s" % util.failed(r.stderr, "not done"))
+                    if not self._people_again:
+                        break
+            finally:
+                self.people_work.release()
+        return people.everybody(fleetstate.read(self.fleet_dir), self.has_accounts(), self.has_public_accounts())
+
+    def people_soon(self):
+        def work():
+            try:
+                self.people_access(True)
+            except (KiwiError, OSError, subprocess.SubprocessError) as e:       # (the next tick tries again)
+                self._people_looked = 0
+                util.warn("control: what people may do in the apps: %s" % e)
+        threading.Thread(target=work, daemon=True).start()
+
+    def people_tick(self):
+        """An app that did not have it is asked again every five minutes; the accounts are read once an hour (what a
+        directory's own tool changed there, an account whose last day has come)."""
+        if self.locked() or not (self.has_accounts() or self.has_public_accounts()):
+            return
+        s = self.people_access() or {}
+        wait = 300 if s.get("waiting") or s.get("unread") else 3600
+        if self.clock() - self._people_looked >= wait:
+            self._people_looked = self.clock()
+            self.people_soon()
 
     def sessions_end(self, name, why=""):
         """An account that may not manage the network any more: its logins here end now (they were good for up to
@@ -4087,6 +4158,8 @@ class Control:
         # (`why`: a step the control node takes by itself; it tells the network's notification channels)
         auto = ["--why", why, "--tell"] if why else []
         if action == "rotate-ca":           # at: "" (begin), finish, undo; module: the new CA's kind of key, at the begin
+            if at.startswith("skip:"):      # a linked network its finish does not wait for
+                return list(self.kiwi) + ["rotate", self.fleet_path, "ca", "--skip=" + at[len("skip:"):]]
             if at not in ("", "finish", "undo") or (module and module not in ("rsa4096", "ecdsa-p384", "ecdsa-p256", "ed25519")):
                 raise KiwiError("begin, finish or undo, and which kind of key?")
             if at == "finish":              # refused while a machine or desktop does not trust the new CA yet: it would be cut off
@@ -4814,7 +4887,7 @@ class Control:
         """{partner: {offered, why, mark, pem, missing}}: whether this network's devices may import each
         linked network's CA (federation.ca_offer, in the page's words); pem only when they may; missing: its link file
         brought none (taking their link file again brings it: Linked networks offers it)."""
-        from . import certs
+        from . import certs, linkinfo
         from . import federation as fedmod
         own = (self.fleet_info() or {}).get("domain") or ""
         out = {}
@@ -4827,7 +4900,10 @@ class Control:
             # its fingerprint as an invite of that network ends with (32 hex digits, 8 from older releases): for people
             # to compare. Not what the CA is trusted by (it came over the link itself), so a reader that compares it
             # may take an older node's 8; only an invite's mark must be long (util.CA_MARK_DIGITS)
-            out[name] = {"offered": ok, "why": why, "pem": pem, "mark": util.ca_mark(pem), "missing": not p.get("ca")}
+            # other: it said over the link that it has another CA, and nothing proves that one (linkinfo.next_ca)
+            other = linkinfo.OTHER % name in (self._links_refused.get(name) or [])
+            out[name] = {"offered": ok, "why": why, "pem": pem, "mark": util.ca_mark(pem), "missing": not p.get("ca"),
+                         "other": other, "since": str(p.get("ca_since") or "")}
         return out
 
     def federation_card(self):
@@ -5473,7 +5549,7 @@ class Control:
     # ---- two masters in use (docs/design/two-masters.md) ------------------------------------------------------------
     def master_in_use(self, name, vpn_subnet="", user="admin"):
         """The standby master `name` made a second master in use (`kiwi-server masters NAME --in-use`, masters.in_use,
-        backlog 60): its own VPN subnet (`vpn_subnet`, else the next free /16), its own VPN server keys at its next apply.
+        backlog 60): its own range for phones (`vpn_subnet`, else the next free /16), its own VPN server keys at its next apply.
         What the command says: {name, first, subnet, address, wg_host, places, mesh, warnings, ...}."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
@@ -5532,6 +5608,9 @@ class Control:
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         words = [str(a) for a in argv if not str(a).startswith("--")]
+        told = words[:1] and words[0] in ("disable", "enable", "delete", "member", "group", "role", "update")
+        if told:                    # (its answer first; then the apps are told, people_soon)
+            argv = tuple(argv) + ("--later",)
         try:        # where a person has data: every part on every machine is asked
             r = subprocess.run(list(self.kiwi) + ["accounts", self.fleet_path] + [str(a) for a in argv], capture_output=True,
                                text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(),
@@ -5544,13 +5623,17 @@ class Control:
             raise util.failed(r.stderr, "not done")
         if words and words[0] not in ("list", "invites", "requests", "where", "groups", "members"):
             self._accounts_kept = {}          # something changed: the page asks anew
+        if told:
+            self.people_soon()
         from . import may
         try:
             said = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
         except (ValueError, IndexError):
             said = {}
         said = said if isinstance(said, dict) else {}
-        if words[:1] in (["delete"], ["disable"]) and len(words) > 1:
+        if "--public" in argv:                  # (a public account's: it gives no way in here, whatever its name)
+            pass
+        elif words[:1] in (["delete"], ["disable"]) and len(words) > 1:
             self.role_note(words[1])
         elif words[:1] == ["member"] and len(words) > 2 and words[1] in may.GROUPS:
             # (as the accounts say it is now; an answer without that: as it was asked)
@@ -5562,16 +5645,19 @@ class Control:
         elif words[:1] == ["group"] and len(words) > 3 and words[1] in may.GROUPS and words[2] in ("add", "remove"):
             for name in words[3:]:
                 self.role_note(name, words[1], words[2] == "add" if "members" not in said else name in said["members"])
-        if words[:1] in (["group"], ["update"], ["enable"], ["import"], ["member"], ["role"], ["delete"], ["disable"]):
+        if "--public" not in argv and words[:1] in (["group"], ["update"], ["enable"], ["import"], ["member"], ["role"], ["delete"], ["disable"]):
             self._roles_looked = 0      # (the next tick looks: what a read under way just then kept is set right)
         if words and words[0] in ("invite", "revoke", "accept", "deny", "create", "link", "delete", "jabber", "desktop", "connect", "member", "role",
                                   "update", "disable", "enable", "group"):
-            self.audit(user, "accounts: %s%s" % ("XMPP " if "--jabber" in argv else "", words[0]),
+            self.audit(user, "accounts: %s%s" % ("XMPP " if "--jabber" in argv else "public " if "--public" in argv else "", words[0]),
                        name=" ".join(words[1:4] if words[0] in ("member", "role") else words[1:][:102] if words[0] == "group" else words[1:2]))
         try:
-            return json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else None
+            got = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else None
         except (ValueError, IndexError):
             raise KiwiError("the accounts' answer could not be read")
+        if words[:1] == ["create"] and isinstance(got, dict) and got.get("used"):       # (a directory's too: nobody sees its answer)
+            self.audit(user, "accounts: a name in use before", name="%s until %s" % (got.get("name"), got["used"]))
+        return got
 
     def accounts_import(self, text, user="admin"):
         """People from a CSV file (Accounts' Import): made, put in their groups; their links shown once."""
@@ -5590,9 +5676,10 @@ class Control:
 
     def accounts_read(self, *argv):
         """What the Accounts page shows (list, invites, requests), kept 30 s. An accounts machine
-        that is off answers after its time-out: once a look then, not once a list."""
+        that is off answers after its time-out: once a look then, not once a list (the public accounts may run on another)."""
         now, key = self.clock(), tuple(str(a) for a in argv)
-        down = self._accounts_kept.get("down")
+        away = "down" + (" --public" if "--public" in key else "")
+        down = self._accounts_kept.get(away)
         if down and down[0] > now:
             raise down[1]
         kept = self._accounts_kept.get(key)
@@ -5601,7 +5688,7 @@ class Control:
         try:
             answer = self.accounts(*argv)
         except KiwiError as e:
-            self._accounts_kept["down"] = (now + 30, e)
+            self._accounts_kept[away] = (now + 30, e)
             raise
         self._accounts_kept[key] = (now + 30, answer)
         return answer
@@ -5645,11 +5732,15 @@ class Control:
     def has_accounts(self):
         return any("accounts" in (h.get("modules") or []) for h in (self.fleet_info() or {}).get("hosts") or [])
 
-    def accounts_wait(self):
+    def has_public_accounts(self):
+        """The accounts for people from outside (the module accounts-public, docs/design/two-accounts.md)."""
+        return any("accounts-public" in (h.get("modules") or []) for h in (self.fleet_info() or {}).get("hosts") or [])
+
+    def accounts_wait(self, module="accounts"):
         """The machine of the accounts while it is not installed yet, else "": nothing is asked of it then."""
         from . import machtable
         return next((h["name"] for h in (self.fleet_info() or {}).get("hosts") or []
-                     if "accounts" in (h.get("modules") or []) and h.get("phase") in machtable.FRESH), "")
+                     if module in (h.get("modules") or []) and h.get("phase") in machtable.FRESH), "")
 
     def has_jabber_join(self):
         """Jabber's sign-up page runs somewhere (xmpp: invites or requests). The list does not say
@@ -5818,8 +5909,8 @@ class Control:
                 "waits": [m["name"] for m in kit["machines"] if not m["ready"]],
                 # boot systems whose dropbear offers no hybrid post-quantum key exchange (Kiwi does not connect then)
                 "no_pq": [m["name"] for m in kit["machines"] if m.get("pq") is False],
-                # boot systems reached from outside their LAN too, through a master on the VPN (backlog 209, 18 Dec 2026)
-                "away": [m["name"] for m in kit["machines"] if m.get("tunnels")]}
+                # boot systems reached from outside their LAN too, at their boot name through a master (backlog 209, 240)
+                "away": [m["name"] for m in kit["machines"] if m.get("boot")]}
 
     def secrets_keep(self, user="admin"):
         """`secrets keep` here: the module passwords written in the fleet data into the secret store, out of the data
@@ -8818,6 +8909,7 @@ class Control:
         os.replace(tmp, path)
         self._host_key_seen(name, body)
         self._names_seen(name, engine)
+        self._links_heard(name, body)
         before = self._boots.get(name)
         try:            # (its last words before it went: any of them, also an update's)
             said_so = self.clock() - os.path.getmtime(os.path.join(self.reports_dir, name + ".last")) < 7200
@@ -8841,6 +8933,86 @@ class Control:
             # it is back (or started anew): look at it now, from its report, and give it what waited
             threading.Thread(target=self._back, args=(name,), daemon=True).start()
         return None
+
+    # ---- what linked networks say over the link (linkinfo.py, docs/design/federation.md) -------
+    @property
+    def links_dir(self):
+        return os.path.join(self.run, "links")
+
+    def _links_heard(self, name, body):
+        """What each linked network said to this one's master, of its report: kept, and taken by the loop (links_tick)."""
+        from . import linkinfo
+        shows = linkinfo.SERVES.search(body.decode("utf-8", "replace")) if b"alias_cert=" in body else None
+        self._links_hears(("machine", name), shows and shows.group(1))     # (what this network tells its linked ones has it)
+        got = linkinfo.said(body)
+        if not got or not any(h.get("name") == name and h.get("role") == "master" for h in (self.fleet_info() or {}).get("hosts") or []):
+            return                          # (a master alone has the link: no other machine speaks for a linked network)
+        try:
+            linked = self.federation()
+        except KiwiError:
+            return
+        for partner, what in got:
+            if partner in linked:
+                linkinfo.keep(self.links_dir, partner, what, self.clock())
+                self._links_new.add(partner)
+                self._links_hears(("network", partner), hashlib.sha256(json.dumps(what, sort_keys=True).encode()).hexdigest())
+
+    def _links_hears(self, who, what):
+        """Something else than before is told to the linked networks after it: what they have is not said again, and the next is."""
+        if self._links_said.get(who) != what:
+            self._links_said[who], self._links_other = what, True
+
+    def links_tick(self):
+        """What linked networks said since, taken; and what they are told, made anew after it (the master's pieces)."""
+        changed = self._links_take()
+        if self._links_other and not self._links_new and not self.locked() and self.restored() is None:
+            self._links_other = False
+            self._pieces_stamp = None
+            self.publish()
+        return changed
+
+    def _links_take(self):
+        """What linked networks said since, taken: a rotated CA, the certificates it signed for this network's machines,
+        its machines' requests (linkinfo.take). The networks something changed for."""
+        from . import config, linkinfo
+        if not self._links_new or self.locked() or self.restored() is not None:
+            return []
+        if not self.lock.acquire(blocking=False):       # a job has the network: the next round
+            return []
+        changed, refused = {}, {}
+        try:
+            new, self._links_new = sorted(self._links_new), set()
+            fleet = config.Fleet.load(self.fleet_path)
+            linkinfo.forget(fleet)
+            broke = False
+            for partner in new:
+                try:
+                    done, bad = linkinfo.take(fleet, partner, linkinfo.heard(self.links_dir, partner), self.clock())
+                except (KiwiError, OSError, ValueError) as e:       # (what it had taken of it by then is kept too)
+                    util.warn("control: what the linked network %s said: %s" % (partner, e))
+                    broke = True
+                    continue
+                if done:
+                    changed[partner] = done
+                if bad:
+                    refused[partner] = bad
+            if changed or broke:
+                self.save_fleet()
+                self.store.sync()
+        finally:
+            self.lock.release()
+        for partner, done in changed.items():
+            self.audit("control", "linked network: %s" % "; ".join(done), partners=[partner])
+        for partner, bad in refused.items():
+            if self._links_refused.get(partner) != bad:         # once, not with everything it says
+                self.audit("control", "linked network, not taken: %s" % "; ".join(bad)[:600], partners=[partner])
+        self._links_refused.update(refused)
+        for partner in set(new) - set(refused):
+            self._links_refused.pop(partner, None)
+        if changed or broke:
+            self._gen += 1
+            self.fleet_info(fresh=True)
+        return sorted(changed)
 
     OLD_ADDRESS = 900           # seconds a machine reports to the address before until that is said: longer than a run takes
 
@@ -9792,14 +9964,24 @@ class Control:
             return None
 
     def device_info(self, name):
-        """{name, config, split, sum} of a device, or None: what the Kiwi app carries as the phone's VPN and
-        looks at again to follow a change (`sum`)."""
+        """{name, config, split, sum, address, vpn_subnet, masters, vpn_dns} of a device, or None: what the Kiwi app carries
+        as the phone's VPN and looks at again to follow a change (`sum`). `address`, `vpn_subnet`, `masters`: what the
+        config is, in plain fields (wgeasy.described): one address, a peer per master in use. `vpn_dns`: where every
+        master answers names (bootrelay.names_address), None where they do not."""
+        from . import wgeasy
         config = self.device_config(name)
         if config is None:
             return None
         allowed = re.search(r"^\s*AllowedIPs\s*=\s*(.*)$", config, re.M)
-        return {"name": name, "config": config, "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1),
-                "sum": hashlib.sha256(config.encode()).hexdigest()[:16], "vpn_next": self.device_vpn_next(config)}
+        try:
+            info = self.fleet_info() or {}
+        except (KiwiError, OSError, ValueError):
+            info = {}
+        masters = [x for x in info.get("masters") or [] if isinstance(x, dict) and x.get("name")]
+        plain = wgeasy.described(config, masters, (masters[0].get("mesh") if masters else "") or info.get("mesh") or "")
+        return dict({"name": name, "config": config, "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1),
+                     "sum": hashlib.sha256(config.encode()).hexdigest()[:16], "vpn_next": self.device_vpn_next(config),
+                     "vpn_dns": info.get("vpn_dns") or None}, **plain)
 
     PHONES = "kiwi-phones.json"     # the devices Kiwi carries: when each last fetched its config, the new keys it was told
     PHONE_DAYS = 30                 # a phone not seen for longer no longer holds a switch back (Kiwi gone from it)
@@ -9843,13 +10025,21 @@ class Control:
         """[{address, old, new}]: a master whose WireGuard key is being rotated (docs/design/rotate-ca-vpn.md) and
         that this config's peer names, by either key: the Kiwi app follows as the agents do, taking the other key
         when that master stays silent through its tunnel for 150 s. Public keys only; [] when none."""
-        from . import config as configmod, rotate
+        from . import cli, config as configmod, rotate
         try:
-            under_way = rotate.wireguard_under_way(configmod.Fleet.load(self.fleet_path)).values()
+            fleet = configmod.Fleet.load(self.fleet_path)
+            under_way = rotate.wireguard_under_way(fleet)
         except (KiwiError, OSError, ValueError):
             return []
         keys = set(re.findall(r"(?m)^\s*PublicKey\s*=\s*(\S+)\s*$", config))
-        return [{"address": e["address"], "old": e["old"], "new": e["new"]} for e in sorted(under_way, key=lambda e: e["address"])
+
+        def at(master, e):      # where the device's config reaches that master: a second master in its own range
+            try:
+                return cli.master_asked(fleet, fleet.hosts[master]) or e["address"]
+            except (KiwiError, KeyError, AttributeError, TypeError, ValueError):
+                return e["address"]
+        return [{"address": at(m, e), "old": e["old"], "new": e["new"]}
+                for m, e in sorted(under_way.items(), key=lambda me: me[1]["address"])
                 if e.get("old") in keys or e.get("new") in keys]
 
     def set_device_split(self, name, split, user="admin"):
@@ -10264,6 +10454,10 @@ class Control:
                     self.rotation_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the rotations under way: %s" % e)
+                try:                            # what linked networks said over the link: a rotated CA, certificates
+                    self.links_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: what the linked networks said: %s" % e)
                 self._say_cut()                 # what this node's restart cut, said once
                 self._say_guard()               # what its own update's guard did on the machine, said once
                 try:                            # the network's update a self-update handed over
@@ -10286,6 +10480,10 @@ class Control:
                     self.prune_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the backup servers' prune: %s" % e)
+                try:                            # who may no longer use the apps: told to those that do not have it
+                    self.people_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: what people may do in the apps: %s" % e)
                 try:                            # who is at work with an account: the role it has now
                     self.roles_tick()
                     self.keys_follow()

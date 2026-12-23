@@ -1323,7 +1323,10 @@ class WhoHasWhichRoleTest(WebBase):
         answers = {"operator": ["operators"], "none": []}
 
         def run(argv, **_kw):
-            return mock.Mock(returncode=0, stderr="", stdout=json.dumps({"name": "olga", "role": argv[-1], "groups": answers[argv[-1]]}))
+            if "role" not in argv:              # (a look the page takes meanwhile: no answer)
+                return mock.Mock(returncode=1, stderr="", stdout="")
+            role = argv[argv.index("role") + 2]
+            return mock.Mock(returncode=0, stderr="", stdout=json.dumps({"name": "olga", "role": role, "groups": answers[role]}))
         with mock.patch.object(controlmod.subprocess, "run", run), \
                 mock.patch.object(self.c, "sessions_end", lambda name, why: ended.append(name)):
             self.c.accounts("role", "olga", "operator")

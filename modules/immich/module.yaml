@@ -4,7 +4,7 @@ module:
   name: immich
   title: Photos (Immich)
   summary: "Photos and videos from your phones"
-  version: 1.5.0
+  version: 1.6.0
   description: "Immich, photos and videos from your phone, behind the reverse proxy at immich.<hostname>"
   category: productivity
   node_types: [node]
@@ -125,6 +125,31 @@ settings:
   - key: admin_password
     type: secret
     generate: true
+    # Only while the admin has the generated one: a password a person gave it stays, and so does the value here. With
+    # password logins switched off nobody can tell, so it stays too.
+    rotate:
+      in: immich
+      run: |-
+        : "${OLD:?}"; node -e '
+        const {KIWI_ADMIN_EMAIL: email, OLD, NEW} = process.env, api = "http://127.0.0.1:2283/api";
+        const post = (path, body, token) => fetch(api + path, {method: "POST", body: JSON.stringify(body),
+          headers: {"Content-Type": "application/json", ...(token ? {Authorization: "Bearer " + token} : {})}});
+        const signIn = async password => {
+          const r = await post("/auth/login", {email, password});
+          if (r.ok) return (await r.json()).accessToken;
+          if (r.status !== 401) throw "the login answers " + r.status;
+        };
+        (async () => {
+          let token = await signIn(OLD);
+          if (token) {
+            const r = await post("/auth/change-password", {password: OLD, newPassword: NEW}, token);
+            await post("/auth/logout", {}, token);
+            if (!r.ok) throw "the new password was refused: " + r.status;
+          }
+          token = await signIn(NEW);
+          if (!token) { console.error("the admin has another address or password than the generated ones, or password logins are off"); process.exit(77); }
+          await post("/auth/logout", {}, token);
+        })().catch(e => { console.error(String(e)); process.exit(1); });'
     label: Admin password
     help: "The password of that first admin, set at the first start. Empty: generated from the network's seed."
   - key: db_password
@@ -132,7 +157,8 @@ settings:
     generate: true
     rotate:
       in: immich-db
-      run: psql -v ON_ERROR_STOP=1 -U immich -d immich -c "ALTER USER immich WITH PASSWORD '$NEW'"
+      run: |-
+        printf "ALTER USER immich WITH PASSWORD '%s';\n" "$NEW" | psql -v ON_ERROR_STOP=1 -U immich -d immich
     group: Generated
     help: "The password of Immich's database, used only between its containers. Empty: generated from the network's seed."
   - key: accounts_client

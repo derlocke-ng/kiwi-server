@@ -628,9 +628,11 @@ class OffboardTest(WebBase):
         self.assertEqual(sorted(offboard.Offboarding(self.c)._stuck()), ["bad immich", "fig paperless"])
 
     def test_1_the_apps_own_admin_logins_come_from_the_networks_data(self):
+        """An app whose admin password no rotation changes is named; Immich's and Paperless's follow one (kiwi-modules 0.223.0)."""
         self.apps()
-        apps, _rest = offboard.Offboarding(self.c)._kept()
-        self.assertEqual(sorted(apps), ["immich", "paperless"])
+        self.assertEqual(sorted(offboard.Offboarding(self.c)._kept()[0]), [])
+        with mock.patch("kiwiserver.rotate.kept", lambda *_a: (["paste"], [])):
+            self.assertEqual(offboard.Offboarding(self.c)._kept()[0], ["paste"])
 
     def test_1_a_machine_that_was_skipped_has_the_values_from_before(self):
         """Skip under Rotate keys ends the rotation without a machine. It takes the new secrets with its next apply, and its

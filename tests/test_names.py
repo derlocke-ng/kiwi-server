@@ -271,12 +271,23 @@ class TestNames(unittest.TestCase):
         self.assertEqual(self.raised(store.unwrap, wrapped, "wrong one"), "key-password-wrong")
 
     def test_changed_both_sides(self):
-        with mock.patch("kiwiserver.merge.load_base", lambda d, k: {}), \
+        with mock.patch("kiwiserver.merge.load_base", lambda d, k, name="": {}), \
                 mock.patch.object(controlsync, "_there_tree", lambda d, got, k: {"fleet.yaml": b"b"}), \
                 mock.patch.object(controlsync, "_tree", lambda d, n, k: {"fleet.yaml": b"a"}), \
                 mock.patch("kiwiserver.merge.merge", lambda base, here, there, keep=None: ({}, [], ["fleet.yaml"])):
             self.assertEqual(self.raised(controlsync._reconcile, self.tmp, "fleet.yaml", None, {}, "k", "the control node"),
                              "changed-both-sides")
+
+    def test_one_sided_kept(self):
+        """A sync of a copy with no last sync to go by: what only one side had is in both, and the app says so."""
+        err = io.StringIO()
+        with mock.patch("kiwiserver.merge.load_base", lambda d, k, name="": None), mock.patch("kiwiserver.merge.put_tree"), \
+                mock.patch.object(controlsync, "_there_tree", lambda d, got, k: {}), \
+                mock.patch.object(controlsync, "_tree", lambda d, n, k: {"secrets/a.conf": b"a"}), \
+                mock.patch.dict(os.environ, {util.NAMES_ASKED: "1"}), contextlib.redirect_stderr(err):
+            controlsync._reconcile(self.tmp, "fleet.yaml", mock.MagicMock(), {}, "k", "the control node's network data")
+        self.assertEqual(util.said(err.getvalue()).names, ("one-sided-kept",))
+        self.assertIn("Only here: 1 file in the secret store. Remove again", err.getvalue())
 
     def test_unknown_controller(self):
         api = controlsync.Api("https://control.kiwi")

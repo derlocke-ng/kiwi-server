@@ -426,7 +426,8 @@ class TestTheControlNodeWaitsWithTheSecond(StoreBase):
         c._write_waiting({"gate-b": {"since": 1, "tries": 0, "user": "admin", "action": "update"}})
         for _ in range(c.RETRIES + 2):                                          # look after look: left alone is no failed try
             c._retrying.clear()
-            new = c._apply_who_is_back({"gate": {"state": "ok"}, "gate-b": {"state": "ok"}})
+            # (the job before is over a moment before the machine counts as free: a look in between starts nothing)
+            new = eventually(lambda: c._apply_who_is_back({"gate": {"state": "ok"}, "gate-b": {"state": "ok"}}))
             eventually(lambda: c.job(new), lambda j: j["state"] not in ("waiting", "running"))
         self.assertEqual(c.waiting()["gate-b"]["tries"], 0)                     # it still waits for its update
         c.start("update", ["gate-b"], user="admin", wait=True)                  # a person's job: not marked

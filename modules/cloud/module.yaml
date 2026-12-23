@@ -4,7 +4,7 @@ module:
   name: cloud
   title: Files (Nextcloud)
   summary: "Files, calendar and contacts (Nextcloud)"
-  version: 2.4.0
+  version: 2.7.0
   description: "Nextcloud from the AIO project's containers, without the AIO master container: no docker socket, runs on podman, secrets generated at render, updates and backups through kiwi-stack. Collabora, Talk, Imaginary, ClamAV, full-text search and the whiteboard are switches."
   category: productivity
   node_types: [node]
@@ -41,6 +41,8 @@ templates:
   retention_service: kn-cloud-retention.service.j2
 
 derived:
+  # who signs people in here beside Nextcloud itself: the accounts app, the public accounts, or both
+  any_accounts: "{{ accounts_client or public_accounts_client }}"
   has_folders: "{{ 'yes' if shared_folders or read_only_folders else '' }}"
   # what Nextcloud keeps (company and the settings beside it): a setting of its own over the
   # company's value; empty: Nextcloud's own value stays as it is
@@ -68,9 +70,9 @@ outputs:
   retention_script: { path: "kiwi/cloud-retention.sh", mode: 0755, when: nc_retention }
   retention_service: { kind: host_unit, name: kn-cloud-retention.service, when: nc_retention }
   # the network's accounts sign people in here (kiwi-server accounts connect)
-  accounts_script: { path: "kiwi/cloud-accounts.sh", mode: 0700, when: accounts_client }
-  accounts_env: { path: "kiwi/cloud-accounts.env", mode: 0600, when: accounts_client }
-  accounts_service: { kind: host_unit, name: kn-cloud-accounts.service, when: accounts_client }
+  accounts_script: { path: "kiwi/cloud-accounts.sh", mode: 0700, when: any_accounts }
+  accounts_env: { path: "kiwi/cloud-accounts.env", mode: 0600, when: any_accounts }
+  accounts_service: { kind: host_unit, name: kn-cloud-accounts.service, when: any_accounts }
 
 storage:
   volumes: [nextcloud_aio_nextcloud, nextcloud_aio_apache, nextcloud_aio_database, nextcloud_aio_database_dump, nextcloud_aio_redis]
@@ -166,8 +168,26 @@ settings:
   - key: admin_password
     type: secret
     generate: true
+    # Only while the user has the generated one: a password a person gave it stays, and so does the value here. Not with files
+    # encrypted for each user (useMasterKey 0), which a new password would make unreadable.
+    rotate:
+      name: nextcloud-aio-nextcloud
+      run: |-
+        : "${OLD:?}"
+        signs_in() { P=$1 su-exec www-data php -r 'require "/var/www/html/lib/base.php";
+          if (!\OCP\Server::get(\OCP\IUserManager::class)->checkPassword("admin", getenv("P"))) exit(3);
+          exit(\OCP\Server::get(\OCP\IConfig::class)->getAppValue("encryption", "useMasterKey", "1") === "0" ? 4 : 0);'; }
+        signs_in "$OLD"
+        case $? in
+          0) OC_PASS=$NEW su-exec www-data php /var/www/html/occ user:resetpassword --password-from-env admin >/dev/null || exit 1 ;;
+          3) ;;
+          4) echo "the files are encrypted for each user: change the password of admin in Nextcloud" >&2; exit 1 ;;
+          *) echo "Nextcloud does not answer" >&2; exit 1 ;;
+        esac
+        signs_in "$NEW"
+        case $? in 0|4) ;; 3) echo "admin has another password than the generated one" >&2; exit 77 ;; *) exit 1 ;; esac
     label: Admin password
-    help: "The password of the Nextcloud user `admin`, set on the first start. Empty: generated from the network's seed."
+    help: "The password of the Nextcloud user `admin`, set on the first start. Empty: generated from the network's seed. A password you gave admin in Nextcloud stays when the service secrets are rotated."
   - key: nextcloud_datadir
     label: Data directory
     help: "Where the files live, e.g. a big disk mounted at /mnt/data/nextcloud. Empty: <Compose project directory>/knnc-data. Do not change after the first start."
@@ -179,7 +199,7 @@ settings:
   - key: shared_folders
     type: map
     label: Shared folders
-    help: "Name=path on the machine, e.g. Photos=/mnt/data/shared/Photos: a folder in every user's Nextcloud, which other apps on this machine can use as well. It becomes the property of Nextcloud's user (uid 33). An entry taken out again stays in Nextcloud until an admin removes it under Administration, External storage."
+    help: "Name=path on the machine, e.g. Photos=/mnt/data/shared/Photos: a folder for everyone in this Nextcloud, which other apps on this machine can use as well. With the public accounts connected it is for the group network, the network's own people. It becomes the property of Nextcloud's user (uid 33). An entry taken out again stays in Nextcloud until an admin removes it under Administration, External storage."
     default: {}
     key_pattern: '[A-Za-z0-9_-]+'
     pattern: '/[A-Za-z0-9._/-]+'
@@ -354,13 +374,18 @@ settings:
     generate: true
     # Nextcloud keeps it in config.php, its database in two roles: the config first (occ still
     # gets in with the old one), then the roles. The first step is skipped when it is done.
+    # config.php first, without Nextcloud: it does not start when the file and the database differ (a change cut off in between)
     rotate:
       - name: nextcloud-aio-nextcloud
         run: |-
-          php -r 'include "/var/www/html/config/config.php"; exit($CONFIG["dbpassword"] === getenv("NEW") ? 0 : 1);' || su-exec www-data php /var/www/html/occ config:system:set dbpassword --value="$NEW" >/dev/null
+          su-exec www-data php -r '$f = "/var/www/html/config/config.php"; $t = file_get_contents($f); $m = fileperms($f) & 0777;
+            $n = preg_replace("/^(\s*.dbpassword.\s*=>\s*).*$/m", "\${1}" . var_export(getenv("NEW"), true) . ",", $t, -1, $c);
+            $o = fopen("$f.kiwi", "w");
+            if ($c !== 1 || !$o || !chmod("$f.kiwi", $m) || fwrite($o, $n) !== strlen($n) || !fsync($o) || !fclose($o) || !rename("$f.kiwi", $f)) exit(1);
+            include $f; exit($CONFIG["dbpassword"] === getenv("NEW") ? 0 : 1);'
       - name: nextcloud-aio-database
         run: |-
-          psql -v ON_ERROR_STOP=1 -U nextcloud -d nextcloud_database -c "ALTER USER oc_nextcloud WITH PASSWORD '$NEW'" -c "ALTER USER nextcloud WITH PASSWORD '$NEW'"
+          printf "ALTER USER oc_nextcloud WITH PASSWORD '%s'; ALTER USER nextcloud WITH PASSWORD '%s';\n" "$NEW" "$NEW" | psql -v ON_ERROR_STOP=1 -U nextcloud -d nextcloud_database
     group: Generated
     help: "Empty: generated from the network's seed, the same at every render."
   - key: redis_password
@@ -372,11 +397,26 @@ settings:
   - key: turn_secret
     type: secret
     generate: true
+    # Talk keeps it with the server's address. One that a person entered for a server of their own stays.
+    rotate:
+      name: nextcloud-aio-nextcloud
+      run: |-
+        : "${OLD:?}"
+        su-exec www-data php -r 'require "/var/www/html/lib/base.php"; $c = \OCP\Server::get(\OCP\IConfig::class);
+          $v = $c->getAppValue("spreed", "turn_servers", "");
+          if (str_contains($v, getenv("OLD"))) $c->setAppValue("spreed", "turn_servers", str_replace(getenv("OLD"), getenv("NEW"), $v));'
     group: Generated
     help: "Shared by Nextcloud and Talk's TURN server, which lets callers through with it. Empty: generated from the network's seed."
   - key: signaling_secret
     type: secret
     generate: true
+    rotate:
+      name: nextcloud-aio-nextcloud
+      run: |-
+        : "${OLD:?}"
+        su-exec www-data php -r 'require "/var/www/html/lib/base.php"; $c = \OCP\Server::get(\OCP\IConfig::class);
+          $v = $c->getAppValue("spreed", "signaling_servers", "");
+          if (str_contains($v, getenv("OLD"))) $c->setAppValue("spreed", "signaling_servers", str_replace(getenv("OLD"), getenv("NEW"), $v));'
     group: Generated
     help: "Shared by Nextcloud and Talk's signaling server. Empty: generated from the network's seed."
   - key: talk_internal_secret
@@ -388,6 +428,7 @@ settings:
   - key: recording_secret
     type: secret
     generate: true
+    rotate: restart
     group: Generated
     help: "Shared by Nextcloud and Talk's recording server. Empty: generated from the network's seed."
   - key: onlyoffice_secret
@@ -405,6 +446,7 @@ settings:
   - key: fulltextsearch_password
     type: secret
     generate: true
+    rotate: restart
     group: Generated
     help: "The password of Elasticsearch's user elastic, which Nextcloud logs in with. Empty: generated from the network's seed."
   - key: whiteboard_secret
@@ -431,6 +473,19 @@ settings:
     type: secret
     group: Generated
     help: "Set by kiwi-server with accounts_client: the client's secret, from the network's secret store."
+    default: ""
+  - key: public_accounts_client
+    group: Generated
+    help: "Set by kiwi-server when the public accounts log people in here too (kiwi-server accounts <network> --public connect <machine> cloud): the client's name there."
+    default: ""
+  - key: public_accounts_issuer
+    group: Generated
+    help: "Set by kiwi-server with public_accounts_client: where Nextcloud asks the public accounts about the person logging in."
+    default: ""
+  - key: public_accounts_secret
+    type: secret
+    group: Generated
+    help: "Set by kiwi-server with public_accounts_client: the client's secret, from the network's secret store."
     default: ""
   - key: image_prefix
     group: Advanced

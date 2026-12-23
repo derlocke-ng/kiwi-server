@@ -836,8 +836,8 @@ nodes, then your phone{% endif %}.</p>{% endif %}{% endblock %}""",
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 {% if stats %}<div class="stats">{% for x in stats %}<a class="stat" href="{{ x.href }}"><span class="lbl">{{ x.label }}</span>
 <b class="{{ x.level }}">{{ x.value }}{% if x.of is defined %}<small> of {{ x.of }}</small>{% endif %}</b><span class="cap">{{ x.caption }}</span></a>{% endfor %}</div>{% endif %}
-{% if masters %}<h2>Masters{{ info("Each master has a VPN subnet of its own. Every machine and device has a VPN address on both: when one master is unreachable, the other carries the network.") }}</h2>
-<div class="list">{% for x in masters %}<a class="row" href="/hosts/{{ x.name }}"><span class="rt">{{ x.name }}<small><code>{{ x.mesh }}</code></small></span>
+{% if masters %}<h2>Masters{{ info("Every machine and device has the same VPN address on both masters. When one is unreachable, the other carries the network.") }}</h2>
+<div class="list">{% for x in masters %}<a class="row" href="/hosts/{{ x.name }}"><span class="rt">{{ x.name }}<small><code>{{ x.address or x.mesh }}</code></small></span>
 <span class="badge {{ x.level }}">{{ x.words }}</span></a>{% endfor %}</div>
 {% if carries %}<p class="small" style="margin:-8px 0 0">{{ carries }}.</p>{% endif %}{% endif %}
 {#- what wants a look, as Kiwi Server's: one boxed list, a row each with its dot, what it is, and the buttons on the right -#}
@@ -917,7 +917,7 @@ placeholder="Filter: a name, state:unreachable, site:{{ t.sites[0]|slug }}, app:
 onclick="for(const b of this.closest('table').querySelectorAll('tbody input[type=checkbox]'))b.checked=this.checked;mtn()"></th>
 <th class="cm">Machine</th><th class="cs">State</th><th class="w2 cr">Role</th><th class="w3 cp">Apps</th><th class="w2 cd" title="CPU, memory and the fullest disk">Load</th><th class="w3 cb">Backup</th><th class="w4 cb" title="When settings were last applied to it">Last apply</th><th class="w4 cb">Last report</th></tr></thead><tbody>
 {% for m in g.machines %}<tr><td class="tick">{% if m.phase not in fresh %}<input type="checkbox" name="host" value="{{ m.name }}" aria-label="Tick {{ m.name }}" onclick="mtn()">{% endif %}</td>
-<td><a href="/hosts/{{ m.name }}"><b>{{ m.name }}</b></a>{% if g.masters and m.site and m.site != "home" %} <span class="sm">{{ m.site }}</span>{% endif %}{% if m.mesh %} <span class="sm" title="Its VPN subnet: every machine and device has a VPN address in it">{{ m.mesh }}</span>{% endif %}{% for x in m.tags %} <span class="sm">{{ x }}</span>{% endfor %}{% if m.moved %} <span class="sm" title="{{ m.name }} reports from {{ m.site }}; its settings say {{ m.written_site }}">moved here</span>{% endif %}{% if m.waiting %} <span class="sm warn" title="An apply did not reach it. It gets it by itself when it answers again.">apply waits</span>{% endif %}</td>
+<td><a href="/hosts/{{ m.name }}"><b>{{ m.name }}</b></a>{% if g.masters and m.site and m.site != "home" %} <span class="sm">{{ m.site }}</span>{% endif %}{% if m.mesh %} <span class="sm" title="Its range for phones with the plain WireGuard app: it translates it to the VPN subnet">{{ m.mesh }}</span>{% endif %}{% for x in m.tags %} <span class="sm">{{ x }}</span>{% endfor %}{% if m.moved %} <span class="sm" title="{{ m.name }} reports from {{ m.site }}; its settings say {{ m.written_site }}">moved here</span>{% endif %}{% if m.waiting %} <span class="sm warn" title="An apply did not reach it. It gets it by itself when it answers again.">apply waits</span>{% endif %}</td>
 <td><span class="badge {{ level(m.st) }}{{ " busy" if looking }}"{% if m.story %} title="{{ m.story }}"{% endif %}>{{ stword(m.st) }}</span></td>
 <td class="w2">{{ kind(m.role, m.standby_of) }}</td>
 <td class="w3 parts"{% if m.part_titles %} title="{{ m.part_titles|join(", ") }}"{% endif %}>{% if m.part_all %}<div class="pcw"><div class="pc">{% for p in m.part_all %}<span class="part">{{ p }}</span>{% endfor %}</div><span class="part more pm"></span></div>{% else %}-{% endif %}</td>
@@ -1189,10 +1189,11 @@ no admins on it. The next Apply profile brings it.</p></form>
 {% if m.facts.backup and m.facts.backup.age is not none %}<dt>Last backup</dt><dd>{{ age(m.facts.backup.age) }} ago</dd>{% endif %}
 {% if m.facts.reboot %}<dt>OS updates</dt><dd>installed, it reboots in its maintenance window</dd>{% endif %}
 {% if m.window %}<dt>Maintenance window{% if m.window_why %}{{ info(m.window_why) }}{% endif %}</dt><dd>{{ m.window }}</dd>{% endif %}
-{% if m.places %}<dt>VPN addresses{{ info("Its VPN address in each master's VPN subnet. When one master is unreachable, the others reach it through the other one.") }}</dt>
-<dd>{% for p in m.places %}{{ p.address or "none yet" }} <span class="muted">on {{ p.master }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>
-{% elif m.vpn_ip %}<dt>VPN address</dt><dd>{{ m.vpn_ip }}</dd>{% endif %}
-{% if m.mesh %}<dt>VPN subnet{{ info("One of the network's two masters: every machine and device has a VPN address in this subnet too.") }}</dt><dd>{{ m.mesh }}</dd>{% endif %}
+{% if m.places and not m.vpn_client_note %}<dt>VPN address{{ info("The same on every master in use. When one master is unreachable, the machine is reached through the other.") }}</dt>
+<dd>{% for a, on in places_by(m.places) %}{{ a or "none yet" }} <span class="muted">on {{ on|join(", ") }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>
+{% elif m.vpn_ip %}<dt>VPN address{% if m.vpn_client_note %}{{ info(m.vpn_client_note) }}{% endif %}</dt><dd>{{ m.vpn_ip }}</dd>{% endif %}
+{% if m.vpn_open %}<dt>Open on the VPN{{ info(VPN_OPEN_INFO) }}</dt><dd>{{ m.vpn_open }}</dd>{% endif %}
+{% if m.mesh %}<dt>Range for phones{{ info("For devices with the plain WireGuard app, which tell masters apart by range. This master translates it to the VPN subnet.") }}</dt><dd>{{ m.mesh }}</dd>{% endif %}
 <dt>Apps</dt><dd>{{ m.modules|parts }}</dd></dl>
 {% if m.notes %}<ul class="muted">{% for n in m.notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
 {% if m.output %}<details><summary>Logs</summary><pre>{{ m.output }}</pre></details>{% endif %}</div>{% endif %}
@@ -1533,7 +1534,7 @@ href="/devices?q={{ toggled(t.q, "site", x)|urlencode }}" title="Show only this 
 <form method="post" action="/devices/show">{{ tok }}{% for g in (t.sites if by_site else [{"site": "", "devices": t.devices}]) %}
 {% if by_site %}<h3 id="site-{{ g.slug }}">{{ g.site or "Master not known" }} <span class="muted small">({{ g.devices|length }})</span></h3>{% endif %}
 <div class="scroll"><table class="tbl dt"><thead><tr><th>Device</th><th class="w2">Group</th><th class="w2">VPN address</th><th class="w3">VPN traffic</th><th></th></tr></thead><tbody>
-{% for d in g.devices %}<tr><td><b>{{ d.name }}</b></td><td class="w2">{{ d.group or "-" }}</td><td class="w2">{% if d.places %}{% for p in d.places %}<code class="sm">{{ p.address or "-" }}</code> <span class="sm">{{ p.master }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}{% else %}<code class="sm">{{ d.address or "-" }}</code>{% endif %}</td>
+{% for d in g.devices %}<tr><td><b>{{ d.name }}</b></td><td class="w2">{{ d.group or "-" }}</td><td class="w2">{% if d.places %}{% for a, on in places_by(d.places) %}<code class="sm">{{ a or "-" }}</code> <span class="sm">{{ on|join(", ") }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}{% else %}<code class="sm">{{ d.address or "-" }}</code>{% endif %}</td>
 <td class="w3">{{ "Split tunnel" if d.split else "Full tunnel" }}{% if d.internet %} <span class="sm" title="Exit through {{ d.internet }}: the first master in its WireGuard config">exit {{ d.internet }}</span>{% endif %}</td>
 <td class="acts"><details class="pm flat" data-menu="device"><summary title="More for {{ d.name }}" aria-label="More for {{ d.name }}">{{ icon("dots") }}</summary><div class="pop" role="menu">
 <button class="mi" role="menuitem" name="name" value="{{ d.name }}" formaction="/devices/show">{{ item("Show QR code", "Its WireGuard config again, to scan or save") }}</button>
@@ -1828,8 +1829,8 @@ reached: it needs the new SSH key.</p></div></details>
 <details class="lf"{% if rot.seed_pending %} open{% endif %}><summary class="li"><span><b>2. Service secrets</b><small>{% if rot.seed_pending %}Under way: {{ rot.seed_pending|join(", ") }} still on the old ones
 {%- elif rot.seed_last %}Last rotated {{ said_at(rot.seed_last, "%Y-%m-%d") }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
 <p class="muted small">{% if rot.seed_pending %}Power them on, then press again. {% endif %}The passwords your apps use among themselves, and the ones of Pi-hole's and wg-easy's admin pages. Each
-machine is updated; some apps restart for a moment and may ask you to log in again. Database and
-admin passwords of Nextcloud, Immich and the like stay as they are for now.{% if rot.seed_desktops %}
+machine is updated; some apps restart for a moment and may ask you to log in again. The generated database and
+admin passwords change too where the app has a way for it. A password you gave an app's admin yourself stays.{% if rot.seed_desktops %}
 Desktops with keys from before: {{ rot.seed_desktops|join(", ") }}. Each takes the new ones while it is on.{% endif %}</p>
 {% if rot.seed_left %}<form method="post" action="/run">{{ tok }}<p class="muted small">Still the old value: {{ rot.seed_left|join(", ") }}</p>
 <input type="hidden" name="action" value="rotate-seed"><input type="hidden" name="at" value="again"><button>Retry</button></form>{% endif %}
@@ -1859,10 +1860,13 @@ onsubmit="return confirm('Skip {{ n }}? It unlocks with the old Tang keys until 
 controllers trust both with their next update, and a device that has only the old CA certificate still reaches every machine.
 A day after every machine and desktop trusts the new CA, and the apps that read it at their start have restarted in their
 maintenance window, the control node finishes: from then on only the new CA is trusted.</p>
-{% if rot.ca.under_way %}<p class="muted small">Before it finishes: phones and computers where the CA certificate was imported by hand,
-and linked networks, need the new one: <a href="/api/client/ca" download="kiwiCA.pem">kiwiCA.pem</a> (both CA certificates).</p>
+{% if rot.ca.under_way %}<p class="muted small">Before it finishes: phones and computers where the CA certificate was imported by hand
+need the new one (linked networks learn it over the link): <a href="/api/client/ca" download="kiwiCA.pem">kiwiCA.pem</a> (both CA certificates).</p>
 {% if rot.ca.waits %}<p class="small">Finish waits for: {% for w in rot.ca.waits %}<strong>{{ w.name }}</strong> ({{ w.why }}){{ ", " if not loop.last }}{% endfor %}.</p>
-<button class="primary" disabled title="Finish waits until every machine and desktop trusts the new CA and their apps have restarted">Finish now</button>
+<button class="primary" disabled title="Finish waits until every machine, desktop and linked network trusts the new CA and their apps have restarted">Finish now</button>
+{% for n in rot.ca.linked %}<form class="inline" method="post" action="/run"
+onsubmit="return confirm('Skip {{ n }}? It knows only the old CA until it takes your new link file.')">{{ tok }}
+<input type="hidden" name="action" value="rotate-ca"><input type="hidden" name="at" value="skip:{{ n }}"><button>Skip {{ n }}</button></form>{% endfor %}
 {% else %}<p class="small">Finishes by itself on {{ rot.ca.finishes_words }}.</p>
 <form class="inline" method="post" action="/run" onsubmit="return confirm('Finish now? From now on only the new CA is trusted; a device with only the old CA certificate no longer reaches the machines.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-ca"><input type="hidden" name="at" value="finish"><button class="primary">Finish now</button></form>{% endif %}
@@ -1902,8 +1906,8 @@ desktops follow by themselves within a few minutes. Finish, a day after they all
 <input type="password" name="new" placeholder="New password (12 characters or more)" autocomplete="new-password" minlength="12" required>
 <input type="password" name="again" placeholder="New password again" autocomplete="new-password" minlength="12" required>
 <button>Change password</button></form></div></details></div>
-<p class="muted small">Not rotated yet by the control page: database and admin passwords of the
-apps, and the WireGuard keys of the machines. That comes in a later version.</p>
+<p class="muted small">Not rotated yet by the control page: the WireGuard keys of the machines, and the admin passwords of a few
+apps. <code>kiwi-server rotate NETWORK</code> lists what stays.</p>
 <details><summary>Removing a controller</summary><p class="muted">It can no longer open the secret store or get
 anything new. It still knows what it saw before; if that controller was lost or stolen, rotate the keys above.</p></details>
 <div class="gh" id="ssh"><h2>SSH CA</h2><span>{{ info("With the network's SSH certificate authority (SSH CA), each machine shows a certificate for its SSH host key, and an SSH key you sign here opens every machine for as long as you said, then no more. Someone who helps you for a week gets a certificate for a week.") }}</span></div>
@@ -2101,7 +2105,7 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 <input type="hidden" name="name" value="{{ p.name }}"><input type="hidden" name="note" value="{{ 'off' if p.admin else 'on' }}">
 <button title="An admin of Forgejo, Nextcloud and Immich, from the next login there">{{ "Admin · Revoke" if p.admin else "Make admin" }}</button></form></td>
 <td style="white-space:nowrap"><form class="inline" method="post" action="/accounts/link">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Reset link</button></form>
-<form class="inline" method="post" action="/accounts/delete" onsubmit="return confirm('Delete the account {{ p.name }}? Its person can no longer log in anywhere.')">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Delete</button></form>
+<form class="inline" method="post" action="/accounts/delete" onsubmit="return confirm('Delete the account {{ p.name }}? Its person can no longer log in anywhere. What they shared in Nextcloud stops for colleagues too.')">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Delete</button></form>
 <form class="inline" method="post" action="/accounts/erase/list">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Erase everywhere…</button></form></td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p class="muted">No accounts yet.</p>{% endif %}
 <form class="row" method="post" action="/accounts/erase/list" style="justify-content:flex-start;align-items:flex-end">{{ tok }}
@@ -2143,7 +2147,11 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 <td><b>{{ r.label }}</b></td><td>{{ r.machine }}</td>
 <td>{% if r.error %}<span class="badge bad">unreachable</span>{% elif r.found is none %}<span class="badge plain">by hand</span> <span class="muted">{{ r.what }}</span>{% elif not r.found %}<span class="muted">nothing</span>
 {% else %}{{ r.what }}{% if r.why == "retention" %} <span class="badge warn">kept: retention duty</span>{{ info("A legal duty to keep these documents comes first (GDPR Art. 17(3)(b)). Tick it to erase them anyway.") }}
-{% elif r.why == "own" %} <span class="badge plain">kept: its own user</span>{{ info("Not made by the accounts, only the same name: it may be someone else. Tick it if it is them.") }}
+{% elif r.why == "own" %} <span class="badge plain">kept: its own user</span>{{ info("No id of an account there, so whose it is, is not known: it may be someone else. Tick it if it is them.") }}
+{% elif r.why == "earlier" %} <span class="badge plain">kept: earlier account</span>{{ info("A deleted account had this name. Tick only this to erase its files and keep the account of today.") }}
+{% elif r.why == "other" %} <span class="badge plain">kept: another account</span>{{ info("Its sign-in is another account's. Only the name or the address is the same. Ticked, it is erased and today's account stays.") }}
+{% elif r.why == "denied" %} <span class="badge plain">kept: denied</span>{{ info("No account came of this request, so whose it is, is not known. Tick it to delete it.") }}
+{% elif r.why == "shared" %} <span class="badge plain">kept: name used before</span>{{ info("A request says only a name, and several accounts had this one. Tick it if it is theirs.") }}
 {% elif r.why == "orgs" %} <span class="badge warn">kept: owns organisations</span>{{ info("Erasing them in Forgejo deletes the organisations they own alone, with all their repositories. Hand them over to someone else in Forgejo first, or tick it to delete them too.") }}{% endif %}{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 <div class="card"><p>It deletes what the ticked apps keep of {{ name }}, and the account. This cannot be undone.</p>
 <p>{% if backups.text %}The backups keep it until they are pruned: {{ backups.text }} (the backup settings).{% else %}No backup holds it.{% endif %}
@@ -2934,7 +2942,7 @@ def make_app(control: Control):
         (the owner, 7 Dec 2026: "a notice what it means, an info symbol")."""
         t = markupsafe.escape(text)
         return markupsafe.Markup('<span class="info" tabindex="0" role="note" aria-label="%s" data-tip="%s">i</span>' % (t, t))
-    env.globals.update(info=info)
+    env.globals.update(info=info, places_by=machtable.places_by, VPN_OPEN_INFO=machtable.VPN_OPEN_INFO)
     # the + in the corner: what to add, and where each entry leads (the flow that was there already)
     env.globals.update(controller_words=areasmod.controller_words)
     env.globals.update(main_menu=uimod.main_menu("page"), adw_look=lambda: os.environ.get("KIWI_UI") != "classic")
@@ -3529,6 +3537,8 @@ def make_app(control: Control):
                         "site": h.get("site") or "home", "reported": h.get("reported"), "modules": h.get("modules") or [],
                         "sites": h.get("sites") or [], "vpn_ip": h.get("vpn_ip") or "", "next": h.get("next") or "",
                         "places": (h.get("places") or []) if two else [],     # two masters: its address on each
+                        "vpn_client_note": machtable.vpn_client_note(h.get("vpn_client_for")),
+                        "vpn_open": machtable.vpn_open_line(h.get("vpn_open")),
                         "phase": h.get("phase") or "", "provider": h.get("provider") or "", "address": h.get("address") or "",
                         "here": bool(h.get("here")), "lost": bool(h.get("lost")), "moving": h["name"] in moving, "adopts": machtable.not_adopted(h) and h.get("phase") != "invalid",
                         "again": h["name"] in again and h.get("phase") in ("enroll", "build", "install"), "wol": bool(h.get("wol")),
@@ -3778,7 +3788,7 @@ def make_app(control: Control):
         return await call_next(request)
 
     def play_person(request):
-        return playmod.who(control._session_key, request.cookies.get(playmod.COOKIE))
+        return playmod.who(control._session_key, request.cookies.get(playmod.COOKIE), ended=control.ended_since)
 
     def play_page(request, **kw):
         tok = request.cookies.get(playmod.COOKIE) or ""
@@ -7331,15 +7341,28 @@ def make_app(control: Control):
                 jabber = {"waiting": [r for r in jr if r.get("state") == "waiting"], "invites": control.accounts_read("invites", "--jabber") or []}
             except KiwiError as e:
                 error = error or str(e)
+        public = None
+        if control.has_public_accounts():
+            public = {"people": [], "invites": [], "waiting": [], "error": None}
+            wait = control.accounts_wait("accounts-public")
+            try:
+                if wait:                    # (nothing is asked of a machine that is not there yet)
+                    raise KiwiError("%s is not installed yet" % wait)
+                public.update(people=uimod.account_people(control.accounts_read("list", "--public") or []),
+                              invites=control.accounts_read("invites", "--public") or [],
+                              waiting=[r for r in control.accounts_read("requests", "--public") or [] if r.get("state") == "waiting"])
+            except KiwiError as e:
+                public["error"] = str(e)
         return {"available": available, "people": sorted(people, key=lambda p: p["name"]), "invites": invites,
-                "waiting": [r for r in requests if r.get("state") == "waiting"], "jabber": jabber, "error": error,
-                "offboarding": control.offboarding().under_way(), "waits": waits}
+                "waiting": [r for r in requests if r.get("state") == "waiting"], "jabber": jabber, "public": public, "error": error,
+                "offboarding": control.offboarding().under_way(), "waits": waits, "access": control.people_access(),
+                "emergency_only": control.password_emergency()}
 
     def accounts_page(request, **kw):
         v = accounts_view()
         wrong = kw.pop("error", None)               # (why the last action was not done: at the page's top)
         info = control.fleet_info() or {}
-        id_host = uimod.accounts_host(info.get("hosts"))
+        id_host = uimod.accounts_host(info)
         now = time.time()
         # each named by its module's title, as Kiwi Server names them; the control node's is its game page
         connectable = [{"host": h["name"], "module": m, "label": {"control": "Game page (play)", "control-page": "Control page"}.get(
@@ -7347,6 +7370,11 @@ def make_app(control: Control):
                         "connected": os.path.isfile(os.path.join(control.fleet_dir, "secrets", "accounts", "%s-%s.json" % (h["name"], m)))}
                        for h in info.get("hosts") or [] for m in uimod.SSO_MODULES
                        if uimod.SSO_MODULE.get(m, m) in (h.get("modules") or [])]
+        if v["public"]:
+            v["public"].update(id_host=uimod.accounts_host(info, "accounts-public"), connectable=[
+                {"host": h["name"], "module": m, "label": titlesmod.title(m), "connected": os.path.isfile(os.path.join(
+                    control.fleet_dir, "secrets", "accounts", "%s-%s-public.json" % (h["name"], m)))}
+                for h in info.get("hosts") or [] for m in uimod.PUBLIC_SSO if m in (h.get("modules") or [])])
         if not classic(request):        # Accounts from kiwiserver.ui, as Kiwi Server draws it
             place = uimod.accounts(dict(v, id_host=id_host, play=bool(PLAY_HOST), connectable=connectable,
                                         shown=kw.get("shown")), now)
@@ -7393,17 +7421,17 @@ def make_app(control: Control):
                             headers={"Cache-Control": "no-store"})
 
     @app.get("/accounts/new")
-    def account_new_page(request: Request):
+    def account_new_page(request: Request, public: str = ""):
         """New account, a page of its own (docs/design/look.md); its form posts to /accounts/create as before."""
         if not user(request):
             return login_page()
-        return shared_place(request, "/accounts", uimod.account_new_place())
+        return shared_place(request, "/accounts", uimod.account_new_place("public" if public else ""))
 
     @app.get("/accounts/invite")
-    def invite_new_page(request: Request, xmpp: str = ""):
+    def invite_new_page(request: Request, xmpp: str = "", public: str = ""):
         if not user(request):
             return login_page()
-        return shared_place(request, "/accounts", uimod.invite_place(bool(xmpp)))
+        return shared_place(request, "/accounts", uimod.invite_place("xmpp" if xmpp else "public" if public else ""))
 
     @app.get("/accounts/import")
     def account_import_page(request: Request):
@@ -7608,23 +7636,30 @@ def make_app(control: Control):
             if op in ("accept", "deny", "revoke"):
                 control.accounts(op, hint.strip(), "--jabber", user=u)
                 return {}
+        public, pub = what.startswith("public-"), []        # the accounts for people from outside: the same, with --public
+        if public:
+            what, pub = what[7:], ["--public"]
+            if what not in ("invite", "accept", "deny", "revoke", "create", "link", "delete", "disable", "enable", "connect"):
+                raise KiwiError("not a thing to do here")
         if what == "invite":
-            code = control.accounts("invite", "--uses", max(1, min(50, uses)), "--days", max(1, min(90, days)),
+            code = control.accounts("invite", *pub, "--uses", max(1, min(50, uses)), "--days", max(1, min(90, days)),
                                     "--note", note.strip()[:80], user=u)["code"]
-            return {"title": "An invite code", "value": code,
-                    "text": "Give it to %s. It makes %d account%s, for %d days:" % (
-                        note.strip() or "the person", uses, "" if uses == 1 else "s", days),
+            return {"title": "A public invite code" if public else "An invite code", "value": code,
+                    "text": "Give it to %s. It makes %d %saccount%s, for %d days:" % (
+                        note.strip() or "the person", uses, "public " if public else "", "" if uses == 1 else "s", days),
                     "note": "It is shown this once. They enter it at the sign-up page with a name of their choice."}
         if what in ("accept", "deny", "revoke"):
-            control.accounts(what, hint.strip(), user=u)
+            control.accounts(what, hint.strip(), *pub, user=u)
             return {}
         if what in ("create", "link"):
-            answer = control.accounts(what, name.strip().lower(), user=u)
-            return {"title": "The account %s" % answer["name"] if what == "create" else "A reset link for %s" % answer["name"],
+            answer = control.accounts(what, name.strip().lower(), *pub, user=u)
+            return {"title": ("The public account %s" if public else "The account %s") % answer["name"] if what == "create"
+                    else "A reset link for %s" % answer["name"],
                     "value": answer["link"], "text": "Hand this reset link to its person: it sets the password or a passkey.",
-                    "note": "It works for a day, once. Nobody else should see it."}
-        if what == "delete":
-            control.accounts("delete", name.strip().lower(), user=u)
+                    "note": "It works for a day, once. Nobody else should see it.%s" % (
+                        " " + uimod.used_text(answer["used"]) if answer.get("used") else "")}
+        if what in ("delete", "disable", "enable"):
+            control.accounts(what, name.strip().lower(), *pub, user=u)
             return {}
         if what == "admins":                        # the network's admins: Forgejo, Nextcloud, Immich
             control.accounts("member", "admins", name.strip().lower(), "off" if note.strip() == "off" else "on", user=u)
@@ -7649,7 +7684,11 @@ def make_app(control: Control):
                       "control": "the game page", "control-page": "the control page"}
             module = note.strip() if note.strip() in labels else "git"
             label = labels[module]
-            control.accounts("connect", name.strip(), module, user=u)
+            control.accounts("connect", name.strip(), module, *pub, user=u)
+            if public:
+                return {"title": "Single sign-on for %s on %s is enabled" % (label, name.strip()), "value": "",
+                        "text": "Apply that machine now (Machines, %s, Apply): then its %s logs people in with the public accounts too." % (
+                            name.strip(), label), "note": "They are users of their own there, apart from the network's accounts."}
             if module == "control-page":        # read by the control node itself: no apply (Controllers → Admins)
                 return {"title": "Account login on", "value": "", "text": "Admins log in with their account and second factor."}
             return {"title": "Single sign-on for %s on %s is enabled" % (label, name.strip()), "value": "",
@@ -7664,6 +7703,7 @@ def make_app(control: Control):
                 "revoke": "The invite code is revoked.", "jabber-accept": "The XMPP request is accepted.",
                 "jabber-deny": "The XMPP request is declined.", "jabber-revoke": "The XMPP invite code is revoked.",
                 "delete": "The account %s is deleted." % name,
+                "disable": "The account %s is disabled." % name, "enable": "The account %s is enabled." % name,
                 "admins": "%s is %s now." % (name, "no admin" if off else "an admin"),
                 "computers": "%s %s the managed desktops now." % (name, "is refused on" if off else "logs in on"),
                 "tech": "%s %s the role Tech now." % (name, "is without" if off else "has"),
@@ -8051,9 +8091,9 @@ def make_app(control: Control):
 
     @app.get("/api/devices/{name}")
     def api_device(request: Request, name: str):
-        """{name, config, split, sum, may_split}: a device's WireGuard config, for the Kiwi app that carries the phone's
-        VPN; `sum` changes with the config, so a look tells whether it has to be taken again. `may_split`: whoever
-        asks may change its tunnel."""
+        """{name, config, split, sum, vpn_next, address, vpn_subnet, masters, vpn_dns, may_split}: a device's WireGuard config, for the Kiwi app
+        that carries the phone's VPN; `sum` changes with the config, so a look tells whether it has to be taken again. The
+        fields: docs/control-reference.md (wgeasy.described, Control.device_vpn_next)."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -8069,7 +8109,7 @@ def make_app(control: Control):
 
     @app.put("/api/devices/{name}")
     async def api_device_change(request: Request, name: str):
-        """{split}, {group} or {tunnel_choice}, or more of them -> {name, config, split, sum, may_split}: `tunnel_choice`, the person of
+        """{split}, {group} or {tunnel_choice}, or more of them -> what GET gives (api_device): `tunnel_choice`, the person of
         a phone that is a controller may change its tunnel (an admin's to say). `split`, only the network through the device's VPN
         (true) or everything (false), as the Devices page's Split tunnel… and Full tunnel…; `group`, its VPN group, as its
         VPN group page's Move: an address in that group's range, the same key, split or full as it was (both given: the
@@ -8450,7 +8490,7 @@ def make_app(control: Control):
     @app.post("/api/masters")
     async def api_masters_do(request: Request):
         """{name, in_use: true, vpn_subnet} -> what `kiwi-server masters NAME --in-use --porcelain` says: the standby master
-        `name` becomes a second master in use (docs/design/two-masters.md, backlog 60) with its own VPN subnet (`subnet`:
+        `name` becomes a second master in use (docs/design/two-masters.md, backlog 60) with its own range for phones (`subnet`:
         `vpn_subnet`, else the next free /16) and its own VPN server keys at its next apply; `address` its VPN address,
         `places` the machines, desktops and devices with no place on it yet, `mesh` the nodes without the mesh app,
         `warnings` validate's about two masters ({machine, text}). The applies are jobs (POST /api/jobs). Only
@@ -8479,10 +8519,12 @@ def make_app(control: Control):
     FED_KEYS = ("domain", "mesh", "share", "from", "exit", "internet")
 
     def fed_rows():
-        """{name: {domain, mesh, share, from, exit, internet, ca, ca_mark, ca_why}}: the linked networks as Linked
-        networks shows them; its CA (PEM) only when this network's devices may import it, else why not."""
+        """{name: {domain, mesh, share, from, exit, internet, ca, ca_mark, ca_why, ca_since, ca_changed}}: the linked
+        networks as Linked networks shows them; its CA (PEM) only when this network's devices may import it, else why
+        not; since when it is this one where it said so over the link; whether it has another one that nothing proves."""
         cas = control.partner_cas()
-        return {n: dict({k: e.get(k) for k in FED_KEYS}, ca=cas[n]["pem"], ca_mark=cas[n]["mark"], ca_why=cas[n]["why"])
+        return {n: dict({k: e.get(k) for k in FED_KEYS}, ca=cas[n]["pem"], ca_mark=cas[n]["mark"], ca_why=cas[n]["why"],
+                        ca_since=cas[n]["since"], ca_changed=cas[n]["other"])
                 for n, e in control.federation().items()}
 
     @app.get("/api/federation")
@@ -8802,7 +8844,7 @@ def make_app(control: Control):
     @app.get("/api/unlock/kit")
     def api_unlock_kit(request: Request):
         """The unlock kit for the controller that asks: {kit: an age file for its key, base64; sum}. Inside, as JSON:
-        {made, sum, machines: [{name, addresses, port, host_key, password, ready}]}: what its phone needs to send a
+        {made, sum, machines: [{name, addresses, port, host_key, password, ready, dropbear, pq, boot}]}: what its phone needs to send a
         waiting machine its LUKS password over SSH when this control node is the one that waits
         (docs/design/unlock-kit.md). A controller's token only; every fetch is in the audit log."""
         who = bearer(request)
@@ -8963,7 +9005,9 @@ def make_app(control: Control):
             if verb in ("settings-save", "settings-apply"):     # (one form, its two buttons: then= says which)
                 return {"post": "/hosts/%s/settings" % rest if rest else "/settings"}
             host = rest.split(":")[-1] if rest else ""
-            xmpp = "jabber-" if rest.startswith("xmpp:") else ""       # (an XMPP sign-up's, on Accounts)
+            # (XMPP's sign-up or the public accounts, on Accounts: what `accounts_act` calls them)
+            kind = {"xmpp": "jabber-", "public": "public-"}.get(uimod.account_kind(rest)[0] or rest if verb in ("invite-make", "account-new")
+                                                                else uimod.account_kind(rest)[0], "")
             run = lambda action, h=host, **more: {"post": "/run", "fields": dict({"action": action, "host": h}, **more)}  # noqa: E731
             if verb == "run":
                 return run(rest.split(":")[0])
@@ -9016,6 +9060,7 @@ def make_app(control: Control):
                 return {"href": "/hosts/%s?show=luks" % rest}
             if verb == "accounts":          # Accounts' pages of their own: New account, an invite code, erase someone
                 return {"href": {"new": "/accounts/new", "invite": "/accounts/invite", "invite-xmpp": "/accounts/invite?xmpp=1",
+                                 "new-public": "/accounts/new?public=1", "invite-public": "/accounts/invite?public=1",
                                  "erase": "/accounts/erase-deleted", "import": "/accounts/import", "scim": "/accounts/scim"}.get(rest, "/accounts")}
             if verb == "netboot-cancel":
                 return {"post": "/hosts/%s/netboot/cancel" % host}
@@ -9108,13 +9153,15 @@ def make_app(control: Control):
                 "onion-new": {"post": "/onion", "fields": {"new": rest}}, "onion-key": {"post": "/onion", "fields": {"show": rest}},
                 "link": {"href": "/federation#link"}, "link-card": {"href": "/federation/card.yaml"}, "link-take": {"post": "/federation/card"},
                 "partner-ca": {"href": "/federation/%s/ca.pem" % host},
-                "signup-accept": {"post": "/accounts/%saccept" % xmpp, "fields": {"hint": host}},
-                "signup-deny": {"post": "/accounts/%sdeny" % xmpp, "fields": {"hint": host}},
-                "invite-revoke": {"post": "/accounts/%srevoke" % xmpp, "fields": {"hint": host}},
-                "invite-make": {"post": "/accounts/%sinvite" % ("jabber-" if rest == "xmpp" else "")},
-                "account-new": {"post": "/accounts/create"}, "account-import": {"post": "/accounts/import"}, "account-link": {"post": "/accounts/link", "fields": {"name": host}},
+                "signup-accept": {"post": "/accounts/%saccept" % kind, "fields": {"hint": host}},
+                "signup-deny": {"post": "/accounts/%sdeny" % kind, "fields": {"hint": host}},
+                "invite-revoke": {"post": "/accounts/%srevoke" % kind, "fields": {"hint": host}},
+                "invite-make": {"post": "/accounts/%sinvite" % kind},
+                "account-new": {"post": "/accounts/%screate" % kind}, "account-import": {"post": "/accounts/import"}, "account-link": {"post": "/accounts/%slink" % kind, "fields": {"name": host}},
+                "account-disable": {"post": "/accounts/%sdisable" % kind, "fields": {"name": host}},
+                "account-enable": {"post": "/accounts/%senable" % kind, "fields": {"name": host}},
                 "scim-make": {"post": "/accounts/scim"}, "scim-drop": {"post": "/accounts/scim/drop"},
-                "account-delete": {"post": "/accounts/delete", "fields": {"name": host}},
+                "account-delete": {"post": "/accounts/%sdelete" % kind, "fields": {"name": host}},
                 "account-offboard": {"href": "/accounts/offboard/%s" % host},
                 "account-offboard-go": {"post": "/accounts/offboard/%s" % host},
                 "offboard-retry": offboard("retry"), "offboard-skip": offboard("skip"), "offboard-done": offboard("done"),
@@ -9125,6 +9172,7 @@ def make_app(control: Control):
                                          if rest.startswith("admins:on:") else {})),
                 "account-role": {"post": "/accounts/role", "fields": {"name": host, "note": rest.split(":")[0]}},
                 "sso": {"post": "/accounts/connect", "fields": {"name": host, "note": rest.split(":")[0]}},
+                "sso-public": {"post": "/accounts/public-connect", "fields": {"name": host, "note": rest.split(":")[0]}},
                 "incident-make": {"get": "/compliance/incident.md"}}
             return table.get(verb)
 

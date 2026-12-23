@@ -69,7 +69,8 @@ class TestClientProfileAndOrders(unittest.TestCase):
                     ' https://*) u=$1 ;; esac; shift; done\n'
                     'case $u in */api/client/profile) cp %(t)s/profile "$o"; printf "HTTP/2 200\\r\\nX-Kiwi-Sign: %%s\\r\\n" "$(cat %(t)s/profile.sign)" > "$h"; printf 200 ;;\n'
                     '  *) n=$(ls %(t)s/run | grep -c sent); cp "$b" %(t)s/run/sent.$n; cp %(t)s/answer "$o" 2>/dev/null || : > "$o"; printf 200 ;; esac\n',
-            "nmcli": 'echo "nmcli $*" >> %(t)s/nm\ncase "$*" in "-t -f NAME connection show") cat %(t)s/conns 2>/dev/null ;;'
+            "nmcli": '[ -s %(t)s/dns ] && [ "${*:1:2}" = "-g ipv4.dns" ] && exec sed -n "s/^${*: -1} //p" %(t)s/dns\n'
+                     'echo "nmcli $*" >> %(t)s/nm\ncase "$*" in "-t -f NAME connection show") cat %(t)s/conns 2>/dev/null ;;'
                      ' "connection import type wireguard file "*) cp "${@: -1}" %(t)s/imported; echo kiwi-home >> %(t)s/conns ;; esac\n',
             "update-ca-trust": 'echo updated >> %(t)s/trust\n',
             "systemd-run": 'echo "systemd-run $*" >> %(t)s/said\n',
@@ -1003,17 +1004,17 @@ class TestClientAgent(unittest.TestCase):
             return head, f.read()
 
     def test_with_two_masters_it_says_which_master_carries_its_internet(self):
-        """Agent 18: `exit a|b` and the master's address (`exit_via`). Which master its first connection goes to
+        """`exit a|b` and where that connection asks its master (`exit_via`). Which master its first connection goes to
         follows its group's exit, so only the address names the master."""
         st = os.path.join(self.t, "st")
         os.makedirs(st)
         for k, v in (("vpn-b.sum", "x"), ("vpn.mode", "full"), ("vpn.name", "kiwi-home")):
             with open(os.path.join(st, k), "w") as f:
                 f.write(v + "\n")
-        with open(os.path.join(self.t, "bin", "ip"), "w") as f:
-            f.write('#!/bin/sh\ncase "$*" in *"dev kiwi-home-b"*) echo "10.8.0.0/16 proto static" ;;'
-                    ' *"dev kiwi-home"*) echo "10.9.0.0/16 proto static"; echo "default proto static" ;; esac\n')
-        os.chmod(os.path.join(self.t, "bin", "ip"), 0o755)
+        with open(os.path.join(self.t, "bin", "nmcli"), "w") as f:       # each connection's DNS servers: its master first
+            f.write('#!/bin/sh\ncase "$*" in "-g ipv4.dns connection show kiwi-home-b") echo "10.8.0.1, 10.8.0.9" ;;'
+                    ' "-g ipv4.dns connection show kiwi-home") echo 10.9.0.2 ;; esac\n')
+        os.chmod(os.path.join(self.t, "bin", "nmcli"), 0o755)
         facts = (clientagent.FACTS % {"version": clientagent.VERSION}).replace("/var/lib/kiwi-client", st)
 
         def said():
@@ -1021,7 +1022,7 @@ class TestClientAgent(unittest.TestCase):
                                capture_output=True, text=True, timeout=60)
             got = clientagent.parse(r.stdout)
             return got.get("exit"), got.get("exit_via")
-        self.assertEqual(said(), ("a", "10.9.0.1"))
+        self.assertEqual(said(), ("a", "10.9.0.2"))
         with open(os.path.join(st, "exit"), "w") as f:
             f.write("b\n")
         self.assertEqual(said(), ("b", "10.8.0.1"))

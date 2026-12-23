@@ -355,17 +355,23 @@ class TestTheMastersSide(Tunnel):
             gate = fleet.hosts["crumble"]
             b = r.bundle(gate, r.prepare(gate))
             return gate, b.files["km-vpn-server/start.sh"][0]
-        gate, text = start(self.network(standby=False), [("10.8.0.30", "control.papaya.kiwi")])
+        f0 = self.network(standby=False)
+        gate, text = start(f0, [("10.8.0.30", "control.papaya.kiwi")])
         self.assertEqual(gate.module_settings["vpn-server"]["unlock_tunnels"], ["61009"])
-        dnat = [ln for ln in text.splitlines() if "-j DNAT --to-destination 172.64.0.1" in ln]
+        # its boot name's address (damson, 10.8.0.9: damson-boot at 10.8.240.9), port 22, to its port at the master's host
+        self.assertIn("iptables -t nat -A KIWI_BOOT -p tcp -d 10.8.240.9 -j DNAT --to-destination 172.64.0.1:61009\n", text)
+        self.assertEqual(bootrelay.boot_address(f0.hosts["damson"]), "10.8.240.9")
+        into = [ln for ln in text.splitlines() if ln.endswith("-j KIWI_BOOT")]
         # the control node, devices (admin), and the plain VPN subnet while admin_from_mesh is on (its default)
-        self.assertEqual(sorted(ln.split(" -s ")[1].split()[0] for ln in dnat), ["10.8.0.0/24", "10.8.0.30", "10.8.3.0/24"])
-        for ln in dnat:
+        self.assertEqual(sorted(ln.split(" -s ")[1].split()[0] for ln in into), ["10.8.0.0/24", "10.8.0.30", "10.8.3.0/24"])
+        for ln in into:
             self.assertIn("-i wg0", ln)
-            self.assertIn("-d 10.8.0.1 -p tcp -m multiport --dports 61009 -j DNAT", ln)      # its port, no range
-        self.assertNotIn("-s 10.8.1.0/24 -d 10.8.0.1", text)                    # guests: no
+            self.assertIn("-d 10.8.240.0/20 -p tcp --dport 22 -j KIWI_BOOT", ln)     # the boot range, SSH's port, nothing else
+        self.assertNotIn("-s 10.8.1.0/24 -d 10.8.240.0/20", text)               # guests: no
         self.assertIn("iptables -I FORWARD 1 -i wg0 -o eth0 -d 172.64.0.1 -p tcp -m multiport --dports 61009 -m conntrack "
-                      "--ctstate DNAT --ctorigdst 10.8.0.1 -j ACCEPT", text)
+                      "--ctstate DNAT --ctorigdstport 22 -j ACCEPT", text)
+        self.assertIn("iptables -I FORWARD 1 -i wg0 -d 10.8.240.0/20 -p tcp -j REJECT --reject-with tcp-reset", text)   # all else there
+        self.assertNotIn("-d 10.8.0.1 -p tcp -m multiport", text)               # no port at the master's own address any more
         self.assertNotIn("-i eth0 -p tcp -m multiport --dports 61009", text)   # never from the Internet
         p = os.path.join(self.tmp, "start.sh")
         write(p, text)
@@ -375,13 +381,13 @@ class TestTheMastersSide(Tunnel):
         data["hosts"]["crumble"]["master"]["vpn-server"]["admin_from_mesh"] = False
         write(f.path, yaml.safe_dump(data))
         _g, text = start(f)
-        self.assertNotIn("-s 10.8.0.0/24 -d 10.8.0.1", text)                    # admin_from_mesh off: the plain VPN subnet no
-        self.assertIn("-s 10.8.3.0/24 -d 10.8.0.1", text)
+        self.assertNotIn("-s 10.8.0.0/24 -d 10.8.240.0/20", text)               # admin_from_mesh off: the plain VPN subnet no
+        self.assertIn("-s 10.8.3.0/24 -d 10.8.240.0/20", text)
         # nothing waits at boot: nothing of it
         f2 = self.network(standby=False, nodes={"damson": {"target": "debian", "role": "node", "disk": "/dev/vda",
                                                           "node": self.node("damson", vpn_ip="10.8.0.9")}})
         _g, text = start(f2)
-        self.assertNotIn("Unlock tunnels", text)
+        self.assertNotIn("KIWI_BOOT", text)
 
 
 class TestTheBootSystem(Tunnel):
@@ -560,33 +566,54 @@ class TestTheBootSystem(Tunnel):
 
 
 class TestTheKit(Tunnel):
-    def test_the_kit_names_the_tunnel_beside_the_lan_and_nothing_goes(self):
+    def test_the_kit_names_the_boot_name_beside_the_lan(self):
+        """docs/design/one-address.md, NAME-boot: the kit says where a machine's boot system answers through a master, by
+        name and address, port 22, the same through every master. Its LAN address and port stay: they need no master."""
         f = self.network()
         unlock.set_controller_key(f, "phone", PHONE)
         before = unlock.kit(f, "phone")
         m = next(x for x in before["machines"] if x["name"] == "damson")
-        self.assertEqual(m["tunnels"], [])                                       # nothing dials yet
+        self.assertIsNone(m["boot"])                                             # nothing dials yet
         self.boot_ssh(f, "damson", [])
         m = next(x for x in unlock.kit(f, "phone")["machines"] if x["name"] == "damson")
-        self.assertEqual(m["tunnels"], [])          # the masters' VPN servers do not pass the port yet (their own apply)
+        self.assertIsNone(m["boot"])                # the masters' VPN servers do not pass the port yet (their own apply)
         self.applied(f)
         kit = unlock.kit(f, "phone")
         m = next(x for x in kit["machines"] if x["name"] == "damson")
-        # one place: crumble and its standby master answer at the same VPN address
-        self.assertEqual(m["tunnels"], [{"master": "crumble", "address": "10.8.0.1", "port": 61009}])
-        self.assertEqual((m["port"], m["host_key"]), (2222, BOOT))              # the LAN as before, the same host key
-        for key in ("name", "addresses", "port", "host_key", "password", "ready", "dropbear", "pq"):
-            self.assertIn(key, m)                                                 # nothing taken away
+        self.assertEqual(m["boot"], {"name": "damson-boot.kiwi", "address": "10.8.240.9", "port": 22})
+        self.assertIn("192.168.2.71", m["addresses"])                            # its LAN, which needs no master
+        self.assertEqual((m["port"], m["host_key"]), (2222, BOOT))               # (its boot system's port there; the same host key)
+        self.assertEqual(sorted(m), ["addresses", "boot", "dropbear", "host_key", "name", "password", "port", "pq", "ready"])
         self.assertNotEqual(kit["sum"], before["sum"])                           # Kiwi fetches the kit again
         crumble = next(x for x in kit["machines"] if x["name"] == "crumble")
-        self.assertEqual(crumble["tunnels"], [])                                 # it has not dialed anyone yet
+        self.assertIsNone(crumble["boot"])                                       # it has not dialed anyone yet
+        # ssh knows the boot system's key under its boot name: it and the running machine are two hosts
+        known = read(f.resolve_path("secrets/known_hosts.initramfs"))
+        self.assertIn("damson-boot.kiwi,10.8.240.9 %s\n" % BOOT, known)
+        self.assertEqual(unlock._tunnel_alias(f.hosts["damson"]), ["-o", "HostKeyAlias=damson-boot.kiwi"])
+        # the name is in the network's zone, at that address
+        self.assertIn(("10.8.240.9", "damson-boot.kiwi"), bootrelay.boot_records(f))
+
+    def test_a_standby_masters_boot_system_has_a_name_of_its_own(self):
+        """A standby master has its master's hostname, but a boot system and a host key of its own (review, 22 Dec 2026: both
+        were crumble-boot, and ssh knew the last one's key only)."""
+        f = self.network()
+        for m in ("crumble", "crumble-b"):
+            self.boot_ssh(f, m, [])
+        names = [bootrelay.boot_name(f.hosts[m]) for m in ("crumble", "crumble-b")]
+        self.assertEqual(names, ["crumble-boot.kiwi", "crumble-b-boot.kiwi"])
+        known = read(f.resolve_path("secrets/known_hosts.initramfs"))
+        for m, name in zip(("crumble", "crumble-b"), names):
+            self.assertIn("%s,%s %s\n" % (name, bootrelay.boot_address(f.hosts[m]), BOOT), known)
+            self.assertEqual(unlock._tunnel_alias(f.hosts[m]), ["-o", "HostKeyAlias=" + name])
+        self.assertEqual(len({a for a, _n in bootrelay.boot_records(f)}), len(bootrelay.boot_records(f)))
 
     def test_the_same_to_masters(self):
         f = self.network()
         self.boot_ssh(f, "crumble", [])
         self.applied(f)
         crumble = next(x for x in unlock.kit(f, "phone")["machines"] if x["name"] == "crumble")
-        self.assertEqual(crumble["tunnels"], [{"master": "crumble-b", "address": "10.8.0.1", "port": 63048}])
+        self.assertEqual(crumble["boot"], {"name": "crumble-boot.kiwi", "address": "10.8.248.0", "port": 22})   # (port 63048)
 
     def test_no_tunnel_where_the_key_or_the_port_is_not_the_masters(self):
         f = self.network()
@@ -597,6 +624,7 @@ class TestTheKit(Tunnel):
             m["vpn"] = [61012]                                                    # their VPN servers pass another port
         write(f.resolve_path(bootrelay.RECORD), json.dumps(rec))
         self.assertEqual(bootrelay.tunnels(f.hosts["damson"]), [])
+        self.assertIsNone(bootrelay.boot(f.hosts["damson"]))
         self.applied(f)
         rec = json.loads(read(f.resolve_path(bootrelay.RECORD)))
         rec["machines"]["damson"]["key"] = SPARE_KEY                           # installed anew, the masters not told
@@ -623,28 +651,25 @@ class TestTheSender(Tunnel):
             return unlock.type_key(self.h, runner=runner, clock=lambda: next(t), sleep=lambda s: None, timeout=60, tunnels=tunnels), ran
 
     def test_the_lan_first_then_the_tunnel(self):
-        ok, ran = self.send({("10.8.0.1", 61009)}, [{"returncode": 0}])
+        ok, ran = self.send({("10.8.240.9", 22)}, [{"returncode": 0}])
         self.assertTrue(ok)
         argv, given = ran[0]
         self.assertEqual(given, b"thediskkey")
-        self.assertEqual(argv[-2:], ["root@10.8.0.1", "unlock"])
-        self.assertEqual(argv[argv.index("-p") + 1], "61009")
+        self.assertEqual(argv[-2:], ["root@10.8.240.9", "unlock"])
+        self.assertEqual(argv[argv.index("-p") + 1], "22")
         self.assertIn("StrictHostKeyChecking=yes", argv)
-        self.assertIn("HostKeyAlias=[damson.kiwi]:2222", argv)                # its boot key, as on record at its own names
-        ok, ran = self.send({("192.168.2.71", 2222), ("10.8.0.1", 61009)}, [{"returncode": 0}])
+        self.assertIn("HostKeyAlias=damson-boot.kiwi", argv)                   # its boot key, as on record under its boot name
+        ok, ran = self.send({("192.168.2.71", 2222), ("10.8.240.9", 22)}, [{"returncode": 0}])
         self.assertEqual(ran[0][0][-2:], ["root@192.168.2.71", "unlock"])     # at home: its LAN
 
-    def test_a_wrong_tunnel_is_skipped_and_the_next_one_opens_it(self):
-        two = [{"master": "crumble", "address": "10.8.0.1", "port": 61009}, {"master": "away", "address": "10.9.0.1", "port": 61009}]
-        with mock.patch.object(bootrelay, "tunnels", lambda h: two):
-            ok, ran = self.send({("10.8.0.1", 61009), ("10.9.0.1", 61009)},
-                                [{"returncode": 255, "stderr": b"Host key verification failed.\n"}, {"returncode": 0}])
-        self.assertTrue(ok)
-        self.assertEqual([a[-2] for a, _i in ran], ["root@10.8.0.1", "root@10.9.0.1"])
+    def test_one_way_in_through_the_masters_whichever_carries_it(self):
+        """Its boot name's address, the same on every master: one way beside its LAN, not one per master."""
+        self.assertEqual([w for w in unlock.ways_in(self.h) if w[2]], [("10.8.240.9", 22, "damson-boot.kiwi")])
+        self.assertEqual([w for w in unlock.ways_in(self.h, tunnels=False) if w[2]], [])
 
     def test_a_stranger_in_every_tunnel_gets_nothing(self):
         with self.assertRaises(KiwiError) as e:
-            self.send({("10.8.0.1", 61009)}, [{"returncode": 255, "stderr": b"Host key verification failed.\n"}])
+            self.send({("10.8.240.9", 22)}, [{"returncode": 255, "stderr": b"Host key verification failed.\n"}])
         self.assertIn("not on record", str(e.exception))
         self.assertIn("nothing sent", str(e.exception))
 
@@ -652,13 +677,13 @@ class TestTheSender(Tunnel):
         """Before a machine's first apply its LAN takes the key it shows (accept-new); a tunnel never does."""
         with mock.patch.object(luks, "at_first_boot", lambda h: True):
             lan = unlock._initramfs_ssh_argv(self.h, "192.168.2.71", ["-p", "2222"], ["unlock"])
-            tunnel = unlock._initramfs_ssh_argv(self.h, "10.8.0.1", ["-p", "61009"], ["unlock"], "crumble")
+            tunnel = unlock._initramfs_ssh_argv(self.h, "10.8.240.9", ["-p", "22"], ["unlock"], "damson-boot.kiwi")
         self.assertEqual(lan[4], "StrictHostKeyChecking=accept-new")
         self.assertEqual(tunnel[4], "StrictHostKeyChecking=yes")              # (the first one given counts)
 
     def test_without_tunnels_only_its_own_addresses(self):
         with self.assertRaises(KiwiError) as e:
-            self.send({("10.8.0.1", 61009)}, [], tunnels=False)
+            self.send({("10.8.240.9", 22)}, [], tunnels=False)
         self.assertIn("no initramfs answered", str(e.exception))
 
     def test_waiting_is_proven_by_a_key_exchange_not_by_a_key_shown(self):
@@ -669,15 +694,15 @@ class TestTheSender(Tunnel):
                 seen.append(argv)
                 return mock.Mock(returncode=255, stdout=b"", stderr=said)
             return runner
-        denied = b"root@10.8.0.1: Permission denied (publickey).\n"
-        with mock.patch.object(remote, "_answers", lambda a, p=22, timeout=2: (a, int(p)) == ("10.8.0.1", 61009)):
-            self.assertEqual(unlock.waiting_place(self.h, runner=ssh(denied)), ("10.8.0.1", 61009, "crumble"))
-            self.assertEqual(unlock.waiting_at(self.h, runner=ssh(denied)), "10.8.0.1:61009 through crumble")
+        denied = b"root@10.8.240.9: Permission denied (publickey).\n"
+        with mock.patch.object(remote, "_answers", lambda a, p=22, timeout=2: (a, int(p)) == ("10.8.240.9", 22)):
+            self.assertEqual(unlock.waiting_place(self.h, runner=ssh(denied)), ("10.8.240.9", 22, "damson-boot.kiwi"))
+            self.assertEqual(unlock.waiting_at(self.h, runner=ssh(denied)), "damson-boot.kiwi")
             self.assertIsNone(unlock.waiting_place(self.h, runner=ssh(b"Host key verification failed.\n")))
             self.assertIsNone(unlock.waiting_place(self.h, runner=ssh(denied), tunnels=False))
         argv = seen[0]
         self.assertEqual(argv[0], "ssh")                                         # a key exchange, not ssh-keyscan
-        for must in ("StrictHostKeyChecking=yes", "BatchMode=yes", "HostKeyAlias=[damson.kiwi]:2222", "PubkeyAuthentication=no",
+        for must in ("StrictHostKeyChecking=yes", "BatchMode=yes", "HostKeyAlias=damson-boot.kiwi", "PubkeyAuthentication=no",
                      "PasswordAuthentication=no"):
             self.assertIn(must, argv)
 
@@ -694,13 +719,13 @@ class TestTheSender(Tunnel):
         """Whoever has the disk has its boot key and its tunnel key: through a tunnel only a person unlocks it."""
         cli.record_applied(self.f, "damson")
         seen = os.path.join(self.tmp, "seen.json")
-        write(seen, json.dumps({"hosts": [{"host": "damson", "ok": False, "locked": True, "through": "crumble"}]}))
+        write(seen, json.dumps({"hosts": [{"host": "damson", "ok": False, "locked": True, "through": "damson-boot.kiwi"}]}))
         with mock.patch.object(unlock, "type_key", side_effect=AssertionError("the watchdog sent the LUKS password")):
             rc, out, err = self.run_cli("gone", self.f.path, "--porcelain", "--status", seen)
         self.assertEqual(rc, 0, err)
         ev = json.loads(out.strip().splitlines()[-1])["events"]
         self.assertEqual([e["kind"] for e in ev], ["locked"])
-        self.assertIn("it waits through crumble's tunnel: Unlock disk opens it", ev[0]["text"])
+        self.assertIn("it waits at damson-boot.kiwi, through a master: Unlock disk opens it", ev[0]["text"])
         # and the unlock it starts itself takes its own addresses only
         got = []
         with mock.patch.object(unlock, "type_key", lambda h, **kw: got.append(kw) or True), mock.patch("builtins.print"):

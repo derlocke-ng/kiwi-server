@@ -281,7 +281,7 @@ def _pins(fleet):
 def _of(pins, host, part):
     """{pin: value}: what the pins hold for the part on this machine, what it was given and what it had there before a move too."""
     own = "%s/%s/" % (host.hostname, part)
-    return {k: v for k, v in pins.items() if k.startswith((own, ".given/" + own, config.MOVED + own))}
+    return {k: v for k, v in pins.items() if k.startswith((own, ".given/" + own, ".tried/" + own, ".theirs/" + own, config.MOVED + own))}
 
 
 def pin_secrets(fleet, part, src, dst, keys):
@@ -294,10 +294,14 @@ def pin_secrets(fleet, part, src, dst, keys):
         for k, v in was.items():
             at = k[k.index(dst.hostname + "/"):]
             if at in new:
-                if v != new[at]:
+                if v != new[at] and not k.startswith((".tried/", ".theirs/")):
                     config.pin_aside(pins, at, v)
                 del pins[k]
         pins.update(new)
+        for key in keys:            # (a value that was set and never confirmed goes along: rotate.in_place)
+            tried = pins.get(".tried/%s/%s/%s" % (src.hostname, part, key))
+            if tried:
+                pins[".tried/%s/%s/%s" % (dst.hostname, part, key)] = tried
     fleet.change_pins(pin)
     return len(keys), was
 
@@ -323,8 +327,8 @@ def leave_secrets(fleet, part, src, keys):
 
     def leave(pins):
         for key, v in has.items():
-            pins.pop(".given/" + own + key, None)
-            pins.pop(own + key, None)
+            for before in ("", ".given/", ".tried/", ".theirs/"):
+                pins.pop(before + own + key, None)
             pins[config.MOVED + own + key] = v
     fleet.change_pins(leave)
 
@@ -340,7 +344,7 @@ def kept_of(fleet, part, src, mod):
     out = [s.key for s in getattr(mod, "settings", None) or []
            if getattr(s, "type", "") == "secret" and not getattr(s, "generate", False)
            and pins.get("%s/%s/%s" % (src.hostname, part, s.key)) not in (None, "")]
-    if os.path.isfile(fleet.resolve_path(ACCOUNTS % (src.name, part))):
+    if any(os.path.isfile(fleet.resolve_path(ACCOUNTS % (src.name, part + x))) for x in ("", "-public")):
         out.append(SIGN_IN)
     return out
 
@@ -361,10 +365,11 @@ def carry_kept(fleet, part, src, dst, kept):
     n = len(found)
     if n:
         fleet.change_pins(lambda pins: pins.update(found))
-    was = fleet.resolve_path(ACCOUNTS % (src.name, part))
-    if SIGN_IN in kept and os.path.isfile(was):
-        util.write_text(fleet.resolve_path(ACCOUNTS % (dst.name, part)), util.read_text(was), 0o600)
-        n += 1
+    for part_ in (part, part + "-public"):      # (the network's accounts, and the public ones: cli.accounts_file)
+        was = fleet.resolve_path(ACCOUNTS % (src.name, part_))
+        if SIGN_IN in kept and os.path.isfile(was):
+            util.write_text(fleet.resolve_path(ACCOUNTS % (dst.name, part_)), util.read_text(was), 0o600)
+            n += 1
     return n
 
 

@@ -7227,11 +7227,11 @@ def cmd_status(args):
         if o["ok"]:
             for p in o["problems"]:
                 print("   ! %s" % p["text"])
+            for n in o["notes"]:
+                print("   - %s" % n)
         elif o.get("story"):
             print("   ! %s" % o["story"])
             print("     %s" % facts.HINTS["rebuilt"])
-            for n in o["notes"]:
-                print("   - %s" % n)
 
 
 def mesh_settings(fleet, host):

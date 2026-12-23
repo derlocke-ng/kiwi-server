@@ -12917,7 +12917,7 @@ class TestManage(Base):
                     raise KiwiError("%s: ssh: connect to host gate.kiwi port 22: Connection refused" % tgt)
                 return (b"applied: 2026-10-06T10:00:00Z\nuptime: up 3 days\nkiwi-stack: 2 containers running\n"
                         b"--- kiwi-facts ---\napplied=2026-10-06T10:00:00Z\nuptime=259200\nos=Debian\nclock=yes\n"
-                        b"service=kn-nginx inactive\n")
+                        b"service=kn-nginx inactive\nreboot=yes\n")
             return b""
 
         def fake_stream(tgt, script, runner=None, prefix=""):
@@ -12967,6 +12967,7 @@ class TestManage(Base):
             self.assertIn("== sh3 (core@sh3.kiwi)", out)
             self.assertIn("   uptime: up 3 days", out)
             self.assertIn("   ! Reverse proxy (nginx): kn-nginx is not running (inactive)", out)     # named under its part
+            self.assertIn("   - an update is waiting for a reboot", out)     # its notes too (lost from 19 Nov to 23 Dec 2026)
         # a role script that fails is reported, not swallowed
         with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "run_apart", apart(lambda *a, **k: 7)):
             rc, out, err = self.run_cli("apply", f.path, "sh3")

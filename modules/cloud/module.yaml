@@ -4,7 +4,7 @@ module:
   name: cloud
   title: Files (Nextcloud)
   summary: "Files, calendar and contacts (Nextcloud)"
-  version: 2.7.0
+  version: 2.8.0
   description: "Nextcloud from the AIO project's containers, without the AIO master container: no docker socket, runs on podman, secrets generated at render, updates and backups through kiwi-stack. Collabora, Talk, Imaginary, ClamAV, full-text search and the whiteboard are switches."
   category: productivity
   node_types: [node]
@@ -32,6 +32,7 @@ templates:
   accounts_script: cloud-accounts.sh.j2
   accounts_env: cloud-accounts.env.j2
   accounts_service: kn-cloud-accounts.service.j2
+  people: cloud-people.sh.j2
   folders_service: kn-cloud-folders.service.j2
   db_start: db-start.sh.j2
   apache_start: apache-start.sh.j2
@@ -73,6 +74,8 @@ outputs:
   accounts_script: { path: "kiwi/cloud-accounts.sh", mode: 0700, when: any_accounts }
   accounts_env: { path: "kiwi/cloud-accounts.env", mode: 0600, when: any_accounts }
   accounts_service: { kind: host_unit, name: kn-cloud-accounts.service, when: any_accounts }
+  # ends a person's access here, and an admin's rights (kiwi-server accounts)
+  people: { path: "kiwi/people/cloud.sh", mode: 0700, when: any_accounts }
 
 storage:
   volumes: [nextcloud_aio_nextcloud, nextcloud_aio_apache, nextcloud_aio_database, nextcloud_aio_database_dump, nextcloud_aio_redis]

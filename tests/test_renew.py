@@ -229,7 +229,7 @@ class TestTheChange(Base):
         w.refused, w.sick = {"old.iso"}, ["its VPN server is not up"]
         with self.assertRaises(renew.Stuck) as e:
             w.begin().through()
-        self.assertIn("is not well on its new OS image (its VPN server is not up)", str(e.exception))
+        self.assertIn("does not work on its new OS image (its VPN server is not up), and the one before cannot be started", str(e.exception))
         self.assertEqual((w.power_on, w.runs, w.role), (True, NEW, True))
         n = len(w.done())
         for _ in range(5):                  # it stays there: no more restarts
@@ -239,6 +239,81 @@ class TestTheChange(Base):
         w.sick = []                         # somebody mended it: the next look ends the change
         self.assertTrue(w.renewal().step())
         self.settled(w, NEW)
+
+    def test_dead_on_the_new_one_and_the_one_before_is_gone(self):
+        """It is not switched off and on for ever: twice at most, then it stays on and the job ends."""
+        w = self.w
+        w.refused, w.starts[NEW] = {"old.iso"}, False
+        with self.assertRaises(renew.Stuck) as e:
+            w.begin().through()
+        self.assertIn("the one before cannot be started at its provider", str(e.exception))
+        self.assertTrue(w.power_on)
+        n = len(w.done())
+        self.assertLessEqual(w.done().count("off"), 2)
+        for _ in range(100):                # the look every minute
+            w.now += 60
+            with contextlib.suppress(KiwiError):
+                w.renewal().step()
+        self.assertEqual((len(w.done()), w.power_on), (n, True))
+        w.up_at = 0                         # somebody helped it
+        self.assertEqual(w.renewal().through(), "done")
+        self.settled(w, NEW)
+
+    def test_one_look_that_does_not_reach_it_restarts_nothing(self):
+        w = self.w
+        w.refused, w.sick = {"old.iso"}, ["its VPN server is not up"]
+        with self.assertRaises(renew.Stuck):
+            w.begin().through()
+        n, w.now, w.up_at = len(w.done()), w.now + 7200, w.now + 7260
+        for _ in range(5):
+            with self.assertRaises(renew.Stuck):
+                w.renewal().step()
+        self.assertEqual((len(w.done()), w.power_on), (n, True))
+
+    def test_a_provider_that_does_not_switch_it_off(self):
+        """Its own restart once, not with every look: a master that reboots every minute serves nobody."""
+        for phase in ("switch", "back"):
+            with self.subTest(phase=phase):
+                w = self.w = World(self.tmp)
+                w.begin()
+                if phase == "back":
+                    w.attached, w.runs = "new.iso", NEW
+                    w.change(lambda state: state[renew.KEY]["trifle"].update(phase="back", why="not well"))
+                switch, w.log = w.power, []
+
+                def power(sid, on, w=w, switch=switch):
+                    if not on:
+                        raise KiwiError("netcup PATCH /servers/7: 503 busy")
+                    switch(sid, on)
+                w.power = power
+                for _ in range(2 if phase == "switch" else 60):
+                    w.now += 60
+                    with contextlib.suppress(KiwiError):
+                        w.renewal().step()
+                    w.role = True           # (the look every minute sends it its role)
+                self.assertEqual((w.done(), w.power_on), (["reboot"], True))
+                w.power = switch
+                w.renewal().through()
+                self.settled(w, NEW if phase == "switch" else OLD)
+                self.assertEqual(w.done().count("reboot"), 1)
+
+    def test_blank_and_the_other_master_went_away_meanwhile(self):
+        """It rebooted for the change and its provider did not switch it off: it holds nothing any more, so it goes on. With
+        its role again it stays."""
+        for role in (False, True):
+            with self.subTest(role=role):
+                w = self.w = World(self.tmp)
+                w.begin()
+                switch = w.power
+                w.power = lambda sid, on: (_ for _ in ()).throw(KiwiError("netcup PATCH /servers/7: 503 busy"))
+                with self.assertRaises(KiwiError):
+                    w.renewal().step()
+                w.now, w.power, w.other_gone, w.role = w.now + 120, switch, "gate-b is gone", role
+                if role:
+                    self.assertRaises(renew.NotNow, w.renewal().through)
+                else:
+                    self.assertEqual(w.renewal().through(), "done")
+                self.settled(w, OLD if role else NEW)
 
     def test_a_provider_that_does_not_take_it_is_no_fault_of_the_image(self):
         w = self.w
@@ -684,6 +759,10 @@ class TestUpdateNetwork(tk.Base):
         self.broken_off()
         self.assertEqual(self.update("gate")[0], 0)
         self.assertEqual([f for f in os.listdir(folder) if ".iso" in f], [])
+        tk.write(media, "left")             # a run that was ended while it made them, and then a person makes some
+        tk.write(media + ".renewal", "left")
+        self.assertEqual(self.run_cli("build", self.f.path, "gate")[0], 0)
+        self.assertEqual(sorted(f for f in os.listdir(folder) if ".iso" in f), ["gate.iso", "gate.iso.bare"])
         tk.write(media, "a person made these")
         self.w["gate"].store, self.w["gate"].attached, self.w["gate"].runs, self.newest = {"o-gate.iso": OLD}, "o-gate.iso", OLD, NEW
         self.assertEqual(self.update("gate")[0], 0)
@@ -712,6 +791,19 @@ class TestUpdateNetwork(tk.Base):
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.log[:4], ["gate: attach new-gate.iso", "gate: on", "gate: role", "gate: delete old-gate.iso"])
         self.assertEqual({n: w.runs for n, w in self.w.items()}, {"gate": NEW, "gate-b": NEW})
+
+    def test_an_update_on_one_that_can_not_go_back(self):
+        """It is not well on the new image and the one before cannot be started: Update sends it its role, or a newer image."""
+        self.broken_off()
+        w = self.w["gate"]
+        w.attached, w.power_on, w.runs, w.role, w.refused = "new-gate.iso", True, NEW, True, {"old-gate.iso"}
+        cli.change_state(self.f, lambda st: st[renew.KEY]["gate"].update(phase="boot", stay=True, started=True, tries=renew.TRIES))
+        w.sick = ["its VPN server is not up"]
+        with mock.patch.object(careful, "unwell", lambda h, *a, **kw: [] if "gate: role" in self.log else list(self.w[h.name].sick)):
+            rc, _out, err = self.update("gate")
+        self.assertEqual((rc, self.log), (0, ["gate: delete old-gate.iso", "gate: role"]), err)
+        self.assertIn("cannot be started at its provider", err)
+        self.assertNotIn(renew.KEY, cli.fleet_state(self.f))
 
     def test_the_look_every_minute_goes_on(self):
         self.broken_off()

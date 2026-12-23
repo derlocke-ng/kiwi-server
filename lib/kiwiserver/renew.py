@@ -262,13 +262,19 @@ class Renewal:
                 self.client.power(sid, True)
             return
         if self.client.state(sid) != "SHUTOFF":
-            if rec.get("phase") == "switch":
+            # `down`: it went down by itself for this step already, and its provider did not switch it off then. It is not
+            # rebooted with every look, and one that is blank since goes on whatever the other master does
+            down, state = rec.get("down"), self.look()[1] if rec.get("phase") == "switch" else ""
+            if rec.get("phase") == "switch" and (not down or state == "ready"):
                 in_time(rec.get("until"), self.clock())
                 self.ready()
-                if self.look()[1] == "ready":       # (what it holds in RAM, once more: peers that came while it uploaded)
+                if state == "ready":                # (what it holds in RAM, once more: peers that came while it uploaded)
                     self.keep()
-                self.say("its OS update waits for a reboot: rebooting it from the new image")      # (jobsummary.py reads it)
-            self._down()
+            if not down:
+                if rec.get("phase") == "switch":
+                    self.say("its OS update waits for a reboot: rebooting it from the new image")      # (jobsummary.py reads it)
+                self.note(down=True)
+                self._down()
             self.client.power(sid, False)
         self.client.attach_iso(sid, key)
         self.client.power(sid, True)
@@ -340,6 +346,9 @@ class Renewal:
         return True
 
     def _go_back(self, rec, why):
+        if rec.get("stay"):                 # (tried: that is how it came back to this one. Not off and on for ever)
+            raise Stuck("%s does not work on its new OS image (%s), and the one before cannot be started at its provider: its "
+                        "console there says more" % (self.host.name, why))
         if not rec.get("old"):
             raise Stuck("%s does not work on its new OS image (%s), and there is no earlier one at its provider: its console there "
                         "says more" % (self.host.name, why))
@@ -347,6 +356,14 @@ class Renewal:
                  % (rec["version"], "does not work" if rec.get("started") else "could not be started", why))
         self.note(phase="back", why=why, tries=0, since=int(self.clock()))
         return False
+
+    def settle_for(self):
+        """Nothing here helps any more (Stuck), but it runs on the new image: the change ends there, and what a person does
+        next goes on from it. False when it does not run on it."""
+        rec = self.rec()
+        if not rec or self.look()[0] != rec.get("version"):
+            return False
+        return self._over(rec, back=False)
 
     def step(self):
         """One step on from where it stands: True when it is over, False to come again in a moment. KiwiError when the
@@ -375,7 +392,7 @@ class Renewal:
                     self.note(phase="switch", stay=True, tries=0)
                     return False
                 raise
-            self.note(phase="boot" if phase == "switch" else "return", tries=0, offs=0, since=int(self.clock()),
+            self.note(phase="boot" if phase == "switch" else "return", tries=0, offs=0, down=False, since=int(self.clock()),
                       **({"started": True} if phase == "switch" else {}))
             return False
         version, state = self.look()
@@ -394,9 +411,6 @@ class Renewal:
             if not bad:
                 return self._over(rec, back=False)
             if tries + 1 >= TRIES:
-                if rec.get("stay"):
-                    raise Stuck("%s is not well on its new OS image (%s), and the one before cannot be started at its provider"
-                                % (self.host.name, bad))
                 return self._go_back(rec, bad)
             self.note(tries=tries + 1)
             return False

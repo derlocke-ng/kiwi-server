@@ -138,8 +138,9 @@ the machine keeps, and `--name` picks one.
   takes a key the command says so, and opening the secret store asks for the
   recovery key.
 
-- A network backup from before the control page got another name brings the former name back. Set the new one again
-  (`control_hostname`) before the control node is applied: desktops that moved to it do not find the page otherwise.
+- A network backup from before the control page got another name brings the former name back. A desktop that moved to
+  the new one asks at the former one when the new one is silent, every ten minutes, and stays with it. To keep the new
+  name, set it again (`control_hostname`).
 
 Then look at what was restored:
 
@@ -148,8 +149,10 @@ kiwi-server list ~/kiwi/fleet.yaml
 ```
 
 The controller that was lost still has a controller key that opens the secret
-store. `kiwi-server secrets status` names the controller keys, and
-`kiwi-server secrets remove` takes one out.
+store, and so does everyone who was removed since the network backup was made.
+The restore says the network backup's date and names them all;
+`kiwi-server secrets status` names them again, and `kiwi-server secrets remove`
+takes one out.
 
 A new control node takes a network backup on its first page:
 [Restore a network from a network backup](control-reference.md#restore-a-network-from-a-network-backup).

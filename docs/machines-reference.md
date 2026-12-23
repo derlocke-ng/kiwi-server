@@ -363,6 +363,10 @@ If the job breaks off (the control node restarts, a power cut), the control
 node goes on with it within a minute or two. Without a control node, `watch`
 or the next `kiwi-server update` does.
 
+One case needs you: the control node restarts while the only master is off for
+the change, and its secret store opens through a Tang server that it reaches
+over that master's VPN. Log in to the control page, and the change goes on.
+
 The provider has to be netcup, and its API token has to be in the network
 (`kiwi-server vps login`). For any other provider, or for a machine that boots
 from a USB stick, make its install media again and boot it from them.

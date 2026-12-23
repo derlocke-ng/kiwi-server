@@ -321,7 +321,9 @@ class TestNames(unittest.TestCase):
     def test_not_in_charge(self):
         """The spare control node, or one that was replaced: it answers, and is not the one to log in to."""
         api = controlsync.Api("https://control.kiwi")
-        with mock.patch.object(controlsync.Api, "call", lambda self, *a, **k: (421, {})):
+        said = b'{"error":"not-in-charge","charge":"gate","url":"https://control-spare.kiwi"}'
+        conn = mock.Mock(getresponse=lambda: mock.Mock(status=409, read=lambda *a: said))
+        with mock.patch.object(controlsync.Api, "_connection", lambda self, *a: conn):
             self.assertEqual(self.raised(api.login, "desk", "KEY", self.tmp), "not-in-charge")
 
     def taker(self):

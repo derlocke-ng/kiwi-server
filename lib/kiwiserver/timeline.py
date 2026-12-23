@@ -80,6 +80,8 @@ KIND_OF = {"apply": "change", "setup": "change", "restore": "change", "move": "c
 # said about them not counted where the newest lines are asked for (Control.audit_tail): they push nothing else out
 SSH = ("ssh login", "ssh sudo")
 SSH_SAID = SSH + ("ssh logins left out",)
+# what a controller does unasked, all the time: in the audit log's file, not in a list for people (Control.audit_tail)
+ROUTINE = ("watch token made", "unlock kit fetched")
 FILTERS = (("all", "All"), ("changes", "Changes"), ("backups", "Backups"), ("problems", "Problems"))
 SAME = 900          # seconds: the control node's record and the machine's own of one thing
 
@@ -129,7 +131,7 @@ def _own(e):
 
 
 def person(who):
-    """Who did it, as the audit log shows it: an admin by their account's name, the page's password as such (backlog 184)."""
+    """Who did it, as the audit log shows it: an admin by their account's name, the network password as such (backlog 184)."""
     who = str(who or "")
     return who[8:] if who.startswith("account:") else "network password" if who == "admin" else who
 

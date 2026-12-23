@@ -1098,7 +1098,7 @@ class Control:
             shutil.rmtree(staging, ignore_errors=True)      # (one a power cut left: encrypted files only)
             os.makedirs(staging, mode=0o700)
             made = Control(os.path.join(tmp, "fleet.yaml"), run_dir=os.path.join(tmp, "run"))
-            made.set_password(password)     # in place of an older page's password
+            made.set_password(password)     # in place of an older network password
             roles = backupmod.roles_restored(os.path.join(tmp, "fleet.yaml"), st)
             if any(name == "desktop" for name, _key in st.ways()):
                 st.remove("desktop")        # a keyring's way: there is no keyring on a node
@@ -1434,6 +1434,11 @@ class Control:
             self.audit("control", "its disk is not encrypted: the secret store no longer opens by itself from it")
         return False
 
+    def _not_armed(self, why):
+        """Why nothing opens the store after a restart. Not said when it was closed meanwhile: the next login tries again."""
+        if not self.locked():
+            self.audit("control", "the secret store's Clevis binding was not set up: %s" % why)
+
     def _arm_auto(self):
         if self.locked() or not self._identity:
             return None
@@ -1447,8 +1452,7 @@ class Control:
         if pin is None and r.returncode == 0:
             return None
         if pin is None:
-            self.audit("control", "the secret store's Clevis binding was not set up: %s" % util.failed(r.stderr or r.stdout, "?", 200))
-            return None
+            return self._not_armed(util.failed(r.stderr or r.stdout, "?", 200))
         if not pin:                              # not wanted (any more)
             for f in (self.auto_file, self.auto_file + ".json"):
                 if os.path.exists(f):
@@ -1463,11 +1467,9 @@ class Control:
         try:
             c = subprocess.run(["clevis", "encrypt"] + how, input=self._identity.encode(), capture_output=True, timeout=60)
         except (OSError, subprocess.TimeoutExpired) as e:
-            self.audit("control", "the secret store's Clevis binding was not set up: %s" % e)
-            return None
+            return self._not_armed(e)
         if c.returncode != 0 or not c.stdout.strip():
-            self.audit("control", "the secret store's Clevis binding was not set up: clevis refused")
-            return None
+            return self._not_armed("clevis refused")
         names = ", ".join(r["ring"] for r in rings) + (" (%d of %d together)" % (t, len(rings)) if t > 1 else "")
         util.write_bytes(self.auto_file, c.stdout, 0o600)
         util.write_text(self.auto_file + ".json", json.dumps({"ring": names, "server": ", ".join(r["server"] for r in rings)}), 0o600)
@@ -1546,7 +1548,7 @@ class Control:
         open it. `control push` takes the result to the node."""
         password = password.strip()         # a phone's keyboard likes to add a space
         if len(password) < MIN_PASSWORD:
-            raise KiwiError("the control password needs %d characters at least: it guards every secret of the network" % MIN_PASSWORD)
+            raise KiwiError("the network password needs %d characters at least: it guards every secret of the network" % MIN_PASSWORD)
         if not self.store.exists():
             raise util.Worded("the control node takes the network's secrets only as the secret store: "
                               "kiwi-server secrets init %s first" % self.fleet_path,
@@ -1588,7 +1590,7 @@ class Control:
             util.warn("the key for fetching the network backup was not made: %s" % e)
 
     def change_password(self, old, new, user="admin"):
-        """A new password for the page. The old one's key leaves the store: it opens nothing
+        """A new network password. The old one's key leaves the store: it opens nothing
         any more, not even an older copy of the disk's files made after this. The logins made with the old one
         end, all of them: who changed it gets a new one (again_token)."""
         if self.locked():
@@ -1706,7 +1708,7 @@ class Control:
 
     def recovery_set(self, password, user="admin", address="?", typed=""):
         """The recovery key shown by recovery_key in place of the old one, once its last 8 characters are typed back and
-        the control page password is right. The old one opens only the network backups made before."""
+        the network password is right. The old one opens only the network backups made before."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         secret = self.recovery_pending()
@@ -1829,7 +1831,7 @@ class Control:
 
     def keys_move(self, password, user="admin", address="?", typed=None, recovery=None, copy_key=None, stay=None,
                   move_id=None):
-        """The store and the fleet files encrypted anew for combined keys: the control password's
+        """The store and the fleet files encrypted anew for combined keys: the network password's
         (the same password, a new salt), the new recovery key's, and `stay` ({controller: its new
         combined public key}: the computer that asked). Every other computer joins again.
         `typed`: the page's last 8 characters of the key keys_move_key showed. `move_id`: the
@@ -2598,7 +2600,7 @@ class Control:
         """A session token, or None. The password is right when the key it makes opens the
         store (locked) or is the store's control key (open). Five wrong ones from one address
         in ten minutes: it waits until the oldest is ten minutes old. `who`: whom the audit log
-        names (a controller that opens the store with the page's password: open_store)."""
+        names (a controller that opens the store with the network password: open_store)."""
         now = self.clock()
         recent = [t for t in self.failures.get(address, []) if now - t < 600]
         self.failures[address] = recent
@@ -2649,7 +2651,7 @@ class Control:
         return bool(self.admin_accounts())
 
     def open_store(self, password, who, address="?"):
-        """The secret store opened with the page's password by a controller (Kiwi: POST /api/store/open), with the
+        """The secret store opened with the network password by a controller (Kiwi: POST /api/store/open), with the
         login's checks and its waiting after five wrong ones. True when it is open (already, or now)."""
         if not self.locked():
             try:            # open already: nothing depends on the password, but the right one is worth a note (copylogin.py)
@@ -4225,8 +4227,8 @@ class Control:
         (timeline.SSH_SAID), up to sshlogins.MOST_AN_HOUR lines an hour from each. True: lines as any other. "beside",
         for a list people read: they are not counted, and those between the `n` lines come along (timeline.merge folds
         them), so they push nothing else out: the newest of each machine up to a quarter of `n` or one hour's worth,
-        of all machines four times that. One line says where a machine's older ones are left out. False, for a look for
-        something else: without them."""
+        of all machines four times that. One line says where a machine's older ones are left out; timeline.ROUTINE is left
+        out too. False, for a look for something else: without them."""
         from . import sshlogins, timeline
         share = max(n // 4, sshlogins.MOST_AN_HOUR)
         beside, short = {}, set()           # {machine: how many of its SSH lines are in}, the machines with some left out
@@ -4242,6 +4244,8 @@ class Control:
             except ValueError:
                 continue
             if not isinstance(d, dict):
+                continue
+            if ssh == "beside" and d.get("what") in timeline.ROUTINE:
                 continue
             if ssh is not True and d.get("what") in timeline.SSH_SAID:
                 m = str((d.get("hosts") or [""])[0])
@@ -4298,7 +4302,7 @@ class Control:
                 return argv
             names = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or [] if h.get("phase") == "applied"]
             if not names:
-                raise KiwiError("no machine is set up yet, so there is nowhere to store the network backup. \"Download network backup\" gives you the file")
+                raise KiwiError("no machine is set up yet, so there is nowhere to store the network backup. \"Backup to file\" gives you the file")
             return argv + names
         if action == "erase":               # at: the account's name; module: the parts chosen, part@machine,…
             from . import erase as erasemod
@@ -6227,8 +6231,9 @@ class Control:
 
     def set_unlock_key(self, name, public, user=None):
         """A controller's SSH key for the boot systems (None: it goes), kept in the secret store; the boot systems get
-        it by a job of this node at once (no apply, nothing restarts). The job's id, or "" when nothing changed."""
-        from . import config, unlock
+        it by a job of this node at once (no apply, nothing restarts). The job's id, or "" when nothing changed or no
+        machine has a boot system yet."""
+        from . import cli, config, unlock
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         if public is not None and name not in dict(self.controllers()):
@@ -6240,6 +6245,8 @@ class Control:
         if not changed:
             return ""
         self.audit(user or name, "unlock key of the controller %s %s" % (name, "removed" if public is None else "set"))
+        if not cli.boot_systems(config.Fleet.load(self.fleet_path)):
+            return ""                   # (no boot system to write it to: each machine's first apply does)
         try:
             return self.start("boot-keys", user="control")
         except KiwiError as e:          # (said; the next apply of each machine writes them too)
@@ -6313,7 +6320,7 @@ class Control:
     def admin_client(self):
         """The control page's own client at the network's accounts ({client, secret, issuer}), for the admins by their
         account (`kiwi-server accounts <fleet> connect <this node> control-page`); None before, or while locked (the
-        store opens with the page's password, never with an account)."""
+        store opens with the network password, never with an account)."""
         me = os.environ.get("KIWI_CONTROL_HOST") or ""
         if self.locked() or not HOST.match(me):
             return None
@@ -7173,7 +7180,7 @@ class Control:
         if got is None:
             return
         self._opened_ask.pop(name, None)
-        if got["how"] == "password":        # (a person's name where the account is known; the page's password is nobody's)
+        if got["how"] == "password":        # (a person's name where the account is known; the network password is nobody's)
             own = {"admin": "the control page", "control": os.environ.get("KIWI_CONTROL_HOST") or "the control node"}
             got["by"] = [own.get(x) or self.person_of(x) or timeline.person(x) for x in got["by"]]
         self.opened()[name] = dict(got, boot=boot_id)
@@ -10061,8 +10068,8 @@ class Control:
     # don't want to be bombarded if something happens that should happen", but "emergency stuff or something weird"). Few, and
     # certain: each is a line of the audit log. The text is for a lock screen: machines, no addresses, no names of people
     ODD = {"joined as controller with a controller invite": "A new controller joined the network",
-           "changed the control password": "The control page's password was changed",
-           "the recovery key set a new control password": "The control page's password was changed with the recovery key",
+           "changed the control password": "The network password was changed",
+           "the recovery key set a new control password": "The network password was changed with the recovery key",
            "disk password refused": "%s refused a LUKS password at boot", "boot key differs": "The boot system of %s shows another SSH key",
            "install file asked for again": "Somebody else may have %s's install file: it was asked for again after it went",
            "install file refused to another device": "Another device asked for %s's install file and was refused",

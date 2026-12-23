@@ -938,7 +938,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                 "by_itself": "Nothing. It can still open the secret store, and it knows what it saw.",
                 "you": "Remove it under Controllers, so it can no longer open the secret store or get anything new. "
                        "Then rotate the SSH keys and the service secrets: the backup servers get new passwords too. If it "
-                       "knew the password of the control page, change that too."
+                       "knew the network password, change that too."
                 + (" It also knew the login of the offsite copy of %s: change that password at the offsite host, then in "
                    "the backup server's settings (Offsite password). Until then it can still fetch that copy and read it."
                    % names(offsite) if offsite else "")
@@ -948,7 +948,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                              "It no longer opens the secret store", "Now: %s." % names(computers) if computers else ""),
                         _how("Rotate keys", "kiwi-server rotate %s ssh\nkiwi-server rotate %s seed" % (f, f),
                              "/controllers", "rotate", "SSH keys and service secrets"),
-                        _how("Control page password", line="Change it if it was known there")]
+                        _how("Network password", line="Change it if it was known there")]
                 + [_how("Offsite password, %s" % n, "", _settings(n, "mod:backup-server"), None, "Change it at the offsite host first",
                         "Until then the lost one can still fetch that copy and read it.") for n in offsite]})
 
@@ -968,7 +968,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                              "change the network until it is back."
                 + (" %s can open it too: there it goes on as before." % names(holders) if len(holders) > 1 else ""),
                 "you": ("Start a new machine from the starter stick, and choose Restore network… on its page: the address of %s (%s), "
-                        "the recovery key and the control page's password. " % fetch if fetch else
+                        "the recovery key and the network password. " % fetch if fetch else
                         "Restore the network from a network backup, with the recovery key: on a new machine from the starter stick, "
                         "on its page (Restore network…). ")
                 + "A computer with Kiwi Server can do it too (Restore network…). "
@@ -978,7 +978,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                              "Its starter stick asks for the address of %s (%s)." % fetch if fetch else
                              "The newest network backup noted here is on %s." % kept[0][1] if kept else ""),
                         _how("Remove controller", "", "/controllers", None, "Then rotate the keys"),
-                        _how("Download network backup", "kiwi-server backup %s --local <folder>" % f, "/backups/network.tar", "copy",
+                        _how("Backup to file", "kiwi-server backup %s --local <folder>" % f, "/backups/network.tar", "copy",
                              "For the next time, kept elsewhere")]})
 
     # a whole home

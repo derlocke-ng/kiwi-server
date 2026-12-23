@@ -3,7 +3,7 @@ December 2026; docs/design/restore-from-a-machine.md).
 
 The first machine is lost. Its network backup lies on the others, encrypted for the recovery key; they let in an SSH key
 only, and that key is in the backup. So there is one more key, for this alone: derived from the recovery key and the
-control page's password together. A machine that keeps network backups lets it in for one command, which hands over the
+network password together. A machine that keeps network backups lets it in for one command, which hands over the
 newest one, still encrypted. Whoever restores types both, and an address; nothing else has to be kept anywhere.
 
 Derived, so nobody stores it: the recovery key gives the key that signs the network backups (store.copy_key_from, in the
@@ -53,7 +53,7 @@ def _field(b):
 
 
 def pair(copy_key, password):
-    """(the private key as OpenSSH reads it, its public line) for a copy key and the control page's password."""
+    """(the private key as OpenSSH reads it, its public line) for a copy key and the network password."""
     seed = _seed(copy_key, password)
     pub = _public(seed)
     blob = _field(b"ssh-ed25519") + _field(pub)

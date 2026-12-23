@@ -7,7 +7,7 @@
 
 CMD is a shell command that switches the machine off or on from outside, for a VM for example
 `ssh sh3 sudo virsh destroy NAME`, `… start NAME`, `… reset NAME`. With `… domif-setlink NAME IF down` and `… up` CONTROL runs
-on while nobody reaches it, and comes back believing that it is the control node. Asks for the control page's password (or reads one line).
+on while nobody reaches it, and comes back believing that it is the control node. Asks for the network password (or reads one line).
 Both machines are asked every 2 s which of them is the control node and which one starts automatic jobs: never both, and
 at the end exactly one. A SPARE that lost its power after the deciding step has its store closed: the drill logs in there.
 CONTROL, back as the spare, must refuse a read and a change by name (409 not-in-charge), get the network data from SPARE, and have
@@ -246,7 +246,7 @@ def main():
     places = {"urls": [u for u in (machineagent.url(fleet, ms), spare.url(fleet, ms)) if u]}
     places.update({x.name: machineagent.places(x.host) for x in m.values()})
     masters = [h.name for h in fleet.hosts.values() if h.role == "master"]
-    password = getpass.getpass("control page's password: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
+    password = getpass.getpass("network password: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
     d = Drill(args.fleet, args.control, args.spare, masters, password, places, {x.name: x for x in m.values()})
     d.run(opts.down, opts.up, opts.cut, opts.reset)
     if opts.back and not d.fails:

@@ -1,6 +1,6 @@
 # Restore the network from the copy a machine keeps (design, 16 December 2026)
 
-The owner's word of 16 December 2026 (backlog 73): with the recovery key **and** the control page's password.
+The owner's word of 16 December 2026 (backlog 73): with the recovery key **and** the network password.
 
 **The gap.** The first machine is lost. The network backup lies on the rented server, encrypted. A new machine from the
 starter stick asked for a *file*, and nobody had it: the machines take SSH keys only, and the key was in the backup.
@@ -8,7 +8,7 @@ starter stick asked for a *file*, and nobody had it: the machines take SSH keys 
 **The way** (`lib/kiwiserver/copylogin.py`). One more SSH key, for this alone:
 
 - The recovery key gives the key that signs the network backups (`store.copy_key_from`, since 2.170.0 in every open
-  store). That one is the salt; the control page's password goes through scrypt with it. The result is an Ed25519 key.
+  store). That one is the salt; the network password goes through scrypt with it. The result is an Ed25519 key.
 - The control node knows the password at a login and when it is set. It notes the public half in the secret store. With
   every network backup it stores on a machine, root's `authorized_keys` there gets the line
   `command="/usr/local/sbin/kiwi-last-copy",restrict …`: the newest network backup, encrypted as it lies there, and nothing else.

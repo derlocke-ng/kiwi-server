@@ -16827,7 +16827,7 @@ class TestStoreKinds(StoreBase):
     def test_a_post_quantum_key_from_a_password_is_the_same_32_bytes(self):
         """age's post-quantum identity is 32 bytes in bech32 under AGE-SECRET-KEY-PQ-, as the classic one is,
         and age makes its ML-KEM-768 and X25519 keys from them (8 Dec 2026, age 1.3.1 and 1.4.0). So the
-        control node's password makes either kind from one scrypt output."""
+        network password makes either kind from one scrypt output."""
         self.needs_pq()
         secret = store.keygen(pq=True)[0]                       # one age made: 32 bytes, encoded back unchanged
         hrp, data = secret.lower().rsplit("1", 1)
@@ -16968,7 +16968,7 @@ class TestStoreKinds(StoreBase):
         secret, public = store.keygen(st.pq())                  # one of its kind opens it
         st.add("laptop", public)
         self.assertEqual(store.decrypt_file(secret, st.file), store.decrypt_file(recovery, st.file))
-        c = self.control()                                      # the control node's password: post-quantum too
+        c = self.control()                                      # the network password: post-quantum too
         c.set_password(self.PW)
         self.assertTrue(store.is_pq(dict(st.ways())["control"]))
         st.lock()
@@ -17911,7 +17911,7 @@ class TestControl(StoreBase):
             fleetstate.change(folder, lambda st: st.setdefault("copy", {}).setdefault("hosts", {}).update(a=2_000_100_000))
             c._copy_tried = -1e12
             self.assertIsNone(c.copy_tick(now=2_000_100_000 + 3600))       # one was made within the day: none
-        # the keyring's way and the old page's password are gone from the store; the recovery key stays
+        # the keyring's way and the old network password are gone from the store; the recovery key stays
         self.assertEqual([n for n, _k in c.store.ways()], ["recovery", "control"])
         with open(os.path.join(folder, "fleet.yaml"), "rb") as fh:
             self.assertEqual(fh.read(), fleet_file)
@@ -22844,7 +22844,7 @@ class TestRingRotationPage(WebBase):
         self.assertIn("under way: a still on the old Tang keys", body)
         self.assertIn("Skip a", body)
         n = 4 + (1 if rot["ca"] else 0) + (1 if rot["wireguard"] else 0)
-        self.assertIn("%d. Control page password" % n, body)
+        self.assertIn("%d. Network password" % n, body)
 
 
 class TestRotate(Base):
@@ -25318,7 +25318,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(len(machines), 2)
         # the copy: only for someone who is logged in, made in memory, nothing of it kept here
         self.assertEqual(self.ask("/backups/network.tar")[:2], (303, "/login"))
-        self.assertIn("Download network backup", self.ask("/backups", cookie=cookie)[1])
+        self.assertIn("Backup to file", self.ask("/backups", cookie=cookie)[1])
         self.assertIn("A network backup and your recovery key are the whole network", self.ask("/backups", cookie=cookie)[1])
         status, headers, data = self.fetch("/backups/network.tar", cookie)
         self.assertEqual(status, 200)
@@ -25396,7 +25396,7 @@ class TestFirstRunPage(StoreBase):
 
     def test_a_new_machine_fetches_the_network_backup_itself(self):
         """Backlog 73 (the owner's word, 16 Dec 2026): the first machine is lost, and its backup lies on a machine nobody can
-        log in to any more. Address, recovery key and the control page's password are enough; no file, no new password."""
+        log in to any more. Address, recovery key and the network password are enough; no file, no new password."""
         from kiwiserver import copylogin, fleetstate
         _s, body, cookie = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))
         recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]+", body).group(0)
@@ -25494,7 +25494,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual((status, where.split("?")[0]), (303, "/backups"))
         body = self.ask(where, cookie=cookie)[1]
         self.assertIn("No backup was made: no machine is set up yet", body)
-        self.assertIn("Download network backup", body)
+        self.assertIn("Backup to file", body)
         # once machines are set up, the copy goes to them, by name
         info = self.c.fleet_info()
         names = [h["name"] for h in info["hosts"]]
@@ -27645,7 +27645,7 @@ class TestFirstRunPage(StoreBase):
         self.assertNotIn("<h2 id=\"add\"", body)
         rows = body[body.index('<div class="card list">'):body.index("<b>Controller keys</b>")]
         self.assertIn("<b>recovery</b><small>Recovery key (paper)</small>", rows)
-        self.assertIn("<b>control</b><small>Control node password</small>", rows)
+        self.assertIn("<b>control</b><small>Network password</small>", rows)
         self.assertNotIn('value="recovery"', rows)                         # never removed here
         rekey = '<a class="btn sb" href="/controllers/move">Rekey to hybrid…</a>'      # a row's button, not a link
         if self.c.store.pq():           # (a new store is hybrid where age makes it: the owner, 12 Dec 2026)

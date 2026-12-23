@@ -79,7 +79,7 @@ A copy at another site or offsite (3-2-1):
 - **A network backup** holds its folder (the fleet file and its keys), encrypted with
   openssl (AES-256) with a passphrase, and not signed. There is no secret store.
 {% endif %}
-- **Kept on:** {{ f.netcopy.hosts|names("and") ~ ", after every change; each keeps the newest " ~ f.netcopy.keep if f.netcopy.hosts else "the machines that are set up, when someone saves it (\"Back up the network now\" on the Backups page), and wherever a network backup is downloaded to (\"Fetch a copy\")" }}.
+- **Kept on:** {{ f.netcopy.hosts|names("and") ~ ", after every change; each keeps the newest " ~ f.netcopy.keep if f.netcopy.hosts else "the machines that are set up, when someone saves it (\"Back up now\" on the Backups page), and wherever a network backup is downloaded to (\"Fetch a copy\")" }}.
 - **The newest network backup noted here:** {{ f.netcopy.last or "none" }}.
 - **{{ "The recovery key" if f.netcopy.store else "The backup passphrase" }}** opens every network backup. Keep it apart from them: {{ w.BLANK }}
 

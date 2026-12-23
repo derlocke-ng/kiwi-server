@@ -81,11 +81,16 @@ def _walk(path):
     if os.path.isfile(path):
         yield path
         return
-    for root, dirs, files in os.walk(path):
-        dirs[:] = sorted(d for d in dirs if d not in EXCLUDE_DIRS)
-        for f in sorted(files):
+    for root, dirs, files in util.walk(path):
+        dirs[:] = [d for d in dirs if d not in EXCLUDE_DIRS]
+        for f in files:
             if not f.endswith(EXCLUDE_SUFFIXES):
                 yield os.path.join(root, f)
+
+
+def _read(fleet, listed):
+    """[(name, bytes)] of the files `listed(fleet)` names, every one, also while others put files in their place (util.whole)."""
+    return util.whole(fleet.dir, lambda _dir: [(name, util.read_bytes(path)) for path, name in listed(fleet)])
 
 
 def fleet_files(fleet):
@@ -125,8 +130,10 @@ def is_name(name):
 def create(fleet, passphrase):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        for path, arc in fleet_files(fleet):
-            tar.add(path, arcname=arc, recursive=False)
+        for name, data in _read(fleet, fleet_files):
+            info = tarfile.TarInfo(name)
+            info.size, info.mode, info.mtime = len(data), 0o600, int(time.time())
+            tar.addfile(info, io.BytesIO(data))
     return encrypt(buf.getvalue(), passphrase)
 
 
@@ -313,8 +320,8 @@ def create_copy(fleet, when=None):
     st.sync()                   # what changed in the open store, into secrets.age first
     with st.settled():          # (all of it for the same keys, else no recovery key opened the whole backup)
         files = {storemod.FILE: util.read_bytes(st.file), storemod.RECIPIENTS: util.read_bytes(st.recipients)}
-        for path, name in copy_files(fleet):
-            files[name + ".age"] = storemod.encrypt_bytes(st.recipients, util.read_bytes(path))
+        for name, data in _read(fleet, copy_files):
+            files[name + ".age"] = storemod.encrypt_bytes(st.recipients, data)
         try:
             key = util.read_text(fleet.resolve_path("secrets/" + storemod.COPY_KEY)).strip()
         except OSError:

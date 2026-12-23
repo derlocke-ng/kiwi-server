@@ -319,8 +319,8 @@ is, then only what that kind needs, as the control page does
   *Join as controller*, scan it. Otherwise the device's QR code and its WireGuard config
   are shown.
 - *PC or laptop*: *Desktop* and *Managed desktop* ask for a name, *On the VPN*, a group and
-  *VPN traffic* (*Split tunnel* first), then show its enrolment
-  code; *Only its VPN* asks the same as a phone and shows its QR code and WireGuard config.
+  *VPN traffic* (a desktop: *Split tunnel* first, a managed one: *Full tunnel*), then show its
+  enrolment code; *Only its VPN* asks the same as a phone and shows its QR code and WireGuard config.
   As a *Controller* it is made by the control node (`kiwi-server control add`), which checks
   its group, and Kiwi Server shows its controller invite too.
 

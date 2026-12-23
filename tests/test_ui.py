@@ -1371,6 +1371,18 @@ class PlacesTest(unittest.TestCase):
         # each do as each side runs it
         self.assertEqual(ui.rotate_job("ssh"), {"fields": {"action": "rotate"}, "argv": ["ssh"], "busy": "Rotating SSH keys…"})
         self.assertEqual(ui.rotate_job("seed:skip:lime")["fields"], {"action": "rotate-seed", "host": "lime"})
+        # what kept its value at the last rotation: said, and tried again without a new seed
+        self.assertNotIn("Old secrets", json.dumps(idle))
+        left = ui.rotate_keys(made_up_net(side="page"), dict(made_up_rotation(), seed_left=["fig immich", "lime (not applied)"],
+                                                                            seed_off=["fig paperless (switched off)"]))
+        shown = next(r for p in left["parts"] if p["kind"] == "group" for r in p["rows"] if r["title"] == "Old secrets")
+        self.assertEqual((shown["sub"], [(b["label"], b["do"]) for b in shown["buttons"]]),
+                         ("fig immich, lime (not applied)", [("Retry", "rotate:seed:again")]))
+        off = next(r for p in left["parts"] if p["kind"] == "group" for r in p["rows"] if r["title"] == "Not reached")
+        self.assertEqual((off["sub"], off.get("buttons") or []), ("fig paperless (switched off)", []))     # (no Retry could help it)
+        again = ui.rotate_job("seed:again")
+        self.assertEqual((again["fields"], again["argv"]), ({"action": "rotate-seed", "at": "again"}, ["seed", "--again"]))
+        self.assertIsNone(ui.rotate_job("ssh:again"))
         self.assertEqual(ui.rotate_job("ring:lime-tang:skip:fig")["argv"], ["ring", "lime-tang", "--waive", "fig"])
         self.assertEqual(ui.rotate_job("ca:ecdsa-p384")["argv"], ["ca", "--key-type", "ecdsa-p384"])
         self.assertEqual(ui.rotate_job("ca:undo")["fields"], {"action": "rotate-ca", "at": "undo"})

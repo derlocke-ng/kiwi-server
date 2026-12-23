@@ -1829,6 +1829,9 @@ reached: it needs the new SSH key.</p></div></details>
 machine is updated; some apps restart for a moment and may ask you to log in again. Database and
 admin passwords of Nextcloud, Immich and the like stay as they are for now.{% if rot.seed_desktops %}
 Desktops with keys from before: {{ rot.seed_desktops|join(", ") }}. Each takes the new ones while it is on.{% endif %}</p>
+{% if rot.seed_left %}<form method="post" action="/run">{{ tok }}<p class="muted small">Still the old value: {{ rot.seed_left|join(", ") }}</p>
+<input type="hidden" name="action" value="rotate-seed"><input type="hidden" name="at" value="again"><button>Retry</button></form>{% endif %}
+{% if rot.seed_off %}<p class="muted small">From before, and no rotation reaches them: {{ rot.seed_off|join(", ") }}. An app: switch it on, then press Retry here. A desktop: its person changes the LUKS password.</p>{% endif %}
 <form method="post" action="/run" onsubmit="return confirm('Rotate the service secrets on every machine now? Some apps restart.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-seed"><button class="primary">Rotate service secrets</button></form>
 {% for n in rot.seed_pending %}<form class="inline" method="post" action="/run"
@@ -6329,7 +6332,7 @@ def make_app(control: Control):
             return went(request, from_page, error="more than %d machines in one job" % HOSTS_MOST)
         try:
             jid = control.start(action, hosts, user=u,
-                                at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "rotate-ca",
+                                at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "rotate-seed", "rotate-ca",
                                                     "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "ai-load") else "",
                                 module=module if action in ("restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "switch",
                                                             "ring-on", "ring-off", "ring-window") else "",
@@ -6562,7 +6565,7 @@ def make_app(control: Control):
                 return {"job": await run_in_threadpool(control.desk_media, hosts[0], who)}
             jid = control.start(action, hosts, user=who,
                                 at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "adopt", "netboot",
-                                                    "rotate-ca", "rotate-wireguard", "ai-load") else "",
+                                                    "rotate-seed", "rotate-ca", "rotate-wireguard", "ai-load") else "",
                                 module=module if action in ("restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone",
                                                             "switch", "ring-on", "ring-off", "ring-window", "netboot") else "",
                                 only=bool(body.get("only")) and action == "setup")      # {"only": true}: set up, never install
@@ -7848,7 +7851,8 @@ def make_app(control: Control):
         return {"controllers": controller_rows(who), "admins": admins,
                 "rotation": {"pending": list(rot.get("pending") or []), "last": rot.get("last"),
                              "seed_pending": list(rot.get("seed_pending") or []), "seed_last": rot.get("seed_last"),
-                             "seed_desktops": list(rot.get("seed_desktops") or []),
+                             "seed_desktops": list(rot.get("seed_desktops") or []), "seed_left": list(rot.get("seed_left") or []),
+                             "seed_off": list(rot.get("seed_off") or []),
                              "rings": [{"name": r.get("name"), "pending": list(r.get("pending") or []),
                                         "under_way": bool(r.get("under_way")), "last": r.get("last")}
                                        for r in rot.get("rings") or []],
@@ -8747,7 +8751,7 @@ def make_app(control: Control):
             net["invites"] = control.invites_out()
             net["old_store"] = bool(control.store.old_files())
             rot = control.rotation()        # (the machines a rotation still waits for: Controllers shows it only then)
-            net["rotation_waits"] = sorted(set(rot["pending"]) | set(rot["seed_pending"])
+            net["rotation_waits"] = sorted(set(rot["pending"]) | set(rot["seed_pending"]) | {x.split()[0] for x in rot.get("seed_left") or []}
                                            | {n for r in rot["rings"] for n in r["pending"]})
             net["rotation_under_way"] = rotatemod.under_way_words(control.fleet_dir)
             net["admins"] = control.admins()

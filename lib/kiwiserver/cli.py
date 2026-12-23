@@ -2736,8 +2736,11 @@ def _inputs_now(fleet, roles, r):
     """(shared, pre) for the fingerprints (host_print), from the fleet as it is loaded, never from
     one rendered already: a render changes what it is given in place (a resolved value, a
     certificate). `pre` as text at once, before anything else can change it; with what each machine
-    reads of the network's names (NAMES_READ)."""
+    reads of the network's names (NAMES_READ). None when the file was saved since `fleet` was read: what `fleet` gives
+    must not be kept as what the file gives now (since_apply)."""
     clean = config.Fleet.load(fleet.path)
+    if getattr(fleet, "text_sum", clean.text_sum) != clean.text_sum:
+        return None
     namesmod.assign(clean, r.ms)
     rc = Renderer(clean, roles, r.out_dir, None, r.ms)
     rc.scan()
@@ -6193,7 +6196,7 @@ def cmd_control(args):
         settings_errors(roles, ms, h)
         try:
             did = sparemod.send(h, remote.reach(h, args.ssh), args.dir, agentmod.url(fleet, ms) or "", agentmod.control_host(fleet).name,
-                                number=args.number or 0, page=sparemod.url(fleet, ms),
+                                now=int(args.at) if args.at else None, number=args.number or 0, page=sparemod.url(fleet, ms),
                                 mark=shapemod.mark(os.path.join(fleet_dir, "control")))
             print(json.dumps({"machine": h.name, "did": did}))
         except (KiwiError, OSError) as e:
@@ -7979,6 +7982,7 @@ def cmd_client(args):
             # the network keeps its LUKS password; where the rings can be named now, the disk is bound to them at
             # the install already (phoenix)
             luks = clientagent.disk_password(fleet, name)
+            clientagent.note_disk(fleet, name)
             if (block.get("unlock") or {}).get("rings"):
                 def resolve(h):
                     if h.role in roles:
@@ -8677,6 +8681,20 @@ def share(fleet_path, action):
     return True
 
 
+def shared_too(fleet_path, keep):
+    """`keep` (the open secret store onto the disk), and then the control node has the step too: it makes the machines' files,
+    and goes on when this computer is lost in the middle. One that does not answer ends nothing: a database may have its new
+    password by now, and the machine's files have to follow."""
+    def both():
+        kept = keep()
+        try:
+            share(fleet_path, "push")
+        except (KiwiError, OSError) as e:
+            util.warn("the control node does not have this step yet: %s" % e)
+        return kept
+    return both
+
+
 def _rotation_waits(args, fleet, what, master=None):
     """[(name, why)]: who finishing a rotation of the CA (what "ca") or of a master's WireGuard key waits for, as the
     control node knows it from its agents' reports: on the control node itself (KIWI_AGENT_REPORTS), or asked over
@@ -8728,20 +8746,16 @@ def cmd_rotate(args):
     if args.action and share(args.fleet, "pull"):      # before anything is made: this copy is the newest
         util.say("in sync with the other controllers")
     fleet, roles, ms = load(args)
-    for h in fleet.hosts.values():
-        try:
-            rolesmod.resolve_settings(roles[h.role], h, ms)
-        except (KiwiError, KeyError):
-            pass
+    unknown = rotate.resolve(fleet, roles, ms)
     if not args.action and getattr(args, "porcelain", False):
         # Rotate keys as JSON (Kiwi Server's dialog, kiwiserver.ui.rotate_keys): the control node's word with who each
         # step waits for, else what this network's folder says
         fleet_dir = os.path.dirname(os.path.abspath(args.fleet))
-        print(json.dumps(controlsync.rotation_api(fleet_dir) if controlsync.remote_of(fleet_dir) else rotate.overview(fleet)))
+        print(json.dumps(controlsync.rotation_api(fleet_dir) if controlsync.remote_of(fleet_dir) else rotate.overview(fleet, ms, unknown)))
         return
     if not args.action:
         ways = [n for n, _k in store.Store.for_fleet(args.fleet).ways()] if store.Store.for_fleet(args.fleet).exists() else []
-        for what, state, how in rotate.plan(fleet, ways, ms):
+        for what, state, how in rotate.plan(fleet, ways, ms, unknown):
             print("%-48s %s" % (what, "  ".join(x for x in (state, how) if x)))
         return
     if args.action == "ring":
@@ -8864,11 +8878,14 @@ def cmd_rotate(args):
             keep()              # before the control node, a machine or a desktop hears of it
             if share(args.fleet, "push"):       # the others first, as with the keys
                 util.say("the other controllers and the control node know the new seed")
+        keep = shared_too(args.fleet, keep)
 
         def apply(name):
             return main(["apply", args.fleet, name])
         def before(name):
             h = fleet.hosts[name]
+            if args.again:      # the control node knows which machine this is at, or nothing is changed there
+                share(args.fleet, "push")
             try:
                 why = rotate.seed_refused(fleet, remote.reach(h))
                 if why:                 # its apply would refuse: nothing is changed in its databases
@@ -10220,7 +10237,7 @@ def _move_part(args, part, src_name, dst_name, held=None):
                 remote.run(s_tgt, service_script(c, "start"))
             raise KiwiError("%s's last backup failed (exit %d). %s runs there again; nothing was changed" % (src_name, rc, part))
     # 2. its secrets stay what its data was made with
-    n = partmove.pin_secrets(fleet, part, src, dst, p["pins"])
+    n, was = partmove.pin_secrets(fleet, part, src, dst, p["pins"])
     if n:
         util.say("%s: %s kept for %s" % (part, util.count(n, "generated secret"), dst_name))
     if partmove.carry_kept(fleet, part, src, dst, p.get("kept") or []):
@@ -10257,6 +10274,7 @@ def _move_part(args, part, src_name, dst_name, held=None):
         util.warn("%s. Putting everything back as it was" % why)
         util.write_text(fleet.path, before, 0o600)
         back = again(["apply", fleet.path, dst_name])       # the part leaves the new machine again
+        partmove.put_back(fleet, part, dst, was)
         for c in services:
             try:
                 remote.run(s_tgt, service_script(c, "start"))
@@ -10270,6 +10288,7 @@ def _move_part(args, part, src_name, dst_name, held=None):
                           "%s. %s the network is as before%s" % (util.in_words(why), runs, "" if not back else
                                                                  ". %s still has the app's leftovers: its Apply takes them off"
                                                                  % dst_name))
+    partmove.leave_secrets(fleet, part, src, p["pins"])
     if p["carry"]:              # its backups on src are its history from now on: they age with the new ones (cmd_prune)
         change_state(fleet, lambda state: partmove.note_move(state, part, src_name, dst_name, time.time()))
     # it runs on dst now: what it left on src, for the control node's record (it reads this line from the job's log)
@@ -10578,6 +10597,7 @@ def _switch(args, held):
         remote.run(d_tgt, timer % "start")
         raise KiwiError("%s: the last fetch of %s did not work (%s): %s runs on %s again, nothing was switched over"
                         % (dst_name, part, str(e).splitlines()[-1][:80], part, src_name))
+    was = None
     try:
         # nothing is fetched over the part once it runs here; and the day it is kept ready here again (the pair
         # turned round), its first fetch finds data of its own in the folder and keeps it (partstandby.PULL)
@@ -10586,7 +10606,7 @@ def _switch(args, held):
         remote.run(d_tgt, "systemctl stop %s.timer %s.service 2>/dev/null || true; rm -f %s/state/%s.ok; "
                           "[ ! -e %s/pull.conf ] || sed -i '/^%s /d' %s/pull.conf"
                    % (partstandby.UNIT, partstandby.UNIT, partstandby.DIR, shlex.quote(part), partstandby.DIR, part, partstandby.DIR))
-        n = partmove.pin_secrets(fleet, part, src, dst, p["pins"])
+        n, was = partmove.pin_secrets(fleet, part, src, dst, p["pins"])
         if n:
             util.say("%s: %s kept for %s" % (part, util.count(n, "generated secret"), dst_name))
         if partmove.carry_kept(fleet, part, src, dst, p.get("kept") or []):
@@ -10599,6 +10619,9 @@ def _switch(args, held):
     except (KiwiError, OSError, subprocess.SubprocessError):
         # nothing runs there yet, and the fleet file still says here: the part goes on where it was. (It stayed down on both
         # when the connection broke at this point)
+        with contextlib.suppress(KiwiError, OSError):
+            if was is not None:
+                partmove.put_back(fleet, part, dst, was)
         with contextlib.suppress(KiwiError, OSError):
             start_app(src_name, s_tgt, services)
             util.warn("%s: nothing was switched over, %s runs on %s again" % (dst_name, part, src_name))
@@ -10641,6 +10664,7 @@ def _switch(args, held):
                           "%s is on %s now, but %s could not be applied: its Apply tries again" % (part, dst_name, dst_name))
     if not runs:
         point()
+    partmove.leave_secrets(fleet, part, src, p["pins"])
     if p["carry"]:              # (cmd_prune: its backups on src age with the new ones)
         change_state(fleet, lambda state: partmove.note_move(state, part, src_name, dst_name, time.time()))
     # how long the part was away, said now: what follows only tells the other machines where it is

@@ -237,7 +237,7 @@ class TestDesktop(StoreBase):
         self.assertEqual((self.desk.keys(), self.desk.read("state/disk.key")), ([want], want), when)
         self.assertEqual(self.c.desk_luks(NAME), (want, True), when)
         self.assertEqual(self.c.rotation()["seed_desktops"], [], when)
-        self.assertEqual([k for k in fleet.pins() if NAME in k and not k.startswith((".luks/", ".again/", ".signing-key/", "removed/") + ((".enrol/",) if code else ()))], [], when)
+        self.assertEqual([k for k in fleet.pins() if NAME in k and not k.startswith((".luks/", ".again/", ".signing-key/", "removed/", ".had-disk/") + ((".enrol/",) if code else ()))], [], when)
         self.assertEqual(self.desk.read("state/disk.old"), "", when)
 
     # ---- a desktop that is on ----------------------------------------------------------------------------------

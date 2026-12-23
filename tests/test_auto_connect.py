@@ -514,20 +514,34 @@ case $u in */api/client/profile) cp T/profile "$o"; printf "HTTP/2 200\r\nX-Kiwi
 ''',
     # NetworkManager: its connections, which are up, and what each one's never-default, autoconnect and IPv6 part are
     # (T/nd.NAME, T/ac.NAME, T/v6.NAME: its method and routes); T/old-nm: one that knows no route of the type unreachable
-    "nmcli": r'''echo "nmcli $*" >> T/nm
+    # each connection has a UUID (of its name), and what is asked by it is written down with the name; T/twins: more of a name
+    # another has, "UUID NAME", each with its own T/nd.UUID and file
+    "nmcli": r'''id() { printf %s "$1" | md5sum | sed 's/^\(.\{8\}\)\(....\)\(....\)\(....\)\(.\{12\}\).*/\1-\2-\3-\4-\5/'; }
+case " $* " in *" uuid "*)
+  a=(); for x; do [ "$x" = uuid ] && continue; for c in $(cat T/conns); do [ "$x" = "$(id "$c")" ] && x=$c; done; a+=("$x"); done
+  set -- "${a[@]}" ;;
+esac
+echo "nmcli $*" >> T/nm
 [ "$1" = -w ] && shift 2
+case "$1 $2" in "connection modify"|"connection up"|"connection delete") echo "$*" >> T/changes ;; esac
 case "$*" in
+  "connection delete "*) sed -i "/^$3 /d" T/twins; sed -i "/^$3$/d" T/active ;;
+  "-t -f NAME,UUID,FILENAME connection show")
+      while read -r u c; do echo "$c:$u:T/nmfiles/$u"; done < <(cat T/twins 2>/dev/null)
+      for c in $(awk '!s[$0]++' T/conns 2>/dev/null); do echo "$c:$(id "$c"):T/nmfiles/$c"; done ;;
+  "-t -f UUID connection show --active") for c in $(cat T/active 2>/dev/null); do grep -q "^$c " T/twins 2>/dev/null && echo "$c" || id "$c"; done ;;
   "connection modify "*) c=$3; shift 3
       case "$*" in *type=unreachable*) [ -e T/old-nm ] && { echo "Error: failed to modify ipv6.routes: invalid option type." >&2; exit 1; } ;; esac
       while [ $# -gt 1 ]; do
-        case $1 in ipv4.never-default) echo "$2" > "T/nd.$c" ;;
+        case $1 in ipv4.never-default) [ -e "T/stubborn.$c" ] || echo "$2" > "T/nd.$c" ;;
           connection.autoconnect) echo "$2" > "T/ac.$c"; sed -i '/^autoconnect=/d' "T/nmfiles/$c" 2>/dev/null
               [ "$2" = yes ] || sed -i 's/^\[connection\]$/&\nautoconnect=false/' "T/nmfiles/$c" 2>/dev/null ;;
           wireguard.fwmark) grep -q '^fwmark=' "T/nmfiles/$c" 2>/dev/null || sed -i "s/^\[wireguard\]$/&\nfwmark=$2/" "T/nmfiles/$c" 2>/dev/null ;;
           ipv6.method) echo "$2" > "T/v6.$c" ;; ipv6.never-default|ipv6.routes) echo "$1 $2" >> "T/v6.$c" ;; esac; shift 2
       done ;;
-  "-t -f NAME,FILENAME connection show") for c in $(cat T/conns 2>/dev/null); do echo "$c:T/nmfiles/$c"; done ;;
-  "-g ipv4.never-default,ipv6.method connection show "*) cat "T/nd.${*: -1}" 2>/dev/null || echo no
+  "-g ipv4.never-default,ipv6.method connection show "*)
+      while read -r u c; do [ "$c" = "${*: -1}" ] && cat "T/nd.$u" && echo disabled; done < <(cat T/twins 2>/dev/null)      # (of a name: all)
+      cat "T/nd.${*: -1}" 2>/dev/null || echo no
       head -n 1 "T/v6.${*: -1}" 2>/dev/null || echo disabled ;;
   "-t -f NAME connection show") cat T/conns 2>/dev/null ;;
   "-t -f NAME connection show --active") cat T/active 2>/dev/null ;;
@@ -1169,6 +1183,63 @@ class TestTheAgent(Harness):
         self.assertEqual(self.nd(), ("no", "yes"))
         self.assertIn("nmcli -w 15 connection up kiwi-home\n", self.read("nm"))
 
+    def twin(self, name="kiwi-home", **file):
+        """A second connection of this name, as an import that was cut off before the old one went leaves it."""
+        u = "61111111-2222-4333-8444-555555555555"
+        self.w("twins", "%s %s\n" % (u, name))
+        self.w("nd." + u, "no\n")
+        self.w("nmfiles/" + u, self.read("nmfiles/" + name).replace("fwmark=51820\n", ""))
+        return u
+
+    def test_two_connections_of_one_name_one_is_left(self):
+        """Backlog 337: asked by name NetworkManager answers for both, never what was wanted: each look set it again, and brought
+        the connection down and up."""
+        for up in ("kiwi-home", "twin"):
+            self.apply(fresh=True)
+            u = self.twin()
+            self.w("active", "%s\nkiwi-home-b\n" % (u if up == "twin" else up))
+            self.w("ks-status", FULL)
+            self.w("logged", "")
+            self.look(1000)
+            self.assertEqual(self.read("twins"), "", up)                            # the one that is not as the profile made it
+            self.assertEqual(set(self.read("active").split()), {"kiwi-home", "kiwi-home-b"}, up)
+            self.assertEqual(self.nd(), ("no", "yes"), up)
+            self.assertIn("NetworkManager had two VPN connections of the name kiwi-home", self.read("logged"))
+            self.w("changes", "")
+            self.look(1015)
+            self.assertEqual(self.read("changes"), "", up)
+
+    def test_two_of_one_name_and_neither_as_the_profile_made_it(self):
+        self.apply()
+        self.twin()
+        f = self.read("nmfiles/kiwi-home")
+        self.w("nmfiles/kiwi-home", f.replace("endpoint=", "endpoint=9"))
+        self.w("active", "kiwi-home\nkiwi-home-b\n")
+        self.w("ks-status", FULL)
+        self.look(1000)
+        self.assertEqual((self.read("twins"), self.read("nmfiles/kiwi-home")), ("", f))      # one, made from the profile
+        self.assertEqual(self.nd(), ("no", "yes"))
+
+    def test_what_does_not_hold_is_set_again_after_a_pause_that_grows(self):
+        self.apply()
+        self.w("active", "kiwi-home\nkiwi-home-b\n")
+        self.w("ks-status", FULL)
+        self.look(1000)
+        self.w("nd.kiwi-home", "yes\n"), self.w("stubborn.kiwi-home", "")
+        ups = []
+        for now in range(1010, 1260, 5):
+            self.w("changes", "")
+            self.look(now)
+            if "connection up kiwi-home\n" in self.read("changes"):
+                ups.append(now)
+        self.assertEqual(ups, [1010, 1025, 1055, 1115, 1235])
+        os.remove(os.path.join(self.t, "stubborn.kiwi-home"))
+        # another change is not held up by it: the master is gone, and the other one takes over
+        self.w("silent", "10.10.0.1\n")
+        for now in (1262, 1264, 1266):
+            self.look(now, quick=True)
+        self.assertEqual(self.nd()[1], "no")
+
     def test_up_and_down_with_the_kill_switchs_mode_and_what_its_person_does_then(self):
         self.apply()
         self.w("active", "kiwi-home\nkiwi-home-b\n")
@@ -1742,6 +1813,27 @@ class TestTheAgent(Harness):
         self.assertGreaterEqual(self.read("nm").count("nmcli monitor"), 1)
         self.assertIn("exit master crumble\n", self.read("run/kiwi-client/connect"))
 
+    def test_the_watch_does_not_start_itself_again_with_what_it_changes(self):
+        """NetworkManager tells of each change, the watch's own too: with two connections of one name, and with a change that does
+        not hold, it went round about once a second (backlog 337)."""
+        self.apply()
+        nm = self.read("bin/nmcli").replace('[ "$1" = -w ] && shift 2\n', '[ "$1" = -w ] && shift 2\n'
+             '[ "$1" = monitor ] && { while :; do if [ -s %s/changes ]; then cat %s/changes >> %s/all; : > %s/changes; echo changed; fi; '
+             '/bin/sleep 0.1; done; }\n' % ((self.t,) * 4))
+        self.w("bin/nmcli", nm, 0o755)
+        self.w("ks-status", FULL)
+        for what in ("two of one name", "it does not hold"):
+            self.w("active", "kiwi-home\nkiwi-home-b\n"), self.w("all", ""), self.w("changes", "")
+            if what == "two of one name":
+                self.twin()
+            else:
+                self.w("nd.kiwi-home", "yes\n"), self.w("stubborn.kiwi-home", "")
+            subprocess.run(["timeout", "10", os.path.join(self.t, "bin", "kiwi-client-agent"), "watch"], env=self.env(),
+                           capture_output=True, text=True, timeout=30)
+            ups = (self.read("all") + self.read("changes")).count("connection up kiwi-home\n")
+            self.assertLessEqual(ups, 1, what)
+            self.assertEqual(self.read("twins"), "", what)
+
     def monitor(self, every=None):
         """NetworkManager's monitor: a line at its start, and with `every` one each so many seconds."""
         more = "while :; do /bin/sleep %s; echo 'enp1s0: connected'; done" % every if every else "exec /bin/sleep 30"
@@ -2231,6 +2323,28 @@ class TestTheQuietWatch(Harness):
             got = self.started()
             self.assertEqual(set(got), {"ping", "stat"} if self.two else {"stat"}, got)
             self.assertLessEqual(got.count("ping"), 9)
+        self.watching(2, then, **self.FAST)
+
+    def test_without_any_master_it_rests_too_and_moves_to_the_first_that_answers(self):
+        if type(self) is not TestTheQuietWatch:
+            return
+
+        def then():
+            import time
+            self.quiet()
+            self.w("silent", "10.10.0.1\n10.11.0.1\n")
+            self.wait_for(lambda: self.there("run/kiwi-client-watch/exit.quiet"))
+            time.sleep(1)
+            self.w("run/kiwi-client-watch/exit.quiet", "%d\n" % (time.time() - 100))
+            self.quiet()
+            self.w("started", "")
+            time.sleep(8)
+            self.assertEqual(set(self.started()), {"ping", "stat", "date"}, self.started())        # (date: the tests' clock)
+            self.w("silent", "10.10.0.1\n")
+            t = time.time()
+            self.wait_for(lambda: self.read("state/exit") == "b\n")
+            self.assertEqual(self.read("state/exit"), "b\n")
+            self.assertLess(time.time() - t, 8.5)
         self.watching(2, then, **self.FAST)
 
     def test_what_no_event_tells_of_is_noticed_with_the_next_round(self):

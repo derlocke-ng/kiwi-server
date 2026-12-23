@@ -1009,19 +1009,38 @@ exit_set() {    # a, b, gw or none: the masters' connection with the default rou
     # network's gateway carries it on a LAN this agent checked; none: neither). Each connection is asked, not taken as last
     # set: one that both lost (an apply between two looks) gets it back (review of 18 Dec 2026). The one that takes it first,
     # then the one that gives it away: never a moment without (the kill switch takes either master as the exit)
-    local x c nd first=a second=b
+    # (By its UUID: of two connections of one name nmcli answers for both, and what it said was never what was wanted. And what
+    # was just set and does not hold is set again only after a pause: again_ok)
+    local x c u nd first=a second=b
     [ "$1" = b ] && first=b second=a
+    conn_files
     for x in $first $second; do
         [ -n "$(master_name "$x")" ] || continue             # (one master: no second connection)
         c=$(conn_of "$x"); nd=yes; [ "$x" = "$1" ] && nd=no
         v6_args "$nd"                                       # (its IPv6 part goes with it: asked and set together)
-        [ "$(nmcli -g ipv4.never-default,ipv6.method connection show "$c" 2>/dev/null | tr '\n' ' ')" = "$nd ${V6[1]} " ] && continue
-        if [ "${V6[1]}" != disabled ] && ! nmcli connection modify "$c" "${V6[@]}" >/dev/null 2>"$err"; then v6_none "$c"; v6_args "$nd"; fi
-        nmcli connection modify "$c" ipv4.never-default $nd "${V6[@]}" >/dev/null 2>&1
+        u=$(conn_uuid "$c"); u=(${u:+uuid} "${u:-$c}")
+        [ "$(nmcli -g ipv4.never-default,ipv6.method connection show "${u[@]}" 2>/dev/null | tr '\n' ' ')" = "$nd ${V6[1]} " ] && continue
+        # (the one that is to take it waits: the other keeps it so long)
+        again_ok "$c" "never-default $nd" || { [ "$nd" = yes ] && continue; break; }
+        if [ "${V6[1]}" != disabled ] && ! nmcli connection modify "${u[@]}" "${V6[@]}" >/dev/null 2>"$err"; then v6_none "$c"; v6_args "$nd"; fi
+        nmcli connection modify "${u[@]}" ipv4.never-default $nd "${V6[@]}" >/dev/null 2>&1
         # up again, not `device reapply`: a reapply drops the peer's preshared key (lab, 7 Dec 2026)
-        if active "$c"; then nmcli -w 15 connection up "$c" >/dev/null 2>&1; unset ACTIVE; fi
+        if active "$c"; then nmcli -w 15 connection up "${u[@]}" >/dev/null 2>&1; unset ACTIVE; fi
     done
     if [ "$1" = a ]; then rm -f "$st/exit"; else note "$st/exit" "$1"; fi
+}
+again_ok() {    # KEY WHAT: may WHAT be done to KEY now? Something else: at once. The same as the last time, which then did not hold: after
+    # 15 s, then 30 s, 60 s, ... up to 15 minutes. Each change makes NetworkManager say so, which starts the next look: without
+    # a pause a change that does not hold went round once a second, its connection down and up each time (backlog 337)
+    local last pause was next=15
+    clock; { read -r last pause was < "$wst/again.$1"; } 2>/dev/null
+    case $last$pause in ""|*[!0-9]*) last=0 pause=0 was= ;; esac
+    if [ "$was" = "$2" ] && [ "$NOW" -ge "$last" ]; then
+        if [ $((NOW - last)) -lt "$pause" ]; then AGAIN_DUE=1; return 1; fi
+        if [ $((NOW - last)) -lt 120 ] || [ $((NOW - last)) -lt $((2 * pause)) ]; then next=$((2 * pause)); fi
+        [ "$next" -le 900 ] || next=900
+    fi
+    echo "$NOW $next $2" > "$wst/again.$1"
 }
 prefer_set() {  # a|b: the master that answers every name while none carries the Internet, the kill switch's `prefer`; written
     # only when it changes (review of 18 Dec 2026: with split tunnel and on the gateway's LAN, names failed with master a)
@@ -1031,12 +1050,33 @@ prefer_set() {  # a|b: the master that answers every name while none carries the
     if [ "$1" = a ]; then rm -f "$st/prefer"; else echo b > "$st/prefer"; fi
     ks_again
 }
-conn_files() {  # FILES: NetworkManager's connections with the file each is kept in, asked once a look; false when it does not answer
+conn_files() {  # FILES: NetworkManager's connections with the UUID and the file of each, asked once a look; false when it does not answer
     [ -n "${FILES+x}" ] && return 0
-    FILES=$(nmcli -t -f NAME,FILENAME connection show 2>/dev/null) || { unset FILES; return 1; }
+    FILES=$(nmcli -t -f NAME,UUID,FILENAME connection show 2>/dev/null) || { unset FILES; return 1; }
 }
 conn_file() {   # CONNECTION: the file NetworkManager keeps it in; nothing when it has none of that name (after conn_files)
-    printf '%%s\n' "${FILES:-}" | awk -F: -v n="$1" '$1 == n {print $2; exit}'
+    printf '%%s\n' "${FILES:-}" | awk -F: -v n="$1" '$1 == n {print $3; exit}'
+}
+conn_uuid() { printf '%%s\n' "${FILES:-}" | awk -F: -v n="$1" '$1 == n {print $2; exit}'; }       # CONNECTION: its UUID, likewise
+conn_one() {    # CONNECTION MADE: NetworkManager has one of this name (after conn_files). Two stand side by side when the computer went
+    # off between the import of a new one and the end of the old one (con_swap). The one that stays: as its profile made it
+    # (the sum in MADE), else the one that is up; the others go, by their UUIDs
+    local n u f up sum keep= best=-1 p all=
+    [ "$(printf '%%s\n' "$FILES" | awk -F: -v n="$1" '$1 == n' | wc -l)" -gt 1 ] || return 0
+    up=" $(nmcli -t -f UUID connection show --active 2>/dev/null | tr '\n' ' ') "; sum=$(cat "$2" 2>/dev/null)
+    while IFS=: read -r n u f; do
+        [ "$n" = "$1" ] && [ -n "$u" ] || continue
+        all="$all $u"; p=0; f=${f//\\/}
+        [ -n "$sum" ] && [ -f "$f" ] && [ "$(conn_sum "$f")" = "$sum" ] && p=2
+        case $up in *" $u "*) p=$((p + 1)) ;; esac
+        [ "$p" -le "$best" ] || { best=$p; keep=$u; }
+    done <<< "$FILES"
+    for u in $all; do
+        [ "$u" != "$keep" ] && nmcli connection delete uuid "$u" >/dev/null 2>&1 \
+            && say "NetworkManager had two VPN connections of the name $1: one is left, as its profile made it"
+    done
+    rm -f "$wst/up.$1"                                      # (the one that is left comes up at once)
+    unset ACTIVE FILES; conn_files
 }
 conn_sum() {    # FILE: a sum of what makes a master's connection the profile's: its own key, the master's key and server, the
     # ranges sent into it, its pre-shared key and the mark the kill switch knows its packets by. Not what the looks
@@ -1058,7 +1098,9 @@ conns_again() { # a master's connection that NetworkManager no longer has (delet
     conn_files || return 0                                  # (NetworkManager does not answer now: nothing known)
     for l in a b; do
         [ -n "$(master_name "$l")" ] || continue
-        c=$(conn_of "$l"); f=$(conn_file "$c"); s=vpn.made; [ "$l" = b ] && s=vpn-b.made
+        c=$(conn_of "$l"); s=vpn.made; [ "$l" = b ] && s=vpn-b.made
+        conn_one "$c" "$st/$s" || return 0
+        f=$(conn_file "$c")
         if [ -z "$f" ]; then gone="$gone $c"
         elif [ -s "$st/$s" ] && [ -f "$f" ] && [ "$(conn_sum "$f")" != "$(cat "$st/$s")" ]; then
             other="$other $c"; rm -f "$st/${s%%.made}.sum"
@@ -1082,7 +1124,7 @@ masters_set() { # yes|no [OWN]: the masters' connections up (and up by themselve
         # (up: asked of its file with every look, not taken as last set: one somebody set to "no" stayed so, F4. Down: once)
         if [ "$1" = yes ]; then
             conn_files; f=$(conn_file "$c")
-            if [ -n "$f" ] && grep -qx 'autoconnect=false' "$f" 2>/dev/null; then
+            if [ -n "$f" ] && grep -qx 'autoconnect=false' "$f" 2>/dev/null && again_ok "$c.auto" yes; then
                 nmcli connection modify "$c" connection.autoconnect yes >/dev/null 2>&1; unset FILES
             fi
         else nmcli connection modify "$c" connection.autoconnect no >/dev/null 2>&1; fi
@@ -1287,15 +1329,25 @@ looked() {      # [quick]: the look itself, by whoever holds the lock
 }
 still() {       # two masters: the turn between two whole looks while nothing is wrong. An echo to the master in use, and nothing else
     # started, written or locked. False (ASK: a quick look then): it did not answer (MISS: pick counts it), one is being counted already, or the first
-    # master's turn to be asked again has come (pick)
-    local k cur v
+    # master's turn to be asked again has come (pick). Neither has answered for a minute (no Internet here): the echoes as pick
+    # asks them, the other master with every third, and a look when one of them answers
+    local k cur v other=b
     ASK=
     masters_read; [ -n "${MN[b]:-}" ] || return 0
     line v "$st/auto"; [ "$v" != off ] || return 0
     line v "$wst/mode"; case $v in full) k=exit ;; network|gateway) k=prefer ;; *) return 0 ;; esac
     ASK=1
-    [ ! -e "$wst/$k.missed" ] || return 1
     line cur "$st/$k"
+    if [ -e "$wst/$k.missed" ]; then
+        line v "$wst/$k.quiet"; clock
+        case $v in ""|*[!0-9]*) return 1 ;; esac
+        [ $((NOW - v)) -ge 60 ] || return 1
+        if [ "$cur" = b ]; then other=a; else cur=a; fi
+        ! echoes "$cur" || return 1
+        TURN=$((${TURN:-0} + 1))
+        if [ $((TURN %% 3)) = 0 ] && echoes "$other"; then echo 2 > "$wst/$k.missed"; return 1; fi     # (this look is its third)
+        ASK=; return 0
+    fi
     if [ "$cur" = b ]; then
         line v "$wst/$k.back"; clock
         case $v in ""|*[!0-9]*) return 1 ;; esac
@@ -1342,22 +1394,22 @@ same() {        # is everything as the last whole look left it (SAME: what state
     still
 }
 whole() {       # a whole look, and whether the next ones may be spared (same). Not while something is not as it should be: the kill
-    # switch said nothing, a master's connection is down, a check of the LAN is due again, the master in use is silent since
+    # switch said nothing, a master's connection is down, what was set does not hold (again_ok), a check of the LAN is due again, the master in use is silent since
     # less than a minute (a whole look asks it whether it stops)
     local was k v l f
-    masters_read; state_now; was=$NOW_IS; WHOLE_AT=$SECONDS SAME=
+    masters_read; state_now; was=$NOW_IS; WHOLE_AT=$SECONDS SAME= AGAIN_DUE=
     look
     [ -n "$LOOKED" ] || return 0
     # (its files after the look: the first time they are not in `was`, and the next look is a whole one once more)
     CONN_FILES=(); [ -n "${FILES+x}" ] || conn_files
     while IFS= read -r l; do
-        f=${l#*:}; l=${l%%%%:*}
+        f=${l#*:*:}; l=${l%%%%:*}
         if [ -n "$f" ] && { [ "$l" = "${MC[a]}" ] || [ "$l" = "${MC[b]}" ]; }; then CONN_FILES+=("${f//\\/}"); fi
     done <<< "${FILES:-}"
     line v "$wst/mode"
     case $v in
         full|network|gateway)
-            [ -z "$DOWN$HOME_DUE" ] && [ "${#CONN_FILES[@]}" -gt 0 ] || return 0
+            [ -z "$DOWN$HOME_DUE$AGAIN_DUE" ] && [ "${#CONN_FILES[@]}" -gt 0 ] || return 0
             k=prefer; [ "$v" != full ] || k=exit
             line v "$wst/$k.quiet"; clock
             case $v in *[!0-9]*) return 0 ;; ?*) [ $((NOW - v)) -ge 60 ] || return 0 ;; esac ;;
@@ -1391,7 +1443,7 @@ watch() {       # the watch (kiwi-client-watch.service): a whole look at once wh
     # began (still). The kill switch's status is read when it signals, not with every look (ks_now). What was checked
     # before it ran counts not
     local w rc n how= what born= last=0 t0 left every
-    MISS= SAME= ASK= BUS_GONE= CONN_FILES=() WHOLE_AT=0 HOME_AT= HOME_DUE= DOWN= LOOKED=
+    MISS= SAME= ASK= BUS_GONE= CONN_FILES=() WHOLE_AT=0 HOME_AT= HOME_DUE= DOWN= LOOKED= AGAIN_DUE=
     forget
     while :; do
         if [ ! -s "$st/masters" ]; then sleep 60; continue; fi

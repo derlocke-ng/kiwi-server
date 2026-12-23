@@ -278,11 +278,55 @@ def _pins(fleet):
         return {}
 
 
+def _of(pins, host, part):
+    """{pin: value}: what the pins hold for the part on this machine, what it was given and what it had there before a move too."""
+    own = "%s/%s/" % (host.hostname, part)
+    return {k: v for k, v in pins.items() if k.startswith((own, ".given/" + own, config.MOVED + own))}
+
+
 def pin_secrets(fleet, part, src, dst, keys):
-    """The part's generated secrets as `src` has them, pinned under `dst`'s name. Returns how many."""
-    fleet.change_pins(lambda pins: pins.update({"%s/%s/%s" % (dst.hostname, part, key): fleet.derive_secret(src.hostname, part, key)
-                                                for key in keys}))
-    return len(keys)
+    """The part's generated secrets as `src` has them, pinned under `dst`'s name. What `dst` had for the part itself (an older
+    copy of it) is set aside, and given back by put_back. Returns (how many, what put_back needs)."""
+    new, was = {"%s/%s/%s" % (dst.hostname, part, key): fleet.derive_secret(src.hostname, part, key) for key in keys}, {}
+
+    def pin(pins):
+        was.update(_of(pins, dst, part))
+        for k, v in was.items():
+            at = k[k.index(dst.hostname + "/"):]
+            if at in new:
+                if v != new[at]:
+                    config.pin_aside(pins, at, v)
+                del pins[k]
+        pins.update(new)
+    fleet.change_pins(pin)
+    return len(keys), was
+
+
+def put_back(fleet, part, dst, was):
+    """The move was undone: `dst` has the secrets it had before. Ones it had not stay noted as a moved app's (config.MOVED):
+    what is left there of the copy opens with them."""
+    def back(pins):
+        now = _of(pins, dst, part)
+        for k in now:
+            del pins[k]
+        have = {k[k.index(dst.hostname + "/"):] for k in was}
+        pins.update({config.MOVED + k: v for k, v in now.items() if k.startswith(dst.hostname + "/") and k not in have})
+        pins.update(was)
+    fleet.change_pins(back)
+
+
+def leave_secrets(fleet, part, src, keys):
+    """The part runs elsewhere now: its generated secrets on `src` are a moved app's (config.MOVED). No rotation waits for
+    them; should the part come back there on its old data, they open it, and count as from before (rotate.stuck)."""
+    own = "%s/%s/" % (src.hostname, part)
+    has = {key: fleet.derive_secret(src.hostname, part, key) for key in keys}
+
+    def leave(pins):
+        for key, v in has.items():
+            pins.pop(".given/" + own + key, None)
+            pins.pop(own + key, None)
+            pins[config.MOVED + own + key] = v
+    fleet.change_pins(leave)
 
 
 def kept_of(fleet, part, src, mod):

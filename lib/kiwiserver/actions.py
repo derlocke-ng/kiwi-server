@@ -134,7 +134,7 @@ ACTIONS = {
     },
     "desktop": {
         "add": ("<name>", "a desktop: a person's computer with Kiwi Agent, which reports to the control node",
-                "--vpn --full --managed --group --porcelain"),
+                "--vpn --tunnel --tunnel-choice --managed --group --porcelain"),
         "list": ("", "the desktops and what they report", "--porcelain"),
         "set": ("<name> KEY=VALUE...", "its settings, as its Settings on the control page", ""),
         "invite": ("<name>", "its one-time shell command for a computer without kiwi-server (or --link, --code)",

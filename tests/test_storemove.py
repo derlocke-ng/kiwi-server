@@ -622,6 +622,12 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
         super().setUp()
         from kiwiserver import web
         self.needs_pq()
+        # two machines, two memories: the control node's open store lies in another folder than the controller's
+        home, node = store.Store._home_runtime, os.path.realpath(self.tmp)
+        patch = mock.patch.object(store.Store, "_home_runtime",
+                                  lambda st: home(st) + ("-node" if os.path.realpath(st.dir) == node else ""))
+        patch.start()
+        self.addCleanup(patch.stop)
         self.recovery = self.init()                         # "desktop": the computer, its key in the keyring
         self.control().set_password(PW)
         st = store.Store.for_fleet(self.f.path)
@@ -671,7 +677,7 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
     def test_a_new_recovery_key_made_on_a_controller_is_the_control_nodes_at_once(self):
         """Kiwi Server and the command line: the old one opened the control node until the next change was sent there."""
         key = store.keygen(False)[0]
-        rc, out, err = self.cli_in(key + "\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
+        rc, out, err = self.cli_in(key + "\n" + PW + "\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
         self.assertEqual(rc, 0, out + err)
         self.c.reload_if_pushed()
         self.assertFalse(self.c.locked())
@@ -684,11 +690,61 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
         self.assertTrue(self.c.reset_password(key, "a password after the reset"))
 
     def test_a_new_recovery_key_made_while_the_control_node_does_not_answer(self):
-        with mock.patch.object(controlsync, "push_api", side_effect=KiwiError("no answer")):
-            rc, out, err = self.cli_in(store.keygen(False)[0] + "\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
+        """Its answer does not come (it may have taken the key), or the fetch after it fails: both keys are to be kept, and one
+        of them opens all of it."""
+        real = controlsync.Api.call
+
+        def silent(api, method, path, body=None, timeout=None):
+            out = real(api, method, path, body, timeout)
+            if path == "/api/store/recovery":
+                raise util.NamedError("control-node-silent", "no answer")
+            return out
+        for what, value, said in (("call", silent, "did not say whether it took the new one (no answer)"),
+                                  ("pull_api", mock.Mock(side_effect=KiwiError("no answer")), "until a sync with it has gone through (no answer)")):
+            old, new = self.recovery, store.keygen(False)[0]
+            self.assertTrue(self.c.login(PW))
+            with mock.patch.object(controlsync.Api if what == "call" else controlsync, what, value):
+                rc, out, err = self.cli_in(new + "\n" + PW + "\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
+            self.assertEqual(rc, 1)
+            self.assertIn("keep both recovery keys: ", out + err)
+            self.assertIn(said, out + err)
+            self.recovery = self.one_key_opens_all(old, new, what, reset=False)
+            self.assertEqual(self.recovery, new)
+        rc, out, err = self.cli_in("", "control", "pull", self.pc_fleet)
+        self.assertEqual(rc, 0, out + err)
+        store.decrypt_file(new, os.path.join(self.pc, "secrets.age"))
+
+    def test_a_new_recovery_key_of_the_node_and_a_change_on_a_closed_controller(self):
+        """Both copies changed, and the controller's secret store is closed when they become one: what it sends back opens with
+        the new recovery key. (It was encrypted for the list of keys from before, under a list that named the new one.)"""
+        old, new = self.recovery, store.keygen(False)[0]
+        rc, out, err = self.cli_in("", "control", "pull", self.pc_fleet, "--force")
+        self.assertEqual(rc, 0, out + err)
+        with open(self.pc_fleet, "a") as f:
+            f.write("# a first change\n")
+        rc, out, err = self.cli_in("", "control", "push", self.pc_fleet)     # (what both have now is what they compare with next)
+        self.assertEqual(rc, 0, out + err)
+        self.assertTrue(self.c.login(PW))
+        self.c.recovery_take(PW, store.public_of(new), store.copy_key_from(new))
+        rc, out, err = self.cli_in("", "secrets", "lock", self.pc_fleet)
+        self.assertEqual(rc, 0, out + err)
+        with open(self.pc_fleet, "a") as f:
+            f.write("# changed at the controller\n")
+        rc, out, err = self.cli_in("", "control", "push", self.pc_fleet)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.one_key_opens_all(old, new, "after the push", reset=False), new)
+        self.assertIn(b"# changed at the controller", store.decrypt_file(new, os.path.join(self.tmp, "fleet.yaml.age")))
+        st = store.Store.for_fleet(self.pc_fleet)
+        for key in (new, self.held):
+            store.decrypt_file(key, st.file)
+        self.assertFalse(os.path.exists(st.changing))
+
+    def test_a_wrong_password_changes_no_recovery_key(self):
+        new = store.keygen(False)[0]
+        rc, out, err = self.cli_in(new + "\n" + "not the password\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
         self.assertEqual(rc, 1)
-        self.assertIn("keep both recovery keys: ", out + err)
-        self.assertIn("still opens with the old one, until a sync with it has gone through (no answer)", out + err)
+        self.assertIn("the old recovery key is still the one", out + err)
+        self.assertEqual(self.one_key_opens_all(self.recovery, new, "refused", reset=False), self.recovery)
 
     def test_the_power_cut_at_every_write_on_the_control_nodes_command_line(self):
         old, took = self.recovery, set()
@@ -715,8 +771,9 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
         for everywhere in (False, True):
             for n in range(1, 40):
                 new, when = store.keygen(False)[0], "cut at write %d%s" % (n, " on both" if everywhere else "")
+                self.assertTrue(self.c.login(PW), when)
                 with self.cut(n, everywhere) as seen:
-                    self.cli_in(new + "\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
+                    self.cli_in(new + "\n" + PW + "\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
                 st = store.Store.for_fleet(self.pc_fleet)
                 self.dark(st)
                 if everywhere:
@@ -1114,7 +1171,8 @@ class TestStoreMovePage(Cuts, Moves, WebBase):
         body = self.ask("/controllers")[1]
         self.assertIn("<b>Controller keys</b><small>Hybrid: classical and post-quantum combined</small>", body)
         self.assertIn("<b>Secret store before the rekey</b>", body)
-        self.assertEqual(self.ask("/controllers/delete-old", {"csrf": tok}), (303, "/controllers"))
+        status, where = self.ask("/controllers/delete-old", {"csrf": tok})
+        self.assertEqual((status, where.partition("?answer=")[0]), (303, "/controllers"))
         self.assertEqual(st.old_files(), [])
         self.assertNotIn("Pre-rekey store", self.ask("/controllers")[1])
 
@@ -1242,6 +1300,111 @@ class TestStoreMovePage(Cuts, Moves, WebBase):
             self.assertLess(n, 40)
         self.assertEqual(now, new)
         self.assertGreater(n, 5)
+
+    def with_a_recovery_key(self):
+        """The control node open, with a recovery key this test knows."""
+        self.encrypted()
+        self.assertTrue(self.c.login(self.PW))
+        key = self.c.recovery_key()
+        self.assertTrue(self.c.recovery_set(self.PW, typed=key[-8:]))
+        return key
+
+    @contextlib.contextmanager
+    def another_command_ends(self):
+        """Another kiwi-server process saves the store as every command does at its end, while this one encrypts it and its note stands."""
+        encrypt, others = store.Store._encrypt, []
+
+        def slow(st, data):
+            encrypt(st, data)
+            if not others and os.path.exists(st.changing):
+                others.append(subprocess.Popen([sys.executable, "-c", "import sys; from kiwiserver import store; store.Store(sys.argv[1]).sync()", st.dir],
+                                               env=dict(os.environ, PYTHONPATH=os.path.dirname(os.path.dirname(store.__file__)))))
+                with contextlib.suppress(subprocess.TimeoutExpired):        # (it waits for this change to end)
+                    others[0].wait(3)
+        with mock.patch.object(store.Store, "_encrypt", slow):
+            yield others
+        self.assertEqual([p.wait(60) for p in others], [0])
+
+    def test_another_command_that_ends_meanwhile_does_not_break_a_new_recovery_key(self):
+        old, new = self.with_a_recovery_key(), self.c.recovery_key()
+        with self.another_command_ends():
+            self.assertTrue(self.c.recovery_set(self.PW, typed=new[-8:]))
+        self.assertEqual(self.one_key_opens_all(old, new, "another command", reset=False), new)
+        self.assertTrue(self.c.login(self.PW))
+        self.assertEqual(util.read_text(os.path.join(self.c.store.link, store.COPY_KEY)).strip(), store.copy_key_from(new))
+
+    def test_a_push_is_taken_when_its_notes_are_gone_already(self):
+        self.with_a_recovery_key()
+        self.c.store.add("laptop", store.keygen(self.c.store.pq())[1])
+        self.c._for_the_keys_now()
+        files = {n: util.read_bytes(os.path.join(self.tmp, n)) for n in controlsync.ON_NODE if os.path.isfile(os.path.join(self.tmp, n))}
+        self.c.store.remove("laptop")
+        self.c._for_the_keys_now()
+        write, gone = util.write_bytes, []
+
+        def written(path, *a, **kw):
+            write(path, *a, **kw)
+            for note in (self.c.store.changing, self.c._keys_note):
+                if os.path.exists(note) and path.endswith(".age"):
+                    os.remove(note)
+                    gone.append(note)
+        with mock.patch.object(util, "write_bytes", written), mock.patch.object(self.c, "reload_if_pushed") as reload:
+            self.assertTrue(self.c.replace(controlsync.node_digest(self.tmp), files, "laptop"))
+        self.assertEqual(len(gone), 2)
+        reload.assert_called_once_with()
+        self.assertIn("laptop", dict(self.c.store.ways()))
+
+    def test_no_network_backup_while_a_change_of_the_keys_is_cut_off(self):
+        from kiwiserver import backup
+        old, new = self.with_a_recovery_key(), self.c.recovery_key()
+        with mock.patch.object(store.Store, "_encrypt", side_effect=KeyboardInterrupt), contextlib.suppress(KeyboardInterrupt):
+            self.c.recovery_set(self.PW, typed=new[-8:])
+        self.dark(self.c.store)
+        # a controller's folder after the same cut: the settings as they are, the store closed
+        text = store.decrypt_file(old, self.f.path + ".age")
+        os.remove(self.f.path)
+        util.write_bytes(self.f.path, text, 0o600)
+        with self.assertRaisesRegex(KiwiError, "cut off"):
+            backup.create_copy(config.Fleet.load(self.f.path))
+        os.remove(self.f.path)
+        self.c = self.control()
+        self.assertEqual(self.one_key_opens_all(old, new, "after the refused backup", reset=False), new)
+        self.assertTrue(self.c.login(self.PW))
+        self.assertTrue(backup.create_copy(config.Fleet.load(self.f.path)))
+
+    def test_a_full_disk_keeps_the_old_recovery_key(self):
+        old, new = self.with_a_recovery_key(), self.c.recovery_key()
+        with mock.patch.object(store.Store, "_encrypt", side_effect=OSError(28, "No space left on device")), \
+                self.assertRaisesRegex(KiwiError, "its keys are as before"):
+            self.c.recovery_set(self.PW, typed=new[-8:])
+        self.assertEqual(self.c.recovery_pending(), new)                        # (still to be tried again)
+        self.dark(self.c.store)
+        self.c = self.control()
+        self.assertEqual(self.one_key_opens_all(old, new, "a full disk", reset=False), old)
+
+    def test_a_store_that_could_not_be_written_leaves_nothing_behind(self):
+        """A disk that is really full fails in the middle of the file: its half would keep the old list of keys from being
+        written back."""
+        st, before = self.c.store, util.read_bytes(self.c.store.file)
+        for where in ("settle", "fdopen"):
+            wrong = OSError(28, "No space left on device")
+            with (mock.patch.object(store.util, "settle", side_effect=wrong) if where == "settle" else
+                  mock.patch.object(store.os, "fdopen", side_effect=wrong)), self.assertRaisesRegex(OSError, "No space left"):
+                st._encrypt(b"new")
+            self.assertEqual([n for n in os.listdir(os.path.dirname(st.file)) if n.endswith(".tmp")], [], where)
+            self.assertEqual(util.read_bytes(st.file), before)
+
+    def test_a_full_disk_after_the_store_says_to_keep_both_recovery_keys(self):
+        old, new = self.with_a_recovery_key(), self.c.recovery_key()
+        with mock.patch.object(self.c, "save_fleet", side_effect=OSError(28, "No space left on device")), \
+                self.assertRaisesRegex(KiwiError, "keep both recovery keys"):
+            self.c.recovery_set(self.PW, typed=new[-8:])
+        self.assertIsNone(self.c.recovery_pending())
+        self.c.save_fleet()                                                     # (the next change)
+        store.decrypt_file(new, self.f.path + ".age")
+        self.dark(self.c.store)
+        self.c = self.control()
+        self.assertEqual(self.one_key_opens_all(old, new, "room again", reset=False), new)
 
     def test_the_key_page_is_kept_by_no_cache_and_the_key_not_kept_past_its_time(self):
         self.needs_pq()

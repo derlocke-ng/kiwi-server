@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.416.0 — A spare control node, jobs that wait their turn
 
 - **A spare control node.** A second machine keeps the control node's data, encrypted, and says how old it is. It becomes the control node when a person says so: on its page, in Kiwi Server, on the command line or over the API. The one before becomes the spare when it comes back. Never two that act.
 - **The control page has one address:** `https://control.<domain>`, without the machine's name. It stays when another machine is the control node.

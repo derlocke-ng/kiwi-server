@@ -311,13 +311,14 @@ def create_copy(fleet, when=None):
     if not st.exists():
         raise KiwiError("this network has no secret store: its network backup is encrypted with a backup passphrase")
     st.sync()                   # what changed in the open store, into secrets.age first
-    files = {storemod.FILE: util.read_bytes(st.file), storemod.RECIPIENTS: util.read_bytes(st.recipients)}
-    for path, name in copy_files(fleet):
-        files[name + ".age"] = storemod.encrypt_bytes(st.recipients, util.read_bytes(path))
-    try:
-        key = util.read_text(fleet.resolve_path("secrets/" + storemod.COPY_KEY)).strip()
-    except OSError:
-        key = ""            # a store made before 2.170.0: unsigned until `secrets copy-key`
+    with st.settled():          # (all of it for the same keys, else no recovery key opened the whole backup)
+        files = {storemod.FILE: util.read_bytes(st.file), storemod.RECIPIENTS: util.read_bytes(st.recipients)}
+        for path, name in copy_files(fleet):
+            files[name + ".age"] = storemod.encrypt_bytes(st.recipients, util.read_bytes(path))
+        try:
+            key = util.read_text(fleet.resolve_path("secrets/" + storemod.COPY_KEY)).strip()
+        except OSError:
+            key = ""            # a store made before 2.170.0: unsigned until `secrets copy-key`
     return pack(os.path.basename(fleet.path), files, when, key or None, missing(fleet))
 
 

@@ -27,11 +27,12 @@ def modules_with_former(tmp):
         return None
     folder = os.path.join(tmp, "modules-former")
     shutil.copytree(os.path.join(ROOT, "modules"), folder)
-    path = os.path.join(folder, "control", "module.yaml")
-    data = yaml.safe_load(util.read_text(path))
-    data["settings"].append({"key": names.FORMER, "label": names.FORMER, "help": "x", "default": ""})
-    data["nginx"]["also"] = "{{ %s }}" % names.FORMER
-    util.write_text(path, yaml.safe_dump(data, sort_keys=False))
+    for module in names.ALWAYS:
+        path = os.path.join(folder, module, "module.yaml")
+        data = yaml.safe_load(util.read_text(path))
+        data["settings"].append({"key": names.FORMER, "label": names.FORMER, "help": "x", "default": ""})
+        data["nginx"]["also"] = ("%s {{ %s }}" % (data["nginx"].get("also") or "", names.FORMER)).strip()
+        util.write_text(path, yaml.safe_dump(data, sort_keys=False))
     return folder
 
 
@@ -44,8 +45,8 @@ class TestServed(Net):
         if folder:
             self.enterContext(mock.patch.dict(os.environ, {"KIWI_SERVER_MODULES": folder}))
 
-    def with_desks(self, page=NEW, **papaya):
-        f = self.net(papaya=dict({"control": {"control_hostname": page}}, **papaya))
+    def with_desks(self, page=NEW, **more):
+        f = self.net(papaya={"control": {"control_hostname": page}}, **more)
         f.raw["clients"] = {"desk": {"kind": "managed"}, "desk2": {"kind": "managed"}}
         write(f.resolve_path("secrets/pins.json"), json.dumps({clientagent.SIGNING % n: "x" for n in ("desk", "desk2")}))
         return f
@@ -116,6 +117,16 @@ class TestServed(Net):
         self.assertIn(OLD, r._admin[host.hostname])                                          # closed to who may not open the page
         self.assertIn(OLD, r.aliases)                                           # no service of its own in the lists
         self.assertEqual(names.words(f, self.ms)[OLD], "control")
+
+    def test_the_spare_has_them_ready_and_no_record_leads_there(self):
+        f = self.with_desks(OLD)
+        self.apply(f)
+        f = self.with_desks(NEW, quince={"role": "node", "network": {"dhcp": True}, "node": self.node("10.8.0.40", "control-spare")})
+        names.assign(f, self.ms)
+        r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
+        self.assertEqual([ip for ip, *found in r.dns_records() if OLD in found], ["10.8.0.30"])
+        self.assertEqual(r._waits["quince.kiwi"], [NEW, OLD])
+        self.assertLessEqual({NEW, OLD}, set(r._names["quince.kiwi"]))          # its certificate has both for the day it takes over
 
     def test_a_changed_list_is_an_input_of_a_render(self):
         f = self.with_desks(OLD)

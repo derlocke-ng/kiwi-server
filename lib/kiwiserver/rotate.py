@@ -490,10 +490,10 @@ def seed_refused(fleet, tgt, run=None):
     return "its service secrets are of a seed this network does not know (%s): nothing changed on it" % has[:20]
 
 
-def _half(fleet, state, name):
+def _half(fleet, state, name, ms):
     """This machine's secrets that one part of an app has new and another part has not (in_place), still to be finished."""
-    pins = fleet.pins()
-    return [k for k in (((state.get("seed") or {}).get("half") or {}).get(name) or []) if k in pins]
+    left = [x for n, x in stuck(fleet, ms) if n == name]        # (not of an app that is off, or whose value is typed now)
+    return [k for k in (((state.get("seed") or {}).get("half") or {}).get(name) or []) if ".".join(k.split("/")[1:]) in left]
 
 
 def in_place(fleet, h, tgt, roles, ms, say=util.say, run=None, keep=lambda: None):
@@ -540,7 +540,7 @@ def in_place(fleet, h, tgt, roles, ms, say=util.say, run=None, keep=lambda: None
                 continue
             say("%s: %s.%s keeps its value (not changed: %s)" % (h.name, module, s.key, str(e)[-160:]))
             continue
-        fleet.change_pins(lambda p, key=key: (p.pop(key, None), p.pop(GIVEN + key, None)))     # (its apply notes the new one)
+        fleet.change_pins(lambda p, key=key: (p.pop(key, None), p.update({GIVEN + key: new})))     # (its database has it now, applied or not)
         keep()
         changed.append("%s.%s" % (module, s.key))
         say("%s: %s.%s is changed where it lives" % (h.name, module, s.key))
@@ -555,6 +555,23 @@ def stuck(fleet, ms):
     return [(by_host[n].name, "%s.%s" % (m, s.key)) for n, m, s in generated(fleet, ms)
             if getattr(s, "rotate", "") == "exec" and "%s/%s/%s" % (n, m, s.key) in pins
             and not ((by_host[n].role_settings_raw or {}).get(m) or {}).get(s.key)]     # (written in the fleet file: not ours)
+
+
+def left_behind(fleet, ms, unknown=()):
+    """[name (why)]: what still opens with a value from before a new seed and that no rotation reaches now: the database of an
+    app that is switched off (its password is changed while it runs), and the disk of a desktop whose person keeps the LUKS
+    password, when it had the network's. `unknown`: the machines whose apps are not worked out."""
+    from . import clientagent
+    pins, out = fleet.pins(), []
+    for h in [h for h in fleet.hosts.values() if h.name not in unknown]:
+        for host, module, key in [k.split("/") for k in sorted(pins) if k.count("/") == 2 and k.startswith(h.hostname + "/")]:
+            if module in ms.modules and module not in h.modules \
+                    and any(s.key == key and getattr(s, "rotate", "") == "exec" for s in ms.get(module).settings):
+                out.append("%s %s (switched off)" % (h.name, module))
+    out += ["%s (LUKS password)" % n for n, block in clientagent.names(fleet).items()
+            if not clientagent.disk_by_network(block) and clientagent.HAD_DISK % n in pins
+            and any(k.startswith(n + "/client-disk/") for k in pins)]
+    return list(dict.fromkeys(out))
 
 
 def behind(fleet, state=None):
@@ -594,13 +611,17 @@ def seed_again(fleet, ms, apply, before, names=(), say=util.say, keep=lambda: No
     return [n for n in fleet.hosts if n in [m for m, _s in left] + behind(fleet)]
 
 
-def seed_kept_words(fleet):
+def seed_kept_words(fleet, ms):
     """What is left when every machine runs with a new seed, said once at the end: [line]."""
     from . import clientagent, onion
     out = []
     desks = seed_desktops(fleet.pins(), clientagent.names(fleet))
     if desks:
         out.append("the desktops take their new LUKS passwords while they are on: %s" % ", ".join(desks))
+    old = left_behind(fleet, ms)
+    if old:
+        out.append("still opens with the password from before: %s. An app: switch it on, then rotate seed --again. A desktop: its "
+                   "person keeps the LUKS password now, and the network's old one may still open its disk" % ", ".join(old))
     if any(onion.services_raw(h) for h in fleet.hosts.values()):
         out.append("onion services keep their addresses and client keys; a new one: kiwi-server onion <network> SERVICE.MACHINE "
                    "--new-address")
@@ -641,7 +662,7 @@ def seed(fleet, ms, apply, names=(), waive=(), why="", say=util.say, before=None
         if (before and before(n) is False) or apply(n) != 0:
             say("%s: not changed" % n)
             continue
-        half = _half(fleet, load(fleet), n)
+        half = _half(fleet, load(fleet), n, ms)
         if half:
             say("%s: waits: %s" % (n, ", ".join(".".join(k.split("/")[1:]) for k in half)))
             continue
@@ -669,7 +690,7 @@ def seed(fleet, ms, apply, names=(), waive=(), why="", say=util.say, before=None
         state = _change(fleet, end)
         keep()
         say("every machine runs with the new service secrets; nothing takes the old seed any more, and the secret store keeps it")
-        for line in seed_kept_words(fleet):
+        for line in seed_kept_words(fleet, ms):
             say(line)
     return left
 

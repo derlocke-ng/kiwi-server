@@ -2585,6 +2585,9 @@ def disk_renew(fleet, name):
     fleet.change_pins(lambda pins: pins.update({k: v for k, v in kept.items() if k not in pins}, **{".luks/desktop/%s" % name: step}))
 
 
+HAD_DISK = ".had-disk/desktop/%s"        # in secrets/pins.json: its disk took a LUKS password of the network's (its report said so)
+
+
 def disk_by_network(block):
     """Does the network keep this desktop's LUKS password (the default), or its person (install: disk_key: own)?"""
     inst = (block or {}).get("install") if isinstance((block or {}).get("install"), dict) else {}

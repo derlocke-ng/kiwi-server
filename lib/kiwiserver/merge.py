@@ -85,6 +85,8 @@ def merge_json(b, h, t):
     for k in list(hd) + [k for k in td if k not in hd] + [k for k in bd if k not in hd and k not in td]:
         hv, tv = hd.get(k, _MISSING), td.get(k, _MISSING)
         v = _merge_value(bd.get(k, _MISSING), hv, tv)
+        if v is _CONFLICT and k.startswith(".given/"):      # (the pins: what a machine was given; its next apply notes it again)
+            v = hv if hv is not _MISSING else tv
         if v is _CONFLICT:
             wh, wt = _when(hv), _when(tv)
             if wh is None or wt is None:

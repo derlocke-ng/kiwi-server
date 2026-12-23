@@ -6869,6 +6869,20 @@ class Control:
         except (KiwiError, OSError, ValueError) as e:       # (its next report drops them)
             util.warn("control: the old keys of %s: %s" % (name, e))
 
+    def _had_disk(self, name):
+        """This desktop's disk takes a LUKS password of the network's: noted once. It stays true when its person keeps the
+        password later: the one from before is not taken off the disk (rotate.left_behind)."""
+        from . import clientagent, config
+        pin = clientagent.HAD_DISK % name
+        try:
+            if pin in self._read_once("had-disk", lambda: [k for k in config.Fleet.load(self.fleet_path).pins()
+                                                           if k.startswith(clientagent.HAD_DISK % "")]):
+                return
+            config.Fleet.load(self.fleet_path).change_pins(lambda pins: pins.update({pin: "1"}))
+            self.store.sync()
+        except (KiwiError, OSError, ValueError) as e:       # (its next report notes it)
+            util.warn("control: the note about the disk of %s: %s" % (name, e))
+
     def client_enrol(self, name, public, sign):
         """A desktop's first contact after an enrolment code: the public half of the signing key it made (clientagent.enrol).
         None when it counts now, else why not. It is on the disk before the desktop hears of it: a key that a power cut took
@@ -6911,6 +6925,8 @@ class Control:
             os.remove(off)
         disk = clientagent.parse(body.decode("utf-8", "replace")).get("disk") or ""
         self._has_new("desktop", name, key, disk)
+        if disk and disk != "unknown":
+            self._had_disk(name)
         # (not one that names another LUKS password than the last: its agent takes the one from before off the disk now)
         if self.clock() - self._reported_at.get("client:" + name, 0) < 10 and disk == (self._desk_facts(name).get("disk") or ""):
             return None

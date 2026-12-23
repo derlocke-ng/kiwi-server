@@ -307,12 +307,18 @@ class Offboarding:
     def _stuck(self):
         """The service secrets that still have their value from before the seed of now (rotate.stuck), as "machine app", and the
         machines that lack the files of one that was changed since (rotate.behind); None when the network's data cannot be
-        read just now."""
-        from . import cli, config, rotate
+        read just now. What no rotation reaches now is among them: an app that is switched off, a desktop's disk (rotate.left_behind)."""
+        from . import cli, config, roles as rolesmod, rotate
         try:
-            fleet = config.Fleet.load(self.c.fleet_path)
-            return list(dict.fromkeys(["%s %s" % (n, s.partition(".")[0]) for n, s in rotate.stuck(fleet, cli.modset(fleet))]
-                                      + ["%s (not applied)" % n for n in rotate.behind(fleet)]))
+            fleet, unknown = config.Fleet.load(self.c.fleet_path), []
+            ms, roles = cli.modset(fleet), rolesmod.discover()
+            for h in fleet.hosts.values():
+                try:
+                    rolesmod.resolve_settings(roles[h.role], h, ms)
+                except (KiwiError, KeyError):
+                    unknown.append(h.name)
+            return list(dict.fromkeys(["%s %s" % (n, s.partition(".")[0]) for n, s in rotate.stuck(fleet, ms)]
+                                      + ["%s (not applied)" % n for n in rotate.behind(fleet)] + rotate.left_behind(fleet, ms, unknown)))
         except (KiwiError, OSError, ValueError, KeyError):
             return None
 

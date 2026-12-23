@@ -81,12 +81,14 @@ def merge_json(b, h, t):
         return None
     if not all(isinstance(x, dict) for x in (bd, hd, td)):
         return None
+    def seeds(d):       # (the pins keep every seed the network had: who has more of them rotated last)
+        return len([k for k in d if k.startswith("removed/") and "/seed/" in k])
     out = {}
     for k in list(hd) + [k for k in td if k not in hd] + [k for k in bd if k not in hd and k not in td]:
         hv, tv = hd.get(k, _MISSING), td.get(k, _MISSING)
         v = _merge_value(bd.get(k, _MISSING), hv, tv)
         if v is _CONFLICT and k.startswith(".given/"):      # (the pins: what a machine was given; its next apply notes it again)
-            v = hv if hv is not _MISSING else tv
+            v = tv if hv is _MISSING or (tv is not _MISSING and seeds(td) > seeds(hd)) else hv
         if v is _CONFLICT:
             wh, wt = _when(hv), _when(tv)
             if wh is None or wt is None:

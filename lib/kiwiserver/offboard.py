@@ -535,12 +535,21 @@ class Offboarding:
                         s.update(state="failed", at=int(self.c.clock()), error="Cut off %d times" % TRIES)
                 elif s["state"] == "begun":
                     self._settle(rec, s)
+                elif s["state"] == "failed" and s["key"] == "seed" and s.get("pins") and s.get("waits"):   # (which ones reported since)
+                    away = self._unreported()
+                    if away is not None:
+                        s["waits"] = [n for n in s["waits"] if n in away]
+                        s["error"] = self._old_words(s["pins"], s["waits"])
             devices = self.c.devices() if any(h["key"].startswith("added:") and not h["done"] for h in rec["hand"]) else []
             for h in rec["hand"]:
                 if h["key"].startswith("added:") and not h["done"] and h["key"][6:] not in devices:
                     h.update(done=True, at=int(self.c.clock()), by="removed")
             if json.dumps(rec, sort_keys=True) != before:
                 self._write(rec)
+
+    @staticmethod
+    def _old_words(left, away):
+        return "Still the old value: %s%s" % (", ".join(left), ". No report since: %s" % ", ".join(away) if away else "")
 
     def _settle(self, rec, s):
         """A step whose job ended well. Done is what the rotations' state shows: a rotation that began after this
@@ -566,7 +575,7 @@ class Offboarding:
             return
         under, older, new = self._since(rec, s["key"])
         mine = s["state"] == "begun" and not s.get("older")     # one begun for this offboarding was under way
-        if under and kind in LONG:      # one from before (`older`) ends first, then a new one is begun
+        if under and (kind in LONG or (mine and kind == "seed")):      # one from before (`older`) ends first, then a new one is begun
             s.update(state="begun", older=older, error="")
         elif new and kind == "seed":
             # a new seed is one half: a secret that lives in an app's database keeps its value when it could not be changed there
@@ -576,7 +585,7 @@ class Offboarding:
             if left is None or away is None:
                 s.update(state="begun", older=False)
             elif left:
-                s.update(state="failed", at=now, older=False, pins=left, waits=[], error="Still the old value: %s" % ", ".join(left))
+                s.update(state="failed", at=now, older=False, pins=left, waits=away, error=self._old_words(left, away))
             elif away and now - made < REPORT_WAIT:
                 s.update(state="begun", older=False, pins=[], waits=away, error="")
             elif away:
@@ -618,9 +627,9 @@ class Offboarding:
                         s.update(state="begun", older=False, pins=[], waits=away, made=int(self.c.clock()), error="")
                         self._write(rec)
                         continue
-                    s.update(pins=left, waits=[] if left else away, made=int(self.c.clock()))
-                    again = "again" if left else ""
-                    if away and not left:       # (Retry: they get what they lack, as any apply brings it)
+                    s.update(pins=left, waits=away, made=int(self.c.clock()))
+                    again = "again" if left and (not away or self.c.seed_left()) else ""     # (it changes nothing of an app that is off)
+                    if away and not again:      # (Retry: they get what they lack, as any apply brings it)
                         action, hosts = "apply", away
                 if new and not again and not hosts:     # rotated since they left (another one's offboarding, a person under Rotate keys)
                     s.update(state="ok", at=int(self.c.clock()), error="")

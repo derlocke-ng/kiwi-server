@@ -7950,6 +7950,7 @@ def cmd_client(args):
             # the network keeps its LUKS password; where the rings can be named now, the disk is bound to them at
             # the install already (phoenix)
             luks = clientagent.disk_password(fleet, name)
+            clientagent.note_disk(fleet, name)
             if (block.get("unlock") or {}).get("rings"):
                 def resolve(h):
                     if h.role in roles:
@@ -10204,7 +10205,7 @@ def _move_part(args, part, src_name, dst_name, held=None):
                 remote.run(s_tgt, service_script(c, "start"))
             raise KiwiError("%s's last backup failed (exit %d). %s runs there again; nothing was changed" % (src_name, rc, part))
     # 2. its secrets stay what its data was made with
-    n = partmove.pin_secrets(fleet, part, src, dst, p["pins"])
+    n, was = partmove.pin_secrets(fleet, part, src, dst, p["pins"])
     if n:
         util.say("%s: %s kept for %s" % (part, util.count(n, "generated secret"), dst_name))
     if partmove.carry_kept(fleet, part, src, dst, p.get("kept") or []):
@@ -10241,6 +10242,7 @@ def _move_part(args, part, src_name, dst_name, held=None):
         util.warn("%s. Putting everything back as it was" % why)
         util.write_text(fleet.path, before, 0o600)
         back = again(["apply", fleet.path, dst_name])       # the part leaves the new machine again
+        partmove.put_back(fleet, part, dst, was)
         for c in services:
             try:
                 remote.run(s_tgt, service_script(c, "start"))
@@ -10254,6 +10256,7 @@ def _move_part(args, part, src_name, dst_name, held=None):
                           "%s. %s the network is as before%s" % (util.in_words(why), runs, "" if not back else
                                                                  ". %s still has the app's leftovers: its Apply takes them off"
                                                                  % dst_name))
+    partmove.leave_secrets(fleet, part, src, p["pins"])
     if p["carry"]:              # its backups on src are its history from now on: they age with the new ones (cmd_prune)
         change_state(fleet, lambda state: partmove.note_move(state, part, src_name, dst_name, time.time()))
     # it runs on dst now: what it left on src, for the control node's record (it reads this line from the job's log)
@@ -10562,6 +10565,7 @@ def _switch(args, held):
         remote.run(d_tgt, timer % "start")
         raise KiwiError("%s: the last fetch of %s did not work (%s): %s runs on %s again, nothing was switched over"
                         % (dst_name, part, str(e).splitlines()[-1][:80], part, src_name))
+    was = None
     try:
         # nothing is fetched over the part once it runs here; and the day it is kept ready here again (the pair
         # turned round), its first fetch finds data of its own in the folder and keeps it (partstandby.PULL)
@@ -10570,7 +10574,7 @@ def _switch(args, held):
         remote.run(d_tgt, "systemctl stop %s.timer %s.service 2>/dev/null || true; rm -f %s/state/%s.ok; "
                           "[ ! -e %s/pull.conf ] || sed -i '/^%s /d' %s/pull.conf"
                    % (partstandby.UNIT, partstandby.UNIT, partstandby.DIR, shlex.quote(part), partstandby.DIR, part, partstandby.DIR))
-        n = partmove.pin_secrets(fleet, part, src, dst, p["pins"])
+        n, was = partmove.pin_secrets(fleet, part, src, dst, p["pins"])
         if n:
             util.say("%s: %s kept for %s" % (part, util.count(n, "generated secret"), dst_name))
         if partmove.carry_kept(fleet, part, src, dst, p.get("kept") or []):
@@ -10583,6 +10587,9 @@ def _switch(args, held):
     except (KiwiError, OSError, subprocess.SubprocessError):
         # nothing runs there yet, and the fleet file still says here: the part goes on where it was. (It stayed down on both
         # when the connection broke at this point)
+        with contextlib.suppress(KiwiError, OSError):
+            if was is not None:
+                partmove.put_back(fleet, part, dst, was)
         with contextlib.suppress(KiwiError, OSError):
             start_app(src_name, s_tgt, services)
             util.warn("%s: nothing was switched over, %s runs on %s again" % (dst_name, part, src_name))
@@ -10625,6 +10632,7 @@ def _switch(args, held):
                           "%s is on %s now, but %s could not be applied: its Apply tries again" % (part, dst_name, dst_name))
     if not runs:
         point()
+    partmove.leave_secrets(fleet, part, src, p["pins"])
     if p["carry"]:              # (cmd_prune: its backups on src age with the new ones)
         change_state(fleet, lambda state: partmove.note_move(state, part, src_name, dst_name, time.time()))
     # how long the part was away, said now: what follows only tells the other machines where it is

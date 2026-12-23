@@ -1,5 +1,7 @@
 """What a new seed (`rotate seed`) must not lose: a disk, an app's database, a desktop's LUKS password or a machine that was
 away (docs/design/rotate-seed.md; the review of 22 Dec 2026). Machines, disks and containers are stand-ins."""
+import contextlib
+import io
 import json
 import os
 import re
@@ -12,7 +14,7 @@ import yaml
 
 import test_kiwiserver as tk
 import test_new_seed as tn
-from kiwiserver import cli, clientagent, config, fleettext, roles as rolesmod, rotate, util
+from kiwiserver import cli, clientagent, config, fleettext, partmove, roles as rolesmod, rotate, util
 from kiwiserver.util import KiwiError
 
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "roles", "common", "lib.sh")
@@ -233,6 +235,79 @@ class TestSeedKept(Seeds):
         self.changed()
         self.assertEqual((rotate.left_behind(self.now(), self.ms), rotate.stuck(self.now(), self.ms)), ([], []))
 
+    # ---- an app that was moved (partmove)
+    def two(self):
+        self.one(["immich"])
+        d = yaml.safe_load(util.read_text(self.f.path))
+        d["hosts"]["plum"] = {"role": "node", "node": dict(d["hosts"]["fig"]["node"], modules=["vpn-client"], vpn_ip="10.8.0.26")}
+        util.write_text(self.f.path, yaml.safe_dump(d), 0o600)
+        self.fetches()
+        return [s.key for s in self.ms.get("immich").settings if s.generate]
+
+    def on(self, *names):
+        d = yaml.safe_load(util.read_text(self.f.path))
+        for n in ("fig", "plum"):
+            d["hosts"][n]["node"]["modules"] = ["vpn-client"] + ["immich"] * (n in names)
+        util.write_text(self.f.path, yaml.safe_dump(d), 0o600)
+
+    def there(self, n):
+        return self.now().hosts[n].module_settings["immich"]["db_password"]
+
+    def test_an_app_that_was_moved_is_not_an_app_that_is_off(self):
+        keys, old = self.two(), self.password()
+        g = self.now()
+        partmove.pin_secrets(g, "immich", g.hosts["fig"], g.hosts["plum"], keys)
+        self.on("plum")
+        partmove.leave_secrets(self.now(), "immich", g.hosts["fig"], keys)
+        self.turn(before=self.changed)
+        self.assertNotEqual(self.there("plum"), old)
+        self.assertEqual((rotate.stuck(self.now(), self.ms), rotate.left_behind(self.now(), self.ms)), ([], []))
+        # it comes back to fig with the data it left there: that opens, and counts as from before
+        self.on("fig")
+        self.assertEqual(self.there("fig"), old)
+        rotate.note_given(self.now(), self.ms, [self.now().hosts["fig"]])
+        self.assertIn(("fig", "immich.db_password"), rotate.stuck(self.now(), self.ms))
+        self.changed()
+        self.assertEqual([x for x in rotate.stuck(self.now(), self.ms) if x[0] == "fig"], [])
+        self.assertNotEqual(self.there("fig"), old)
+
+    def test_a_move_that_is_undone_gives_the_machine_its_own_back(self):
+        keys = self.two()
+        self.on("fig", "plum")                          # (plum had an Immich of its own once)
+        own = self.there("plum")
+        self.now().change_pins(lambda pins: pins.update({"plum.kiwi/immich/db_password": own}))
+        self.on("fig")
+        was, g = self.now().pins(), self.now()
+        _n, before = partmove.pin_secrets(g, "immich", g.hosts["fig"], g.hosts["plum"], keys)
+        self.assertEqual(self.now().pins()["plum.kiwi/immich/db_password"], self.password())
+        self.assertIn(own, [v for k, v in self.now().pins().items() if k.startswith("removed/")])
+        partmove.put_back(self.now(), "immich", g.hosts["plum"], before)
+        now = self.now().pins()
+        self.assertEqual({k: v for k, v in now.items() if not k.startswith(("removed/", ".moved/"))}, was)
+        self.assertEqual(rotate.left_behind(self.now(), self.ms), ["plum immich (switched off)"])     # (its own, as before)
+
+    def test_what_another_rotation_noted_meanwhile_stays(self):
+        """A control node began one of the SSH keys while this one runs: its note is in rotation.json, not in the copy read
+        at the start."""
+        self.one(["immich"])
+        self.fetches()
+
+        def other(_n):
+            rotate._change(self.now(), lambda s: s.update(other="begun there"))
+        self.turn(before=other)
+        self.assertEqual(rotate.load(self.now()).get("other"), "begun there")
+        rotate._change(self.now(), lambda s: s.pop("other"))
+        self.assertEqual(rotate.stuck(self.now(), self.ms), [("fig", "immich.db_password")])
+        rotate.seed_again(self.now(), self.ms, lambda _n: 0, other, say=lambda _x: None)
+        self.assertEqual(rotate.load(self.now()).get("other"), "begun there")
+
+    def test_the_side_that_rotated_last_knows_what_a_machine_was_given(self):
+        from kiwiserver import merge
+        behind = {".given/fig.kiwi/a/b": "old", "removed/2026-12-01/seed/1": "s"}
+        ahead = {".given/fig.kiwi/a/b": "new", "removed/2026-12-01/seed/1": "s", "removed/2026-12-02/seed/2": "s"}
+        for h, t in ((behind, ahead), (ahead, behind)):
+            self.assertEqual(json.loads(merge.merge_json(b"{}", *[json.dumps(x).encode() for x in (h, t)]))[".given/fig.kiwi/a/b"], "new")
+
     def test_two_at_the_same_time_make_one_new_seed(self):
         self.one([], mounts=["LABEL=data /srv/data xfs"])
         save, others, seen = rotate._save, [], []
@@ -369,7 +444,24 @@ class TestDesktopKept(tn.TestDesktop):
         self.assertEqual(rotate.left_behind(self.fleet_now(), cli.modset(self.fleet_now())), [])
 
     def test_a_disk_that_never_had_one_is_not(self):
+        self.desk.w("keys", "clevis-key\na-person-s-own\n", 0o600)
+        self.desk.w("state/disk.key", "")
         self.assertEqual(self.still_opens(0), [])
+        self.assertEqual(self.still_opens(2), [])
+
+    def test_the_install_media_note_it(self):
+        """A desktop that has not reported yet, and whose person keeps the LUKS password from now on."""
+        class Media(Exception):
+            pass
+
+        def made(*a, **k):
+            raise Media
+        join = "echo eA== | base64 -d; curl https://control.home/api/client/join/%s" % ("a" * 32)
+        with mock.patch("kiwiserver.clientiso.kickstart", made), mock.patch("sys.stdin", io.StringIO(join)), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(Media):
+                cli.main(["desktop", "iso", self.c.fleet_path, tn.NAME, "--output", os.path.join(self.tmp, "x.iso"), "--join-stdin"])
+        self.assertEqual(self.still_opens(0), ["%s (LUKS password)" % tn.NAME])
 
     def test_a_password_said_to_be_the_persons_meanwhile(self):
         """Its form says user-set during the rotation, and its disk has the network's password all the same."""

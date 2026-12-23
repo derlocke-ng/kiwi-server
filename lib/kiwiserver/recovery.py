@@ -758,6 +758,7 @@ def control_checks(fleet, hosts):
     return out
 
 
+WAYS_MOST = 4       # whose keys open the secret store, named in its check; Controllers has all of them
 WAY_WORDS = {"control": "the control node", "desktop": "the controller the network was set up with"}
 
 
@@ -771,11 +772,14 @@ def ways_check(fleet, fleet_arg):
     do = (("Add controller…", "add-controller"), ("Set up control node…", "control-setup"))
     if not others:
         return _check("keys", False, ("Secret store", "Only the recovery key opens it"), "Only the recovery key opens the secret store.", fix, do)
-    said = names(WAY_WORDS.get(n, n) for n in others)
+    # a count; whose keys they are stands once, behind the ⓘ (backlog 306: every controller stood there twice), the first few
+    said = [WAY_WORDS.get(n, n) for n in others]
+    whose = "It is opened by %s." % names(said if len(said) <= WAYS_MOST else said[:WAYS_MOST - 1] + ["%d more" % (len(said) - WAYS_MOST + 1)])
     if len(others) == 1:
-        return _check("keys", False, ("Secret store", "One key besides the recovery key"), "Only %s opens the secret store, besides the recovery key. If it is lost, the "
-                                     "network comes back only from a network backup and the recovery key." % said, fix, do, info="It is opened by %s." % said)
-    return _check("keys", True, ("Secret store", "%d keys besides the recovery key" % len(others)), "Besides the recovery key, %s open the secret store." % said, fix, info="It is opened by %s." % said)
+        return _check("keys", False, ("Secret store", "One key besides the recovery key"), "One key opens the secret store besides the recovery key. If it is lost, the "
+                                     "network comes back only from a network backup and the recovery key.", fix, do, info=whose)
+    said = "%d keys besides the recovery key" % len(others)
+    return _check("keys", True, ("Secret store", said), "%s open the secret store." % said, fix, info=whose)
 
 
 def key_check():

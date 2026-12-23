@@ -28988,8 +28988,13 @@ class TestRecovery(Base):
                     mock.patch.object(store.Store, "ways", lambda self, w=ways: w):
                 _r, checks = self.report(f)
             self.assertIs(checks["keys"]["ok"], ok, ways)
-        self.assertIn("laptop", checks["keys"]["text"])
-        self.assertIn("the controller the network was set up with", checks["keys"]["text"])
+        # a count, and whose they are once: 14 controllers stood there twice (backlog 306)
+        self.assertEqual((checks["keys"]["line"], checks["keys"]["text"]),
+                         ("2 keys besides the recovery key", "2 keys besides the recovery key open the secret store."))
+        self.assertEqual(checks["keys"]["info"], "It is opened by the controller the network was set up with and laptop.")
+        with mock.patch.object(store.Store, "ways", lambda _s: [("c%02d" % n, "x") for n in range(1, 15)] + [("recovery", "x")]):
+            check = recovery.ways_check(f, "fleet.yaml")
+        self.assertEqual((check["line"], check["info"]), ("14 keys besides the recovery key", "It is opened by c01, c02, c03 and 11 more."))
 
     def test_the_cases_are_filled_with_the_networks_names(self):
         f = self.network()

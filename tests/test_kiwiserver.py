@@ -12183,7 +12183,9 @@ class TestManage(Base):
         self.assertEqual(warned(net(dict(vpn, modules=["reverse-proxy", "control", "vault"]))), ["ctl: " + said])
         # a place on each master: the mesh part, alone or beside a vpn-client
         self.assertEqual(warned(net({"modules": ["mesh", "reverse-proxy", "control"]})), [])
-        self.assertEqual(warned(net(dict(vpn, modules=["vpn-client", "mesh", "reverse-proxy", "control"]))), [])
+        write(os.path.join(sec, "other.conf"), "[Interface]\nPrivateKey = other\nAddress = 10.66.0.9/24\n")        # another VPN's
+        self.assertEqual(warned(net({"vpn-client": {"wireguard_config": "secrets/other.conf"},
+                                     "modules": ["vpn-client", "mesh", "reverse-proxy", "control"]})), [])
         # one master; a node that is no control node
         self.assertEqual(warned(net(dict(vpn, modules=["vpn-client", "reverse-proxy", "control"]), two=False)), [])
         self.assertEqual(warned(net(dict(vpn, modules=["vpn-client", "reverse-proxy"]))), [])

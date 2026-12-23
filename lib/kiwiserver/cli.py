@@ -6475,6 +6475,24 @@ def control_charge(args, fleet_dir):
     return {"state": remote.run(remote.reach(old, args.ssh), script % named, None, timeout=120).decode().strip()}
 
 
+def asks_to_join(fleet, r):
+    """A request to join through the synced folder, as a line."""
+    return "%s (the computer %s) asks to join as controller. Its key's fingerprint: %s. When that computer shows the same: kiwi-server control accept %s %s" % (
+        r["name"], r["host"], r["fingerprint"], fleet, r["name"])
+
+
+def accepted_key(found, name, fingerprint=None):
+    """The fingerprint of the key a person lets in: the one they give, else asked at the terminal."""
+    r = next((r for r in found if r["name"] == name), None)
+    if fingerprint or not r:                # (none asks: answer says so)
+        return fingerprint
+    if not sys.stdin.isatty():
+        raise KiwiError("the key of %s has the fingerprint %s. When that computer shows the same: add --fingerprint %s" % (name, r["fingerprint"], r["fingerprint"]))
+    if input("The key of %s has the fingerprint %s. Does that computer show the same? [y/N] " % (name, r["fingerprint"])).strip().lower() not in ("y", "yes"):
+        raise KiwiError("nothing was accepted")
+    return r["fingerprint"]
+
+
 def cmd_control(args):
     """The fleet to the control node or back; or this computer asks to become a controller."""
     from . import controlsync
@@ -6492,13 +6510,29 @@ def cmd_control(args):
         if controlsync.folder_of(fleet_dir):
             if args.identity and os.path.isfile(args.identity):
                 key = store.Store.for_fleet(args.fleet).identity(args.identity)
-            n = controlsync.pull_dir(fleet_dir, fleet_name, args.dir, args.force, key)
-            util.say("accepted: the network data is in %s (%d files) and stays in sync with kiwi-server control pull / push"
-                     % (fleet_dir, n))
-            return
-        controlsync.request_join(fleet_dir, args.dir, me, args.identity)
-        util.say("%s asks to join as controller %s. On a controller of the network, accept it (Kiwi Server shows the request, "
-                 "or: kiwi-server control accept <network> %s). Then run this command again here." % (socket.gethostname(), me, me))
+            try:
+                n = controlsync.pull_dir(fleet_dir, fleet_name, args.dir, args.force, key)
+            except util.NamedError as e:
+                if e.name != "join-not-accepted":
+                    raise
+                me, public, new = controlsync.ask_again(fleet_dir, args.dir, args.name, key)
+                if not new:
+                    if args.porcelain:
+                        print(json.dumps({"state": "asks", "name": me, "fingerprint": store.fingerprint(public)}))
+                    raise
+            else:
+                if args.porcelain:
+                    print(json.dumps({"state": "joined"}))
+                util.say("accepted: the network data is in %s (%d files) and stays in sync with kiwi-server control pull / push"
+                         % (fleet_dir, n or 0))
+                return
+        else:
+            public = controlsync.request_join(fleet_dir, args.dir, me, args.identity)
+        if args.porcelain:
+            print(json.dumps({"state": "asks", "name": me, "fingerprint": store.fingerprint(public)}))
+        util.say("%s asks to join as controller %s. On a controller of the network, accept it when it shows the fingerprint %s too (Kiwi Server "
+                 "shows the request, or: kiwi-server control accept <network> %s). Then run this command again here."
+                 % (socket.gethostname(), me, store.fingerprint(public), me))
         return
     if args.action == "settings":   # Kiwi Server's Save: what a person changed, as the page's Settings sends it
         control_settings(args, fleet_dir, fleet_name, key)
@@ -6551,14 +6585,14 @@ def cmd_control(args):
                 print(json.dumps({"folder": folder, "requests": found}))
             else:
                 for r in found:
-                    print("%s (the computer %s) asks to join as controller: kiwi-server control accept %s %s" % (
-                        r["name"], r["host"], args.fleet, r["name"]))
+                    print(asks_to_join(args.fleet, r))
                 if not found:
                     util.say("nobody asks to join as controller")
             return
         if not args.link:
             raise KiwiError("which controller? kiwi-server control %s <network> <name>" % args.action)
-        controlsync.answer(fleet_dir, fleet_name, folder, args.link, args.action == "accept")
+        controlsync.answer(fleet_dir, fleet_name, folder, args.link, args.action == "accept",
+                           accepted_key(controlsync.requests(folder), args.link, args.fingerprint) if args.action == "accept" else None)
         util.say("%s can open the network data now; it fetches it with its next sync" % args.link if args.action == "accept"
                  else "%s was denied" % args.link)
         return
@@ -6571,8 +6605,7 @@ def cmd_control(args):
             util.say("the folder %s holds this network data now (%d files, encrypted)" % (folder, n))
             waiting = controlsync.requests(folder)
             for r in waiting:
-                util.say("%s (the computer %s) asks to join as controller: kiwi-server control accept %s %s"
-                         % (r["name"], r["host"], args.fleet, r["name"]))
+                util.say(asks_to_join(args.fleet, r))
         else:
             n = controlsync.pull_dir(fleet_dir, fleet_name, folder, args.force, key, keep=getattr(args, "keep", None))
             util.say("nothing new there: the network data here is newer, kiwi-server control push %s sends it" % fleet_name if n is None else "%d files from %s: the network data here is the folder's now" % (n, folder) if n else "in sync with %s" % folder)
@@ -13011,6 +13044,8 @@ def build_parser():
     s.add_argument("--number", type=int, help=argparse.SUPPRESS)       # (charge, spare-send: the control node's own)
     s.add_argument("--dir", metavar="FOLDER", help="a synced folder (Nextcloud, …) instead of a control node: push, pull, join")
     s.add_argument("--name", help="join: what this controller is called there (default: its hostname)")
+    s.add_argument("--fingerprint", metavar="FP", help="accept: the fingerprint of the key that this controller may have, as it shows it "
+                                                       "(without: asked at the terminal)")
     s.add_argument("--address", help="join: where to connect when the control node's name does not resolve here")
     s.add_argument("--to", metavar="MACHINE", help="which control node, when several machines have the control app")
     s.add_argument("--force", action="store_true", help="overwrite a side that changed since the last sync")

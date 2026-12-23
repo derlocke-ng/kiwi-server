@@ -66,7 +66,8 @@ the Kiwi session on 22 December 2026:
 6. `GET /api/controllers/waiting`: [{name, fingerprint, invite (the invite's id as `/api/invites`
    shows it), since, from, again}]. The screen that showed a code replaces its QR code with the request
    of that invite; every controller's page and Kiwi list all of them under Controllers.
-   `POST /api/controllers/waiting/NAME` {"allow": true|false}, by any controller that is logged in.
+   `POST /api/controllers/waiting/NAME` {"allow": true|false, "fingerprint"}, by any controller that is logged in. With the
+   fingerprint it showed, only that key is let in.
 7. A closed Kiwi: `joining` in `GET /api/watch`: [{name, fingerprint, since}], a notification that
    opens the request; a watch token only reads it. A request nobody answered in its fifteen minutes is
    "odd" afterwards.

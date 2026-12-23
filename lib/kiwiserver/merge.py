@@ -191,21 +191,16 @@ def late(here, there):
     return bool(t - h), bool(h - t)
 
 
-def merge_ways(base, here, there, keep=None, last=None):
+def merge_ways(base, here, there, keep=None):
     """The list of the store's keys, merged key by key: (its content, {"control", "recovery": the copy whose key it is, where
     the two differ}, [what both sides gave another key, in words]). A key that was removed on either side stays out, also when
-    the copy of the last sync does not know it; one that joined again since is in.
-    `last`: the other side is a synced folder, and this is the list at the last sync with it (b"": not known). It does not know the
-    controllers, as a control node does: whom only a side that is `late` lists is left out, and not_taken says who. Unless that is
-    this one, and `last` shows that the key joined here since."""
+    the copy of the last sync does not know it; one that joined again since is in."""
     texts = [(x.get(WAYS) or b"").decode(errors="replace") for x in (base, here, there)]
     b, h, t = [storemod.list_ways(x) for x in texts]
     hr, tr = [storemod.list_removed(x) for x in texts[1:]]
     # the removals either side knows; over, once one says the key joined again
     removed = {r: hr.get(r, False) or tr.get(r, False) for r in set(hr) | set(tr)}
     out_now = {k for (k, _tag), back in removed.items() if not back}
-    late_here, late_there = late(here, there) if last is not None else (False, False)
-    joined_here = {k for _n, k in h} - {k for _n, k in storemod.list_ways(last.decode(errors="replace"))} if last else set()
 
     def text(ways, lost=()):
         """The list; as the side has it which holds the same."""
@@ -223,8 +218,6 @@ def merge_ways(base, here, there, keep=None, last=None):
 
     # a rekey on one side: age encrypts for one kind of key only, so the two lists cannot become one
     kinds = [{storemod.is_pq(k) for _n, k in ways} for ways in (b, h, t)]
-    if kinds[1] != kinds[2] and late_there:
-        return answer(h, [], h + t)
     if kinds[1] != kinds[2]:
         moved, other = ((here, h), (there, t)) if kinds[1] != kinds[0] else ((there, t), (here, h))
         changed = [n for n, k in other[1] if (n, k) not in b and storemod.key_sum(k) not in out_now] + \
@@ -242,10 +235,6 @@ def merge_ways(base, here, there, keep=None, last=None):
             return False
         if k in names[1] and k in names[2]:
             return True
-        if late_here if k in names[1] else late_there:
-            return k in joined_here
-        if late_there if k in names[1] else late_here:
-            return True                     # (the other side did not know enough to say that it is gone)
         # on one side only: it joined there. Known to both at the last sync, it joined again when the other still has the
         # removal that is over here; else the other's list has gone back to one from before it joined
         lacks = tr if k in names[1] else hr
@@ -254,12 +243,12 @@ def merge_ways(base, here, there, keep=None, last=None):
     for k in list(names[1]) + [k for k in names[2] if k not in names[1]]:
         if stays(k):
             bn, hn, tn = [x.get(k) for x in names]
-            ways.append((tn if hn is None or hn == bn and tn and not late_there else hn, k))
-    both, lost = [], _left_out(ways, h, t, out_now) if late_here or late_there else []
+            ways.append((tn if hn in (None, bn) and tn else hn, k))
+    both, lost = [], []
     for name in NEVER_OUT:
         if not of(ways, name):
             hk, tk, bk = of(h, name), of(t, name), of(b, name)
-            ways += [(name, k) for k in (tk if not late_there and (not hk or hk == bk and tk) else hk)]
+            ways += [(name, k) for k in (tk if not hk or hk == bk and tk else hk)]
     for name in sorted({n for n, _k in ways} - {"unnamed"}):
         if len(of(h, name)) != 1 or len(of(t, name)) != 1 or len(of(ways, name)) != 2:
             continue                        # (a name one side has twice names no one key: all of them stay)
@@ -271,28 +260,72 @@ def merge_ways(base, here, there, keep=None, last=None):
     return answer(ways, both, lost)
 
 
-def _left_out(ways, here, there, removed):
-    """[(name, key)] of the lists `here` and `there` that is not in `ways`, without the keys whose sums are in `removed`."""
-    have, out = {k for _n, k in ways}, {}
-    for n, k in list(here) + list(there):
-        if k not in have and storemod.key_sum(k) not in removed:
-            out.setdefault(k, n)
-    return [(n, k) for k, n in out.items()]
+def _text(tree):
+    return (tree.get(WAYS) or b"").decode(errors="replace")
 
 
-def not_taken(merged, here, there):
-    """[(name, key)] of whom one of the two lists had, nobody removed, and the merged one leaves out."""
-    m, h, t = [x.get(WAYS, b"").decode(errors="replace") for x in (merged, here, there)]
-    out = {k for x in (h, t) for (k, _tag), back in storemod.list_removed(x).items() if not back}
-    return _left_out(*[storemod.list_ways(x) for x in (m, h, t)], out)
+def _keys_of(tree, *names):
+    return [(n, k) for n, k in storemod.list_ways(_text(tree)) if n in names]
+
+
+def folder_ways(here, there, last=b""):
+    """The list of the store's keys that a merge with a synced folder ends with, as merge_ways gives it; None when both sides know the
+    same removals (late): then merge_ways makes it. Else who knows more says who is in, and the other side's list does not count. When
+    each side removed somebody, who is in both lists stays, with this side's recovery key and network password, and nobody whom one of
+    the two removed. Who joined here since the last sync stays too: `last` is the list then (b"": not known)."""
+    late_here, late_there = late(here, there)
+    if not (late_here or late_there):
+        return None
+    h, t = [storemod.list_ways(_text(x)) for x in (here, there)]
+    known, listed = {k for _n, k in storemod.list_ways(last.decode(errors="replace"))}, {k for _n, k in t}
+    joined = [(n, k) for n, k in h if known and k not in known | listed and n not in {x for x, _k in t}]
+    side, says, ways = (there, [there], t + joined) if not late_there else (here, [here], h)
+    if late_here and late_there:
+        says, ways = [there, here], [(n, k) for n, k in h if n in NEVER_OUT or k in listed or (n, k) in joined]
+    removed = {}
+    for x in says:                          # (a side's removal of a key that it lists is over, whatever its line says)
+        its = {storemod.key_sum(k) for _n, k in storemod.list_ways(_text(x))}
+        removed.update({r: back or r[0] in its for r, back in storemod.list_removed(_text(x)).items()})
+    out = {k for (k, _tag), back in removed.items() if not back}
+    return _finished([(n, k) for n, k in ways if n in NEVER_OUT or storemod.key_sum(k) not in out], removed, side, here, there)
+
+
+def own_ways(merged, here, there):
+    """The finished list again, with this side's recovery key and network password."""
+    ways = storemod.list_ways(_text(merged))
+    now = [w for w in ways if w[0] not in NEVER_OUT] + _keys_of(here, *NEVER_OUT)
+    return _finished(now, storemod.list_removed(_text(merged)), here, here, there, ways)
+
+
+def _finished(ways, removed, side, here, there, before=()):
+    lines = storemod.list_removals(list(before) or ways, ways, removed)
+    for x in (here, there):                         # (as the side has it which holds the same)
+        if sorted(storemod.list_ways(_text(x))) == sorted(ways) and storemod.list_removed(_text(x)) == lines:
+            text = x[WAYS]
+            break
+    else:
+        text = storemod.Store._ways_text(ways, storemod.list_id(_text(here)), lines).encode()
+    return text, {name: side for name in NEVER_OUT if _keys_of(here, name) != _keys_of(there, name)}, []
+
+
+def list_rules(merged, here, there, me):
+    """The rules for a list of the store's keys that comes through a synced folder (docs/design/signed-folder.md), asked of the finished
+    one before it is taken: (whether it leaves out this controller, whose public key is `me`: then it is never taken; the recovery key
+    or the network password, when it has another one than here; whom a side that is late takes out or lets in). The last two need a
+    person's yes, by name."""
+    now, had = [{k: n for n, k in storemod.list_ways(_text(x))} for x in (merged, here)]
+    moved = {k: n for x, y in ((had, now), (now, had)) for k, n in x.items() if k not in y and n not in NEVER_OUT}
+    return (me in had and me not in now, [way_words(n) for n in NEVER_OUT if _keys_of(merged, n) != _keys_of(here, n)],
+            sorted(way_words(n) for n in moved.values()) if late(here, there)[1] else [])
 
 
 def new_ways(now, before):
-    """Who opens the store by the list `now` and did not by the one `before`, in words; after a rekey, which gives everyone another
-    key, by name."""
-    n, b = [storemod.list_ways((x or b"").decode(errors="replace")) for x in (now, before)]
-    had = {x for way in b for x in way} if {storemod.is_pq(k) for _n, k in n} != {storemod.is_pq(k) for _n, k in b} else {k for _n, k in b}
-    return sorted({way_words(name) for name, k in n if k not in had and name not in had})
+    """Who opens the store by the list of the tree `now` and did not by the one of `before`, in words; after a rekey, which gives everyone
+    another key, by name."""
+    n, b = [storemod.list_ways(_text(x)) for x in (now, before)]
+    rekeyed = {storemod.is_pq(k) for _n, k in n} != {storemod.is_pq(k) for _n, k in b}
+    had = {name if rekeyed else k for name, k in b}
+    return sorted({way_words(name) for name, k in n if (name if rekeyed else k) not in had})
 
 
 def ways_summary(here, there):
@@ -346,10 +379,10 @@ def one_sided(merged, *sides):
     return out
 
 
-def left_out(merged, side):
-    """Whose key this side has and the merge does not: removed on the other one."""
-    ways = [storemod.list_ways((x.get(WAYS) or b"").decode(errors="replace")) for x in (merged, side)]
-    return sorted({n for n, k in ways[1] if k not in {x for _n, x in ways[0]}} - set(NEVER_OUT))
+def left_out(merged, *sides):
+    """Whom one of these sides lists and the merge does not, by name."""
+    now = {k for _n, k in storemod.list_ways(_text(merged))}
+    return sorted({n for x in sides for n, k in storemod.list_ways(_text(x)) if k not in now and n not in NEVER_OUT})
 
 
 def back_in(base, merged, here, there):
@@ -402,14 +435,15 @@ def base_of_late(base, here, there):
     return out
 
 
-def merge(base, here, there, keep=None, last=None):
+def merge(base, here, there, keep=None, ways=None):
     """({path: content} to hold from now on, paths taken from there, paths both changed).
-    The three arguments are {path: bytes}; a path that is missing is a file that is not there. `last`: see merge_ways.
+    The three arguments are {path: bytes}; a path that is missing is a file that is not there.
+    `ways`: the list of the store's keys as it is to be, as merge_ways gives it (folder_ways made it).
     `keep` ("here" or "there"): a file both changed is taken from that side, everything else is
     merged as always (a person's answer to "which counts?", for what both changed only)."""
     merged, theirs, both, sides = {}, [], [], {}
     if here.get(WAYS) and there.get(WAYS) and here[WAYS] != there[WAYS]:
-        merged[WAYS], sides, both = merge_ways(base, here, there, keep, last)
+        merged[WAYS], sides, both = ways or merge_ways(base, here, there, keep)
         theirs = [WAYS] if merged[WAYS] != here[WAYS] else []
     for path in sorted((set(base) | set(here) | set(there)) - set(merged)):
         b, h, t = base.get(path), here.get(path), there.get(path)

@@ -1112,27 +1112,22 @@ def _brought(fleet_dir, way, now, before):
                   "then" % ", ".join(came), "one-sided-kept")
 
 
-def _say_new(fleet_dir, now, before):
-    """Who can open the secret store with what came from the synced folder, and could not before: by the lists `now` and `before`."""
+def _say_who(fleet_dir, now, here, there=None):
+    """Whom the synced folder let into the secret store, and who is out of it, now that its list is the one of the tree `now`: `here` is
+    this copy as it was, `there` what it was merged with."""
     from . import merge
-    new = merge.new_ways(now, before)
-    if new and not remote_of(fleet_dir):        # (_brought says it)
-        util.warn("new here from the synced folder, and can open the secret store: %s. Remove who should not" % ", ".join(new), "controllers-changed")
+    new, out = merge.new_ways(now, here), merge.left_out(now, here, there or {})
+    stays = [w for w in merge.new_ways(there or {}, now) if w in map(merge.way_words, merge.NEVER_OUT)]
+    says = (["can open the secret store: %s. Remove who should not" % ", ".join(new)] if new and not remote_of(fleet_dir) else []) + (
+        ["this controller's stays, with another one there: %s" % ", ".join(stays)] if stays else []) + (
+        [_out_now(out)] if out else [])                 # (beside a control node _brought says who is new)
+    if says:
+        util.warn("new through the synced folder: %s" % ". ".join(says), "controllers-changed")
 
 
-def _say_left(folder, merged, here, there):
-    """Who is not in the merged list of the store's keys, though nobody removed them: named, and they ask to join in the folder, so that a
-    person can let them in again. Returns their names."""
-    from . import merge
-    left = merge.not_taken(merged, here, there)
-    names = {n for n, _k in storemod.list_ways(merged.get(merge.WAYS, b"").decode(errors="replace"))} | set(merge.NEVER_OUT)
-    for name, public in left:
-        if name not in names and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,27}", name) and not os.path.exists(os.path.join(folder, REQUESTS, name + ".json")):
-            _ask(folder, name, public, name)
-    if left:
-        util.warn("left out, since the controller that added it did not know who was removed: %s. Add again what is still needed"
-                  % ", ".join(sorted({merge.way_words(n) for n, _k in left})), "controllers-changed")
-    return [n for n, _k in left]
+def _out_now(names):
+    return "out of it now: %s. Who should be in asks again there (%s) and is accepted here%s" % (", ".join(names), util.do(
+        "Sync now, Ask to join", "kiwi-server control join NETWORK --dir FOLDER"), util.do("", ", or: kiwi-server secrets add, then control push"))
 
 
 def _there_tree(fleet_dir, got, key):
@@ -1212,8 +1207,7 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
     a file changed on both sides. With no last sync to go by, or with a copy from before it (`back`), what
     only one side has may be new or removed on the other: it stays, and is named. So also after a sync that was
     cut off here (UNFINISHED): this copy may hold what came then, and the record does not say so.
-    `folder`: the synced folder it is. Who can open the store by the list of a side that did not know who was removed is left out
-    (merge.merge_ways), named, and asks to join there."""
+    `folder`: the synced folder it is. What its list of keys may change is said in one place (merge.list_rules)."""
     from . import merge
     cut = os.path.isfile(os.path.join(fleet_dir, way + UNFINISHED))
     kept = merge.load_base(fleet_dir, key, _base(way))
@@ -1227,22 +1221,37 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
         # computer saved there since): it opens with this computer's key of before, kept until then
         old = st.key_before() if st is not None else None
         if not old:
-            raise KiwiError("this controller's key does not open %s: %s" % (other, util.do(
+            raise _not_accepted(folder) if folder else KiwiError("this controller's key does not open %s: %s" % (other, util.do(
                 "Join as controller…",
                 "with --identity FILE (the recovery key) the two become one, with push --force this controller's replaces it")))
         there = _there_tree(fleet_dir, got, old)
     here = _tree(fleet_dir, fleet_name, key)
     if there == here:       # the same content, only encrypted anew there: nothing to merge
         return []
-    last = (base or {}).get(merge.WAYS, b"") if folder else None
+    ways = merge.folder_ways(here, there, (base or {}).get(merge.WAYS, b"")) if folder else None
     late, alone = merge.late(here, there), back or base is None        # (alone: nothing says what was removed)
-    # what was answered then is who can open the store (_from_folder), and no more: an older save that was put back names the files
+    # only the folder's side did not know who was removed (an older save that was put back is known): the secrets that were changed here
+    # stay. When each side has a removal of its own, nothing says whose secrets are the newer ones: the answer does, and the files are named
     unaware = bool(folder) and late[1] and blobs_digest(got) not in _folder_known(fleet_dir)
-    if unaware and keep == "there":
+    if unaware and not late[0]:
         base = merge.base_of_late(kept or {}, here, there)
     elif back and base is not None:
         base = merge.from_before(base, there)
-    merged, theirs, both = merge.merge(base or {}, here, there, keep=keep, last=last)
+    merged, theirs, both = merge.merge(base or {}, here, there, keep=keep, ways=ways)
+    if folder:
+        out, keys, who = merge.list_rules(merged, here, there, storemod.public_of(key))
+        if out:
+            raise _shuts_out(folder)
+        if keys and keep == "here":
+            merged, theirs, both = merge.merge(base or {}, here, there, keep=keep, ways=merge.own_ways(merged, here, there))
+        if (unaware or who) and not keep:
+            raise util.NamedError("changed-both-sides", "changed on both sides since the last sync: %s. The folder was saved by a controller that "
+                                  "does not know who was removed here, or by one that was removed%s. Which counts for that? kiwi-server control push "
+                                  "--keep here puts this controller's network data there, --keep there takes the folder's changes into it, "
+                                  "without who joined only there" % (", ".join(["who can open the secret store"] + both),
+                                                                     "; it takes out %s" % ", ".join(who) if who else ""))
+        both = [x for x in keys if x not in both and not keep] + both
+        alone = alone or bool(keys)
     signs = storemod.folder_keys(merged.get(merge.FOLDER_KEYS), merged.get(merge.WAYS, b"").decode(errors="replace"), apart=all(late))
     if signs:                   # (somebody left the list on one of the two)
         merged[merge.FOLDER_KEYS] = signs
@@ -1251,7 +1260,6 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
                               "kiwi-server control push --keep here keeps this controller's, --keep there %s; everything "
                               "else is merged either way" % ("another value on each side" if alone else
                                                              "changed on both sides since the last sync", ", ".join(both), other))
-    said = _say_left(folder, merged, here, there) if folder and any(late) else []
     _unfinished(fleet_dir, way)
     with st.alone():
         # the merged list of keys first, then the store, encrypted for it: also when only the list changed, and in a store
@@ -1276,10 +1284,10 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
     if alone:
         sides = ["Only %s: %s. " % (where, ", ".join(what)) for where, what in (
             ("here", merge.one_sided(merged, there)), ("there", merge.one_sided(merged, here))) if what]
-        out = [n for n in merge.left_out(merged, there) if n not in said]
+        out = merge.left_out(merged, there) if not folder else []
         if out:
-            sides.append("Removed there again: %s. " % ", ".join(out))
-        ours = [p for p in there if unaware and p.startswith("secrets/") and p not in merge.ITS_OWN and here.get(p, there[p]) != there[p]
+            sides.append("Removed on one side, and out now: %s. " % ", ".join(out))
+        ours = [p for p in there if unaware and not late[0] and p.startswith("secrets/") and p not in merge.ITS_OWN and here.get(p, there[p]) != there[p]
                 and merged.get(p) == here[p]]
         if ours:
             sides.append("Another content there, and this controller's stays: %d file%s in the secret store. " % (len(ours), "s" * (len(ours) != 1)))
@@ -1290,6 +1298,8 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
                    else "this controller has no record of a last sync with %s" % other)
             util.warn("%s, so what only one side had is in both now. %s%sRemove again what was removed before" % (why, "".join(sides), left),
                       "one-sided-kept")
+        if folder:
+            _say_who(fleet_dir, merged, here, there)
         return theirs
     again = merge.back_in(base, merged, here, there)
     says = ([left + "Add again what is still needed"] if left else []) + (
@@ -1299,7 +1309,7 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
     if not left:
         _brought(fleet_dir, way, merged, here)
     if folder:
-        _say_new(fleet_dir, merged.get(merge.WAYS), here.get(merge.WAYS))
+        _say_who(fleet_dir, merged, here, there)
     return theirs
 
 
@@ -2073,6 +2083,11 @@ def _remember_folder(fleet_dir, folder):
     util.write_text(os.path.join(fleet_dir, FOLDER), os.path.abspath(folder) + "\n", 0o600)
 
 
+def _stays_so():
+    """The way on with a folder that never becomes complete: two controllers saved at the same moment, say."""
+    return "Where it stays so: %s" % util.do("Sync now puts this controller's data there", "kiwi-server control push --force puts this controller's data there")
+
+
 def _in_folder(folder):
     """(its manifest, {name: bytes}, their revision) of the folder, read once; ({}, {}, "") when it holds no network data. KiwiError
     when its files do not match its manifest: still syncing, or changed by hand."""
@@ -2083,12 +2098,12 @@ def _in_folder(folder):
         manifest = json.loads(util.read_text(path))
         files = dict(manifest["files"])
     except (ValueError, KeyError, TypeError):
-        raise KiwiError("%s is not readable: is the folder still syncing?" % path)
+        raise util.NamedError("folder-not-complete", "%s is not readable: is the folder still syncing? %s" % (path, _stays_so()))
     got = _folder_files(folder)
     for name in list(files) + list(got):
         if name not in got or files.get(name) != hashlib.sha256(got[name]).hexdigest():
-            raise KiwiError("the folder %s is not complete yet (%s differs from its list): wait until it has "
-                            "finished syncing, then try again" % (folder, name))
+            raise util.NamedError("folder-not-complete", "the folder %s is not complete yet (%s differs from its list): wait until it has "
+                                  "finished syncing, then try again. %s" % (folder, name, _stays_so()))
     return manifest, got, blobs_digest(got)
 
 
@@ -2171,6 +2186,18 @@ def _signed_by_all(keys, manifest):
     return bool(keys) and len(_signed_with(keys, manifest)) == len(keys)
 
 
+def _shuts_out(folder):
+    return util.NamedError("removed-here", "the network data in %s leaves out this controller, and nothing was taken: %s" % (folder, util.do(
+        "Sync now puts this controller's there", "kiwi-server control push --force puts this controller's there")))
+
+
+def _not_accepted(folder):
+    return util.NamedError("join-not-accepted", "this computer's controller key does not open the network data in %s: it is not accepted yet (on a "
+                           "controller: %s), or it was removed: %s" % (folder, util.do("Controllers, Accept", "kiwi-server control accept"), util.do(
+                               "Ask to join", "kiwi-server control join NETWORK --dir FOLDER asks again, --identity FILE opens it with "
+                               "the recovery key, control push --force puts this controller's there")))
+
+
 def _not_signed(folder):
     return util.NamedError("folder-not-signed", "the network data in %s is not signed by this network, and nothing was taken: %s" % (folder, util.do(
         "Sync the controller that saved it last, then this one",
@@ -2195,16 +2222,16 @@ def _folder_now(fleet_dir, folder, force=False):
     elif not force:
         times = [os.stat(p).st_mtime for p in (os.path.join(folder, n) for n in ON_NODE) if os.path.isfile(p)]
         if times and abs(time.time() - max(times)) < SAVING_MOST:
-            raise KiwiError("the folder %s is not complete yet (%s is missing): another controller is saving there, or it is still "
-                            "syncing. Try again later" % (folder, MANIFEST))
+            raise util.NamedError("folder-not-complete", "the folder %s is not complete yet (%s is missing): another controller is saving there, "
+                                  "or it is still syncing. Try again later" % (folder, MANIFEST))
     return manifest, got, there
 
 
 def _from_folder(fleet_dir, st, folder, key=None, keep=None, force=False):
     """({name: bytes}, revision, the revisions before it, whether it may be taken as it is) of the folder, once this controller knows that a
     controller of the network saved them: it knows this revision, or a key of here signed the manifest. One that not every key here signed
-    was saved by a controller that does not know yet who was removed: a person says which side counts (`keep`; with "here" no file comes back),
-    it is merged and not taken as it is, and the revisions before it are not believed. `force`: this controller's data goes there,
+    was saved by a controller that does not know yet who was removed: it is merged after a person's word (_reconcile; with `keep` "here" no
+    file comes back) and not taken as it is, and the revisions before it are not believed. `force`: this controller's data goes there,
     whatever it holds."""
     manifest, got, there = _folder_now(fleet_dir, folder, force)
     if not there:
@@ -2221,11 +2248,6 @@ def _from_folder(fleet_dir, st, folder, key=None, keep=None, force=False):
         right = _signed_with(keys, manifest)
         if not right and not force and not _signs(copy, manifest, manifest.get("copy")):
             raise _not_signed(folder)
-        if not keep and not force:
-            raise util.NamedError("changed-both-sides", "changed on both sides since the last sync: who can open the secret store. The "
-                                  "folder was saved by a controller that does not know it yet, or by one that was removed. Which counts for "
-                                  "that? kiwi-server control push --keep here puts this controller's network data there, --keep there takes "
-                                  "the folder's into it, without who joined only there")
         if keep == "here" or not right and force:
             return {}, there, [], False
     return got, there, [], False
@@ -2327,18 +2349,28 @@ def _pull_dir(fleet_dir, fleet_name, folder, force=False, key=None, keep=None):
     if not key:
         raise KiwiError("this computer has no controller key for the network in its keyring: %s" % util.do(
             "Join as controller…, with the synced folder", "--identity FILE, or join first (kiwi-server control join <network> --dir %s)" % folder))
-    listed = util.read_bytes(st.recipients) if os.path.isfile(st.recipients) else b""
+    from . import merge
+    now, was = {merge.WAYS: got["secrets.recipients"]}, {merge.WAYS: util.read_bytes(st.recipients) if had and os.path.isfile(st.recipients) else b""}
+    if had:
+        out, keys, _who = merge.list_rules(now, was, {}, storemod.public_of(key))
+        if out:
+            try:
+                merge.store_tree(got["secrets.age"], key)
+            except KiwiError:
+                raise _not_accepted(folder)         # (it was removed: the store is not encrypted for it either)
+            raise _shuts_out(folder)
+        if keys and not force:
+            return push_dir(fleet_dir, fleet_name, folder, keep=keep, key=key)          # (it asks)
     try:
         if not had:
-            from . import merge
             _first(fleet_dir, folder, manifest, merge.store_tree(got["secrets.age"], key), key, force)
         n = _take(fleet_dir, fleet_name, st, got, key, FOLDER_STAMP)
     except util.NamedError:
         raise
     except KiwiError:
-        raise util.NamedError("join-not-accepted", "this computer's controller key does not open the network data in %s: it is not "
-                              "accepted yet (on a controller: %s), or it was removed" % (folder, util.do("Controllers, Accept", "kiwi-server control accept")))
-    _say_new(fleet_dir, got["secrets.recipients"], listed)
+        raise _not_accepted(folder)
+    if had:
+        _say_who(fleet_dir, now, was)
     _note_folder(fleet_dir, _with(_folder_known(fleet_dir), there))
     _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), there, FOLDER_STAMP, before)
     _remember_folder(fleet_dir, folder)
@@ -2351,6 +2383,8 @@ def _first(fleet_dir, folder, manifest, tree, key, force):
     A computer that did not ask to join here proves it with the recovery key, as for a network backup."""
     if not _signed_by_all(_keys_in(tree)[0], manifest):
         raise _not_signed(folder)
+    if storemod.public_of(key) not in {k for _n, k in storemod.Store(fleet_dir).ways()}:
+        raise _not_accepted(folder)
     if not (force or folder_of(fleet_dir) == folder or _signs(storemod.copy_key_from(key), manifest, manifest.get("copy"))):
         raise util.NamedError("folder-not-signed", "this computer cannot check who saved the network data in %s, and nothing was taken: %s" % (
             folder, util.do("Join as controller…, with the synced folder", "--identity FILE with the network's recovery key checks it, "
@@ -2386,20 +2420,40 @@ def request_join(fleet_dir, folder, name, key_file=None):
     elif not storemod.keyring_put(st.store_id(), secret):
         raise KiwiError("no keyring took the controller key (secret-tool): name a file for it with --identity FILE, "
                         "on a disk that is encrypted")
-    _ask(folder, name, public, socket.gethostname())
+    _ask(folder, name, public)
     _remember_folder(fleet_dir, folder)
     return public
 
 
-def _ask(folder, name, public, host):
-    """The request to join of the computer `host` as controller `name` (requests)."""
+def ask_again(fleet_dir, folder, name=None, key=None):
+    """A controller that has the network, and whose key does not open the folder's data (any more), or one whose first request waits or was
+    denied: it asks with the key it has, under the name it had. Returns (name, public key, whether it had not asked yet). Nobody else
+    asks for a computer."""
+    folder, st = os.path.abspath(os.path.expanduser(folder)), storemod.Store(fleet_dir)
+    key = key or storemod.keyring_key(st.store_id())
+    if not key:
+        raise KiwiError("this computer has no controller key for the network in its keyring")
+    public = storemod.public_of(key)
+    waits = next((r["name"] for r in requests(folder) if r["key"] == public), None)
+    if waits:
+        return waits, public, False
+    name = name or next((n for n, k in st.ways() if k == public), None) or socket.gethostname().split(".")[0].lower()
+    if any(n == name for n, _k in storemod.list_ways(util.read_text(os.path.join(folder, "secrets.recipients")))):
+        raise KiwiError("a controller called %s can open this network already: choose another name (--name)" % name)
+    _ask(folder, name, public)
+    return name, public, True
+
+
+def _ask(folder, name, public):
+    """This computer's request to join as controller `name` (requests)."""
     os.makedirs(os.path.join(folder, REQUESTS), exist_ok=True)
     util.write_text(os.path.join(folder, REQUESTS, name + ".json"), json.dumps(
-        {"name": name, "key": public, "host": host, "time": int(time.time())}) + "\n", 0o644)
+        {"name": name, "key": public, "host": socket.gethostname(), "time": int(time.time())}) + "\n", 0o644)
 
 
 def requests(folder):
-    """The computers that ask to join: [{"name", "key", "host", "time"}]."""
+    """The computers that ask to join: [{"name", "key", "fingerprint", "host", "time"}]. A person compares the key's fingerprint with
+    the one on that computer: whoever can write to the folder can write one."""
     d = os.path.join(os.path.abspath(os.path.expanduser(folder)), REQUESTS)
     out = []
     for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
@@ -2411,14 +2465,15 @@ def requests(folder):
             continue
         if (isinstance(r, dict) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,27}", str(r.get("name") or ""))
                 and r["name"] + ".json" == f and storemod.is_public(r.get("key"))):
-            out.append({"name": r["name"], "key": r["key"], "host": str(r.get("host") or "?")[:60],
-                        "time": int(r.get("time") or 0)})
+            out.append({"name": r["name"], "key": r["key"], "fingerprint": storemod.fingerprint(r["key"]),
+                        "host": re.sub(r"[^\w .-]", "?", str(r.get("host") or "?"))[:60],
+                        "time": r["time"] if isinstance(r.get("time"), int) else 0})
     return out
 
 
-def answer(fleet_dir, fleet_name, folder, name, accept):
+def answer(fleet_dir, fleet_name, folder, name, accept, fingerprint=None):
     """Accept (the computer's key becomes one of the store's, and the folder gets the fleet
-    encrypted for it too) or deny a request. Needs the open store to accept."""
+    encrypted for it too) or deny a request. Needs the open store to accept, and the `fingerprint` of the key that a person was shown."""
     folder = os.path.abspath(os.path.expanduser(folder))
     req = next((r for r in requests(folder) if r["name"] == name), None)
     if not req:
@@ -2427,6 +2482,9 @@ def answer(fleet_dir, fleet_name, folder, name, accept):
     if not accept:
         os.remove(path)
         return
+    if req["fingerprint"] != fingerprint:
+        raise KiwiError("the request of %s has another key now, with the fingerprint %s: nothing was accepted. Compare it on that computer again"
+                        % (name, req["fingerprint"]))
     st = _plain_store(fleet_dir)
     if not st.is_open():
         raise util.NamedError("store-locked", "the secret store is closed: %s" % util.do("Open it first", "kiwi-server secrets open first"))

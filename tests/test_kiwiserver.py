@@ -22277,7 +22277,8 @@ class TestControllers(StoreBase):
         self.assertEqual(sorted(yaml.safe_load(util.read_text(self.laptop))["clients"]), ["new-phone", "sold-phone"])
         self.assertEqual(util.read_text(fresh), "new")
         self.assertIn("the control node's network data is from before this controller's last sync (restored from a backup, say)", out)
-        self.assertIn("Only here: the device new-phone, 1 file in the secret store. Only there: the device sold-phone. Removed there again: lost-tablet.", out)
+        self.assertIn("Only here: the device new-phone, 1 file in the secret store. Only there: the device sold-phone. Removed on one side, and out now: "
+                      "lost-tablet.", out)
         self.assertEqual(n.reload_if_pushed(), None)
         self.assertNotIn("lost-tablet", [x for x, _k in n.controllers()])       # (its removal is known here)
         self.assertEqual(util.read_text(os.path.join(n.fleet_dir, "secrets", "made-since")), "new")
@@ -22680,7 +22681,15 @@ class TestFolderSync(StoreBase):
         self.assertEqual([r["name"] for r in json.loads(out)["requests"]], ["laptop"])
         rc, out, err = self.run_cli("control", "accept", self.f.path, "nobody")
         self.assertIn("nobody called nobody", err)
-        rc, out, err = self.run_cli("control", "accept", self.f.path, "laptop")
+        # only the key whose fingerprint a person was shown
+        shown = json.loads(self.run_cli("control", "requests", self.f.path, "--porcelain")[1])["requests"][0]["fingerprint"]
+        self.assertIn(shown, self.run_cli("control", "requests", self.f.path)[1])
+        self.assertIn(shown, self.laptop_does("join", "--dir", self.folder, "--name", "laptop", "--porcelain")[1])
+        for more in ((), ("--fingerprint", "AAAA-BBBB-CCCC-DDDD")):
+            rc, out, err = self.run_cli("control", "accept", self.f.path, "laptop", *more)
+            self.assertEqual((rc, shown in err), (1, True), err)
+            self.assertNotIn("laptop", dict(store.Store.for_fleet(self.f.path).ways()))
+        rc, out, err = self.run_cli("control", "accept", self.f.path, "laptop", "--fingerprint", shown)
         self.assertEqual(rc, 0, err)
         self.assertEqual(os.listdir(os.path.join(self.folder, "requests")), [])
         self.assertIn("laptop", [n for n, _k in store.Store.for_fleet(self.f.path).ways()])
@@ -22716,10 +22725,15 @@ class TestFolderSync(StoreBase):
         self.assertNotIn("stranger", [n for n, _k in store.Store.for_fleet(self.f.path).ways()])
         self.assertEqual(controlsync.requests(self.folder), [])
 
+    def accept(self, name):
+        """As a person who compared the fingerprint."""
+        shown = next(r["fingerprint"] for r in controlsync.requests(self.folder) if r["name"] == name)
+        return self.run_cli("control", "accept", self.f.path, name, "--fingerprint", shown)
+
     def both_joined(self):
         self.assertEqual(self.run_cli("control", "push", self.f.path, "--dir", self.folder)[0], 0)
         self.assertEqual(self.laptop_does("join", "--dir", self.folder, "--name", "laptop")[0], 0)
-        self.assertEqual(self.run_cli("control", "accept", self.f.path, "laptop")[0], 0)
+        self.assertEqual(self.accept("laptop")[0], 0)
         rc, out = self.laptop_does("join", "--dir", self.folder, "--name", "laptop")
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.run_cli("control", "pull", self.f.path)[0], 0)

@@ -28,7 +28,7 @@ list of keys included. With a control node nothing changes: it knows each contro
 |---|---|
 | is that of this controller's last sync | nothing is new there |
 | is signed with every key here | taken or merged |
-| is signed with some of the keys here: saved by a controller that does not know yet who left, or by the one who left | a person says which side counts, as for any setting both sides changed. *This one's*: the folder gets this controller's data, and the other controller brings its changes with its next sync. *The other one's*: the two are merged. `pull --force` does the same |
+| is signed with some of the keys here: saved by a controller that does not know yet who left, or by the one who left | a person says which side counts, as for any setting both sides changed. *This one's*: the folder gets this controller's data, and the other controller brings its changes with its next sync. *The other one's*: the two are merged, by the rules below. `pull --force` does the same |
 | is an older save that this controller took, saved or found there signed (`control/folder-revisions`) | merged as an older copy that was put back |
 | has none of these signatures | refused, nothing is taken. **Sync** the controller that saved it last, or `control push --force` puts this one's there. What was there does not become one of the folder's revisions |
 
@@ -36,14 +36,8 @@ list of keys included. With a control node nothing changes: it knows each contro
   key here signed the manifest. Without that the data is merged, and what only one side has is kept and named. A controller
   keeps the list with its last sync, so its next save carries the history on. A revision in that list does not count as one
   that this controller knows.
-- **Who can open the store.** The folder does not know the controllers, as a control node does. A sync names everyone it
-  brings. Who is only in the list of a side that did not know of a removal is left out on both sides and named. This controller puts
-  a request to join into the folder for each of them, so **Accept** lets them in again. A controller that somebody accepted here since the
-  last sync stays.
-- **When the other one's counts** although it did not know who was removed, its changes come in. This side's recovery
-  key and network password stay, and so does every secret that was changed here, so also what was rotated because of the removal.
 - **The first time.** A computer that joins has nothing to check with. It takes what its key opens when every key in
-  that same store signed it.
+  that same store signed it and its list has this key.
 - **The recovery key.** The manifest has a second signature, with the key that signs network backups. The recovery key gives
   that key, so a new computer with nothing but the recovery key checks the folder as it checks a network backup. A computer
   that has neither asked to join nor the recovery key needs `--force`.
@@ -55,6 +49,31 @@ list of keys included. With a control node nothing changes: it knows each contro
 - **A removed controller** is out once the removal is saved. Take away its access to the folder too: with it, it can still
   delete files there, and a controller that knows of the removal asks about what it saves there.
 
+## The rules for the list of keys
+
+The folder does not know the controllers, as a control node does. So these hold for every list that comes through it. They are
+asked of the finished list, right before it is taken, in one place (`merge.list_rules`):
+
+1. A controller never takes a list without its own key. Not with an answer, and not with `--force`.
+2. Only a side that knew of every removal can change who is in. Each removal makes a signing key, so a side that lacks one of the
+   other's keys did not know of one. Its list does not count. It keeps only whom it accepted since its last sync.
+3. When each side has a removal that the other one does not know, a person says yes to whom the other side takes out, by
+   name. Nobody comes in that way.
+4. Another recovery key or network password needs a person's yes, once on each controller. `--keep here` keeps this one's.
+5. Only a computer itself asks to join, with its own key. A person accepts the key whose fingerprint that computer shows.
+
+Whoever is new or out through a sync is named. When the other side counts although it did not know who was removed, its changes
+come in, and every secret that was changed here stays, so also what was rotated because of the removal. When each side has a
+removal that the other one does not know, nothing says whose secrets are the newer ones: the question names the files that
+differ, and the answer counts for them too.
+
+**The way back.** A controller that is out and should not be asks again: **Ask to join** in Kiwi Server, or `kiwi-server control
+join NETWORK --dir FOLDER` in the copy it has. After **Accept** on another controller, its next sync brings what it changed
+meanwhile. By hand: `kiwi-server secrets add NETWORK NAME KEY` on a controller that is in, then `control push`. A copy that is
+beyond repair is replaced by a new one: `control pull --dir FOLDER --identity FILE` into an empty folder, with the recovery key.
+
+`tests/test_folder_rules.py` plays random orders of saves, answers and absences and checks these rules after every step.
+
 ## A power cut
 
 The new key is made between the list of keys and the store, under the note that a change is under way (`secrets.changing`):
@@ -62,7 +81,7 @@ after a cut the next opening finishes both. While a controller saves into the fo
 revisions before, and its next sync saves again. The other controllers wait while the folder has files and no manifest. After
 an hour without a change they take the save for one that was cut off, and put their own there. Files that do not fit the
 manifest are refused: the folder is still syncing. Where it stays like that, after two saves at the same moment say, `control push
---force` takes the folder for an empty one.
+--force` takes the folder for an empty one (in Kiwi Server: **Sync now**, then **This controller's**).
 
 ## Why not a signature by each controller
 

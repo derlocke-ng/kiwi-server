@@ -297,9 +297,9 @@ class TestNames(unittest.TestCase):
                 what(*args)
             return util.said(err.getvalue()).names
         one, two = ({merge.WAYS: ("# desktop (x)\nage1aaa\n" + more).encode()} for more in ("", "# laptop (x)\nage1bbb\n"))
-        self.assertEqual(said(controlsync._say_new, self.tmp, two[merge.WAYS], one[merge.WAYS]), ("controllers-changed",))
-        self.assertEqual(said(controlsync._say_left, self.tmp, one, one, two), ("controllers-changed",))
-        self.assertEqual([r["name"] for r in controlsync.requests(self.tmp)], [])          # (age1bbb is no key)
+        self.assertEqual(said(controlsync._say_who, self.tmp, two, one), ("controllers-changed",))
+        self.assertEqual(said(controlsync._say_who, self.tmp, one, one, two), ("controllers-changed",))
+        self.assertEqual(said(controlsync._say_who, self.tmp, one, one, one), ())
 
     def test_restored_controllers(self):
         """A network backup opened on a computer: whose keys open its store again is said, by name."""
@@ -344,6 +344,20 @@ class TestNames(unittest.TestCase):
                 mock.patch.object(store.Store, "store_id", lambda self: "id"), \
                 mock.patch.object(merge, "store_tree", mock.Mock(side_effect=KiwiError("age: no identity matched"))):
             self.assertEqual(self.raised(controlsync._pull_dir, self.tmp, "fleet.yaml", folder), "join-not-accepted")
+
+    def test_folder_not_complete(self):
+        util.write_text(os.path.join(self.tmp, controlsync.MANIFEST), '{"files": {"fleet.yaml.age": "x"}}')
+        self.assertEqual(self.raised(controlsync.folder_state, self.tmp), "folder-not-complete")
+        util.write_text(os.path.join(self.tmp, controlsync.MANIFEST), "{")
+        self.assertEqual(self.raised(controlsync.folder_state, self.tmp), "folder-not-complete")
+
+    def test_removed_here(self):
+        """The finished list of keys leaves out the controller that is about to take it."""
+        here, there = {merge.WAYS: b"# desktop (x)\nage1aaa\n", "secrets/a": b""}, {merge.WAYS: b"# laptop (x)\nage1bbb\n"}
+        with mock.patch.object(controlsync, "_there_tree", lambda *a: there), mock.patch.object(controlsync, "_tree", lambda *a: here), \
+                mock.patch.object(merge, "load_base", lambda *a: here), mock.patch.object(store, "public_of", lambda k: "age1aaa"):
+            self.assertEqual(self.raised(controlsync._reconcile, self.tmp, "fleet.yaml", mock.MagicMock(), {}, "k", "the folder's network data",
+                                         folder=self.tmp), "removed-here")
 
     def test_folder_not_signed(self):
         folder, tree = os.path.join(self.tmp, "shared"), {merge.FOLDER_KEYS: store.folder_keys(None, "", first=True)}

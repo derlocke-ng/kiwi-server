@@ -544,17 +544,25 @@ next:
 
 1. Apply the second master. Its VPN server makes keys of its own at the first
    start; the first master's keys are taken off it.
-2. Give every machine, desktop and device a place on its VPN, with the VPN address it has:
+2. Apply the first master: now it knows the second one's key, for the link between the two.
+3. Give every machine, desktop and device a place on its VPN, with the VPN address it has:
    `kiwi-server masters ~/kiwi/fleet.yaml crumble-b --places`. A machine gets a key of its
    own for the second master; a phone keeps its one key. In the apps: *Give addresses* on
    the second master's *Overview*, once it is applied.
-3. Apply the nodes. Their `mesh` app connects them to both masters. A node with `vpn-client`
+4. Apply the nodes. Their `mesh` app connects them to both masters. A node with `vpn-client`
    reaches the first master only: see [Mesh app and VPN client](#mesh-app-and-vpn-client).
-4. Scan each phone's QR code again: its config names both masters.
+5. Scan each phone's QR code again: its config names both masters.
 
 A machine that gets no answer from one of the two masters for five minutes, while that master
 answers elsewhere, has the warning *NAME unreachable*, and Overview says so beside that master.
 Its VPN goes through the other one meanwhile. The cause is often the router at that machine.
+
+The two masters have a WireGuard link to each other. A machine or device that only one of them
+hears is reached through the other one as well, over that link and by the same VPN groups:
+nothing has to be set. The link uses UDP 51823 (`vpn-server.masters_port`), which has to be open at
+one of the two at least. When a provider's firewall has it closed at both, the masters have the
+warning *Master link down*; the VPN works as before, but a machine that reaches one master only
+is then unreachable for everyone who goes through the other one.
 
 The control node does the same with `POST /api/masters` (`{name, in_use: true}`, then `{name, places: true}`). Going back from a second
 master in use to a standby master is not built. This is to try out: it has not

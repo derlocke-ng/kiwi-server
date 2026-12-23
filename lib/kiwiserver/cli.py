@@ -586,6 +586,7 @@ class Renderer:
         with reachmod.own(host.name):       # a machine's own settings, resolved: its own reads
             rolesmod.resolve_settings(role, host, self.ms)
             master_range_settings(self.fleet, host)
+            mastersmod.link(self.fleet, host)
             # its own copy: resolved values can be a module's default or the fleet file's block itself,
             # and a render writes into them (access rules), which then leaked into every later machine
             host.module_settings = copy.deepcopy(dict(host.module_settings))
@@ -7703,7 +7704,11 @@ STATUS_TIMEOUT = 90
 def name_masters_away(fleet, measured, now, answers):
     """Of the masters in use a machine gets no answer from (facts' masters_away: addresses), in place: the ones that answer elsewhere
     (`answers`: a master's name -> whether it does) and have not answered it for facts.MASTER_AWAY, with their name and
-    the other master's. One that is down is said once, in its own row, not in every machine's."""
+    the other master's. One that is down is said once, in its own row, not in every machine's. The same of a master's
+    link to the other one (masters_link)."""
+    x = measured.pop("masters_link", None)
+    if x and now - x["at"] >= facts.MASTER_AWAY and len(fleet.masters()) > 1 and x["name"] in [m.name for m in fleet.masters()] and answers(x["name"]):
+        measured["masters_link"] = dict(x, named=True)
     if not measured.get("masters_away"):
         return
     names = {master_address(fleet, m): m.name for m in fleet.masters()}

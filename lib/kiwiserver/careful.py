@@ -382,8 +382,8 @@ def network_names(renderer):
 
 def names_through(renderer, fleet, host):
     """The network's sites that can be asked through this master (MESH_SCRIPT): with two masters in use, without the ones that
-    are at the other one's own address. The masters have no tunnel to each other, so those answer through the other one only,
-    and are asked there (kiwi2, 23 Dec 2026: each update named them as silent; backlog 363)."""
+    are at the other one's own address: those are asked there. Here they come over the link between the masters, which may be
+    down for a reason that is no fault of this apply (its port is closed; a new seed, until the other master has it too)."""
     from . import cli
     every, masters = network_names(renderer), fleet.masters()
     away = {cli.master_address(fleet, m) for m in masters if m.name != host.name} - {""}

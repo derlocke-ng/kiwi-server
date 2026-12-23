@@ -6490,6 +6490,17 @@ class TestSshPort(Base):
         self.assertEqual((now, len(scripts)), ("core@203.0.113.7", 1))   # not proven: 22 stays
         self.assertIn("sshd -t", scripts[0][1])
 
+    def test_back_to_22_closes_the_other_port_only_from_22_itself(self):
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"fig": {"target": "debian"}}})
+        h = f.hosts["fig"]
+        for state, calls in ((b"", 1), (b"both\n", 1), (b"alone\n", 2)):
+            scripts = []
+            with mock.patch.object(remote, "run", lambda tgt, script, **kw: scripts.append(script) or state), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(sshport.ensure(h, "core@10.8.0.5"), "core@10.8.0.5")
+            self.assertEqual(len(scripts), calls, state)
+        self.assertIn("port=22\n", scripts[1])
+
     def test_a_forwarded_port_in_front_of_22_is_kept(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"fig": {"target": "debian"}}})
         h = f.hosts["fig"]

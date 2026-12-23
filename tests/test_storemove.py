@@ -622,6 +622,12 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
         super().setUp()
         from kiwiserver import web
         self.needs_pq()
+        # two machines, two memories: the control node's open store lies in another folder than the controller's
+        home, node = store.Store._home_runtime, os.path.realpath(self.tmp)
+        patch = mock.patch.object(store.Store, "_home_runtime",
+                                  lambda st: home(st) + ("-node" if os.path.realpath(st.dir) == node else ""))
+        patch.start()
+        self.addCleanup(patch.stop)
         self.recovery = self.init()                         # "desktop": the computer, its key in the keyring
         self.control().set_password(PW)
         st = store.Store.for_fleet(self.f.path)

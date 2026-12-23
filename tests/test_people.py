@@ -88,7 +88,8 @@ echo "done"
             if isinstance(self.accounts, KiwiError):
                 raise self.accounts
             return self.accounts.encode()
-        r = subprocess.run(["bash", "-c", script.replace("/home/*", os.path.join(self.tmp, tgt, "home/*")).replace("/var" + self.tmp, "/none")],
+        assert script.startswith("sudo bash -c "), script[:60]
+        r = subprocess.run(["bash", "-c", script[5:].replace("/home/*", os.path.join(self.tmp, tgt, "home/*")).replace("/var" + self.tmp, "/none")],
                            input=data, capture_output=True, timeout=60)
         assert r.returncode == 0, r.stderr
         return r.stdout
@@ -272,6 +273,54 @@ class TestPeople(unittest.TestCase):
         n.accounts = answer(person(BEN, "ben"))
         n.settle(erased="anna")
         self.assertNotIn(ANNA, json.dumps({k: v for k, v in n.kept.items() if k != "ended"}))
+
+    def test_the_command_disables_and_every_app_hears_it(self):
+        """`accounts NETWORK disable|enable|member admins NAME off`, through the command itself."""
+        import contextlib
+        import io
+        from unittest import mock
+        import yaml
+        from kiwiserver import cli, fleetstate, remote
+        n, client = self.net, {"accounts_client": "x-mango", "accounts_issuer": "https://id.mango.home/x", "accounts_secret": "made-up"}
+        path = os.path.join(n.tmp, "fleet.yaml")
+        with open(path, "w") as f:
+            yaml.safe_dump({"defaults": {"admin": {"user": "core", "ssh_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ made@up"]}, "domain": "home"},
+                            "hosts": {"mango": {"role": "node", "network": {"dhcp": False, "address": "192.168.1.30/24", "gateway": "192.168.1.1"},
+                                                "node": {"modules": ["reverse-proxy", "accounts", "git"], "vpn": False, "git": client}}}}, f)
+        said = []
+
+        def run(tgt, script, data=None, timeout=None, **_kw):
+            if data is None and script.endswith('" people'):
+                return n.accounts.encode()
+            if data is None:
+                said.append(script.rsplit('"$S" ', 1)[-1])
+                return b"done\n"
+            return n.run(tgt, script, data, timeout)
+
+        def kiwi(*args):
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(remote, "run", run), mock.patch.object(remote, "reach", lambda h, o=None: h.name), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(cli.main(["accounts", path] + list(args)), 0, err.getvalue())
+            return out.getvalue(), err.getvalue()
+        n.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben", admin=True))
+        kiwi("disable", "anna", "--later")                          # the control page answers first, and asks the apps by itself
+        self.assertEqual((n.users("mango", "git")[ANNA], said), ("on", ["disable anna"]))
+        self.assertIn("anna", fleetstate.read(n.tmp)["people"]["ended"])
+        kiwi("disable", "anna")
+        self.assertEqual(n.users("mango", "git"), {ANNA: "off", BEN: "on"})
+        n.off.add("mango")
+        n.accounts = answer(person(ANNA, "anna"), person(BEN, "ben", admin=True))
+        self.assertIn("mango did not answer", kiwi("enable", "anna")[1])
+        n.off.clear()
+        self.assertEqual(json.loads(kiwi("access")[0])["waiting"], [])
+        self.assertEqual(n.users("mango", "git"), {ANNA: "on", BEN: "on"})
+        n.put("mango", "git", {BEN: "admin"})
+        n.accounts = answer(person(BEN, "ben"))
+        kiwi("member", "admins", "ben", "off")
+        self.assertEqual(n.users("mango", "git"), {BEN: "on"})
+        n.accounts = ""
+        self.assertIn("nobody's access is changed", kiwi("access")[1])
 
     def test_the_page_says_what_waits_what_is_open_and_offers_enable(self):
         from kiwiserver import ui

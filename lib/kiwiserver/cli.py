@@ -6686,10 +6686,10 @@ def cmd_accounts(args):
         raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "access")))
     out = remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip()
     if what in ACCOUNT_ACCESS:
+        from . import people as peoplemod
         off = rest[1:2] if what == "member" and rest[:1] == ["admins"] and rest[2:3] == ["off"] else \
             rest[2:] if what == "group" and rest[:2] == ["admins", "remove"] else []
         if off or what == "enable":
-            from . import people as peoplemod
             change_state(fleet, lambda s: peoplemod.ask(s.setdefault("people", {}), on=rest[:1] if what == "enable" else (), noadmin=off))
         if off or what in ("disable", "delete"):    # (their logins at the control page end with this, whatever the apps do)
             change_state(fleet, lambda s: peoplemod.over(s.setdefault("people", {}), off or rest[:1], time.time()))
@@ -6824,8 +6824,8 @@ def accounts_access(args, fleet, roles, acc, every=False, erased=None):
     from . import people as peoplemod
     hosts = [x for x in fleet.hosts.values() if x.role in roles and not x.validate(roles)]
     if getattr(args, "dry_run", False):
-        return peoplemod.status(load_state(fleet).get("people") or {}, peoplemod.apps(hosts))
-    got = peoplemod.settle(lambda f: change_state(fleet, f), lambda: load_state(fleet), hosts, acc, ssh=args.ssh, every=every,
+        return peoplemod.status(fleet_state(fleet).get("people") or {}, peoplemod.apps(hosts))
+    got = peoplemod.settle(lambda f: change_state(fleet, f), lambda: fleet_state(fleet), hosts, acc, ssh=args.ssh, every=every,
                            erased=erased)
     for line in peoplemod.words(got):
         util.warn(line)

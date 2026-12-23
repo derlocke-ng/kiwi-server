@@ -211,7 +211,7 @@ def ask_apps(found, want, ssh=None, run=None, reach=None):
 
     def one(h, names):
         try:
-            got = answers(run(reach(h, ssh), "set -- %s\n%s" % (" ".join(shlex.quote(a) for a in names), SCRIPT), data=lines,
+            got = answers(run(reach(h, ssh), "sudo bash -c %s kiwi-people %s" % (shlex.quote(SCRIPT), " ".join(shlex.quote(a) for a in names)), data=lines,
                               timeout=120 + 60 * len(names)).decode(errors="replace"))
         except KiwiError as e:
             got = {a: {"state": "waiting", "why": str(e).splitlines()[0][:200] if str(e) else "It does not answer", "open": {},
@@ -259,7 +259,7 @@ def settle(change, state, hosts, accounts, ssh=None, run=None, reach=None, now=N
     reads it; `erased`: the name of who was just erased. What there is to say, as status() gives it."""
     run_, reach_, now = run or remote.run, reach or remote.reach, now or time.time()
     found = apps(hosts)
-    cmd = ('S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1); sh "$S" people')
+    cmd = ('S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1); sudo sh "$S" people')
     try:
         answer = run_(reach_(accounts, ssh), cmd, timeout=150).decode(errors="replace").strip().splitlines()
         answer, unknown = answer[-1] if answer else "", ""

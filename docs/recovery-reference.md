@@ -327,9 +327,13 @@ page, or
 
 This is the case of new hardware, and maybe a new Internet connection.
 
-**Automatic.** Nothing at home runs any more. A rented master keeps running.
+**Automatic.** Nothing at home runs any more. Rented machines keep running.
 Backups and network backups kept on machines in that home are gone with them;
 the ones kept elsewhere are not.
+
+A machine counts as rented when its `vps` names a provider or a server. A master does without that,
+unless it stands at home (`at_home`). Two rented machines count as one place, unless they are at two
+providers or you gave each a site of its own (`network.site`).
 
 **What you do.** Go in this order:
 

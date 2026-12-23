@@ -156,7 +156,7 @@ def _named(word):
 
 
 def _site(h, roles):
-    """Where a machine stands: "hoster" for a master at a hoster, else where it reports from, or its network.site."""
+    """Where a machine stands: "hoster" for a rented one, else where it reports from, or its network.site."""
     return recovery._place(h, roles)
 
 
@@ -290,11 +290,11 @@ def gather(fleet, roles, ms, now=None, hosts=None):
         r = hosts.get(h.name)
         u = h.updates()
         unlock = h.cfg.get("unlock") or {}
-        provider = (h.cfg.get("vps") or {}).get("provider")
+        provider = h.provider()
         machines.append({
             "name": h.name, "hostname": h.hostname, "kind": kind(h), "standby_of": h.standby_of or "",
             "role": h.role, "system": h.target, "site": _site(h, roles),
-            "provider": providers.get(provider).name if provider in providers.PROVIDERS else "",
+            "provider": providers.get(provider).name if provider in providers.PROVIDERS else provider,
             "disk": _disk(h), "data_disks": _data_disks(h),
             "rings": len(unlock.get("rings") or []), "opens": str(unlock.get("opens") or "by-itself"),
             "leash": bool(unlock.get("leash")),
@@ -415,12 +415,13 @@ def gather(fleet, roles, ms, now=None, hosts=None):
 
     # who else takes part: the hosters, the exit, the resolver, the offsite places, Let's Encrypt, messages
     processors = []
-    for h in masters + [x for x in fleet.hosts.values() if x.standby_of]:
+    first = masters + [x for x in fleet.hosts.values() if x.standby_of]
+    for h in first + [x for x in fleet.hosts.values() if x not in first]:       # (a rented node: its hoster only)
         m = by_name[h.name]
         if m["site"] == "hoster":
             processors.append({"kind": "hoster", "name": m["provider"], "machine": h.name})
         r = hosts.get(h.name)
-        if r is None or h.standby_of:
+        if r is None or h.standby_of or h not in masters:
             continue
         vc = _set(r, "vpn-client")
         if "vpn-client" in r.modules:

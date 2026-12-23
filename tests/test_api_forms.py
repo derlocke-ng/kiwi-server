@@ -58,6 +58,11 @@ class TestApiForms(WebBase):
             time.sleep(0.05)
         self.assertFalse(self.c.locked())
 
+    def closed_again(self):
+        """The store closed after it was open once: whose the controllers are is known then (without that: no role)."""
+        self.log_in()
+        self.c.lock_store()
+
     def last_audit(self):
         line = self.c.audit_tail(1)[0]
         return line["user"], line["what"]
@@ -228,6 +233,7 @@ class TestApiForms(WebBase):
     # ---- Controllers: the control page's password ----------------------------------------------------------------
     def test_the_control_page_password_as_the_form_changes_it(self):
         everything = self.caught()
+        self.closed_again()
         st, out, _h = self.call("POST", "/api/control/password", {"old": self.PW, "new": NEW_PW})
         self.assertEqual((st, out), (409, {"error": "the secret store is closed: log in"}))
         self.log_in()
@@ -271,6 +277,7 @@ class TestApiForms(WebBase):
         key = os.path.join(self.tmp, "id_ed25519")
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "anna@laptop", "-f", key], check=True)
         public = util.read_text(key + ".pub").strip()
+        self.closed_again()
         self.assertEqual(self.call("POST", "/api/sshca/sign", {"public_key": public})[:2], (409, {"error": "the secret store is closed: log in"}))
         self.log_in()
         # every network has its SSH CA from its first run: nothing creates one here

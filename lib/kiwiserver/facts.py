@@ -298,6 +298,12 @@ if [ -f /etc/kiwi-server/stack.env ]; then
             awk -v now="$(date +%s)" 'NF==2{t++; if ($2>0 && now-$2<=180) r++} END{print "peers=" t+0, r+0}'
     fi
 fi
+# A CPU stuck in the kernel (its watchdog's soft lockup, a stall RCU sees): said again and again while it lasts, at least
+# every minute. Once is no fault: a virtual machine that was paused says so when it goes on. How long ago the last one
+# was and how many, when they are half a minute apart, from the last ten minutes
+kv kernel_stuck "$(dmesg 2>/dev/null | awk -F'[][]' -v now="$(cut -d. -f1 /proc/uptime)" '
+    /soft lockup - CPU#|self-detected stall on CPU|detected stalls on CPUs/ { t = $2 + 0; if (now - t < 600) { if (!n++) first = t; last = t } }
+    END { if (n > 1 && last - first >= 30) { ago = int(now - last); print (ago > 0 ? ago : 0), n } }')"
 # Packets cut into pieces: a tunnel's MTU is larger than its path carries. The kernel counts
 # the pieces it made and the packets it put together again (IPv4), here and inside the VPN's
 # containers; what the count grew by since the last look is kept in /run with its time.
@@ -331,6 +337,7 @@ BACKUP_LATE = 36 * 3600      # a nightly backup that missed a night
 BACKUP_BAD = 3 * 86400       # three nights missed: as Overview says it (one judge for every place: the research of 13 Dec 2026,
                              # Overview said bad after 3 days and the machine after 7)
 CLOCK_MARGIN = 600                 # seconds a set-back clock is still named after the time has caught up
+STUCK_SHOWN = 600                   # seconds after the kernel's last word of a stuck CPU for which it is named
 FRAGMENT_SHOWN = 3600              # seconds for which packets cut into pieces are named
 BACKUP_FULL_SOON = 30              # days of free space left on a backup node before it is a problem
 CERTIFICATE_LATE = 21 * 86400    # renewal starts at 30 days: this many left and it has been failing
@@ -692,6 +699,7 @@ def parse(data, local_now=None):
         # the clock was set back (when, by how many seconds); packets were cut into pieces (when, how many)
         "clock_back": _pair(raw.get("clock_back"), "by", local_now if local_now is not None else time.time()),
         "fragmented": _pair(raw.get("fragmented"), "count", local_now if local_now is not None else time.time()),
+        "kernel_stuck": _pair(raw.get("kernel_stuck"), "count", local_now if local_now is not None else time.time()),
         "skew": remote_now - int(local_now if local_now is not None else time.time()) if remote_now else 0,
         "reboot": raw.get("reboot") == "yes",
         "reboot_age": int(raw["reboot_age"]) if str(raw.get("reboot_age") or "").isdigit() else None,
@@ -830,6 +838,7 @@ HINTS = {
     "image-kept": "See its log. Go back: previous version. Keep: if it needs time.",
     "image-moved": "Restart now to roll back, else at the next reboot.",
     "crash-loop": "Its log says why it stops: a setting, a full disk or its data.",
+    "kernel-stuck": "Reboot it. If it does not come back, switch it off and on. Its kernel log (dmesg) names the fault.",
     "disk-full": "Remove what is not needed there, or give the machine a bigger disk.",
     "backup-store-full": "Prune removes old backups; or give the backup server more space.",
     "memory": "Fewer apps on it, or more memory.",
@@ -899,6 +908,7 @@ ACTIONS = {
     "restart-held": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "restart-held-backup": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "reboot-waits": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
+    "kernel-stuck": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "locked": [_UNLOCK, _RINGS, _BREAKS],
     "boot-key": [_BREAKS],
     "rebuilt": [_UNLOCK, _RINGS, _BREAKS],
@@ -953,6 +963,7 @@ WORDS = {
     "image-moved": ("{who} rolls back", "At its next restart"),
     "secureboot-ca": ("Secure Boot certificate", "Microsoft's 2023 certificate is missing"),
     "crash-loop": ("Crash loop", ""),
+    "kernel-stuck": ("Kernel stuck", ""),
     "disk-full": ("Disk almost full", ""),
     "backup-store-full": ("Backup space low", ""),
     "memory": ("Memory low", ""),
@@ -1152,6 +1163,10 @@ def assess(f, quiet=(), now=None):
                              % (lasts_s(back["by"]), util.at(back["at"]),
                                 util.at(back["at"] + back["by"])), "clock-back",
                              "The VPN may refuse it until %s" % util.at(back["at"] + back["by"])))
+    stuck = f.get("kernel_stuck")
+    if stuck and now - stuck["at"] < STUCK_SHOWN:
+        problems.append(bad("a CPU is stuck in the kernel (last at %s): parts of the machine stand still until it is rebooted" % util.at(stuck["at"]),
+                            "kernel-stuck", "Last at %s" % util.at(stuck["at"])))
     frag = f.get("fragmented")
     if frag and now - frag["at"] < FRAGMENT_SHOWN:
         last = util.at(frag["at"])

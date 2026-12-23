@@ -466,6 +466,44 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(backup, "_openssl", lambda *a: b"noise, no gzip"):     # (once in 256: past openssl's check)
             self.assertEqual(self.raised(backup.restore, b"Salted__x", "not it", "/nonexistent"), "passphrase-wrong")
 
+    def test_not_an_admin(self):
+        """The network's data asked for by a controller whose person is no admin."""
+        api = types.SimpleNamespace(call=lambda method, path, body=None: (403, {"error": "role", "needs": "admin"}))
+        with mock.patch.object(controlsync, "api_for", lambda d, key=None: (api, "key")):
+            self.assertEqual(self.raised(controlsync._pull_api, self.tmp, "fleet.yaml"), "not-an-admin")
+
+    def test_not_itself(self):
+        """Admin here of a shared controller, asked by that controller."""
+        node = types.SimpleNamespace(SHARED="*", controllers=lambda: [("lime", "age1lime")], controller_persons=lambda: {"lime": "*"})
+        self.assertEqual(self.raised(controlmod.Control.set_admin_here, node, "lime", True, "lime", asked_by="lime"), "not-itself")
+
+    def test_recovery_not_sent(self):
+        """The control node's answer to a new recovery key is missing, or the settings are not encrypted for it yet."""
+        key, both = store.keygen(False)[0], (400, {"error": "keep both recovery keys: the new one is in place", "both": True})
+        for call in (mock.Mock(side_effect=KiwiError("no answer")), mock.Mock(return_value=both)):
+            with mock.patch.object(controlsync, "api_for", lambda *a, _call=call: (types.SimpleNamespace(call=_call), "k")):
+                self.assertEqual(self.raised(controlsync.recovery_api, self.tmp, "fleet.yaml", "pw", key), "recovery-not-sent")
+        with mock.patch.object(controlsync, "api_for", lambda *a: (types.SimpleNamespace(call=lambda *a: (400, {"error": "wrong"})), "k")):
+            self.assertEqual(self.raised(controlsync.recovery_api, self.tmp, "fleet.yaml", "pw", key), None)
+
+    def test_first_person(self):
+        """A controller that would be no admin itself once roles count: the first person, and Controller roles on."""
+        whose = {"controllers": {}}
+        node = types.SimpleNamespace(
+            SHARED="*", NOBODY="-", _no_ones=set(), _ids={}, lock=contextlib.nullcontext(), controllers=lambda: [("lime", "age1lime"), ("pixel", "age1pixel")],
+            has_accounts=lambda: True, roles_on=lambda whose=None: False, _roles_known=lambda: None, _whose=lambda: whose,
+            controller_persons=lambda whose=None: {}, account_role={"anna": "admin", "olga": "operator"}.get,
+            _key_sums=lambda: {"lime": "1", "pixel": "2"}, _follow_now=lambda: None, _person_said=lambda *a: None, person_of=lambda user: "")
+        node._stays_admin = types.MethodType(controlmod.Control._stays_admin, node)
+        for controller, person in (("pixel", "olga"), ("pixel", "anna"), ("pixel", "*")):
+            self.assertEqual(self.raised(controlmod.Control.set_person, node, controller, person, "lime", True), "first-person")
+        self.assertEqual(self.raised(controlmod.Control.set_roles, node, True, "lime", True), "first-person")
+        put = []
+        node._whose_put, node.audit = put.append, lambda *a, **kw: None
+        self.assertEqual(self.raised(controlmod.Control.set_person, node, "lime", "anna", "lime", True), None)     # (its own: nobody's to say)
+        controlmod.Control.set_person(node, "lime", "anna", "admin")            # the page's login: taken
+        self.assertEqual(len(put), 1)
+
     def test_no_such_machine(self):
         doc = formmod.Doc.parse(FLEET)
         self.assertEqual(self.raised(doc.block, "nope"), "no-such-machine")

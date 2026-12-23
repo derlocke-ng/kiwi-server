@@ -641,7 +641,8 @@ class TestAnotherRelease(Two):
 class TestEveryFile(unittest.TestCase):
     """Everything in the control node's folder (control/) goes to the spare but what spare.STAYS names. Whoever adds a file
     decides, and writes it down: here, or there with the reason."""
-    GOES = {"revisions", "audit.jsonl", "password.json", "scim.json", "controller-kinds.json", "controller-persons.json", "media-keys.json", "moved.json",
+    GOES = {"answers.age",        # what signs the answers to the desktops: they know no other
+            "revisions", "audit.jsonl", "password.json", "scim.json", "controller-kinds.json", "controller-persons.json", "media-keys.json", "moved.json",
             "phone-codes.json", "rotation-steps.json", "agents-seen.json", "waiting.json", "acks.json", "join-group.json", "first-admin.json",
             "watch.json", "ca.pem", "kiwi-phones.json", "moves.json", "restored.json", "salt",
              "pieces", "offboard.json", "roles.json", "keys-change",
@@ -697,7 +698,7 @@ class TestItWaits(Two):
     def test_no_timer_starts_anything_before_it_is_confirmed(self):
         self.assertEqual(sorted(set(self.round(self.c, "quince may be the control node"))), ["refresh_status", "tell"])
         did = self.round(self.c, "")        # the same round once it is sure: they all run
-        self.assertTrue({"rotation_tick", "offboarding", "admins_tick", "copy_tick", "sweep_soon", "refresh_status"} <= set(did), did)
+        self.assertTrue({"rotation_tick", "offboarding", "roles_tick", "copy_tick", "sweep_soon", "refresh_status"} <= set(did), did)
 
 
 class TestAnOffboarding(Two):

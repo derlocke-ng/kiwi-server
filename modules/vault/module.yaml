@@ -4,7 +4,7 @@ module:
   name: vault
   title: Passwords (Vaultwarden)
   summary: "Passwords on all your devices"
-  version: 1.2.3
+  version: 1.3.0
   description: "Vaultwarden — the Bitwarden-compatible password manager, behind the reverse proxy"
   category: security
   node_types: [node]
@@ -24,10 +24,13 @@ firewall:
 templates:
   compose: docker-compose.yml.j2
   ca_start: ca-start.sh.j2
+  people: people.sh.j2
 
 outputs:
   # the network's accounts sign people in here (kiwi-server accounts connect): Vaultwarden trusts the network's CA for it
   ca_start: { path: "{{ container_prefix }}-vault-kiwi/kiwi-start.sh", mode: 0755, when: accounts_client }
+  # ends a person's access here (kiwi-server accounts)
+  people: { path: "kiwi/people/vault.sh", mode: 0700, when: accounts_client }
 
 derived:
   # Vaultwarden takes ADMIN_TOKEN as the token itself or as an Argon2 hash of it ($argon2…)

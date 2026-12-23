@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import desktop_keys  # noqa: E402
 from test_api_link import KIWI, PW, WITH_MASTER  # noqa: E402
 from test_kiwiserver import Base, StoreBase, _have_web, have, serve_app, write  # noqa: E402
-from kiwiserver import answers, auditchain, cli, clientagent, config, control as controlmod, machineagent, onion, roles as rolesmod, rotate, store as storemod, ui, util  # noqa: E402
+from kiwiserver import answers, auditchain, cli, clientagent, config, control as controlmod, controlsync, machineagent, onion, roles as rolesmod, rotate, store as storemod, ui, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 NAME = "desk"
@@ -135,7 +135,8 @@ class TestDesktop(StoreBase):
         os.makedirs(self.dir)
         self.start()
         with mock.patch("kiwiserver.setup.free_mesh", lambda *a, **k: "10.141.0.0/16"):
-            data = urllib.parse.urlencode(dict(WITH_MASTER, password=PW, again=PW, code=self.c.setup_code())).encode()
+            kind = {"store_keys": "classic"} if "classic" in self._testMethodName else {}
+            data = urllib.parse.urlencode(dict(WITH_MASTER, password=PW, again=PW, code=self.c.setup_code(), **kind)).encode()
             opener = urllib.request.build_opener(type("Stay", (urllib.request.HTTPRedirectHandler,), {"redirect_request": lambda *_a, **_k: None}))
             with contextlib.suppress(urllib.error.HTTPError):
                 opener.open(self.url + "/setup", data).close()
@@ -173,10 +174,11 @@ class TestDesktop(StoreBase):
     def power_cut(self):
         """The control node's power goes: what it had in memory is gone, the open secret store and the reports with it."""
         link = self.c.store.link
-        shutil.rmtree(os.path.realpath(link))
+        shutil.rmtree(os.path.dirname(os.path.realpath(link)))      # (the store and what is open beside it)
         os.remove(link)
         self.start()
         self.assertTrue(self.c.locked())
+        self.assertEqual(self.c.answers.held(), {})
         self.assertTrue(self.c.login(PW))
 
     def fleet_now(self):
@@ -578,14 +580,14 @@ class TestDesktop(StoreBase):
         self.assertNotIn("not signed", logged, when)
 
     def opens_answers(self, identity):
-        try:
-            return sorted(json.loads(storemod.decrypt_file(identity, self.c.answers.file)))
-        except KiwiError:
-            return None
+        """What this key opens of the pairs' files, this node's own and the store's."""
+        got = [self.c.answers._read(identity, path) for path in (self.c.answers.own, self.c.answers.file)]
+        self.assertEqual(got[0], got[1])
+        return sorted(got[0]["keys"]) if got[0] else None
 
     def starts_again(self, *passwords):
         """The control node's power goes and comes back: the passwords that open it then."""
-        shutil.rmtree(os.path.realpath(self.c.store.link))
+        shutil.rmtree(os.path.dirname(os.path.realpath(self.c.store.link)))
         os.remove(self.c.store.link)
         self.start()
         return [p for p in passwords if self.c.login(p)]
@@ -606,7 +608,8 @@ class TestDesktop(StoreBase):
         self.assertIsNone(self.opens_answers(secret))                                           # ... and not this
         now = [clientagent.held_sum(answers.public(self.fleet_now()))]
         self.assertEqual(self.opens_answers(self.c._password_key(PW)), now)
-        self.assertNotIn(b"PRIVATE", util.read_bytes(self.c.answers.file) + util.read_bytes(self.fleet_now().resolve_path("secrets/pins.json")))
+        self.assertNotIn(b"PRIVATE", util.read_bytes(self.c.answers.file) + util.read_bytes(self.c.answers.own)
+                         + util.read_bytes(self.fleet_now().resolve_path("secrets/pins.json")))
 
     def test_the_pair_is_never_written_in_the_clear(self):
         """The store's list of keys is empty (a file cut short): nothing is written, not a file everybody can read."""
@@ -697,7 +700,6 @@ class TestDesktop(StoreBase):
                 self.assertTrue(self.c.login(new))
                 self.works()
                 self.assertEqual(answers.public(self.fleet_now()), public)
-                self.assertFalse(os.path.exists(self.c.answers.aside))
                 self.assertEqual(self.starts_again(new), [new])
                 self.works(" (and after a restart)")
 
@@ -710,11 +712,147 @@ class TestDesktop(StoreBase):
         self.works()
         self.assertEqual(self.opens_answers(new), sorted(self.c.answers.held()))
 
-    @unittest.skipUnless(storemod.pq_possible(), "age 1.3 or later is not here")
-    def test_the_store_moved_to_hybrid_keys(self):
+    def test_a_new_password_never_encrypts_the_pair_for_a_controller(self):
+        """Between the control node's old key and its new one the store had none for it, and the file was for everybody."""
         self.minute()
-        if self.c.store.pq():
-            self.skipTest("this store has hybrid keys already")
+        _secret, laptop = storemod.keygen(self.c.store.pq())
+        self.c.store.add("laptop", laptop)
+        told, encrypt, old, listed = [], storemod.encrypt_to, self.c._password_key(PW), []
+        set_ways = storemod.Store._set_ways
+
+        def report(store, ways, *a):                # (a desktop's report after every change of the store's keys)
+            got = set_ways(store, ways, *a)
+            listed.append([n for n, _k in ways])
+            self.c.answers.ready(self.fleet_now())
+            return got
+        with mock.patch.object(storemod, "encrypt_to", lambda to, data: (told.append(list(to)) if b"PRIVATE" in data else None) or encrypt(to, data)), \
+                mock.patch.object(storemod.Store, "_set_ways", report), mock.patch.object(self.c, "arm_auto"):
+            self.c.change_password(PW, "another long password")
+        self.assertTrue(told and listed)
+        self.assertEqual([to for to in told if laptop in to], [])
+        self.assertEqual([names for names in listed if "control" not in names], [])
+        self.assertIsNotNone(self.opens_answers(self.c._password_key("another long password")))
+        self.assertIsNone(self.opens_answers(old))
+        self.works()
+
+    def pushed(self, name, change):
+        """A controller's push, by the control node's own API: `change(its store, its fleet)` before it."""
+        secret, public = storemod.keygen(self.c.store.pq())
+        self.c.store.add(name, public)
+        self.c._saved = {n: "" for n in self.c._saved}      # (encrypted anew, for this one too)
+        self.c.save_fleet()
+        self.c.store.sync()
+        away = os.path.join(self.tmp, name)
+        os.makedirs(os.path.join(away, "control"))
+        for f in controlsync.ON_NODE:
+            if os.path.isfile(os.path.join(self.dir, f)):
+                shutil.copy(os.path.join(self.dir, f), os.path.join(away, f))
+        base = controlsync.node_digest(self.dir)
+        with mock.patch.dict(os.environ, KIWI_STORE_RAM=os.path.join(self.tmp, "ram-" + name)):
+            there = controlmod.Control(os.path.join(away, "fleet.yaml"), run_dir=os.path.join(self.tmp, "run-" + name))
+            there._open(secret)
+            self.assertEqual(there.answers.held(), {})
+            change(there)
+            there.save_fleet()
+            there.store.sync()
+            files = {f: util.read_bytes(os.path.join(away, f)) for f in controlsync.ON_NODE if os.path.isfile(os.path.join(away, f))}
+            there._close()
+        self.assertTrue(self.c.replace(base, files, name))
+
+    def test_a_controller_cannot_put_its_own_pair_in_place(self):
+        """It has the public keys of who can open the file, and writes the store: it made a pair of its own, encrypted it for the
+        control node and noted it as the one of now, and could sign for every desktop."""
+        self.minute()
+        public = answers.public(self.fleet_now())
+        pem, half = answers.pair()
+        mine = clientagent.held_sum(half)
+
+        def change(there):
+            fleet = config.Fleet.load(there.fleet_path)
+            ways = dict(there.store.ways())
+            data = {"keys": {mine: pem}, "now": "%s %s" % (fleet.seed_id(), half), "for": ""}
+            util.write_bytes(there.answers.file, storemod.encrypt_to([ways["control"], ways["recovery"]], json.dumps(data).encode()), 0o600)
+            fleet.change_pins(lambda pins: pins.update({answers.PIN: data["now"], answers.OLD % (NAME, mine): mine}))
+        self.pushed("laptop", change)
+        for when in ("", " (and after a restart)"):
+            self.assertNotIn(mine, self.c.answers.held(), when)
+            self.assertEqual(answers.public(self.fleet_now()), public, when)
+            self.works(when)
+            self.assertEqual(self.desk.read("agent/answers.pub"), public, when)
+            self.power_cut()
+        self.assertEqual(self.opens_answers(self.c._password_key(PW)), [clientagent.held_sum(public)])
+        self.assertIn("another key for the answers to desktops: not taken", util.read_text(os.path.join(self.c.dir, "audit.jsonl")))
+
+    def test_a_profile_with_another_pair_is_not_signed(self):
+        """The push came between the look at the pairs and the profile."""
+        self.minute()
+        key = next(iter(self.c.answers.held()))
+        body = self.c._client_profile(NAME)[0]
+        self.assertTrue(self.c._signed_for(key, "profile", NAME, body)[0])
+        other = body.replace(answers.public(self.fleet_now()).encode(), answers.pair()[1].encode())
+        self.assertNotEqual(other, body)
+        self.assertEqual(self.c._signed_for(key, "profile", NAME, other), (None, "its profile cannot be given out now"))
+
+    def test_the_pair_is_not_lost_with_one_of_its_files(self):
+        self.minute()
+        public = answers.public(self.fleet_now())
+        for gone in ("own", "store"):
+            for how in ("missing", "broken"):
+                with self.subTest("%s: %s" % (gone, how)):
+                    path = {"own": self.c.answers.own, "store": self.c.answers.file}[gone]
+                    if how == "missing":
+                        os.remove(path)
+                    else:
+                        util.write_bytes(path, b"age-encryption.org/v1\nnot this\n", 0o600)
+                    self.c.store.sync()
+                    self.power_cut()
+                    self.works()
+                    self.assertEqual(answers.public(self.fleet_now()), public)
+                    self.assertEqual(self.opens_answers(self.c._password_key(PW)), [clientagent.held_sum(public)])
+                    os.remove(self.c.answers.own)               # (both are whole again: either one is enough)
+                    self.power_cut()
+                    self.works()
+
+    def test_a_file_that_did_not_open_is_tried_again(self):
+        """age failed at one login (no memory, say): a new pair is made, and the next login brings the one the desktop knows."""
+        self.minute()
+        public = answers.public(self.fleet_now())
+        with mock.patch.object(answers.Answers, "_read", staticmethod(lambda *_a: None)):
+            self.power_cut()
+            self.c._client_keys()
+        now = answers.public(self.fleet_now())
+        self.assertNotEqual(now, public)
+        self.minute()
+        self.assertNotEqual(self.desk.answer(), "200")          # (it checks the answers with a key that is not here)
+        self.power_cut()
+        self.works()
+        self.assertEqual(self.desk.read("agent/answers.pub"), now)
+        self.assertEqual(self.c.answers._before(), [])
+        self.c._client_keys()
+        self.assertEqual(list(self.c.answers.held()), [clientagent.held_sum(now)])
+
+    def test_a_network_backup_from_before_a_new_seed(self):
+        """The store is the one from before, the desktop has the pair of after: this node's own file has both."""
+        self.minute()
+        self.c.save_fleet()
+        self.c.store.sync()
+        kept = {f: util.read_bytes(os.path.join(self.dir, f)) for f in controlsync.ON_NODE if os.path.isfile(os.path.join(self.dir, f))}
+        self.rotate()
+        self.minute()
+        after = self.desk.read("agent/answers.pub")
+        self.assertEqual(after, answers.public(self.fleet_now()))
+        shutil.rmtree(os.path.dirname(os.path.realpath(self.c.store.link)))
+        os.remove(self.c.store.link)
+        for f, data in kept.items():
+            util.write_bytes(os.path.join(self.dir, f), data, 0o600)
+        self.start()
+        self.assertTrue(self.c.login(PW))
+        self.works()
+
+    @unittest.skipUnless(storemod.pq_possible(), "age 1.3 or later is not here")
+    def test_a_classic_store_moved_to_hybrid_keys(self):
+        self.minute()
+        self.assertFalse(self.c.store.pq())
         public = answers.public(self.fleet_now())
         with mock.patch.object(storemod.Store, "move_pq", side_effect=KiwiError("no")), self.assertRaises(KiwiError):
             self.c.keys_move(PW, typed=self.c.keys_move_key()[-8:])

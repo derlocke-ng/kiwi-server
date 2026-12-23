@@ -8847,7 +8847,7 @@ class TestCompletion(unittest.TestCase):
 
     def test_rotate_offers_its_kinds(self):
         self.assertEqual(self.complete("kiwi-server", "rotate", "fleet.yaml", ""),
-                         ["ssh", "seed", "ring", "ca", "wireguard", "vpn-key", "luks"])
+                         ["ssh", "seed", "machine-key", "ring", "ca", "wireguard", "vpn-key", "luks"])
 
 
 class TestMovePlan(Base):
@@ -17250,7 +17250,7 @@ class TestControl(StoreBase):
         self.assertIsNone(c.login(self.PW, "1.1.1.1"))           # the old one opens nothing
         self.assertTrue(c.login("another long password", "1.1.1.2"))
         self.assertFalse(c.locked())
-        self.assertEqual(c.rotation(), {"pending": [], "last": None, "seed_pending": [], "seed_last": None, "seed_desktops": [],
+        self.assertEqual(c.rotation(), {"pending": [], "last": None, "seed_pending": [], "seed_last": None, "machine_pending": [], "machine_last": None, "seed_desktops": [],
                                         "seed_left": [], "seed_off": [], "rings": [], "ca": None, "wireguard": []})
         write(os.path.join(self.tmp, "secrets", "rotation.json"),
               json.dumps({"ssh": {"done": ["a"]}, "seed": {"done": []}, "last": {"seed": "2026-11-13T10:00:00"}}))
@@ -17259,7 +17259,7 @@ class TestControl(StoreBase):
             self.assertEqual(rot.pop("seed_left"), [])           # (while one is under way, seed_pending is the list)
             self.assertEqual(rot.pop("seed_off"), [])
             self.assertEqual(rot, {"pending": ["b"], "last": None, "seed_pending": ["a", "b"],
-                                            "seed_last": "2026-11-13T10:00:00", "seed_desktops": [], "rings": [], "ca": None, "wireguard": []})
+                                            "seed_last": "2026-11-13T10:00:00", "machine_pending": [], "machine_last": None, "seed_desktops": [], "rings": [], "ca": None, "wireguard": []})
         self.assertEqual(c.argv("rotate-seed", ["b"])[-7:], ["rotate", self.f.path, "seed", "--asked", config.Fleet.load(self.f.path).seed_id(), "--waive", "b"])
         self.assertEqual(c.argv("rotate", ["b"])[-5:], ["rotate", self.f.path, "ssh", "--waive", "b"])   # the page's Leave out
         self.assertEqual(c.argv("rotate-ring", [], module="house")[-4:], ["rotate", self.f.path, "ring", "house"])
@@ -17750,7 +17750,7 @@ class TestControl(StoreBase):
         self.assertEqual(sorted(n for n in os.listdir(folder) if not os.path.islink(os.path.join(folder, n))),
                          [".kiwi-state.json", "control", "federation.yaml.age", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         self.assertEqual(json.loads(util.read_text(os.path.join(folder, ".kiwi-state.json"))), {"applied": {"a": 1700000000}})
-        self.assertEqual(sorted(os.listdir(c.dir)), ["audit.jsonl", "data-shape", "restored.json", "salt"])
+        self.assertEqual(sorted(os.listdir(c.dir)), ["audit.jsonl", "controller-persons.json", "data-shape", "restored.json", "salt"])
         # nothing of it reaches the machines until a person publishes it (recovery audit, 9 Dec 2026)
         self.assertIsNotNone(c.restored())
         made = []
@@ -18784,6 +18784,7 @@ class WebBase(StoreBase):
         fake = [sys.executable, "-c", "import sys; print('ran', *sys.argv[1:])"]
         self.c = controlmod.Control(self.f.path, kiwi_cmd=fake, run_dir=os.path.join(self.tmp, "ram"))
         self.c.set_password(self.PW)
+        self.c._whose_copy()                                     # (as each time its store opens: nobody was asked yet)
         store.Store.for_fleet(self.f.path).lock()                # as on a node that just started
         self.server, port = serve_app(self, web.make_app(self.c), port=self.PORT, log_level="error")
         self.url = "http://127.0.0.1:%d" % port
@@ -19090,9 +19091,9 @@ class TestWeb(WebBase):
         self.assertEqual((out["devices"], out["groups"], out["default_group"]), (["annas-phone", "laptop"], ["devices", "guests"], "devices"))
         self.assertEqual(out["rows"], [
             {"name": "annas-phone", "address": "10.8.3.2", "group": "devices", "master": "sorbet", "site": "hoster", "split": True,
-             "places": [], "internet": "", "own_key": True},
+             "places": [], "internet": "", "own_key": True, "tunnel_choice": None},
             {"name": "laptop", "address": "10.8.4.7", "group": "guests", "master": "sorbet", "site": "hoster", "split": False,
-             "places": [], "internet": "", "own_key": False}])
+             "places": [], "internet": "", "own_key": False, "tunnel_choice": None}])
         # the Machines table, as the page shows it: the masters, each site's machines with its desktops under them
         out = said["/api/machine-table"][1]
         self.assertEqual((out["all"], out["shown"], out["filtered"], out["q"]), (5, 5, False, ""))
@@ -19654,24 +19655,25 @@ class TestWeb(WebBase):
         client = {"client": "control-page-a", "secret": "s", "issuer": "https://id.a.kiwi/oauth2/openid/control-page-a"}
         got = {}
 
-        def finish(conf, cl, secret, code, verifier, back, ca, group):
-            got.update(code=code, back=back, group=group)
-            return "anna"
+        def signed_in(conf, cl, secret, code, verifier, back, ca):
+            got.update(code=code, back=back)
+            return "anna", {"admins", "games"}
         with mock.patch.object(self.c, "admin_client", lambda: client), \
                 mock.patch.object(self.c, "admin_back", lambda: "https://control.a.kiwi/login/back"), \
                 mock.patch.object(self.c, "play_conf", lambda issuer: {"authorization_endpoint": "https://id.a.kiwi/ui/oauth2"}), \
-                mock.patch.object(playmod, "verifier_of", lambda *a: "v"), mock.patch.object(playmod, "finish", finish):
+                mock.patch.object(playmod, "verifier_of", lambda *a: "v"), mock.patch.object(playmod, "signed_in", signed_in):
             mine, self.cookie = self.cookie, None
             self.assertIn('href="/login/account">Log in with account', self.ask("/login")[1])
             code, where = self.ask("/login/account")[:2]
             self.assertEqual(code, 303)
             self.assertTrue(where.startswith("https://id.a.kiwi/ui/oauth2?"))
             self.assertEqual(self.ask("/login/back?code=c&state=x")[:2], (303, "/"))
-            self.assertEqual(got, {"code": "c", "back": "https://control.a.kiwi/login/back", "group": "admins"})
+            self.assertEqual(got, {"code": "c", "back": "https://control.a.kiwi/login/back"})
             self.assertTrue(self.cookie and self.cookie != mine)               # (a session of anna's)
+            self.assertEqual(self.c.role_of("account:anna"), "admin")          # (by her groups, as the sign-in said them)
         self.assertEqual(self.c.audit_tail(1)[0]["user"], "account:anna")
         with mock.patch.object(self.c, "locked", lambda: True):
-            self.assertIsNone(self.c.login_person("anna"))         # (a closed store opens with the password only)
+            self.assertIsNone(self.c.login_person("anna", groups=["admins"]))         # (a closed store opens with the password only)
 
     def test_a_controller_gets_every_place_as_the_page_draws_it_and_runs_its_buttons(self):
         """Kiwi, 12 Dec 2026 (the owner: "it's nothing like the webui at all"): a place route asked with Accept:
@@ -20268,7 +20270,7 @@ class TestWeb(WebBase):
                 mock.patch.object(self.c, "controllers", lambda: list(ways)), \
                 mock.patch.object(self.c, "remove", lambda name, user="admin": removed.append((name, user)) or ways.remove(
                     next(w for w in ways if w[0] == name))):
-            rot = {"pending": ["fig"], "last": 1765000000, "seed_pending": [], "seed_last": None, "seed_desktops": [],
+            rot = {"pending": ["fig"], "last": 1765000000, "seed_pending": [], "seed_last": None, "machine_pending": [], "machine_last": None, "seed_desktops": [],
                    "seed_left": ["fig immich"], "seed_off": ["fig paperless (switched off)"],
                    "rings": [{"name": "infra", "pending": ["fig"], "under_way": True, "last": None}]}
             with mock.patch.object(self.c, "rotation", lambda: rot):
@@ -23074,6 +23076,14 @@ class TestRotate(Base):
         sh = self.stack_vars(f, "sh3")
         self.assertIn("KS_SEED_FROM='%s'" % f.seed_from(), sh)
         self.assertIn("KS_SEED_ID='%s'" % f.seed_id(), sh)
+        # a machine that was off through two rotations has the seed before the last one: both are named
+        first, second = f.seed_from(), f.seed_id()
+        self.rotate.seed_begin(f, self.ms)
+        f = config.Fleet.load(f.path)
+        self.assertIn("KS_SEED_FROM='%s %s'" % (first, second), self.stack_vars(f, "sh3"))         # while it is under way
+        self.rotate.seed(f, self.ms, lambda n: 0, say=lambda _x: None)
+        f = config.Fleet.load(f.path)
+        self.assertEqual(f.seed_from(), "%s %s" % (first, second))                                  # and after it
 
     def test_the_seed_command_tells_the_others_and_applies_each_machine(self):
         f = self.seed_fleet()
@@ -25218,8 +25228,8 @@ class TestFirstRunPage(StoreBase):
         # at rest: the encrypted files only, as after a first run
         rest = self.disk_of(folder)
         # (and the note that the restored network waits to be published: a time, nothing secret)
-        self.assertEqual(sorted(rest), ["control/audit.jsonl", "control/data-shape", "control/restored.json", "control/salt",
-                                        "fleet.yaml.age", "secrets.age", "secrets.recipients"])
+        self.assertEqual(sorted(rest), ["control/audit.jsonl", "control/controller-persons.json", "control/data-shape", "control/restored.json", "control/salt", "fleet.yaml.age",
+                                        "secrets.age", "secrets.recipients"])
         for name, blob in rest.items():
             for plain in (b"203.0.113.7", b"AGE-SECRET-KEY", recovery.lower().encode(), new.encode(), self.PW.encode()):
                 self.assertNotIn(plain, blob, name)
@@ -25916,9 +25926,10 @@ class TestFirstRunPage(StoreBase):
         # its first pieces: the whole role, and the agent put in place with its key
         self.assertEqual(whole(), [os.path.join(eng, "%s-%s.new" % (first["plain"], first["secret"]))])
         self.assertEqual(util.read_text(os.path.join(m, "agent-key")), key)
-        self.assertEqual(reported()["agent"], 9)       # (2: the whole role; 3: what a rotation waits for; 4: it binds its Tang
+        self.assertEqual(reported()["agent"], 10)      # (2: the whole role; 3: what a rotation waits for; 4: it binds its Tang
         #        servers; 5: it takes the network's names; 6: its neighbours at its site; 8: it says who logged in by SSH;
-        #        9: it reports to the control page's address before until a new one answers)
+        #        9: it reports to the control page's address before until a new one answers;
+        #        10: its WireGuard keys)
         self.assertGreaterEqual(reported()["agent"], pieces.WHOLE_AGENT)
         # and the network remembers what it has: an apply of that role script would have given it the same
         from kiwiserver import fleetstate
@@ -26443,7 +26454,9 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("Phoenix Desktop, keyboard de, /dev/nvme0n1, 192.168.1.40/24, Wi-Fi Home", mine)
         luks = self.c.desk_password("pentest-1")                               # its LUKS password: short, the same on
         self.assertRegex(luks, r"^[a-km-np-x2-9]{16}$")                        # every keyboard layout
-        self.assertIn(luks, mine)
+        self.assertNotIn(luks, mine)                                           # on Show only, and then in the audit log
+        self.assertIn('href="/desktops/pentest-1?show=luks"', mine)
+        self.assertIn(luks, self.ask("/desktops/pentest-1?show=luks", cookie=cookie)[1])
         status, where, _c = self.ask("/desktops/pentest-1/media", {"csrf": csrf}, cookie=cookie)
         self.assertEqual(status, 303)
         self.assertTrue(where.startswith("/jobs/"), where)

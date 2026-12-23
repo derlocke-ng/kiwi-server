@@ -259,7 +259,14 @@ ip link add wg-fed type wireguard
 # WireGuard routes its own packets before the mangle table could mark them: through the exit,
 # the partner learnt the exit's address and the link went one way (found with sorbet)
 wg set wg-fed private-key /etc/wireguard/wg-fed.key listen-port {{ federation_port }}{{ ' fwmark 65' if has_vpn_client else '' }}
+{% if phones_subnet %}
+# with its range's size, as on wg0: Pi-hole gives a name the address of the range a question came in on, and takes the
+# size from the interface where it finds the asked address first. With /32 here it gave both addresses of every name.
+# noprefixroute: the range itself is reached through wg0
+ip addr add {{ server_ip }}/{{ (mesh_subnet | string).split('/')[1] }} dev wg-fed noprefixroute
+{% else %}
 ip addr add {{ server_ip }}/32 dev wg-fed
+{% endif %}
 ip link set wg-fed mtu {{ wg_mtu }} up
 iptables -N KIWI_FED 2>/dev/null || iptables -F KIWI_FED
 iptables -I FORWARD 1 -i wg-fed -j KIWI_FED

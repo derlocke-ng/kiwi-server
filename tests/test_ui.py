@@ -1059,8 +1059,8 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(next(p for p in nobody["parts"] if p.get("title") == "Accounts")["buttons"][1]["style"], "suggested")
         anna = next(r for p in place["parts"] if p.get("title") == "Accounts" for r in p["rows"] if r["title"] == "anna")
         self.assertEqual([x["title"] for x in anna["expand"]], ["Admin", "Desktop login", "Tech", "Game page"])
-        self.assertEqual(anna["expand"][0]["switch"]["do"], "account-group:admins:on:anna")
-        self.assertEqual([e["label"] for e in anna["menu"]], ["Disable…", "Offboard…", "Erase everywhere…", "Delete…"])      # (destructive last)
+        self.assertEqual(anna["expand"][0]["switch"]["do"], "account-group:admins:off:anna")
+        self.assertEqual([e["label"] for e in anna["menu"]], ["Make operator…", "Make viewer…", "Take role away…", "Disable…", "Offboard…", "Erase everywhere…", "Delete…"])      # (destructive last)
         none = ui.accounts({"available": False})["parts"][0]
         self.assertEqual((none["kind"], none["buttons"][0]["do"]), ("status", "/machines"))
         shown = ui.accounts(made_up_accounts(shown={"title": "An invite code", "value": "kiwi-1", "text": "Give it", "note": "Once"}))
@@ -1423,7 +1423,8 @@ class PlacesTest(unittest.TestCase):
         """Rotate keys: calm while nothing is under way (no "never rotated"), each step's question, and what waits."""
         idle = ui.rotate_keys(made_up_net(side="app"), made_up_rotation())
         groups = [p["title"] for p in idle["parts"] if p["kind"] == "group"]
-        self.assertEqual(groups, ["SSH keys", "Service secrets", "Tang keys", "CA certificate", "Master WireGuard keys"])
+        self.assertEqual(groups, ["SSH keys", "Service secrets", "Machine WireGuard keys", "Tang keys", "CA certificate",
+                                  "Master WireGuard keys"])
         self.assertNotIn("ever rotated", json.dumps(idle))
         rows = {r["title"]: r for p in idle["parts"] if p["kind"] == "group" for r in p["rows"]}
         self.assertEqual(rows["SSH keys"]["sub"], "Last rotated 2026-11-20")
@@ -1449,6 +1450,9 @@ class PlacesTest(unittest.TestCase):
         # each do as each side runs it
         self.assertEqual(ui.rotate_job("ssh"), {"fields": {"action": "rotate"}, "argv": ["ssh"], "busy": "Rotating SSH keys…"})
         self.assertEqual(ui.rotate_job("seed:skip:lime")["fields"], {"action": "rotate-seed", "host": "lime"})
+        self.assertEqual(ui.rotate_job("machine-key"), {"fields": {"action": "rotate-machine-key"}, "argv": ["machine-key"],
+                                                        "busy": "Rotating WireGuard keys…"})
+        self.assertEqual(ui.rotate_job("machine-key:skip:lime")["fields"], {"action": "rotate-machine-key", "host": "lime", "at": "skip"})
         # what kept its value at the last rotation: said, and tried again without a new seed
         self.assertNotIn("Old secrets", json.dumps(idle))
         left = ui.rotate_keys(made_up_net(side="page"), dict(made_up_rotation(), seed_left=["fig immich", "lime (not applied)"],
@@ -1466,7 +1470,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(ui.rotate_job("ca:undo")["fields"], {"action": "rotate-ca", "at": "undo"})
         self.assertEqual(ui.rotate_job("wireguard:crumble:back")["fields"],
                          {"action": "rotate-wireguard", "module": "crumble", "at": "back"})
-        for bad in ("ca:md5", "wireguard:crumble:now", "ssh:skip", "nothing"):
+        for bad in ("ca:md5", "wireguard:crumble:now", "ssh:skip", "machine-key:lime", "nothing"):
             self.assertIsNone(ui.rotate_job(bad), bad)
         # Controllers: the row while a CA or a WireGuard key is under way, and nothing then
         ctl = ui.controllers(made_up_net(side="app", rotation_under_way=["CA certificate"]))

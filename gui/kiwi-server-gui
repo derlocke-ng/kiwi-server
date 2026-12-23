@@ -3430,7 +3430,8 @@ class ActivityDialog(Area):
              "firmware": "Installed firmware updates on", "firmware-now": "Installed firmware updates and rebooted",
              "move": "Moved an app between", "switch": "Switched an app over, from", "mtu": "Measured the MTU of",
              "old-data": "Removed the old data of a moved app from",
-             "rotate-ring": "Rotated the keys of a Tang server", "ai-load": "Loaded a model on"}
+             "rotate-ring": "Rotated the keys of a Tang server",
+             "rotate-machine-key": "Rotated the machines' WireGuard keys", "ai-load": "Loaded a model on"}
     STATE = {"waiting": "waiting", "running": "running", "ok": "done", "failed": "did not work"}
 
     def __init__(self, win, host=None):
@@ -3563,7 +3564,7 @@ class AccountsDialog(Area):
     # module's title, these words only where the module's spec is not known
     CONNECTABLE = (("git", "Forgejo (git)"), ("cloud", "Nextcloud (files)"), ("paperless", "Paperless (documents)"),
                    ("vault", "Vaultwarden (passwords)"), ("immich", "Immich (photos)"), ("control", "Game page (play)"),
-                   ("control-page", "Control page (admins)"))
+                   ("control-page", "Control page"))
 
     def __init__(self, win):
         super().__init__(title="Accounts", content_width=660, content_height=720)
@@ -3663,7 +3664,7 @@ class AccountsDialog(Area):
             "account-delete": self.delete, "sso-public": lambda rest: self.single_sign_on(rest, ["--public"]),
             "account-disable": lambda rest: self.switch("disable", rest), "account-enable": lambda rest: self.switch("enable", rest),
             "account-erase": lambda name, typed=None: self.erase(name or (typed or dict()).get("name", "")),
-            "account-group": self.right, "sso": self.single_sign_on, "accounts": self.sub,
+            "account-group": self.right, "account-role": self.role, "sso": self.single_sign_on, "accounts": self.sub,
             "scim-make": lambda _r, *_t: self.scim("new"), "scim-drop": lambda _r, *_t: self.scim("withdraw"),
             "account-offboard": lambda name, *_t: self.offboard(name),
             "account-offboard-go": lambda name, typed=None: self.offboard(name, ["--yes", "--only", ",".join(
@@ -3904,6 +3905,12 @@ class AccountsDialog(Area):
         else:
             self.act(["member", "admins", name, state], "%s %s" % (name, "is an admin from the next login" if on else
                                                                    "is no admin from the next login (Immich keeps it: revoke it there)"))
+
+    def role(self, rest):
+        """The role on the control page: admin, operator, viewer or none."""
+        role, _c, name = rest.partition(":")
+        self.act(["role", name, role], "%s %s" % (name, "has no role any more" if role == "none" else "is %s %s now" % (
+            "a" if role == "viewer" else "an", role)))
 
     def single_sign_on(self, rest, extra=()):
         module, _c, host = rest.partition(":")
@@ -4454,6 +4461,11 @@ class LockDialog(Adw.Dialog):
         typed = Gtk.Entry(placeholder_text="its last 8 characters")
         box.append(shown)
         box.append(typed)
+        # joined to a control node: that puts it in place, with the network password
+        pw = Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="Network password") if os.path.isfile(
+            os.path.join(os.path.dirname(self.win.doc.path), "control", "remote")) else None
+        if pw:
+            box.append(pw)
         dlg.set_extra_child(box)
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("kept", "Replace key")
@@ -4462,13 +4474,16 @@ class LockDialog(Adw.Dialog):
 
         def answer(_d, r):
             ok = r == "kept" and typed.get_text().strip().upper() == key[-8:].upper()
+            given = key + "\n" + (pw.get_text() + "\n" if pw else "")       # on stdin, never among the arguments
             shown.set_label("")
+            if pw:
+                pw.set_text("")
             if not ok:
                 self.win.toast("Nothing changed: the old recovery key is still the one")
                 return
 
             def work():
-                rc, out, err = run_cli(self.win.cli, ["secrets", "recovery", path, "--key-stdin"], input=key + "\n")
+                rc, out, err = run_cli(self.win.cli, ["secrets", "recovery", path, "--key-stdin"], input=given, timeout=300)
                 said = ((err or out).strip().replace("error: ", "").replace(":: ", "").splitlines() or [""])[-1]
                 # (a dialog that stays: two keys to keep, or a key written down that opens nothing)
                 GLib.idle_add(lambda: (self.win.toast(said[:160]) if rc == 0 else self.win.alert(
@@ -6594,8 +6609,13 @@ class DeviceDialog(Area):
         self.form.add(self.manage)
         # what goes through its VPN: Everything, or Only the network (a laptop at home keeps its own Internet)
         self.traffic = Adw.ComboRow(title=addone.TRAFFIC, model=Gtk.StringList.new([t for _k, t in addone.TRAFFIC_CHOICES]))
-        self.traffic.add_suffix(info_button(addone.TRAFFIC_INFO))
+        self.traffic_info = [info_button(addone.TRAFFIC_INFO), info_button(addone.TUNNEL_INFO_PHONE)]     # (a PC's, a phone's)
+        for b in self.traffic_info:
+            self.traffic.add_suffix(b)
         self.form.add(self.traffic)
+        self.tunnel_choice = Adw.SwitchRow(title=addone.TUNNEL_CHOICE)        # a phone that manages the network: an admin says so
+        self.tunnel_choice.add_suffix(info_button(addone.TUNNEL_CHOICE_INFO))
+        self.form.add(self.tunnel_choice)
         self.set_groups()
         self.note = Gtk.Label(wrap=True, xalign=0, visible=False, css_classes=["error"])
         form_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
@@ -6729,8 +6749,11 @@ class DeviceDialog(Area):
         self.traffic_shown()
 
     def traffic_shown(self):
-        # a phone that manages the network: the Kiwi app sets what goes through its VPN itself, so it is not asked
-        self.traffic.set_visible(not (self.form_kind == "phone" and self.manage.get_active()))
+        """What belongs to the tunnel's choice: a phone's own words, and for one that is a controller who may change it."""
+        phone = self.form_kind == "phone"
+        self.traffic_info[0].set_visible(not phone)
+        self.traffic_info[1].set_visible(phone)
+        self.tunnel_choice.set_visible(phone and self.manage.get_active())
 
     def set_groups(self):
         """The VPN's groups into Group, each with what it may reach (the Access rules page's words), with the one
@@ -7189,7 +7212,7 @@ class DeviceDialog(Area):
         config again; the device needs the new one."""
         own = self.own_key(os.path.join(self.win.doc.dir, "secrets", "devices", name + ".conf"))
         dlg = Adw.AlertDialog(heading="VPN traffic of %s: %s?" % (name, "Split tunnel" if whole else "Full tunnel"),
-                              body=("Its own Internet stays as it is. " if whole else "") + "Its WireGuard config is made again." + (
+                              body=("Its own Internet stays as it is. " + (addone.TUNNEL_LOCK + " " if own else "") if whole else "") + "Its WireGuard config is made again." + (
                                   "" if own else " Scan the new QR code on the device, or import the config: the one it has still "
                                                  "sends as before."))
         dlg.add_response("cancel", "Cancel")
@@ -7296,7 +7319,9 @@ class DeviceDialog(Area):
         self.go.set_sensitive(False)
         self.go.set_label("Adding…")
         if self.form_kind == "phone" and manage:        # one QR code, made by the control node: its invite and VPN
-            args = ["control", "add", self.win.doc.path, "phone", name, "--manage", "--porcelain"] + (["--group", group] if group else [])
+            args = ["control", "add", self.win.doc.path, "phone", name, "--manage", "--porcelain"] + (["--group", group] if group else []) + [
+                "--traffic", "network" if self.traffic.get_selected() == 1 else "everything",
+                "--tunnel-choice", "on" if self.tunnel_choice.get_active() else "off"]
 
             def made():
                 rc, out, err = run_cli(self.win.cli, args, timeout=300)
@@ -8370,6 +8395,7 @@ class Window(Adw.ApplicationWindow):
         out = {k: [] if (state.get(k) or {}).get("done") is None else
                [n for n in self.doc.hosts() if n not in state[k]["done"]] for k in ("ssh", "seed")}
         out["ring"] = sorted({n for x in (state.get("rings") or {}).values() if x for n in x.get("pending") or []})
+        out["machine-key"] = [n for n in self.doc.hosts() if n in ((state.get("machine_key") or {}).get("pending") or {})]
         return out
 
     def rings_named(self):
@@ -11159,9 +11185,31 @@ class Window(Adw.ApplicationWindow):
         path, known = self.doc.path, (getattr(self, "_controllers", None) or (None, None))[1] or []
         c = next((c for c in known if c["name"] == name), {})
         people = ((getattr(self, "_admins", None) or ("", {}))[1] or {}).get("all") or []
-        place = uimod.controller_person_place(name, c.get("person") or "", people, phone=c.get("kind") == "phone")
+        place = uimod.controller_person_place(name, c.get("person") or "", people, phone=c.get("kind") == "phone",
+                                              admin_here=c.get("admin_here"), mine=bool(c.get("me")))
         dlg = Area(title=name, content_width=480, content_height=300)
         stack = Gtk.Stack()
+
+        def admin_here(rest):
+            """Its "Admin here" (a shared controller's): asked first when turned on, as the page asks."""
+            on = rest.split(":")[0]
+
+            def go(*_a):
+                dlg.close()
+
+                def work():
+                    rc, out, err = run_cli(self.cli, ["control", "controllers", path, "--admin-here", "%s=%s" % (name, on), "--porcelain"], timeout=120)
+                    GLib.idle_add(done, rc, out, (err.strip().replace("error: ", "").splitlines() or [""])[-1], "Admin here of %s")
+                threading.Thread(target=work, daemon=True).start()
+            if on != "on":
+                return go()
+            ask = Adw.AlertDialog(heading="Allow admin work on %s?" % name, body="An admin logged in there then acts as admin.")
+            ask.add_response("cancel", "Cancel")
+            ask.add_response("ok", "Allow")
+            ask.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+            # (Cancel: the dialog anew, its switch as the control node has it)
+            ask.connect("response", lambda _d, resp: go() if resp == "ok" else (dlg.close(), self.controller_person(name)))
+            ask.present(self)
 
         def save(_rest, typed=None):
             person = str((typed or {}).get("person") or "")
@@ -11174,11 +11222,11 @@ class Window(Adw.ApplicationWindow):
                 GLib.idle_add(done, rc, out, (err.strip().replace("error: ", "").splitlines() or [""])[-1])
             threading.Thread(target=work, daemon=True).start()
 
-        def done(rc, out, said):
+        def done(rc, out, said, what="The person of %s"):
             if self.doc.path != path:
                 return False
             if rc != 0:
-                self.alert("The person of %s was not saved" % name, said)
+                self.alert((what + " was not saved") % name, said)
                 return False
             was = self._controllers if self._controllers and self._controllers[0] == path else (path, None, "", [])
             try:
@@ -11192,7 +11240,7 @@ class Window(Adw.ApplicationWindow):
         tb = Adw.ToolbarView(content=stack)
         tb.add_top_bar(Adw.HeaderBar())
         dlg.set_child(tb)
-        shared_column(stack, self.ui_draw(place["parts"], local={"controller-person-set": save}))
+        shared_column(stack, self.ui_draw(place["parts"], local={"controller-person-set": save, "controller-admin": admin_here}))
         dlg.present(self)
 
     def ask_remove_controller(self, name):
@@ -11500,6 +11548,7 @@ class Window(Adw.ApplicationWindow):
             "device-qr": lambda: self.area_do("devices", lambda a: a.done(0, "", host)),
             "device-tunnel": lambda: self.area_do("devices", lambda a: a.ask_change(host, a.everything(
                 os.path.join(self.doc.dir, "secrets", "devices", host + ".conf")))),
+            "device-choice": lambda: self.spawn(["control", "device", path, host, "--tunnel-choice", rest.split(":")[0]], "Changing %s…" % host),
             "device-remove": lambda: self.area_do("devices", lambda a: a.ask_remove(host)),
             # its VPN group: a page of its own in Devices; its Move (there, and on a desktop's Settings)
             "device-group": lambda: self.area_do("devices", lambda a: a.group_page(host)),
@@ -11514,9 +11563,11 @@ class Window(Adw.ApplicationWindow):
             "desk-media": lambda: self.desk_now() == host and self.desk_media(), "desk-save": lambda: self.desk_save(host),
             "add-admin": lambda: self.select_scope(":accounts"),
             "account-group": lambda: self.area_do("accounts", lambda a: a.right(rest)),
+            "account-role": lambda: self.area_do("accounts", lambda a: a.role(rest)),
             "password-emergency": lambda: (self.spawn(["control", "admins", path, "--emergency", rest],
                                                       "Network password: %s…" % ("emergency only" if rest == "on" else "daily login")),
                                            setattr(self, "_controllers_asked", False)),
+            "controller-roles": lambda: self.controller_roles(rest),
             "spare-set": lambda typed: (self.spawn(["control", "spare", path, str((typed or {}).get("machine") or "") or "off"],
                                                    "Setting the spare control node…"), setattr(self, "_controllers_asked", False)),
             "former-end": lambda: (self.spawn(["control", "former", path, "--remove", rest], "Ending the former address…"),
@@ -11623,6 +11674,18 @@ class Window(Adw.ApplicationWindow):
             return then
         return lambda: self.ui_ask(ask, then)
 
+    def controller_roles(self, on):
+        """The controllers' roles on or off (Controllers, Admins): asked first, the model's words; Cancel draws the switch as it is."""
+        _state, admins = getattr(self, "_admins", None) or ("", {})
+        ask = next(r["switch"]["ask"] for r in uimod.admins_group(dict(admins or {}, roles=on == "off"))["rows"]
+                   if (r.get("switch") or {}).get("do") == "controller-roles:%s" % on)
+
+        def go():
+            self.spawn(["control", "admins", self.doc.path, "--roles", on], "Controller roles: %s…" % on)
+            self._controllers_asked = False
+        dlg = self.ui_ask(ask, go)
+        dlg.connect("response", lambda _d, r: r != "go" and self.render_area("controllers"))
+
     def ui_ask(self, ask, then):
         """The model's question ([heading, body, verb]) before `then()`: Cancel, or its verb (red where it removes)."""
         dlg = Adw.AlertDialog(heading=ask[0], body=ask[1])
@@ -11633,6 +11696,7 @@ class Window(Adw.ApplicationWindow):
         dlg.set_close_response("cancel")
         dlg.connect("response", lambda _d, r: r == "go" and then())
         dlg.present(self)
+        return dlg
 
     def ui_button(self, b):
         then = self.ui_then(b["do"], b["label"], b.get("ask"))
@@ -11758,7 +11822,7 @@ class Window(Adw.ApplicationWindow):
         then = self.ui_action(sw["do"], r["title"]) if sw else None
         if then is not None:
             w = Gtk.Switch(active=bool(sw.get("on")), valign=Gtk.Align.CENTER, tooltip_text=sw.get("tip") or None)
-            w.connect("notify::active", lambda s, _p, on=bool(sw.get("on")): s.get_active() != on and then())
+            w.connect("notify::active", lambda s, _p, on=bool(sw.get("on")), then=then: s.get_active() != on and then())
             row.add_suffix(w)
         mark = r.get("mark") or (None, None)
         if mark[0]:                         # (what a walk finds the row by: row.ks_controller = its name)

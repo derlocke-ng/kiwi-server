@@ -24,7 +24,7 @@ from . import VERSION, access as accessmod, address as addressmod, adopt as adop
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy, wgplain
 from . import machineagent as agentmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
 from . import linkinfo
-from . import baseline as baselinemod, front as frontmod, masters as mastersmod, thin, timeline, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod, shape as shapemod
+from . import baseline as baselinemod, front as frontmod, masters as mastersmod, may, thin, timeline, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod, shape as shapemod
 from .areas import NOT_REMOVED
 from .config import TARGETS
 from .targets import armbian as armbian_t, armbian_build, coreos as coreos_t, debian as debian_t, ram as ram_t
@@ -4769,6 +4769,19 @@ def secrets_store(args):
         if args.make:                   # a new key on stdout for the app to show; nothing changes yet
             print(store.keygen(st.pq())[0])          # of the store's kind
             return
+        if controlsync.remote_of(st.dir):       # (joined to a control node: made and kept here, put in place there)
+            lines = sys.stdin.read().splitlines() if args.key_stdin else []
+            kept = keeper(getattr(args, "out", None)) if not args.key_stdin else None
+            pw = (lines + ["", ""])[1] if args.key_stdin else getpass.getpass("Network password: ")
+            secret = lines[0].strip() if lines else store.keygen(st.pq())[0]
+            if not store.is_identity(secret) or store.is_pq(secret) != st.pq():
+                raise KiwiError("that is not a recovery key of this secret store's kind")
+            if kept and not kept(secret):
+                raise KiwiError("nothing changed: the old recovery key is still the one")
+            controlsync.recovery_api(st.dir, os.path.basename(args.fleet), pw, secret, key=st.identity(args.identity) if args.identity else None)
+            util.say("the secret store opens with the new recovery key, and network backups are signed with it from now on; "
+                     "the old one opens only the network backups made before today")
+            return
         if not st.is_open():
             st.unlock(st.identity(args.identity))
         controlsync.seals(st.dir, os.path.basename(args.fleet))
@@ -5361,6 +5374,28 @@ def self_apply(update=False, role=None, address=None):
                                     % (body, agentmod.UNIT))
 
 
+def own_keys_again(args, fleet, hosts, roles, ms):
+    """Before the roles are made: a machine whose WireGuard key was made on it and that was installed anew gets one made here."""
+    from . import machinekey, rotate
+    rotate.resolve(fleet, roles, ms)        # (the masters' too, which this apply may leave out: what VPN server they have)
+    st = store.Store.for_fleet(fleet.path)
+
+    def reach(x):
+        return remote.reach(x, args.ssh if x in hosts else None)
+    for h, m in machinekey.lost(fleet, hosts, reach):
+        try:
+            machinekey.again(fleet, h, m, keep=lambda: st.exists() and st.sync(), reach=reach)
+        except KiwiError as e:
+            util.warn("%s: %s" % (h.name, e))
+
+
+def own_keys_heard(args, fleet, names):
+    """The applied machines whose master heard their next WireGuard key: the one before goes."""
+    from . import machinekey
+    st = store.Store.for_fleet(fleet.path)
+    machinekey.heard(fleet, names, keep=lambda: st.exists() and st.sync())
+
+
 def cmd_apply_or_preview(args):
     """`apply`, or with --dry-run the preview of the same machines (--changed too): nothing is sent to a machine. The
     command's own: what applies as a step of something else (adopt, a RAM master's watch, update) calls cmd_apply."""
@@ -5423,6 +5458,8 @@ def cmd_apply(args):
             fleet, roles, ms = load(args)
             hosts = fleet.select(args.hosts)
     check(fleet, roles, ms, hosts)
+    if not args.no_run:
+        own_keys_again(args, fleet, hosts, roles, ms)
     r = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet))
     refuse_names_left_out(fleet, r, hosts)
     failed = []
@@ -5833,6 +5870,8 @@ def cmd_apply(args):
         util.say("at once: %s" % ", ".join(h.name for h in wave))
         with concurrent.futures.ThreadPoolExecutor(max_workers=at_once(len(wave), getattr(args, "at_once", None))) as pool:
             list(pool.map(lambda h: one(h, h.name), wave))
+    if not args.no_run:
+        own_keys_heard(args, fleet, [h.name for h in hosts if h.name not in failed])
     for server, new in sorted(backup_untold(fleet).items()):
         util.warn("%s does not take the backups of %s yet: %s"
                   % (server, ", ".join(new), util.do("Apply on its page", "kiwi-server apply %s %s" % (shown_path(fleet.path), server))))
@@ -6319,13 +6358,14 @@ def cmd_control(args):
             util.say("no controller invite is out")
         return
     if args.action == "admins":         # Controllers' Admins on the control node; --emergency on|off: the network password's use
-        got = controlsync.admins_api(fleet_dir, getattr(args, "emergency", None), key)
+        got = controlsync.admins_api(fleet_dir, getattr(args, "emergency", None), key, getattr(args, "roles", None))
         if args.porcelain:
             print(json.dumps({"admins": got}))
             return
         for p in got.get("people") or []:
             print("%-20s %s" % (p["name"], ("last login " + p["last"]) if p.get("last") else "no login yet"))
         print("network password: %s" % ("emergency only" if got.get("emergency_only") else "daily login"))
+        print("controller roles: %s" % ("on" if got.get("roles") else "off (every controller is an admin)"))
         return
     if args.action == "offboard":       # a person who managed the network leaves (offboard.py, on the control node)
         name, body = (args.link or "").strip().lower(), {}
@@ -6386,7 +6426,13 @@ def cmd_control(args):
         if args.person is not None:     # --person NAME=ACCOUNT, NAME=shared, NAME=nobody
             name, _is, whose = args.person.partition("=")
             person = (name.strip().lower(), {"shared": "*", "nobody": "-"}.get(whose.strip().lower(), whose.strip().lower()))
-        out = controlsync.controllers_api(fleet_dir, args.remove, key, person)
+        admin_here = None
+        if args.admin_here is not None:     # --admin-here NAME=on|off: a shared controller's switch
+            name, _is, on = args.admin_here.partition("=")
+            if on.strip().lower() not in ("on", "off"):
+                raise KiwiError("control controllers NETWORK --admin-here NAME=on|off")
+            admin_here = (name.strip().lower(), on.strip().lower() == "on")
+        out = controlsync.controllers_api(fleet_dir, args.remove, key, person, admin_here)
         if args.porcelain:
             print(json.dumps({"controllers": out}))
             return
@@ -6396,14 +6442,27 @@ def cmd_control(args):
             if controlsync.folder_too(fleet_dir):
                 util.say(controlsync.folder_too(fleet_dir))
         for c in out:
-            print("%-20s %s%s%s" % (c["name"], c.get("words") or "", {"": "", "-": "", "*": ", shared"}.get(
-                c.get("person") or "", ", %s's" % c.get("person")), "  (this controller)" if c.get("me") else ""))
+            print("%-20s %s%s%s%s" % (c["name"], c.get("words") or "", {"": "", "-": "", "*": ", shared"}.get(
+                c.get("person") or "", ", %s's" % c.get("person")), ", admin here" if c.get("admin_here") else "",
+                "  (this controller)" if c.get("me") else ""))
+        return
+    if args.action == "device":         # a device's tunnel, and whether its person may change it
+        if not args.link or not (args.traffic or args.tunnel_choice):
+            raise KiwiError("control device NETWORK NAME [--traffic everything|network] [--tunnel-choice on|off]")
+        out = controlsync.device_change_api(fleet_dir, args.link.strip().lower(), key, **dict(
+            {"split": args.traffic == "network"} if args.traffic else {}, **({"tunnel_choice": args.tunnel_choice == "on"} if args.tunnel_choice else {})))
+        if args.porcelain:
+            print(json.dumps({k: out.get(k) for k in ("name", "split")}))       # (its config holds a key: never printed here)
+            return
+        util.say("%s: %s tunnel%s" % (out["name"], "split" if out.get("split") else "full", "" if not args.tunnel_choice else
+                                      ", the person may change it" if args.tunnel_choice == "on" else ", only an admin changes it"))
         return
     if args.action == "add":            # Add a phone or computer, made by the control node (addone.py)
         kind, name = args.link, (args.more or [""])[0]
         if kind not in ("phone", "vpn", "desktop", "managed") or not name:
-            raise KiwiError("control add NETWORK phone|vpn|desktop|managed NAME [--group G] [--manage] [--traffic network]")
-        out = controlsync.add_api(fleet_dir, kind, name, args.group or "", args.manage, args.traffic, key)
+            raise KiwiError("control add NETWORK phone|vpn|desktop|managed NAME [--group G] [--manage] [--traffic network] [--tunnel-choice on]")
+        out = controlsync.add_api(fleet_dir, kind, name, args.group or "", args.manage, args.traffic, key,
+                                  tunnel_choice=args.tunnel_choice == "on" if args.tunnel_choice else None)
         if args.porcelain:
             print(json.dumps(out))
             return
@@ -6708,12 +6767,12 @@ def cmd_serve(args):
 
 
 ACCOUNT_PAGE_OPS = ("invite", "invites", "revoke", "requests", "accept", "deny")
-ACCOUNT_OPS = ("create", "link", "list", "delete", "jabber", "desktop", "member", "members",
+ACCOUNT_OPS = ("create", "link", "list", "delete", "jabber", "desktop", "member", "members", "role",
                # (the SCIM API's, scim.py: accounts module 1.4.1)
                "update", "disable", "enable", "groups", "group")
 ACCOUNT_KNOWN = ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "import", "connect", "access")
 # what changes who may use the apps: they are told right after it (people.py)
-ACCOUNT_ACCESS = ("disable", "enable", "delete", "member", "group", "update")
+ACCOUNT_ACCESS = ("disable", "enable", "delete", "member", "group", "role", "update")
 # the ones that only read: with --dry-run they run as they are (erase: its own look), every other one only says what
 # it would do; a word that is none of them is refused as without --dry-run
 ACCOUNT_READS = ("list", "invites", "requests", "groups", "members", "where")
@@ -6734,8 +6793,9 @@ CONNECTABLE = {"git": ("Forgejo", lambda s, h: s.get("git_hostname") or "git." +
                "control-page": ("Control page", lambda s, h: s.get("control_hostname") or "control." + h.hostname, "/login/back")}
 # the services that send a PKCE challenge themselves: Kanidm keeps checking it for them
 PKCE = {"immich", "control", "control-page"}
-# the services only one group of the accounts may use: the setting that names it, and its default
-GROUPED = {"control": ("play_group", "games"), "control-page": ("admin_group", "admins")}
+# the services only some groups of the accounts may use: the setting that names the group, and the default. The control
+# page: every group with a role (may.py); what each may do there is its gate's (accounts module 1.6.0)
+GROUPED = {"control": ("play_group", "games"), "control-page": ("", ",".join(may.GROUPS))}
 # a single sign-on that is not a module of its own: the module it belongs to
 SSO_MODULE = {"control-page": "control"}
 
@@ -6865,6 +6925,8 @@ def cmd_accounts(args):
             extra = ["--uses", str(args.uses), "--days", str(args.days), "--note", args.note or ""]
         cmd = "sudo podman exec %s-signup%s kiwi-server signup %s --state /state" % (
             prefix, "-public" if public else "", " ".join(shlex.quote(x) for x in [what] + rest[:1] + extra))
+    elif what == "role":
+        cmd = ""                    # (accounts_role: three groups, one after the other)
     elif what in ACCOUNT_OPS:
         name = {"link": "reset"}.get(what, what)
         # (group GROUP add|remove takes up to a hundred names at once; create four words (--no-link, SCIM's); the others
@@ -6873,15 +6935,24 @@ def cmd_accounts(args):
         cmd = script + 'sudo sh "$S" %s' % " ".join(shlex.quote(x) for x in [name] + rest[:most])
     else:
         raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "access")))
-    out = remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip()
+    got = {}
+    if what == "role":
+        got = accounts_role(h, args.ssh, rest)
+        out = json.dumps(got)
+    else:
+        out = remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip()
     if what in ACCOUNT_ACCESS:
         from . import people as peoplemod
         off = rest[1:2] if what == "member" and rest[:1] == ["admins"] and rest[2:3] == ["off"] else \
-            rest[2:] if what == "group" and rest[:2] == ["admins", "remove"] else []
+            rest[2:] if what == "group" and rest[:2] == ["admins", "remove"] else \
+            rest[:1] if got.get("was_admin") and rest[1:2] != ["admin"] else []         # (an app's own admin who was none here stays one)
         if off or what == "enable":
             change_state(fleet, lambda s: peoplemod.ask(s.setdefault(peoplemod.KINDS[public][0], {}), on=rest[:1] if what == "enable" else (), noadmin=off))
-        if not public and (off or what in ("disable", "delete")):       # (their logins at the control page end with this, whatever the apps do)
-            change_state(fleet, lambda s: peoplemod.over(s.setdefault("people", {}), off or rest[:1], time.time()))
+        ends = rest[:1] if what in ("disable", "delete") or what == "role" and rest[1:2] != ["admin"] else off
+        if what == "role" and args.later and rest[1:2] != ["none"]:     # (the control page set it: that login goes on with the new role)
+            ends = []
+        if not public and ends:         # (their logins at the control page end with this, whatever the apps do)
+            change_state(fleet, lambda s: peoplemod.over(s.setdefault("people", {}), ends, time.time()))
             state_told(fleet)
         if not args.later:
             try:                    # (done already: what an app did not take is said, and is no failure of this)
@@ -6898,6 +6969,33 @@ def cmd_accounts(args):
             util.say("%s: %s" % (made["name"], ui.used_text(made["used"])))
         out = json.dumps(made)
     print(out)
+
+
+def accounts_role(h, ssh, rest):
+    """`accounts NETWORK role NAME admin|operator|viewer|none`: the account into that role's group (may.GROUPS), then out
+    of the others. In this order: cut off in the middle it has the higher role still, and the same again ends it.
+    `was_admin`: it was in `admins` before."""
+    want = rest[1] if len(rest) == 2 else ""
+    if want not in may.ROLES + ("none",):
+        raise KiwiError("accounts NETWORK role NAME admin|operator|viewer|none")
+    groups = sorted(may.GROUPS, key=lambda g: (may.GROUPS[g] != want, g))
+    script = ["S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1)"]
+    script += ['sudo sh "$S" members admins || exit 1']
+    script += ['sudo sh "$S" member %s %s %s || exit 1' % (g, shlex.quote(rest[0]), "on" if may.GROUPS[g] == want else "off") for g in groups]
+    out = remote.run(remote.reach(h, ssh), "\n".join(script)).decode(errors="replace")
+    has, was_admin = set(), False
+    for line in out.splitlines():
+        try:
+            got = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(got, dict) and got.get("member") == "on":
+            has.add(got.get("group"))
+        if isinstance(got, dict) and got.get("group") == "admins" and rest[0] in (got.get("members") or []):
+            was_admin = True
+    if has != {g for g in groups if may.GROUPS[g] == want}:
+        raise KiwiError("%s is in %s now: the accounts did not take the change" % (rest[0], ", ".join(sorted(has)) or "none of the groups"))
+    return {"name": rest[0], "role": want, "groups": sorted(has), "was_admin": was_admin}
 
 
 def used_before(fleet, made):
@@ -7925,6 +8023,12 @@ def cmd_enroll(args):
                     told(backupmod.give_key(master, way(), client_name, "", mine), name)
                 except KiwiError as e:
                     util.warn("%s: whether it still has the WireGuard key %s made was not seen (%s)" % (master.name, name, e))
+    if host and not wgeasy.private_key(text) and wgplain.plain(master):     # a key made on the machine (machinekey.py)
+        had = fleet.resolve_path("secrets/%s.conf" % conf_stem(fleet, master, host.hostname))
+        had = util.read_text(had) if os.path.isfile(had) else ""
+        c = next(c for c in wgplain.Peers(fleet, master).state["clients"].values() if c.get("name") == host.hostname)
+        text = wgeasy.with_own_key(text, c["publicKey"], c.get("preSharedKey") or "",
+                                   wgeasy.private_key(had) if wgeasy.config_public(had) == c["publicKey"] else "")
     same = getattr(args, "same_key", None)
     if same and not host and wgeasy.private_key(text) != same:
         # the key it has on the network's first master (its one config reaches both)
@@ -8513,6 +8617,12 @@ def _render_or_build(args, build):
     if args.bare or (build and not offline):       # an ISO is bare unless it is asked for by name
         make_bare(fleet, hosts, util.say)
     check(fleet, roles, ms, hosts)
+    if build:
+        from . import machinekey, rotate
+        rotate.resolve(fleet, roles, ms)
+        st = store.Store.for_fleet(fleet.path)
+        for h in hosts:
+            machinekey.for_media(fleet, h, keep=lambda: st.exists() and st.sync())
     if build and offline:       # media with the whole role: not for a machine written without an encrypted disk (atrest.py)
         for h in hosts:
             atrestmod.check(h)
@@ -9085,6 +9195,19 @@ def cmd_rotate(args):
     for n in list(args.hosts) + list(args.waive or []):
         if n not in fleet.hosts:
             raise KiwiError("no such machine: %s" % n)
+    if args.action == "machine-key":        # docs/design/rotate-machine-keys.md: made on each machine, one master after the other
+        from . import machinekey
+        if not args.waive and forward_to_control(fleet, "rotate-machine-key", list(args.hosts), ""):
+            return
+        ssh_configure(fleet)
+        st = store.Store.for_fleet(fleet.path)
+        left = machinekey.rotate(fleet, lambda name: main(["apply", args.fleet, name]), args.hosts, args.waive or (),
+                                 args.why or "", keep=lambda: st.exists() and st.sync())
+        if share(args.fleet, "push"):
+            util.say("the other controllers and the control node have the result")
+        if left:
+            raise SystemExit(1)
+        return
     if args.action == "seed":
         st = store.Store.for_fleet(fleet.path)
 
@@ -11575,6 +11698,11 @@ def restore_copy(args, name, data, into):
                  "kiwi-server secrets close there, then kiwi-server secrets open %s" % fleet_path)
         return
     st.unlock(identity)
+    for n in st.one_key_each(recovery=store.public_of(identity)):
+        util.warn("this network backup had two keys for %s: one is left" % n)
+    if backupmod.roles_restored(fleet_path, st) == "again":
+        util.say("this network backup knows no controller's person: on the control page, log in with the network password and set "
+                 "them under Controllers. Until then only the network password and the recovery key are an admin's")
     way = keyring_way(st, socket.gethostname().split(".")[0])
     if way:
         util.say("the secret store is open, and this controller's keyring holds a controller key for it now (%s)" % way)
@@ -12086,7 +12214,7 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server control invite <network>          makes that controller invite here, for one more controller
   kiwi-server control invites <network> [--withdraw ID]
                                                 the controller invites that are out; --withdraw voids one
-  kiwi-server control add <network> phone|vpn|desktop|managed <name> [--group G] [--manage] [--traffic network]
+  kiwi-server control add <network> phone|vpn|desktop|managed <name> [--group G] [--manage] [--traffic network] [--tunnel-choice on]
                                                 add a device or a desktop through the control node (with --manage
                                                 a controller too: a phone gets one QR code for the Kiwi app)
   kiwi-server control settings <network>        changed settings (JSON on stdin) to the control node, as its Settings
@@ -12169,7 +12297,7 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server nbde <network>                    Disk unlock: which Tang servers unlock which machine (network unlock, NBDE)
   kiwi-server unlock <network> <machine>        unlock its disk at boot: forward a Tang server into its initramfs
                                                 (--manual: type its LUKS password)
-  kiwi-server rotate <network> [ssh|seed|ring NAME|ring all|ca|wireguard MASTER]
+  kiwi-server rotate <network> [ssh|seed|machine-key [NAME]|ring NAME|ring all|ca|wireguard MASTER]
                                                 rotate keys: what is due, or one kind (ca and wireguard in steps:
                                                 --finish; wireguard --switch between)
   kiwi-server wake <network> <machine>          Wake-on-LAN: another machine of its LAN starts it
@@ -12475,11 +12603,11 @@ def build_parser():
     s.add_argument("--svg", action="store_true", help="an SVG image on standard output")
     s = sub("control", cmd_control)
     s.add_argument("action", choices=["push", "pull", "diff", "join", "invite", "requests", "accept", "deny", "ring", "activity", "run",
-                                      "events", "watch", "ack", "order", "orders", "add", "invites", "controllers", "admins", "settings",
+                                      "events", "watch", "ack", "order", "orders", "add", "device", "invites", "controllers", "admins", "settings",
                                       "scim", "spare", "former", "publish", "spare-send", "charge", "take-over", "offboard"],
                    help="events: the control node's events as they come (old name: watch); activity: the audit log; "
                         "ring: its Tang servers; order, orders: a job for a machine agent, and its jobs; add: a device or "
-                        "desktop through the control node; invites: the controller invites that are out; controllers: the "
+                        "desktop through the control node; device: its tunnel; invites: the controller invites that are out; controllers: the "
                         "controllers the control node knows; settings: changed settings (JSON on stdin) saved there; "
                         "scim: the SCIM token for Entra ID and Okta; spare: the machine that can become the control node; "
                         "former: the control page's names from before that desktops still use; "
@@ -12489,16 +12617,18 @@ def build_parser():
     s.add_argument("fleet", metavar="network")
     s.add_argument("link", nargs="?", help="join: the controller invite from the control page; accept, deny: the controller's name; "
                                            "run: the job (apply, update, status, plan, check, backup …); ack: the incident; "
-                                           "order, orders: the machine; add: phone, vpn (a device), desktop or managed; "
+                                           "order, orders: the machine; add: phone, vpn (a device), desktop or managed; device: its name; "
                                            "scim: new (shown once) or withdraw; spare: the machine, or off")
     s.add_argument("more", nargs="*", help="run: the machines; order: restart|start|stop CONTAINER, or update (a desktop: update, profile, restart, enforce); add: the name")
     s.add_argument("--group", help="add: the VPN group of the device or desktop")
     s.add_argument("--manage", action="store_true", help="add: also a controller (a phone: one QR code for the Kiwi app; a desktop: a controller invite for Kiwi Server)")
     s.add_argument("--traffic", choices=["everything", "network"],
-                   help="add: everything (full tunnel) or network (split tunnel); default: full for a phone or device, split for a desktop; Kiwi sets its phone's")
+                   help="add, device: everything (full tunnel) or network (split tunnel); add without it: full for a phone or device, split for a desktop")
+    s.add_argument("--tunnel-choice", choices=["on", "off"], help="add, device: the person of a managed desktop, or of a phone that is a controller, may change its tunnel (off unless given)")
     s.add_argument("--withdraw", metavar="ID", help="invites: void this controller invite (its id, as the list shows it)")
     s.add_argument("--emergency", choices=["on", "off"], help="admins: the network password for emergencies only (on), or the daily login (off)")
-    s.add_argument("--remove", metavar="NAME", help="former: end this name; controllers: remove this one (never the one asking); "
+    s.add_argument("--roles", choices=["on", "off"], help="admins: a controller has its person's role (on), or every one is an admin (off)")
+    s.add_argument("--remove", metavar="NAME", help="former: end this name; controllers: remove this one (not the one asking); "
                                                     "publish: remove these first (NAME,NAME)")
     s.add_argument("--yes", action="store_true", help="offboard, publish: do it (without: only listed)")
     s.add_argument("--dry-run", action="store_true", help="offboard: only listed, also with --yes")
@@ -12506,6 +12636,8 @@ def build_parser():
     s.add_argument("--mark", metavar="WHAT=KEY", help="offboard, under way: retry=KEY, skip=KEY or done=KEY of one line")
     s.add_argument("--person", metavar="NAME=ACCOUNT", help="controllers: whose this controller is, for the audit log: an account's "
                                                             "name, shared (whoever is logged in there) or nobody")
+    s.add_argument("--admin-here", metavar="NAME=on|off", help="controllers: an account at this shared controller keeps its own role "
+                                                               "(on) or is operator at most (off); set from another one")
     s.add_argument("--part", metavar="NAME", help="run: the app (move, switch), the container or the Tang server the job is for")
     s.add_argument("--action", "--at", dest="at", metavar="WHAT",
                    help="run: what to do with it (container: restart, stop, start, go-back, forget) or a backup's time (restore); "
@@ -12679,9 +12811,10 @@ def build_parser():
     s.add_argument("--days", type=int, default=sshca.USER_DAYS, help="sign: how long the SSH certificate is valid (default %(default)s)")
     s.add_argument("--known-hosts", metavar="FILE", help="trust: instead of ~/.ssh/known_hosts")
     s = sub("rotate", cmd_rotate); s.add_argument("fleet", metavar="network")
-    s.add_argument("action", nargs="?", choices=("ssh", "seed", "ring", "ca", "wireguard", "vpn-key", "luks"),
+    s.add_argument("action", nargs="?", choices=("ssh", "seed", "machine-key", "ring", "ca", "wireguard", "vpn-key", "luks"),
                    help="without: the list of what can be rotated. "
                    "ssh: the admin SSH key and the SSH CA. seed: the service secrets that a restart can change. "
+                   "machine-key: the machines' own WireGuard keys, made on each machine. "
                    "ring NAME: the Tang keys of a Tang server, and every disk bound to it bound again. "
                    "ca: a new CA beside the old one (both trusted until --finish). "
                    "wireguard MASTER: the master's WireGuard key, announced, then --switch, then --finish (vpn-key: the same). "

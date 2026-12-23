@@ -1,0 +1,40 @@
+#!/usr/bin/bash
+# {{ hostname }}'s Paperless: what a person of the network's accounts may do here (docs/modules.md, "When a person leaves").
+#   paperless.sh end ID…       the user not active: sessions, API token and own password gone; its share links stay (told as "open")
+#   paperless.sh begin ID…     the user active again
+#   paperless.sh noadmin ID…   nothing: Paperless keeps admins of its own
+set -euo pipefail
+[[ $({{ runtime }} container inspect -f '{{ '{{.State.Running}}' }}' {{ container_prefix }}-paperless 2>/dev/null) == true ]] || { echo "Paperless does not run" >&2; exit 75; }
+[[ $1 != noadmin ]] || { echo "done"; exit 0; }
+{{ runtime }} exec -e KIWI_PEOPLE="$*" --user paperless -w /usr/src/paperless/src {{ container_prefix }}-paperless python3 manage.py shell -v 0 -c '
+import os
+from allauth.socialaccount.models import SocialAccount
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
+from documents.models import ShareLink
+from rest_framework.authtoken.models import Token
+op, *ids = os.environ["KIWI_PEOPLE"].split()
+assert op in ("end", "begin")
+for sa in SocialAccount.objects.filter(provider="accounts", uid__in=ids).select_related("user"):
+    u = sa.user
+    if op == "begin":
+        if not u.is_active:
+            u.is_active = True
+            u.save()
+            print("changed", sa.uid)
+        continue
+    if SocialAccount.objects.filter(user=u).exclude(provider="accounts", uid__in=ids).exists():
+        print("open", sa.uid, "shared")     # another account signs in as this user too: that one keeps it, a person has to look
+        continue
+    with transaction.atomic():
+        print("changed" if u.is_active else "already", sa.uid)
+        u.is_active = False
+        u.set_unusable_password()       # (and with it every session: each carries a hash of the password)
+        u.save()
+        Token.objects.filter(user=u).delete()
+    n = ShareLink.objects.filter(owner=u).filter(Q(expiration=None) | Q(expiration__gt=timezone.now())).count()
+    if n:
+        print("open", sa.uid, "links", n)
+print("done")
+'

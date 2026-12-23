@@ -616,13 +616,17 @@ def logged_in():
     return name if name != "root" and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", name) else ""
 
 
-def controllers_api(fleet_dir, remove=None, key=None, person=None):
+def controllers_api(fleet_dir, remove=None, key=None, person=None, admin_here=None):
     """The controllers the control node knows, [{name, words, me, removable, person}] (GET /api/controllers, as its page
     lists them); with `remove` that one is removed first (DELETE /api/controllers/NAME: never the controller asking, the
-    control node's own key or the recovery key); with `person` (NAME, ACCOUNT) it is that account's from now on."""
+    control node's own key or the recovery key); with `person` (NAME, ACCOUNT) it is that account's from now on; with
+    `admin_here` (NAME, on?) that shared controller's "Admin here" is set (never by itself)."""
     api, _key = api_for(fleet_dir, key)
     if person:
         status, out = api.call("POST", "/api/controllers/%s/person" % urllib.parse.quote(str(person[0]), safe=""), {"person": person[1]})
+    elif admin_here:
+        status, out = api.call("POST", "/api/controllers/%s/admin-here" % urllib.parse.quote(str(admin_here[0]), safe=""),
+                               {"on": bool(admin_here[1])})
     elif remove:
         status, out = api.call("DELETE", "/api/controllers/%s" % urllib.parse.quote(str(remove), safe=""))
     else:
@@ -647,12 +651,16 @@ def offboard_api(fleet_dir, name, body=None, key=None):
     return out
 
 
-def admins_api(fleet_dir, emergency=None, key=None):
+def admins_api(fleet_dir, emergency=None, key=None, roles=None):
     """Controllers' Admins as the control node has them (GET /api/controllers, `admins`); with `emergency` ("on"/"off")
-    the network password is set to emergencies only, or back to the daily login, first."""
+    the network password is set to emergencies only, or back to the daily login, first; with `roles` ("on"/"off") the controllers' roles are turned on or off."""
     api, _key = api_for(fleet_dir, key)
     if emergency in ("on", "off"):
         status, out = api.call("POST", "/api/controllers/password", {"emergency_only": emergency == "on"})
+        if status != 200:
+            raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    if roles in ("on", "off"):
+        status, out = api.call("POST", "/api/controllers/roles", {"on": roles == "on"})
         if status != 200:
             raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
     status, out = api.call("GET", "/api/controllers")
@@ -750,19 +758,29 @@ def rotation_api(fleet_dir, key=None):
     return rot
 
 
-def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=None, vpn=None, tunnel_choice=False):
+def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=None, vpn=None, tunnel_choice=None):
     """Add a phone or computer through the control node (POST /api/add, addone.py): what the page's flow
     makes, for the desktop app. A phone that may manage the network gets its one QR code there: the
     invite is the control node's, and so is its one-time place on the VPN, which it takes off by itself."""
     api, _key = api_for(fleet_dir, key)
     status, out = api.call("POST", "/api/add", dict({"kind": kind, "name": name, "group": group, "manage": bool(manage)},
                                                     **({"traffic": traffic} if traffic else {}),
-                                                    **({"tunnel_choice": True} if tunnel_choice else {}),
+                                                    **({"tunnel_choice": tunnel_choice} if tunnel_choice is not None else {}),
                                                     **({"vpn": bool(vpn)} if vpn is not None else {})))
     if status in (404, 405):
         raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or add it on its control page")
     if status != 200 or not out.get("name"):
         raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    return out
+
+
+def device_change_api(fleet_dir, name, key=None, **changes):
+    """A device changed on the control node (PUT /api/devices/NAME): `split`, its tunnel; `tunnel_choice`, whether the person of a
+    controller's own phone may change that. Its {name, split, ...} as it is then."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("PUT", "/api/devices/" + urllib.parse.quote(name, safe=""), changes)
+    if status != 200:
+        raise KiwiError(_said(status, out))
     return out
 
 
@@ -924,7 +942,16 @@ def join(fleet_dir, link, name, address=None, key_file=None):
     if address:
         remote["address"] = address
     util.write_text(os.path.join(fleet_dir, REMOTE), json.dumps(remote) + "\n", 0o600)
-    pull_api(fleet_dir, "fleet.yaml", key=secret)
+    try:
+        pull_api(fleet_dir, "fleet.yaml", key=secret)
+    except KiwiError as e:
+        if util.error_name(e) != "not-an-admin":
+            raise
+        raise util.NamedError("not-an-admin", "joined as controller %s. The network data comes once an admin has set its person to an admin's "
+                                      "account (control page, Controllers): then kiwi-server control pull %s"
+                                      % (got["name"], os.path.join(fleet_dir, "fleet.yaml")),
+                              page="joined as controller %s. The network data comes with the first sync after an admin has set its "
+                                   "person to an admin's account (control page, Controllers)" % got["name"])
     return got["name"]
 
 
@@ -1797,6 +1824,26 @@ def trade_state(fleet_dir, api):
     return True
 
 
+def recovery_api(fleet_dir, fleet_name, password, recovery, key=None):
+    """A new recovery key through the control node: it gets the public half, the copy key and the network password, never the
+    recovery key itself. Then this copy takes the node's. NamedError "recovery-not-sent": both keys are to be kept for now."""
+    api, key = api_for(fleet_dir, key)
+    try:
+        status, out = api.call("POST", "/api/store/recovery", {"password": password or "", "recovery": storemod.public_of(recovery),
+                                                                "copy_key": storemod.copy_key_from(recovery)})
+    except (KiwiError, OSError) as e:       # (it may have the new one: only its answer is missing)
+        raise util.NamedError("recovery-not-sent", "keep both recovery keys: the control node did not say whether it took the new one (%s)" % e)
+    if status != 200 and out.get("both"):
+        raise util.NamedError("recovery-not-sent", str(out.get("error") or "keep both recovery keys"))
+    if status != 200:
+        raise KiwiError("%s: the old recovery key is still the one" % _said(status, out))
+    try:
+        pull_api(fleet_dir, fleet_name, key=key)
+    except (KiwiError, OSError) as e:
+        raise util.NamedError("recovery-not-sent", "keep both recovery keys: the control node opens with the new one, and the secret store of this "
+                              "controller still opens with the old one, until a sync with it has gone through (%s)" % e)
+
+
 def push_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
     if settle_pending(fleet_dir, fleet_name):
         return 0
@@ -1840,7 +1887,7 @@ def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None)
     if status == 409:
         raise KiwiError(CHANGED_NOW % util.do("Sync now", "kiwi-server control push"))
     if status != 200:
-        raise KiwiError("the control node did not take the push (%d)" % status)
+        raise KiwiError("the control node did not take the push (%s)" % _said(status, out))
     _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), out["revision"])
     _save_base(fleet_dir, fleet_name, st, _key)
     return len(blobs), api
@@ -1890,6 +1937,9 @@ def _pull_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
             return (None if changed_here else 0), api
         changed_here = changed_here or back         # (it lacks what this controller had from it: the two become one)
     status, out = api.call("GET", "/api/fleet")
+    if status == 403 and isinstance(out, dict) and out.get("error") == "role":
+        raise util.NamedError("not-an-admin", "the network's data is an admin's: this controller's person has another role, or none is set "
+                                      "(control page, Controllers). Nothing changed here")
     if status != 200 or not out.get("files"):
         raise KiwiError("the control node holds no network data, or refused (%s)" % _said(status, out))
     if out["revision"] == then and st.exists():

@@ -9,7 +9,7 @@ the backup server; and what a removed one knew can be rotated. Builds on
 
 - **Controller**: a computer that holds the network data and can act on the network. The admin's
   own PC or laptop with Kiwi Server, or a control node. Each has a name, a controller key (an age
-  key; it opens the secret store) and an SSH key (the machines let it in).
+  key; an admin's opens the secret store) and an SSH key (the machines let it in).
 - **Main controller**: manages the masters, the CA and who is a controller. One per network.
 - **Site controller**: manages the nodes of one site (a home, an office). Optional.
 - **One acts**: every machine names the controller that applies to it and runs its timers
@@ -78,15 +78,17 @@ Kiwi Server's own **Join as controller** waits the same way. A network with no c
 recovery key, as now. Order: the server answers `waits` only once a Kiwi that understands it is out;
 an older server never sends it, so a newer Kiwi changes nothing there.
 
-The controller keys are the secret store's recipients (`secrets.recipients`), so the list of
+The controller keys are the secret store's recipients (`secrets.recipients`), once roles count only the
+admins' ([Only an admin's controller opens the secret store](#only-an-admins-controller-opens-the-secret-store)); the
+others are in the store's `controllers.json`. So the list of
 controllers travels with the network data and every change of it is in the audit log. Scopes will
 need more than a name there.
 
 ## Whose a controller is (22 December 2026)
 
 The owner, 19 December 2026: a phone or a laptop usually has one person, a company's computer can have
-several, and the audit log only said which controller it was. Each controller has a person, kept on the
-control node (`controller-persons.json`: names only):
+several, and the audit log only said which controller it was. Each controller has a person, kept in the secret
+store beside the controllers' keys (`secrets/controllers.json`: names, and the sum of the key each entry is about):
 
 - an account of the network;
 - `*`, shared: a computer says with each request who is logged in there (`X-Kiwi-Person`). The control node
@@ -96,7 +98,13 @@ control node (`controller-persons.json`: names only):
 An audit entry and a job keep both, `user` (the controller) and `person`; entries from before are not
 changed. `GET /api/controllers` has `person` for each, `POST /api/controllers/NAME/person` {"person"} sets
 it, `GET /api/jobs` has `person`, and `by` of a planned restart is the person where there is one. A
-controller that is removed loses its person: another one that gets the name is asked about anew.
+controller that is removed loses its person: another one that gets the name is asked about anew, also when the
+first one left the store another way (an entry counts only for the key it was made for; a rekey takes it along).
+
+In the store, it goes where the controllers' keys go: into the network backup, to a restored control node, to the
+other controllers. The control node keeps a copy in its own folder (`controller-persons.json`) for while the store
+is closed. A record that cannot be read is never taken for "nobody has a person": no controller has a role then,
+and the network password logs in.
 Still to build in Kiwi: `person` of a job instead of its `user`.
 
 ## Roles (22 December 2026)
@@ -139,14 +147,34 @@ order without a rule, and for a rule without a route.
 - A controller: its person's role. An account without a role: none.
 - A shared controller: the role of the account it names, operator at most. What it names is its own word
   (`X-Kiwi-Person`), so nobody becomes an admin at a shared computer by naming one. Admin work there: the control
-  page, with one's own login.
-- A controller without a person (not set, or nobody): admin while no controller of the network has a person, as
-  before. Once one has: no role, until an admin sets its person. A controller without a person cannot set the
-  first one (it would lock itself out): that is done on the control page.
+  page, with one's own login; or **Admin here**.
+- **Admin here**, a switch per shared controller (its Person place): on, the account it names has its own role in
+  full. For a workstation that admins share: the admin who turns it on takes that computer's word for who sits
+  there. Off when a controller becomes shared; set by an admin on the control page or from another controller,
+  never by the controller it is for; in the audit log. Kept in the same record; gone when the controller gets another person or is removed. `GET /api/controllers` has
+  `admin_here` for a shared one, `POST /api/controllers/NAME/admin-here` {"on": true|false} sets it (409 for the
+  controller itself), `kiwi-server control controllers NETWORK --admin-here NAME=on|off` on the command line.
+- A controller without a person (not set, or nobody): none, once roles count for the controllers.
+- **Roles count for the controllers** from the first person on, in a network with the accounts app, and stay on
+  whatever happens to the controllers with a person: `"roles": true` in the same record. **Controller roles** under
+  Admins turns them off and on (`POST /api/controllers/roles` {"on"}, `kiwi-server control admins NETWORK --roles
+  on|off`), an admin's, in the audit log. Off, or never on: every controller is an admin. A controller cannot turn
+  them on when it would be no admin itself then (it would lock itself out): that is done on the control page. A
+  network without the accounts app has nothing that gives a role: a person set there is for the audit log only.
 - The accounts do not answer: the roles as last read count (`control/roles.json`: names and roles), also after a
-  restart. Read anew every ten minutes while a person is at work, and at once after a change made here.
+  restart; a viewer's and an operator's for twelve hours, an admin's for seven days. Read anew every ten minutes
+  while a person is at work, every hour else, and at once after a change made here. Twelve hours, and no rule that
+  keeps an operator from the accounts' machine: there are many ways to cut it off (its router, a master, its power),
+  and an operator who may restart everything else is who mends it at night.
 - The last admin: the network password logs in as an admin whenever no admin account could (none in `admins`,
-  or the accounts do not answer), also with "emergency only" on.
+  or the accounts do not answer), also with "emergency only" on. The accounts are asked before it is refused.
+
+**A role that ends takes with it:** the controller invites of who is no admin any more (also when another role is
+left: what joins with one could do everything), the page's logins when none is left, and the jobs that still wait:
+a job asks for the role again when its turn comes, and once more when it holds the lock that a controller is removed
+under. The steps of an offboarding go on without the admin who began it. The controllers of a deleted or erased account
+are nobody's at once, so the next person of that name does not lend them a role. The record keeps the account's id beside
+its name: an account of the same name with another id is somebody else, however the first one was deleted.
 
 **For Kiwi and Kiwi Server** (agreed with Kiwi's session): `GET /api/me` answers `{"role", "may": [words]}`, all
 that this person can do; an app hides by `may` and keeps no table. A refusal is 403 `{"error": "role", "needs":
@@ -157,17 +185,70 @@ the least role that may}`; a bare 403 or 401 is an ended login. A place's `acts`
 - Kiwi Server on a computer holds the network's data, the secret store's key and the SSH key. A role limits what
   it asks of the control node, not what that computer does with its copy. Operators and viewers use the control
   page or Kiwi.
-- Every controller's key opens the secret store. The control node refuses an operator's or viewer's controller the
-  files; one that gets them another way (a backup, a synced folder) reads them. A list of keys that prove a
-  controller and open nothing is not built.
+- What a controller read while its person was an admin, it knows, and a copy of the network's data from then opens with
+  its key. After a role is taken away from somebody not trusted any more: *A controller was lost or stolen* under
+  Recovery, as for a removed controller. An SSH certificate signed for it is good until it runs out.
+- With *Admin here* on, a shared controller's key opens the secret store whoever sits there. The control node still
+  answers by the account's role.
 - A controller reaches the control page from a VPN group that opens the admin pages, so it reaches the other
   apps' admin pages too. Those ask for their own logins, which an operator or viewer is not shown.
 - A job's log is what the machine printed. An app that prints a password into its log shows it to who reads logs.
-- A role changed at the accounts app directly counts up to ten minutes late; while the accounts do not answer,
-  until they do.
+- A role changed at the accounts app directly counts up to ten minutes late while that person is at work, up to an
+  hour late when nobody was; while the accounts do not answer, a viewer or operator keeps it twelve hours at most
+  and an admin seven days. After that the network password and the recovery key are the way in.
+- The switch for the roles is part of the network's data. A network backup made before the first person was set says
+  nothing about it, so a restore from one turns the roles on where the network has the accounts app: no controller has
+  a role until its person is set again, with the network password. The control page and the audit log say so. A network
+  that never used roles turns *Controller roles* off once after such a restore.
+- Kiwi v0.1.407 or newer on every phone before roles are turned on: an older one takes a refusal by role for an ended
+  login and locks itself.
 
-Built: the table, the gate and its test; every login is an admin's until the roles of the accounts' groups
-follow. To build: those roles, `/api/me`, the hiding on the page and in the apps, the audit log for every secret.
+### Only an admin's controller opens the secret store
+
+The network's data (`secrets.age`, the fleet files) is encrypted for its recipients. While roles count for the
+controllers, those are the control node's key, the recovery key and the controllers of admins: one whose person is an
+admin, or a shared one with *Admin here* on. Every other controller's public key is in the record of whose the
+controllers are. It proves the controller at each login, which needs no more than that, and opens nothing.
+
+- **It follows the role.** A person set, *Admin here*, *Controller roles* on or off: at once. A role that changed at the
+  accounts: within a minute of the control node reading it. Until then the gate refuses what the key would open. While
+  roles are not known (the accounts never answered, or not for so long that an admin's role does not count any more)
+  the recipients stay as they are.
+- **Taken out**, the store and the fleet files are encrypted anew without its key, and its SSH key leaves the boot
+  systems. **Made an admin's**, they are encrypted for it as well; nothing is joined again. Both are in the audit log.
+- **A new controller** has no person, so it opens nothing until an admin sets one. Kiwi Server says so when it joins;
+  `kiwi-server control pull` fetches the network's data then.
+- **A power cut in the middle**: the record says first what is under way, and the next tick finishes it.
+- **A rekey to hybrid keys**: the controllers that open nothing join again, as the others that did not ask for it.
+
+What the phone of an operator or a viewer can still do: log in, read the places and the machines' state, keep its
+watch token and be told of a machine that waits; an operator's also starts the jobs of the table above, *Unlock* of a
+waiting machine among them, which the control node does. It has no unlock kit, no key in the boot systems, no copy
+of the network's data and no SSH certificate: with the control node away it cannot unlock a machine. Its own place on
+the VPN it makes itself, as its QR code named it ([The phone's VPN](phone-vpn.md), `may.OWN`).
+
+Built: the table, the gate and its test; the roles of the three groups (`Control.role_of`), the controllers' by
+their person, `roles.json`, `/api/me`. An account gets its role under its ⋮ in Accounts (*Make admin…*, *Make operator*,
+*Make viewer*, *Take role away*), with `kiwi-server accounts NETWORK role NAME admin|operator|viewer|none` or `POST
+/api/accounts {"op": "role", "name", "note": the role}`: into that role's group first, then out of the others.
+The control page's sign-in lets all three groups in (the accounts app 1.6.0; where it was connected
+before: `kiwi-server accounts NETWORK connect MACHINE control-page` once more).
+
+### What is not offered
+
+The page offers nobody what the gate refuses them, by the same tables (`may.takes`, `lacks` in `web.py`): an area, the
++ menu, a button, a menu's entry, a link to a place that needs more. A switch shows how it is, a form its fields, neither
+to be changed. As data a place's `acts` are null there, `GET /api/areas` leaves the area or entry out, and `POST /api/act`
+answers as the button's target would (403 with the role it needs). A viewer's page of a job has its state and summary and
+does not ask for its log; a job's `retry` is null for who may not start it. The event stream ends (`gone`) when the role
+that may read goes. Kiwi Server on a computer draws the network's data, which only an admin's controller opens, so there
+is nothing in it to leave out.
+
+**Each secret shown or taken out is in the audit log**, with the account's name: a LUKS or rescue password, a machine's
+logins, the network's data and its backup, the unlock kit, install media, an SSH certificate; a desktop's LUKS password
+on its page now on *Show* only. What a controller reads again and again has one entry for each person and each new
+secret since the control node started: a device's VPN configuration, the game servers' passwords in the list of
+machines, the first admin's password link.
 
 ## Sync
 

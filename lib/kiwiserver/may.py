@@ -24,6 +24,8 @@ LEAST = dict(MAY)
 
 # the groups of the network's accounts that give a role (the accounts app, Kanidm): the highest one counts
 GROUPS = {"admins": "admin", "operators": "operator", "viewers": "viewer"}
+# the most a shared controller has, whoever it names: what it names is its own word (X-Kiwi-Person)
+SHARED_MOST = "operator"
 
 # rules that are no word of MAY:
 OPEN = "open"       # no role is asked: the route checks for itself (a machine's signature, a setup code, an invite, the
@@ -88,7 +90,7 @@ JOBS = {
     "window": "settings", "nbde-off": "settings", "nbde-on": "settings", "nbde-tang": "settings",
     "ring-off": "settings", "ring-on": "settings", "ring-window": "settings",
     "erase": "accounts", "export": "accounts",
-    "rotate": "controllers", "rotate-seed": "controllers", "rotate-ring": "controllers", "rotate-luks": "controllers",
+    "rotate": "controllers", "rotate-seed": "controllers", "rotate-machine-key": "controllers", "rotate-ring": "controllers", "rotate-luks": "controllers",
     "rotate-ca": "controllers", "rotate-wireguard": "controllers", "boot-keys": "controllers", "boot-key-accept": "controllers",
     "vps-rescue": "secrets",            # its provider's rescue system: a root password of its own comes with it
 }
@@ -150,7 +152,7 @@ ROUTES.update(_routes(
     "GET:/scim/v2 POST:/scim/v2 PUT:/scim/v2 PATCH:/scim/v2 DELETE:/scim/v2",
     "GET:/scim/v2/{rest:path} POST:/scim/v2/{rest:path} PUT:/scim/v2/{rest:path} PATCH:/scim/v2/{rest:path}",
     "DELETE:/scim/v2/{rest:path}"))
-ROUTES.update(_routes(SELF, "POST:/logout"))
+ROUTES.update(_routes(SELF, "POST:/logout GET:/api/me"))
 ROUTES.update(_routes(WATCH, "GET:/api/watch"))
 ROUTES.update(_routes(
     JOB,
@@ -228,8 +230,10 @@ ROUTES.update(_routes(
     # (the list of admins carries the first admin's password link for a day: the whole area)
     "GET:/controllers GET:/controllers/admins GET:/controllers/lost GET:/controllers/move GET:/controllers/recovery",
     "GET:/controllers/{name}/person POST:/controllers/{what} POST:/controllers/password-mode GET:/api/controllers",
+    "POST:/controllers/roles POST:/api/controllers/roles",
     "POST:/api/controllers/password GET:/api/controllers/waiting POST:/api/controllers/waiting/{name}",
-    "DELETE:/api/controllers/{name} POST:/api/controllers/{name}/person POST:/api/control/password",
+    "DELETE:/api/controllers/{name} POST:/api/controllers/{name}/person POST:/api/controllers/{name}/admin-here",
+    "POST:/api/control/password",
     # the spare control node chosen, and "this is the control node" said again after another one took over
     "POST:/controllers/former-end GET:/api/control/former POST:/api/control/former",
     "POST:/controllers/spare POST:/api/spare POST:/controllers/act-again POST:/api/charge/again",
@@ -239,7 +243,7 @@ ROUTES.update(_routes(
     "GET:/api/accounts/offboard POST:/api/accounts/offboard/{name}",
     # the secret store
     "POST:/lock POST:/api/store/lock POST:/api/store/close GET:/api/store POST:/api/store/delete-old",
-    "POST:/api/store/move GET:/api/store/move/{move_id} POST:/api/store/move/{move_id}/cancel POST:/api/store/rekey",
+    "POST:/api/store/move GET:/api/store/move/{move_id} POST:/api/store/move/{move_id}/cancel POST:/api/store/rekey POST:/api/store/recovery",
     "GET:/api/store/rekey/{move_id} POST:/api/store/rekey/{move_id}/cancel"))
 ROUTES.update(_routes(
     "secrets",
@@ -248,6 +252,18 @@ ROUTES.update(_routes(
     "GET:/api/machines/{name}/logins GET:/api/unlock/kit POST:/api/unlock/key POST:/api/unlock/done POST:/api/sshca/sign",
     # a device's VPN configuration (its keys are in it)
     "GET:/api/devices/{name}"))
+
+# what a controller may do with its own phone without the role its rule asks for (Control.may_own): make the place on the
+# VPN its code named, read its configuration, change its tunnel where an admin allowed it, take off its one-time place,
+# and be told of a machine that waits
+OWN = frozenset([("POST", "/api/devices"), ("GET", "/api/devices/{name}"), ("PUT", "/api/devices/{name}"),
+                 ("DELETE", "/api/devices/{name}"), ("POST", "/api/watch"), ("DELETE", "/api/watch"), ("GET", "/api/watch")])
+
+# places that show more only when asked to: the word that takes (the route asks for it itself, too)
+SHOWS = {"/hosts/{name}": {"luks": "secrets"}, "/desktops/{name}": {"luks": "secrets"},
+         "/hosts/{name}/server": {"rescue": "secrets"}}
+# folds of a place that lead to a change: a button to one is for who may make it
+MARKS = {"rebuild": "settings", "remove": "settings", "move": "settings", "link": "settings"}
 
 WORDS = tuple(word for word, _least in MAY)
 SPECIAL = (OPEN, SELF, WATCH, JOB, ORDER)
@@ -260,6 +276,25 @@ def route_rule(method, path, params=None):
     if isinstance(rule, dict):
         return rule.get(str((params or {}).get("what") or ""), rule[""])
     return rule
+
+
+def takes(method, path, params=None, fields=None, query=None, mark="", job=""):
+    """The word of MAY a link or a form of a place takes, by the same tables as the gate; "" for none (what is open, or
+    asks for a login only). `path`, `params`: the route's; `fields`: the form's; `query`: of a link; `mark`: its #;
+    `job`: the action of the job a path names. For the hiding: a page offers nobody what the gate refuses them."""
+    rule, fields = route_rule(method, path, params), fields or {}
+    if rule == JOB:
+        action = str(fields.get("action") or job or "")
+        if action in ("desk-update", "desk-profile", "desk-restart"):       # (the ticked desktops: /run-many)
+            return order_needs(action.split("-", 1)[1]) or WORDS[-1]
+        return job_needs(action, fields.get("at")) or "jobs"
+    if rule == ORDER:
+        return order_needs(str(fields.get("what") or "")) or "jobs"
+    if rule in (OPEN, SELF):
+        return ""
+    if rule == WATCH:
+        return "read"
+    return (SHOWS.get(path) or {}).get((query or {}).get("show")) or MARKS.get(mark) or rule or WORDS[-1]
 
 
 def problems(routes, actions, orders):

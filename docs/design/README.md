@@ -44,7 +44,7 @@ today is in the [documentation](../README.md).
 | [Jobs on the control node: a queue](jobs.md) | jobs wait in an order with a priority and holds, what a restart of the control node does with them, Preview's own place. Decided, built in steps |
 | [One truth, permissions and policy](authority.md) | what was wrong with how kiwi-server decided things by itself, and the rebuild: one writer of the network data, permissions that run out (unused since 2.294.0), one policy table per app, a diagnosis before a decision; no app with data moves by itself |
 | [The basics twice](basics-twice.md) | DNS, DHCP and the default gateway on two machines of a site, with a virtual IP. Built (2.296.0, 2.301.0) |
-| [The network back from a copy a machine keeps](restore-from-a-machine.md) | the control node is lost: a new machine fetches the network backup itself, with an address, the recovery key and the control page's password |
+| [The network back from a copy a machine keeps](restore-from-a-machine.md) | the control node is lost: a new machine fetches the network backup itself, with an address, the recovery key and the network password |
 | [A runbook](runbook.md) | admins decide beforehand what happens in which case; each machine agent acts on its own cases. Built: the lines checked and shown, an app that is down acted on by the machine |
 | [Services for the public](public-services.md) | accounts, sign-up, landing page, status |
 | [Two accounts apps](two-accounts.md) | staff on the VPN only, strangers in a second app of their own. Decided, being built |

@@ -648,7 +648,7 @@ class Store:
         for name, key in ways:
             note = "its secret key is in the keyring" if name == "desktop" else (
                 "kept by the owner" if name == "recovery" else
-                "the control node's password makes its secret key" if name == "control" else
+                "the network password makes its secret key" if name == "control" else
                 "its secret key is in that controller's keyring")
             lines += ["# %s (%s)" % (name, note), key]
         return "\n".join(lines) + "\n"
@@ -791,7 +791,7 @@ class Store:
     # ---- a classic store moved to combined keys (docs/design/engine.md, Cryptography) ------
     # A choice a person makes per network, never asked for. age encrypts a file for one kind of
     # key only, so every way in gets a new key: the recovery key, the ways that stay (this computer,
-    # the control node's password), the copy key with the recovery key. The other ways go: those
+    # the network password), the copy key with the recovery key. The other ways go: those
     # computers join again. Copies made before open only with the old recovery key.
 
     def old_files(self):
@@ -818,7 +818,7 @@ class Store:
                 keep_before=False):
         """This classic store encrypted anew for combined keys only (ML-KEM-768 with X25519).
         `stay`: {way: its new combined key, secret or public}: the ways that go on opening it (this
-        computer, the control node's password); every other way but the recovery key is dropped.
+        computer, the network password); every other way but the recovery key is dropped.
         `recovery`: the new recovery key, made before and kept (shown and typed back first), or its
         public half together with `copy_key` (a control node that is given only that); None: made here.
         `also`: {path: plain bytes} of files beside it encrypted for the store's keys (a control node's

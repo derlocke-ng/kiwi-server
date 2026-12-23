@@ -471,7 +471,7 @@ class MachineKeyTest(Case):
         # a new seed: under way, then done
         t = 1798020000
         begun, ended = (time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(x)) for x in (t, t + 172800))
-        for state in ({"seed": {"started": begun}}, {"last": {"seed": ended, "seed_started": begun}}):
+        for state in ({"seed": {"started": begun}}, {"last": {"seed": ended}, "began": {"seed": begun}}):
             self.assertEqual([rotate.media_outdated(state, "deb", t + x) for x in (-1, 0, 86400)], [True, False, False])
 
     def test_what_has_no_key_to_rotate(self):
@@ -534,8 +534,8 @@ class TextTest(unittest.TestCase):
         self.assertIn("[Peer]\nPresharedKey = p4\n", wgeasy.with_own_key(conf.replace("PresharedKey = p1\n", ""), own, "p4"))
 
     def test_what_the_agent_says(self):
-        self.assertEqual(machinekey.told_own("kiwi-engine agent 7\nkiwi-engine own A= B=\n"), ["A=", "B="])
-        self.assertEqual(machinekey.told_own("kiwi-engine agent 7\n"), [])
+        self.assertEqual(machinekey.told_own("kiwi-engine agent 10\nkiwi-engine own A= B=\n"), ["A=", "B="])
+        self.assertEqual(machinekey.told_own("kiwi-engine agent 10\n"), [])
         self.assertIn('kiwi-engine own$("$stack" wg-key state', machineagent.SCRIPT)
         f = types.SimpleNamespace(hosts={"deb": 1, "sky": 1})
         state = {"machine_key": {"pending": {"deb": {"at": {"gate": {"new": "A=", "given": "2026"}}},

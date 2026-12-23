@@ -1678,6 +1678,15 @@ class Area(Adw.Bin):
                         x.set_visible(False)
                 w.set_visible(any(x.get_visible() for x in mine))
 
+    def push(self, page):
+        """A step of this area (its self.nav): as a page of the window without a second set of window buttons."""
+        if self.as_page:
+            for w in below(page):
+                if isinstance(w, Adw.HeaderBar):
+                    w.set_show_start_title_buttons(False)
+                    w.set_show_end_title_buttons(False)
+        self.nav.push(page)
+
     def present(self, parent=None):
         """As a dialog."""
         d = Adw.Dialog(title=self.area_title, content_width=self.area_size[0], content_height=self.area_size[1])
@@ -3551,6 +3560,11 @@ class AccountsDialog(Area):
             except ValueError:
                 listed = {}
             got["hosts"], got["play"] = listed.get("hosts") or [], listed.get("play")
+            rc, out, _err = run_cli(self.win.cli, ["control", "offboard", path, "--porcelain"], timeout=60)
+            try:                            # (the control node's work: without one, or with an older one, not offered)
+                got["offboarding"] = json.loads(out)["open"] if rc == 0 else None
+            except (ValueError, KeyError):
+                got["offboarding"] = None
             GLib.idle_add(lambda: self.build(got) and False)
         threading.Thread(target=work, daemon=True).start()
 
@@ -3593,6 +3607,7 @@ class AccountsDialog(Area):
                                                                  "invites": ji or []},
                 "error": "The accounts could not be asked: %s" % (perr or "no answer") if people is None and has else "",
                 "id_host": uimod.accounts_host(hosts), "play": bool(self.play_group),
+                "offboards": got.get("offboarding") is not None, "offboarding": got.get("offboarding") or [],
                 "connectable": [{"host": h["name"], "module": m, "label": label if m in ("control", "control-page") else titles.get(m) or label,
                                  "connected": os.path.isfile(os.path.join(secrets_dir, "%s-%s.json" % (h["name"], m)))}
                                 for h in hosts for m, label in self.CONNECTABLE
@@ -3607,6 +3622,13 @@ class AccountsDialog(Area):
             "account-erase": lambda name, typed=None: self.erase(name or (typed or dict()).get("name", "")),
             "account-group": self.right, "sso": self.single_sign_on, "accounts": self.sub,
             "scim-make": lambda _r, *_t: self.scim("new"), "scim-drop": lambda _r, *_t: self.scim("withdraw"),
+            "account-offboard": lambda name, *_t: self.offboard(name),
+            "account-offboard-go": lambda name, typed=None: self.offboard(name, ["--yes", "--only", ",".join(
+                k[7:] for k, v in (typed or dict()).items() if k.startswith("rotate:") and v)]),
+            "offboard-retry": lambda rest, *_t: self.offboard_mark("retry", rest),
+            "offboard-skip": lambda rest, *_t: self.offboard_mark("skip", rest),
+            "offboard-done": lambda rest, *_t: self.offboard_mark("done", rest),
+            "offboard-job": lambda rest, *_t: self.offboard_job(rest),
             "account-import": lambda _r, typed: self.import_csv((typed or {}).get("csv", ""))}
         col = Column()
         col.show(self.win.ui_draw(place["parts"], local=self.handlers))
@@ -3639,7 +3661,64 @@ class AccountsDialog(Area):
         col.show(self.win.ui_draw(place["parts"], local=self.handlers))
         tb = Adw.ToolbarView(content=col.widget)
         tb.add_top_bar(Adw.HeaderBar())
-        self.nav.push(Adw.NavigationPage(child=tb, title=place["title"]))
+        self.push(Adw.NavigationPage(child=tb, title=place["title"]))
+
+    def offboard(self, name, then=()):
+        """Offboard NAME (kiwiserver.ui.offboard_place, as the control page's /accounts/offboard/NAME): the control node's
+        work (`kiwi-server control offboard`); `then` begins it, or is a word on one of its lines."""
+        path = self.win.doc.path
+
+        def work():
+            rc, out, err = run_cli(self.win.cli, ["control", "offboard", path, name] + list(then) + ["--porcelain"], timeout=300)
+            try:
+                got = json.loads(out.strip().splitlines()[-1]) if rc == 0 else None
+            except (ValueError, IndexError):
+                got = None
+            said = (err.strip().replace("error: ", "").splitlines() or ["the control node did not answer"])[-1]
+            GLib.idle_add(lambda: self.offboard_shown(got, said, bool(then)) and False)
+        threading.Thread(target=work, daemon=True).start()
+
+    def offboard_mark(self, what, rest):
+        name, _c, key = rest.partition(":")
+        self.offboard(name, ["--mark", "%s=%s" % (what, key)])
+
+    def offboard_job(self, job):
+        """A rotation's job (Job in its row): the control node ran it, so its log is on the control page."""
+        page = self.win.control_url()
+        if not page:
+            self.win.toast("This network has no control node")
+            return
+        Gtk.UriLauncher.new("%s/jobs/%s" % (page, job)).launch(self.win, None, None)
+
+    def offboard_shown(self, got, said, changed):
+        if not isinstance(got, dict):
+            self.win.toast(said)
+            return
+        if getattr(self, "offboard_page", None) is not None and self.nav.get_visible_page() is self.offboard_page:
+            # after a step: the place anew, not a second one on top. Not a person's Back: the list is not asked again
+            # in its place (Retry, Skip, Done and Refresh led back to Accounts)
+            if getattr(self, "offboard_back", None):
+                self.offboard_page.disconnect(self.offboard_back)
+                self.offboard_back, changed = None, True
+            self.nav.pop()
+        if got.get("ended"):
+            self.win.toast("%s is offboarded" % got["name"])
+            self.load()
+            return
+        place = uimod.offboard_place(got)
+        col = Column()
+        col.show(self.win.ui_draw(place["parts"], local=self.handlers))
+        head = Adw.HeaderBar()
+        if got.get("record"):
+            again = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh")
+            again.connect("clicked", lambda *_: self.offboard(got["name"]))
+            head.pack_end(again)
+        tb = Adw.ToolbarView(content=col.widget)
+        tb.add_top_bar(head)
+        self.offboard_page = Adw.NavigationPage(child=tb, title=place["title"])
+        # (Back leads to a list that knows of it)
+        self.offboard_back = self.offboard_page.connect("hidden", lambda *_: self.load()) if changed else None
+        self.push(self.offboard_page)
 
     def scim(self, then=None):
         """SCIM token… (Accounts ⋮): the control node's tenant URL and SCIM token (`kiwi-server control scim`), its place
@@ -3671,7 +3750,7 @@ class AccountsDialog(Area):
         if getattr(self, "scim_page", None) is not None and self.nav.get_visible_page() is self.scim_page:
             self.nav.pop()                  # (after New token or Withdraw: the place anew, not a second one on top)
         self.scim_page = Adw.NavigationPage(child=tb, title=place["title"])
-        self.nav.push(self.scim_page)
+        self.push(self.scim_page)
 
     # the ways of Accounts' buttons (kiwiserver.ui.accounts), as `kiwi-server accounts` takes them
     def answer(self, op, rest):
@@ -3722,7 +3801,7 @@ class AccountsDialog(Area):
         col.show(self.win.ui_draw(place["parts"], local=self.handlers))
         tb = Adw.ToolbarView(content=col.widget)
         tb.add_top_bar(Adw.HeaderBar())
-        self.nav.push(Adw.NavigationPage(child=tb, title=place["title"]))
+        self.push(Adw.NavigationPage(child=tb, title=place["title"]))
         self.load()
 
     def create(self, name):
@@ -11053,7 +11132,7 @@ class Window(Adw.ApplicationWindow):
 
     def sshca_groups(self):
         """SSH certificates, where the control page has them: the network's SSH certificate authority,
-        made once; then machines carry host certificates and a key can be let in for a while."""
+        made with the network; machines carry host certificates and a key can be let in for a while."""
         path = self.doc.path
 
         def again():
@@ -11094,25 +11173,8 @@ class Window(Adw.ApplicationWindow):
             g.set_description("Asking…")
             return [g]
         _path, rc, out = known
-        if rc != 0:
-            row = Adw.ActionRow(use_markup=False, title="SSH CA", subtitle="None yet", css_classes=["ks-even"])
-            create = Gtk.Button(label="Create…", valign=Gtk.Align.CENTER)
-
-            def ask(*_):
-                dlg = Adw.AlertDialog(heading="Create SSH CA?", body="Each machine takes it at its next apply.")
-                dlg.add_response("cancel", "Cancel")
-                dlg.add_response("create", "Create")
-                dlg.set_response_appearance("create", Adw.ResponseAppearance.SUGGESTED)
-                dlg.set_close_response("cancel")
-                dlg.connect("response", lambda _d, r: r == "create" and run(["init"], "Making the SSH certificate authority…"))
-                dlg.present(self)
-            create.connect("clicked", ask)
-            row.add_suffix(create)
-            row.add_suffix(menu_gap())
-            g.add(row)
-            return [g]
         row = Adw.ActionRow(use_markup=False, title="SSH CA", css_classes=["ks-even"],
-                            subtitle="Fingerprint %s" % (out.splitlines()[0].split()[-1] if out else ""))
+                            subtitle="Fingerprint %s" % (out.splitlines()[0].split()[-1] if rc == 0 and out else ""))
         row.add_suffix(menu_gap())
         g.add(row)
         trust = Adw.ButtonRow(title="Trust SSH CA")
@@ -11311,7 +11373,6 @@ class Window(Adw.ApplicationWindow):
             "store-dialog": lambda: LockDialog(self).present(self),
             "remove-controller": lambda: self.ask_remove_controller(rest),
             "controller-person": lambda: self.controller_person(rest),
-            "sshca-init": lambda: sshca(["init"], "Making the SSH certificate authority…"),
             "sshca-trust": lambda: sshca(["trust"], "Trusting the SSH certificate authority…"),
             "update-all": self.update_all, "settings-save": self.save,
             "settings-apply": lambda: self.save_and_apply(host),
@@ -11755,7 +11816,7 @@ class Window(Adw.ApplicationWindow):
         g = Adw.PreferencesGroup(title=p.get("title") or "", description=p.get("desc") or None)
         if p.get("info"):
             g.set_header_suffix(info_button(p["info"], DOCS + p["link"] if p.get("link") else None))
-        typed = {}
+        typed, switches = {}, {}
         for f in p["fields"]:
             if f.get("kind") == "choice":
                 values = [str(v) for v, _l in f.get("options") or []]
@@ -11765,14 +11826,26 @@ class Window(Adw.ApplicationWindow):
                 r.ks_field = f["name"]
                 g.add(r)
                 continue
+            if f.get("kind") == "check":
+                r = Adw.SwitchRow(use_markup=False, title=f["label"], subtitle=f.get("hint") or "", active=bool(f.get("value")))
+                typed[f["name"]] = lambda r=r: "1" if r.get_active() else ""
+                r.ks_field = f["name"]
+                switches[f["name"]] = r
+                g.add(r)
+                continue
             r = Adw.EntryRow(title="%s (%s)" % (f["label"], f["hint"]) if f.get("hint") else f["label"], text=f.get("value") or "")
             if f.get("number"):
                 r.set_input_purpose(Gtk.InputPurpose.DIGITS)
             typed[f["name"]] = r.get_text
             g.add(r)
+        for f in p["fields"]:               # a switch that goes with another one (`with`): on whenever that one is
+            mine, other = switches.get(f["name"]), switches.get(f.get("with") or "")
+            if mine is not None and other is not None:
+                other.connect("notify::active", lambda o, _p, r=mine: o.get_active() and r.set_active(True))
+                mine.connect("notify::active", lambda r, _p, o=other: o.get_active() and not r.get_active() and r.set_active(True))
         then = self.ui_action(p["do"], p.get("title") or "")
         b = p.get("submit") or {"label": "Save", "style": "suggested"}
-        go = Gtk.Button(label=b["label"], css_classes=["pill"] + (["suggested-action"] if b.get("style") == "suggested" else []),
+        go = Gtk.Button(label=b["label"], css_classes=["pill"] + (["%s-action" % b["style"]] if b.get("style") in ("suggested", "destructive") else []),
                         halign=Gtk.Align.START, margin_top=10, sensitive=then is not None)
 
         def send():

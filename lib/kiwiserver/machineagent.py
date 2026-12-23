@@ -601,6 +601,92 @@ rot_says() {
     fi
     if [ -n "$k" ]; then echo "kiwi-engine server $k"; fi
 }
+# ---- who logged in by SSH since the last report, and the programs they ran with sudo at a terminal (sshlogins.py), from the
+# journal. sshd's and logind's lines count only from root's processes (_UID 0, journald's own word: any user writes
+# entries that call themselves sshd, with any text). sudo writes with the user id of who called it: its line belongs to a
+# login through its session (_SYSTEMD_SESSION, which journald sets from the process's cgroup, so nobody else's entry has
+# it). One JSON object a line: a text with blank lines and fields in it is no record of its own, and the cursor is the
+# journal's own field. Only this machine's admin and root (ADMIN in conf): the accounts of an app are left out before
+# anything is counted. Not the machines' own (root with a forced command: backups, standbys). The sessions that are
+# open are kept in $st/logins.sessions. At most 100 lines a report: it stops there, and the next report goes on after
+# the last entry read. The cursor moves once the control node has the lines (logins_taken)
+logins() {
+    local cur="$st/logins.cursor" old="$st/logins.sessions" lost="$st/logins.lost" err="$st/logins.err" from=(--since -1min) at try
+    command -v journalctl >/dev/null 2>&1 || return 0
+    rm -f "$cur.next"               # (of a report the control node did not take)
+    if [ -s "$cur" ]; then from=("--after-cursor=$(cat "$cur")")
+    elif [ -s "$lost" ]; then       # (the cursor was dropped, below, and no report was taken since)
+        at=$(cat "$lost"); case $at in ''|*[!0-9]*) ;; *) from=(--since "@$at") ;; esac
+    fi
+    : >> "$old"
+    for try in 1 2; do
+        timeout 15 journalctl -q "${from[@]}" -t sshd-session -t sshd -t sudo -t systemd-logind --no-pager -o json \
+            --output-fields=MESSAGE,SESSION_ID,LEADER,_SYSTEMD_SESSION,_PID,_COMM,_UID 2>"$err" \
+        | awk -v old="$old" -v cur="$cur.next" -v keep="$old.next" -v admin="${ADMIN:-}" '
+            # a string field of one object (flat, as journalctl writes it; a quote inside a text is \", so "KEY":" is found
+            # only where a field begins). What is no string (null, bytes as numbers) is "". Line ends in a text become spaces
+            function field(line, key,    c, s, out) {
+                if (!match(line, "\"" key "\" *: *\"")) return ""     # (older journalctl writes spaces around the colon)
+                s = substr(line, RSTART + RLENGTH); out = ""
+                while (s != "") {
+                    c = substr(s, 1, 1)
+                    if (c == "\"") break
+                    if (c == "\\") {
+                        c = substr(s, 2, 1); s = substr(s, 2)
+                        if (c == "n" || c == "t" || c == "r") c = " "
+                        else if (c == "u") { c = "?"; s = substr(s, 5) }
+                    }
+                    out = out c; s = substr(s, 2)
+                }
+                return out
+            }
+            BEGIN { while ((getline l < old) > 0) { i = index(l, " "); by[substr(l, 1, i - 1)] = substr(l, i + 1) } }
+            {
+                if (sent >= 100) exit               # (not read: the next report begins with it)
+                # journalctl was stopped inside a line (its 15 seconds): no entry, and its cursor is half a one, which
+                # journalctl refuses ever after. A whole line ends its object outside of any text
+                t = $0; gsub(/\\./, "", t)
+                if ($0 !~ /\}$/ || gsub(/"/, "", t) % 2) next
+                m = field($0, "MESSAGE"); s = field($0, "SESSION_ID"); lead = field($0, "LEADER")
+                ses = field($0, "_SYSTEMD_SESSION"); pid = field($0, "_PID"); c = field($0, "_COMM"); root = field($0, "_UID") == "0"
+                at = field($0, "__REALTIME_TIMESTAMP"); at = substr(at, 1, length(at) - 6)
+                last = field($0, "__CURSOR")
+                if (root && c ~ /^sshd/ && m ~ /^Root login accepted for forced command/) forced[pid] = 1
+                else if (root && c ~ /^sshd/ && m ~ /^Accepted / && !(pid in forced)) {
+                    n = split(m, w, " ")            # Accepted METHOD for USER from ADDRESS port N ssh2: TYPE KEY [ID NAME (serial N) CA TYPE KEY]
+                    if (w[3] != "for" || w[5] != "from" || at !~ /^[0-9]+$/) next
+                    if (admin != "" && w[4] != admin && w[4] != "root") next
+                    id = ""
+                    if (w[10] ~ /-CERT$/ && match(m, / ID .* \(serial [0-9]+\) CA /)) { id = substr(m, RSTART + 4, RLENGTH - 8); sub(/ \(serial [0-9]+\)$/, "", id) }
+                    who = w[4] " " w[6] " " w[2] " " (n > 10 && w[11] ~ /^SHA256:/ ? w[11] : "-") (id != "" ? " " substr(id, 1, 80) : "")
+                    came[pid] = who; sent++; print "kiwi-login in " at " " who
+                }
+                else if (root && c == "systemd-logind" && s ~ /^[A-Za-z0-9_]+$/ && (lead in came)) by[s] = came[lead]
+                else if (c == "sudo" && ses != "" && (ses in by) && m ~ /TTY=/ && match(m, /COMMAND=[^ ]+/) && at ~ /^[0-9]+$/) {
+                    p = substr(m, RSTART + 8, RLENGTH - 8); sub(/.*\//, "", p)
+                    if (p != "" && !((ses, p) in ran)) { ran[ses, p] = 1; sent++; print "kiwi-login sudo " at " " substr(p, 1, 40) " " by[ses] }
+                }
+            }
+            END {
+                if (last != "") print last > cur
+                printf "" > keep
+                for (x in by) if ((getline l < ("/run/systemd/sessions/" x)) >= 0) print x " " by[x] >> keep
+            }'
+        # a cursor journalctl cannot read (its file was cut, the journal is another one) is refused every time, and no login
+        # came from this machine again: begin without it, from when it was written, and say so until a report is taken
+        [ "${PIPESTATUS[0]}" != 0 ] && [ "$try" = 1 ] && [ -s "$cur" ] && grep -qi cursor "$err" 2>/dev/null || break
+        at=$(stat -c %Y "$cur" 2>/dev/null); case $at in ''|*[!0-9]*) at=$(($(date +%s) - 60)) ;; esac
+        echo "$at" > "$lost"; rm -f "$cur" "$cur.next"; from=(--since "@$at")
+    done
+    rm -f "$err"
+    [ -f "$old.next" ] && mv -f "$old.next" "$old"
+    if [ -s "$lost" ]; then echo "kiwi-login lost $(date +%s)"; fi
+}
+# the control node took the report with these lines: the next one goes on after them
+logins_taken() {
+    [ -f "$st/logins.cursor.next" ] && mv -f "$st/logins.cursor.next" "$st/logins.cursor"
+    rm -f "$st/logins.lost"
+}
 if [ "${1:-}" = last ]; then
     # its last report, when the machine goes down (kiwi-agent-last.service stops): why, so that a
     # restart and a crash are no longer the same silence (docs/design/authority.md, step 3). Only
@@ -625,8 +711,10 @@ else
     # the pieces it runs, and the ones that did not apply (agent 2: it runs the whole role its pieces bring; agent 3:
     # it says what a rotation of the CA or a master's WireGuard key waits for; agent 4: it binds its disk to the Tang
     # servers its pieces name; agent 5: it takes the network's names, and says which zone it holds; agent 6: it says
-    # where the machines at its site reach it, and takes its neighbours; agent 7: the WireGuard keys its tunnels run with)
-    echo "kiwi-engine agent 7" >> "$body"
+    # where the machines at its site reach it, and takes its neighbours; agent 8: it says who logged in by SSH; agent 10:
+    # the WireGuard keys its tunnels run with)
+    echo "kiwi-engine agent 10" >> "$body"
+    (logins) >> "$body" 2>/dev/null || true
     (rot_says) >> "$body" 2>/dev/null || true
     [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"
     [ -s "$eng/names/zone.tsv" ] && echo "kiwi-engine names $(sha256sum < "$eng/names/zone.tsv" | cut -d' ' -f1)" >> "$body"
@@ -665,6 +753,7 @@ fi
 [ "${1:-}" = last ] && { logger -t kiwi-agent "last report to $URL ($(cut -d' ' -f2- "$body")): $out"; exit 0; }
 if [ "$out" = 200 ]; then
     : > "$st/told"                  # it has them
+    logins_taken
     orders "$resp"
     engine_ran=""
     zone_take "$resp"   # a master or a site's gateway: the network's names
@@ -715,6 +804,7 @@ kiwi_put %(dir)s/conf <<'KIWI_EOF'
 URL=%(url)s
 NAME=%(name)s
 AT="%(at)s"
+ADMIN=%(admin)s
 KIWI_EOF
 kiwi_put %(dir)s/ca.pem <<'KIWI_EOF'
 %(ca)sKIWI_EOF
@@ -968,8 +1058,10 @@ def install_text(fleet, host, ms):
         return None
     ca = util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem"))
     from . import clientagent
+    admin = str((host.admin or {}).get("user") or "")       # (whose SSH logins its agent tells: logins in SCRIPT)
     return INSTALL % {"dir": DIR, "url": where, "name": host.name, "ca": ca if ca.endswith("\n") else ca + "\n",
                       "at": " ".join(addresses(fleet, host)),
+                      "admin": admin if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,31}", admin) else "",
                       "salt": clientagent.salt(fleet),
                       "facts": facts.SCRIPT, "path": SCRIPT_PATH, "script": SCRIPT, "unit": UNIT,
                       "service": SERVICE, "timer": TIMER, "last": LAST_SERVICE}

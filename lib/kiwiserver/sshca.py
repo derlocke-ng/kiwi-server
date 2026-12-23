@@ -1,21 +1,21 @@
-"""The fleet's SSH certificate authority, `secrets/ssh_ca` beside the TLS CA.
+"""The fleet's SSH certificate authority, `secrets/ssh_ca` beside the TLS CA: made with the network (setup.make), and
+anew by a rotation of the SSH keys (rotate.py).
 
 Machines show a host certificate signed by it, so a machine is known at any of its
 addresses without trusting the first key it shows; and they accept user certificates
 signed by it, so a key can be let in for a while without touching every machine's
 authorized_keys. admin.ssh_keys keep working beside it.
 """
+import hashlib
 import json
 import os
+import stat
 import subprocess
 import tempfile
 import time
 
 from . import remote, util
 from .util import KiwiError
-
-# no CA yet, as the control page, Kiwi and Kiwi Server say it (util.Worded): Controllers has its Create…
-NO_CA = "the network has no SSH CA yet: Create… under SSH CA makes it"
 
 CA = "secrets/ssh_ca"
 HOST_DAYS = 730             # signed anew at every apply
@@ -52,7 +52,14 @@ def _keygen(*argv):
     return r.stdout
 
 
+def need(fleet):
+    """Every network has its SSH CA from its first run: without the file nothing here works."""
+    if not exists(fleet):
+        raise KiwiError("the network's SSH CA is missing (%s)" % CA)
+
+
 def init(fleet):
+    """A new SSH CA (a rotation's: rotate.begin), trusted in the network's known_hosts."""
     if exists(fleet):
         raise KiwiError("%s exists already" % path(fleet))
     os.makedirs(os.path.dirname(path(fleet)), exist_ok=True)
@@ -69,14 +76,63 @@ def fingerprint(fleet):
 
 def sign(fleet, pubkey, identity, principals, days, host=False):
     """The certificate (text) for an OpenSSH public key (text)."""
-    if not exists(fleet):
-        raise util.Worded("the network has no SSH CA: kiwi-server sshca %s init" % util.typed_path(fleet.path), NO_CA)
+    need(fleet)
     with tempfile.TemporaryDirectory() as d:
         key = os.path.join(d, "key.pub")
         util.write_text(key, pubkey.strip() + "\n", 0o600)
         _keygen("-q", "-s", path(fleet), "-I", identity, *(["-h"] if host else []),
                 "-n", ",".join(principals), "-V", "-5m:+%dd" % days, key)
         return util.read_text(os.path.join(d, "key-cert.pub"))
+
+
+# a certificate's identity: WHO and the controller's name ("control" for the control node), then / and the account that is
+# logged in at that computer: it counts where the controller is shared (Control.set_person), as with its requests
+WHO = "kiwi:"
+OWN_HOURS = 24
+
+
+def me(fleet):
+    """Who uses the network's SSH key here: "control" on the control node, a controller's name there; "" for a computer
+    that is none."""
+    if os.environ.get("KIWI_CONTROL_HOST"):
+        return "control"
+    from . import controlsync
+    try:
+        name = str((controlsync.remote_of(os.path.dirname(os.path.abspath(fleet.path))) or {}).get("name") or "")
+    except (OSError, ValueError):
+        return ""
+    account = controlsync.logged_in() if name else ""
+    return "%s/%s" % (name, account) if account else name
+
+
+def own_certificate(fleet, identity):
+    """The certificate that says who logs in with the network's SSH key `identity`: every controller holds that key, so
+    the machines' logs named nobody (backlog 184). Signed here, for a day, in RAM: with the network's SSH CA, which each
+    controller holds too, so it tells people apart who use Kiwi Server as it is and is no proof against one who does not
+    want to be named. "" where it cannot be made: the key alone still opens."""
+    who = me(fleet)
+    folder = remote.ram_folder()
+    if not who or not folder or not hasattr(os, "getuid"):
+        return ""
+    try:
+        users = sorted({str((h.admin or {}).get("user") or "core") for h in fleet.hosts.values()})
+        pub = util.read_text(identity + ".pub")
+        sum_ = hashlib.sha256("\n".join([pub, public(fleet), who] + users).encode()).hexdigest()[:24]
+        d = os.path.join(folder, "kiwi-ssh-names-%d" % os.getuid())
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        st = os.lstat(d)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+            return ""
+        path_ = os.path.join(d, sum_ + "-cert.pub")
+        try:
+            if 0 <= time.time() - os.path.getmtime(path_) < OWN_HOURS * 1800:       # (half its time is left)
+                return path_
+        except OSError:
+            pass
+        util.write_text(path_, sign(fleet, pub, WHO + who, users, 1), 0o600)
+        return path_
+    except (KiwiError, OSError, ValueError):
+        return ""
 
 
 def patterns(fleet):

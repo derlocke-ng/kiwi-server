@@ -53,7 +53,7 @@ class TestUnitsQuiet(unittest.TestCase):
         t = self.t
 
         def script(timer=agent.TIMER):
-            return agent.INSTALL % {"dir": t + "/agent", "url": "https://control.test", "name": "a", "ca": "CA\n", "lan": "", "at": "", "salt": "s",
+            return agent.INSTALL % {"dir": t + "/agent", "url": "https://control.test", "name": "a", "ca": "CA\n", "at": "", "admin": "core", "salt": "s",
                                     "facts": "echo kernel=test", "path": t + "/bin/kiwi-agent", "script": agent.SCRIPT, "unit": agent.UNIT,
                                     "service": agent.SERVICE, "timer": timer, "last": agent.LAST_SERVICE}
         first = self.run_it(script())

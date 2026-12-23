@@ -20,8 +20,11 @@
 {% set control_ips = [] %}
 {% for ip, name in dns_records if name.split('.')[0] == 'control' and ip != server_ip %}{% set _ = control_ips.append(ip) %}{% endfor %}
 {% set rules %}
+{# ... and the answers of a connection this master does not know: one that was open through the other master when that one
+   went away (kiwi-server docs/design/one-address.md: a transfer stopped otherwise). TCP without SYN opens nothing either #}
 {% for ip in control_ips | unique %}
 -A KIWI_GROUPS_FWD -d {{ ip }} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A KIWI_GROUPS_FWD -d {{ ip }} -p tcp ! --syn -j ACCEPT
 {% endfor %}
 {% for gname, g in all_groups.items() %}
 {% set subnet = g.get('subnet') %}

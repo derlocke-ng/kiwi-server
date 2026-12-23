@@ -86,6 +86,7 @@ def _resolved(fleet, roles, ms):
     (not on the VPN yet: its WireGuard file is missing) gets its modules and their settings
     as written, over the modules' defaults: enough to say what it keeps and where it sends it."""
     from . import roles as rolesmod
+    from kiwimodules.resolver import vpn_app
     from .config import deep_merge
     out = {}
     for h in fleet.hosts.values():
@@ -102,7 +103,11 @@ def _resolved(fleet, roles, ms):
             try:
                 wanted = raw.get("modules")
                 wanted = role.default_modules(plain) if wanted is None else str(wanted).split() if isinstance(wanted, str) else wanted
-                # a machine off the VPN (vpn: false): its presets' VPN client is left out, as at an apply
+                # a machine off the VPN (vpn: false): its presets' VPN app is left out, as at an apply
+                if plain.get("vpn") is False and role.node_type != "master":
+                    wanted = [m for m in wanted if m != "mesh"]
+                else:
+                    wanted, h.vpn_client_for, raw = vpn_app(ms, [str(m) for m in wanted], raw, role.node_type, h.hostname)
                 without = ("vpn-client",) if plain.get("vpn") is False and role.node_type != "master" else ()
                 h.modules = ms.resolve([str(m) for m in wanted], role.node_type, without)
                 h.module_settings = {m: deep_merge(deep_merge({x.key: x.default for x in ms.get(m).settings},
@@ -745,7 +750,7 @@ def control_checks(fleet, hosts):
             continue
         x = fleet.control_on_one(h)
         if x is not None:
-            what, fix = control_on_one_words(x[0].name, [m.name for m in x[1]], h.name)
+            what, fix = control_on_one_words(x[0].name, [m.name for m in x[1]], h.name, h)
             out.append(_check("control-places:" + h.name, False, ("Control page", "Only on the VPN of %s" % x[0].name), what + ".", fix[:1].upper() + fix[1:] + "."))
         elif "mesh" in mods:
             out.append(_check("control-places:" + h.name, True, ("Control page", "On the VPN of %s and %s" % (every[0].name, every[1].name)), "%s, the control node, is on the VPN of %s and of %s: with "

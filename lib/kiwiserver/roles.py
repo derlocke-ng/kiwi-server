@@ -14,7 +14,6 @@ docker directory, service user, VPN address …) and each enabled module's
 
     node-cloud:
       vpn_ip: 10.8.0.25
-      vpn-client: { wireguard_config: secrets/sh3.conf }
       cloud:      { nc_hostname: cloud.sh3.kiwi }
 
 The rendered script is self-contained: generated settings as KS_* variables,
@@ -79,7 +78,7 @@ def resolve_settings(role, host, modset=None):
     try:
         out = _resolver.resolve_settings(role, host, modset)
     except KiwiError as e:
-        if re.search(r"vpn-client\.wireguard_config: file not found", str(e)):      # (its master issues it: the first set-up)
+        if re.search(r"(vpn-client\.wireguard_config|mesh\.config_a): file not found", str(e)):      # (its master issues it: the first set-up)
             raise util.NamedError(util.NOT_INSTALLED, str(e), "%s is not installed yet" % host.name)
         raise
     privacy.fill(host)

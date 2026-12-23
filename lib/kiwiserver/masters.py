@@ -3,7 +3,8 @@ standby master made a second master in use (backlog 60, 18 Dec 2026).
 
 A standby master is its master on a second machine: the same name on the VPN, the same VPN server keys, the same VPN
 subnet (docs/design/standby.md). A second master in use is a master beside the first: its own name, its own VPN server
-keys, its own VPN subnet, and every machine, desktop and device has a place on each. `in_use` makes the one the other
+keys, a range of its own for phones, and every machine, desktop and device has its one VPN address on each
+(docs/design/one-address.md). `in_use` makes the one the other
 in the fleet file; the machines follow with their applies and a place on the new master each.
 
 `kiwi-server masters <network>` lists them; `kiwi-server masters <network> <standby> --in-use` is the change. The way
@@ -12,6 +13,7 @@ on it, the phones' configs that name it and the groups whose exit it is would ha
 """
 import copy
 import ipaddress
+import re
 import json
 import os
 
@@ -36,7 +38,7 @@ def standbys(fleet):
             for h in sorted(fleet.hosts.values(), key=lambda x: x.name) if h.standby_of]
 
 
-# ---- a VPN subnet of its own ---------------------------------------------------------------------------------------------
+# ---- a second master's range for phones ---------------------------------------------------------------------------------------------
 def used(fleet, others=True):
     """[(what, ip_network)]: what a second master's VPN subnet keeps out of: every range the network uses
     (Fleet.ranges_in_use: the masters' VPN subnets, the VPN groups, Docker's), its machines' LANs and VLANs, its LAN
@@ -105,6 +107,110 @@ def check_subnet(fleet, subnet):
     return str(net)
 
 
+def on_vpn(host):
+    """Whether a machine has a place on the masters' VPN: every one but a master, a standby and a bare machine (the roles
+    node-gw and node-cloud too), unless it is off the VPN (vpn: false)."""
+    return host.role not in ("master", "bare", "") and not host.standby_of and (host.role_settings_raw or {}).get("vpn") is not False
+
+
+def addresses(fleet):
+    """{VPN address: [who has it]} of the machines, desktops and devices, from the network's data (vpn_ip, the WireGuard
+    configs the masters issued). The masters' own are not among them."""
+    from . import remote
+    out = {}
+
+    def add(who, address):
+        if address and who not in out.setdefault(str(address), []):
+            out[str(address)].append(who)
+    every = fleet.masters()
+    for h in fleet.hosts.values():
+        if not on_vpn(h):
+            continue
+        add(h.name, remote._mesh_address(h))
+        for m in every[1:]:
+            add(h.name, _address_in(fleet.resolve_path("secrets/%s@%s.conf" % (h.hostname, m.name))))
+    d = fleet.resolve_path("secrets/devices")
+    for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if f.endswith(".conf"):
+            add(f[:-len(".conf")].split("@")[0], _address_in(os.path.join(d, f)))
+    return out
+
+
+def _address_in(path):
+    try:
+        m = re.search(r"^\s*Address\s*=\s*([0-9.]+)", util.read_text(path), re.M)
+    except (OSError, ValueError):
+        return ""
+    return m.group(1) if m else ""
+
+
+def address_problems(fleet):
+    """Each master has a VPN address nobody else has, and nobody has one in the boot names' range (docs/design/one-address.md):
+    what is wrong with that, in sentences. A second master written into the fleet file by hand gets the address after the
+    first one's, which a machine may have."""
+    from . import bootrelay, cli
+    out, had, taken, boot = [], {}, None, bootrelay.boot_range(fleet)
+    for m in fleet.masters():
+        a = cli.master_address(fleet, m)
+        if not a:
+            continue
+        taken = addresses(fleet) if taken is None else taken
+        others = ([had[a]] if a in had else []) + taken.get(a, [])
+        if others:
+            free = free_address(fleet, fleet.masters()[0])
+            out.append("%s and %s have the same VPN address, %s: give %s another one (hosts.%s.master.vpn-server.server_ip%s)"
+                       % (m.name, " and ".join(others), a, m.name, m.name, ", for example %s" % free if free else ""))
+        had.setdefault(a, m.name)
+    for a, who in sorted(list((taken or {}).items()) + [(a, [m]) for a, m in had.items()]) if boot is not None else []:
+        try:
+            inside = ipaddress.ip_address(a) in boot
+        except ValueError:
+            continue
+        if inside:
+            out.append("%s has the VPN address %s, which lies in %s: there machines that wait at boot and the masters' DNS "
+                       "servers answer. Give it another one" % (" and ".join(who), a, boot))
+    return out
+
+
+def refuse_address(fleet, name, address):
+    """--address for a machine or device, before a master is asked: an address of the VPN subnet that no master, no boot
+    system and nobody else has."""
+    from . import bootrelay, cli
+    try:
+        ip, net = ipaddress.ip_address(str(address)), ipaddress.ip_network(fleet.mesh_default(), strict=False)
+    except ValueError:
+        raise KiwiError("--address %s: a VPN address like 10.8.0.20" % address)
+    if ip not in net or ip in (net.network_address, net.broadcast_address):
+        raise KiwiError("--address %s is not in the VPN subnet %s" % (ip, net))
+    boot = bootrelay.boot_range(fleet)
+    if boot is not None and ip in boot:
+        raise KiwiError("--address %s lies in %s, where machines that wait at boot and the masters' DNS servers answer: choose one outside it" % (ip, boot))
+    whose = [m.name for m in fleet.masters() if cli.master_address(fleet, m) == str(ip)] \
+        + [n for n in addresses(fleet).get(str(ip), []) if n != name]
+    if whose:
+        raise KiwiError("--address %s is %s's: each machine and device has a VPN address of its own" % (ip, whose[0]))
+
+
+def free_address(fleet, first):
+    """An address in the network's VPN subnet for a second master's own VPN server: the first one after the first
+    master's that no machine and no device has (the configs the first master issued). "" when none is known."""
+    from . import cli
+    try:
+        base = ipaddress.ip_address(cli.master_address(fleet, first))
+        net = ipaddress.ip_network(fleet.mesh_default(), strict=False)
+    except ValueError:
+        return ""
+    taken = set(addresses(fleet)) | {cli.master_address(fleet, first)}
+    folder = fleet.resolve_path("secrets")          # (a config of a machine no longer in the file: its peer may still be there)
+    for f in os.listdir(folder) if os.path.isdir(folder) else []:
+        if f.endswith(".conf"):
+            taken.add(_address_in(os.path.join(folder, f)))
+    for i in range(1, 250):
+        if base + i in net and str(base + i) not in taken:
+            return str(base + i)
+    return ""
+
+
 # ---- a standby master made a second master in use ---------------------------------------------------------------------
 def _block(fleet, h, first, prim, sb, subnet, endpoint):
     """The second master's own block, from what its standby master ran with: its first master's settings as written
@@ -119,20 +225,19 @@ def _block(fleet, h, first, prim, sb, subnet, endpoint):
     block = dict({"role": role}, **{k: v for k, v in merged.items() if k != "role"})
     rb = dict(block.get(role) or {})
     own = sb.get(role) if isinstance(sb.get(role), dict) else {}
-    frm = ipaddress.ip_network(fleet.mesh_of(first), strict=False)
-    to = ipaddress.ip_network(subnet)
-    for mod, keys in cli.RANGE_KEYS.items():
-        if not isinstance(rb.get(mod), dict):
-            continue
-        s, mine_s = dict(rb[mod]), own.get(mod) if isinstance(own.get(mod), dict) else {}
-        for k in keys:
-            if k in s and k not in mine_s:
-                s[k] = cli._in_range(s[k], frm, to)
-        if mod == "vpn-server":
-            for k in NOT_TAKEN + ("groups",):
-                if k not in mine_s:
-                    s.pop(k, None)
-        rb[mod] = s
+    # one VPN subnet for both masters (docs/design/one-address.md): the peers' range, the isolated subnet and Tor's allow
+    # list stay as the first master has them. Its address there is its own, the one after the first master's
+    # (cli.master_address), so the first one's is not taken along
+    if isinstance(rb.get("vpn-server"), dict):
+        s, mine_s = dict(rb["vpn-server"]), own.get("vpn-server") if isinstance(own.get("vpn-server"), dict) else {}
+        for k in NOT_TAKEN + ("groups", "server_ip"):
+            if k not in mine_s:
+                s.pop(k, None)
+        if "server_ip" not in mine_s:       # written down: it must not move when a machine or device comes or goes
+            free = free_address(fleet, first)
+            if free:
+                s["server_ip"] = free
+        rb["vpn-server"] = s
     rb["vpn-server"] = dict(rb.get("vpn-server") or {}, wg_host=endpoint)
     rb.pop("tang", None)                # a ring has one place: its first master's
     raw = h.role_settings_raw or {}     # what it ran with as a standby master (Fleet._add_standby)
@@ -183,10 +288,9 @@ def _texts(text, first, name, role, block, last, groups):
 def in_use(fleet, name, subnet=""):
     """The standby master `name` made a second master in use (docs/design/two-masters.md, backlog 60): its block moves
     out of its first master's `standby:` to a machine of its own (role master) with the settings it ran with, but its
-    own name (hostname), its own VPN server at its standby address (vpn-server.wg_host), and its own VPN subnet
-    (master.mesh_subnet): `subnet`, else the next free /16 (free_subnet). The first master's settings of its VPN
-    subnet are put at the same places in the second's (the groups stay parallel: 10.10.5.0/24 and 10.11.5.0/24); VPN
-    groups in the first master's own block go to the defaults, so both masters have them. Its VPN server keys are made
+    own name (hostname), its own VPN server at its standby address (vpn-server.wg_host), its own address in the VPN
+    subnet (free_address), and a range of its own for phones (master.mesh_subnet): `subnet`, else the next free /16
+    (free_subnet). The first master's settings of the VPN subnet stay as they are; VPN groups in the first master's own block go to the defaults, so both masters have them. Its VPN server keys are made
     at its next apply (backup.put_back_wireguard takes the first master's state off it).
 
     Refused: no such machine; not a standby master; the network has two masters in use already (the design is for
@@ -270,7 +374,7 @@ def places_wanted(fleet, master):
     from . import cli, clientagent
     out = {"machines": [], "desktops": [], "devices": []}
     for h in sorted(fleet.hosts.values(), key=lambda x: x.name):
-        if h.role != "node" or h.standby_of or (h.role_settings_raw or {}).get("vpn") is False:
+        if not on_vpn(h):
             continue
         if not os.path.isfile(fleet.resolve_path("secrets/%s.conf" % cli.conf_stem(fleet, master, h.hostname))):
             out["machines"].append(h.name)
@@ -309,7 +413,7 @@ def give_places(fleet, args, master_name):
             one = copy.copy(args)
             for k, v in (("name", name), ("existing", True), ("master", None), ("remove", False), ("group", None),
                          ("address", None), ("split", False), ("mtu", None), ("qr", False), ("public_key", None),
-                         ("api", None), ("ssh", getattr(args, "ssh", None)), ("same_key", None), ("group_if_new", None)):
+                         ("api", None), ("ssh", getattr(args, "ssh", None)), ("same_key", None)):
                 setattr(one, k, v)
             try:
                 cli.cmd_enroll(one)
@@ -321,13 +425,14 @@ def give_places(fleet, args, master_name):
 
 def without_mesh(fleet):
     """The nodes on the VPN that reach the first master only: vpn-client without the mesh app, from their apps as
-    resolved (a preset adds some). Before resolve_settings ran, from what is written."""
+    resolved (a preset adds some). Before resolve_settings ran, from what is written. Not among them: one with an app that
+    keeps it on the VPN client (vpn_client_for), which the mesh app cannot help."""
     out = []
     for h in sorted(fleet.hosts.values(), key=lambda x: x.name):
-        if h.role != "node" or h.standby_of or (h.role_settings_raw or {}).get("vpn") is False:
+        if not on_vpn(h):
             continue
         mods = h.modules or (h.role_settings_raw or {}).get("modules") or []
-        if "vpn-client" in mods and "mesh" not in mods:
+        if "vpn-client" in mods and "mesh" not in mods and not getattr(h, "vpn_client_for", None):
             out.append(h.name)
     return out
 
@@ -345,7 +450,7 @@ def report(fleet, roles, ms, done):
     out["address"] = next((x["address"] for x in cli.masters_seen(fleet) if x["name"] == m.name), "")
     out["places"] = places_wanted(fleet, m)
     for h in fleet.hosts.values():
-        if h.role == "node" and not h.standby_of:
+        if h.role not in ("master", "bare", "") and not h.standby_of:
             cli.settings_errors(roles, ms, h)       # its apps as resolved: the warnings and the list below read them
     out["mesh"] = without_mesh(fleet)
     warnings = []
@@ -362,8 +467,8 @@ def say(rep, path):
     """The change and the steps after it, for a terminal."""
     net = util.typed_path(path)
     util.say("%s: a master in use beside %s now, no longer its standby master" % (rep["name"], rep["first"]))
-    util.say("  VPN subnet %s (%s: %s), VPN address %s, public endpoint %s"
-             % (rep["subnet"], rep["first"], rep["first_subnet"], rep.get("address") or "?", rep["wg_host"]))
+    util.say("  range for phones %s (the VPN subnet: %s), VPN address %s, public endpoint %s"
+             % (rep["subnet"], rep["first_subnet"], rep.get("address") or "?", rep["wg_host"]))
     if rep.get("groups_moved"):
         util.say("  the VPN groups of %s are in the defaults now: both masters have them" % rep["first"])
     if not rep.get("comments_kept"):
@@ -379,7 +484,7 @@ def say(rep, path):
     for w in rep.get("warnings") or []:
         util.warn("%s: %s" % (w["machine"], w["text"]) if w["machine"] else w["text"])
         warned.add(w["machine"])
-    steps = ["kiwi-server apply %s %s      its own VPN server keys, in its own VPN subnet" % (net, rep["name"])]
+    steps = ["kiwi-server apply %s %s      its own VPN server keys; the network's VPN subnet" % (net, rep["name"])]
     places = rep.get("places") or {}
     named = ["%s (%s)" % (", ".join(v), k) for k, v in places.items() if v]
     if named:
@@ -456,5 +561,5 @@ def cmd(args):
     for x in got["standbys"]:
         print("%-14s standby master of %-26s %s" % (x["name"], x["standby_of"], x["endpoint"]))
     if len(got["masters"]) < MOST and got["standbys"]:
-        print("\nA standby master becomes a second master in use, with its own VPN subnet and VPN server keys: "
+        print("\nA standby master becomes a second master in use, with its own VPN server keys and a range for phones: "
               "kiwi-server masters %s %s --in-use" % (util.typed_path(fleet.path), got["standbys"][0]["name"]))

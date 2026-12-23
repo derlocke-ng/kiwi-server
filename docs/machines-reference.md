@@ -315,6 +315,13 @@ certificates the network keeps of it. `watch --timer on` checks every minute
 while this controller is on. `ram.copy_to_ram` is off by default (the OS image
 is read from the medium); on, it is copied into RAM, which needs 3 GiB or more.
 
+The master starts from the same OS image every time. Its page, Kiwi Server and
+`kiwi-server status` say which one and how old it is. Once a day the machine
+fetches Fedora's stream file (`builds.coreos.fedoraproject.org`) and says when a
+newer release is out. After 14 days that is the warning *Update overdue*, as
+*Reboot overdue* is for a machine whose update waits for its reboot.
+Compliance counts both under *Update windows*.
+
 ## Running machines
 
 Once a machine runs, the fleet file stays the source. Change a setting, add

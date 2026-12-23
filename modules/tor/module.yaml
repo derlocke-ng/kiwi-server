@@ -4,12 +4,14 @@ module:
   name: tor
   title: Tor SOCKS proxy
   summary: "A way to the Internet through Tor"
-  version: 1.2.1
+  version: 1.2.2
   description: "A Tor SOCKS5 proxy for the VPN, pinned to a set of countries; shares the WireGuard server's network on a master"
   category: security
   node_types: [master, node]
 
 dependencies:
+  # on a node it runs in the VPN client's network: the machine has that client and not the mesh app
+  in_vpn_client: true
   required: []
   optional: [vpn-server]
 

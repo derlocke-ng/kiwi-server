@@ -9,6 +9,9 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/bin/bash {{ docker_dir }}/kiwi/cloud-accounts.sh
 TimeoutStartSec=45min
+# Nextcloud was not up, or the accounts did not answer: again in a while
+Restart=on-failure
+RestartSec=300
 
 [Install]
 WantedBy=multi-user.target

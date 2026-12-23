@@ -1,10 +1,11 @@
 {% set gateway = 'gateway' in modules %}
 #!/bin/bash
-# kiwi-server: this machine's place on each master in use (docs/design/two-masters.md), by the kernel's
-# WireGuard: one interface per master (kiwi-mesh-a, kiwi-mesh-b), written as systemd-networkd files from
-# the configs the masters issued. Its routes only cover each master's range, each from the machine's
-# address in that range (a master drops what comes from the other's). The machine's own Internet stays
-# as it is. Run before the stack (kn-mesh.service) and again with every apply.
+# kiwi-server: this machine's place on the VPN (docs/design/one-address.md), by the kernel's WireGuard. The machine has
+# one VPN address. It is on an interface per master in use (kiwi-mesh-a, kiwi-mesh-b: systemd-networkd files from the
+# configs the masters issued), and the VPN subnet is routed through the first master that answers. The machines that
+# report from the same site are its peers on a third interface (kiwi-mesh-site), each at the address it has in the LAN
+# now; a neighbour that answers there is reached directly. The machine's own Internet stays as it is. Run before the
+# stack (kn-mesh.service) and again with every apply; the watch (kn-mesh-watch.service) moves the routes.
 {% if gateway %}
 # This machine is a LAN gateway (the gateway app): what its LAN sends leaves through the masters, so each
 # peer takes the Internet as well (AllowedIPs 0.0.0.0/0; WireGuard drops what a peer may not carry, and
@@ -14,19 +15,121 @@
 {% endif %}
 set -euo pipefail
 net=${KIWI_MESH_NETWORKD:-/etc/systemd/network}
+dir=${KIWI_MESH_DIR:-{{ docker_dir }}/kiwi/mesh}
+sys=${KIWI_MESH_SYS:-/sys/class/net}
+conf4=${KIWI_MESH_CONF4:-/proc/sys/net/ipv4/conf}
+conf6=${KIWI_MESH_CONF6:-/proc/sys/net/ipv6/conf}
+subnet="{{ mesh_a }}"
+# the second master's range for phones with the plain WireGuard app: that master translates it to the VPN subnet, and a
+# phone that came this way is answered through it
+phones="{{ mesh_b if mesh_b and mesh_b != mesh_a else '' }}"
+declare -A MASTER=([a]="{{ master_ip }}" [b]="{{ master_b }}") METRIC=([a]=10 [b]=20)
+# the tables the VPN subnet's route is in: the machine's own{{ ", and the gateway's for its LAN (128)" if gateway else "" }}
+TABLES="main{{ ' 128' if gateway else '' }}"
+# A question is answered through the master it came through: the other one has never seen that connection, and may not
+# reach who asked at all. Each packet that comes in through a master marks its connection with that master (a part of
+# the connection's mark of its own); what this machine and its containers send on a marked connection looks first in
+# that master's table, which holds the VPN subnet while that master answers, and the neighbours' direct routes.
+declare -A WAY=([a]=151 [b]=152) MARK=([a]=0x00a10000 [b]=0x00b10000)
+MARKS=0x00ff0000
+# Where the first master answers, then each of its standby masters: address:WireGuard port:SSH port. A standby master has
+# its master's WireGuard key and VPN address (kiwi-server docs/design/standby.md). Which one the tunnel goes to now is
+# kept across a restart: the master may still be away then
+ENDS=({% for e in standby_endpoints %}{{ e }} {% endfor %})
+MANY=0; for _ in "${ENDS[@]}"; do MANY=$(( MANY + 1 )); done
+at=${KIWI_MESH_AT:-/var/lib/kiwi-mesh/standby}
+SITE=kiwi-mesh-site
+SITE_PORT={{ site_port | int }}
+DIRECT={{ '1' if direct else '' }}
+field() {   # SECTION KEY FILE: a value of the config
+    awk -v s="[$1]" -v k="$2" '/^\[/ {in_s = ($0 == s)} in_s && $1 == k {sub(/^[^=]*=[ \t]*/, ""); print; exit}' "$3"
+}
+address() { # this machine's one VPN address: its config's on the first master it has one from
+    local x a
+    for x in a b; do
+        [ -s "$dir/$x.conf" ] || continue
+        a=$(field Interface Address "$dir/$x.conf"); a=${a%%/*}; a=${a%%,*}
+        if [[ $a =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then echo "$a"; return 0; fi
+    done
+    return 1
+}
+check_of() { # VPN-ADDRESS: where a machine answers on the direct connection only (10.8.0.5: fe80::a08:5)
+    local -a o; IFS=. read -r -a o <<<"$1"
+    printf 'fe80::%x:%x\n' $(( o[0] * 256 + o[1] )) $(( o[2] * 256 + o[3] ))
+}
+inside() {  # ADDRESS SUBNET: is the IPv4 address in it
+    local -a a n; local bits=${2#*/}
+    IFS=. read -r -a a <<<"$1"; IFS=. read -r -a n <<<"${2%/*}"
+    [[ $bits =~ ^[0-9]{1,2}$ && ${n[3]:-} =~ ^[0-9]{1,3}$ ]] && (( bits >= 1 && bits <= 32 )) || return 1
+    (( ( (10#${a[0]} << 24 | 10#${a[1]} << 16 | 10#${a[2]} << 8 | 10#${a[3]}) >> (32 - bits) )
+       == ( (10#${n[0]} << 24 | 10#${n[1]} << 16 | 10#${n[2]} << 8 | 10#${n[3]}) >> (32 - bits) ) ))
+}
+standby() { # which of ENDS the first master's tunnel goes to: 0, the master itself
+    local i; i=$(cat "$at" 2>/dev/null) || i=0
+    if [[ $i =~ ^[0-9]{1,2}$ ]] && (( 10#$i < MANY )); then echo $(( 10#$i )); else echo 0; fi
+}
+place() {   # LETTER: HOST:PORT its tunnel goes to: what the master's config says, or the standby master's
+    local i=0; if [ "$1" = a ]; then i=$(standby); fi
+    if [ "$i" = 0 ]; then field Peer Endpoint "$dir/$1.conf"; else echo "${ENDS[$i]%:*}"; fi
+}
+numbered() { [[ $1 =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ || $1 == \[*\] ]]; }      # HOST: an address, no name
+answers_of() { # HOST: its IPv4 addresses in one line, or nothing (KIWI_MESH_RESOLVER: another command, for the tests)
+    # shellcheck disable=SC2086
+    timeout 8 ${KIWI_MESH_RESOLVER:-getent ahostsv4} "$1" 2>/dev/null | awk '!($1 in had) {had[$1] = 1; printf "%s ", $1}' || true
+}
+# The machine connects its tunnels itself: systemd-networkd's files name no endpoint. It would connect at boot before the
+# clock is right, look a master's name up once, and know no standby master.
+goes_to() { # LETTER: ADDRESS:PORT its tunnel goes to now; nothing: nowhere
+    wg show "kiwi-mesh-$1" endpoints 2>/dev/null | awk -v k="$(field Peer PublicKey "$dir/$1.conf")" '$1 == k && $2 != "(none)" {print $2; exit}' || true
+}
+connect() { # LETTER ADDRESS:PORT. The peer is made anew there: another machine knows nothing of the session there was, and drops
+    # all of it until WireGuard gives it up after 15 s; a new peer shakes hands at once. (Only the peer its config names:
+    # `wg set` would make one of any other key)
+    local pub allowed; pub=$(field Peer PublicKey "$dir/$1.conf")
+    allowed=$(wg show "kiwi-mesh-$1" allowed-ips 2>/dev/null | awk -F '\t' -v k="$pub" '$1 == k {gsub(/ /, ",", $2); print $2; exit}')
+    [ -n "$allowed" ] && [ "$allowed" != "(none)" ] || return 1
+    local -a psk=(); if [ -s "$net/kiwi-mesh-$1.psk" ]; then psk=(preshared-key "$net/kiwi-mesh-$1.psk"); fi
+    wg set "kiwi-mesh-$1" peer "$pub" remove \
+        peer "$pub" ${psk[@]+"${psk[@]}"} endpoint "$2" allowed-ips "$allowed" persistent-keepalive 25 2>/dev/null
+}
+loose() {   # INTERFACE: what comes from an address the machine reaches another way is let in. A neighbour's packet may
+    # come through a master while this machine reaches it directly, and one address is reached through either master
+    { echo 2 > "$conf4/$1/rp_filter"; } 2>/dev/null || true
+}
 if [ "${1:-}" = watch ]; then
-    # kn-mesh-watch.service: a packet to each master every 10 s. WireGuard shakes hands anew when what it
-    # sent gets no answer within 15 s; keepalives alone do not count. A master whose VPN server started
-    # again knows no session and, for a machine behind a NAT, no address: without this it waits for the
-    # machine's next key renewal (up to 2 minutes, lab 7 Dec 2026). The ranges are read from the routes.
-    # And an interface that should be there and is not (gone, down, without its address) is set up again after three looks:
-    # nobody reaches a machine whose VPN is down to do that (a drill, 19 Dec 2026). Off on purpose: stop this service first
-    # And while a master is about to stop (it says so, kiwi-stack 0.9.85) or does not answer, what this machine and its
-    # containers ask of that master's DNS server goes to the other one's. systemd-resolved waited 5 s for it before it asked
-    # the other, and a container's every lookup took 3.4 s for as long as the master was away (22 Dec 2026)
-    sys=${KIWI_MESH_SYS:-/sys/class/net}
+    # kn-mesh-watch.service. Every second a packet to each master and to each neighbour:
+    # - A master that did not answer twice loses the VPN subnet's route while the other one answers, and has it back
+    #   after three answers. An open connection goes on through the other master.
+    # - A neighbour is asked at its check address, which exists on the direct connection only, with a packet as big as
+    #   the tunnel carries (a small one passes a LAN stretch that drops the big ones of a transfer). One that answers
+    #   is reached directly; after two misses through a master again. Asked at its VPN address, it would answer through
+    #   a master once both sides gave the direct connection up, and that connection never came back.
+    # - WireGuard shakes hands anew when what it sent gets no answer within 15 s; keepalives alone do not count. A
+    #   master whose VPN server started again knows no session and, for a machine behind a NAT, no address: without
+    #   these packets it waits for the machine's next key renewal (up to 2 minutes, lab 7 Dec 2026).
+    # Every ten seconds:
+    # - An interface that should be there and is not (gone, down, without its address) is set up again after three looks:
+    #   nobody reaches a machine whose VPN is down to do that (a drill, 19 Dec 2026). Off on purpose: stop this service first
+    # - While a master is about to stop (it says so, kiwi-stack 0.9.85) or does not answer, what this machine and its
+    #   containers ask of that master's DNS server goes to the other one's. systemd-resolved waited 5 s for it before it asked
+    #   the other, and a container's every lookup took 3.4 s for as long as the master was away (22 Dec 2026)
+    # And where the masters are:
+    # - A tunnel that goes nowhere is connected within a second (systemd-networkd started again forgets where).
+    # - A master that is named is looked up every minute, and every five seconds while it does not answer. With another
+    #   address than before the tunnel goes there.
+    # - The first master away for three minutes: its tunnel goes to the next of its standby masters, and back once the
+    #   master's machine has answered for ten minutes. A return that fails doubles the wait for the next one, up to
+    #   a quarter of an hour, until the master has answered for that long.
+    # When this service ends, however it ends, kiwi-mesh-site goes (its unit's ExecStopPost too): never a direct route
+    # that nobody checks.
     names=${KIWI_MESH_NAMES:-/etc/systemd/resolved.conf.d/92-kiwi-names.conf}
+    near=${KIWI_MESH_NEAR:-/var/lib/kiwi-server/engine/site/peers}
+    state=${KIWI_MESH_STATE:-/run/kiwi-mesh/site}
+    every=${KIWI_MESH_EVERY:-10}      # the looks between two slow ones
     q=$(mktemp); out=''; silent=''
+    looks=$(mktemp -d)              # what the lookups in the background found (a name may take longer than a second)
+    # in seconds: the first master away for so long, back for so long, the longest wait, and how long until it is as new
+    DOWN=${KIWI_MESH_DOWN:-180} BACK=${KIWI_MESH_BACK:-600} BACK_MOST=900 STEADY=${KIWI_MESH_STEADY:-900} PROBE=${KIWI_MESH_PROBE:-30}
 {% raw %}
     asks() {        # ADDRESS NAME: how many answers its DNS server has for NAME; nothing said: it did not reply.
         # Over TCP: the redirect below takes UDP only, so this always asks the master itself
@@ -76,36 +179,349 @@ N
         done
         silent=$quiet
     }
+    own=$(address) || own=''
+    # how long an answer may take: 0.7 s where this ping takes parts of a second, so that two misses are found within 3 s
+    wait_for=1; if ping -c 1 -W 0.7 127.0.0.1 >/dev/null 2>&1; then wait_for=0.7; fi
+    # ---- the VPN subnet's route: through each master that answers, the first one first -----------------------------------
+    declare -A away=([a]=0 [b]=0) miss=([a]=0 [b]=0) good=([a]=3 [b]=3) up=([a]=1 [b]=1) routed=([a]=on [b]=on)
+    # - The first master's tunnel at its standby master while the second one answers: the subnet stays with the second.
+    #   Every machine is there, and at the standby master only those that lost the first one too. (A machine that lost only
+    #   its own way to the first master would reach nobody through the standby.)
+    route_to() {    # LETTER on|off|aside: in the machine's tables, and in the master's own (what came through it is answered
+        # there). aside: in its own only
+        local t
+        for t in $TABLES ${WAY[$1]}; do
+            if [ "$2" = off ] || { [ "$2" = aside ] && [ "$t" != "${WAY[$1]}" ]; }; then ip route del table "$t" "$subnet" dev "kiwi-mesh-$1" 2>/dev/null || true
+            elif [ "$t" = 128 ]; then ip route replace table "$t" "$subnet" dev "kiwi-mesh-$1" proto static metric "${METRIC[$1]}" 2>/dev/null || true
+            else ip route replace table "$t" "$subnet" dev "kiwi-mesh-$1" proto static src "$own" metric "${METRIC[$1]}" 2>/dev/null || true; fi
+        done
+    }
+    # ---- where the masters are -----------------------------------------------------------------------------------------
+    # A finding lies in its file of $looks until it is read; an empty file is none
+    found() { local f=$looks/$1; [ -s "$f" ] || return 1; cat "$f"; : > "$f"; }          # NAME: what was found, once
+    finds() { local f=$looks/$1; { printf '%s\n' "$2" > "$f.new"; } 2>/dev/null && mv -f "$f.new" "$f" || true; }      # NAME TEXT (the watch may have ended)
+    declare -A known=([a]='' [b]='') looking=([a]='' [b]='') nowhere=([a]=0 [b]=0)
+    look_up() {     # LETTER: its master's name in the background; one at a time
+        local host; host=$(place "$1"); host=${host%:*}
+        if [ -z "$host" ] || numbered "$host"; then return 0; fi
+        if [ -n "${looking[$1]}" ] && kill -0 "${looking[$1]}" 2>/dev/null; then return 0; fi
+        finds "$1" "$host $(answers_of "$host")" &
+        looking[$1]=$!
+    }
+    follow() {      # LETTER: its tunnel goes where its master is
+        local to host port now ip ips got
+        command -v wg >/dev/null 2>&1 || return 0
+        to=$(place "$1"); host=${to%:*}; port=${to##*:}; now=$(goes_to "$1")
+        [ -n "$to" ] || return 0
+        if numbered "$host"; then
+            if [ -z "$now" ] && connect "$1" "$to"; then echo "mesh: kiwi-mesh-$1 went nowhere: connected to $to"; fi
+            return 0
+        fi
+        if [ -z "$now" ]; then      # nowhere: the address it had, until the name is looked up
+            if [ -n "${known[$1]}" ]; then connect "$1" "${known[$1]}:$port" || true; fi
+            if (( nowhere[$1] % 5 == 0 )); then look_up "$1"; fi
+            nowhere[$1]=$(( ${nowhere[$1]} + 1 ))
+        else nowhere[$1]=0; fi
+        got=$(found "$1") || return 0
+        read -r to ips <<<"$got" || true
+        [ "$to" = "$host" ] && [ -n "$ips" ] || return 0        # (looked up before the tunnel moved; no answer: as it was)
+        ip=${now%:*}
+        # WireGuard follows a master that answers from another address than it was asked at (a NAT): that stays, while the
+        # name says what it said before
+        if [ -n "$ip" ] && [[ " $ips " == *" $ip "* ]]; then known[$1]=$ip; return 0; fi
+        if [ -n "$ip" ] && [ -n "${known[$1]}" ] && [[ " $ips " == *" ${known[$1]} "* ]] && [ "${miss[$1]}" -lt 5 ]; then return 0; fi
+        ip=${ips%% *}
+        if connect "$1" "$ip:$port"; then known[$1]=$ip; echo "mesh: the master $host is at $ip${now:+, not at ${now%:*} any more}"; fi
+    }
+    # ---- the first master and its standby masters ----------------------------------------------------------------------
+    placed=$(standby); down=0; back=0; wait_back=$BACK; returned=0; steady=0; met=1; probing=''
+    # The first master and its standby masters have one WireGuard key. One that this machine left still has a session with it
+    # and shakes hands anew while something is left to send; WireGuard then follows that one, and the tunnel is where nobody
+    # chose it to be. So what comes to this tunnel from the others is dropped: ENDS' addresses, and the one it left.
+    left=''; shut=none
+    shut_out() {
+        local i ip port now='' rules=''
+        [ "$MANY" -ge 2 ] && command -v nft >/dev/null 2>&1 || return 0
+        port=$(wg show kiwi-mesh-a listen-port 2>/dev/null) || port=''
+        [[ $port =~ ^[1-9][0-9]*$ ]] || return 0
+        now=$(goes_to a); now=${now%:*}; ip=$(place a); if numbered "${ip%:*}"; then now=${ip%:*}; elif [ -n "${known[a]}" ]; then now=${known[a]}; fi
+        for (( i = 0; i <= MANY; i++ )); do
+            if [ "$i" = "$MANY" ]; then ip=$left; elif [ "$i" = "$placed" ]; then continue; else ip=${ENDS[$i]%:*}; ip=${ip%:*}; fi
+            [ -n "$ip" ] && [ "$ip" != "$now" ] && numbered "$ip" || continue
+            case $ip in \[*) rules+="ip6 saddr ${ip//[\[\]]/} udp dport $port drop;" ;; *) rules+="ip saddr $ip udp dport $port drop;" ;; esac
+        done
+        [ "$rules" != "$shut" ] || return 0
+        nft -f - <<N 2>/dev/null || return 0
+table inet kiwi_mesh_left
+delete table inet kiwi_mesh_left
+table inet kiwi_mesh_left {
+    chain in { type filter hook input priority raw; policy accept; $rules }
+}
+N
+        shut=$rules
+    }
+    machine_answers() { # HOST SSH-PORT: its sshd greets
+        local ip=$1; if ! numbered "$ip"; then ip=$(answers_of "$ip"); ip=${ip%% *}; fi
+        [ -n "$ip" ] || return 1
+        # shellcheck disable=SC2016
+        timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/$2" && head -c 4 <&3' _ "$ip" "$2" 2>/dev/null | grep -q '^SSH-'
+    }
+    move_to() {     # INDEX in ENDS
+        local to
+        mkdir -p "${at%/*}" && echo "$1" > "$at.new" && mv -f "$at.new" "$at" || return 0
+        # (another machine: it counts once it has answered three times, until then the VPN goes through the second master)
+        left=$(goes_to a); left=${left%:*}
+        placed=$1; to=$(place a); known[a]=''; down=0; back=0; good[a]=0; up[a]=0; shut_out
+        echo "mesh: the first master's tunnel goes to $to now"
+        if numbered "${to%:*}"; then connect a "$to" || true; else looking[a]=''; look_up a; fi
+    }
+    standbys() {    # every second
+        local i got first=${ENDS[0]:-}
+        [ "$MANY" -ge 2 ] && [ -e "$sys/kiwi-mesh-a" ] && command -v wg >/dev/null 2>&1 || return 0
+        i=$(standby); shut_out
+        if [ "${miss[a]}" = 0 ]; then
+            down=0; steady=$(( steady + 1 ))
+            if [ "$i" = 0 ] && [ "$steady" -ge "$STEADY" ]; then wait_back=$BACK; returned=0; fi
+        else down=$(( down + 1 )); steady=0; fi
+        if [ "${up[a]}" = 1 ]; then met=1; fi
+        # (back at the master, and its VPN has not come up: the standby master had answered, so not the whole time again)
+        if [ "$down" -ge "$DOWN" ] || { [ "$returned" = 1 ] && [ "$met" = 0 ] && [ "$down" -ge $(( DOWN / 6 )) ]; }; then
+            echo "mesh: no answer from ${MASTER[a]} through ${ENDS[$i]%:*} for $down s"
+            if [ "$i" = 0 ] && [ "$returned" = 1 ] && [ "$wait_back" -lt "$BACK_MOST" ]; then
+                wait_back=$(( wait_back * 2 > BACK_MOST ? BACK_MOST : wait_back * 2 ))      # back too soon: its machine answered, its VPN did not
+                echo "mesh: the next return to the master waits $(( wait_back / 60 )) minutes"
+            fi
+            returned=0
+            move_to $(( (i + 1) % MANY ))
+        elif [ "$i" != 0 ]; then
+            if got=$(found ssh); then
+                if [ "$got" = 1 ]; then back=$(( back + PROBE )); else back=0; fi
+            fi
+            if [ "$back" -ge "$wait_back" ]; then
+                echo "mesh: the master's machine (${first%%:*}) has answered for $wait_back s: back to it"
+                move_to 0; returned=1; steady=0; met=0
+            elif (( tick % PROBE == 0 )) && ! { [ -n "$probing" ] && kill -0 "$probing" 2>/dev/null; }; then
+                { if machine_answers "${first%%:*}" "${first##*:}"; then finds ssh 1; else finds ssh 0; fi; } &
+                probing=$!
+            fi
+        fi
+    }
+    # ---- the neighbours (kiwi-server's machine agent keeps the file; the control node signs what is in it) ---------------
+    # A line: NAME PUBLIC-KEY PRE-SHARED-KEY VPN-ADDRESS LAN-ADDRESS:PORT. The peers of kiwi-mesh-site are exactly these,
+    # each for its one address in the VPN subnet and nothing else. A wrong LAN address does no harm: WireGuard answers
+    # nobody without the key.
+    declare -A n_line=() n_pub=() n_vpn=() n_miss=() n_direct=()
+    key_re='^[A-Za-z0-9+/]{43}=$'; near_sum=''
+    site_down() { ip link delete "$SITE" 2>/dev/null || true; rm -f "$state"; n_line=(); n_pub=(); n_vpn=(); n_miss=(); n_direct=(); }
+    able() {        # may this machine have direct connections at all? Only with the rule that keeps the VPN's addresses off
+        # its other cards (the main run's nftables table): without it a stranger on the LAN could send as a neighbour
+        [ -n "$DIRECT" ] && command -v nft >/dev/null 2>&1 && nft list table inet kiwi_mesh >/dev/null 2>&1
+    }
+    own_key() { cat "$net/kiwi-mesh-a.key" 2>/dev/null || cat "$net/kiwi-mesh-b.key" 2>/dev/null || true; }     # this machine's WireGuard key
+    site_mtu=1280; why=''; keyed=''; key_now=''
+    site_up() {     # the interface with this machine's WireGuard key, its VPN address and its check address. 1: not made ($why)
+        local k='' x m
+        # (a machine's key can be another one meanwhile: the interface is made anew with it, as the masters' are)
+        if [ -n "$keyed" ] && [ "$keyed" != "$key_now" ]; then site_down; fi
+        if ip link show "$SITE" >/dev/null 2>&1; then return 0; fi
+        if ! able; then why="nothing keeps the VPN's addresses off this machine's other cards (no nftables rule: is nft installed?)"; return 1; fi
+        for x in a b; do if [ -s "$net/kiwi-mesh-$x.key" ]; then k=$net/kiwi-mesh-$x.key; break; fi; done
+        if [ -z "$k" ] || [ -z "$own" ]; then why="this machine has no WireGuard key or VPN address yet"; return 1; fi
+        # as big as the masters' tunnels, so that a connection fits both ways; never under 1280, which IPv6 needs
+        m=$(cat "$sys/kiwi-mesh-a/mtu" 2>/dev/null || cat "$sys/kiwi-mesh-b/mtu" 2>/dev/null || echo {{ wg_mtu }})
+        case $m in ''|*[!0-9]*) m={{ wg_mtu }} ;; esac
+        site_mtu=$(( m < 1280 ? 1280 : m ))
+        if ! ip link add "$SITE" type wireguard 2>/dev/null; then why="its kernel made no WireGuard interface"; return 1; fi
+        { echo 0 > "$conf6/$SITE/disable_ipv6"; } 2>/dev/null || true
+        # its VPN address here too: what leaves through this interface masqueraded (a container's, a LAN client's behind
+        # a gateway) takes the interface's address, and a neighbour's WireGuard takes this machine's VPN address only
+        if wg set "$SITE" private-key "$k" listen-port "$SITE_PORT" 2>/dev/null \
+                && ip addr add "$own/32" dev "$SITE" 2>/dev/null \
+                && ip -6 addr add "$(check_of "$own")/64" dev "$SITE" nodad 2>/dev/null \
+                && ip link set "$SITE" mtu "$site_mtu" up 2>/dev/null; then
+            loose "$SITE"; keyed=$key_now; return 0
+        fi
+        why="its kernel took no IPv6 address for the check, or the port $SITE_PORT is taken"
+        ip link delete "$SITE" 2>/dev/null || true
+        return 1
+    }
+    way() {         # NAME direct|master: the neighbour's VPN address through kiwi-mesh-site, or as the VPN subnet goes.
+        # In the masters' own tables too: a connection that went through a master meanwhile is direct again with the rest
+        local t
+        for t in $TABLES ${WAY[a]} ${WAY[b]}; do
+            if [ "$2" = master ]; then ip route del table "$t" "${n_vpn[$1]}/32" dev "$SITE" 2>/dev/null || true
+            elif [ "$t" = main ]; then ip route replace table main "${n_vpn[$1]}/32" dev "$SITE" proto static src "$own" 2>/dev/null || return 1
+            elif [ "$t" = 128 ]; then ip route replace table "$t" "${n_vpn[$1]}/32" dev "$SITE" proto static 2>/dev/null || true
+            else ip route replace table "$t" "${n_vpn[$1]}/32" dev "$SITE" proto static src "$own" 2>/dev/null || true; fi
+        done
+    }
+    gone() {        # NAME: no peer any more
+        way "$1" master
+        wg set "$SITE" peer "${n_pub[$1]}" remove 2>/dev/null || true
+        unset "n_line[$1]" "n_pub[$1]" "n_vpn[$1]" "n_miss[$1]" "n_direct[$1]"
+    }
+    neighbours() {  # the file as it is now
+        local name pub psk vpn lan rest line sum same
+        local -A seen=()
+        sum=none
+        if [ -n "$DIRECT" ] && [ -s "$near" ]; then sum=$(sha256sum < "$near" 2>/dev/null) || sum=none; fi
+        [ "$sum" = none ] || sum="$sum ${can:-0} $key_now"     # (looked at again when the rule below comes or goes, or its key changes)
+        [ "$sum" != "$near_sum" ] || return 0
+        near_sum=$sum
+        if [ "$sum" = none ]; then
+            if ip link show "$SITE" >/dev/null 2>&1; then echo "mesh: no neighbour at this site: $SITE goes"; fi
+            site_down; return 0
+        fi
+        if [ -z "$can" ]; then      # the rule is not there, or went (kn-mesh.service stopped): nothing direct without it
+            if ip link show "$SITE" >/dev/null 2>&1; then site_down; fi
+            echo "mesh: no direct connections: nothing keeps the VPN's addresses off this machine's other cards (no nftables rule: is nft installed?). Its neighbours are reached through a master"
+            return 0
+        fi
+        if ! site_up; then
+            echo "mesh: no direct connections: $why. Its neighbours are reached through a master"
+            return 0
+        fi
+        while read -r name pub psk vpn lan rest; do
+            case $name in ''|'#'*) continue ;; esac
+            if ! [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ && $pub =~ $key_re && $psk =~ $key_re && -z $rest
+                    && $vpn =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ && $lan =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{1,5}$ ]] \
+                    || ! inside "$vpn" "$subnet" || [ "$vpn" = "$own" ] || [ "$vpn" = "${MASTER[a]}" ] || [ "$vpn" = "${MASTER[b]}" ] \
+                    || [ -n "${seen[$name]:-}" ]; then
+                echo "mesh: a line of $near is not a neighbour: left out (${name:0:40})"; continue
+            fi
+            seen[$name]=1; line="$name $pub $psk $vpn $lan"
+            [ "${n_line[$name]:-}" != "$line" ] || continue
+            same=''
+            if [ -n "${n_line[$name]:-}" ]; then        # another key or VPN address: the peer it was goes first
+                if [ "${n_pub[$name]}" = "$pub" ] && [ "${n_vpn[$name]}" = "$vpn" ]; then same=${n_line[$name]##* }; else gone "$name"; fi
+            fi
+            # (the endpoint only when it is another than the one named before: WireGuard follows a neighbour's new
+            # address itself, and the one in the file is from its last report)
+            # shellcheck disable=SC2046
+            if wg set "$SITE" peer "$pub" preshared-key <(printf '%s\n' "$psk") allowed-ips "$vpn/32,$(check_of "$vpn")/128" \
+                    $( [ "$same" = "$lan" ] || echo "endpoint $lan" ) 2>/dev/null; then
+                if [ -z "$same" ]; then n_miss[$name]=0; n_direct[$name]=0; fi
+                n_line[$name]=$line; n_pub[$name]=$pub; n_vpn[$name]=$vpn
+            else
+                if [ -n "$same" ]; then gone "$name"; fi
+                echo "mesh: $name could not be made a peer of $SITE: reached through a master"
+            fi
+        done < "$near"
+        for name in "${!n_line[@]}"; do
+            if [ -z "${seen[$name]:-}" ]; then gone "$name"; echo "mesh: $name is no neighbour any more"; fi
+        done
+        if [ -z "${!n_line[*]}" ]; then site_down; fi
+    }
+    says() {        # for kiwi-server's machine agent, which reports it: the port, and each neighbour's way now. Nothing
+        # where this machine has no direct connections: the control node then names it to nobody
+        local name tmp
+        if [ -z "$can" ]; then rm -f "$state"; return 0; fi
+        mkdir -p "${state%/*}" 2>/dev/null || return 0
+        tmp=$(mktemp "$state.XXXXXX" 2>/dev/null) || return 0
+        {
+            echo "port $SITE_PORT"
+            for name in "${!n_line[@]}"; do
+                if [ "${n_direct[$name]}" = 1 ]; then echo "$name direct"; else echo "$name master"; fi
+            done | LC_ALL=C sort
+        } > "$tmp"
+        if [ -f "$state" ] && cmp -s "$tmp" "$state"; then rm -f "$tmp"; else chmod 0644 "$tmp"; mv -f "$tmp" "$state"; fi
+    }
     names_back                      # (what a watch before this one left)
-    trap 'names_back; rm -f "$q"' EXIT; trap 'exit 0' TERM INT
-    declare -A away=([a]=0 [b]=0)
+    # (the network had a standby master, and what came from it was dropped: it may be the master now)
+    [ "$MANY" -ge 2 ] || nft delete table inet kiwi_mesh_left 2>/dev/null || true
+    site_down                       # (its interface too: the peers and routes are made anew from the file)
+    trap 'names_back; site_down; rm -f "$q"; rm -rf "${looks:?}"' EXIT; trap 'exit 0' TERM INT
+    tick=0; can=''
     while :; do
-        masters=(); pinged=' '
+        began=${EPOCHREALTIME/[.,]/}
+        if [ -z "$own" ]; then own=$(address) || own=''; fi
+        if (( tick % every == 0 )); then if able; then can=1; else can=''; fi; key_now=$(own_key | sha256sum); fi
+        neighbours
+        # ---- one packet to each master and each neighbour, all at once ----
+        pids=(); who=()
         for x in a b; do
-            ifc=kiwi-mesh-$x
-            [ -f "$net/50-$ifc.netdev" ] || { away[$x]=0; continue; }
-            f=$(cat "$sys/$ifc/flags" 2>/dev/null || echo 0)
-            if (( f & 1 )) && [ -n "$(ip -4 -o addr show dev "$ifc" 2>/dev/null)" ]; then away[$x]=0; continue; fi
-            away[$x]=$(( ${away[$x]} + 1 ))
-            (( ${away[$x]} % 3 == 0 )) || continue
-            echo "mesh: $ifc is not up: set up again"
-            networkctl reload >/dev/null 2>&1 || true
-            networkctl reconfigure "$ifc" >/dev/null 2>&1 || true
+            [ -n "${MASTER[$x]}" ] && [ -e "$sys/kiwi-mesh-$x" ] || continue
+            if command -v ping >/dev/null; then ping -c 1 -W "$wait_for" -I "kiwi-mesh-$x" "${MASTER[$x]}" >/dev/null 2>&1 &
+            else { (echo > "/dev/udp/${MASTER[$x]}/9") 2>/dev/null || true; } & fi
+            pids+=($!); who+=("m $x")
         done
-        for p in "$sys"/kiwi-mesh-*; do
-            [ -e "$p" ] || continue; ifc=${p##*/}
-            r=$(ip -4 route show dev "$ifc" 2>/dev/null | awk '$1 ~ /\// {print $1; exit}')
-            [ -n "$r" ] || continue
-            n=${r%/*}; to=${n%.*}.$(( ${n##*.} + 1 ))       # the master: the range's first address
-            masters+=("$to")
-            if command -v ping >/dev/null; then ping -c 1 -W 2 -I "$ifc" "$to" >/dev/null 2>&1 && pinged+="$to " || true
-            else (echo > "/dev/udp/$to/9") 2>/dev/null || true; pinged+="$to "; fi
+        for name in "${!n_line[@]}"; do
+            ping -6 -c 1 -W "$wait_for" -s "$(( site_mtu - 48 ))" -M do -I "$SITE" "$(check_of "${n_vpn[$name]}")" >/dev/null 2>&1 &
+            pids+=($!); who+=("n $name")
         done
-        [ "${masters[1]:-}" = "" ] && [ -z "$out" ] || names_aside "${masters[@]:-}"
-        sleep 10
+        pinged=' '
+        for i in "${!pids[@]}"; do
+            if wait "${pids[$i]}"; then ok=1; else ok=0; fi
+            read -r kind x <<<"${who[$i]}"
+            if [ "$kind" = m ]; then
+                if [ "$ok" = 1 ]; then miss[$x]=0; good[$x]=$(( ${good[$x]} + 1 )); pinged+="${MASTER[$x]} "
+                else good[$x]=0; miss[$x]=$(( ${miss[$x]} + 1 )); fi
+                if [ "${up[$x]}" = 1 ] && [ "${miss[$x]}" -ge 2 ]; then up[$x]=0
+                elif [ "${up[$x]}" = 0 ] && [ "${good[$x]}" -ge 3 ]; then up[$x]=1; fi
+            elif [ -n "${n_line[$x]:-}" ]; then
+                if [ "$ok" = 1 ]; then
+                    n_miss[$x]=0
+                    if [ "${n_direct[$x]}" != 1 ] && way "$x" direct; then n_direct[$x]=1; echo "mesh: $x is reached directly"; fi
+                else
+                    n_miss[$x]=$(( ${n_miss[$x]} + 1 ))
+                    if [ "${n_direct[$x]}" = 1 ] && [ "${n_miss[$x]}" -ge 2 ]; then
+                        way "$x" master; n_direct[$x]=0; echo "mesh: $x did not answer on the LAN twice: reached through a master"
+                    fi
+                fi
+            fi
+        done
+        # ---- where the masters are: first, so that a tunnel that goes nowhere is connected before the next look ----
+        for x in a b; do
+            [ -s "$dir/$x.conf" ] && [ -e "$sys/kiwi-mesh-$x" ] || continue
+            if (( tick % 60 == 0 )) || { [ "${miss[$x]}" -ge 5 ] && (( tick % 5 == 0 )); }; then look_up "$x"; fi
+            follow "$x"
+        done
+        standbys
+        # ---- the VPN subnet through a master that answers: one that does not loses the route while the other answers ----
+        if [ -n "$own" ]; then
+            for x in a b; do
+                [ -e "$sys/kiwi-mesh-$x" ] || continue
+                o=b; if [ "$x" = b ]; then o=a; fi
+                want=on; if [ "${up[$x]}" = 0 ] && [ "${up[$o]}" = 1 ] && [ -e "$sys/kiwi-mesh-$o" ]; then want=off
+                elif [ "$x" = a ] && [ "$placed" != 0 ] && [ "${up[b]}" = 1 ] && [ -e "$sys/kiwi-mesh-b" ]; then want=aside; fi
+                if [ "${routed[$x]}" != "$want" ]; then
+                    case ${routed[$x]}-$want in
+                        *-on) echo "mesh: the master ${MASTER[$x]} answers again: the VPN goes through it" ;;
+                        *-aside) echo "mesh: the standby master of ${MASTER[$x]} answers: the VPN stays with ${MASTER[$o]}" ;;
+                        on-off) echo "mesh: the master ${MASTER[$x]} did not answer twice: the VPN goes through ${MASTER[$o]}" ;;
+                    esac
+                fi
+                # (again every ten seconds, and every second while it is not on: systemd-networkd puts its routes back)
+                if [ "${routed[$x]}" != "$want" ] || [ "$want" != on ] || (( tick % every == 0 )); then route_to "$x" "$want"; fi
+                routed[$x]=$want
+            done
+        fi
+        says
+        if (( tick % every == 0 )); then
+            for name in "${!n_line[@]}"; do          # (a route the gateway's own script flushed)
+                if [ "${n_direct[$name]}" = 1 ]; then way "$name" direct || true; fi
+            done
+            masters=()
+            for x in a b; do
+                ifc=kiwi-mesh-$x
+                if [ -n "${MASTER[$x]}" ] && [ -e "$sys/$ifc" ]; then masters+=("${MASTER[$x]}"); fi
+                [ -f "$net/50-$ifc.netdev" ] || { away[$x]=0; continue; }
+                f=$(cat "$sys/$ifc/flags" 2>/dev/null || echo 0)
+                if (( f & 1 )) && [ -n "$(ip -4 -o addr show dev "$ifc" 2>/dev/null)" ]; then away[$x]=0; loose "$ifc"; continue; fi
+                away[$x]=$(( ${away[$x]} + 1 ))
+                (( ${away[$x]} % 3 == 0 )) || continue
+                echo "mesh: $ifc is not up: set up again"
+                networkctl reload >/dev/null 2>&1 || true
+                networkctl reconfigure "$ifc" >/dev/null 2>&1 || true
+            done
+            [ "${masters[1]:-}" = "" ] && [ -z "$out" ] || names_aside "${masters[@]:-}"
+        fi
+        tick=$(( tick + 1 ))
+        # (the rest of this second: a look takes as long as its slowest answer)
+        spent=$(( ${EPOCHREALTIME/[.,]/} - began ))
+        if (( spent < 1000000 )); then sleep "0.$(printf '%06d' $(( 1000000 - spent )))"; fi
     done
 fi
-dir={{ docker_dir }}/kiwi/mesh
 changed=0
 put() {     # FILE MODE GROUP: the text on stdin, written only when it is another
     local tmp; tmp=$(mktemp)
@@ -113,22 +529,32 @@ put() {     # FILE MODE GROUP: the text on stdin, written only when it is anothe
     if [ -f "$1" ] && cmp -s "$tmp" "$1"; then rm -f "$tmp"; return 0; fi
     install -m "$2" -o root -g "$3" "$tmp" "$1"; rm -f "$tmp"; changed=1
 }
-field() {   # SECTION KEY FILE: a value of the config
-    awk -v s="[$1]" -v k="$2" '/^\[/ {in_s = ($0 == s)} in_s && $1 == k {sub(/^[^=]*=[ \t]*/, ""); print; exit}' "$3"
-}
-one() {     # LETTER RANGE
-    local c=$dir/$1.conf range=$2 ifc=kiwi-mesh-$1 key psk pub ep addr mtu
-    [ -s "$c" ] && [ -n "$range" ] || { rm -f "$net/50-$ifc.netdev" "$net/50-$ifc.network" "$net/$ifc.key" "$net/$ifc.psk"; return 0; }
+own=$(address) || own=''
+one() {     # LETTER
+    local c=$dir/$1.conf ifc=kiwi-mesh-$1 key psk pub ep addr mtu allowed=$subnet routes
+    [ -s "$c" ] && [ -n "$subnet" ] || { rm -f "$net/50-$ifc.netdev" "$net/50-$ifc.network" "$net/$ifc.key" "$net/$ifc.psk"; return 0; }
     key=$(field Interface PrivateKey "$c"); addr=$(field Interface Address "$c"); addr=${addr%%/*}; addr=${addr%%,*}
     pub=$(field Peer PublicKey "$c"); psk=$(field Peer PresharedKey "$c"); ep=$(field Peer Endpoint "$c")
+    # (without wireguard-tools nobody here could connect it: systemd-networkd does, to what the config says)
+    local named=''; if ! command -v wg >/dev/null 2>&1; then named="Endpoint=$ep"; fi
     # the tunnel's MTU: the config's, else the network's (wg_mtu)
     mtu=$(field Interface MTU "$c"); case $mtu in ''|*[!0-9]*) mtu={{ wg_mtu }} ;; esac
-    [ -n "$key" ] && [ -n "$addr" ] && [ -n "$pub" ] && [ -n "$ep" ] || { echo "mesh: $c is not a WireGuard client config" >&2; return 1; }
+    [ -n "$key" ] && [ -n "$addr" ] && [ -n "$pub" ] && [ -n "$ep" ] && [ -n "$own" ] || { echo "mesh: $c is not a WireGuard client config" >&2; return 1; }
+    # one address on every master: the first config's
+    if [ "$addr" != "$own" ]; then echo "mesh: $c names the address $addr, and this machine's is $own: $own is used on every master" >&2; fi
+    routes=$(printf '[Route]\nDestination=%s\nPreferredSource=%s\nMetric=%s' "$subnet" "$own" "${METRIC[$1]}")
+    # the master itself always through its own tunnel: the watch asks it there, and its DNS server answers there
+    if [ -n "${MASTER[$1]}" ]; then routes+=$(printf '\n[Route]\nDestination=%s/32\nPreferredSource=%s' "${MASTER[$1]}" "$own"); fi
+    if [ "$1" = b ] && [ -n "$phones" ]; then
+        allowed+=",$phones"; routes+=$(printf '\n[Route]\nDestination=%s\nPreferredSource=%s' "$phones" "$own")
+    fi
+    # its own table: where the answers to what came through this master look first
+    routes+=$(printf '\n[Route]\nDestination=%s\nPreferredSource=%s\nTable=%s' "$subnet" "$own" "${WAY[$1]}")
 {% if gateway %}
-    # the LAN's routes in the gateway's table: the master's range, and on the exit (the first master) the Internet
-    local lan
-    lan=$(printf '[Route]\nDestination=%s\nTable=128' "$range")
-    if [ "$1" = a ]; then lan+=$'\n[Route]\nDestination=0.0.0.0/0\nTable=128\nMetric=100'; fi
+    # the LAN's routes in the gateway's table: the VPN subnet as in the machine's own, and on the exit (the first master)
+    # the Internet
+    routes+=$(printf '\n[Route]\nDestination=%s\nTable=128\nMetric=%s' "$subnet" "${METRIC[$1]}")
+    if [ "$1" = a ]; then routes+=$'\n[Route]\nDestination=0.0.0.0/0\nTable=128\nMetric=100'; fi
 {% endif %}
     local was=$changed; changed=0
     # (not through a pipe: `changed` would be set in a shell of its own, and a new key alone never reached the interface)
@@ -146,8 +572,8 @@ RouteTable=off
 [WireGuardPeer]
 PublicKey=$pub
 $( [ -n "$psk" ] && echo "PresharedKeyFile=$net/$ifc.psk" )
-Endpoint=$ep
-AllowedIPs=$range{{ ',0.0.0.0/0' if gateway else '' }}
+$named
+AllowedIPs=$allowed{{ ',0.0.0.0/0' if gateway else '' }}
 PersistentKeepalive=25
 N
     # systemd-networkd keeps the key and the peer an interface was made with: with others it is made anew
@@ -159,24 +585,174 @@ Name=$ifc
 [Link]
 MTUBytes=$mtu
 [Network]
-Address=$addr/32
-[Route]
-Destination=$range
-PreferredSource=$addr
-{% if gateway %}
-$lan
-{% endif %}
+Address=$own/32
+$routes
 N
 }
+# (the ports it opens on the VPN first: kn-vpn-ports.service has them loaded, unless somebody took them away)
+ports=${KIWI_VPN_PORTS:-{{ docker_dir }}/kiwi/vpn-ports.sh}
+if [ -r "$ports" ] && command -v nft >/dev/null 2>&1 && ! nft list table inet kiwi_vpn_ports >/dev/null 2>&1; then /bin/bash "$ports" || true; fi
 mkdir -p "$net"
-one a "{{ mesh_a }}"
-one b "{{ mesh_b }}"
-# NetworkManager (CoreOS, desktops) leaves these interfaces to systemd-networkd
+one a
+one b
+# NetworkManager (CoreOS, desktops) leaves these interfaces to systemd-networkd, and kiwi-mesh-site to the watch
 if [ -d /etc/NetworkManager/conf.d ]; then
     printf '[keyfile]\nunmanaged-devices=interface-name:kiwi-mesh-*\n' | put /etc/NetworkManager/conf.d/kiwi-mesh.conf 0644 root
 fi
 systemctl is-enabled -q systemd-networkd 2>/dev/null || systemctl enable -q systemd-networkd
 systemctl is-active -q systemd-networkd || systemctl start systemd-networkd
 if [ "$changed" = 1 ]; then networkctl reload; fi
-for x in a b; do ip link show "kiwi-mesh-$x" >/dev/null 2>&1 && networkctl reconfigure "kiwi-mesh-$x" >/dev/null 2>&1 || true; done
+for x in a b; do
+    ip link show "kiwi-mesh-$x" >/dev/null 2>&1 && networkctl reconfigure "kiwi-mesh-$x" >/dev/null 2>&1 || true
+    loose "kiwi-mesh-$x"
+done
+# The tunnels are connected once the clock is right: a master remembers the time of a machine's last handshake, so one
+# made while the clock was ahead shuts the machine out until that time has come. A minute and a half at most, once a boot
+clock=${KIWI_MESH_CLOCK:-/run/kiwi-mesh/clock}
+if command -v wg >/dev/null 2>&1; then
+    if [ ! -e "$clock" ]; then
+        for (( n = ${KIWI_MESH_CLOCK_WAIT:-90}; n > 0; n-- )); do
+            [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" != yes ] || break
+            sleep 1
+        done
+        [ "$n" -gt 0 ] || echo "mesh: the clock is not synchronized yet: going on"
+        mkdir -p "${clock%/*}"; : > "$clock"
+    fi
+    n=${KIWI_MESH_LINK_WAIT:-20}
+    for x in a b; do
+        [ -s "$dir/$x.conf" ] && [ -n "$subnet" ] || continue
+        # (systemd-networkd makes the interface a moment after it is asked; what is not there yet the watch connects)
+        while [ "$n" -gt 0 ] && ! ip link show "kiwi-mesh-$x" >/dev/null 2>&1; do sleep 0.25; n=$(( n - 1 )); done
+        # (one that goes there already keeps its session; another place, as in a config issued anew, counts at once)
+        to=$(place "$x"); now=$(goes_to "$x"); host=${to%:*}
+        if ! numbered "$host"; then
+            host=$(answers_of "$host")
+            if [ -n "$now" ] && [[ " $host " == *" ${now%:*} "* ]]; then host=${now%:*}; else host=${host%% *}; fi
+        fi
+        [ -z "$host" ] || [ "$now" = "$host:${to##*:}" ] || connect "$x" "$host:${to##*:}" || true
+    done
+fi
+# Nothing with an address of the VPN as its source comes in on another card. The access rules decide by the VPN address,
+# and on the LAN the machines are peers by WireGuard: whoever sends there as one of them, without the key, is dropped
+# before anything looks at the packet. (kn-mesh.service takes the table away when it stops.) Without it the watch makes
+# no direct connection.
+if [ -z "$subnet" ]; then :
+elif ! command -v nft >/dev/null 2>&1; then
+    echo "mesh: no nft on this machine (nftables is not installed). Nothing keeps the VPN's addresses off its other cards, so it gets no direct connections to the machines at its site; and an answer leaves as its routes say, not through the master its question came through" >&2
+else
+    nft -f - <<N || echo "mesh: the rule that drops the VPN's addresses on other cards was not set: no direct connections to the machines at this site" >&2
+table inet kiwi_mesh
+delete table inet kiwi_mesh
+table inet kiwi_mesh {
+    chain in {
+        type filter hook prerouting priority raw; policy accept;
+        iifname != "lo" iifname != "kiwi-mesh-*" ip saddr { $subnet$( [ -z "$phones" ] || echo ", $phones" ) } drop
+    }
+}
+N
+    # What a container or a LAN client behind this machine sends into the VPN leaves from the machine's VPN address, set
+    # here and not by the masquerade rules of podman and the gateway app, which come after: the kernel drops a masqueraded
+    # connection when its way out becomes another interface, so an open one stood still for good whenever the route moved
+    # between the masters, or between a master and the direct connection.
+    [ -z "$own" ] || nft -f - <<N || echo "mesh: the rule for the source address was not set: an open connection of a container stops when its way through the VPN changes" >&2
+table ip kiwi_mesh_src
+delete table ip kiwi_mesh_src
+table ip kiwi_mesh_src {
+    chain post {
+        type nat hook postrouting priority 99; policy accept;
+        oifname "kiwi-mesh-*" ip saddr != $own snat to $own
+    }
+}
+N
+    # A question is answered through the master it came through (above). A table of its own: where this nft does not take
+    # the marks, the rule above stays. On kiwi-mesh-site the mark goes: a neighbour is answered as the routes say.
+    if nft -f - <<N
+table inet kiwi_mesh_way
+delete table inet kiwi_mesh_way
+table inet kiwi_mesh_way {
+    chain came {
+        type filter hook prerouting priority mangle; policy accept;
+        iifname "kiwi-mesh-a" ct mark set ct mark and $(( ~MARKS & 0xffffffff )) or ${MARK[a]}
+        iifname "kiwi-mesh-b" ct mark set ct mark and $(( ~MARKS & 0xffffffff )) or ${MARK[b]}
+        iifname "$SITE" ct mark set ct mark and $(( ~MARKS & 0xffffffff ))
+        iifname != "kiwi-mesh-*" ct mark and $MARKS == ${MARK[a]} meta mark set meta mark and $(( ~MARKS & 0xffffffff )) or ${MARK[a]}
+        iifname != "kiwi-mesh-*" ct mark and $MARKS == ${MARK[b]} meta mark set meta mark and $(( ~MARKS & 0xffffffff )) or ${MARK[b]}
+    }
+    chain goes {
+        type route hook output priority mangle; policy accept;
+        ct mark and $MARKS == ${MARK[a]} meta mark set meta mark and $(( ~MARKS & 0xffffffff )) or ${MARK[a]}
+        ct mark and $MARKS == ${MARK[b]} meta mark set meta mark and $(( ~MARKS & 0xffffffff )) or ${MARK[b]}
+    }
+}
+N
+    then
+        for x in a b; do
+            for _ in 1 2 3 4 5 6 7 8; do ip rule del pref "${WAY[$x]}" 2>/dev/null || break; done      # (the ones from before)
+            ip rule add pref "${WAY[$x]}" fwmark "${MARK[$x]}/$MARKS" lookup "${WAY[$x]}" 2>/dev/null || true
+        done
+    else
+        echo "mesh: the marks for answers through the master a question came through were not set: answers go as the routes say" >&2
+    fi
+    # A phone or a machine that went to the other master is heard there with its next packet. One that only receives sends
+    # none: WireGuard drops what comes from the master it left, so no ACK goes out, and both sides would wait for good.
+    # So what a TCP connection sends while nothing came back for a second or two (`silent`: it is sent again anyway) goes
+    # through the other master as well. Whatever arrives is answered, and that answer sets the mark above. The first packet
+    # of a connection too: a machine that lost only its own way to the first master is asked through that one by the others.
+    # Who answered through the other master is asked through both from the first packet on, until an answer comes the usual way
+    # or for five minutes (`beside`): each new connection to such a machine would wait that second again. A master that does
+    # not know where the machine is answers "host unreachable", which ends a connection that is being opened: it counts once
+    # both masters have said it. (With the other master away, such a machine is said by the connection's own time limit.)
+    # Not for a phone with the plain WireGuard app: it is seen in the second master's range, and has one master only.
+    # (A copy goes to the master's address, which has a route of its own; the master sends it on to the packet's destination.)
+    if [ -n "${MASTER[a]}" ] && [ -n "${MASTER[b]}" ]; then
+        nft -f - <<N || echo "mesh: the rules for a silent connection were not set: one on which the other side only receives stops when that side changes the master" >&2
+table ip kiwi_mesh_try
+delete table ip kiwi_mesh_try
+table ip kiwi_mesh_try {
+    set heard { typeof ct id; flags dynamic,timeout; size 65535; timeout 1s; }
+    set silent { typeof ct id; flags dynamic,timeout; size 65535; timeout 5m; }
+    set asked { typeof ct id; flags dynamic,timeout; size 65535; timeout 900ms; }
+    set beside { typeof ip saddr; flags dynamic,timeout; size 65535; timeout 5m; }
+    set unknown_a { typeof ct id; flags dynamic,timeout; size 65535; timeout 1m; }
+    set unknown_b { typeof ct id; flags dynamic,timeout; size 65535; timeout 1m; }
+    chain came {
+        type filter hook prerouting priority mangle + 1; policy accept;
+        iifname { "kiwi-mesh-a", "kiwi-mesh-b" } icmp type destination-unreachable icmp code host-unreachable jump unknown
+        iifname { "kiwi-mesh-a", "kiwi-mesh-b" } tcp flags & (syn | ack) == (syn | ack) jump opened
+        iifname "kiwi-mesh-*" meta l4proto tcp ct id != @heard add @heard { ct id } delete @silent { ct id }
+    }
+    chain unknown {
+        ct id != @silent return
+        iifname "kiwi-mesh-a" add @unknown_a { ct id }
+        iifname "kiwi-mesh-b" add @unknown_b { ct id }
+        ct id @unknown_a ct id @unknown_b return
+        drop
+    }
+    chain opened {
+        iifname "kiwi-mesh-a" fib saddr oifname "kiwi-mesh-a" delete @beside { ip saddr } return
+        iifname "kiwi-mesh-b" fib saddr oifname "kiwi-mesh-b" delete @beside { ip saddr } return
+        ct id @silent update @beside { ip saddr }
+    }
+    chain other {
+        oifname "kiwi-mesh-a" dup to ${MASTER[b]}
+        oifname "kiwi-mesh-b" dup to ${MASTER[a]}
+    }
+    chain left {
+        type filter hook postrouting priority srcnat + 10; policy accept;
+        oifname != { "kiwi-mesh-a", "kiwi-mesh-b" } return
+        ip daddr != $subnet return
+        meta l4proto != tcp return
+        ct state != { new, established } return
+        ct id @heard return
+        ct state new ct id != @silent ip daddr @beside add @silent { ct id } add @asked { ct id } goto other
+        ct id != @silent add @silent { ct id } add @asked { ct id } return
+        ct id @asked return
+        goto other
+    }
+}
+N
+    else
+        nft delete table ip kiwi_mesh_try 2>/dev/null || true
+    fi
+fi
 echo "mesh: $(ip -4 -o addr show 2>/dev/null | awk '$2 ~ /^kiwi-mesh-/ {printf "%s %s  ", $2, $4}')"

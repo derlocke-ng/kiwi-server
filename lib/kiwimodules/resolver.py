@@ -69,6 +69,20 @@ def _resolve_block(settings, block, host, where, files, file_prefix):
 _WG_ADDRESS = re.compile(r"^\s*Address\s*=\s*([0-9.]+)(?:/\d+)?", re.M)
 
 
+def _one_end_per_key(host, module_files, where):
+    """The mesh app and a VPN client beside it have a WireGuard key each: with one key, the master would send each packet to
+    whichever of the two it heard last. (vpn_app takes a config named otherwise for another VPN's.)"""
+    if not {"mesh", "vpn-client"} <= set(host.modules):
+        return
+    of = lambda name: {k.decode() for k in re.findall(rb"(?mi)^\s*PrivateKey\s*=\s*(\S+)", module_files.get(name) or b"")}      # noqa: E731
+    vals = host.module_settings["vpn-client"]        # (a provider's tunnel has its key here and reads no config)
+    client = of("vpn-client/wireguard_config") if (vals.get("vpn_provider") or "custom") == "custom" else set()
+    client |= {str(vals.get("wireguard_private_key") or "")} - {""}
+    if client & (of("mesh/config_a") | of("mesh/config_b")):
+        raise KiwiError("%s: mesh and vpn-client have the same WireGuard key, and a key is for one of them: take `mesh` out of its "
+                        "modules, or give vpn-client a config of its own" % where)
+
+
 def _mesh_address_from_wireguard(host, module_files, where):
     """A node's vpn_ip is the Address of the WireGuard config wg-easy issued
     for it: fill it in when it is empty, warn when the two disagree (the DNAT
@@ -143,6 +157,40 @@ def _implied_module_defaults(name, ordered):
     return {}
 
 
+def another_vpn(client, hostname):
+    """Is a machine's VPN client, by its settings, another VPN's than the network's own? The network's WireGuard config is
+    secrets/<hostname>.conf, or named so somewhere else."""
+    conf = str(client.get("wireguard_config") or "")
+    return (str(client.get("vpn_provider") or "custom") != "custom" or str(client.get("vpn_type") or "wireguard") != "wireguard"
+            or bool(client.get("wireguard_private_key")) or bool(conf and conf.split("/")[-1] != "%s.conf" % hostname))
+
+
+def vpn_app(ms, wanted, raw, node_type, hostname):
+    """What takes a node whose list `wanted` has the mesh app onto the VPN: (the list, the apps for which the VPN client is in
+    the mesh app's place, the settings `raw`). A machine whose VPN client somebody set up or named keeps it, and one with an
+    app that runs in the client's network or goes out through it: one WireGuard key has one end."""
+    if "mesh" not in wanted or node_type == "master":
+        return wanted, [], raw
+    blocks = {m: raw[m] for m in ms.modules if isinstance(raw.get(m), dict)}
+    named, others = "vpn-client" in wanted, [m for m in wanted if m != "vpn-client"]
+    apps = ms.on_vpn_client(others, node_type, [m for m in ("onion", "tor") if (blocks.get(m) or {}).get("without_vpn")])
+    apps += [m for m in ms.resolve(others) if m not in apps and (blocks.get(m) or {}).get("through_vpn")]
+    client = blocks.get("vpn-client") or {}
+    chosen = raw.get("modules") is None and client
+    if not chosen and another_vpn(client, hostname):        # another VPN's tunnel for those apps: beside the mesh app
+        return (["vpn-client"] + wanted if apps and not named else wanted), [], raw
+    if not (apps or chosen or named):
+        return wanted, [], raw
+    mesh = blocks.get("mesh") or {}
+    raw = {k: v for k, v in raw.items() if k != "mesh"}         # (its settings do not wait for anything)
+    # the same place on the VPN, and open there what the mesh app would open
+    same = {"wireguard_config": mesh.get("config_a"), "mesh_ssh": mesh.get("mesh_ssh"), "vpn_ports": mesh.get("vpn_ports")}
+    same = {k: v for k, v in same.items() if v is not None and client.get(k) is None}
+    if same:
+        raw["vpn-client"] = dict(client, **same)
+    return ["vpn-client" if m == "mesh" else m for m in others], apps, raw
+
+
 def resolve_settings(role, host, modset=None):
     """Fill defaults, coerce and check the host's block for this role, and
     for a module role the block of every enabled module. File settings are
@@ -158,6 +206,7 @@ def resolve_settings(role, host, modset=None):
     _legacy_mtu(host, raw, where, role.name)
     host.modules, host.module_settings = [], {}
     host.waiting = []       # modules that are off and have settings in the file
+    host.vpn_client_for = []        # the apps for which it stays on the VPN client, though its list has the mesh app
     if role.stack:
         ms = modset or modmod.discover()
         wanted = raw.get("modules")
@@ -179,8 +228,9 @@ def resolve_settings(role, host, modset=None):
             if exit_only and provider == "custom" and vtype != "openvpn":
                 raise KiwiError("%s: vpn is false, so its vpn-client can only be a commercial VPN's (an exit for Tor "
                                 "or downloads: vpn_provider mullvad, protonvpn, …), not the network's own VPN" % where)
-            if not exit_only:
-                wanted = [m for m in wanted if m != "vpn-client"]
+            wanted = [m for m in wanted if m != "mesh" and (exit_only or m != "vpn-client")]
+        elif "mesh" in wanted:
+            wanted, host.vpn_client_for, raw = vpn_app(ms, wanted, raw, role.node_type, host.hostname)
         # a node whose sites strangers reach bans who keeps failing at them: fail2ban comes with it
         if (role.node_type != "master" and "reverse-proxy" in wanted and "fail2ban" not in wanted
                 and isinstance(raw.get("reverse-proxy"), dict) and raw["reverse-proxy"].get("public")
@@ -195,7 +245,7 @@ def resolve_settings(role, host, modset=None):
                 raise KiwiError("%s.%s must be a mapping" % (where, name))
             block = deep_merge(deep_merge(_implied_module_defaults(name, ordered),
                                           role.defaults_for(name, host.role_settings)), block)
-            if name in ("fail2ban", "vpn-client") and "ssh_port" not in (raw.get(name) or {}):
+            if name in ("fail2ban", "vpn-client", "mesh") and "ssh_port" not in (raw.get(name) or {}):
                 # the jail and the rate limit watch the port sshd listens on
                 block["ssh_port"] = int((getattr(host, "admin", None) or {}).get("ssh_port") or 22)
             keys = {s.key for s in mod.settings} | {"container_ip"}
@@ -208,6 +258,7 @@ def resolve_settings(role, host, modset=None):
             if block.get("container_ip"):
                 vals["container_ip"] = str(block["container_ip"])
             host.module_settings[name] = vals
+        _one_end_per_key(host, module_files, where)
         _mesh_address_from_wireguard(host, module_files, where)
         _no_daily_restart_on_own_master(host, raw, module_files)
         if no_vpn:

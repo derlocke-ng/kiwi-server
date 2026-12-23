@@ -524,6 +524,15 @@ class TestEvidence(Base):
         self.assertEqual(got["processors"][0], "partly")                        # (its settings name two; a contract is a person's)
         self.assertEqual({met for met, _of in score.values()}, {0})             # (nothing at all counts as met)
 
+    def test_an_os_update_that_waits_two_weeks_is_said(self):
+        """A machine in RAM starts from the same OS image every time and was counted as current (23 Dec 2026)."""
+        day = 86400
+        late = {"version": "45.20261118.3.0", "days": 35, "newer": "45.20261201.3.0", "waits": 16 * day}
+        for facts in ({"image": late}, {"reboot": True, "reboot_age": 16 * day}):
+            self.assertEqual(self.checks(self.fleet(), looked(papaya=facts))[0]["updates"], ("partly", "OS update overdue: papaya"))
+        for facts in ({"image": dict(late, waits=3 * day)}, {"image": dict(late, newer="")}, {"reboot": True, "reboot_age": 3 * day}):
+            self.assertEqual(self.checks(self.fleet(), looked(papaya=facts))[0]["updates"], ("ok", "On for all machines"))
+
     def test_what_is_set_up_and_was_never_seen_is_unknown(self):
         got, _score = self.checks(self.fleet())
         self.assertEqual({k: got[k][0] for k in ("backups", "offsite", "restore")}, {"backups": "unknown", "offsite": "unknown", "restore": "unknown"})

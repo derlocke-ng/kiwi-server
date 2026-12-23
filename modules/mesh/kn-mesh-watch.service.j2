@@ -1,9 +1,13 @@
 [Unit]
-Description=kiwi stack: a packet to each master every 10 s, so that a master started again has this machine back at once
+Description=kiwi stack: a packet to each master and each neighbour every second; the VPN's routes follow who answers
 After=kn-mesh.service
+# started anew with it: in an apply that holds its restarts the watch went on with the masters it knew until the window
+PartOf=kn-mesh.service
 
 [Service]
 ExecStart=/bin/bash {{ docker_dir }}/kiwi/mesh.sh watch
+# however it ended: no direct route to a neighbour that nobody checks
+ExecStopPost=-/bin/sh -c 'ip link delete kiwi-mesh-site 2>/dev/null; true'
 Restart=always
 RestartSec=10
 

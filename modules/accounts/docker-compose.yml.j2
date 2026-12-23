@@ -1,8 +1,8 @@
-# accounts — Kanidm: the network's people, passwords and passkeys
+# {{ part }} — Kanidm: {{ 'the network\'s people' if internal else 'people from outside who signed up' }}, passwords and passkeys
 services:
-  {{ container_prefix }}-accounts:
+  {{ container_prefix }}-{{ part }}:
     image: {{ image }}
-    container_name: {{ container_prefix }}-accounts
+    container_name: {{ container_prefix }}-{{ part }}
     restart: unless-stopped
     # Kanidm's own check (since 1.12 under `scripting`; the image has no shell)
     healthcheck:
@@ -16,8 +16,8 @@ services:
       {{ network_name }}:
         ipv4_address: {{ container_ip }}
     volumes:
-      - {{ docker_dir }}/{{ container_prefix }}-accounts/data:/data:z
-      - {{ docker_dir }}/{{ container_prefix }}-accounts/server.toml:/config/server.toml:ro,z
+      - {{ docker_dir }}/{{ container_prefix }}-{{ part }}/data:/data:z
+      - {{ docker_dir }}/{{ container_prefix }}-{{ part }}/server.toml:/config/server.toml:ro,z
       - {{ docker_dir }}/{{ container_prefix }}-nginx/fullchain.pem:/certs/fullchain.pem:ro,z
       - {{ docker_dir }}/{{ container_prefix }}-nginx/privkey.pem:/certs/privkey.pem:ro,z
     logging:
@@ -28,9 +28,9 @@ services:
 
   # the sign-up page: invite codes and requests (kiwi-server signup), at https://{{ id_host }}/join; and the page where
   # people change their display name, /display-name
-  {{ container_prefix }}-signup:
+  {{ container_prefix }}-{{ signup_part }}:
     image: {{ signup_image }}
-    container_name: {{ container_prefix }}-signup
+    container_name: {{ container_prefix }}-{{ signup_part }}
     restart: unless-stopped
     # the sign-up page answers
     healthcheck:
@@ -39,9 +39,9 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
-    command: ["signup", "serve", "--state", "/state", "--kanidm", "https://{{ container_prefix }}-accounts:8443",
+    command: ["signup", "serve", "--state", "/state", "--kanidm", "https://{{ container_prefix }}-{{ part }}:8443",
               "--kanidm-cert", "/certs/kanidm.pem",
-              "--token-file", "/state/token", "--id-host", "{{ id_host }}", "--id-onion={{ (onion or {}).values() | first | default('') }}",
+              "--token-file", "/state/token", "--id-host", "{{ id_host }}",
               "--brand", "{{ brand or 'Kiwi' }}",
               "--terms-file", "/state/terms.txt", {% if not signup %}"--ways", "none", {% endif %}"--listen", "0.0.0.0:8080"]
     environment:
@@ -56,9 +56,9 @@ services:
     networks:
       {{ network_name }}: {}
     volumes:
-      - {{ docker_dir }}/{{ container_prefix }}-accounts/signup:/state:z
+      - {{ docker_dir }}/{{ container_prefix }}-{{ part }}/signup:/state:z
       # the names of deleted accounts (accounts.sh): nobody gets one here
-      - {{ docker_dir }}/{{ container_prefix }}-accounts/names:/names:ro,z
+      - {{ docker_dir }}/{{ container_prefix }}-{{ part }}/names:/names:ro,z
       # the certificate Kanidm shows: the only one the sign-up trusts when it talks to Kanidm
       - {{ docker_dir }}/{{ container_prefix }}-nginx/fullchain.pem:/certs/kanidm.pem:ro,z
     logging:

@@ -52,7 +52,7 @@ FOLDER = {"de": "pruefunterlagen", "en": "audit-documents"}
 # the parts that hold personal data, each an activity of the record of processing (Art. 30);
 # their words are in the templates. "vpn" (a master's VPN and its name lookups) and "control"
 # (the control page) are activities of their own.
-PERSONAL = ("accounts", "cloud", "opencloud", "paperless", "immich", "xmpp", "vault", "git", "firefox-sync",
+PERSONAL = ("accounts", "accounts-public", "cloud", "opencloud", "paperless", "immich", "xmpp", "vault", "git", "firefox-sync",
             "authenticator", "paste", "nostr-relay", "btcpay")
 # the parts that commonly hold documents the tax office may ask for (GoBD)
 TAX = ("paperless", "cloud", "opencloud", "btcpay")

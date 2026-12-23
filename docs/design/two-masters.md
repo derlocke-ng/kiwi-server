@@ -553,7 +553,8 @@ VPN server's container beside `wg0` and `wg-fed` (kiwi-modules' `masters.sh`, vp
   itself is not refused there: a phone that both masters hear asks B's own address through A.
 - **Nothing waits for it.** `start.sh` starts it last and in the background; every look has a time limit. Without the
   link (the port is closed at both, the other master is away or restarts) the masters are as they were before it.
-  With one master there is no interface, no rule and no open port of it.
+  Without its firewall chain the link does not start. A master whose link is down for five minutes while the other master
+  answers says so in its row, with the port. With one master there is no interface, no rule and no open port of it.
 - **A machine that reaches A only** opens B's own address too: the mesh app (0.6.3) sends a master's address through
   that master's tunnel, and through the other one's while it does not answer there.
 - **What it does not do.** A connection that a machine opens to a phone with the plain app through the second master

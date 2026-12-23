@@ -2734,8 +2734,11 @@ def _inputs_now(fleet, roles, r):
     """(shared, pre) for the fingerprints (host_print), from the fleet as it is loaded, never from
     one rendered already: a render changes what it is given in place (a resolved value, a
     certificate). `pre` as text at once, before anything else can change it; with what each machine
-    reads of the network's names (NAMES_READ)."""
+    reads of the network's names (NAMES_READ). None when the file was saved since `fleet` was read: what `fleet` gives
+    must not be kept as what the file gives now (since_apply)."""
     clean = config.Fleet.load(fleet.path)
+    if getattr(fleet, "text_sum", clean.text_sum) != clean.text_sum:
+        return None
     namesmod.assign(clean, r.ms)
     rc = Renderer(clean, roles, r.out_dir, None, r.ms)
     rc.scan()

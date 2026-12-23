@@ -130,22 +130,29 @@ ks_beside() { # DEST   — the name of the file that becomes DEST: beside it, an
 }
 
 KS_WROTE=0
+ks_in_place() { # TMP DEST MODE OWNER   — TMP's content into DEST, which keeps its inode. The whole file lies beside it
+    # as DEST.whole while DEST is written: after a power cut in the middle, kiwi-stack's proxy_whole puts it there at the start
+    chmod "$3" "$1" "$2"; chown "$4" "$1" "$2"      # (first: a private key is never readable by others, not even for a moment)
+    ks_replace "$1" "$2.whole"
+    cat -- "$2.whole" > "$2"
+    sync -- "$2" 2>/dev/null || true
+    rm -f -- "$2.whole"
+}
 ks_put() { # TMP DEST MODE OWNER   — TMP becomes DEST; KS_WROTE: 1 when DEST was not there like this already
     local tmp=$1 dest=$2 mode=$3 owner=$4 o=${4%%:*} g=${4##*:}
     # as it is already (content, mode, owner): left alone. An apply that changes nothing writes
     # nothing, and a file a container has mounted keeps its inode
     if [[ -f $dest && ! -L $dest ]] && cmp -s -- "$tmp" "$dest" \
             && [[ $(stat -c '%a %U:%G' -- "$dest" 2>/dev/null) == "$(printf '%o' "$((8#$mode))") $o:$g" ]]; then
+        if ks_proxy_file "$dest"; then rm -f -- "$dest.whole"; fi      # (of a write that was cut off: older than this)
         rm -f -- "$tmp"; KS_WROTE=0; return 0
     fi
-    if [[ -f $dest && ! -L $dest ]] && ks_tls_file "$dest"; then
+    if [[ -f $dest && ! -L $dest ]] && ks_proxy_file "$dest"; then
+        if ks_proxy_conf "$dest"; then ks_conf_keep "$dest"; fi
         # in place: the running proxy mounts this very file, and a bind mount keeps the inode it had
-        # (a rename would leave it the old certificate until its restart). Mode and owner first: a
-        # private key is never readable by others, not even for a moment
-        chmod "$mode" "$dest"; chown "$owner" "$dest"
-        cat -- "$tmp" > "$dest"
-        sync -- "$dest" 2>/dev/null || true
-        rm -f -- "$tmp"; KS_WROTE=1; return 0
+        # (a rename would leave it the old certificate until its restart)
+        ks_in_place "$tmp" "$dest" "$mode" "$owner"
+        KS_WROTE=1; return 0
     fi
     chmod "$mode" "$tmp"
     chown "$owner" "$tmp"
@@ -380,6 +387,37 @@ ks_unit() { # NAME   — unit file on stdin; systemd reads its units again when 
     ks_write "${KS_SYSTEMD_DIR:-/etc/systemd/system}/$1" 0644
     ks_reload
 }
+# A calendar timer on stdin, as ks_unit. One that runs and gets another time fires AT ONCE when that time lies between
+# its last run and now: systemd counts from the last run it has in memory, with the calendar the timer has now, as soon
+# as it reads its units again. A weekly update set to another day started in the middle of the day (within its random
+# two hours), a daily VPN restart set to an hour that had passed restarted the VPN client at once (kiwi-server's pull
+# request 998 found it with its own timer; tests/timer-systemd.sh shows both with systemd itself). So a timer that runs
+# is stopped before systemd reads the other unit, and started again so that it counts from now:
+#   - a persistent one (the weekly update) reads its last run from its stamp at its start: the stamp is set to now. Also
+#     when it does not run, or its unit is new: turned off and on again, the stamp of its last run is still on the disk.
+#     Set before the unit is written: an apply that is cut in between leaves the old text, and the next one does it again;
+#   - any other (the daily VPN restart) counts from the moment it was started before, which systemd keeps for as long as
+#     it holds the unit, also across a stop: it is disabled too, so that systemd lets go of the unit when it reads its
+#     units again, and enabled anew.
+KS_TIMER_STAMPS=${KS_TIMER_STAMPS:-/var/lib/systemd/timers}
+ks_timer() { # NAME.timer
+    local unit=$1 dest=${KS_SYSTEMD_DIR:-/etc/systemd/system}/$1 stamp=$KS_TIMER_STAMPS/stamp-$1 text ran=0 kept=0
+    text=$(cat)
+    if [[ ! -f $dest || $(< "$dest") != "$text" ]]; then
+        if grep -qix 'Persistent=\(true\|yes\|1\|on\)' <<<"$text"; then kept=1; fi
+        if [[ -f $dest ]] && systemctl is-active -q "$unit" 2>/dev/null; then
+            ran=1
+            if (( kept )); then systemctl stop "$unit" 2>/dev/null || true
+            else systemctl disable -q --now "$unit" 2>/dev/null || true; fi
+            KS_RELOAD_DUE=1
+        fi
+        if (( kept )) && [[ -e $stamp ]]; then touch "$stamp" 2>/dev/null || true; fi
+    fi
+    ks_unit "$unit" <<<"$text"
+    (( ran )) || return 0
+    if (( kept )); then systemctl start "$unit" || true
+    else systemctl enable -q --now "$unit" || true; fi
+}
 # What firewalld holds, asked over D-Bus: busctl answers in a hundredth of a second, firewall-cmd
 # starts Python each time (0.7 s on a small machine, and an apply asked seven times: 28 Nov 2026).
 # firewall-cmd when busctl is not there or does not answer. Changes still go through firewall-cmd.
@@ -503,30 +541,43 @@ ks_fw_trust_mesh_source() {
 # link-local one, one the site's router gave it). So over IPv6 nobody's group is known, and only
 # what every group may open is open there: a group gets nothing over IPv6 that its rule refuses.
 # What the machine sends to itself is no group's, at whatever address.
+# What is sent to everybody on the LAN (a broadcast address, a multicast group) is addressed to this machine too, and is
+# looked at like what is sent to its own address: a group's rule holds for it. So is what is sent to an anycast address
+# of the machine: one that forwards IPv6 has the router address of each of its subnets (PREFIX::). What the network
+# itself needs comes through for every device, before the groups: neighbour discovery and router messages (ICMPv6), DHCP
+# and DHCPv6, IGMP, and the VRRP of a pair of gateways (protocols 2 and 112), whose other machine may have an address
+# inside a group's range. mDNS and the like (UDP 5353) reach the machine from a group that may open that port, and over
+# IPv6 when every group may.
+# Two chains with the same rules. `pre` (prerouting, before the DNAT of a published container port) looks at what is
+# addressed to the machine's own addresses. `everybody` (input) looks at what is sent to everybody: there only the
+# machine's own copy passes. In prerouting a machine that bridges its LAN (virtual machines; br_netfilter, which a
+# podman node with a route into the mesh loads) would judge the frames it only carries from one port to another too.
+# What the machine sends to everybody itself comes back to its own programs through these hooks, with the LAN card as
+# its interface and its own address as its source, which may lie inside a group's range: that is no group's. A device
+# that only claims the machine's address is not the machine: over IPv4 the kernel refuses such a datagram before the
+# input hook; over IPv6 it does not, so `pre` drops it, told apart by the path back (fib saddr . iif: the kernel
+# answers it for a datagram it loops back itself, and not for one with a local source that came in).
 ks_lan_nft() { # the nftables ruleset on stdout: replaces the table kiwi_lan in one transaction
-    local r net ports p mine six='' kept limited=0
-    printf '%s\n' 'table inet kiwi_lan' 'delete table inet kiwi_lan' 'table inet kiwi_lan {' '  chain pre {' \
-        '    type filter hook prerouting priority -160; policy accept;' \
-        '    fib daddr type != local accept' \
-        '    iifname "lo" accept' \
+    local r net ports p mine six='' kept limited=0 claimed='' rules=()
+    rules=('    iifname "lo" accept' \
         '    ct state established,related accept' \
-        '    meta l4proto { icmp, ipv6-icmp } accept' \
+        '    meta l4proto { icmp, ipv6-icmp, 2, 112 } accept' \
         '    udp dport { 53, 67, 68, 123 } accept' \
         '    tcp dport 53 accept' \
-        '    meta nfproto ipv6 udp dport { 546, 547 } accept'
+        '    meta nfproto ipv6 udp dport { 546, 547 } accept')
     for r in "${KS_STACK_LAN_RULES[@]}"; do
         net=${r%% *}; ports=${r#* }
         [[ $net =~ ^[0-9.]+/[0-9]+$ ]] || { ks_warn "lan rule $r: not a subnet, left out"; continue; }
         mine=' '
         case $ports in
-            all) printf '    ip saddr %s accept\n' "$net"; continue ;;
-            none) printf '    ip saddr %s drop\n' "$net" ;;
+            all) rules+=("    ip saddr $net accept"); continue ;;
+            none) rules+=("    ip saddr $net drop") ;;
             *)  for p in ${ports//,/ }; do
                     [[ $p =~ ^(tcp|udp):[0-9]+(-[0-9]+)?$ ]] || { ks_warn "lan rule $r: $p left out"; continue; }
-                    printf '    ip saddr %s %s dport %s accept\n' "$net" "${p%%:*}" "${p#*:}"
+                    rules+=("    ip saddr $net ${p%%:*} dport ${p#*:} accept")
                     mine+="$p "
                 done
-                printf '    ip saddr %s drop\n' "$net" ;;
+                rules+=("    ip saddr $net drop") ;;
         esac
         # over IPv6: what this group and every one before it may open
         if (( limited )); then
@@ -538,10 +589,19 @@ ks_lan_nft() { # the nftables ruleset on stdout: replaces the table kiwi_lan in 
         fi
     done
     if (( limited )); then
-        for p in $six; do printf '    meta nfproto ipv6 %s dport %s accept\n' "${p%%:*}" "${p#*:}"; done
-        printf '    meta nfproto ipv6 drop\n'
+        for p in $six; do rules+=("    meta nfproto ipv6 ${p%%:*} dport ${p#*:} accept"); done
+        rules+=('    meta nfproto ipv6 drop')
+        # (IPv6 is limited: what claims the machine's own address and did not come from it goes here, see above)
+        claimed='    meta nfproto ipv6 meta l4proto != ipv6-icmp fib daddr type { multicast, anycast } fib saddr type local fib saddr . iif oif missing drop'
     fi
-    printf '%s\n' '  }' '}'
+    printf '%s\n' 'table inet kiwi_lan' 'delete table inet kiwi_lan' 'table inet kiwi_lan {' '  chain pre {' \
+        '    type filter hook prerouting priority -160; policy accept;' ${claimed:+"$claimed"} \
+        '    fib daddr type != local accept' \
+        "${rules[@]}" '  }' '  chain everybody {' \
+        '    type filter hook input priority -160; policy accept;' \
+        '    fib daddr type != { broadcast, multicast, anycast } accept' \
+        '    fib saddr type local accept' \
+        "${rules[@]}" '  }' '}'
 }
 
 ks_lan_loaded() { # NFT: the sum of the table kiwi_lan as the kernel has it now, without its counters; 1: it has none
@@ -1210,13 +1270,13 @@ ks_log_open() {
 
 # ---- what an apply changed, so a running stack restarts only that (problem 55) ------------
 KS_QUADLET_DIR=${KS_QUADLET_DIR:-/etc/containers/systemd}
-declare -gA KS_BEFORE=() KS_BEFORE_NAMELESS=() KS_BEFORE_NAMES=() KS_BEFORE_IMAGELESS=()
+declare -gA KS_BEFORE=() KS_BEFORE_NAMELESS=() KS_BEFORE_NAMES=() KS_BEFORE_IMAGELESS=() KS_BEFORE_PARTS=()
 KS_CHANGED=()
 KS_NAMES_ONLY=()        # quadlets that changed in nothing but the names they give their container
 KS_IMAGE_ONLY=()        # quadlets that changed in nothing but the name of their image (and those names)
 KS_IMAGES_MOVED=()      # of those, the services that restart after all (ks_stack_images_now)
 KS_LIVE_CHANGED=()      # files that changed and that their part reads again by itself (KS_STACK_LIVE)
-KS_TLS_CHANGED=()       # the reverse proxy's certificates and keys that changed: a reload takes them (ks_tls_file)
+KS_TLS_CHANGED=()       # the reverse proxy's certificates, keys and configuration that changed: a reload takes them (ks_proxy_file)
 KS_NAMES_FAILED=()
 
 # A quadlet without the names it gives its container (its AddHost lines). A new site on the machine
@@ -1235,6 +1295,11 @@ ks_quadlet_path() { # NAME: where the stack's quadlet list entry lies (its targe
 }
 ks_names_of() { sed -n 's/^AddHost=\(.*\):[^:]*$/\1/p' -- "$1" | tr '\n' ' '; }
 
+ks_compose_networks() { # docker: the networks the compose file on this machine makes
+    [[ ${KS_STACK_RUNTIME:-} == docker && -f $KS_STACK_DIR/docker-compose.yml ]] || return 0
+    awk '/^[^ #]/ {on = /^networks:/} on' "$KS_STACK_DIR/docker-compose.yml"
+}
+
 ks_stack_remember() {   # the files and quadlets as they are before the apply writes them
     local entry rel q
     KS_BEFORE=()
@@ -1245,6 +1310,11 @@ ks_stack_remember() {   # the files and quadlets as they are before the apply wr
     for q in "${KS_STACK_UNITS[@]}"; do      # the stack's own units (a part's script that runs on the machine)
         [[ -f ${KS_SYSTEMD_DIR:-/etc/systemd/system}/$q ]] && KS_BEFORE[${KS_SYSTEMD_DIR:-/etc/systemd/system}/$q]=$(sha256sum < "${KS_SYSTEMD_DIR:-/etc/systemd/system}/$q")
     done
+    KS_BEFORE_NETWORKS=$(ks_compose_networks)
+    KS_BEFORE_PARTS=()
+    if [[ ${KS_STACK_RUNTIME:-} == docker ]]; then
+        for q in "${KS_STACK_SERVICES[@]}"; do KS_BEFORE_PARTS[$q]=$(ks_app_unit here docker "$KS_STACK_DIR" "$q"); done
+    fi
     KS_BEFORE_NAMELESS=(); KS_BEFORE_NAMES=(); KS_BEFORE_IMAGELESS=()
     local p
     for q in "${KS_STACK_QUADLETS[@]}"; do
@@ -1280,6 +1350,23 @@ ks_tls_file() { # PATH
     [[ -n ${KS_STACK_PREFIX:-} && -n ${KS_STACK_DIR:-} && $1 == *.pem && ${1%/*} == "$KS_STACK_DIR/$KS_STACK_PREFIX-nginx" ]]
 }
 
+# And its configuration, PREFIX-nginx/nginx.conf, the same way. A control page got a new name, the nginx.conf that knows it was
+# written and the restart held for the update window: until then the running nginx answered nobody under that name, no
+# machine's report came through, and an update with two masters stopped at the first (22 Dec 2026, 2.416.0).
+# What the running nginx was started with is kept until it took the new one (conf-before): one it refuses goes back to that,
+# and an apply that ends in between leaves the reload to the next
+ks_proxy_conf() { # PATH
+    [[ -n ${KS_STACK_PREFIX:-} && -n ${KS_STACK_DIR:-} && $1 == "$KS_STACK_DIR/$KS_STACK_PREFIX-nginx/nginx.conf" ]]
+}
+ks_proxy_file() { ks_tls_file "$1" || ks_proxy_conf "$1"; }
+ks_conf_before() { echo "${KS_CONF_BEFORE:-${KS_PENDING%/*}/nginx.conf-before}"; }
+ks_conf_keep() { # PATH: as it is now, before the new one is written; one an earlier apply kept is what nginx still runs
+    local keep; keep=$(ks_conf_before)
+    [[ ! -e $keep ]] || return 0
+    install -d -m 0755 "${keep%/*}"
+    local from=$1; [[ ! -f $1.whole ]] || from=$1.whole      # (its last write was cut off)
+    install -m 0600 -- "$from" "$keep.tmp" && ks_replace "$keep.tmp" "$keep"
+}
 ks_stack_compare() {    # KS_CHANGED: every file or quadlet that is new or different now
     local entry p q
     KS_CHANGED=(); KS_LIVE_CHANGED=(); KS_TLS_CHANGED=()
@@ -1288,7 +1375,7 @@ ks_stack_compare() {    # KS_CHANGED: every file or quadlet that is new or diffe
         [[ -f $p && ${KS_BEFORE[$p]:-} == "$(sha256sum < "$p")" ]] && continue
         if [[ -f $p ]] && ks_live "$p"; then KS_LIVE_CHANGED+=("$p")
         # (one that was there before: a new one is a new mount, and its container restarts for that)
-        elif [[ -f $p && -n ${KS_BEFORE[$p]:-} ]] && ks_tls_file "$p"; then KS_TLS_CHANGED+=("$p")
+        elif [[ -f $p && -n ${KS_BEFORE[$p]:-} ]] && ks_proxy_file "$p"; then KS_TLS_CHANGED+=("$p")
         else KS_CHANGED+=("$p"); fi
     done
     for q in "${KS_STACK_UNITS[@]}"; do
@@ -1360,28 +1447,65 @@ ks_unit_claims() { # UNIT FILE: is the changed FILE this unit's? Its own file; o
 # full apply restarted them all (17 of 70 seconds on a machine with a gateway and three sign-in
 # set-ups, the gateway's routes gone for a moment, a backup started), and 0.9.37 still did for
 # any change in the stack.
-ks_stack_units_start() { # 1: the stack was started from nothing
-    local unit all=${1:-0} left=0 f claimed changes=() due
-    mapfile -t changes < <(ks_host_changes)
-    if (( ${KS_UNITS_WERE_PENDING:-0} )); then all=1; fi
-    for f in "${changes[@]}"; do
+KS_UNITS_ALL=0 KS_UNITS_CHANGES=()
+ks_units_look() { # 1: all of them. What changed on the machine's side, for ks_unit_due
+    local unit f claimed
+    KS_UNITS_ALL=${1:-0}
+    mapfile -t KS_UNITS_CHANGES < <(ks_host_changes)
+    if (( ${KS_UNITS_WERE_PENDING:-0} == 1 )); then KS_UNITS_ALL=1; fi
+    for f in "${KS_UNITS_CHANGES[@]}"; do
         claimed=0
         for unit in "${KS_STACK_UNITS[@]}"; do
             if ks_unit_claims "$unit" "$f"; then claimed=1; break; fi
         done
-        if (( ! claimed )); then all=1; fi
+        if (( ! claimed )); then KS_UNITS_ALL=1; fi
     done
+}
+ks_unit_before() { grep -Eq '^Before=(.* )?kiwi-stack\.service( |$)' "${KS_SYSTEMD_DIR:-/etc/systemd/system}/$1" 2>/dev/null; }     # UNIT
+ks_unit_due() { # UNIT: it has to start now
+    local f
+    (( ! KS_UNITS_ALL )) || return 0
+    # (held for the update window by an earlier apply, which did start those that come before the containers)
+    if (( ${KS_UNITS_WERE_PENDING:-0} == 2 )) && ! ks_unit_before "$1"; then return 0; fi
+    for f in "${KS_UNITS_CHANGES[@]}"; do
+        if ks_unit_claims "$1" "$f"; then return 0; fi
+    done
+    ! ks_unit_fine "$1"
+}
+# Those that say Before=kiwi-stack.service (an app's way through the VPN, the machine's WireGuard) start before any container
+# is started or made anew, as they do when the machine starts. Until 0.9.88 every unit started after the containers were up
+# and healthy: an app that may go out through the VPN only ran before its rule was there, and went out past the VPN.
+# One that does not start is said here, and the apply goes on: a container that must not run without it asks for it itself
+KS_UNITS_STARTED=()
+ks_stack_units_before() {
+    local unit
+    KS_UNITS_STARTED=()
+    ks_units_look 0
+    for unit in "${KS_STACK_UNITS[@]}"; do
+        ks_unit_before "$unit" || continue
+        ks_enable "$unit" 2>/dev/null || true
+        ks_unit_due "$unit" || continue
+        if systemctl restart "$unit"; then KS_UNITS_STARTED+=("$unit"); else ks_warn "$unit did not start — journalctl -u $unit"; fi
+    done
+    return 0
+}
+# After the containers. While restarts are held, a part's own script waits with its container (`kiwi-stack held` runs them
+# after it), and the note says that they wait: the next apply must not take this one for one that was cut off. It did, and
+# restarted the machine's WireGuard at every apply until the window, also when nothing had changed
+ks_stack_units_after() { # 1: the stack was started from nothing
+    if (( ! ${KS_HELD:-0} )); then ks_stack_units_start "$1"; return 0; fi
+    local note; note=$(ks_pending_units)
+    [[ -e $note ]] || return 0
+    echo held > "$note.tmp" && ks_replace "$note.tmp" "$note"
+}
+ks_stack_units_start() { # 1: the stack was started from nothing
+    local unit left=0
+    ks_units_look "${1:-0}"
     for unit in "${KS_STACK_UNITS[@]}"; do
         ks_enable "$unit" 2>/dev/null || true   # a service its timer owns has no [Install]
-        due=$all
-        if (( ! due )); then
-            for f in "${changes[@]}"; do
-                if ks_unit_claims "$unit" "$f"; then due=1; break; fi
-            done
-        fi
-        if (( ! due )) && ks_unit_fine "$unit"; then
-            left=$((left + 1)); continue
-        fi
+        if ! ks_unit_due "$unit"; then left=$((left + 1)); continue; fi
+        # (started before the containers in this apply already; a stack from nothing may have made its network anew since)
+        if (( ! ${1:-0} )) && [[ " ${KS_UNITS_STARTED[*]} " == *" $unit "* ]]; then continue; fi
         if [[ $unit == *.service && " ${KS_STACK_UNITS[*]} " == *" ${unit%.service}.timer "* ]]; then
             # a timer's service: run it now, but not on the apply's critical path (it may fetch from the Internet)
             systemctl restart --no-block "$unit" || ks_warn "$unit did not start — journalctl -u $unit"
@@ -1439,17 +1563,24 @@ ks_stack_runs_image() {
 # written and read already, so its next start and the next update go by the new name (kiwi-stack update asks by the
 # unit's name, not the container's). Another image, a name that is not on this machine, or a container that does not
 # run: KS_IMAGES_MOVED, and it restarts as for any other change.
+# With auto_update off the apply is how images change: it pulled the newer ones under the names they had (ks_stack_pull),
+# and that changes no quadlet. A container that runs an earlier image than its name stands for now is one of
+# KS_IMAGES_MOVED too. Until 0.9.87 it went on with the earlier one until something else restarted it, at any hour. A
+# change that came from the control node (KS_HOLD_RESTARTS) waits for the update window with it (ks_stack_hold).
 ks_stack_images_now() { # DUE...   (the services that restart anyway: not judged)
-    local svc q img quiet=() noted=()
+    local svc q img quiet=() noted=() newer=()
     KS_IMAGES_MOVED=()
     mapfile -t noted < <({ cat -- "$(ks_pending_images)" 2>/dev/null || true
                          for q in "${KS_IMAGE_ONLY[@]}"; do basename "$q" .container; done; } | sort -u)
-    # (with auto_update off an apply is how images change: a container whose name stands for a newer one by now restarts too)
-    [[ ${KS_STACK_AUTO_UPDATE:-registry} == registry ]] || for svc in "${KS_STACK_SERVICES[@]}"; do
+    # (with auto_update off an apply is how images change: a container whose name stands for a newer one by now restarts too,
+    # but not one of an app that waits for its backup)
+    [[ $KS_STACK_RUNTIME != podman || ${KS_STACK_AUTO_UPDATE:-registry} == registry ]] || for svc in "${KS_STACK_SERVICES[@]}"; do
         [[ " ${noted[*]} ${KS_KEPT[*]} $* " != *" $svc "* ]] && systemctl is-active -q "$svc.service" 2>/dev/null || continue
         img=$(sed -n 's/^Image=//p' "$KS_QUADLET_DIR/$svc.container" 2>/dev/null | head -n 1) || true
-        if [[ -n $(ks_image_id podman "$img") ]] && ! ks_stack_runs_image "$svc" "$img"; then KS_IMAGES_MOVED+=("$svc"); fi
+        if [[ -n $(ks_image_id podman "$img") ]] && ! ks_stack_runs_image "$svc" "$img"; then newer+=("$svc"); fi
     done
+    (( ! ${#newer[@]} )) || ks_say "a newer image under the name they had (auto_update is off, so this apply brings it): ${newer[*]}"
+    KS_IMAGES_MOVED+=("${newer[@]}")
     for svc in "${noted[@]}"; do
         [[ -n $svc && " ${KS_STACK_SERVICES[*]} " == *" $svc "* && " $* ${KS_KEPT[*]} " != *" $svc "* ]] || continue
         img=$(sed -n 's/^Image=//p' "$KS_QUADLET_DIR/$svc.container" 2>/dev/null | head -n 1) || true
@@ -1473,6 +1604,7 @@ KS_PENDING=${KS_PENDING:-/etc/kiwi-server/restart-pending}
 ks_pending_names() { echo "${KS_PENDING_NAMES:-${KS_PENDING%/*}/names-pending}"; }
 ks_pending_units() { echo "${KS_PENDING_UNITS:-${KS_PENDING%/*}/units-pending}"; }
 ks_pending_reloads() { echo "${KS_PENDING_RELOADS:-${KS_PENDING%/*}/reload-pending}"; }
+ks_pending_whole() { echo "${KS_PENDING_WHOLE:-${KS_PENDING%/*}/whole-pending}"; }
 ks_pending_images() { echo "${KS_PENDING_IMAGES:-${KS_PENDING%/*}/images-pending}"; }
 ks_stack_note_pending() {
     local svc q all=()
@@ -1501,10 +1633,15 @@ ks_stack_note_pending() {
     # something of the stack changed: its units (a part's setup that runs on the machine) have to
     # run again, at this apply or, when it ends before, at the next
     KS_UNITS_WERE_PENDING=0
-    if [[ -e $(ks_pending_units) ]]; then KS_UNITS_WERE_PENDING=1; fi     # an earlier apply ended before its units ran
+    if [[ -e $(ks_pending_units) ]]; then      # an earlier apply ended before its units ran (1), or they wait for the window (2)
+        KS_UNITS_WERE_PENDING=1; [[ $(cat -- "$(ks_pending_units)") != held ]] || KS_UNITS_WERE_PENDING=2
+    fi
     if [[ -n $(ks_host_changes) ]]; then
         install -d -m 0755 "$(dirname "$(ks_pending_units)")"; : > "$(ks_pending_units)"
     fi
+    # docker: `compose up` leaves a network that is there as it is, whatever its subnet is in the file now. A changed one is
+    # made anew by a start of the whole stack, at this apply or, when it ends before, at the next
+    if [[ -n ${KS_BEFORE_NETWORKS:-} && $KS_BEFORE_NETWORKS != "$(ks_compose_networks)" ]]; then : > "$(ks_pending_whole)"; fi
     mapfile -t all < <(ks_stack_restart_due)
     all+=("${KS_KEPT_DUE[@]}")
     if (( ${#all[@]} )); then
@@ -1548,12 +1685,34 @@ ks_stack_restart_due() {        # what changed now, and what an earlier run did 
     return 0
 }
 
+ks_docker_changed_services() {  # docker: the containers that mount a file that changed, by what they were made with
+    # (another setting, image, port or environment file is compose's: it makes that container anew. One that lives in
+    # another's network is named for its own part of the file too: compose's hash of it cannot be asked for beforehand
+    # (ks_docker_made_anew), and a master's names lead away before its Pi-hole goes)
+    local svc src p hit files
+    for svc in "${KS_STACK_SERVICES[@]}"; do
+        files=("${KS_CHANGED[@]}")      # (the proxy's certificates and configuration: the proxy reloads, ks_stack_tls_reload)
+        [[ $svc == "${KS_STACK_PREFIX:-}-nginx" ]] || files+=("${KS_TLS_CHANGED[@]}")
+        hit=0 p=$(ks_app_unit here docker "$KS_STACK_DIR" "$svc")
+        if [[ -n ${KS_BEFORE_PARTS[$svc]:-} && $p != "${KS_BEFORE_PARTS[$svc]}" ]] && grep -Eq "^    network_mode: [\"']?service:" <<<"$p"; then hit=1; fi
+        while IFS= read -r src; do
+            [[ $src == /* ]] || continue
+            for p in "${files[@]}"; do
+                [[ $p == "$src" || $p == "$src"/* ]] && { hit=1; break 2; }
+            done
+        done < <(docker inspect -f '{{range .Mounts}}{{if eq .Type "bind"}}{{println .Source}}{{end}}{{end}}' "$svc" 2>/dev/null || true)
+        (( ! hit )) || echo "$svc"
+    done
+    return 0
+}
+
 ks_stack_restarted() {      # nothing is due any more, but what an earlier apply left due of an app that waits for its backup
     if (( ${#KS_KEPT_DUE[@]} )); then printf '%s\n' "${KS_KEPT_DUE[@]}" > "$KS_PENDING.tmp" && ks_replace "$KS_PENDING.tmp" "$KS_PENDING"
     else rm -f "$KS_PENDING"; fi
 }
 
 ks_stack_changed_services() {   # the containers whose quadlet, or a file they mount or read, changed
+    if [[ ${KS_STACK_RUNTIME:-} == docker ]]; then ks_docker_changed_services; return 0; fi
     local svc q line src p hit files
     for svc in "${KS_STACK_SERVICES[@]}"; do
         q=$KS_QUADLET_DIR/$svc.container
@@ -1582,20 +1741,17 @@ ks_stack_changed_services() {   # the containers whose quadlet, or a file they m
     return 0
 }
 
-ks_stack_reload_due() {     # the proxy, when it mounts a certificate or key of KS_TLS_CHANGED, or an earlier run did not get to it
-    local svc q line src p
+ks_stack_reload_due() {     # the proxy, when it mounts a file of KS_TLS_CHANGED, or an earlier run did not get to it
+    local svc=${KS_STACK_PREFIX:-}-nginx src p
     {
-        for svc in "${KS_STACK_SERVICES[@]}"; do
-            [[ $svc == "${KS_STACK_PREFIX:-}-nginx" ]] || continue
-            q=$KS_QUADLET_DIR/$svc.container
-            [[ -f $q ]] || continue
-            while IFS= read -r line; do
-                case $line in Volume=/*) src=${line#Volume=}; src=${src%%:*} ;; *) continue ;; esac
+        if [[ " ${KS_STACK_SERVICES[*]} " == *" $svc "* ]]; then
+            if [[ -e $(ks_conf_before) ]]; then echo "$svc"; fi
+            while IFS= read -r src; do
                 for p in "${KS_TLS_CHANGED[@]}"; do
                     [[ $p == "$src" || $p == "$src"/* ]] && { echo "$svc"; break 2; }
                 done
-            done < "$q"
-        done
+            done < <(ks_proxy_mounts "$svc")
+        fi
         if [[ -f $(ks_pending_reloads) ]]; then
             while IFS= read -r svc; do
                 if [[ -n $svc && " ${KS_STACK_SERVICES[*]} " == *" $svc "* ]]; then echo "$svc"; fi
@@ -1604,32 +1760,102 @@ ks_stack_reload_due() {     # the proxy, when it mounts a certificate or key of 
     } | sort -u
     return 0
 }
+ks_proxy_mounts() { # SERVICE: the files and folders of the machine it mounts
+    if [[ ${KS_STACK_RUNTIME:-} == docker ]]; then
+        docker inspect -f '{{range .Mounts}}{{if eq .Type "bind"}}{{println .Source}}{{end}}{{end}}' "$1" 2>/dev/null || true
+    else
+        sed -n 's|^Volume=\(/[^:]*\).*|\1|p' "$KS_QUADLET_DIR/$1.container" 2>/dev/null || true
+    fi
+}
+ks_proxy_runs() {
+    if [[ ${KS_STACK_RUNTIME:-} == docker ]]; then [[ $(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null) == true ]]
+    else systemctl is-active -q "$1.service" 2>/dev/null; fi
+}
+# The PIDs of nginx's workers, but those that only finish their connections (another title)
+ks_proxy_workers() { # SERVICE
+    # shellcheck disable=SC2016      # (for the container's shell)
+    "${KS_STACK_RUNTIME:-podman}" exec "$1" sh -c 'for p in /proc/[0-9]*; do
+        [ "$(tr -d "\\0" < "$p/cmdline" 2>/dev/null)" != "nginx: worker process" ] || echo "${p#/proc/}"; done' 2>/dev/null || true
+}
+ks_proxy_take() { # SERVICE: nginx checks its files and reloads. Not: KS_PROXY_SAID, its own words; 1 refused, 2 not taken
+    # `nginx -s reload` only sends the signal. What the check cannot see (a limit zone of the same name with another key, a
+    # port in use) the running nginx finds then, and goes on with what it had: only a reload it took brings new workers.
+    local rt=${KS_STACK_RUNTIME:-podman} old new since n=$(( ${KS_PROXY_WAIT:-10} * 5 ))
+    old=$(ks_proxy_workers "$1") since=$(date +%s)
+    if KS_PROXY_SAID=$("$rt" exec "$1" nginx -t 2>&1) && KS_PROXY_SAID=$("$rt" exec "$1" nginx -s reload 2>&1); then
+        while (( n-- )); do
+            new=$(ks_proxy_workers "$1")
+            if [[ -n $new ]] && grep -qvxF -f <(echo "${old:-none}") <<<"$new"; then return 0; fi
+            sleep 0.2
+        done
+        KS_PROXY_SAID=$("$rt" logs --since "$since" "$1" 2>&1 | grep -F '[emerg]' | grep -v 'still could not bind' | tail -n 1) || true
+        return 2
+    fi
+    if [[ $KS_PROXY_SAID == *"[emerg]"* ]]; then KS_PROXY_SAID=$(grep -F '[emerg]' <<<"$KS_PROXY_SAID" | tail -n 1); fi      # (without its warnings)
+    return 1
+}
+# Its words name a port, and the configuration it runs with does not listen there: something else has it, and a restart would
+# leave no proxy. (Its own port at another address gives the same words, and there only a restart frees it.)
+ks_port_taken() { # PATH: that configuration
+    local port; port=$(sed -n 's/.*bind() to [^ ]*:\([0-9]*\) failed.*/\1/p' <<<"$KS_PROXY_SAID")
+    [[ -n $port ]] && ! grep -Eq "^[^#]*listen +([^;]*:)?${port}[ ;]" "$1"
+}
+ks_proxy_restart() { if [[ ${KS_STACK_RUNTIME:-} == docker ]]; then docker restart "$1" >/dev/null; else systemctl restart "$1.service"; fi; }
 
-# The proxies of ks_stack_reload_due take their new certificates: nginx checks its config with them and
+# The proxies of ks_stack_reload_due take their new certificates and their new configuration: nginx checks them and
 # reloads (its workers finish their connections; nothing restarts, whatever else of it waits for the update
-# window). One restarted just now read them at its start. One that refuses restarts instead, or, while
-# restarts are held (KS_HOLD_RESTARTS), waits for the window with them. False when something is left
-# for later: the caller keeps $KS_PENDING then.
+# window). One restarted just now read them at its start.
+# A configuration it refuses: the one it runs with goes back in its place (a restart with the new one would leave no proxy
+# at all), nginx's words are said, and the apply ends as not up. Unless the proxy waits for a restart anyway, held for the
+# window: that one brings what the new configuration may need (a new mount), so both wait for it, as before.
+# The same for a new port that something else has. A certificate it refuses, or other files its check takes and the running
+# nginx does not: it restarts instead, or, while restarts are held (KS_HOLD_RESTARTS), waits for the window. False
+# when something is left for later: the caller keeps $KS_PENDING then.
+KS_PROXY_REFUSED=''
 ks_stack_tls_reload() { # RESTARTED...   (the services this apply restarted)
-    local svc due=() left=0 held=0 keep=0
+    local svc due=() left=0 held=0 keep=0 rc why what conf before
+    KS_PROXY_REFUSED=''
+    before=$(ks_conf_before) conf=$KS_STACK_DIR/${KS_STACK_PREFIX:-}-nginx/nginx.conf
     [[ ${KS_HOLD_RESTARTS:-0} == 1 ]] && held=1
     mapfile -t due < <(ks_stack_reload_due)
     for svc in "${due[@]}"; do
         if (( ! held )) && [[ " $* " == *" $svc "* ]]; then continue; fi
-        systemctl is-active -q "$svc.service" 2>/dev/null || continue      # not running: it reads them when it starts
-        if podman exec "$svc" nginx -t >/dev/null 2>&1 && podman exec "$svc" nginx -s reload >/dev/null 2>&1; then
-            ks_say "$svc took its new TLS certificate with a reload, without a restart"
-        elif (( held )); then
-            ks_warn "$svc did not reload its new TLS certificate: it restarts in the update window"
+        ks_proxy_runs "$svc" || continue      # not running: it reads them when it starts
+        what="its new TLS certificate"
+        if [[ -e $before ]]; then
+            what="its new configuration"
+            [[ " ${KS_TLS_CHANGED[*]} " != *".pem "* ]] || what+=" and its new TLS certificate"
+        fi
+        rc=0; ks_proxy_take "$svc" || rc=$?
+        if (( ! rc )); then
+            ks_say "$svc took $what with a reload, without a restart"; continue
+        fi
+        if [[ -e $before && " $* " != *" $svc "* ]] && { (( rc == 1 )) || ks_port_taken "$before"; }; then
+            ks_warn "$svc refused its new configuration and goes on with the one it had: ${KS_PROXY_SAID:-nginx did not say why}"
+            KS_PROXY_REFUSED=$svc
+            cp -- "$before" "$conf.tmp"
+            ks_in_place "$conf.tmp" "$conf" "$(stat -c %a -- "$conf")" "$(stat -c %U:%G -- "$conf")"
+            what="its new TLS certificate"
+            rc=0; ks_proxy_take "$svc" || rc=$?
+            if (( ! rc )); then
+                [[ " ${KS_TLS_CHANGED[*]} " != *".pem "* ]] || ks_say "$svc took $what with a reload, without a restart"
+                continue
+            fi
+        fi
+        why=''; if (( rc == 2 )) && [[ -n $KS_PROXY_SAID ]]; then why=" ($KS_PROXY_SAID)"; fi
+        if (( held )); then
+            ks_warn "$svc did not reload $what$why: it restarts in the update window"
             { cat -- "$KS_PENDING" 2>/dev/null || true; echo "$svc"; } | sort -u > "$KS_PENDING.tmp"
             ks_replace "$KS_PENDING.tmp" "$KS_PENDING"
             KS_HELD=1; left=1
         else
-            ks_warn "$svc did not reload its new TLS certificate: restarting it"
-            systemctl restart "$svc.service" || { ks_warn "$svc did not restart — kiwi-stack logs $svc"; left=1; keep=1; }
+            ks_warn "$svc did not reload $what$why: restarting it"
+            # (docker restarts the container it has: not named here, one that does not come up counts as "from before this apply")
+            [[ ${KS_STACK_RUNTIME:-} != docker || " ${KS_TOUCHED[*]:-} " == *" $svc "* ]] || KS_TOUCHED+=("$svc")
+            ks_proxy_restart "$svc" || { ks_warn "$svc did not restart — kiwi-stack logs $svc"; left=1; keep=1; }
         fi
     done
-    (( keep )) || rm -f "$(ks_pending_reloads)"      # (one that did not restart: the next apply tries again)
+    (( keep )) || rm -f "$(ks_pending_reloads)" "$before"      # (one that did not restart: the next apply tries again)
     (( ! left ))
 }
 
@@ -2319,7 +2545,9 @@ ks_stack_unpack() {
     done
     ks_stack_drop_old "$dd"
     for unit in "${KS_STACK_UNITS[@]}"; do
-        ks_file "unit/$unit" "$KS_SYSTEMD_DIR/$unit" 0644
+        # (a part's own calendar timer, the backup's or the VPN client's, does not start at once for another time either)
+        if [[ $unit == *.timer ]] && ks_content "unit/$unit" | grep -qi '^OnCalendar='; then ks_content "unit/$unit" | ks_timer "$unit"
+        else ks_file "unit/$unit" "$KS_SYSTEMD_DIR/$unit" 0644; fi
     done
     if [[ $KS_STACK_RUNTIME == podman ]]; then
         # the quadlets: every unit this tool wrote before goes first, so a module
@@ -2660,34 +2888,6 @@ ks_image_here() { # IMAGE
     fi
 }
 
-ks_stack_prune() {
-    # Images nothing here uses any more, once the disk under them runs full: a master in RAM
-    # (crumble, 18 Nov 2026) had 690 MB of images in its 913 MB, two of them from modules it no
-    # longer ran. What a container or a module of the stack uses stays; an image a script pulls
-    # for itself comes back by itself when it is needed. Old copies go always (as `update` does).
-    [[ $KS_STACK_RUNTIME == podman ]] || return 0
-    podman image prune -f >/dev/null 2>&1 || true
-    local root use keep img id gone=0
-    root=$(podman info --format '{{.Store.GraphRoot}}' 2>/dev/null) || return 0
-    use=$(df --output=pcent "$root" 2>/dev/null | tail -1 | tr -dc 0-9)
-    (( ${use:-0} >= 75 )) || return 0
-    keep=" $(podman ps -a --format '{{.ImageID}}' 2>/dev/null | tr '\n' ' ' || true) "
-    for img in "${KS_STACK_IMAGES[@]}"; do
-        keep+="$(podman image inspect --format '{{.Id}}' "$img" 2>/dev/null || true) "
-    done
-    # (and the image a container had before an update kept it on a new one: for kiwi-stack update --go-back)
-    if [[ -s $KS_WENT_BACK ]]; then keep+="$(awk '$6 == "kept" {print $4}' "$KS_WENT_BACK" | tr '\n' ' ') "; fi
-    while read -r id; do
-        id=${id#sha256:}
-        [[ -n $id && $keep != *" $id "* ]] || continue
-        podman rmi "$id" >/dev/null 2>&1 && gone=$((gone + 1))
-    done < <(podman images -q --no-trunc)
-    if (( gone )); then
-        ks_say "the disk under the images was ${use}% full: $gone image(s) that nothing here uses removed"
-    fi
-    return 0
-}
-
 ks_same_repo() { # IMAGE IMAGE   — the same software, another tag or digest of it (nginx:1 and nginx:1-alpine)
     local a=${1%%@*} b=${2%%@*}
     [[ ${a##*/} != *:* ]] || a=${a%:*}
@@ -2750,6 +2950,10 @@ ks_stack_make_room() { # WANT...   — on a nearly full disk, room for images th
             ks_warn "the disk is ${use}% full, and the registry does not answer for $want: $name keeps the image it has"
             continue
         fi
+        # first what no container runs: the stack's old images, and the earlier ones kept for a go-back by hand
+        /usr/local/bin/kiwi-stack old-images room </dev/null || true
+        free=$(df --output=avail -B1 "$root" 2>/dev/null | tail -1 | tr -dc 0-9 || true)
+        if [[ -n $size ]] && (( ${free:-0} > size * 3 / 2 + 200000000 )); then continue; fi
         old=$(podman image inspect --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}' "$id" 2>/dev/null || true)
         if [[ -z $old ]]; then      # (an image made here: no registry could give it back)
             ks_warn "the disk is ${use}% full, and $name runs on an image no registry has: it keeps it, and $want has no room"
@@ -2766,7 +2970,8 @@ ks_stack_make_room() { # WANT...   — on a nearly full disk, room for images th
             ks_warn "cannot pull $want: $name runs on its earlier image again"
             continue
         fi
-        podman image prune -f >/dev/null 2>&1 </dev/null || true        # (what a broken pull left)
+        # (room for it: the stack's own old images, which go while a container is not well on a disk this full)
+        /usr/local/bin/kiwi-stack old-images quiet >/dev/null 2>&1 </dev/null || true
         if podman pull -q "$old" >/dev/null 2>&1 </dev/null && podman tag "$old" "$want" >/dev/null 2>&1; then
             ks_warn "cannot pull $want: $name runs on its earlier image again"
         fi
@@ -2834,6 +3039,7 @@ ks_stack_verify() { # RESTARTED...   — the containers this apply restarted; "a
 }
 ks_stack_verified() {
     (( ! KS_VERIFY_FAILED )) || ks_not_up "the stack is not up: the containers named above are not running, or not healthy after what this apply did (kiwi-stack logs <name>)${KS_WAITS[0]:+. And $(ks_waits_said)}"
+    [[ -z ${KS_PROXY_REFUSED:-} ]] || ks_not_up "$KS_PROXY_REFUSED refused its new configuration (its own words above): it goes on with the one it had, and new or changed names do not answer yet"
 }
 
 # After an apply that ended well, the images of the stack's own repositories that nothing needs any more go (kiwi-stack
@@ -2849,10 +3055,19 @@ ks_or_missing() { # MESSAGE   — a step failed: with an image that could not be
     ks_die "$1"
 }
 
+KS_ROOM_MADE=0           # an image found no room in this run, and the earlier images went
 ks_pull_image() { # IMAGE: three tries
-    local n
+    local n ok said
     for n in 1 2 3; do
-        "$KS_STACK_RUNTIME" pull -q "$1" >/dev/null && return 0
+        said=$("$KS_STACK_RUNTIME" pull -q "$1" 2>&1 >/dev/null) && ok=1 || ok=0
+        [[ -z $said ]] || printf '%s\n' "$said" >&2
+        (( ! ok )) || return 0
+        # no room: the images the containers ran before go, however full the disk is, and at once again when some went
+        if (( ! KS_ROOM_MADE )) && grep -qiE 'no space left on device|disk quota exceeded' <<<"$said"; then
+            KS_ROOM_MADE=1; said=$(/usr/local/bin/kiwi-stack old-images room 2>&1 </dev/null) || true
+            [[ -z $said ]] || printf '%s\n' "$said"
+            if [[ $said == *"old image(s) removed"* ]]; then "$KS_STACK_RUNTIME" pull -q "$1" >/dev/null && return 0; fi
+        fi
         ks_warn "pull of $1 failed (try $n of 3)"; sleep $((n * 10))
     done
     return 1
@@ -3222,7 +3437,7 @@ $rt_requires
 Type=oneshot
 ExecStart=/usr/local/bin/kiwi-stack vpn-restart
 UNIT
-        ks_unit kiwi-stack-vpn-restart.timer <<UNIT
+        ks_timer kiwi-stack-vpn-restart.timer <<UNIT
 [Unit]
 Description=Kiwi Server: daily VPN client restart
 
@@ -3284,7 +3499,7 @@ ExecStart=/usr/local/bin/kiwi-stack update
 # 75: an apply had the machine for 15 minutes; the update runs again in 6 hours (not a failed unit)
 SuccessExitStatus=75
 UNIT
-        ks_unit kiwi-stack-update.timer <<UNIT
+        ks_timer kiwi-stack-update.timer <<UNIT
 [Unit]
 Description=Kiwi Server: weekly stack update
 
@@ -3334,6 +3549,7 @@ ks_stack_apply() {
         ks_firewall_open "${KS_STACK_PORTS[@]}"; ks_took ks_firewall_open
     fi
     ks_reload all; ks_took "systemctl daemon-reload"
+    ks_stack_units_before; ks_took ks_stack_units_before
     ks_stack_pull; ks_took ks_stack_pull
     ks_say "starting the stack (${KS_STACK_MODULES[*]})"
     ks_stack_units; ks_took ks_stack_units
@@ -3359,12 +3575,14 @@ ks_stack_apply() {
             systemctl restart "$svc.service" || { ks_warn "$svc did not restart — kiwi-stack logs $svc"; failed=1; }
         done
         if (( ${#changed[@]} )); then ks_mesh_route_again; fi
-        ks_stack_tls_reload "${changed[@]}" || failed=1      # new certificates: at once, held restarts or not
+        ks_stack_tls_reload "${changed[@]}" || failed=1      # new certificates, a new configuration: at once, held restarts or not
         (( failed )) || ks_stack_restarted
+    elif ks_docker_runs && ks_docker_up; then
+        touched=("${KS_TOUCHED[@]}")
     else
         # the first apply, a stopped stack or a recreated network: everything from the start
         systemctl restart kiwi-stack.service || ks_or_missing "kiwi-stack.service did not start — journalctl -u kiwi-stack"
-        rm -f "$KS_PENDING" "$(ks_pending_names)" "$(ks_pending_reloads)" "$(ks_pending_images)"
+        rm -f "$KS_PENDING" "$(ks_pending_names)" "$(ks_pending_reloads)" "$(ks_pending_images)" "$(ks_pending_whole)" "$(ks_conf_before)"
         restarted=1
     fi
     ks_took "up, and the restarts of what changed"
@@ -3374,9 +3592,8 @@ ks_stack_apply() {
     ks_took "kiwi-stack verify"
     ks_stack_ready; ks_took ks_stack_ready
     ks_stack_leased "$restarted" "${touched[@]}"; ks_took ks_stack_leased
-    ks_stack_prune; ks_took ks_stack_prune
     # (held restarts: a part's own script waits with its container; `kiwi-stack held` runs them after it)
-    (( ${KS_HELD:-0} )) || ks_stack_units_start "$restarted"
+    ks_stack_units_after "$restarted"
     # what was just written, forced to the disk: after a power cut in the next minute the
     # stack's files would otherwise come back empty, and nothing would start
     sync -f "$KS_STACK_DIR" 2>/dev/null || sync
@@ -3389,6 +3606,73 @@ ks_stack_apply() {
     ks_stack_old_images; ks_took ks_stack_old_images
     ks_say "stack is up in $KS_STACK_DIR — manage it with: sudo kiwi-stack start|stop|update|status|verify|logs"
     for url in "${KS_STACK_URLS[@]}"; do ks_say "  $url"; done
+}
+
+# docker, a stack that runs: `compose up` makes the containers anew whose settings or image changed, with those that live in
+# their network, and leaves the rest as they run. It does not look into a file a container mounts: those restart after it,
+# and what lives in the network of one that restarts comes after that one (it has no network otherwise). Until 0.9.87 every
+# apply on docker took the whole stack down and up again.
+ks_docker_look() { # SERVICE: "ID NETWORK RUNNING"
+    docker inspect -f '{{.Id}} {{.HostConfig.NetworkMode}} {{.State.Running}}' "$1" 2>/dev/null || echo "- - false"
+}
+ks_docker_made_anew() { # SERVICE: will `compose up` make this container anew? (one in another's network: ask for that one)
+    local has want
+    has=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.config-hash"}} {{.Image}} {{.Config.Image}}' "$1" 2>/dev/null) || return 1
+    want=$(docker compose --file "$KS_STACK_DIR/docker-compose.yml" --profile kiwi-leased config --hash "$1" 2>/dev/null | awk '{print $2}') || true
+    [[ -z $want || $want == "${has%% *}" ]] || return 0
+    ks_docker_newer_image "$1"
+}
+ks_docker_newer_image() { # SERVICE: does the name of its image stand for another one than it runs?
+    local has want
+    read -r has want < <(docker inspect -f '{{.Image}} {{.Config.Image}}' "$1" 2>/dev/null) || return 1
+    want=$(docker image inspect -f '{{.Id}}' "$want" 2>/dev/null) || return 1
+    [[ $want != "$has" ]]
+}
+ks_docker_up() { # 0: only what changed, KS_TOUCHED names it; 1: the whole stack has to start
+    local s id net run due=() first=() then=() gone=" " failed=0 left=''
+    declare -A was=()
+    KS_TOUCHED=()
+    mapfile -t due < <(ks_stack_restart_due)
+    for s in "${KS_STACK_SERVICES[@]}"; do read -r id net run < <(ks_docker_look "$s"); was[$s]=$id; done
+    # a master's names lead to the other one before its VPN server or its DNS goes
+    for s in "$KS_STACK_PREFIX-vpn-server" "$KS_STACK_PREFIX-pihole"; do
+        [[ -n ${was[$s]:-} && ${was[$s]} != - ]] || continue
+        if [[ " ${due[*]} " == *" $s "* ]] || if [[ $(ks_docker_look "$s") == *" container:"* ]]; then ks_docker_newer_image "$s"; else ks_docker_made_anew "$s"; fi; then
+            ks_stack_leave "$s"; left=1; break
+        fi
+    done
+    ks_say "the stack is running: making anew what has other settings or another image, restarting what reads a changed file (${due[*]:-nothing}), starting what is new"
+    if ! KS_LEFT=$left /usr/local/bin/kiwi-stack up; then
+        if [[ -n ${KS_PULL_MISSING[*]:-} ]]; then ks_or_missing "not all of the stack started"
+        else ks_warn "docker compose up did not end well: the whole stack stops and starts"; return 1; fi
+    fi
+    for s in "${KS_STACK_SERVICES[@]}"; do
+        read -r id net run < <(ks_docker_look "$s")
+        if [[ $id != "${was[$s]}" ]]; then KS_TOUCHED+=("$s")
+        elif [[ $run == true && " ${due[*]} " == *" $s "* ]]; then
+            if [[ $net == container:* ]]; then then+=("$s"); else first+=("$s"); gone+="$id "; fi
+        fi
+    done
+    for s in "${KS_STACK_SERVICES[@]}"; do
+        read -r id net run < <(ks_docker_look "$s")
+        [[ $run == true && $net == container:* && $gone == *" ${net#container:} "* && " ${then[*]} " != *" $s "* ]] && then+=("$s")
+    done
+    for s in "${first[@]}" "${then[@]}"; do
+        docker restart "$s" >/dev/null || { ks_warn "$s did not restart — kiwi-stack logs $s"; failed=1; }
+        [[ " ${KS_TOUCHED[*]} " == *" $s "* ]] || KS_TOUCHED+=("$s")
+    done
+    # a part that runs by its permission is in a profile no `up` starts: named here, made anew by ks_stack_leased
+    for s in "${KS_STACK_LEASED[@]}"; do
+        [[ " ${KS_TOUCHED[*]} " != *" $s "* ]] && ks_docker_made_anew "$s" && KS_TOUCHED+=("$s")
+    done
+    (( ! ${#KS_TOUCHED[@]} )) || ks_say "made anew, started or restarted: ${KS_TOUCHED[*]}"
+    KS_HOLD_RESTARTS=0 ks_stack_tls_reload "${KS_TOUCHED[@]}" || failed=1      # (docker holds no restarts)
+    (( failed )) || { ks_stack_restarted; rm -f "$(ks_pending_names)" "$(ks_pending_images)"; }
+    return 0
+}
+ks_docker_runs() { # is this a docker stack that runs, and nothing asks for a start of the whole?
+    [[ $KS_STACK_RUNTIME == docker && ! -e $(ks_pending_whole) ]] && (( ! ${KS_STACK_FROM_THE_START:-0} )) \
+        && systemctl -q is-active kiwi-stack.service
 }
 
 # Only the stack changed (kiwi-server compared the rest of the role script with the one the last
@@ -3404,6 +3688,7 @@ ks_stack_parts() {
     ks_stack_hosts
     ks_stack_unpack
     ks_reload all
+    ks_stack_units_before
     if [[ $KS_STACK_RUNTIME == podman ]] && systemctl -q is-active kiwi-stack.service; then
         local changed=() svc failed=0
         mapfile -t changed < <(ks_stack_restart_due)
@@ -3421,11 +3706,13 @@ ks_stack_parts() {
             systemctl restart "$svc.service" || { ks_warn "$svc did not restart — kiwi-stack logs $svc"; failed=1; }
         done
         if (( ${#changed[@]} )); then ks_mesh_route_again; fi
-        ks_stack_tls_reload "${changed[@]}" || failed=1      # new certificates: at once, held restarts or not
+        ks_stack_tls_reload "${changed[@]}" || failed=1      # new certificates, a new configuration: at once, held restarts or not
         (( failed )) || ks_stack_restarted
+    elif ks_docker_runs && ks_docker_up; then
+        touched=("${KS_TOUCHED[@]}")
     else
         systemctl restart kiwi-stack.service || ks_or_missing "kiwi-stack.service did not start — journalctl -u kiwi-stack"
-        rm -f "$KS_PENDING" "$(ks_pending_names)" "$(ks_pending_reloads)" "$(ks_pending_images)"
+        rm -f "$KS_PENDING" "$(ks_pending_names)" "$(ks_pending_reloads)" "$(ks_pending_images)" "$(ks_pending_whole)" "$(ks_conf_before)"
         restarted=1
     fi
     ks_say "checking that every container is running, and healthy where it has a check"
@@ -3437,7 +3724,7 @@ ks_stack_parts() {
     # runs again when something of the stack changed: until 0.9.37 this path left them, and a
     # setting that such a script applies waited for the next full apply
     # (held restarts: a part's own script waits with its container; `kiwi-stack held` runs them after it)
-    (( ${KS_HELD:-0} )) || ks_stack_units_start "$restarted"
+    ks_stack_units_after "$restarted"
     sync -f "$KS_STACK_DIR" 2>/dev/null || sync
     ks_stack_verified
     ks_stack_old_images

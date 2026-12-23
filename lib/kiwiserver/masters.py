@@ -16,6 +16,7 @@ import ipaddress
 import re
 import json
 import os
+import sys
 
 import yaml
 
@@ -286,6 +287,20 @@ def _texts(text, first, name, role, block, last, groups):
 
 
 def in_use(fleet, name, subnet=""):
+    """The standby master `name` made a second master in use, written into the fleet file (_change says what changes)."""
+    text, _after, done = _change(fleet, name, subnet)
+    util.write_text(os.path.realpath(fleet.path), text, 0o600)
+    return done
+
+
+def preview(fleet, roles, ms, name, subnet=""):
+    """What in_use would do, with what comes after it (report), from the fleet file as it would be. Writes nothing."""
+    _text, after, done = _change(fleet, name, subnet)
+    after.make_seed = False         # (a preview makes no secret of the network either)
+    return report(after, roles, ms, done)
+
+
+def _change(fleet, name, subnet=""):
     """The standby master `name` made a second master in use (docs/design/two-masters.md, backlog 60): its block moves
     out of its first master's `standby:` to a machine of its own (role master) with the settings it ran with, but its
     own name (hostname), its own VPN server at its standby address (vpn-server.wg_host), its own address in the VPN
@@ -296,9 +311,10 @@ def in_use(fleet, name, subnet=""):
     Refused: no such machine; not a standby master; the network has two masters in use already (the design is for
     two); no address of its own (its devices would reach the first master). The first master's other standby
     masters stay its standby masters. The fleet file is written in place where its layout allows (its comments
-    kept), else anew; what does not validate is not kept.
+    kept), else anew; what does not validate is refused.
 
-    Returns {name, first, subnet, wg_host, groups_moved, comments_kept}."""
+    Returns the file's new text, the network as it says it, and {name, first, subnet, wg_host, groups_moved, standby_left (its
+    first master has another standby master), comments_kept}."""
     h = fleet.hosts.get(name)
     if h is None:
         raise util.NamedError("no-such-machine", "there is no machine called %s" % name)
@@ -348,9 +364,10 @@ def in_use(fleet, name, subnet=""):
         kept = False
     if not kept:                # laid out in a way the text edit does not follow: from the data, comments lost
         text = formmod.Doc(want).dump()
-    util.write_text(path, text, 0o600)
     try:
-        after = config.Fleet.load(fleet.path)
+        data = yaml.safe_load(text)
+        fedmod.inject(os.path.dirname(os.path.abspath(fleet.path)), data)        # (as Fleet.load reads the file)
+        after = config.Fleet(fleet.path, data)
         errs = list(after.errors)
         if not errs and [m.name for m in after.masters()][:1] != [first.name]:
             # the first master stays the first (its machines' configs are NAME.conf): it is the one on the network's own VPN
@@ -360,10 +377,9 @@ def in_use(fleet, name, subnet=""):
     except KiwiError as e:
         errs = [str(e)]
     if errs:
-        util.write_text(path, before, 0o600)
         raise KiwiError(errs[0])
-    return {"name": name, "first": first.name, "subnet": subnet, "first_subnet": fleet.mesh_of(first), "wg_host": endpoint,
-            "groups_moved": groups is not None, "comments_kept": kept or not any(
+    return text, after, {"name": name, "first": first.name, "subnet": subnet, "first_subnet": fleet.mesh_of(first), "wg_host": endpoint,
+            "groups_moved": groups is not None, "standby_left": not last, "comments_kept": kept or not any(
                 x.lstrip().startswith("#") for x in before.splitlines()[2:])}
 
 
@@ -463,16 +479,18 @@ def report(fleet, roles, ms, done):
     return out
 
 
-def say(rep, path):
-    """The change and the steps after it, for a terminal."""
+def say(rep, path, dry=False):
+    """The change and the steps after it, for a terminal. `dry`: what it would be (--dry-run)."""
     net = util.typed_path(path)
-    util.say("%s: a master in use beside %s now, no longer its standby master" % (rep["name"], rep["first"]))
+    if dry:
+        util.say("nothing is changed: this is what --in-use would do")
+    util.say("%s: a master in use beside %s%s, no longer its standby master" % (rep["name"], rep["first"], "" if dry else " now"))
     util.say("  range for phones %s (the VPN subnet: %s), VPN address %s, public endpoint %s"
              % (rep["subnet"], rep["first_subnet"], rep.get("address") or "?", rep["wg_host"]))
     if rep.get("groups_moved"):
         util.say("  the VPN groups of %s are in the defaults now: both masters have them" % rep["first"])
     if not rep.get("comments_kept"):
-        util.say("%s was written anew: the comments in it are not kept" % os.path.basename(path))
+        util.say("%s %s anew: the comments in it are not kept" % (os.path.basename(path), "would be written" if dry else "was written"))
     try:
         private = any(ipaddress.ip_address(rep["wg_host"]) in n for n in LANS)
     except ValueError:
@@ -518,11 +536,14 @@ def listing(fleet, roles, ms):
 
 
 def cmd(args):
-    """`kiwi-server masters <network> [standby --in-use [--vpn-subnet S]] [--porcelain]`."""
+    """`kiwi-server masters <network> [standby --in-use [--vpn-subnet S] [--dry-run] [--yes]] [--porcelain]`."""
     from . import cli
     places = getattr(args, "places", False)
     if args.name and not args.in_use and not places:
         raise KiwiError("--in-use makes %s a second master in use; without it, leave the name out" % args.name)
+    dry = getattr(args, "dry_run", False)
+    if dry and not args.in_use:
+        raise KiwiError("--dry-run goes with --in-use")
     if places and (args.in_use or not args.name):
         raise KiwiError("--places gives every machine, desktop and device a place on a master in use: its name, without --in-use")
     if args.in_use and not args.name:
@@ -544,13 +565,20 @@ def cmd(args):
                                                                ", ".join(x["name"] for x in got["failed"])))
         return
     if args.in_use:
-        done = in_use(fleet, args.name, args.vpn_subnet or "")
-        fleet, roles, ms = cli.load(args)
-        rep = report(fleet, roles, ms, done)
+        if dry:
+            rep = preview(fleet, roles, ms, args.name, args.vpn_subnet or "")
+        else:
+            if not getattr(args, "yes", False) and not args.porcelain and sys.stdin.isatty():      # a person at a terminal: looked at first
+                say(preview(fleet, roles, ms, args.name, args.vpn_subnet or ""), fleet.path, True)
+                if input("Put %s in use as a master? [y/N] " % args.name).strip().lower() not in ("y", "yes"):
+                    raise KiwiError("nothing is changed")
+            done = in_use(fleet, args.name, args.vpn_subnet or "")
+            fleet, roles, ms = cli.load(args)
+            rep = report(fleet, roles, ms, done)
         if args.porcelain:
             print(json.dumps(rep, indent=1))
         else:
-            say(rep, fleet.path)
+            say(rep, fleet.path, dry)
         return
     got = listing(fleet, roles, ms)
     if args.porcelain:

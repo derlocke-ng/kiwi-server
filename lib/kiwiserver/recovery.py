@@ -17,8 +17,10 @@ Two parts:
   gui/kiwi-server-gui): snapshots:<host>, rebuild:<host>, unlock:<host>, copy, restore-copy,
   rotate or device.
 """
+import getpass
 import json
 import os
+import sys
 import textwrap
 import time
 import urllib.parse
@@ -685,6 +687,29 @@ def power_cut_checks(fleet, hosts, fleet_arg, new=()):
                    "machines that run a Tang server off.")]
 
 
+def endpoint_check(fleet, roles, master):
+    """What the network's machines and devices call the master on the Internet (vpn-server.wg_host): behind an IP address
+    nobody finds it at another one. Said while the network hangs on this master alone, or a machine stands somewhere else
+    than the others: that one is reached through the VPN only. Nothing with a second master and every machine at one place."""
+    from . import ddns
+    at = str(((master.role_settings_raw or {}).get("vpn-server") or {}).get("wg_host") or "").strip()
+    if not at or master.name not in [m.name for m in fleet.masters()]:      # (a standby has its master's)
+        return []
+    n, title = master.name, "Public endpoint of %s" % master.name
+    if ddns.is_name(at):
+        return [_check("master-endpoint:" + n, True, (title, "A name: it can move to another IP address"),
+                       "%s is reached by the name %s: pointed at another IP address, everyone finds it there." % (n, at))]
+    machines = [h for h in fleet.hosts.values() if not _is_master(h, roles)]
+    places = {_place(h, roles) for h in machines}
+    if len(fleet.masters()) > 1 and len(places) < 2:
+        return []
+    return [_check("master-endpoint:" + n, False, (title, "An IP address: nobody finds it at another one"),
+                   "The network connects to %s at the IP address %s. When it gets another one, no machine and no device finds it, and "
+                   "one at another site cannot be reached to tell it." % (n, at),
+                   "Point a DNS name at it, set that as its public endpoint and apply every machine while it still answers.",
+                   (("VPN server settings", _settings(n, "mod:vpn-server")),))]
+
+
 def master_checks(fleet, roles, hosts, applied, fleet_arg, new=()):
     out = []
     control = any("control" in h.modules for h in hosts.values())
@@ -701,6 +726,7 @@ def master_checks(fleet, roles, hosts, applied, fleet_arg, new=()):
                                   "The network has no copy of the VPN state of %s. Set up again, it would not know your "
                                   "devices: each would need its WireGuard config again." % n,
                                   "Apply it once: it keeps a copy.", (("Apply", "apply:" + n),)))
+        out += endpoint_check(fleet, roles, h)
         if h.target == "coreos-ram":
             timer = os.path.isfile(os.path.join(backupmod._user_units(), ram_t._unit(fleet.path) + ".timer"))
             if control or timer:
@@ -793,10 +819,67 @@ def ways_check(fleet, fleet_arg):
     return _check("keys", True, ("Secret store", said), "%s open the secret store." % said, fix, info=whose)
 
 
-def key_check():
-    return _check("recovery-key", None, ("Recovery key", "Check that you can find it"), "Recovery key unverified: required to open network backups.",
-                  "Make sure you can find it: on paper or in a password manager, not on your machines. It starts "
-                  "with AGE-SECRET-KEY-.")
+TRIED_FOR = 365 * 86400         # after a year the recovery key is asked for again: paper gets lost, managers change
+
+
+def key_tried(fleet, state):
+    """When this recovery key was last typed in to try it (try_key), 0 = never: a new one has not been tried yet."""
+    t = state.get("recovery_tried")
+    st = storemod.Store.for_fleet(fleet.path)
+    if not isinstance(t, dict) or not isinstance(t.get("at"), int) or not st.exists():
+        return 0
+    return t["at"] if t.get("key") and t["key"] == dict(st.ways()).get("recovery") else 0
+
+
+def try_key(fleet_dir, store, typed, now=None):
+    """The recovery key typed in to try it: True and the day is kept (its public half with it, nothing secret), or
+    False. Nothing is opened and nothing else changes (docs/design/ways-in.md)."""
+    from . import fleetstate
+    if not store.is_recovery(typed):
+        return False
+    public = dict(store.ways())["recovery"]
+    fleetstate.change(fleet_dir, lambda state: state.update(recovery_tried={"key": public, "at": int(now or time.time())}))
+    return True
+
+
+def key_check(fleet, state, now):
+    if not storemod.Store.for_fleet(fleet.path).exists():      # (ways_check says it: no secret store, no recovery key)
+        return []
+    at = key_tried(fleet, state)
+    day = util.at(at, "%d %b %Y").lstrip("0") if at else ""
+    if at and now - at < TRIED_FOR:
+        return [_check("recovery-key", True, ("Recovery key", "Tried on %s" % day), "The recovery key was tried on %s." % day)]
+    return [_check("recovery-key", None, ("Recovery key", "Last tried on %s" % day if at else "Never tried"),
+                   "The recovery key was last tried on %s." % day if at else "The recovery key was never tried.",
+                   "Find it on paper or in your password manager and type it in once. That changes nothing.", (("Try…", "recovery-try"),))]
+
+
+def ways_in(fleet, roles, hosts):
+    """Every key and password that opens something, what it opens and where it is looked up: [{id, title, line, info}].
+    No secret in it, only names and counts (docs/design/ways-in.md)."""
+    from . import luks
+    st = storemod.Store.for_fleet(fleet.path)
+    out = []
+    if st.exists():
+        out.append({"id": "recovery", "title": "Recovery key", "line": "The network data and every network backup",
+                    "info": "Keep it on paper or in a password manager that does not run on this network."})
+        names_ = [n for n, _k in st.ways() if n not in ("recovery", "control")]
+        if any(n == "control" for n, _k in st.ways()):
+            out.append({"id": "password", "title": "Network password", "line": "The control page and its secret store",
+                        "info": "Forgotten: the recovery key sets a new one."})
+        if names_:
+            out.append({"id": "controllers", "title": "Controllers", "line": "The network data, each with its own key",
+                        "info": "%s." % names(names_)})
+    here = [h for h in hosts.values() if unlockmod._way(h) not in ("not encrypted", "in RAM")]
+    kept = [h.name for h in here if luks.shown_key(h)]
+    gone = [h.name for h in here if h.name not in kept]
+    if here:
+        out.append({"id": "luks", "title": "LUKS passwords", "line": "The disks of %s" % util.count(len(here), "machine"),
+                    "info": ("In each machine's ⋮: Show LUKS password." if kept else "")
+                    + ((" Not on record: %s." % names(gone)) if gone else "")})
+    out.append({"id": "logins", "title": "Logins", "line": "On each machine's Services tab",
+                "info": "The machines' admin user and the first admin of each app."})
+    return out
 
 
 # ---- the cases --------------------------------------------------------------------------
@@ -824,6 +907,23 @@ def _site_step(h, roles, several, backs_up, left):
     if several:
         return "Only if it was at the lost site", "It is at %s. Installed anew: %s." % (place, data)
     return "New install media, %s" % data, "The disk it is installed on is erased."
+
+
+def restore_command(fleet, state, kept):
+    """What fetches the newest network backup (`kept`: [(when, machine)], the newest first) from a terminal."""
+    first, fetch = fleet.hosts.get(kept[0][1]) if kept else None, fetch_from(fleet, state)
+    if fetch:
+        return "kiwi-server restore --fetch %s --into ~/kiwi" % fetch[1]
+    if first is not None and _lan_ip(first):
+        return "kiwi-server restore --ssh %s@%s --into ~/kiwi" % (first.admin["user"], _lan_ip(first))
+    return "kiwi-server restore <network backup>.tar --into ~/kiwi"
+
+
+def _backup_at(fleet, state, kept):
+    """Where the newest network backup is, as a step's ⓘ."""
+    fetch = fetch_from(fleet, state)
+    return ("Its starter stick asks for the address of %s (%s)." % fetch if fetch else
+            "The newest network backup noted here is on %s." % kept[0][1] if kept else "")
 
 
 def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
@@ -917,6 +1017,44 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                         "At %s, with one button" % providers.get(p).name if p in providers.PROVIDERS else "From its install media",
                         "Everything on that server is erased.") for h, p in at]})
 
+    # the control node: its spare takes over when a person says so, else the network comes back from a network backup
+    from . import spare as sparemod
+    control = next((h for h in there if sparemod._has(h, "control")), None)
+    back = restore_command(fleet, state, kept)
+    if control is not None:
+        n, spare = control.name, sparemod.machine(fleet)
+        spare = spare if spare is not None and spare.name not in new else None
+        rebuilt = "data from its backups" if n in left else "starts empty: %s" % ("its backups were on it" if n in backs_up else "no backups")
+        if spare is not None:
+            page = sparemod.url(fleet, ms)
+            you = ("Open %s on the VPN, enter the network password and press Take over. Kiwi Server has it under Controllers while "
+                   "the control node does not answer. Then rebuild %s: it is the spare from then on. If the spare is lost too, "
+                   "restore the network from a network backup." % (page or "its page", n))
+            how = [_how("Take over", "kiwi-server control take-over %s" % f, "/controllers", None,
+                        "By %s, the spare, with the network password" % spare.name, "On the VPN: %s. In Kiwi Server: Controllers." % page if page
+                        else "In Kiwi Server: Controllers."),
+                   _how("Rebuild %s" % n, rebuild_commands(control, fleet_arg), "/hosts/%s#rebuild" % n, "rebuild:%s" % n,
+                        "Then it is the spare, %s" % rebuilt, "The disk it is installed on is erased."),
+                   _how("Restore network", back, None, "restore-copy", "Only if the spare is lost too")]
+        else:
+            you = ("Start a new machine from the starter stick and choose Restore network… on its page, with the recovery key%s. "
+                   "Look whether all machines are there, press Publish network, then Set up on the card that says it takes the place "
+                   "of %s. Never switch the lost machine on again after that. For the next time: a spare control node, a second "
+                   "machine that has the network data and can take over." % (" and the network password" if fetch_from(fleet, state) else "", n))
+            how = [_how("Restore network", back, None, "restore-copy", "On a new machine, with the recovery key", _backup_at(fleet, state, kept)),
+                   _how("Publish network", line="On its Overview, once all machines are there"),
+                   _how("Set up %s" % n, line="On the card that says it takes its place", info="Never switch the lost machine on again after that.")]
+            if sparemod.machine(fleet) is None and [x for x in sparemod.candidates(fleet, roles) if x not in new]:
+                how.append(_how("Spare control node", "kiwi-server control spare %s <machine>" % f, "/controllers", None,
+                                "For the next time, on a second machine"))
+        out.append({"id": "control", "title": "Control node lost", "auto": "Machines keep running, changes wait",
+                    "more": "%s has its data and waits for you." % spare.name if spare is not None else "",
+                    "by_itself": "The machines keep running and keep backing up. Until there is a control node again nobody can change the "
+                                 "network from its page, and nothing renews certificates, updates machines or notifies you."
+                                 + (" %s, the spare control node, has the network data: it takes over only when you say so." % spare.name
+                                    if spare is not None else ""),
+                    "you": you, "how": how})
+
     # a device
     out.append({"id": "device", "title": "Device lost", "auto": "Nothing: it stays on your VPN", "more": "",
                 "by_itself": "Nothing. It stays on your VPN until you remove it.",
@@ -969,14 +1107,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
 
     # the network itself
     holders = [WAY_WORDS.get(n, n) for n in ways if n != "recovery"]
-    first = fleet.hosts.get(kept[0][1]) if kept else None
     fetch = fetch_from(fleet, state)
-    if fetch:
-        back = "kiwi-server restore --fetch %s --into ~/kiwi" % fetch[1]
-    elif first is not None and _lan_ip(first):
-        back = "kiwi-server restore --ssh %s@%s --into ~/kiwi" % (first.admin["user"], _lan_ip(first))
-    else:
-        back = "kiwi-server restore <network backup>.tar --into ~/kiwi"
     out.append({"id": "network", "title": "Network data lost", "auto": "Machines keep running and backing up",
                 "more": "%s can open it too." % names(holders) if len(holders) > 1 else "",
                 "by_itself": "The machines keep running and keep backing up; nothing on them changes. Nobody can "
@@ -990,8 +1121,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                   "Then remove the lost one under Controllers and rotate the keys."
                 + (" The newest network backup noted here is on %s." % kept[0][1] if kept else ""),
                 "how": [_how("Restore network", back, None, "restore-copy", "On a new machine, with the recovery key",
-                             "Its starter stick asks for the address of %s (%s)." % fetch if fetch else
-                             "The newest network backup noted here is on %s." % kept[0][1] if kept else ""),
+                             _backup_at(fleet, state, kept)),
                         _how("Remove controller", "", "/controllers", None, "Then rotate the keys"),
                         _how("Backup to file", "kiwi-server backup %s --local <folder>" % f, "/backups/network.tar", "copy",
                              "For the next time, kept elsewhere")]})
@@ -1061,9 +1191,9 @@ def report(fleet, roles, ms, status=None, fleet_arg=None, now=None, new=()):
               + power_cut_checks(fleet, hosts, fleet_arg, new)
               + master_checks(fleet, roles, hosts, applied, fleet_arg, new)
               + control_checks(fleet, there)
-              + [ways_check(fleet, fleet_arg), key_check()])
+              + [ways_check(fleet, fleet_arg)] + key_check(fleet, state, now))
     checks.sort(key=lambda c: ORDER[c["ok"]])
-    return {"fleet": fleet.path, "looked": looked, "checks": checks,
+    return {"fleet": fleet.path, "looked": looked, "checks": checks, "ways": ways_in(fleet, roles, there),
             "cases": cases(fleet, roles, ms, hosts, state, fleet_arg, new)}
 
 
@@ -1110,9 +1240,15 @@ def read_status(path):
 
 
 def cmd(args):
-    """`kiwi-server recovery <fleet> [--status FILE] [--porcelain]`."""
+    """`kiwi-server recovery <fleet> [--status FILE] [--porcelain] [--try]`."""
     from . import cli
     fleet, roles, ms = cli.load(args)
+    if args.try_key:
+        typed = getpass.getpass("recovery key: ") if sys.stdin.isatty() else sys.stdin.readline()
+        if not try_key(fleet.dir, storemod.Store.for_fleet(fleet.path), typed):
+            raise util.NamedError("not-the-recovery-key", "that is not this network's recovery key")
+        util.say("this is the network's recovery key: nothing was changed")
+        return
     status = read_status(args.status) if args.status else None
     rep = report(fleet, roles, ms, status, args.fleet, new=cli.not_installed(fleet, status))
     if args.porcelain:

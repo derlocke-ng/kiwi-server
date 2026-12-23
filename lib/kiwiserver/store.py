@@ -555,6 +555,11 @@ class Store:
 
     # ---- who can open it: one key per computer, plus the recovery key ----------------------
 
+    def is_recovery(self, typed):
+        """Is `typed` this store's recovery key (its public half is on the list)? Opens nothing. KiwiError: age cannot say."""
+        key = "".join(str(typed or "").split()).upper()
+        return is_identity(key) and public_of(key) == dict(self.ways()).get("recovery")
+
     def ways(self):
         """[(name, public key)] in the order of secrets.recipients."""
         return list_ways(util.read_text(self.recipients))

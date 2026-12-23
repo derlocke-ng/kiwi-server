@@ -11,8 +11,8 @@ button for what to do about it. It runs on a machine at your own site, the *cont
 2. Open `https://control.<domain>`, for example `https://control.home`.
 3. Log in with the password you chose when you made the network.
 
-The page logs you out after 30 minutes without a click. If you lost the password, choose **I forgot the password** on the login page. It
-asks for your recovery key and lets you choose a new one.
+The page logs you out after 30 minutes without a click. If you lost the password, choose **Forgot the password?** on the login page, or in
+Kiwi Server **Controllers**, *Network password*, **New…**. Both ask for your recovery key and let you choose a new one.
 
 The Android app [Kiwi](https://kiwi-network.eu/docs/server/kiwi/) and the Linux app [Kiwi Server](gui.md) do the same work with the same
 words.

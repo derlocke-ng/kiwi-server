@@ -130,11 +130,12 @@ def _read(path):
         raise KiwiError("%s cannot be read (%s)" % (path, e.strerror or e))
 
 
-def _make(path, length):
+def _make(path, length, chosen=""):
+    """A LUKS password into its file: the one a person chose, else a generated one."""
     util.there(path)                    # a file that is there and empty: the disk may have the password it held
     util.guard_store_dir(os.path.dirname(path))
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    key = "".join(secrets.choice(ALPHABET) for _ in range(length))
+    key = chosen or "".join(secrets.choice(ALPHABET) for _ in range(length))
     util.write_bytes(path, key.encode(), 0o600)
     return key
 
@@ -192,7 +193,67 @@ def key_file(host):
 
 
 def make_key(host):
-    return _make(key_file(host), KEY_LENGTH)
+    """The LUKS password on record, made: the one a person chose for it (choose), else a generated one."""
+    return _make(key_file(host), KEY_LENGTH, chosen(host))
+
+
+OWN_LENGTH = 12         # of a password a person chose, at least: as the network password (control.MIN_PASSWORD)
+
+
+def own_problem(password):
+    """Why a LUKS password a person typed cannot be one, or "". It is typed at a boot screen and sent by Unlock disk: one
+    line, of characters every console has."""
+    if len(password) < OWN_LENGTH:
+        return "a LUKS password needs %d characters at least" % OWN_LENGTH
+    if len(password) > 512:                             # (cryptsetup reads that much from a terminal)
+        return "a LUKS password has 512 characters at most"
+    if password != password.strip(" "):                  # (nobody sees one there: never cut off without a word)
+        return "a LUKS password has no space at its start or end"
+    if not re.fullmatch(r"[ -~]+", password):
+        return "a LUKS password has letters without accents, digits, spaces and the usual symbols: a boot screen cannot type others"
+    return ""
+
+
+def own_file(host):
+    return _path(host.fleet, host.name, "own")
+
+
+def chosen(host):
+    """The LUKS password a person chose for this machine, while its disk does not have it yet; else ""."""
+    return _read(own_file(host))
+
+
+def has(host, password):
+    """Is this the LUKS password the machine's disk has already? Not said while one waits from a run that was cut off: the
+    disk may have that one."""
+    return bool(password) and password == current_key(host) and not _read(_path(host.fleet, host.name, "renew"))
+
+
+def refuse_same(host, password):
+    """Somebody typed the one its disk has, unsure whether it did: nothing is to do, and a run would generate another."""
+    if has(host, password):
+        raise util.NamedError("luks-password-same", "%s has this LUKS password already" % host.name)
+
+
+def choose(host, password):
+    """The LUKS password a person wants for a machine's disk (the owner, 23 Dec 2026: "if we set one, it uses them. If it's
+    empty, it generates one"): kept in the secret store until the disk has it, which the next renew, or its first apply,
+    gives it. "": none is wanted any more, the next one is generated. The one the disk has already: none waits any longer,
+    and who asked says so (refuse_same) in place of a run."""
+    password = password or ""
+    why = own_problem(password) if password else ""
+    if why:
+        raise util.NamedError("luks-password", why)
+    if password and not has(host, password):
+        _make(own_file(host), 0, password)
+    elif os.path.isfile(own_file(host)):
+        os.remove(own_file(host))
+
+
+def _chosen_is_on(host):
+    """The disk has the one on record: is that the chosen one, it does not wait any longer."""
+    if chosen(host) and chosen(host) == _read(key_file(host)):
+        os.remove(own_file(host))
 
 
 def wants_reencrypt(host):
@@ -223,19 +284,25 @@ def swap(host, tgt, keep=lambda: None):
     disk is asked once whether the key opens it (three tries of a key, seconds each by design);
     the answer is kept with the disks' ids (secrets/luks/<host>.seen), and an apply asks again
     only when the machine has other disks (it was installed anew) or another one-time key."""
+    def then():             # one that a person chose since, for a disk that has another: it goes in now
+        if chosen(host) and _read(key_file(host)):
+            try:
+                renew(host, tgt, keep)
+            except KiwiError as e:      # the machine's own set-up goes on; the chosen one goes on waiting
+                util.warn("%s: the LUKS password chosen for it waits: %s" % (host.name, e))
     if not uses_one_time_key(host):
-        return
+        return then()
     once = _read(once_file(host))
     if not once:
-        return
+        return then()
     next_path, key_path = _path(host.fleet, host.name, "next"), _path(host.fleet, host.name, "key")
     seen_path, mark = _path(host.fleet, host.name, "seen"), hashlib.sha256(once.encode()).hexdigest()[:16]
     disks = None
     if _read(seen_path).startswith(mark + " "):
         disks = _disks(tgt)
         if disks and _read(seen_path) == "%s %s" % (mark, " ".join(disks)):
-            return                  # asked before: these disks are not the ones this key is for
-    new = _read(next_path) or _make(next_path, KEY_LENGTH)
+            return then()           # asked before: these disks are not the ones this key is for
+    new = _read(next_path) or _make(next_path, KEY_LENGTH, chosen(host))
     keep()
     out = remote.run(tgt, SWAP_SCRIPT, ("%s\n%s\n%s\n" % (once, new, _read(key_path))).encode())
     words = out.decode(errors="replace").split()
@@ -245,7 +312,7 @@ def swap(host, tgt, keep=lambda: None):
         disks = _disks(tgt) if disks is None else disks
         if disks:
             util.write_bytes(seen_path, ("%s %s" % (mark, " ".join(disks))).encode(), 0o600)
-        return
+        return then()
     if os.path.isfile(seen_path):
         os.remove(seen_path)
     if state not in ("swapped", "already"):
@@ -256,9 +323,11 @@ def swap(host, tgt, keep=lambda: None):
         remote.run(tgt, REENCRYPT_SCRIPT, ("%s\n%s\n" % (new, words[1])).encode())
     util.settle(next_path, key_path)
     os.remove(once_file(host))
+    _chosen_is_on(host)
     keep()
     util.say("%s: the one-time LUKS password is replaced; the machine asks for the LUKS password in %s at every boot until it has a Clevis binding"
              % (host.name, key_path))
+    then()                              # (chosen while a run before this one, cut off, had made another)
 
 
 def renew(host, tgt, keep=lambda: None, anew=False):
@@ -269,7 +338,10 @@ def renew(host, tgt, keep=lambda: None, anew=False):
 
     `anew` (an offboarding, for a machine that had a new one waiting when it began): whoever read the network's data until
     then knows the one that waits, or put it there. The disk may have it already, so that run is finished first, and then
-    another new one follows."""
+    another new one follows.
+
+    One that a person chose (choose) is the new one. The disk may have the one that waits from a run that was cut off: that
+    run is finished first here too. `anew` drops it: who left may know it as well."""
     key = current_key(host)
     if not key:
         raise KiwiError("%s has no LUKS password on record: nothing to replace" % host.name)
@@ -286,10 +358,18 @@ def renew(host, tgt, keep=lambda: None, anew=False):
         util.settle(renew_path, key_file(host))
         if os.path.isfile(opens_path(host)):
             os.remove(opens_path(host))
+        _chosen_is_on(host)
         keep()
-    new = _read(renew_path)
-    if new and anew:
+    if anew and chosen(host):
+        os.remove(own_file(host))
+        util.say("%s: the LUKS password chosen for it before is not used, a generated one is" % host.name)
+    new, own = _read(renew_path), chosen(host)
+    if new and (anew or own and own != new):
         put(key, new)
         key, new = new, ""
-    put(key, new or _make(renew_path, KEY_LENGTH))
+    if own and own == key:              # (it was the one that waited, and the disk has it now)
+        _chosen_is_on(host)
+        keep()
+    else:
+        put(key, new or _make(renew_path, KEY_LENGTH, own))
     util.say("%s has a new LUKS password; the old one opens its disk no longer" % host.name)

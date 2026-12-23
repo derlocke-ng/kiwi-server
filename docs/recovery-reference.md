@@ -32,9 +32,20 @@ what to do, a grey line is something the report cannot tell from there.
 | Each machine's restore test | the last test of one of its apps failed, its newest test is older than 14 days, or it was applied more than 14 days ago and has not tested a restore yet. A question mark: `backup.restore_test` is off, the machine was not applied since it was turned on, or an app had no room to be tested ([Restore tests](backups-reference.md#restore-tests)). |
 | An encrypted disk | all its Tang servers are on one other machine. If that machine is lost, the disk waits at its next boot until someone types its LUKS password. |
 | The master | the network has no copy of its VPN state, or it runs in memory and nothing applies its role after a reboot. The report also says whether it can be installed again from here. |
+| The master's public endpoint | it is an IP address, and the network has only this master or a machine at another site. With another IP address later, no machine and no device finds the master. Point a DNS name at it, set the name as the master's *Public endpoint* and apply every machine while the master still answers. |
 | The control node | two masters are in use and it is on the VPN of one of them only (`vpn-client` instead of the `mesh` app). When that master is Unreachable, desktops, phones and people's browsers lose the control page. With the mesh app it is on the VPN of both. |
 | The secret store | besides the recovery key, only one controller or control node can open it. |
-| The recovery key | never checked: a reminder to keep it where you can find it. |
+| The recovery key | never a gap, a question mark until you tried it, and again a year later. **Try…** takes the key you kept and says whether it is this network's. |
+
+**Try…** only compares: it opens nothing and changes nothing but the day it says from then on. A new recovery key counts as
+not tried. In a terminal, the key is asked for:
+
+```bash
+kiwi-server recovery ~/kiwi/fleet.yaml --try
+```
+
+Under the scenarios, *Ways in* lists each key and password, what it opens and where to look it up: the recovery key, the
+network password, the controllers, the LUKS passwords, and the logins of machines and apps. It shows none of them.
 
 A machine keeps data when one of its apps declares something to back up:
 Nextcloud, Vaultwarden, Immich, Paperless and the others. The VPN state of
@@ -270,6 +281,10 @@ What is rotated and what is not yet:
 [Rotate keys](control-reference.md#rotate-keys).
 
 ## The controller or control node with the network data is lost
+
+The Recovery plan has this as two cases, *Control node lost* and *Network data lost*. When the control node is lost and there
+is a [spare control node](control-reference.md#a-spare-control-node), the spare takes over with the network password
+([Take over](control-reference.md#take-over)), and nothing below is needed.
 
 **Automatic.** The machines keep running and keep backing up their data;
 nothing on them changes. Nobody can change the network until it is back.

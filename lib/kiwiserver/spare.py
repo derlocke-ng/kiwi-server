@@ -18,6 +18,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import tarfile
 import time
 
@@ -60,14 +61,34 @@ def travels(name):
                              and not name.endswith((".tmp", ".new")) and path[0] not in STAYS and name not in controlsync.ON_NODE)
 
 
+def _along(folder, get):
+    """{name: get(path)} of the files in the network folder `folder` that go along beside the network data: every one, also while
+    others put files in their place there (util.whole)."""
+    def read(control):
+        out = {}
+        for base, dirs, files in util.walk(control):
+            at = os.path.relpath(base, folder)
+            dirs[:] = [d for d in dirs if at != "control" or d not in STAYS]
+            for name, path in [(os.path.join(at, n), os.path.join(base, n)) for n in files]:
+                if travels(name) and stat.S_ISREG(os.lstat(path).st_mode):
+                    out[name] = get(path)
+        return out
+    control = os.path.join(folder, "control")
+    out = util.whole(control, read) if os.path.isdir(control) else {}
+    for name, path in [(n, os.path.join(folder, n)) for n in KNOWN]:
+        if os.path.isfile(path) and not os.path.islink(path):
+            out[name] = get(path)
+    return out
+
+
 def state_names(folder):
-    """The files in the network folder `folder` that go along beside the network data."""
-    names = list(KNOWN)
-    for base, dirs, files in os.walk(os.path.join(folder, "control")):
-        at = os.path.relpath(base, folder)
-        dirs[:] = sorted(d for d in dirs if at != "control" or d not in STAYS)
-        names += [os.path.join(at, n) for n in sorted(files)]
-    return [n for n in names if travels(n) and os.path.isfile(os.path.join(folder, n)) and not os.path.islink(os.path.join(folder, n))]
+    """The names of the files that go along beside the network data."""
+    return sorted(_along(folder, lambda _path: None))
+
+
+def state_files(folder):
+    """{name: bytes} of them."""
+    return _along(folder, util.read_bytes)
 
 
 def _has(host, module):
@@ -142,7 +163,7 @@ def _read(folder, names):
 
 
 def state_blob(fleet_dir, recipients, work, fresh=False, now=None):
-    """The files of state_names as one encrypted file, kept in `work` (RAM): made again when they changed; for the SLOW ones
+    """The files of state_files as one encrypted file, kept in `work` (RAM): made again when they changed; for the SLOW ones
     alone at most every STATE_EVERY seconds unless `fresh`."""
     kept, note = os.path.join(work, STATE_FILE), os.path.join(work, "state.json")
     now = time.time() if now is None else now
@@ -151,7 +172,7 @@ def state_blob(fleet_dir, recipients, work, fresh=False, now=None):
     except (OSError, ValueError):
         was = {}
     keys = hashlib.sha256(util.read_bytes(recipients)).hexdigest()
-    files = _read(fleet_dir, state_names(fleet_dir))
+    files = state_files(fleet_dir)
     quick = hashlib.sha256(_tar({n: v for n, v in files.items() if n not in SLOW})).hexdigest()
     if was.get("keys") == keys and was.get("quick") == quick and not fresh and 0 <= now - float(was.get("at") or 0) < STATE_EVERY:
         return util.read_bytes(kept)

@@ -223,8 +223,8 @@ def plan(fleet, roles, ms, part, src_name, dst_name, applied=None, render=None, 
         notes.append("%s has no backup app: after the switch nothing backs %s up until %s gets one"
                      % (dst_name, part, dst_name))
     if gone and backup:
-        notes.append("%s's data is as %s's newest backup has it: what came after that backup is lost "
-                     "(kiwi-server backups %s %s lists them)" % (part, src_name, fleet.path, src_name))
+        notes.append("%s's data is as %s's newest backup has it: what came after that backup is lost%s" % (
+            part, src_name, util.do("", " (kiwi-server backups %s %s lists them)" % (fleet.path, src_name))))
     if gone:
         notes.append("should %s be reachable again, it still runs its old copy of %s until it is applied: apply it, or "
                      "install it anew" % (src_name, part))

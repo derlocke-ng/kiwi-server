@@ -17977,6 +17977,61 @@ class TestControlSync(StoreBase):
         self.assertEqual([util.read_text(os.path.join(theirs, n)) for n in ("app.conf", "first.conf")],
                          ["the first's word", "from the first"])
 
+    def test_an_answer_counts_for_what_differs_and_for_nothing_else(self):
+        for keep, zone in (("here", "Europe/Rome"), ("there", "Europe/Paris")):
+            with self.subTest(keep=keep):
+                self.init()
+                controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+                controlsync.push(self.f, self.h, "t")
+                second = self.second_controller(synced=False)
+                self.change(self.f, "clients", "new-phone", {})
+                self.change(self.f, "defaults", "timezone", "Europe/Paris")
+                controlsync.push(self.f, self.h, "t")
+                self.change(second, "clients", "old-phone", {})
+                self.change(second, "defaults", "timezone", "Europe/Rome")
+                with self.assertRaisesRegex(KiwiError, r"another value on each side: fleet\.yaml\. Which counts"):
+                    controlsync.push(second, self.h, "t")
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    controlsync.push(second, self.h, "t", keep=keep)
+                self.assertEqual(self.names(second, "clients"), ["new-phone", "old-phone"])
+                self.assertIn(zone, util.read_text(second.path))
+                self.assertIn("Only here: the device old-phone. Only there: the device new-phone. Remove again", err.getvalue())
+                # a file with comments of its own is not merged: the answer takes it whole, and says what that leaves out
+                self.change(second, "clients", "third-phone", {})
+                util.write_text(second.path, util.read_text(second.path) + "# a note\n", 0o600)
+                with contextlib.redirect_stderr(io.StringIO()):
+                    controlsync.pull(self.f, self.h, "t")
+                self.change(self.f, "clients", "fourth-phone", {})
+                controlsync.push(self.f, self.h, "t")
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    controlsync.push(second, self.h, "t", keep=keep)
+                left = {"here": "fourth-phone", "there": "third-phone"}[keep]
+                self.assertNotIn(left, self.names(second, "clients"))
+                self.assertIn("Left out by that answer: the device %s. Add again what is still needed" % left, err.getvalue())
+            self.doCleanups()
+            self.setUp()
+
+    def test_a_power_cut_in_a_push_over_ssh_removes_nothing(self):
+        self.init()
+        controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+        controlsync.push(self.f, self.h, "t")
+        second, had, run = self.second_controller(), sorted(os.listdir(self.node)), remote.run
+        self.change(self.f, "clients", "a-phone", {})
+
+        def cut(tgt, script, data=None, **kw):          # the power goes when the first file is about to take its name
+            return run(tgt, script.replace("mv -f", "exit 1; mv -f", 1), data, **kw)
+        with mock.patch.object(remote, "run", cut), self.assertRaises(KiwiError):
+            controlsync.push(self.f, self.h, "t")
+        self.assertEqual([n for n in sorted(os.listdir(self.node)) if n != ".incoming"], had)
+        # even a control node that lost its fleet file so: another controller, with a change elsewhere, does not follow it
+        os.remove(os.path.join(self.node, "fleet.yaml.age"))
+        write(os.path.join(os.path.dirname(second.path), "secrets", "own.conf"), "x")
+        controlsync.pull(second, self.h, "t")
+        self.assertIn("hosts:", util.read_text(second.path))
+        self.assertIn("fleet.yaml.age", os.listdir(self.node))
+
     def test_a_first_pull_keeps_what_only_this_copy_has(self):
         self.init()
         controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
@@ -21836,6 +21891,38 @@ class TestControllers(StoreBase):
         self.assertEqual(e.exception.code, 401)
         e.exception.close()
 
+    def test_a_power_cut_in_a_push_through_the_control_node_removes_nothing(self):
+        self.assertEqual(self.laptop_does("join", "--name", "laptop", stdin=self.n.new_invite(self.url) + "\n")[0], 0)
+        write_bytes, cut = util.write_bytes, {}
+
+        def writes(path, *a, **k):
+            if os.path.dirname(path) == self.n.fleet_dir and cut:
+                cut["at"] -= 1
+                if cut["at"] < 0:
+                    raise KiwiError("the power went")
+            return write_bytes(path, *a, **k)
+        secrets = os.path.join(os.path.dirname(self.laptop), "secrets")
+        for at in range(5):         # before each file that takes its place, and after the last
+            data = yaml.safe_load(util.read_text(self.laptop))
+            data.setdefault("clients", {})["phone-%d" % at] = {}
+            write(self.laptop, yaml.safe_dump(data, sort_keys=False))
+            write(os.path.join(secrets, "made-%d" % at), "x")
+            cut["at"] = at
+            with mock.patch.object(util, "write_bytes", writes):
+                rc, out = self.laptop_does("push")
+            cut.clear()
+            self.assertIn("fleet.yaml.age", os.listdir(self.n.fleet_dir))
+            # the node starts again; the laptop's next sync has another change of its own
+            self.n.reload_if_pushed()
+            write(os.path.join(secrets, "own-%d" % at), "x")
+            rc, out = self.laptop_does("push")
+            self.assertEqual(rc, 0, "%d: %s" % (at, out))
+            self.n.reload_if_pushed()
+            for path in (self.laptop, self.n.fleet_path):
+                self.assertEqual(sorted(yaml.safe_load(util.read_text(path))["clients"]), ["phone-%d" % n for n in range(at + 1)])
+                for n in ("made-%d" % at, "own-%d" % at, "seed"):
+                    self.assertTrue(os.path.isfile(os.path.join(os.path.dirname(path), "secrets", n)), (at, path, n))
+
     def test_join_sync_remove(self):
         link = self.n.new_invite(self.url)
         url, code = controlsync.parse_invite(link)
@@ -22210,6 +22297,20 @@ class TestFolderSync(StoreBase):
         self.assertEqual(rc, 0, out)
         self.assertIn("no record of a last sync with the folder's network data", out)
         self.assertEqual([util.read_text(os.path.join(there, n)) for n in ("laptop.conf", "desktop.conf")], ["only here", "only there"])
+        self.assertEqual(self.run_cli("control", "pull", self.f.path)[0], 0)
+        self.assertEqual(util.read_text(os.path.join(self.secrets, "laptop.conf")), "only here")
+
+    def test_a_copy_without_a_record_and_a_key_from_a_file(self):
+        """A copy from a network backup on a new computer: nothing in its keyring, the key in a file."""
+        there = self.both_joined()
+        item = os.path.join(self.env["FAKE_KEYRING"], "item")
+        key = os.path.join(self.tmp, "key.txt")
+        write(key, util.read_text(item).strip() + "\n")
+        for name in (item,) + tuple(os.path.join(os.path.dirname(self.laptop), "control", x) for x in ("synced-folder", "base-folder.age")):
+            os.remove(name)
+        write(os.path.join(there, "laptop.conf"), "only here")
+        rc, out = self.laptop_does("pull", "--dir", self.folder, "--identity", key)
+        self.assertEqual(rc, 0, out)
         self.assertEqual(self.run_cli("control", "pull", self.f.path)[0], 0)
         self.assertEqual(util.read_text(os.path.join(self.secrets, "laptop.conf")), "only here")
 
@@ -22758,6 +22859,40 @@ class TestMerge(unittest.TestCase):
         enc = lambda d: {k: v.encode() for k, v in d.items()}
         merged, theirs, both = merge.merge(enc(base), enc(here), enc(there))
         return {k: v.decode() for k, v in merged.items()}, theirs, both
+
+    def test_a_missing_fleet_file_is_no_removal(self):
+        both = {"fleet.yaml": "hosts: {}\n", "secrets/seed": "s"}
+        for here, there in ((both, {"secrets/seed": "S"}), ({"secrets/seed": "S"}, both)):
+            for base in (both, {}):
+                self.assertEqual(self.merge(base, here, there)[0]["fleet.yaml"], both["fleet.yaml"])
+
+    def test_everybody_who_came_back_is_named(self):
+        from kiwiserver import merge
+        tree = lambda **d: {"fleet.yaml": yaml.safe_dump(d).encode()}       # noqa: E731
+        phones = {"phone-%02d" % n: {} for n in range(15)}
+        self.assertEqual(merge.one_sided(tree(clients=phones), tree()), ["the devices " + ", ".join(sorted(phones))])
+        many = {"key%02d" % n: n for n in range(15)}
+        self.assertEqual(merge.one_sided(tree(defaults=many), tree(defaults={})),
+                         ["the settings %s and 3 more" % ", ".join("defaults.key%02d" % n for n in range(12))])
+        self.assertEqual(merge.one_sided(tree(clients={"a": {}, "b": {}, "c": {}}), tree(clients={"a": {}}), tree(clients={"b": {}})), ["the device c"])
+
+    def test_a_pin_goes_with_the_newer_word_about_its_app(self):
+        """What was given to an app's database since, or that it was moved, against a pin that only the other copy has."""
+        pin, given, moved = "fig.kiwi/immich/db_password", ".given/fig.kiwi/immich/db_password", ".moved/fig.kiwi/immich/db_password"
+        seed = lambda n: {"removed/2026-12-%02d/seed/%d" % (x, x): "s%d" % x for x in range(1, n + 1)}     # noqa: E731
+        aside = {"removed/2026-12-09/" + pin: "now"}
+        old, there = {pin: "old"}, {"vault/smtp": "y"}
+        for why, base, has, lacks, stays in (
+                ("a new seed since", {}, {**old, **seed(1)}, {given: "now", **seed(2)}, False),
+                ("moved since", {}, old, {moved: "now"}, False),
+                ("the pin has the newer seed", {}, {**old, **seed(2)}, {given: "now", **seed(1)}, True),
+                ("moved onto a machine with an older copy", {}, {**old, **aside}, {given: "now"}, True),
+                ("moved back since the last sync, there another change", {moved: "now"}, {pin: "new"}, {moved: "now", **there}, True),
+                ("moved away since the last sync, here another change", {}, {pin: "now", **there}, {moved: "now"}, False),
+                ("nothing said there", {}, old, there, True)):
+            for here, other in ((has, lacks), (lacks, has)):
+                merged, _t, both = self.merge(*[{"secrets/pins.json": json.dumps(x)} for x in (base, here, other)])
+                self.assertEqual((both, pin in json.loads(merged["secrets/pins.json"])), ([], stays), why)
 
     def test_each_side_keeps_what_only_it_changed(self):
         base = {"fleet.yaml": "v1", "secrets/seed": "s", "secrets/a.conf": "a", "secrets/gone": "x"}

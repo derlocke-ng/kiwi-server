@@ -3393,8 +3393,7 @@ class DiffDialog(Adw.Dialog):
                 self.load()
                 return
             self.win.open_path(path, sync=False)
-            self.win.toast("In sync: merged, %s for what both changed"
-                           % ("this controller's" if keep == "here" else "the other's"), "ok")
+            self.win.merged(err, "In sync: merged, %s for what both changed" % ("this controller's" if keep == "here" else "the other's"))
             self.close()
         run_cli_then(self.win.cli, ["control", "push", path, "--keep", keep], done, timeout=180)
 
@@ -8358,7 +8357,7 @@ class Window(Adw.ApplicationWindow):
                 rc, out, err = run_cli(self.cli, ["control", step, path], timeout=180)
                 text = split_names((err or out).strip().replace("error: ", "").replace(":: ", ""), getattr(err, "names", ()))
                 if told(text, text, "one-sided-kept"):
-                    GLib.idle_add(one_sided, text)
+                    GLib.idle_add(self.one_sided, text)
                 if rc != 0:
                     break
             if rc == 0 and stamp() != was:      # the file is another now: a pull, or a push that merged
@@ -8377,11 +8376,6 @@ class Window(Adw.ApplicationWindow):
         def came():
             if generation == self.generation and not self.doc.dirty:
                 self.open_path(path, sync=False)      # what came is what is shown
-            return False
-
-        def one_sided(text):        # no last sync to go by: what may have been removed on one side is there again
-            said = next((x for x in text.splitlines() if x.startswith("warning: ")), text)
-            self.toast("Both copies became one: look what is in it", "warn", said.replace("warning: ", ""))
             return False
 
         def done(rc, text):
@@ -8430,6 +8424,19 @@ class Window(Adw.ApplicationWindow):
         self.sync(pull_only=True, then=then)
         return False
 
+    def one_sided(self, text):
+        """No last sync to go by: what may have been removed on one side is there again; or an answer left something out."""
+        said = next((x for x in text.splitlines() if x.startswith("warning: ")), text)
+        self.toast("Both copies became one: look what is in it", "warn", said.replace("warning: ", ""))
+        return False
+
+    def merged(self, err, words):
+        """After an answer to "Which side counts?": what came back or was left out is said, else `words`."""
+        if told(err, err, "one-sided-kept"):
+            self.one_sided(err)
+        else:
+            self.toast(words, "ok")
+
     def both_changed(self, path, text):
         """This computer and another changed the same thing: a person says which counts."""
         what = re.split(r"since the last sync: |another value on each side: ", text, maxsplit=1)[-1].split(". Which", 1)[0].strip()
@@ -8456,7 +8463,7 @@ class Window(Adw.ApplicationWindow):
                     self.toast("Out of sync: %s" % ((err or out).strip().splitlines() or ["?"])[-1][:160])
                 else:
                     self.open_path(path, sync=False)
-                    self.toast("In sync: merged", "ok")
+                    self.merged(err, "In sync: merged")
             run_cli_then(self.cli, ["control", "push", path, "--keep", "here" if r == "mine" else "there"], done, timeout=180)
         dlg.connect("response", answer)
         dlg.present(self)

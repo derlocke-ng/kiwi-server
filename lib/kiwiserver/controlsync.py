@@ -157,7 +157,7 @@ def push(fleet, host, tgt, force=False, identity=None, keep=None):
               # forced to the disk before a file takes its name, and the folder after: a power cut
               # a moment after a push left every file here empty
               "find \"$d/.incoming\" -type f -exec sync {} + 2>/dev/null || sync; %(now)scd \"$d\"; "
-              "for f in %(files)s; do rm -f \"$f\"; if [ -f \".incoming/$f\" ]; then mv -f \".incoming/$f\" \"$f\"; fi; done; "
+              "for f in %(files)s; do if [ -f \".incoming/$f\" ]; then mv -f \".incoming/$f\" \"$f\"; else rm -f \"$f\"; fi; done; "
               # nothing of an older layout stays in the clear: a plain fleet file, job logs on disk
               "for f in %(plain)s; do if [ -f \"$f\" ] && [ ! -L \"$f\" ]; then rm -f \"$f\"; fi; done; "
               "rm -rf .incoming control/jobs control/status.json; "
@@ -1111,12 +1111,17 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP)
             st.sync()               # (and what the note says)
         elif other_keys:
             os.remove(st.changing)
+    # (a file with comments of its own is not merged: it comes whole from the side that counts)
+    lost = [x for tree in (here, there) for x in merge.one_sided(tree, merged, base or {})] if keep else []
+    left = "Left out by that answer: %s. " % ", ".join(lost) if lost else ""
     if base is None:
         sides = ["Only %s: %s. " % (where, ", ".join(what)) for where, what in (
             ("here", merge.one_sided(merged, there)), ("there", merge.one_sided(merged, here))) if what]
-        if sides:
-            util.warn("this controller has no record of a last sync with %s, so what only one side had is in both now. %s"
-                      "Remove again what was removed before" % (other, "".join(sides)), "one-sided-kept")
+        if sides or left:
+            util.warn("this controller has no record of a last sync with %s, so what only one side had is in both now. %s%s"
+                      "Remove again what was removed before" % (other, "".join(sides), left), "one-sided-kept")
+    elif left:
+        util.warn("the network data is one again. %sAdd again what is still needed" % left, "one-sided-kept")
     return theirs
 
 
@@ -1865,18 +1870,18 @@ def _plain_store(fleet_dir):
     return st
 
 
-def push_dir(fleet_dir, fleet_name, folder, force=False, keep=None):
+def push_dir(fleet_dir, fleet_name, folder, force=False, keep=None, key=None):
     with one_sync(fleet_dir):
-        return _push_dir(fleet_dir, fleet_name, folder, force, keep)
+        return _push_dir(fleet_dir, fleet_name, folder, force, keep, key)
 
 
-def _push_dir(fleet_dir, fleet_name, folder, force=False, keep=None):
+def _push_dir(fleet_dir, fleet_name, folder, force=False, keep=None, key=None):
     st = _plain_store(fleet_dir)
     folder = os.path.abspath(os.path.expanduser(folder))
     there = folder_state(folder)
     _here, then = _stamp(fleet_dir, FOLDER_STAMP)
     if there and there != then and not force:       # another computer saved there: the two become one here
-        key = storemod.keyring_key(st.store_id())
+        key = key or storemod.keyring_key(st.store_id())
         if not key:
             raise KiwiError("the folder's network data changed since this controller last synced, and the controller key "
                             "is not in the keyring: %s" % util.do("Join as controller…", "kiwi-server control pull first, or push --force"))
@@ -1897,7 +1902,7 @@ def _push_dir(fleet_dir, fleet_name, folder, force=False, keep=None):
         n: hashlib.sha256(b).hexdigest() for n, b in blobs.items()}}, indent=1) + "\n", 0o644)
     _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), revision, FOLDER_STAMP)
     _remember_folder(fleet_dir, folder)
-    _save_base(fleet_dir, fleet_name, st, way=FOLDER_STAMP)
+    _save_base(fleet_dir, fleet_name, st, key, FOLDER_STAMP)
     st.drop_before()                # a move to combined keys made here: the folder has it now
     return len(blobs)
 
@@ -1929,7 +1934,7 @@ def _pull_dir(fleet_dir, fleet_name, folder, force=False, key=None, keep=None):
         return 0
     got = _folder_files(folder)
     if changed_here or not force and _older_list(st, got):      # both changed: push_dir makes one copy of the two and saves it there
-        return push_dir(fleet_dir, fleet_name, folder, keep=keep)
+        return push_dir(fleet_dir, fleet_name, folder, keep=keep, key=key)
     if not st.exists():                     # a new computer: the list of keys first, to find its own
         util.write_bytes(st.recipients, got["secrets.recipients"], 0o644)
     key = key or storemod.keyring_key(st.store_id())

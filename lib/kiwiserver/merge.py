@@ -45,7 +45,7 @@ def _token_at(data):
         return 0
 
 
-def _merge_value(b, h, t):
+def _merge_value(b, h, t, keep=None):
     if h == t or t == b:
         return h
     if h == b:
@@ -54,13 +54,13 @@ def _merge_value(b, h, t):
         base = b if isinstance(b, dict) else {}
         out = {}
         for k in list(h) + [k for k in t if k not in h] + [k for k in base if k not in h and k not in t]:
-            v = _merge_value(base.get(k, _MISSING), h.get(k, _MISSING), t.get(k, _MISSING))
+            v = _merge_value(base.get(k, _MISSING), h.get(k, _MISSING), t.get(k, _MISSING), keep)
             if v is _CONFLICT:
                 return _CONFLICT
             if v is not _MISSING:
                 out[k] = v
         return out
-    return _CONFLICT
+    return {"here": h, "there": t}.get(keep, _CONFLICT)        # (a person's answer, for this key alone)
 
 
 def _when(v):
@@ -72,7 +72,28 @@ def _when(v):
     return None
 
 
-def merge_json(b, h, t):
+def _seeds(d):
+    """How many seeds the pins keep, every one the network had: who has more of them rotated last."""
+    return len([k for k in d if k.startswith("removed/") and "/seed/" in k])
+
+
+def _pin_is_over(k, base, lacks, has):
+    """Is this pin of `has`, which `lacks` has not, one that is over? The app's database got another value there since (its
+    `.given/`), or the app was moved away (`.moved/`). With it back the app would get a password its database does not take."""
+    if k.startswith((".", "removed/")) or k.count("/") != 2:
+        return False
+    mark = next((m for m in (".moved/" + k, ".given/" + k) if m in lacks), None)
+    if mark is None or base.get(mark) == lacks[mark]:
+        return False            # (nothing said there, or nothing since the last sync: this pin is the newer word)
+    if lacks[mark] == has[k]:
+        return mark.startswith(".moved/")       # (the same value either way)
+    if _seeds(lacks) != _seeds(has):
+        return _seeds(lacks) > _seeds(has)
+    # the same seeds: the pin is the newer one when `has` set that very value aside (a move onto a machine with an older copy)
+    return lacks[mark] not in [v for x, v in has.items() if x.startswith("removed/") and x.endswith("/" + k)]
+
+
+def merge_json(b, h, t, keep=None):
     """Three JSON maps (bytes; base may be None) merged key by key, as bytes, or None when a key
     changed on both sides and no time says which is newer."""
     try:
@@ -82,19 +103,22 @@ def merge_json(b, h, t):
         return None
     if not all(isinstance(x, dict) for x in (bd, hd, td)):
         return None
-    def seeds(d):       # (the pins keep every seed the network had: who has more of them rotated last)
-        return len([k for k in d if k.startswith("removed/") and "/seed/" in k])
     out = {}
     for k in list(hd) + [k for k in td if k not in hd] + [k for k in bd if k not in hd and k not in td]:
         hv, tv = hd.get(k, _MISSING), td.get(k, _MISSING)
         v = _merge_value(bd.get(k, _MISSING), hv, tv)
+        if hv is _MISSING and v is tv and _pin_is_over(k, bd, hd, td) or tv is _MISSING and v is hv and _pin_is_over(k, bd, td, hd):
+            continue
         if v is _CONFLICT and k.startswith(".given/"):      # (the pins: what a machine was given; its next apply notes it again)
-            v = tv if hv is _MISSING or (tv is not _MISSING and seeds(td) > seeds(hd)) else hv
+            v = tv if hv is _MISSING or (tv is not _MISSING and _seeds(td) > _seeds(hd)) else hv
         if v is _CONFLICT:
             wh, wt = _when(hv), _when(tv)
-            if wh is None or wt is None:
+            if wh is not None and wt is not None:
+                v = hv if wh >= wt else tv
+            elif not keep:
                 return None
-            v = hv if wh >= wt else tv
+            else:
+                v = hv if keep == "here" else tv
         if v is not _MISSING:
             out[k] = v
     if out == hd:
@@ -113,7 +137,7 @@ def _inner_comments(text):
     return [ln for ln in lines[i:] if ln.lstrip().startswith("#") or " #" in ln]
 
 
-def merge_yaml(b, h, t):
+def merge_yaml(b, h, t, keep=None):
     """Three YAML files (bytes; base may be None) merged key by key, as bytes, or None when a key
     changed on both sides to different values (or a side is no YAML). The text of the side whose
     data the result equals is kept as it is; a new text keeps here's leading comment lines. A file
@@ -127,7 +151,7 @@ def merge_yaml(b, h, t):
         hd, td = yaml.safe_load(h), yaml.safe_load(t)
     except yaml.YAMLError:
         return None
-    out = _merge_value(bd if bd is not None else _MISSING, hd, td)
+    out = _merge_value(bd if bd is not None else _MISSING, hd, td, keep)
     if out is _CONFLICT or out is _MISSING:
         return None
     if out == hd:
@@ -230,13 +254,13 @@ def ways_summary(here, there):
     return lines or ["  The same controllers and keys."]
 
 
-def one_sided(merged, side):
-    """What a merge holds that this side (here, there) did not have, in words: names and numbers, never a value."""
+def one_sided(merged, *sides):
+    """What a merge holds that none of these sides (here, there) had, in words: names and numbers, never a value."""
     import yaml
 
     def data(path, *sections):
-        """This file of the two."""
-        for tree in (merged, side):
+        """This file of each."""
+        for tree in (merged,) + sides:
             try:
                 d = yaml.safe_load(tree.get(path) or b"")
             except (yaml.YAMLError, ValueError):
@@ -244,28 +268,30 @@ def one_sided(merged, side):
             d = dict(d) if isinstance(d, dict) else {}
             yield dict(d, **{x: d[x] if isinstance(d.get(x), dict) else {} for x in sections})
 
-    def new(now, was, at=()):
+    def new(now, *was, at=()):
         """The keys that only `now` has."""
         for k, v in now.items():
-            if k not in was:
+            had = [w[k] for w in was if k in w]
+            if not had:
                 yield at + (str(k),)
-            elif isinstance(v, dict) and isinstance(was[k], dict):
-                yield from new(v, was[k], at + (str(k),))
+            elif isinstance(v, dict) and all(isinstance(x, dict) for x in had):
+                yield from new(v, *had, at=at + (str(k),))
     keys, links = list(new(*data("fleet.yaml", "hosts", "clients"))), list(new(*data("federation.yaml")))
-    ways = [storemod.list_ways((x.get(WAYS) or b"").decode(errors="replace")) for x in (merged, side)]
+    ways = [storemod.list_ways((x.get(WAYS) or b"").decode(errors="replace")) for x in (merged,) + sides]
     of = lambda section: [k[1] for k in keys if k[0] == section and len(k) == 2]         # noqa: E731
     more_set = [k[1:] if k[0] in ("hosts", "clients") else k for k in keys if k[0] not in ("hosts", "clients") or len(k) > 2]
     out = []
     for one, more, names in (
             ("the machine", "the machines", of("hosts")), ("the device", "the devices", of("clients")),
             ("the linked network", "the linked networks", [k[0] for k in links if len(k) == 1]),
-            ("the controller", "the controllers", {n for n, k in ways[0] if k not in {x for _n, x in ways[1]}} - set(NEVER_OUT)),
+            ("the controller", "the controllers", {n for n, k in ways[0] if k not in {x for w in ways[1:] for _n, x in w}} - set(NEVER_OUT)),
             ("the setting", "the settings", [".".join(k) for k in more_set + [k for k in links if len(k) > 1]])):
         names = sorted(names)
+        most = 12 if one == "the setting" else len(names)       # (who and what may have come back: every one by name)
         if names:
-            out.append("%s %s%s" % (one if len(names) == 1 else more, ", ".join(names[:12]),
-                                    " and %d more" % (len(names) - 12) if len(names) > 12 else ""))
-    files = [p for p in merged if p.startswith("secrets/") and p not in side]
+            out.append("%s %s%s" % (one if len(names) == 1 else more, ", ".join(names[:most]),
+                                    " and %d more" % (len(names) - most) if len(names) > most else ""))
+    files = [p for p in merged if p.startswith("secrets/") and not any(p in x for x in sides)]
     if files:
         out.append("%d file%s in the secret store" % (len(files), "" if len(files) == 1 else "s"))
     return out
@@ -282,6 +308,10 @@ def merge(base, here, there, keep=None):
         theirs = [WAYS] if merged[WAYS] != here[WAYS] else []
     for path in sorted((set(base) | set(here) | set(there)) - set(merged)):
         b, h, t = base.get(path), here.get(path), there.get(path)
+        if path == "fleet.yaml" and (h is None or t is None):       # (nobody removes it: a push was cut off there)
+            merged[path] = t if h is None else h
+            theirs += [path] if h is None else []
+            continue
         if WITH.get(path) in sides:
             pick = sides[WITH[path]].get(path)
             if pick != h:
@@ -301,11 +331,11 @@ def merge(base, here, there, keep=None):
             pick = h if _token_at(h) > _token_at(t) else t
             if pick is t:
                 theirs.append(path)
-        elif path in YAMLS and h is not None and t is not None and merge_yaml(b, h, t) is not None:
-            pick = merge_yaml(b, h, t)
+        elif path in YAMLS and h is not None and t is not None and merge_yaml(b, h, t, keep) is not None:
+            pick = merge_yaml(b, h, t, keep)
             theirs.append(path)
-        elif path in JSONS and h is not None and t is not None and merge_json(b, h, t) is not None:
-            pick = merge_json(b, h, t)
+        elif path in JSONS and h is not None and t is not None and merge_json(b, h, t, keep) is not None:
+            pick = merge_json(b, h, t, keep)
             theirs.append(path)
         elif keep == "there":
             pick = t

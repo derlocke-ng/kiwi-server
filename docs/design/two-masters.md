@@ -505,6 +505,55 @@ a standby master into the second master in use, in the fleet file:
 
 Not tried on machines yet.
 
+### The link between the masters (design, 23 December 2026; not built yet)
+
+Both masters carry everything, but neither reaches the other. A machine whose line reaches one master only is
+unreachable for everybody who goes through the other one, and a device whose tunnel ends at A cannot open what B
+serves itself (its Pi-hole). So the two masters get a WireGuard interface to each other, `wg-masters`, in the
+VPN server's container beside `wg0` and `wg-fed`.
+
+- **The interface.** One peer, the other master; AllowedIPs is the VPN subnet. It is no peer on `wg0`: there an
+  address belongs to one peer, and a packet that comes through the other master keeps its real source. UDP 51823;
+  one of the two masters reachable there is enough, because both dial and keep the session up. The Internet is
+  not in AllowedIPs, so neither master can be the other's exit by it. A standby master has no link: it has its
+  master's key, and the two would take the session from each other.
+- **The keys.** The master's own VPN server key (read from the running `wg0`, written nowhere else), as
+  `kiwi-mesh-site` uses the machine's key, and a pre-shared key for the pair from the seed (`near.psk`). So
+  `rotate NETWORK wireguard MASTER` rotates it too: while a rotation is under way the other master knows both
+  public keys and takes the one that shook hands last. A master that is removed leaves the other one's file, and
+  the interface goes.
+- **What goes over it.** The other master's own `/32`, always. A machine or device (`/32` peers of this master's
+  own `wg0` only, never a range) while this master does not hear it and the other one does. Not the boot names,
+  not linked networks, not the Tang relay, not the stack network's ranges.
+- **Who is heard.** Every 2 seconds each master reads from `wg0` when each peer last sent something, with a
+  handshake in the last 3 minutes, and asks the other one for its list, over the link only: `ADDRESS SECONDS` a
+  line, nothing secret. What the other one says of an address that this master hears, or does not know, is not used.
+- **When a route comes and goes.** It comes when nothing came from the peer here for 6 seconds and the other master
+  hears it at three looks in a row (a machine with the mesh app sends every second), or for 60 seconds and the
+  other one heard it in the last 30 (a phone sends every 25). It goes when the peer is heard here at three looks in
+  a row, or for a minute at its slower pace; when the other one does not hear it any more; and when the other one
+  did not answer twice. A device that both hear keeps its direct way.
+- **The rules.** The sources stay real, so both masters' group rules decide: the first one's on the way in, the
+  other one's before the packet leaves for the machine or reaches the master itself. Whatever `start.sh` says about
+  `wg0` for the master's own ports (the groups, `admin_from_mesh`, the names' address) it says about `wg-masters` too.
+  Two chains before everything else: from the link only to `wg0`, into the link only from `wg0` and the master's own
+  containers, both ends in the VPN subnet, everything else dropped. So nothing goes back and forth between the
+  masters when both believe the other one hears a machine.
+- **The answer goes back the way the question came.** A connection whose question came over the link is marked, and
+  its answer goes over the link, also to a device this master hears itself: a phone with the plain WireGuard app
+  takes the answer from the master it asked. When the asker comes straight to this master, its next packet takes
+  the mark away.
+- **Nothing waits for it.** `start.sh` starts it last and in the background; every look has a time limit. Without the
+  link (the port is closed, the other master is away or restarts) the masters are as they were before it.
+- **A machine that reaches A only** opens B's own address too: the mesh app sends a master's address through that
+  master's tunnel, and through the other one's while it does not answer there.
+- **What it does not do.** A connection that a machine opens to a phone with the plain app at the second master is
+  dropped by the phone, as today (its peer for that master carries the range for phones only).
+
+To prove, in namespaces and then on two real masters (Docker and Podman, one in RAM; plain WireGuard and wg-easy): a
+machine that reaches one master and a device at the other; the masters' own addresses; a group without access, over
+the detour too; each master stopped in turn; a stale list on both sides; a rotation of either key.
+
 ## Decided
 
 - The owner, 7 December 2026: the node's VPN connection in the machine's own kernel WireGuard

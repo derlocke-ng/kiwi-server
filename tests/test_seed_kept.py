@@ -323,6 +323,14 @@ class TestSeedKept(Seeds):
         self.assertEqual([x for x in rotate.stuck(self.now(), self.ms) if x[0] == "fig"], [])
         self.assertNotEqual(self.there("fig"), old)
 
+    def test_a_password_that_was_never_confirmed_moves_along(self):
+        keys, g = self.two(), self.now()
+        self.now().change_pins(lambda pins: pins.update({".tried/fig.kiwi/immich/admin_password": "between", ".theirs/fig.kiwi/immich/admin_password": "1"}))
+        partmove.pin_secrets(g, "immich", g.hosts["fig"], g.hosts["plum"], keys)
+        partmove.leave_secrets(self.now(), "immich", g.hosts["fig"], keys)
+        self.assertEqual({k: v for k, v in self.now().pins().items() if k.startswith((".tried/", ".theirs/"))},
+                         {".tried/plum.kiwi/immich/admin_password": "between"})
+
     def test_a_move_that_is_undone_gives_the_machine_its_own_back(self):
         keys = self.two()
         self.on("fig", "plum")                          # (plum had an Immich of its own once)

@@ -455,6 +455,7 @@ class Control:
         self._down = {}                       # machine -> {why, by, at, boot, job}: it goes down on purpose (down())
         self._ends_here = {}                  # job -> what it says of this node's own restart, which it ends with (ending())
         self._down_person = {}                # (machine, at) -> whether its disk then waits for a person
+        self._page_name = ("", 0)             # (the page's name as the network's file has it, since when) (old_address)
         self._engine_said = {}                # machine -> what its last kept report said of its pieces (pieces.said)
         self._host_keys_asked = {}            # machine -> the SSH host key its pieces were last made again for
         self._names_held = {}                 # machine -> whether its last report said it holds a zone (_names_seen)
@@ -8072,13 +8073,16 @@ class Control:
 
     def old_address(self, name):
         """The control page's address before, where this machine still reports to it (machineagent.py): the new name
-        (control_hostname) does not take its reports. "" for none, and for the minutes until this node is applied too."""
-        got, since = self._reported_to.get(name) or ("", 0)
-        if not got or self.clock() - since < self.OLD_ADDRESS:
-            return ""
+        (control_hostname) does not take its reports. "" for none, and for the minutes until this node is applied too: counted
+        from when the page got its present name, or the machine began to report there, whichever came later."""
         page = next((h["control_url"] for h in (self.fleet_info() or {}).get("hosts") or [] if h.get("control_url")), "")
         now = urllib.parse.urlsplit(page).hostname
-        return got if now and got != now else ""
+        if not now:
+            return ""
+        if self._page_name[0] != now:
+            self._page_name = (now, self.clock())
+        got, since = self._reported_to.get(name) or ("", 0)
+        return got if got and got != now and self.clock() - max(since, self._page_name[1]) >= self.OLD_ADDRESS else ""
 
     # ---- SSH logins by person (sshlogins.py; backlog 184, step 3) ---------------------------------------------------
     def _ssh_keys(self):
@@ -8260,7 +8264,7 @@ class Control:
         """A machine says it runs the pieces made for it, its whole role among them: it has what an apply of
         that role script would have given it, and the network remembers so (when, and the script's
         fingerprints: `list` no longer counts it as changed, and a later apply knows what it has)."""
-        from . import fleetstate, pieces
+        from . import config, fleetstate, machineagent, pieces
         runs = (engine or {}).get("runs")
         if not runs or (engine.get("agent") or 0) < pieces.WHOLE_AGENT or self._noted.get(name) == tuple(runs):
             return
@@ -8268,7 +8272,19 @@ class Control:
         if (sums.get("plain"), sums.get("secret")) != tuple(runs) or not sums.get("print"):
             return
 
+        # the control node's own machine: the page answers at its present address from now on (cli.control_url_moves)
+        url = ""
+        try:
+            fleet = config.Fleet.load(self.fleet_path)
+            own = machineagent.control_host(fleet)
+            if own is not None and own.name == name:
+                url = machineagent.url(fleet, self._modules()) or ""
+        except (KiwiError, OSError, ValueError):
+            pass                    # (it cannot be read just now: the next apply notes it)
+
         def note(state):
+            if url:
+                state["control_url"] = url
             if (state.get("rendered") or {}).get(name) == sums["print"] and name in (state.get("applied") or {}) \
                     and (state.get("rendered_data") or {}).get(name) == (sums.get("data") or None):
                 return

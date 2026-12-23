@@ -6,6 +6,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 import desktop_keys  # noqa: E402
-from kiwiserver import clientagent, machtable, ui  # noqa: E402
+from kiwiserver import clientagent, machtable, ui, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 KEY = "clientdeskkey" + "x" * 19        # what the network below makes for it (Fleet.derive_secret): its profile names it
@@ -255,6 +256,21 @@ class TestTheProfile(unittest.TestCase):
         self.assertEqual((named[:3], len(named)), (["g299", "g298", "g0"], 256))
         self.assertEqual(clientagent.own_first(f, gws[:5], place), gws[:5])      # (fewer than its limit: as given, wherever it is)
 
+    def test_a_setting_written_wrong_does_not_end_the_list(self):
+        """`list --porcelain` ended with a traceback for `vip: 10.0.0.5`, and the page and the app showed no machine."""
+        text = ("fleet: made-up\ndefaults:\n  domain: home\n  node: {preset: node}\nhosts:\n"
+                "  gate: {role: master, target: debian, address: 192.0.2.1, master: {mesh_subnet: 10.8.0.0/16, endpoint: vpn.example.org}}\n"
+                "  lime: {role: node, target: debian, address: 192.0.2.5%s}\nclients:\n  desk: {kind: managed}\n")
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for extra in ("", ", node: {vip: 10.0.0.5}", ", node: {vip: {address: [10.0.0.5]}}"):
+            d = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, d, True)
+            util.write_text(os.path.join(d, "fleet.yaml"), text % extra)
+            r = subprocess.run([sys.executable, "-m", "kiwiserver", "list", os.path.join(d, "fleet.yaml"), "--porcelain"], capture_output=True, text=True,
+                               env=dict(os.environ, PYTHONPATH=os.path.join(root, "lib")))
+            self.assertNotIn("Traceback", r.stderr, extra)
+            self.assertEqual(sorted(h["name"] for h in json.loads(r.stdout)["hosts"]), ["gate", "lime"], extra)
+
     def test_the_network_is_told_what_is_over_the_kill_switchs_limits(self):
         f = network_folder()
         self.assertEqual(clientagent.killswitch_problems(f), [])
@@ -269,6 +285,30 @@ class TestTheProfile(unittest.TestCase):
         self.assertIn("the network has 258 gateways", said[0])
         self.assertIn("kiwi-killswitch takes 256 in a desktop's file", said[0])
         self.assertIn("the moving address 10.80.0.1 is held by 17 machines, and kiwi-killswitch takes 16 MAC addresses", said[1])
+        # the same as rows of Overview, on every surface: short enough, and nothing without them
+        from kiwiserver import ui
+        from test_ui import made_up_net
+        rows = clientagent.killswitch_over(f)
+        self.assertEqual([(x["title"], x["line"]) for x in rows], [
+            ("Gateways", "258 gateways, the kill switch takes 256"),
+            ("Machines on 10.80.0.1", "17 machines, the kill switch takes 16")])
+        net = made_up_net()
+        self.assertFalse([p for p in ui.home(net)["parts"] if p.get("key") == "limits"])
+        self.assertEqual(ui.home_json(net)["limits"], [])
+        net["info"] = dict(net["info"], limits=[{k: x[k] for k in ("title", "line", "info")} for x in rows])
+        part = next(p for p in ui.home(net)["parts"] if p.get("key") == "limits")
+        self.assertEqual([(r["title"], r["dot"]) for r in part["rows"]], [("Gateways", "warn"), ("Machines on 10.80.0.1", "warn")])
+        self.assertEqual(ui.home_json(net)["limits"][0]["text"], "258 gateways, the kill switch takes 256")
+        # a desktop's own config: more ranges or DNS servers than the kill switch takes were cut without a word
+        util.write_text(f.resolve_path("secrets/devices/desk.conf"), CONF_A.replace("0.0.0.0/0, ::/0", ", ".join(
+            "10.%d.%d.0/24" % (n, k) for n in range(20, 27) for k in range(10))).replace(
+                "DNS = 10.10.0.1", "DNS = " + ", ".join("10.10.0.%d" % n for n in range(1, 10))))
+        rows += [x for x in clientagent.killswitch_over(f) if x not in rows]
+        self.assertEqual([(x["title"], x["line"]) for x in rows[2:]], [
+            ("Subnets", "71 subnets, the kill switch takes 64"), ("DNS servers", "9 DNS servers, the kill switch takes 8")])
+        self.assertIn("the desktop desk has 71 subnets for one master", rows[2]["text"])
+        for x in rows:
+            self.assertTrue(len(x["title"]) <= 40 and len(x["line"]) <= 60 and len(x["info"]) <= 140, x)
         f.raw["clients"] = {}                                                    # no desktops: nothing to say
         self.assertEqual(clientagent.killswitch_problems(f), [])
 
@@ -1983,12 +2023,14 @@ class TestTheAgent(Harness):
         self.assertFalse(self.there("state/ks.aside"))
 
     def test_enforce_again_ends_a_set_aside_on_a_managed_desktop(self):
-        """The control page's Enforce again: an order that picks the network's mode in the kill switch, which ends its
-        set-aside. Signed like every order, only on a managed desktop, and its answer says what came of it."""
+        """The control page's Enforce again: an order that writes the network's file afresh, which ends the kill switch's
+        set-aside (it is of the file's exact bytes). No mode is picked: the kill switch would keep the network's default as
+        its person's pick. Signed like every order, only on a managed desktop, and its answer says what came of it."""
         import time
         self.w("bin/kiwi-killswitch", ('''#!/bin/bash
 echo "$*" >> T/ks-ran
-if [ "$1" = mode ]; then [ -e T/ks-stays ] && { echo "error: set by your network"; exit 1; }; cp T/ks-back T/ks-status; exit 0; fi
+if [ -e T/ks-aside ] && [ ! -e T/ks-stays ] && [ "$(sha256sum < T/sys/kiwi-killswitch/network.json)" != "$(cat T/ks-aside)" ]; then
+  cp T/ks-back T/ks-status; rm T/ks-aside; fi
 cat T/ks-status
 ''').replace("T/", self.t + "/"), 0o755)
         back = FULL + "network_default = full\n"
@@ -2006,18 +2048,24 @@ cat T/ks-status
         self.apply()
         self.w("now", "%d\n" % time.time())
         self.w("ks-status", aside)
+        path = os.path.join(self.t, "sys/kiwi-killswitch/network.json")
+        with open(path, "rb") as f:
+            self.w("ks-aside", hashlib.sha256(f.read()).hexdigest() + "  -\n")
         self.look(int(time.time()))
         self.assertTrue(self.there("state/ks.aside"))
         self.assertIn("enforce: exit 2", order("e1"))                           # a person's own: theirs
         self.assertNotIn("mode ", self.read("ks-ran"))
         self.w("state/kind", "managed\n")
+        before = self.read("sys/kiwi-killswitch/network.json")
         self.w("ks-stays", "")
         self.assertIn("enforce: exit 1", order("e2"))                           # it did not take it: said, and still set aside
         self.assertTrue(self.there("state/ks.aside"))
+        with open(path, "rb") as f:                                             # (root's panic once more, with the file e2 left)
+            self.w("ks-aside", hashlib.sha256(f.read()).hexdigest() + "  -\n")
         os.remove(os.path.join(self.t, "ks-stays"))
-        before = self.read("sys/kiwi-killswitch/network.json")
         self.assertIn("enforce: exit 0", order("e3"))
-        self.assertIn("mode full\n", self.read("ks-ran"))
+        self.assertNotIn("mode ", self.read("ks-ran"))
+        self.assertNotIn("not as this agent wrote it", self.read("logged"))
         self.assertFalse(self.there("state/ks.aside"))
         self.assertEqual(self.read("sys/kiwi-killswitch/network.json"), before)
         # one that is only stopped, its firewall table gone (its report leaves it stopped): started, and its person's pick stays

@@ -160,8 +160,8 @@ path:
    control page address and its CA certificate.
 
 The routes and their answers are in [control.md](../control-reference.md#from-kiwi). Restoring a
-network from a network backup (`/setup/restore`) stays on the page for now: a JSON route for
-it is planned.
+network from a network backup has `/setup/restore` for the page and `/api/setup/restore` for
+Kiwi, which makes the phone a controller.
 
 ## Adopting machines, and a lost site
 

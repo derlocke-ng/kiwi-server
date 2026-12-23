@@ -85,12 +85,13 @@ admins of their own. When you turn it off, Immich keeps the right until you remo
 ## When someone leaves
 
 - **Delete…** removes the account. Their files, photos and documents stay in the services.
-- **Erase everywhere…** removes those too. The page first asks every service what it keeps of the person, and shows you the list before
-  anything is deleted. Some entries are not ticked, for example documents that the law may make you keep. Backups keep the data until
-  old backups are pruned.
+- **Erase everywhere…** removes those too, in Nextcloud, Immich, Paperless, Forgejo and XMPP. The page first asks each of them what it keeps of
+  the person, and shows you the list before anything is deleted. Some entries are not ticked, for example documents that the law may make you
+  keep. Services marked *by hand*, Vaultwarden for one, are not asked: delete the person there yourself.
+- **Backups** keep the data until old backups are pruned. The page says how long that can take with your settings.
 
 Erasing everywhere is new: it has been tested against stand-ins of the services, not on a real network.
 [What it looks for in each service](control-reference.md#erase-a-person-everywhere).
 
-A person can also ask for a copy of what the network keeps about them. So far there is only a command for it, and the files in the services
-are not in the copy yet: [Download a person's data](control-reference.md#download-a-persons-data).
+A person can also ask for a copy of what the network keeps about them. So far there is only a command for it. Some things are not in the copy,
+passwords and chat history for example, and its README says which: [Download a person's data](control-reference.md#download-a-persons-data).

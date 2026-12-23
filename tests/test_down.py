@@ -110,17 +110,19 @@ class DownTest(WebBase):
     def test_kiwi_server_hears_what_waits_for_a_maintenance_window(self):
         """Backlog 234, 23 Dec 2026: the app had "Restart scheduled" with "Restart now" drawn, and never got the word it is drawn from."""
         from kiwiserver import ui
-        a, b = self.names[:2]
-        rows = [{"host": x, "target": "", "ok": True, "state": "ok", "output": "", "facts": {}, "notes": [], "problems": []} for x in self.names]
+        n = self.names[0]
+        rows = [{"host": n, "target": "", "ok": True, "state": "ok", "output": "", "facts": {}, "notes": [], "problems": []}]
         held = {"state": "held", "held": ["reverse-proxy"], "window": "Sunday from 03:30", "whole": True}
-        with mock.patch.object(self.c, "status", lambda *a, **k: {"time": time.time(), "hosts": rows}), \
-                mock.patch.object(self.c, "engine", lambda: {a: held, b: dict(held)}), mock.patch.object(self.c, "asking", lambda: [b]):
-            said = {h["host"]: h for h in json.loads(self.ask("/api/status")[1])["hosts"]}
-        self.assertEqual(said[a]["engine"], held)
-        self.assertNotIn("engine", said[b])                 # (not known yet: a control node that just started)
+
+        def said(asking=()):
+            with mock.patch.object(self.c, "status", lambda *a, **k: {"time": time.time(), "hosts": rows}), \
+                    mock.patch.object(self.c, "engine", lambda: {n: held}), mock.patch.object(self.c, "asking", lambda: list(asking)):
+                return json.loads(self.ask("/api/status")[1])["hosts"][0]
+        self.assertEqual(said()["engine"], held)
+        self.assertNotIn("engine", said([n]))               # (not known yet: a control node that just started)
         self.assertNotIn("engine", rows[0])                 # what it keeps stays as it is
-        m = ui.machine(a, {"role": "node", "modules": [], "sites": [], "phase": "applied"}, said[a])
-        self.assertEqual(ui.engine_row(m)["buttons"][0]["do"], "held-now:" + a)
+        m = ui.machine(n, {"role": "node", "modules": [], "sites": [], "phase": "applied"}, said())
+        self.assertEqual(ui.engine_row(m)["buttons"][0]["do"], "held-now:" + n)
 
     def test_the_first_line_of_home_says_who_is_away(self):
         from kiwiserver import ui

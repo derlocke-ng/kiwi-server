@@ -296,7 +296,6 @@ class TestCollect(ExportBase):
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "x.zip")))
 
 
-@unittest.skipUnless(pyzipper, "pyzipper is not here (the control image has it from the release after 2.357.1 on)")
 class TestWhose(ExportBase):
     """Only what has the id of the account (erase.whose): what has no id goes in when it cannot be another's."""
     def test_a_name_that_an_earlier_account_had(self):
@@ -335,6 +334,7 @@ class TestWhose(ExportBase):
         self.assertEqual([x["time"][:10] for x in exportmod.audit_lines(self.audit, "dora")], ["2026-12-05"])
 
 
+@unittest.skipUnless(pyzipper, "pyzipper is not here (the control image has it from the release after 2.357.1 on)")
 class TestArchive(ExportBase):
     def export(self, out, pw, **kw):
         ms, acc = self.machines()

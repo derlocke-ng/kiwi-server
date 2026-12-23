@@ -514,6 +514,10 @@ def home(net):
                            desc="Sent on every channel, every 15 minutes until acknowledged"))
     if n["attention"]:
         parts.append(group("Problems", problem_rows(n["attention"], True), key="problems"))
+    limits = (net.get("info") or {}).get("limits") or []        # (of the network, not of one machine: clientagent.killswitch_over)
+    if limits:
+        parts.append(group("Kill switch limits", [row(x["title"], x["line"], dot="warn", lines=0, info=x["info"]) for x in limits],
+                           desc="For this network's desktops", key="limits"))
     parts.append({"kind": "slot", "name": "next"})          # Getting started / What next: each side's own guide
     parts.append({"kind": "slot", "name": "picture", "title": "Network map",
                   "desc": "Green: up. Grey: down or not installed. Dashed: remote site."})
@@ -1251,6 +1255,7 @@ def home_json(net, picture=None):
             "carries": (by.get("masters") or {}).get("desc") or "",
             "down": [{"title": r["title"], "text": r["sub"], "machine": r["machine"], "url": r["url"]} for r in rows("down")],
             "problems": problems,
+            "limits": [{"title": r["title"], "text": r["sub"], "hint": r["info"]} for r in rows("limits")],
             "facts": [{"label": r["title"], "value": r["value"]} for r in rows("network")],
             "shortcuts": [{"to": r["go"], "title": r["title"], "text": r["sub"]} for r in rows("shortcuts")],
             "map": picture}
@@ -3164,9 +3169,10 @@ def _offboard_state(name, rec):
                 sub = "Still the old value: %s" % facts.listed(s["pins"], TEXT_LIMITS["sub"] - 21)
             elif rest and waits:
                 sub = "No report: %s" % facts.listed(waits, TEXT_LIMITS["sub"] - 11)
-        if s["state"] == "begun" and kindof == "luks":      # its job is over; a desktop's disk takes it with its next report
+        if s["state"] == "begun" and (kindof == "luks" or waits):   # its job is over; what has to follow says so in its next report
             sub = "Waits for a report of: %s" % facts.listed(waits, TEXT_LIMITS["sub"] - 23)
-            rest = "" if sub.endswith(": " + ", ".join(waits)) else info_of("Desktops that wait: %s" % ", ".join(waits))
+            rest = "" if sub.endswith(": " + ", ".join(waits)) else info_of("%s that wait: %s" % ("Desktops" if kindof == "luks" else "Machines",
+                                                                                             ", ".join(waits)))
         elif s["state"] == "begun":         # its job is over, the rotation is not: Rotate keys says who it waits for
             sub = "A rotation from before ends first, then a new one" if s.get("older") else "Done once every machine has the new one"
             buttons.append(button("Rotate keys", "lost", "flat"))
@@ -3176,7 +3182,7 @@ def _offboard_state(name, rec):
             buttons.append(button("Rotate", "offboard-retry:" + tag))
         if s.get("job") and s["state"] in ("running", "failed"):
             buttons.append(button("Job", "offboard-job:" + s["job"], "flat"))
-        if s["state"] in ("failed", "waiting", "begun") and kindof != "account" and (s.get("with") not in going or s.get("pins")):
+        if s["state"] in ("failed", "waiting", "begun") and kindof != "account" and (s.get("with") not in going or s.get("pins") or waits):
             menu.append({"label": "Skip", "line": "It stays as it is", "do": "offboard-skip:" + tag})
         return row(s["title"], sub, pills=[(said, kind)], buttons=buttons, menu=menu, info=rest)
 
@@ -3493,17 +3499,29 @@ GONE_ASK = ("Is the other machine off?", "Automatic jobs then start here. Only w
 TAKE_INFO = "The spare becomes the control node. The control node before becomes the spare when it is back."
 
 
+FORMER_INFO = "The control page had this name before. It is served until every desktop has reported at the present one."
+
+
+def former_parts(rows):
+    """Controllers' Former address: the names the control page had, while desktops know no other (names.former)."""
+    return [group("Former address", [row(x["name"], "Still used by " + ", ".join(x["desktops"]) if x["desktops"] else "Used by no desktop", lines=0,
+                                         mark=("former", x["name"]), buttons=[button("End…", "former-end:" + x["name"], "", ask=[
+                                             "End %s?" % x["name"], "A desktop that still uses it then needs a new enrolment code.", "End"])])
+                                     for x in rows], info=FORMER_INFO)] if rows else []
+
+
 def spare_parts(s):
     """Controllers' Spare control node (docs/design/control-twice.md): which machine, and how old its network data is.
     `s`: Control.spare_state(); None where there is no control node to ask. `silent`: the control node does not answer and
     its spare does (cli.control_spare): Take over."""
     if not s or not (s.get("machine") or s.get("choices")):
-        return []
-    held = [group("Automatic jobs", [row("Paused", s["holds"], lines=0, dot="warn", mark=("spare", "paused"),
-                                         buttons=[button("Other is off…", "spare-gone", "", GONE_ASK)])])] if s.get("holds") else []
+        return former_parts((s or {}).get("former") or [])
+    was = former_parts(s.get("former") or [])
+    held = was + ([group("Automatic jobs", [row("Paused", s["holds"], lines=0, dot="warn", mark=("spare", "paused"),
+                                         buttons=[button("Other is off…", "spare-gone", "", GONE_ASK)])])] if s.get("holds") else [])
     if s.get("silent"):
         fields = [{"kind": "password", "name": "password", "label": "Control page password", "required": True, "autocomplete": "current-password"}]
-        return [group("Spare control node", [row(s["machine"], s.get("words") or "", lines=0, dot=s.get("level") or "", mark=("spare", s["machine"]),
+        return was + [group("Spare control node", [row(s["machine"], s.get("words") or "", lines=0, dot=s.get("level") or "", mark=("spare", s["machine"]),
                                                  buttons=[button("Open its page", s["url"])] if s.get("url") else [])], info=SPARE_INFO)] + (
             [{"kind": "form", "title": "Take over", "key": "take-over", "do": "spare-take", "info": TAKE_INFO,
               "submit": button("Take over", "spare-take", "suggested"), "fields": fields}] if s.get("ready") else [])
@@ -3640,6 +3658,8 @@ def rotate_job(rest):
     what, arg = bits[0], bits[1:]
     if what in ("ssh", "seed"):
         action = "rotate" if what == "ssh" else "rotate-seed"
+        if what == "seed" and arg == ["again"]:     # those that kept their value: no new seed
+            return {"fields": {"action": action, "at": "again"}, "argv": ["seed", "--again"], "busy": "Rotating what is left…"}
         if arg[:1] == ["skip"] and len(arg) == 2:
             return {"fields": {"action": action, "host": arg[1]}, "argv": [what, "--waive", arg[1]],
                     "busy": "Skipping %s…" % arg[1]}
@@ -3729,7 +3749,13 @@ def rotate_keys(net, rot):
                                         "updated. Some apps restart for a moment.", "Rotate"],
         "It takes the new secrets at its next update.")]
         + ([row("Desktops", "Keys from before: %s" % facts.listed(rot["seed_desktops"], 36),
-                info="Each takes the new ones while it is on.")] if rot.get("seed_desktops") else []),
+                info="Each takes the new ones while it is on.")] if rot.get("seed_desktops") else [])
+        + ([row("Old secrets", facts.listed(rot["seed_left"], TEXT_LIMITS["sub"]), buttons=[button("Retry", "rotate:seed:again")],
+                info="They kept their value when the service secrets were rotated: an app did not answer, or its machine was off.")]
+           if rot.get("seed_left") else [])
+        + ([row("Not reached", facts.listed(rot["seed_off"], TEXT_LIMITS["sub"]),
+                info="Passwords from before. An app: switch it on, then press Retry here. A desktop: its person changes the LUKS password.")]
+           if rot.get("seed_off") else []),
         info="Inter-app passwords, Pi-hole and wg-easy admin passwords. Some apps restart. App admin and DB passwords unchanged."))
     rings = rot.get("rings") or []
     if rings:

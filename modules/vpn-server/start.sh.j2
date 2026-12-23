@@ -8,6 +8,12 @@
 {% if isolated_subnet %}{% set _ = all_groups.update({'isolated': {'subnet': isolated_subnet, 'reach': ['nodes'] + isolated_allow, 'peers': false}}) %}{% endif %}
 {% set host_ips = {} %}
 {% for ip, name in dns_records %}{% set _ = host_ips.update({name: ip, name.split('.')[0]: ip}) %}{% endfor %}
+{# the machines among them: kiwi-server gives an address's own machine first, then its pages #}
+{% set machine_ips = {} %}
+{% for ip, name in dns_records if ip not in machine_ips.values() %}{% set _ = machine_ips.update({name: ip}) %}{% endfor %}
+{# where VPN clients come in: wg0, and the link to the other master in use, which hands on whom only that one hears. What is
+   said of the one for this master's own ports is said of the other #}
+{% set vpn_in = ['wg0'] + (['wg-masters'] if other_master else []) %}
 # iptables-nft where the image has it: on an nf_tables host (Debian 13, Fedora) the
 # legacy xtables calls fail inside the container with "Permission denied" on every
 # table, the nft ones work — found on the first master (kiwi-server, problem 42)
@@ -61,7 +67,9 @@ if ! load_groups; then      # not as a whole: line by line, so one rule this ker
         case $rule in "-A KIWI_GROUPS_NAT "*) iptables -t nat $rule ;; "-A "*) iptables $rule ;; esac
     done < "$groups"
 fi
-iptables -A INPUT -i wg0 -j KIWI_GROUPS_IN
+{% for i in vpn_in %}
+iptables -A INPUT -i {{ i }} -j KIWI_GROUPS_IN
+{% endfor %}
 iptables -A FORWARD -j KIWI_GROUPS_FWD
 iptables -t nat -A POSTROUTING -j KIWI_GROUPS_NAT
 [ -e /run/kiwi-groups.pid ] && kill "$(cat /run/kiwi-groups.pid)" 2>/dev/null
@@ -77,18 +85,24 @@ echo $! > /run/kiwi-groups.pid
 # the nodes this master hands visitors on to ask its port 80 for the addresses the network's own
 # machines come from (fail2ban there never bans them): port 80 has nothing else but redirects
 {% for ip in ((exposed or {}).get('names') or {}).values() | unique %}
-iptables -A INPUT -i wg0 -s {{ ip }} -p tcp --dport 80 -j ACCEPT
+{% for i in vpn_in %}
+iptables -A INPUT -i {{ i }} -s {{ ip }} -p tcp --dport 80 -j ACCEPT
+{% endfor %}
 {% endfor %}
 # the admin pages for clients outside every group (the plain mesh, {{ wg_subnet }})
 {% if not admin_from_mesh %}
-iptables -A INPUT -i wg0 -p tcp --dport 51821 -j DROP
-iptables -A INPUT -i wg0 -p tcp --dport 80 -j DROP
-iptables -A INPUT -i wg0 -p tcp --dport 443 -j DROP
+{% for i in vpn_in %}
+iptables -A INPUT -i {{ i }} -p tcp --dport 51821 -j DROP
+iptables -A INPUT -i {{ i }} -p tcp --dport 80 -j DROP
+iptables -A INPUT -i {{ i }} -p tcp --dport 443 -j DROP
+{% endfor %}
 {% set dns_cfg = module_config.get('dns') or {} %}
 {% set pihole_port = (dns_cfg.get('web_port') or (8081 if (module_config.get('reverse-proxy') or {}).get('network_mode') == 'vpn-server' else 80)) | string %}
 {% if has_dns and dns_cfg.get('network_mode') == 'vpn-server' and pihole_port not in ['80', '443', '51821'] %}
 # Pi-hole's own page
-iptables -A INPUT -i wg0 -p tcp --dport {{ pihole_port }} -j DROP
+{% for i in vpn_in %}
+iptables -A INPUT -i {{ i }} -p tcp --dport {{ pihole_port }} -j DROP
+{% endfor %}
 {% endif %}
 {% endif %}
 
@@ -170,7 +184,9 @@ done
 # only and no master sends it on. Names and ping, nothing else of this master.
 {# (with a range for phones: the size of the VPN subnet, or the DNS gives a name both of its addresses here) #}
 ip addr add {{ names_ip }}/{{ (mesh_subnet | string).split('/')[1] if phones_subnet else '32' }} dev wg0 2>/dev/null || true
-for proto in udp tcp; do iptables -I INPUT 1 -i wg0 -d {{ names_ip }} -p $proto ! --dport 53 -j REJECT; done
+{% for i in vpn_in %}
+for proto in udp tcp; do iptables -I INPUT 1 -i {{ i }} -d {{ names_ip }} -p $proto ! --dport 53 -j REJECT; done
+{% endfor %}
 
 {% endif %}
 {% if unlock_relay or local_rings %}
@@ -298,11 +314,15 @@ iptables -I INPUT 3 -i wg-fed -p tcp --dport 53 -j ACCEPT
 # what the two masters tell each other (fed-link): on the link, and nobody else's
 iptables -I INPUT 4 -i wg-fed -p tcp --dport 51824 -j ACCEPT
 iptables -I INPUT 5 -i wg-fed -j DROP
-iptables -I INPUT 1 -i wg0 -p tcp --dport 51824 -j DROP
+{% for i in vpn_in %}
+iptables -I INPUT 1 -i {{ i }} -p tcp --dport 51824 -j DROP
+{% endfor %}
 {% if translated %}
 # the link's DNS (fed-dns) answers Pi-hole in this namespace, nobody on the VPN
-iptables -I INPUT 1 -i wg0 -p udp --dport 5353 -j DROP
-iptables -I INPUT 1 -i wg0 -p tcp --dport 5353 -j DROP
+{% for i in vpn_in %}
+iptables -I INPUT 1 -i {{ i }} -p udp --dport 5353 -j DROP
+iptables -I INPUT 1 -i {{ i }} -p tcp --dport 5353 -j DROP
+{% endfor %}
 {% endif %}
 {% for pname, p in federation.items() %}
 {% set ep = p.endpoint ~ ('' if ':' in (p.endpoint | string) else ':' ~ federation_port) %}
@@ -352,7 +372,8 @@ iptables -t nat -A POSTROUTING -s {{ p.mesh | shquote }} -o wg0 -j SNAT --to-sou
 {% for src in (p['from'] or [p.mesh]) %}
 {% for e in (p.share or []) %}
 {% set host, _, port = (e | string).partition(':') %}
-{% set ip = host_ips.get(host ~ '.' ~ domain) or host_ips.get(host) %}
+{# (cloud.papaya where the page has a name of its own: its machine's address, as in groups.rules) #}
+{% set ip = host_ips.get(host ~ '.' ~ domain) or host_ips.get(host) or (machine_ips.get(host.partition('.')[2] ~ '.' ~ domain) if '.' in host and not port else '') %}
 {% if not ip %}
 # share {{ e }}: no such name in this fleet, left out
 {% elif '.' in host %}
@@ -427,4 +448,77 @@ iptables -I FORWARD 1 -i wg0 -o eth0 ! -d {{ docker_subnet }} -j DROP
 {% endif %}
 {% endif %}
 {% endfor %}
+{% endif %}
+{% if other_master %}
+{% set boot = mesh_subnet | boot_range %}
+
+# The link to the other master in use, {{ other_master.name }} (kiwi-server docs/design/two-masters.md): masters.sh makes wg-masters and its
+# routes; what may pass is said here, before everything else, and holds whether the link is there or not. Past this chain the
+# groups' rules decide as they do for wg0, by the real sources, here and on the other master.
+# (nothing passes while the chain is filled: at a second start in the same container the link is there already)
+for way in -i -o; do iptables -I FORWARD 1 $way wg-masters -j DROP; done
+iptables -N KIWI_MASTERS 2>/dev/null || iptables -F KIWI_MASTERS
+# this master's own containers, which leave from its address: what they ask, and the answers
+iptables -A KIWI_MASTERS -i eth0 -o wg-masters -s {{ docker_subnet }} -d {{ mesh_subnet }} -m conntrack ! --ctstate DNAT -j ACCEPT
+iptables -A KIWI_MASTERS -i wg-masters -o eth0 -s {{ mesh_subnet }} -d {{ docker_subnet }} -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j ACCEPT
+# from the link to wg0, from wg0 into the link, and nothing else: no Internet, no linked network, no Tang relay, and never
+# from the link back into it (both masters may believe that the other one hears a machine)
+iptables -A KIWI_MASTERS -i wg-masters ! -o wg0 -j DROP
+iptables -A KIWI_MASTERS -o wg-masters ! -i wg0 -j DROP
+iptables -A KIWI_MASTERS ! -s {{ mesh_subnet }} -j DROP
+iptables -A KIWI_MASTERS ! -d {{ mesh_subnet }} -j DROP
+{% if boot %}
+iptables -A KIWI_MASTERS -d {{ boot }} -j DROP
+{% endif %}
+# the answer to what the other master itself asked: a machine's group need not reach that master for it (as INPUT has it there)
+iptables -A KIWI_MASTERS -o wg-masters -d {{ other_master.address }} -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j ACCEPT
+for way in "-o wg-masters" "-i wg-masters"; do
+    # shellcheck disable=SC2086 # (two words)
+    while iptables -D FORWARD $way -j KIWI_MASTERS 2>/dev/null; do :; done
+    # shellcheck disable=SC2086
+    iptables -I FORWARD 1 $way -j KIWI_MASTERS
+done
+for way in -i -o; do iptables -D FORWARD $way wg-masters -j DROP; done
+iptables -t nat -A POSTROUTING -s {{ docker_subnet }} -o wg-masters -j MASQUERADE
+# The container's reverse-path check is a loose one with the link (docker-compose.yml): a machine comes in on wg0 or over the link.
+# WireGuard itself ties each source to its peer on both; on the stack network nothing has an address of the VPN
+{% for net in [mesh_subnet, phones_subnet] if net %}
+iptables -t mangle -A PREROUTING -i eth0 -s {{ net }} -j DROP
+{% endfor %}
+# whom this master hears (51825): for the other master, over the link
+iptables -I INPUT 1 -p tcp --dport 51825 -j DROP
+iptables -I INPUT 1 -i wg-masters -s {{ other_master.address }} -d {{ server_ip }} -p tcp --dport 51825 -j ACCEPT
+# The answer goes back the way the question came: over the link when the question came over it, and on wg0 when it came
+# there, also while the one who asks is reached over the link otherwise (a phone that uses both masters in turn). Each
+# question of the VPN marks its connection anew, so a connection follows its peer from one master to the other.
+#
+# All marks in this container, of packets and connections (a new one needs bits of its own):
+#   65 (0x41)               by the real interface and not through the exit: table novpn. The VPN server's ports, the Tang relay
+#   301, 302 ...            a linked network that is seen here under another range: the table of that number
+#   0xc10000 in 0xff0000    a question that came over the link to the other master: table 203
+#   0xc20000 in 0xff0000    a question of the VPN that came on wg0: table 204
+# The first two are set and compared as a whole number, and never on a connection within the VPN subnet; the last two only there.
+# (Table 202, a linked network as the exit, has no mark. gluetun's own marks are in its own container.)
+link_mark=0xc10000/0xff0000 wg0_mark=0xc20000/0xff0000
+iptables -t mangle -A PREROUTING -i wg-masters -m conntrack --ctdir ORIGINAL -j CONNMARK --set-xmark $link_mark
+{% for net in [mesh_subnet, phones_subnet] if net %}
+iptables -t mangle -A PREROUTING -i wg0 -d {{ net }} -m conntrack --ctdir ORIGINAL -j CONNMARK --set-xmark $wg0_mark
+{% endfor %}
+for hook in PREROUTING OUTPUT; do
+    iptables -t mangle -A $hook -m conntrack --ctdir REPLY -m connmark --mark $link_mark -j MARK --set-xmark $link_mark
+    iptables -t mangle -A $hook -m conntrack --ctdir REPLY -m connmark --mark $wg0_mark -j MARK --set-xmark $wg0_mark
+done
+# what masters.sh asks the other master goes over the link, also before anything else does
+iptables -t mangle -A OUTPUT -d {{ other_master.address }} -p tcp --dport 51825 -j MARK --set-xmark $link_mark
+while ip rule del pref 80 2>/dev/null; do :; done
+while ip rule del pref 81 2>/dev/null; do :; done
+ip rule add pref 80 fwmark $link_mark table 203
+ip rule add pref 81 fwmark $wg0_mark table 204
+ip route replace {{ mesh_subnet }} dev wg0 table 204
+# (no link where this kernel refused its chain: the VPN goes on without)
+if iptables -C KIWI_MASTERS -o wg-masters ! -i wg0 -j DROP 2>/dev/null && iptables -C FORWARD -o wg-masters -j KIWI_MASTERS && iptables -C FORWARD -i wg-masters -j KIWI_MASTERS; then
+    ( until bash /etc/wireguard/masters.sh; do sleep 5; done ) > /proc/1/fd/1 2>&1 &
+else
+    echo "vpn-server: no link to {{ other_master.name }}: its firewall rules did not load"
+fi
 {% endif %}

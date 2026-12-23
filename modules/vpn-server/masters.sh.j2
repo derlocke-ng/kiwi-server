@@ -1,0 +1,215 @@
+#!/bin/bash
+# The link between the two masters in use (kiwi-server docs/design/two-masters.md): wg-masters, an interface of its own beside
+# wg0, with one peer: the other master. Started by start.sh whenever wg0 comes up; it ends when a newer start took over.
+#
+# Over it goes the other master's own address, and each machine or device that this master does not hear while the other one
+# does. Every two seconds each master asks the other over the link whom it hears. What may pass is start.sh's (KIWI_MASTERS)
+# and the groups' rules, on both masters: the sources stay the real ones.
+#
+# - The key is the VPN server's own, read from wg0 and written nowhere. While the other master's key is rotated it is known by
+#   both (masters.conf: key, next), and the one that shook hands last has the VPN subnet.
+# - Without the link (the port is closed, the other master is away) no route is here: everything is as with wg0 alone.
+set -u
+me={{ server_ip }} subnet={{ mesh_subnet }} bits={{ (mesh_subnet | string).split('/')[1] if phones_subnet else '32' }}
+port={{ masters_port | int }} mtu={{ wg_mtu | int }} mark={{ '65' if has_vpn_client else '' }}
+{% raw %}
+conf=/etc/wireguard/masters.conf
+link=wg-masters table=203 list=51825         # (the table and its mark: start.sh)
+run=/dev/shm/kiwi-masters           # (in memory only: it is written every two seconds)
+EVERY=${KIWI_MASTERS_EVERY:-2}
+SESSION=185     # seconds after a handshake in which a peer's session holds (WireGuard gives it up after 180)
+FAST=2          # heard within so many seconds at every look: a machine whose mesh app sends every second
+LOST=6          # ... and lost here after so many
+SLOW=30         # a peer that sends its keepalive only (every 25 s) was heard within this
+GONE=60         # ... and is lost here after this
+ROW=3           # looks in a row that count
+umask 077
+mkdir -p "$run"
+old=''; read -r old _ 2>/dev/null < "$run/loop"
+mine="$$ $(cat /proc/uptime)"; echo "$mine" > "$run/loop"
+# The run before this one ends first (it looks every two seconds); then its interface goes, and with it every route it made: a
+# run that was killed left them, and this one does not know them
+for _ in 1 2 3 4 5 6 7 8; do if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then sleep 1; else break; fi; done
+ip link delete "$link" 2>/dev/null
+read -r old 2>/dev/null < "$run/nc" && grep -qa busybox "/proc/$old/cmdline" 2>/dev/null && kill "$old" 2>/dev/null
+say() { echo "vpn-server: $*"; }
+# for kiwi-server (a master's row says when the link is down): "up|down SINCE PORT NAME", written only when it changes
+state=/etc/wireguard/masters.state
+note() { { echo "$1 $EPOCHSECONDS $port $name" > "$state.new" && chmod 0644 "$state.new" && mv -f "$state.new" "$state"; } 2>/dev/null; }
+now() { local u; read -r u _ < /proc/uptime; echo "${u%.*}"; }
+key_re='^[A-Za-z0-9+/]{43}=$'; ip_re='^[0-9]{1,3}(\.[0-9]{1,3}){3}$'
+
+# ---- whom wg0 hears ------------------------------------------------------------------------------------------------------
+declare -A rx=() came=() shake=() shook=()      # by key: the bytes it had sent, when they last grew; its last handshake, and when that changed
+declare -A here=()                              # by address: seconds since its peer sent something; nothing: not heard
+declare -A via=()                               # by address: it goes over the link
+declare -A ours=()                              # the addresses of wg0's peers: nothing else ever goes over the link
+hear() {
+    local t=$1 wall=$EPOCHSECONDS key a b addr
+    local -A got=()
+    here=(); ours=()
+    while read -r key a _; do
+        [ -n "$a" ] || continue
+        # (the first look at a peer: what it sent before is as old as its handshake)
+        if [ -z "${rx[$key]:-}" ]; then rx[$key]=$a; came[$key]=''; elif [ "$a" != "${rx[$key]}" ]; then rx[$key]=$a; came[$key]=$t; fi
+    done < <(wg show wg0 transfer 2>/dev/null)
+    while read -r key a; do
+        [ -n "$a" ] || continue
+        got[$key]=1
+        if [ -z "${shake[$key]:-}" ]; then
+            shake[$key]=$a; shook[$key]=''
+            if [ "$a" != 0 ] && (( wall >= a && wall - a < SESSION )); then shook[$key]=$(( t - (wall - a) )); came[$key]=${came[$key]:-${shook[$key]}}; fi
+        elif [ "$a" != "${shake[$key]}" ]; then shake[$key]=$a; shook[$key]=$t; fi
+    done < <(wg show wg0 latest-handshakes 2>/dev/null)
+    while read -r key b; do
+        for a in $b; do
+            [ "${a#*/}" = 32 ] && [[ ${a%/*} =~ $ip_re ]] || continue
+            addr=${a%/*}; ours[$addr]=1
+            [ -n "${shook[$key]:-}" ] && [ -n "${came[$key]:-}" ] && (( t - ${shook[$key]} < SESSION )) || continue
+            here[$addr]=$(( t - ${came[$key]} ))
+        done
+    done < <(wg show wg0 allowed-ips 2>/dev/null)
+    for key in "${!shake[@]}"; do if [ -z "${got[$key]:-}" ]; then unset "rx[$key]" "came[$key]" "shake[$key]" "shook[$key]"; fi; done
+}
+tell() {        # for the other master: a number that grows with every look, whom this one hears, and the end. Not whom it reaches
+    # over the link: so never do both send one address to each other
+    {
+        echo "at $1"
+        for a in "${!here[@]}"; do if (( ${here[$a]} <= SLOW )) && [ -z "${via[$a]:-}" ]; then echo "$a ${here[$a]}"; fi; done
+        echo end
+    } > "$run/heard.new" && mv -f "$run/heard.new" "$run/heard"
+}
+serving='' served=0
+serve() {       # the list, on this master's VPN address; start.sh lets only the other master in there, over the link
+    if [ -n "$serving" ] && kill -0 "$serving" 2>/dev/null; then return 0; fi
+    served=$(( served + 1 ))
+    if [ "$served" = 5 ]; then say "busybox's nc does not serve $me:$list in this image: the other master cannot ask whom this one hears"; fi
+    busybox nc -lk -p "$list" -s "$me" -e cat "$run/heard" < /dev/null >/dev/null 2>&1 &
+    serving=$!; echo "$serving" > "$run/nc"
+}
+
+# ---- the link ------------------------------------------------------------------------------------------------------------
+name='' other='' endpoint='' key='' next='' psk='' had='' private=''
+read_conf() {
+    local k v
+    name='' other='' endpoint='' key='' next='' psk=''
+    while read -r k v _; do
+        case $k in name) name=$v ;; address) other=$v ;; endpoint) endpoint=$v ;; key) key=$v ;; next) next=$v ;; psk) psk=$v ;; esac
+    done < "$conf"
+    [[ $other =~ $ip_re && $key =~ $key_re && $psk =~ $key_re && $endpoint == *:* && ( -z $next || $next =~ $key_re ) ]] && [ "$other" != "$me" ]
+}
+dial() {        # where the other master is now: a name is looked up again (in the background: a lookup may take its time)
+    local k
+    for k in $key $next; do WG_ENDPOINT_RESOLUTION_RETRIES=0 timeout 10 wg set "$link" peer "$k" endpoint "$endpoint" 2>/dev/null; done
+}
+down() {        # no link: no interface, and with it no route
+    if ip link show "$link" >/dev/null 2>&1; then ip link delete "$link"; say "the link to the other master is taken down${1:+: $1}"; fi
+    had=''; up=0; missed=0; via=(); rm -f "$state"
+}
+set_up() {      # the interface as masters.conf and wg0's key say. 1: it could not be made
+    local sum k p was=''
+    p=$(wg show wg0 private-key 2>/dev/null); [[ $p =~ $key_re ]] || return 1
+    sum=$(sha256sum < "$conf" 2>/dev/null) || sum=''
+    if [ "$sum" = "$had" ] && [ "$p" = "$private" ] && ip link show "$link" >/dev/null 2>&1; then return 0; fi
+    if ! read_conf; then down "masters.conf does not name one"; had=$sum; return 1; fi
+    if ! ip link show "$link" >/dev/null 2>&1; then
+        ip link add "$link" type wireguard || return 1
+        # with the VPN subnet's size where this master has a range for phones, as on wg-fed; the subnet itself is wg0's
+        ip addr add "$me/$bits" dev "$link" noprefixroute && ip link set "$link" mtu "$mtu" up || { ip link delete "$link"; return 1; }
+        was=new
+    fi
+    # shellcheck disable=SC2086 # (a mark or none)
+    wg set "$link" private-key <(printf '%s\n' "$p") listen-port "$port" ${mark:+fwmark $mark} || return 1
+    for k in $(wg show "$link" peers); do case " $key $next " in *" $k "*) ;; *) wg set "$link" peer "$k" remove ;; esac; done
+    for k in $key $next; do wg set "$link" peer "$k" preshared-key <(printf '%s\n' "$psk") persistent-keepalive 25 || return 1; done
+    holder=''; private=$p; had=$sum
+    holds
+    dial &
+    ip route replace "$other/32" dev "$link" src "$me" table "$table"
+    if [ -n "$was" ]; then say "the link to $name ($endpoint) is set up"; note down; fi
+}
+holder=''
+holds() {       # what may come over the link and go into it belongs to the key of the other master that shook hands last: its own
+    # address and those of this master's own peers. Nothing else of the VPN: one that is cut off here does not come in by the
+    # other master, which may not know it yet, nor does an address that only the other one has given away
+    local k at best='' most=-1 may="$other/32"
+    while read -r k at; do
+        case " $key $next " in *" $k "*) if (( at > most )) || { (( at == most )) && [ "$k" = "$key" ]; }; then best=$k; most=$at; fi ;; esac
+    done < <(wg show "$link" latest-handshakes 2>/dev/null)
+    while read -r k; do [ -z "$k" ] || [ "$k" = "$other" ] || may+=",$k/32"; done < <(printf '%s\n' "${!ours[@]}" | sort)
+    if [ -z "$best" ] || [ "$best $may" = "$holder" ]; then return 0; fi
+    for k in $key $next; do [ "$k" = "$best" ] || wg set "$link" peer "$k" allowed-ips ""; done
+    wg set "$link" peer "$best" allowed-ips "$may" && holder="$best $may"
+}
+
+# ---- whom the other master hears -----------------------------------------------------------------------------------------
+declare -A told=() fast=() theirs=()     # by address: seconds there; goes over the link; looks in a row
+up=0 missed=0 stamp=''
+ask() {         # 0: the other master said its whole list, and it is another one than before
+    local a s first='' last=''
+    told=()
+    timeout 2 bash -c 'exec 3<>"/dev/tcp/$1/$2" && head -c 262144 <&3' _ "$other" "$list" > "$run/told" 2>/dev/null
+    while read -r a s; do
+        last=$a
+        if [ "$a" = at ]; then first=$s; continue; fi
+        # only a peer of this master's own wg0: the other one cannot name a master, a range or an address nobody has
+        [[ $a =~ $ip_re && $s =~ ^[0-9]{1,3}$ ]] && [ -n "${ours[$a]:-}" ] && [ "$a" != "$other" ] && [ "$a" != "$me" ] || continue
+        told[$a]=$s
+    done < "$run/told"
+    [ "$last" = end ] && [ -n "$first" ] && [ "$first" != "$stamp" ] || { told=(); return 1; }
+    stamp=$first
+}
+routes_on() {   # the other master's own address, and the way back of what came over the link
+    ip route replace "$other/32" dev "$link" src "$me"
+    ip route replace "$subnet" dev "$link" src "$me" table "$table"
+}
+routes_off() {
+    ip route del "$other/32" dev "$link" 2>/dev/null
+    ip route del "$subnet" dev "$link" table "$table" 2>/dev/null
+    local a; for a in "${!via[@]}"; do ip route del "$a/32" dev "$link" 2>/dev/null; done
+    via=(); fast=(); theirs=()
+}
+decide() {
+    local a h t
+    for a in "${!via[@]}"; do if [ -z "${ours[$a]:-}" ]; then ip route del "$a/32" dev "$link" 2>/dev/null; unset "via[$a]"; fi; done
+    for a in "${!ours[@]}"; do
+        h=${here[$a]:-99999}; t=${told[$a]:-99999}
+        if (( h <= FAST )); then fast[$a]=$(( ${fast[$a]:-0} + 1 )); else fast[$a]=0; fi
+        if (( t <= FAST )); then theirs[$a]=$(( ${theirs[$a]:-0} + 1 )); else theirs[$a]=0; fi
+        if [ -n "${via[$a]:-}" ]; then
+            if (( t > SLOW )) || (( ${fast[$a]} >= ROW )) || (( h <= FAST && t >= LOST )); then
+                ip route del "$a/32" dev "$link" 2>/dev/null; unset "via[$a]"
+                if (( h <= SLOW )); then say "$a is heard here again"; else say "$a is not heard by $name any more either"; fi
+            fi
+        elif { (( h > GONE )) && (( t <= SLOW )); } || { (( h >= LOST )) && (( ${theirs[$a]} >= ROW )); }; then
+            if ip route replace "$a/32" dev "$link" src "$me"; then via[$a]=1; say "$a is not heard here: it goes through $name"; fi
+        fi
+    done
+}
+
+tick=0
+while [ "$(cat "$run/loop" 2>/dev/null)" = "$mine" ]; do
+    sleep "$EVERY" & rest=$!        # (a look takes this long, also while the other master does not answer)
+    t=$(now)
+    hear "$t"; tell "$tick"; serve
+    if [ ! -s "$conf" ]; then down "there is no other master in use"
+    elif set_up; then
+        holds
+        if ask; then
+            missed=0
+            if [ "$up" = 0 ]; then up=1; routes_on; note up; say "$name answers over the link"; fi
+            decide
+        else
+            missed=$(( missed + 1 ))
+            if [ "$up" = 1 ] && [ "$missed" -ge 2 ]; then up=0; routes_off; note down; say "$name does not answer over the link: nothing goes through it"; fi
+            # (a name's new address; and the port has to be open at one of the two at least)
+            if [ "$up" = 0 ] && (( missed % 15 == 0 )); then dial & fi
+            if [ "$up" = 0 ] && [ "$missed" = 30 ]; then say "no link to $name yet: UDP $port has to be open at one of the two masters"; fi
+        fi
+    fi
+    tick=$(( tick + 1 ))
+    wait "$rest"
+done
+[ -z "$serving" ] || kill "$serving" 2>/dev/null
+exit 0          # (a newer start took over; ended in any other way, start.sh starts it again)
+{% endraw %}

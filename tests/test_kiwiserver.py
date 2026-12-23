@@ -6896,6 +6896,34 @@ class TestAccess(Base):
         self.assertIn("HUB_ICE=turn:turn.example.net:3478", compose)
         self.assertNotIn("vpn.example.org", compose)
 
+    def test_a_phones_one_time_key_reaches_the_control_page(self):
+        """23 Dec 2026, the emulated phone: the page is control.home on whatever machine, the group was given control.papaya,
+        no record says that, and the master left the rule out: no QR code joined from outside. The whole way, as
+        Control.join_group makes the group: the master lets it to the page's machine for the web only, the machine
+        shows it the control page and refuses it every other name."""
+        f = self.fleet({"defaults": self.base_defaults(domain="home"), "hosts": {
+            "gate": {"role": "master", "target": "debian", "master": self.master(**{"vpn-server": {
+                "wg_host": "vpn.example.org", "wg_password": "w"}})},
+            "papaya": {"role": "node", "node": self.node_cloud(modules=["vpn-client", "reverse-proxy", "cloud", "control"])}}})
+        rc, out, err = TestManage.run_cli(self, "access", f.path, accessmod.JOIN_GROUP, "--new", "control.papaya",
+                                          "--peers", "no", "--internet", "no", "--admin", "no")
+        self.assertEqual(rc, 0, err)
+        fleet, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))
+        r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out"), None, ms)
+        records = r.dns_records()
+        self.assertIn(("10.8.0.25", "control.home"), records)
+        self.assertNotIn("control.papaya.home", [n for _a, n in records])
+        subnet = fleet.hosts["gate"].module_settings["vpn-server"]["groups"][accessmod.JOIN_GROUP]["subnet"]
+        start = vpn_rules(r.bundle(fleet.hosts["gate"], r.prepare(fleet.hosts["gate"])).files)
+        self.assertIn("-s %s -d 10.8.0.25 -p tcp --dport 443 -j ACCEPT" % subnet, start)
+        self.assertNotIn("-s %s -d 10.8.0.25 -j ACCEPT" % subnet, start)
+        self.assertNotIn("reach control.papaya: no such name", start)
+        node = fleet.hosts["papaya"]
+        r.prepare(node)
+        rules = node.module_settings["reverse-proxy"]["access"]
+        self.assertNotIn(subnet, rules["names"]["control.home"])
+        self.assertIn(subnet, rules["others"])
+
     def test_every_app_is_the_pages_without_the_admin_pages_and_without_ssh(self):
         f = self.fleet({"defaults": self.base_defaults(domain="home"), "hosts": {
             "gate": {"role": "master", "target": "debian", "master": self.master(**{"vpn-server": {

@@ -208,7 +208,10 @@ iptables -A KIWI_FED -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 iptables -I INPUT 1 -i wg-fed -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 iptables -I INPUT 2 -i wg-fed -p udp --dport 53 -j ACCEPT
 iptables -I INPUT 3 -i wg-fed -p tcp --dport 53 -j ACCEPT
-iptables -I INPUT 4 -i wg-fed -j DROP
+# what the two masters tell each other (fed-link): on the link, and nobody else's
+iptables -I INPUT 4 -i wg-fed -p tcp --dport 51824 -j ACCEPT
+iptables -I INPUT 5 -i wg-fed -j DROP
+iptables -I INPUT 1 -i wg0 -p tcp --dport 51824 -j DROP
 {% if translated %}
 # the link's DNS (fed-dns) answers Pi-hole in this namespace, nobody on the VPN
 iptables -I INPUT 1 -i wg0 -p udp --dport 5353 -j DROP

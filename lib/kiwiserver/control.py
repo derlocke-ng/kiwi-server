@@ -4479,8 +4479,11 @@ class Control:
             return
         try:
             state = fleetstate.read(self.fleet_dir)
-            page = names.host_in(machineagent.url(config.Fleet.load(self.fleet_path), self._modules()))
+            fleet, ms = config.Fleet.load(self.fleet_path), self._modules()
+            page = names.host_in(machineagent.url(fleet, ms))
             if at not in [page, names.host_in(state.get("control_url"))] + list(state.get("control_names") or []):
+                return
+            if at != page and names.taken(fleet, ms, at):       # (given to a machine or an app since: no report takes it back)
                 return
             before = (state.get("desktop_at") or {}).get(name)
             if before != at:
@@ -8421,7 +8424,7 @@ class Control:
         """A machine says it runs the pieces made for it, its whole role among them: it has what an apply of
         that role script would have given it, and the network remembers so (when, and the script's
         fingerprints: `list` no longer counts it as changed, and a later apply knows what it has)."""
-        from . import config, fleetstate, machineagent, pieces
+        from . import config, fleetstate, machineagent, names, pieces
         runs = (engine or {}).get("runs")
         if not runs or (engine.get("agent") or 0) < pieces.WHOLE_AGENT or self._noted.get(name) == tuple(runs):
             return
@@ -8440,8 +8443,8 @@ class Control:
             pass                    # (it cannot be read just now: the next apply notes it)
 
         def note(state):
-            if url:
-                state["control_url"] = url
+            if url:             # with the name before among the former ones, or the next pieces leave it out and its desktops stay behind
+                names.applied(state, fleet, names.host_in(url))
             if (state.get("rendered") or {}).get(name) == sums["print"] and name in (state.get("applied") or {}) \
                     and (state.get("rendered_data") or {}).get(name) == (sums.get("data") or None):
                 return

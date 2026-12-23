@@ -33,7 +33,7 @@ SCREEN = """{% extends "base.html" %}{% block title %}Spare control node · Kiwi
 {% if s.url %}<p class="muted">The control page: <a href="{{ s.url }}">{{ s.url }}</a></p>{% endif %}
 {% if s.ready and not s.taking %}<form method="post" action="/take" class="card"><h2>Take over</h2>
 <p>This machine becomes the control node. If {{ s.control }} answers, it hands over its newest data first and becomes the spare.</p>
-<input type="hidden" name="csrf" value="{{ csrf }}"><label for="pw">Control page's password</label><input id="pw" type="password" name="password" autocomplete="current-password" required>
+<input type="hidden" name="csrf" value="{{ csrf }}"><label for="pw">Network password</label><input id="pw" type="password" name="password" autocomplete="current-password" required>
 {% if s.busy %}<label><input type="checkbox" name="anyway" value="1"> Take over without its newest changes</label>{% endif %}
 <p><button class="primary">Take over</button></p></form>{% endif %}{% endblock %}"""
 

@@ -625,7 +625,7 @@ Where its SSH has another port: 203.0.113.40:2222.</p>
 <input id="f-at" name="machine" value="{{ back_machine }}" autocapitalize="off" spellcheck="false" required>
 <label for="f-key">Recovery key</label><p class="muted" style="margin:0 0 4px">It starts with AGE-SECRET-KEY-.</p>
 <input id="f-key" name="recovery" autocomplete="off" required>
-<label for="f-pw">Control page password</label><p class="muted" style="margin:0 0 4px">The one the control page had last. It stays the password.</p>
+<label for="f-pw">Network password</label><p class="muted" style="margin:0 0 4px">As it was last. It stays the same.</p>
 <input id="f-pw" type="password" name="password" autocomplete="current-password" required>
 <label for="f-code">Setup code</label>{{ info("Shown where the control page was started: its terminal, or the log of kn-control.") }}
 <input id="f-code" name="code" value="{{ back_code }}" required>
@@ -633,7 +633,7 @@ Where its SSH has another port: 203.0.113.40:2222.</p>
 <div class="actions"><button class="primary">Restore network</button></div></form>
 <details{% if back_error and back_file %} open{% endif %}><summary>From a file…</summary>
 <p>Without that password, or when none of its machines can be reached. You need two things: a <strong>network backup</strong>
-(a file named <code>fleet-….tar</code>, from <em>Download network backup</em> on the Backups page, or kept on one of your machines) and
+(a file named <code>fleet-….tar</code>, from <em>Backup to file</em> on the Backups page, or kept on one of your machines) and
 its <strong>recovery key</strong>, the one you wrote down when the network was made.</p>
 <p class="muted">An older <code>fleet-….tar.enc</code> opens with its <strong>backup passphrase</strong> instead.
 This machine then makes a new recovery key.</p>
@@ -658,8 +658,8 @@ This machine then makes a new recovery key.</p>
 </script>
 <label for="b-code">Setup code</label>{{ info("Shown where the control page was started: its terminal, or the log of kn-control.") }}
 <input id="b-code" name="code" value="{{ back_code }}" required>
-<label for="b-pw">New control page password</label><p class="muted" style="margin:0 0 4px">12 characters at least.
-The password of the page you had before stops working.</p>
+<label for="b-pw">New network password</label><p class="muted" style="margin:0 0 4px">12 characters at least.
+The network password from before stops working.</p>
 <input id="b-pw" type="password" name="password" autocomplete="new-password" required>
 <label for="b-pw2">The password again</label><input id="b-pw2" type="password" name="again" autocomplete="new-password" required>
 <label style="display:flex;gap:8px;align-items:flex-start;font-weight:400"><input type="checkbox" name="unsigned" value="1" style="width:auto;margin-top:3px">
@@ -696,7 +696,7 @@ The password of the page you had before stops working.</p>
 {% if step.id == "keys" %}
 <label for="code">Setup code</label>{{ info("Shown where the control page was started: its terminal, or the log of kn-control.") }}
 <input id="code" name="code" value="{{ values.get('code', '') }}">{% if errors.get("code") %}<p class="bad">{{ errors.code }}</p>{% endif %}
-<label for="pw">Control page password</label><p class="muted" style="margin:0 0 4px">12 characters at least. It opens
+<label for="pw">Network password</label><p class="muted" style="margin:0 0 4px">12 characters at least. It opens
 the secret store after every reboot of this machine.</p>
 <input id="pw" type="password" name="password" autocomplete="new-password">
 {% if errors.get("password") %}<p class="bad">{{ errors.password }}</p>{% endif %}
@@ -802,12 +802,17 @@ the secret store after every reboot of this machine.</p>
 })();
 </script>{% endblock %}""",
     "recovery.html": """{% extends "base.html" %}{% set bar = {"title": "Your network is restored" if restored else "Your network is made"} %}{% block main %}
+{% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 <div class="card"><p><strong>{{ "New r" if restored else "R" }}ecovery key. Write it down now</strong>, on paper or in a password manager.
-It is shown once. If you forget the control page password, it is the only way back into the secret store.</p>
+It is shown once. If you forget the network password, it is the only way back into the secret store.</p>
+<p>Keep it outside the machines it opens: a password manager that runs on one of them is lost with it.</p>
 {% if restored %}<p>The network backup had no secret store: this machine made one. From now on this key opens your network
 backups, not the backup passphrase.</p>{% endif %}
 <pre style="font-size:1.05rem">{{ recovery }}</pre>
-<div class="actions"><a class="btn primary" href="/">I have written it down</a></div></div>
+{% if csrf %}<form method="post" action="/recovery-kept" autocomplete="off"><input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="restored" value="{{ 1 if restored }}"><input type="hidden" name="alone" value="{{ 1 if alone }}">
+<label for="rk-typed">Its last 8 characters</label><input id="rk-typed" name="typed" required minlength="8" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false">
+<div class="actions"><button class="primary">Continue</button></div></form>{% else %}<div class="actions"><a class="btn primary" href="/">Continue</a></div>{% endif %}</div>
 {% if restored %}<p class="muted">Next, on the page that follows: are these your machines?</p>{% else %}
 <p class="muted">Next, on the page that follows: the machines, one after the other{% if not alone %}. The master first, then the
 nodes, then your phone{% endif %}.</p>{% endif %}{% endblock %}""",
@@ -948,126 +953,6 @@ moment. Do it now and then, and after changing Network settings.</span></p>
 <input type="hidden" name="action" value="update"><button class="primary">Update network</button></form></div>{% endif %}
 
 <p class="muted"><a href="/settings">Network settings</a>: time zone, OS updates and what else the machines share.</p>
-{% endblock %}""",
-    "add.html": """{% extends "base.html" %}{% set bar = {"title": "Add machine", "back": "/machines", "to": "Machines"} %}{% block main %}
-{% macro picker() %}<label>Apps</label><p class="muted small" style="margin:0 0 6px">Preset
-<select name="preset" class="startfrom" style="width:auto;display:inline-block;padding:3px 8px">{% for k, title, ms in starts %}
-<option value="{{ k }}" data-mods="{{ ms|join(" ") }}"{% if k == "cloud" %} selected{% endif %}>{{ title }}</option>{% endfor %}</select>,
-then tick more.</p><input type="hidden" name="parts_shown" value="1">
-<div class="partpick">{% for g, xs in part_groups %}<fieldset><legend>{{ g }}</legend>{% for x in xs %}<label title="{{ x.title }}{% if x.text %}: {{ x.text }}{% endif %}"><input
-type="checkbox" name="modules" value="{{ x.name }}"><span class="part">{{ x.name }}</span></label>{% endfor %}</fieldset>{% endfor %}</div>{% endmacro %}
-
-<ol class="steps">{% for key, words in ask.items() %}<li class="{{ "on" if (key == "kind" and not kind) or (key == "way" and kind and not w) or (key == "what" and w) else "" }}">{{ words }}</li>{% endfor %}</ol>
-{% if not kind %}<div class="tiles">{% for k, title, text in kinds %}<a class="tile" href="/machines/add?kind={{ k }}"><b>{{ title }}</b><span>{{ text }}</span></a>{% endfor %}</div>
-{% elif not w %}<p class="muted"><a href="/machines/add">{{ kind_title }}</a></p>
-<div class="tiles">{% for x in ways %}<a class="tile" href="/machines/add?kind={{ kind }}&amp;way={{ x.key }}"><b>{{ x.title }}</b><span>{{ x.text }}</span>
-</a>{% endfor %}</div>
-{% else %}<p class="muted"><a href="/machines/add">{{ kind_title }}</a> · <a href="/machines/add?kind={{ kind }}">{{ w.title }}</a></p>
-{% if w.form == "stick" %}<form method="post" action="/machines/take-in" class="card">{{ tok }}
-<label for="t_address">IP address</label><input id="t_address" name="address" placeholder="192.168.1.40" required>
-<label for="t_code">Setup code</label><input id="t_code" name="code" placeholder="abcd-1234" autocomplete="off" required>
-{{ picker() }}
-<label for="t_name">Name{{ info("Empty: it is named after a fruit.") }}</label><input id="t_name" name="name">
-{% if not router %}<label for="t_gateway">Default gateway{{ info("Your router's address: no machine of this network reports it yet, and this one keeps the IP address it has. Like 192.168.1.1.") }}</label><input id="t_gateway" name="gateway" placeholder="192.168.1.1">{% endif %}
-<div class="actions"><button class="primary">Adopt</button></div></form>
-{% elif w.form == "debian" %}<form method="post" action="/machines/adopt" class="card">{{ tok }}<input type="hidden" name="kind" value="{{ kind }}">
-<label for="d_address">IP address{{ info("It keeps it as its static IP address.") }}</label><input id="d_address" name="address" placeholder="192.168.1.40" value="{{ given.address }}" required>
-<label for="d_login">User name</label><input id="d_login" name="login" value="root" autocomplete="off" required>
-<label for="d_password">Password{{ info("Used once to put the network's SSH key on it (and for sudo), kept nowhere.") }}</label><input id="d_password" name="password" type="password" autocomplete="new-password" required>
-{{ picker() }}
-<label for="d_name">Name{{ info("Empty: it is named after a fruit.") }}</label><input id="d_name" name="name" value="{{ given.name }}">
-<label for="d_gateway">Default gateway{{ info("The router of the LAN it is in now" ~ (" (filled in: your network's; change it for a machine elsewhere)" if router and router != "?" else "") ~ ".") }}</label>
-<input id="d_gateway" name="gateway" placeholder="192.168.1.1" value="{{ router if router and router != "?" else "" }}">
-<label class="check"><input type="checkbox" name="plain" value="1"><span>Disk not encrypted{{ info("Tick to accept it: its passwords and keys then rest on a disk that whoever takes it can read. Without the tick, a machine whose disk is not encrypted gets none of them and is not adopted.") }}</span></label>
-<div class="actions"><button class="primary">Adopt</button></div></form>
-{% elif w.form == "media" %}<form method="post" action="/machines/add" class="card">{{ tok }}<input type="hidden" name="then" value="{{ w.key }}">
-{{ picker() }}
-<label for="address">Static IP address{{ info("An address in your LAN that nothing else uses, like 192.168.1.30. Empty: DHCP (your router gives it one).") }}</label><input id="address" name="address" placeholder="192.168.1.30">
-{% if not router %}<label for="gateway">Default gateway{{ info("Needed with a static IP address: no machine of this network reports your router's address yet. Like 192.168.1.1.") }}</label><input id="gateway" name="gateway" placeholder="192.168.1.1">{% endif %}
-<label for="mname">Name{{ info("Empty: it is named after a fruit.") }}</label><input id="mname" name="name">
-{% if w.key != "debian" %}<details><summary>More settings</summary>{% endif %}
-{% if w.key == "debian" %}<input type="hidden" name="target" value="debian">{% else %}<label for="target">Operating system</label><select id="target" name="target"><option value="ucore">uCore (updates itself, rolls back)</option>
-<option value="debian">Debian 13</option></select></details>{% endif %}
-<div class="actions"><button class="primary">Add machine</button></div></form>
-{% elif w.form == "master" %}<form method="post" action="/machines/add-master" class="card">{{ tok }}<input type="hidden" name="way" value="{{ w.key }}">
-{% if w.key == "netcup" %}{% for p, pname in hosters.items() %}<div class="lookup-m" data-provider="{{ p }}" data-name="{{ pname }}">
-<label>A server at {{ pname }}</label><p class="muted" style="margin:0 0 4px">Pick it after logging in. It is erased.</p>
-<input type="hidden" name="hoster" value=""><input type="hidden" name="provider_server" value="">
-<div class="actions"><button type="button" class="hoster-go">{{ pname }} login</button></div>
-<select class="hoster-list" style="display:none" aria-label="Your server at {{ pname }}"></select>
-<p class="hoster-say muted" aria-live="polite"></p></div>{% endfor %}{% endif %}
-<label for="maddr">Public IP address{{ info("The IPv4 address your hosting provider shows, like 203.0.113.7, or a dynamic DNS name for a master on site. Picked above: filled in.") }}</label><input id="maddr" name="address">
-<details><summary>More settings</summary><label for="mmname">Name{{ info("Empty: it is named after a fruit dish.") }}</label><input id="mmname" name="name"></details>
-<div class="actions"><button class="primary">Add master</button></div></form>
-<script>
-document.querySelectorAll(".lookup-m").forEach(function (box) {
-  var go = box.querySelector(".hoster-go"), say = box.querySelector(".hoster-say"), list = box.querySelector(".hoster-list");
-  var csrf = box.closest("form").querySelector('[name="csrf"]').value, name = box.dataset.name;
-  function failed(why) { say.textContent = "That did not work: " + why + ". Type the public IP address instead."; go.disabled = false; }
-  function take() { var r = JSON.parse(list.value); box.querySelector('[name="provider_server"]').value = r.id;
-    document.getElementById("maddr").value = r.address; say.textContent = "Its public IP address is " + r.address + "."; }
-  list.addEventListener("change", take);
-  function poll(handle, opened) {
-    fetch("/machines/hoster/" + encodeURIComponent(handle), {cache: "no-store"}).then(function (r) { return r.json(); }).then(function (s) {
-      if (s.state === "failed" || (s.error && !s.state)) return failed(s.error || "no answer");
-      if (s.url && !opened) { opened = true; say.innerHTML = ""; var a = document.createElement("a"); a.href = s.url;
-        a.target = "_blank"; a.rel = "noopener"; a.textContent = "Log in to " + name; say.append(a, " in a new tab and confirm it there."); }
-      if (s.state !== "listed") return setTimeout(function () { poll(handle, opened); }, 2000);
-      list.innerHTML = ""; s.rows.forEach(function (r) { var o = document.createElement("option");
-        o.value = JSON.stringify({id: r.id, address: r.address}); o.textContent = r.label; list.appendChild(o); });
-      box.querySelector('[name="hoster"]').value = handle; list.style.display = ""; go.style.display = "none"; take();
-    }).catch(function () { setTimeout(function () { poll(handle, opened); }, 4000); });
-  }
-  go.addEventListener("click", function () {
-    go.disabled = true; say.textContent = "Asking " + name + "…";
-    fetch("/machines/hoster", {method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({provider: box.dataset.provider, csrf: csrf})}).then(function (r) { return r.json(); })
-      .then(function (d) { if (d.error) return failed(d.error); poll(d.handle, false); }).catch(function () { failed("this page did not answer"); });
-  });
-});
-</script>
-{% elif w.form == "desktop" %}{% from "addbits.html" import group_field, traffic_field with context %}<form method="post" action="/devices/computer-add" class="card">{{ tok }}<input type="hidden" name="back" value="desktop">
-<p class="muted small" style="margin-top:0">The same as <a href="/add?kind=pc">Add device, PC or laptop</a>, which also has a managed desktop and a PC with only its VPN.</p>
-<label for="cn">Name</label><input id="cn" name="name" placeholder="annas-laptop" pattern="[a-z0-9][a-z0-9-]*" required>
-<label class="check"><input type="checkbox" name="vpn" value="yes" checked><span>On the VPN{{ info("Its machine agent sets up its VPN connection, and keeps it.") }}</span></label>
-{{ group_field(group_rows, default_group, "cg") }}{% if group_rows %}<p class="muted small" style="margin:2px 0 0">A pentest system: a group of its own, out to the Internet and nothing on site.</p>{% endif %}
-{{ traffic_field("network") }}
-<div class="actions"><button class="primary">Add desktop</button></div></form>
-{% elif w.form == "board" %}<form method="post" action="/machines/board" class="card">{{ tok }}
-<label for="b_board">Board{{ info("Its name at dl.armbian.com.") }}</label>
-<input id="b_board" name="board" list="boards" placeholder="odroidm1" required><datalist id="boards">{% for x in boards %}<option value="{{ x }}">{% endfor %}</datalist>
-{{ picker() }}
-<label for="b_address">Static IP address{{ info("An address in your LAN that nothing else uses, like 192.168.1.30. Empty: DHCP (your router gives it one).") }}</label><input id="b_address" name="address">
-{% if not router %}<label for="b_gateway">Default gateway{{ info("Needed with a static IP address: no machine of this network reports your router's address yet. Like 192.168.1.1.") }}</label><input id="b_gateway" name="gateway" placeholder="192.168.1.1">{% endif %}
-<label for="b_name">Name{{ info("Empty: it is named after a fruit.") }}</label><input id="b_name" name="name">
-<label class="check"><input type="checkbox" name="plain" value="1"><span>SD card not encrypted{{ info("Tick to accept it: the disk image made here is not encrypted, so its passwords and keys rest on an SD card or eMMC that whoever takes it can read. Without the tick, the board gets none of them and is not set up.") }}</span></label>
-
-<div class="actions"><button class="primary">Add machine</button></div></form>
-{% elif w.form == "router" %}<form method="post" action="/machines/router" class="card">{{ tok }}
-<label for="r_name">Name</label><input id="r_name" name="name" value="router" required>
-<label for="r_address">IP address</label><input id="r_address" name="address" placeholder="192.168.1.1" required>
-<label for="r_password">Root password</label><input id="r_password" name="password" type="password" autocomplete="new-password" required>
-<p class="muted small" style="margin:2px 0 0">Used once to run its script there, kept nowhere.</p>
-<label>VPN traffic{{ info(aw.TRAFFIC_INFO) }}</label>
-<label class="check"><input type="radio" name="full" value="yes"><span>Full tunnel</span></label>
-<label class="check"><input type="radio" name="full" value="no" checked><span>Split tunnel</span></label>
-<div class="actions"><button class="primary">Add to VPN</button></div></form>
-{% elif w.form == "standby" %}<form method="post" action="/machines/standby" class="card">{{ tok }}
-<label for="s_address">Public IP address{{ info("As your hosting provider shows it.") }}</label>
-<input id="s_address" name="address" placeholder="203.0.113.8" required>
-<label for="s_name">Name{{ info("Empty: the master's name with -b.") }}</label><input id="s_name" name="name">
-
-<div class="actions"><button class="primary">Add machine</button></div></form>
-{% elif w.form == "bare" %}<form method="post" action="/machines/bare" class="card">{{ tok }}
-<label for="x_name">Name{{ info("Empty: it is named after a fruit.") }}</label><input id="x_name" name="name">
-<label for="x_target">Operating system</label><select id="x_target" name="target"><option value="ucore">uCore (updates itself, rolls back)</option>
-<option value="debian">Debian 13</option></select>
-<p class="muted small">Then its page shows its install media; its role later, in its settings.</p>
-<div class="actions"><button class="primary">Add machine</button></div></form>
-{% endif %}
-{% endif %}
-<script>document.querySelectorAll("select.startfrom").forEach(function(s){function tick(){var on=(s.selectedOptions[0].dataset.mods||"").split(" ");
-s.form.querySelectorAll("input[name=modules]").forEach(function(b){b.checked=on.indexOf(b.value)>=0})}s.addEventListener("change",tick);tick()})</script>
 {% endblock %}""",
     "services.html": """{% extends "base.html" %}{% block main %}
 <p class="sub">What runs on your machines. A service opens from a device on your VPN; one that is
@@ -1603,10 +1488,10 @@ backs that up instead (the old backups stay until the retention policy prunes th
 <div class="list"><div class="row"><span class="rt">The network's settings and keys, as one encrypted file.
 <small><strong>A network backup and your recovery key are the whole network</strong>, so keep one somewhere else than on this machine:
 a USB stick, another computer.</small></span>
-<span class="ra"><a class="btn primary" href="/backups/network.tar">Download network backup</a>
+<span class="ra"><a class="btn primary" href="/backups/network.tar">Backup to file</a>
 <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="backup"><button>Network backup</button></form></span></div></div>
-<p class="muted small" style="margin:-8px 0 0">"Download network backup" gives you the file as it is now. "Network backup" puts one on each of your machines that is
-set up. Only the recovery key opens a network backup: the control page password does not.</p>
+<p class="muted small" style="margin:-8px 0 0">"Backup to file" gives you the file as it is now. "Network backup" puts one on each of your machines that is
+set up. Only the recovery key opens a network backup: the network password does not.</p>
 <details><summary>Restoring</summary><p class="muted">A file: open the service (Nextcloud, Immich…) and use its
 own trash or versions first. A whole app as it was on another day: "Restore…" at its machine above.
 A machine that was lost: rebuild it (Overview lists the setup steps); it fetches its data by itself. The network: a new
@@ -1902,7 +1787,7 @@ desktops follow by themselves within a few minutes. Finish, a day after they all
 <input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="back"><button class="small">Restore old key</button></form>{% endif %}
 {% if w.devices and w.begun %}<p class="muted small" style="margin:4px 0 0">{{ "Need" if w.switched else "After the switch, these need" }} their new WireGuard config (Devices, its QR code):
 {{ w.devices|join(", ") }}. A device with only a WireGuard app does not follow by itself.</p>{% endif %}</div>{% endfor %}</div></details>{% endif %}
-<details class="lf"><summary class="li"><span><b>{{ n0 + (1 if rot.ca else 0) + (1 if rot.wireguard else 0) + 1 }}. Control page password</b><small>The password of this page</small></span><span class="go">›</span></summary><div class="lb">
+<details class="lf"><summary class="li"><span><b>{{ n0 + (1 if rot.ca else 0) + (1 if rot.wireguard else 0) + 1 }}. Network password</b><small>Logs in to this page</small></span><span class="go">›</span></summary><div class="lb">
 <form method="post" action="/controllers/password">{{ tok }}
 <input type="password" name="old" placeholder="Current password" autocomplete="current-password" required>
 <input type="password" name="new" placeholder="New password (12 characters or more)" autocomplete="new-password" minlength="12" required>
@@ -1939,14 +1824,14 @@ anything new. It still knows what it saw before; if that controller was lost or 
 {% if done %}<p class="banner ok">The keys are hybrid now: classical and post-quantum combined.</p>
 <div class="card">{% if done.dropped %}<p>These no longer open the secret store. Each joins again as controller with a controller invite
 (<a href="/controllers">Add controller</a>): <strong>{{ done.dropped|join(", ") }}</strong>.</p>{% endif %}
-<p>The control page password stays the same. The old recovery key opens only the network backups made before.</p>
+<p>The network password stays the same. The old recovery key opens only the network backups made before.</p>
 {% if done.old %}<p class="muted">The secret store as it was stays beside the new one until you delete it (Controllers).</p>{% endif %}</div>
 {% elif key %}<div class="card"><p><strong>New recovery key. Write it down now</strong>, on paper or in a password manager.</p>
 <pre style="white-space:pre-wrap;word-break:break-all">{{ key }}</pre>
 <p class="muted small">Nothing changes until you press the button below.</p>
 <form method="post" action="/controllers/move" autocomplete="off">{{ tok }}
 <label for="mv-typed">Its last 8 characters</label><input id="mv-typed" name="typed" required minlength="8" maxlength="8" autocomplete="off">
-<label for="mv-pw">Control page password</label><input id="mv-pw" type="password" name="password" autocomplete="current-password" required>
+<label for="mv-pw">Network password</label><input id="mv-pw" type="password" name="password" autocomplete="current-password" required>
 <button class="primary">Rekey to hybrid</button></form></div>
 {% elif plan["keys"] == "combined" %}<div class="card"><p>The secret store's keys are hybrid: classical and post-quantum combined.</p>
 {% if plan.old %}<p class="muted">The secret store as it was before the rekey stays beside it until you delete it (Controllers).</p>{% endif %}</div>
@@ -1956,7 +1841,7 @@ anything new. It still knows what it saw before; if that controller was lost or 
 <li>{% if plan.join_again %}These can no longer open the secret store and join again as controller with a controller invite:
 <strong>{{ plan.join_again|join(", ") }}</strong>. On a phone, the Kiwi app joins again the same way.
 {% else %}No controller has to join again.{% endif %}</li>
-<li>The control page password stays the same.</li>
+<li>The network password stays the same.</li>
 <li>The secret store as it is stays beside the new one until you delete it.</li></ul>
 {% if plan.can %}<form method="post" action="/controllers/move-key">{{ tok }}<button class="primary">Show recovery key</button></form>
 {% else %}<p class="banner bad">{{ plan.why }}</p>{% endif %}</div>{% endif %}{% endblock %}""",
@@ -1969,7 +1854,7 @@ anything new. It still knows what it saw before; if that controller was lost or 
 <p class="muted small">Nothing changes until you press the button below.</p>
 <form method="post" action="/controllers/recovery" autocomplete="off">{{ tok }}
 <label for="rc-typed">Its last 8 characters</label><input id="rc-typed" name="typed" required minlength="8" maxlength="8" autocomplete="off">
-<label for="rc-pw">Control page password</label><input id="rc-pw" type="password" name="password" autocomplete="current-password" required>
+<label for="rc-pw">Network password</label><input id="rc-pw" type="password" name="password" autocomplete="current-password" required>
 <button class="primary">Replace key</button></form></div>
 {% else %}<div class="card"><p>The recovery key opens the network's secret store when every controller is lost. A new one replaces
 it: for one that is lost, or seen by someone.</p>
@@ -2259,31 +2144,50 @@ TEMPLATES["shared.html"] = """{% for n in linked if n.services %}<h2>Shared by {
 <td class="wide">{% if s.ms is not none %}{{ s.ms }} <span class="sm">ms</span>{% else %}<span class="sm">–</span>{% endif %}</td></tr>{% endfor %}</tbody></table>{% endfor %}"""
 
 
-# the fields every way of adding a device shares (addone.py): its group, with what that group may reach in
-# the Access rules page's words; what goes through its VPN; whether it may manage the network
-TEMPLATES["addbits.html"] = """{% macro group_field(groups, pick, id="a_group") %}{% if groups %}<label for="{{ id }}">Group{{ info(aw.GROUP_INFO) }}</label>
-<select id="{{ id }}" name="group" class="grp-pick">{% for g in groups %}<option value="{{ g.name }}" data-admin="{{ 1 if g.admin else 0 }}"
-{%- if g.name == pick %} selected{% endif %}>{{ g.name }}{% if g.says %}: {{ g.says }}{% endif %}</option>{% endfor %}</select>{% endif %}{% endmacro %}
-{% macro traffic_field(pick="everything", name="traffic", says="") %}<label>VPN traffic{{ info(says or aw.TRAFFIC_INFO) }}</label>
-<div class="pair">{% for k, label in aw.TRAFFIC_CHOICES %}<label class="check"><input type="radio" name="{{ name }}" value="{{ k }}"{% if k == pick %} checked{% endif %}><span>{{ label }}</span></label>{% endfor %}</div>{% endmacro %}
-{% macro manage_field(on, words) %}<label class="check"><input type="checkbox" name="manage" value="yes" class="manage"{% if on %} checked{% endif %}>
-<span>{{ aw.MANAGE }}{{ info(words) }}</span></label>{% endmacro %}
-{% macro qr_steps(name, qr, for_kiwi=True) %}{% if for_kiwi %}<p>{{ aw.KIWI_VPN }}</p>{% else %}<ol><li>On the PC: import the WireGuard config into the WireGuard app or NetworkManager (below).</li>
+# a master at a hosting provider (Add machine): the login there, then the server picked from the account's list. The slot
+# "hoster" of its form (ui.add_machine_place)
+TEMPLATES["hoster.html"] = """{% for p, pname in hosters.items() %}<div class="lookup-m card" data-provider="{{ p }}" data-name="{{ pname }}">
+<input type="hidden" name="hoster" value=""><input type="hidden" name="provider_server" value="">
+<div class="actions" style="margin-top:0"><button type="button" class="hoster-go">{{ pname }} login</button></div>
+<select class="hoster-list" style="display:none" aria-label="Your server at {{ pname }}"></select>
+<p class="hoster-say muted" aria-live="polite"></p></div>{% endfor %}
+<script>
+document.querySelectorAll(".lookup-m").forEach(function (box) {
+  var go = box.querySelector(".hoster-go"), say = box.querySelector(".hoster-say"), list = box.querySelector(".hoster-list");
+  var csrf = box.closest("form").querySelector('[name="csrf"]').value, name = box.dataset.name;
+  function failed(why) { say.textContent = "That did not work: " + why + ". Type the public IP address instead."; go.disabled = false; }
+  function take() { var r = JSON.parse(list.value); box.querySelector('[name="provider_server"]').value = r.id;
+    box.closest("form").elements.address.value = r.address; say.textContent = "Its public IP address is " + r.address + "."; }
+  list.addEventListener("change", take);
+  function poll(handle, opened) {
+    fetch("/machines/hoster/" + encodeURIComponent(handle), {cache: "no-store"}).then(function (r) { return r.json(); }).then(function (s) {
+      if (s.state === "failed" || (s.error && !s.state)) return failed(s.error || "no answer");
+      if (s.url && !opened) { opened = true; say.innerHTML = ""; var a = document.createElement("a"); a.href = s.url;
+        a.target = "_blank"; a.rel = "noopener"; a.textContent = "Log in to " + name; say.append(a, " in a new tab and confirm it there."); }
+      if (s.state !== "listed") return setTimeout(function () { poll(handle, opened); }, 2000);
+      list.innerHTML = ""; s.rows.forEach(function (r) { var o = document.createElement("option");
+        o.value = JSON.stringify({id: r.id, address: r.address}); o.textContent = r.label; list.appendChild(o); });
+      box.querySelector('[name="hoster"]').value = handle; list.style.display = ""; go.style.display = "none"; take();
+    }).catch(function () { setTimeout(function () { poll(handle, opened); }, 4000); });
+  }
+  go.addEventListener("click", function () {
+    go.disabled = true; say.textContent = "Asking " + name + "…";
+    fetch("/machines/hoster", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({provider: box.dataset.provider, csrf: csrf})}).then(function (r) { return r.json(); })
+      .then(function (d) { if (d.error) return failed(d.error); poll(d.handle, false); }).catch(function () { failed("this page did not answer"); });
+  });
+});
+</script>"""
+
+# a device's QR code, and what one does with it (Devices, Add device)
+TEMPLATES["addbits.html"] = """{% macro qr_steps(name, qr, for_kiwi=True) %}{% if for_kiwi %}<p>{{ aw.KIWI_VPN }}</p>{% else %}<ol><li>On the PC: import the WireGuard config into the WireGuard app or NetworkManager (below).</li>
 <li>Or on a phone: {{ aw.KIWI_VPN[0]|lower }}{{ aw.KIWI_VPN[1:] }}</li></ol>{% endif %}
 {% if qr %}<div class="qr">{{ qr }}</div>{% else %}<p class="warn">No QR code could be made here; use the WireGuard config.</p>{% endif %}
-<p class="muted small">{{ aw.WITHOUT_KIWI }}</p>{% if for_kiwi %}<p class="muted small">{{ aw.ANDROID_VPN }}</p>{% endif %}{% endmacro %}
-{% macro pick_script() %}<script>document.querySelectorAll("form.auto-manage").forEach(function(f){var g=f.querySelector("select.grp-pick"),m=f.querySelector("input.manage");
-if(!g||!m)return;var touched=false;m.addEventListener("change",function(){touched=true});
-g.addEventListener("change",function(){if(!touched)m.checked=g.selectedOptions[0].dataset.admin==="1"})})</script>{% endmacro %}"""
+<p class="muted small">{{ aw.WITHOUT_KIWI }}</p>{% if for_kiwi %}<p class="muted small">{{ aw.ANDROID_VPN }}</p>{% endif %}{% endmacro %}"""
 
-# Add a phone or computer: what it is, then only what that kind needs (addone.py, the owner 8 Dec 2026)
-TEMPLATES["addone.html"] = """{% extends "base.html" %}{% set bar = {"title": "Add device", "back": "/devices", "to": "Devices"} %}{% block main %}{% from "addbits.html" import group_field, traffic_field, manage_field, qr_steps, pick_script with context %}
-<style>.addone .pair{display:flex;gap:18px;flex-wrap:wrap}.addone .pair .check{margin:2px 0}
-.addone:not(:has(input.manage:checked)) .tunnel-choice{display:none}.qr.big svg{width:320px;height:320px}</style>
-<ol class="steps"><li class="{{ "on" if not kind }}">{{ aw.ASK.kind }}</li>{% if kind == "pc" %}<li class="{{ "on" if not way }}">{{ aw.ASK.way }}</li>{% endif %}
-<li class="{{ "on" if (kind == "phone" or way) and not made }}">{{ aw.ASK.what }}</li><li class="{{ "on" if made }}">QR code</li></ol>
-{% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
-{% if made %}
+# Add device's end: the QR code or the WireGuard config, shown once (its steps are ui.add_device_place)
+TEMPLATES["addone.html"] = """{% extends "base.html" %}{% set bar = {"title": "Add device", "back": "/devices", "to": "Devices"} %}{% block main %}{% from "addbits.html" import qr_steps with context %}
+<style>.qr.big svg{width:320px;height:320px}</style>
 {% if made.link %}<div class="card"><h2 style="margin-top:0">{{ made.name }}: QR code</h2>
 <p>{{ aw.KIWI_JOIN }}</p><div class="qr big">{{ qr }}</div>
 <p>VPN and controller, with one scan.{% if not made.vpn %} No VPN yet: it joins on your Wi-Fi.{% endif %}</p>
@@ -2319,40 +2223,6 @@ if(Date.now()<end)setTimeout(look,5000);else{t.textContent=n+' is not on the VPN
 setTimeout(look,3000)})()</script>{% endif %}
 {% if not made.invite %}<div class="actions"><a class="btn primary" href="/devices">Done</a><a class="btn" href="/add{{ "?kind=phone" if made.kind == "phone" else "" }}">Add another</a></div>{% endif %}</div>
 {% if made.invite %}{{ invite_card(made.name, made.invite) }}<div class="actions"><a class="btn primary" href="/devices">Done</a><a class="btn" href="/add">Add another</a></div>{% endif %}{% endif %}
-{% elif not kind %}<div class="tiles">{% for k, title, text in aw.KINDS %}<a class="tile" href="/add?kind={{ k }}"><b>{{ title }}</b><span>{{ text }}</span></a>{% endfor %}</div>
-<p class="muted small" style="margin-top:14px">A server, a board or a router for the network: <a href="/machines/add">Add machine</a>.
-A computer that is on your VPN already and should manage the network too: <a href="/controllers">Controllers, Add controller</a>.</p>
-{% elif kind == "pc" and not way %}<p class="muted"><a href="/add">PC or laptop</a></p>
-<div class="tiles">{% for k, title, text in aw.PC_WAYS %}<a class="tile" href="/add?kind=pc&amp;way={{ k }}"><b>{{ title }}</b><span>{{ text }}</span></a>{% endfor %}</div>
-{% elif kind == "phone" %}<p class="muted"><a href="/add">Smartphone</a></p>
-<form method="post" action="/add/phone" class="card addone auto-manage">{{ tok }}
-<label for="a_name">Name</label><input id="a_name" name="name" value="{{ name }}" placeholder="annas-phone" pattern="[a-z0-9][a-z0-9-]*" maxlength="28" required>
-{{ group_field(groups, pick) }}
-{{ manage_field(manage_on, aw.MANAGE_INFO_PHONE) }}
-{{ traffic_field(says=aw.TUNNEL_INFO_PHONE) }}
-<label class="check tunnel-choice"><input type="checkbox" name="tunnel_choice" value="yes"><span>{{ aw.TUNNEL_CHOICE }}{{ info(aw.TUNNEL_CHOICE_INFO) }}</span></label>
-{% if alone %}<p class="muted small">No master yet: it joins on your Wi-Fi.</p>{% endif %}
-<div class="actions"><button class="primary">Make QR code</button></div></form>{{ pick_script() }}
-{% elif way in ("desktop", "managed") %}<p class="muted"><a href="/add">PC or laptop</a> · <a href="/add?kind=pc">{{ way_title }}</a></p>
-<form method="post" action="/devices/computer-add" class="card addone">{{ tok }}<input type="hidden" name="back" value="add">
-<input type="hidden" name="managed" value="{{ "yes" if way == "managed" else "" }}"><input type="hidden" name="way" value="{{ way }}">
-<p class="muted small" style="margin-top:0">{{ way_text }}</p>
-{% if missing %}<p class="warn">{{ missing }} <a href="/machines">Machines</a></p>{% endif %}
-<label for="cn">Name</label><input id="cn" name="name" value="{{ name }}" placeholder="annas-laptop" pattern="[a-z0-9][a-z0-9-]*" required>
-<label class="check"><input type="checkbox" name="vpn" value="yes" checked><span>On the VPN{{ info("Its machine agent sets up its VPN connection, and keeps it.") }}</span></label>
-{{ group_field(groups, pick, "cg") }}{% if groups %}<p class="muted small" style="margin:2px 0 0">A pentest system: a group of its own, out to the Internet and nothing on site.</p>{% endif %}
-{{ traffic_field(aw.traffic_default(way)) }}
-{% if way == "desktop" %}{{ manage_field(false, aw.MANAGE_INFO_PC) }}{% endif %}
-<p class="muted small">Next: its enrolment code.</p>
-<div class="actions"><button class="primary">Add desktop</button></div></form>
-{% elif way == "vpn" %}<p class="muted"><a href="/add">PC or laptop</a> · <a href="/add?kind=pc">VPN only</a></p>
-<form method="post" action="/add/vpn" class="card addone">{{ tok }}
-<label for="vn">Name</label><input id="vn" name="name" value="{{ name }}" placeholder="work-laptop" pattern="[a-z0-9][a-z0-9-]*" required>
-{{ group_field(groups, pick, "vg") }}
-{{ traffic_field() }}
-{{ manage_field(false, aw.MANAGE_INFO_PC) }}
-<div class="actions"><button class="primary">Add device</button></div></form>
-{% endif %}
 {% endblock %}"""
 
 # a machine's page: what a person types to get into each of its services. The rows come from
@@ -3333,7 +3203,7 @@ def make_app(control: Control):
     # where each slot's data is for a controller (the page fills them from its own templates)
     SLOT_DATA = {"notices": ["/api/status", "/api/machines"], "next": ["/api/steps"], "next-step": ["/api/steps?machine={host}"],
                  "picture": ["/api/home"], "logins": ["/api/hosts/{host}/logins"], "said": [],
-                 "details": ["/api/machines/{host}"], "documents": [], "extras": [], "sshca-sign": ["/api/sshca"]}
+                 "hoster": ["/api/machines/add"], "details": ["/api/machines/{host}"], "documents": [], "extras": [], "sshca-sign": ["/api/sshca"]}
 
     def place_json(template, request, kw):
         """A place of kiwiserver.ui as data, for a controller that draws it in its own widgets (Kiwi): the same place the
@@ -4344,7 +4214,9 @@ def make_app(control: Control):
                                                       str(form.get("hoster") or ""))
         except KiwiError as e:
             return await run_in_threadpool(setup_page, shown, {}, str(e), request.headers.get("host", ""))
-        r = page("recovery.html", recovery=recovery, alone=answers.get("master_where") == "none")
+        mine = control.csrf(token) if token else ""
+        control.recovery_shown(recovery, mine)
+        r = page("recovery.html", recovery=recovery, alone=answers.get("master_where") == "none", csrf=mine)
         secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
         r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
         return r
@@ -4499,8 +4371,27 @@ def make_app(control: Control):
         if not token and not recovery:
             return login_page()
         # an older network backup had no secret store: this machine made one, and its recovery key is shown once
-        r = page("recovery.html", recovery=recovery, restored=True) if recovery else RedirectResponse("/", status_code=303)
+        if recovery:
+            mine = control.csrf(token) if token else ""
+            control.recovery_shown(recovery, mine)
+            r = page("recovery.html", recovery=recovery, restored=True, csrf=mine)
+        else:
+            r = RedirectResponse("/", status_code=303)
         return network_is_back(request, r, token) if token else r
+
+    @app.post("/recovery-kept")
+    def recovery_kept(request: Request, typed: str = Form(""), restored: str = Form(""), alone: str = Form(""), csrf: str = Form("")):
+        """The new network's recovery key, its last characters typed back once before the way on (backlog 224)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        if control.recovery_kept(typed, csrf, u, address(request)):
+            return went(request, "/", "Recovery key kept.")
+        key = control.recovery_again(csrf)
+        if not key:         # shown more than a quarter of an hour ago: if it was not kept, a new one takes its place
+            return recovery_page(request, error="The recovery key is no longer shown. Not kept? Make a new one here.")
+        return page("recovery.html", recovery=key, restored=restored == "1", alone=alone == "1", csrf=csrf,
+                    error="Those are not its last 8 characters. Compare what you wrote down.")
 
     @app.get("/login")
     def login_form():
@@ -4759,41 +4650,33 @@ def make_app(control: Control):
 
     @app.get("/machines/add")
     def machines_add_page(request: Request):
-        """Add a machine: what it is, how it gets its system, what it does and its name (addflow:
-        the same choices as the app's)."""
-        from . import setup as setupmod
+        """Add machine: a step of kiwiserver.ui.add_machine_place (its choices and forms: addflow, as in Kiwi Server)."""
         if not user(request):
             return login_page()
         q = request.query_params
         info, master, schema, router = add_context()
-        lone = not master
         kind = q.get("kind") if q.get("kind") in [k for k, _t, _x in addflow.KINDS] else ""
-        if kind == "desktop" and not q.get("way"):     # (a desktop: the one Add device, at its desktop step;
-            # its own form stays at its way, the API's)
+        if kind == "desktop":           # (a desktop: Add device, at its desktop step; the API keeps the way)
             return RedirectResponse("/add?kind=pc&way=desktop", status_code=303)
-        w = addflow.way(kind, q.get("way") or "", lone, master) if kind else None
-        return page("add.html", request, "/machines", kinds=addflow.KINDS, ask=addflow.ASK, kind=kind,
-                    kind_title=next((t for k, t, _x in addflow.KINDS if k == kind), ""), ways=addflow.ways(kind, lone, master),
-                    w=w, router=router, boards=addflow.BOARDS,
-                    given={"address": q.get("address") or "", "name": q.get("name") or ""},
-                    part_groups=addflow.parts(schema.get("modules")), starts=addflow.starts(schema.get("roles")),
-                    presets=setupmod.PRESETS, hosters={p.id: p.name for p in providersmod.PROVIDERS.values()},
-                    groups=sorted(info.get("groups") or {}), default_group=info.get("default_group"),
-                    group_rows=control.group_choices() if kind == "desktop" else [])
+        w = addflow.way(kind, q.get("way") or "", not master, master) if kind else None
+        fields = way_fields(kind, w, router, addflow.starts(schema.get("roles")), (), "") if w else ()
+        return shared_place(request, "/machines", uimod.add_machine_place(
+            kind, w, not master, master, fields, schema.get("modules"), {k: q[k] for k in ("address", "name") if q.get(k)}),
+            {"hoster": lambda p: slot_group(p, env.get_template("hoster.html").render(
+                hosters={x.id: x.name for x in providersmod.PROVIDERS.values()}))})
 
     def add_one_page(request, **kw):
-        """Add a phone or computer (addone.py): what it is, then only what that kind needs, then its code."""
+        """Add device: a step of kiwiserver.ui.add_device_place (addone), or with `made` its QR code, shown once."""
+        if kw.get("made"):
+            return page("addone.html", request, "/devices", android="Android" in (request.headers.get("user-agent") or ""), **kw)
         q = request.query_params
-        kind = kw.pop("kind", None) or (q.get("kind") if q.get("kind") in [k for k, _t, _x in addone.KINDS] else "")
-        way = kw.pop("way", None) or (q.get("way") if kind == "pc" and q.get("way") in [k for k, _t, _x in addone.PC_WAYS] else "")
-        groups = control.group_choices() if kind and not kw.get("made") else []
-        pick = kw.pop("group", "") or (control.fleet_info() or {}).get("default_group") or ""      # (with the admin pages for a network's first device only)
-        title, text = next(((t, x) for k, t, x in addone.PC_WAYS if k == way), ("", ""))
-        return page("addone.html", request, "/devices", kind=kind, way=way, groups=groups, pick=pick,
-                    android="Android" in (request.headers.get("user-agent") or ""),
-                    manage_on=kind == "phone" and addone.opens_admin(groups, pick), way_title=title, way_text=text,
-                    missing=addone.missing(way, (control.fleet_info() or {}).get("hosts")) if way else "",
-                    error=kw.pop("error", None), name=kw.pop("name", ""), **kw)
+        kind = kw.get("kind") or (q.get("kind") if q.get("kind") in [k for k, _t, _x in addone.KINDS] else "")
+        way = kw.get("way") or (q.get("way") if kind == "pc" and q.get("way") in [k for k, _t, _x in addone.PC_WAYS] else "")
+        info = control.fleet_info() or {}
+        return shared_place(request, "/devices", uimod.add_device_place(
+            kind, way, control.group_choices() if way or kind == "phone" else [],
+            kw.get("group") or info.get("default_group") or "",         # (with the admin pages for a network's first device only)
+            kw.get("name") or "", addone.missing(way, info.get("hosts")) if way else "", alone()), error=kw.get("error"))
 
     @app.get("/add")
     def add_one_get(request: Request):
@@ -6950,14 +6833,18 @@ def make_app(control: Control):
         """The last look at the machines: for the page's login and for a controller (the Android app).
         Only reads, and is asked at every refresh: no line in the activity. With the emergencies nobody has yet (the
         app shows them with Acknowledge) and the services that do not answer on machines that do (`silent`: [{host,
-        site, label, since}], Home's Services down). `down`: the machines down on purpose (control.down)."""
+        site, label, since}], Home's Services down). `down`: the machines down on purpose (control.down). A machine's
+        `engine`: how one that keeps itself current stands to what the network says for it (control.engine)."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
         st = control.status() or {}
         up = {h.get("host") for h in st.get("hosts") or [] if h.get("state") in ("ok", "warn", "bad")}
         silent = [{k: x.get(k) for k in ("host", "site", "label", "since")} for x in control.health().get("services") or []
                   if not x.get("ok") and x.get("host") in up]
-        return dict(st, emergencies=control.emergencies(), silent=silent, locked=control.locked(), down=control.down())
+        asking = set(control.asking())
+        engine = {n: e for n, e in control.engine().items() if n not in asking}
+        hosts = [dict(h, engine=engine[h["host"]]) if h.get("host") in engine else h for h in st.get("hosts") or []]
+        return dict(st, hosts=hosts, emergencies=control.emergencies(), silent=silent, locked=control.locked(), down=control.down())
 
     def without_secrets(row):
         """A machine as `list --porcelain` has it, without what only who may see secrets gets: its game servers'
@@ -7037,7 +6924,7 @@ def make_app(control: Control):
 
     @app.post("/api/store/open")
     async def api_store_open(request: Request):
-        """{password}: the secret store opened with the page's password by a controller (Kiwi, when the control node
+        """{password}: the secret store opened with the network password by a controller (Kiwi, when the control node
         restarted and its store is closed), with the login's checks: five wrong ones from one address in ten
         minutes wait. {open: true}; 403 for a wrong password or while it waits. The audit log names the controller."""
         who = bearer(request)
@@ -7832,14 +7719,7 @@ def make_app(control: Control):
                 return desktop_page(request, name, join=made["join_code"], invite=made.get("invite"))
             if what == "computer-add":          # a person's computer: the command that puts its agent on it
                 full = traffic != "network" if traffic else split == "full"
-                try:
-                    _command, _link, code = control.add_computer(name, vpn=vpn == "yes", group=group, full=full, user=u)
-                except KiwiError as e:
-                    if back == "desktop":       # from Add a machine: back to its step
-                        return back_to_add(request, "desktop", "desktop", e)
-                    raise
-                if back == "desktop":           # its own page, with the code that joins it
-                    return desktop_page(request, name, join=code)
+                _command, _link, code = control.add_computer(name, vpn=vpn == "yes", group=group, full=full, user=u)
                 return devices_page(request, join=code, joining=name)
             if what == "computer-join":         # a new code for one that has not joined, or lost it
                 _command, _link, code = control.client_invite(name, u, both=True)
@@ -9122,7 +9002,12 @@ def make_app(control: Control):
                 "controller-person": {"href": "/controllers/%s/person" % rest},
                 "controller-person-set": {"post": "/controllers/person", "fields": {"name": rest}},
                 "controller-admin": {"post": "/controllers/admin-here", "fields": {"name": host, "on": rest.split(":")[0]}},
-                "update-all": {"post": "/run", "fields": {"action": "update"}, "confirm": "Update every machine now?"},
+                "sshca-init": {"post": "/controllers/sshca-init"}, "update-all": {"post": "/run", "fields": {"action": "update"},
+                                                                                   "confirm": "Update every machine now?"},
+                "add-machine": {"post": addflow.ROUTES.get(rest.partition(":")[0]), "fields": dict(
+                    [("way", host)] + ([("kind", rest.split(":")[1])] if rest.startswith("debian:") else []))},
+                "add-device": {"post": addone.ROUTES.get(rest), "fields": {"back": "add", "managed": "yes" if rest == "managed" else ""}
+                               if rest in ("desktop", "managed") else {}},
                 "add": {"href": {"machine": "/machines/add", "desktop": "/add?kind=pc&way=desktop"}.get(rest, "/add")},
                 "adopt": {"href": "/machines/add"},
                 "backup-now": run("save") if host else {"post": "/run", "fields": {"action": "backup"}},
@@ -9697,7 +9582,7 @@ def make_app(control: Control):
 
     @app.get("/controllers/lost")
     def controllers_lost(request: Request):
-        """Rotate keys (a lost or stolen controller): the rotations and the control page's password, Kiwi Server's dialog
+        """Rotate keys (a lost or stolen controller): the rotations and the network password, Kiwi Server's dialog
         as a page."""
         if not user(request):
             return login_page()
@@ -9912,7 +9797,7 @@ def make_app(control: Control):
     # ---- Controllers' forms as JSON (Kiwi): the page's own functions, checks and words ------------------------
     @app.post("/api/control/password")
     async def api_control_password(request: Request):
-        """{old, new, again?} -> {changed: true}: the control page's password, as Controllers' *Change password*
+        """{old, new, again?} -> {changed: true}: the network password, as Controllers' *Change password*
         (control.change_password: the same checks and words; `again`, when given, must be `new`). Audited under the
         controller asking; neither password goes into a log, the audit log or an answer."""
         who = bearer(request)

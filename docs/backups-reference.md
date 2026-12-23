@@ -2,10 +2,10 @@
 
 Everything, with the commands and settings. The short page for everyday use: [Backups](backups.md).
 
-In Kiwi Server: the **Backups** area, with **Back up the network now**,
-**Download network backup** and **Restore network…** (this one also in the
+In Kiwi Server: the **Backups** area, with **Back up now**,
+**Backup to file** and **Restore network…** (this one also in the
 menu). On the control page: **Backups**, with **Back up now** per machine and
-**Download network backup** for the network itself. The commands below do the
+**Backup to file** for the network itself. The commands below do the
 same.
 
 Two things need a backup: the network data on your controller (the computer
@@ -38,8 +38,8 @@ sends a network backup to those machines:
 backup: { hosts: [sorbet, papaya] }
 ```
 
-On the control page, **Download network backup** on Backups downloads the
-file, and **Back up the network now** puts one on every machine that is set
+On the control page, **Backup to file** on Backups downloads the
+file, and **Back up now** puts one on every machine that is set
 up, or on `backup.hosts` when the fleet file names them.
 
 ### What a network backup holds

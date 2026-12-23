@@ -1,6 +1,6 @@
 """The key pair with which the control node signs its answers to the network's desktops: their profile, their orders, a
 newer agent (docs/design/clients.md). The control node makes it. The private half is in a file of its own, encrypted for the
-control node's password and the recovery key: the control node's own (control/answers.age), which counts while it opens, and a
+network password and the recovery key: the control node's own (control/answers.age), which counts while it opens, and a
 copy in the secret store for a network backup. A controller carries that copy and cannot use it, and what a controller puts
 in its place counts for nothing here. The public half is in secrets/pins.json: an enrolment code and the desktop's profile
 bring it.
@@ -73,7 +73,7 @@ class Answers:
 
     @staticmethod
     def steady():
-        """Held while who can open the store changes: a desktop's report in that moment (ready) waits."""
+        """Held while who can open the store changes, and while it closes: a desktop's report in that moment (ready) waits."""
         return _LOCK
 
     def _keep_before(self, *which):
@@ -136,7 +136,7 @@ class Answers:
                 self._hold(state)
 
     def _to(self):
-        """Who can open the file: the control node's password and the recovery key. Nobody while the store has no key for the
+        """Who can open the file: the network password and the recovery key. Nobody while the store has no key for the
         control node: then it is not written."""
         ways = dict(self.store.ways()) if self.store.exists() else {}
         return [ways[n] for n in WAYS if n in ways] if "control" in ways else []
@@ -170,7 +170,7 @@ class Answers:
                         self._hold(got)
 
     def keep_own(self):
-        """The store was given another password for the control node (over SSH), which the key here does not open: it closes. Who
+        """The store was given another network password (over SSH), which the key here does not open: it closes. Who
         did it could not encrypt the pairs for that password; this does, in this node's own file, for the login with it."""
         with _LOCK:
             state, to = self._state(), self._to()
@@ -186,6 +186,8 @@ class Answers:
         seed is new; the desktops that are enrolled are noted with the one they have. One that no desktop has any more goes.
         Which pair is the one of now says this node's own file: another one in the network's data is put right (`foreign`)."""
         with _LOCK:
+            if self.store.locked():         # (closed since the caller looked: nothing is open here, and nothing is made or put back)
+                raise KiwiError("the secret store is closed: log in")
             pins, state, to = fleet.pins(), self._state(), self._to()
             keys, listed = dict(state.get("keys") or {}), clientagent.names(fleet)
             enrolled = [n for n in listed if pins.get(clientagent.SIGNING % n)]

@@ -282,3 +282,20 @@ def words(o):
     if how == "password":
         return "Unlocked by %s" % by if by else "Unlocked over SSH", also("LUKS password")
     return "Unlocked at boot", "By a Tang server or at its console" if how == "unknown" else ""
+
+
+def clock(at, now=None):
+    """(when it was, is that today?) in the network's time zone: 08:29, or 20 Dec 08:29."""
+    from . import util
+    today = util.at(at, "%Y-%m-%d") == util.at(now or time.time(), "%Y-%m-%d")
+    return util.at(at, "%H:%M" if today else "%d %b %H:%M"), today
+
+
+def told(o, since, now=None):
+    """Who opened its disk, for the message that says a machine is reachable again: "Unlocked by crumble at 08:29", with
+    what is wrong with it; "" where that is not known, or was before it went (`since`)."""
+    if not o or not o.get("at") or o.get("how") in (None, "", "unknown") or o["at"] < since - SLACK:
+        return ""
+    when, today = clock(o["at"], now)
+    wrong = [x for x, y in ((UNKNOWN_KEY, "stranger"), (FILLED, "full")) if o.get(y)]
+    return "%s%s%s%s" % (words(o)[0], " at " if today else ", ", when, " (%s)" % ", ".join(wrong) if wrong else "")

@@ -10,8 +10,12 @@ import copy
 import re
 import yaml
 
-from . import util
+from . import machtable, util
 from .util import KiwiError
+
+# an option's word for people (`labels`); the value in the fleet file stays
+TARGETS = {"ucore": "uCore", "coreos": "Fedora CoreOS", "debian": "Debian", "armbian": "Armbian", "coreos-ram": "Fedora CoreOS in RAM"}
+GONE_DO = {"tell": "Alert only", "restart": "Restart"}
 
 # ---------------------------------------------------------------------------
 # base fields: (path, type, label, help, scope)   scope: all | defaults | host
@@ -22,9 +26,9 @@ BASE_GROUPS = [
     ("Machine", [
         dict(path=("hostname",), type="string", label="Host name", scope="host",
              help="Empty: <name>.<domain>, the domain from Network settings", default=""),
-        dict(path=("target",), type="enum", label="Operating system", options=[], default="ucore",
+        dict(path=("target",), type="enum", label="Operating system", options=[], labels=TARGETS, default="ucore",
              help="What gets installed"),
-        dict(path=("role",), type="enum", label="Role", options=[], default="bare",
+        dict(path=("role",), type="enum", label="Role", options=[], labels=machtable.KIND, default="bare",
              help="What the machine becomes on first boot"),
         dict(path=("disk",), type="string", label="Install disk", default="",
              help="WIPED by the install media without asking — /dev/sda, /dev/nvme0n1, /dev/vda"),
@@ -36,8 +40,8 @@ BASE_GROUPS = [
         dict(path=("quiet",), type="list", label="Muted warnings", scope="host", default=[],
              help="Muted warnings: disk-plain, data-disk-plain, swap-plain, clock, memory, failed-units, unhealthy, not-applied."),
         dict(path=("install", "on_done"), type="enum", label="After install", options=["poweroff", "reboot"],
-             default="poweroff",
-             help="poweroff: remove the media, power on. reboot: boots the installed system (VMs, or disk first in boot order)."),
+             labels={"poweroff": "Power off", "reboot": "Reboot"}, default="poweroff",
+             help="Power off: remove the media, power on. Reboot: boots the installed system (VMs, or disk first in boot order)."),
         dict(path=("asleep", "from"), type="string", label="Suspend from", scope="host", default="",
              help="HH:MM: suspend until the wake time below (RTC). Not during setup or backups. Empty: never."),
         dict(path=("asleep", "until"), type="string", label="Suspend until", scope="host", default="",
@@ -47,7 +51,8 @@ BASE_GROUPS = [
         dict(path=("domain",), type="string", label="Domain", scope="defaults", default="home",
              help="Machines are <name>.<domain>, services <service>.<name>.<domain>. .home, .internal, .corp, .mail stay private; not .local, not a public TLD"),
         dict(path=("names",), type="enum", label="App naming", options=["machine", "service"], default="machine",
-             help="machine: paste.quince.home. service: single-instance apps get paste.home, kept when moved. Apply after a change"),
+             labels={"machine": "Per machine", "service": "Per service"},
+             help="Per machine: paste.quince.home. Per service: single-instance apps get paste.home, kept when moved. Apply after a change"),
         dict(path=("timezone",), type="string", label="Time zone", default="UTC", help="An IANA name, e.g. Europe/Berlin: the clock of logs, backups and the reboot time"),
         dict(path=("locale",), type="string", label="Locale", default="en_US.UTF-8", help="Language and formats of the system, e.g. de_DE.UTF-8"),
         dict(path=("keyboard",), type="string", label="Keyboard layout", default="us",
@@ -106,12 +111,12 @@ BASE_GROUPS = [
     ]),
     ("Runbook", [
         dict(path=("recovery", "master", "do"), type="enum", label="Master down", options=["tell", "restart"],
-             scope="defaults", default="tell",
-             help="tell: alert only. restart: power-cycle at the provider (needs provider login)."),
+             labels=GONE_DO, scope="defaults", default="tell",
+             help="Restart: power-cycle at the provider (needs provider login)."),
         dict(path=("recovery", "master", "after"), type="int", label="Master delay (min)", scope="defaults", default=15,
              help="How long a master must be unreachable before that happens"),
         dict(path=("recovery", "node", "do"), type="enum", label="Node down", options=["tell", "restart"],
-             scope="defaults", default="tell", help="restart works for a node at a provider; one on site can only be told about"),
+             labels=GONE_DO, scope="defaults", default="tell", help="Restart: for a node at a provider only"),
         dict(path=("recovery", "node", "after"), type="int", label="Node delay (min)", scope="defaults", default=60,
              help="How long a node must be unreachable before that happens"),
         dict(path=("recovery", "unlock"), type="bool", label="Control node unlock", scope="defaults", default=True,
@@ -164,7 +169,8 @@ BASE_GROUPS = [
         dict(path=("notify", "mail", "from"), type="string", label="Sender", scope="defaults", default="",
              help="The sender's address. Empty: the user name"),
         dict(path=("notify", "mail", "tls"), type="enum", label="SMTP encryption", options=["starttls", "tls", "none"],
-             scope="defaults", default="starttls", help="starttls (port 587) is what most servers want; tls is port 465"),
+             labels={"starttls": "STARTTLS", "tls": "TLS", "none": "None"},
+             scope="defaults", default="starttls", help="STARTTLS (port 587) is what most servers want; TLS is port 465"),
         dict(path=("notify", "mail", "port"), type="int", label="SMTP port", scope="defaults", default=0,
              help="0: the usual one for the encryption"),
         dict(path=("notify", "ntfy", "url"), type="string", label="ntfy topic", scope="defaults", default="",
@@ -218,7 +224,8 @@ BASE_GROUPS = [
         dict(path=("debian", "release"), type="string", label="Release", default="trixie", help="The Debian release the installer installs, e.g. trixie"),
         dict(path=("debian", "mirror"), type="string", label="Mirror", default="deb.debian.org", help="Where packages come from; deb.debian.org picks a near one"),
         dict(path=("debian", "partitioning"), type="enum", label="Partitioning", options=["regular", "lvm", "crypto"],
-             default="lvm", help="lvm: volumes that can grow later. regular: plain partitions. crypto: LVM inside LUKS, as Encrypt does"),
+             labels={"regular": "Regular", "lvm": "LVM", "crypto": "LVM in LUKS"},
+             default="lvm", help="LVM: volumes that can grow later. Regular: plain partitions. LVM in LUKS: as LUKS encryption does"),
         dict(path=("debian", "encrypt"), type="bool", label="LUKS encryption", default=False, help="LUKS with a one-time password, replaced at first apply; unlocked by its Tang servers (NBDE) or its LUKS password."),
         dict(path=("debian", "passphrase"), type="secret", label="LUKS password", default="", help="Empty: a one-time LUKS password from the network, replaced at the first apply. Set: this LUKS password stays"),
         dict(path=("debian", "packages"), type="list", label="Extra packages", default=[], help="Space separated"),
@@ -609,9 +616,9 @@ def groups(schema, targets, data, host=None, fleet_dir=None):
                 continue
             row = _field(doc, host, f["path"], f, f.get("default"))
             if f["path"] == ("target",):
-                row["options"] = _options(targets)
+                row["options"] = _options(targets, f["labels"])
             elif f["path"] == ("role",):
-                row["options"] = _options(roles)
+                row["options"] = _options(roles, f["labels"])
             rows.append(row)
         if rows:
             out.append({"id": "base:" + title, "title": title, "help": "", "kind": "base",
@@ -619,7 +626,6 @@ def groups(schema, targets, data, host=None, fleet_dir=None):
     role = roles.get(doc.value(host, ("role",), "bare"))
     if role:
         out[1:1] = _role_groups(doc, host, role, mods)          # right after Machine, as in the app
-    from . import machtable
     rings = machtable.ring_holders(doc.data if isinstance(doc.data, dict) else {})
     for g in out:
         for f in g["fields"]:       # the network's Tang servers, each to switch on in sight (a Clevis binding)

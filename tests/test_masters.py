@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import yaml  # noqa: E402
 
 from test_kiwiserver import KEY, Base, StoreBase, _have_web, have, serve_app, write  # noqa: E402
-from kiwiserver import backup, cli, config, facts, masters, setup as setupmod, util  # noqa: E402
+from kiwiserver import backup, careful, cli, config, facts, masters, setup as setupmod, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 
@@ -94,6 +94,26 @@ class TestMasters(Base):
 
     def resolved(self, f, name):
         return cli._master_of(f, self.roles, self.ms, name)
+
+    # ---- what is asked through a master after its apply (backlog 363) ---------------------------------------------------
+    def test_the_other_masters_own_sites_are_not_asked_through_a_master(self):
+        """The masters have no tunnel to each other: the other one's own sites are silent through this one by design, and were
+        named in every update. Each master is asked for its own; one master alone for all."""
+        f = self.network()
+        r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
+        every = careful.network_names(r)
+        self.assertTrue([n for n in every if ".crumble." in n], every)
+        self.assertEqual(careful.names_through(r, f, f.hosts["crumble"]), every)
+        masters.in_use(f, "crumble-b")
+        f = config.Fleet.load(f.path)
+        r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
+        every = careful.network_names(r)
+        through = {n: careful.names_through(r, f, f.hosts[n]) for n in ("crumble", "crumble-b")}
+        for me, other in (("crumble", "crumble-b"), ("crumble-b", "crumble")):
+            self.assertTrue([n for n in through[me] if ".%s." % me in n], through[me])
+            self.assertEqual([n for n in through[me] if ".%s." % other in n], [], me)
+            self.assertEqual([n for n in every if ".papaya." in n], [n for n in through[me] if ".papaya." in n])
+        self.assertEqual(sorted(set(through["crumble"]) | set(through["crumble-b"])), every)
 
     # ---- a machine that reaches one of them only (backlog 358) ----------------------------------------------------------
     def test_a_machine_that_reaches_one_master_only_says_which(self):

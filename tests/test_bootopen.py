@@ -10,7 +10,7 @@ import tempfile
 import time
 import unittest
 
-from kiwiserver import bootopen, config, control as controlmod, facts, machineagent as agent, timeline, ui, unlock, util
+from kiwiserver import bootopen, config, control as controlmod, facts, health, machineagent as agent, timeline, ui, unlock, util
 from test_kiwiserver import Base, StoreBase, have
 
 AGE = have("age") and have("age-keygen")
@@ -335,12 +335,54 @@ class TestWhoItWas(unittest.TestCase):
         self.assertEqual(bootopen.words({"how": "tang", "by": ["crumble", "lychee"]}), ("Unlocked by crumble and lychee", "Tang servers"))
         self.assertEqual(bootopen.words({"how": "password", "by": ["alex"]}), ("Unlocked by alex", "LUKS password"))
         self.assertEqual([bootopen.words({"how": x})[1] for x in ("unknown", "")], ["By a Tang server or at its console", ""])
+        now = START + 6 * 3600                                  # 22 Dec 2026, 14:20 UTC
+        util.network_zone(self.zoned("Europe/Berlin"))
+        self.addCleanup(util.network_zone, None)
         for o in ({"how": "tpm"}, {"how": "console"}, {"how": "unknown"}, {"how": "tang", "by": []}, {"how": "password", "stranger": True}):
-            r = ui.opened_row({"opened": dict(o, at=time.time() - 7200, key=OTHER)})
-            self.assertTrue(r["title"].startswith("Unlocked") and r["sub"].endswith("2 h ago"), r)
+            r = ui.opened_row({"opened": dict(o, at=START + 540, key=OTHER)}, now)
+            self.assertTrue(r["title"].startswith("Unlocked") and r["title"].endswith(" at 09:29"), r)      # (the network's clock)
         self.assertIsNone(ui.opened_row({"opened": None}))
-        r = ui.opened_row({"opened": {"how": "tang", "by": ["crumble-in-the-cellar", "lychee-in-the-office"], "at": time.time()}})
-        self.assertEqual((r["title"], r["info"]), ("Unlocked at boot", "Unlocked by crumble-in-the-cellar and lychee-in-the-office."))
+        r = ui.opened_row({"opened": {"how": "tang", "by": ["crumble"], "at": START + 540}}, now)
+        self.assertEqual((r["title"], r["sub"]), ("Unlocked by crumble at 09:29", "Tang server"))
+        r = ui.opened_row({"opened": {"how": "tang", "by": ["crumble"], "at": START + 540}}, now + 86400)     # another day: its date
+        self.assertEqual((r["title"], r["sub"]), ("Unlocked by crumble", "Tang server · 22 Dec 09:29"))
+        r = ui.opened_row({"opened": {"how": "tang", "by": ["crumble-in-the-cellar"], "at": START + 540}}, now)
+        self.assertEqual((r["title"], r["sub"]), ("Unlocked by crumble-in-the-cellar", "Tang server · 09:29"))
+        r = ui.opened_row({"opened": {"how": "tang", "by": ["crumble-in-the-cellar", "lychee-in-the-office"], "at": START + 540}}, now)
+        self.assertEqual((r["title"], r["info"]), ("Unlocked at boot at 09:29", "Unlocked by crumble-in-the-cellar and lychee-in-the-office."))
+
+    def zoned(self, name):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        util.write_text(os.path.join(d, "fleet.yaml"), "defaults: {timezone: %s}\n" % name)
+        return os.path.join(d, "fleet.yaml")
+
+    def test_the_message_that_it_is_reachable_again_says_it(self):
+        """Backlog 255: a machine was away for twenty minutes, and the message said only that it is back."""
+        util.network_zone(self.zoned("Europe/Berlin"))
+        self.addCleanup(util.network_zone, None)
+        gone, back = START, START + 1200
+
+        def said(o):
+            state = {}
+            health.update(state, [{"name": "damson", "ok": False}], None, [], gone)
+            health.update(state, [{"name": "damson", "ok": False}], None, [], gone + 700)
+            e, = health.update(state, [{"name": "damson", "ok": True, "problems": []}], None, [], back, opened={"damson": o} if o else None)
+            return e["text"]
+        start = "damson is reachable again, after 20 minutes"
+        self.assertEqual(said({"how": "tang", "by": ["crumble"], "at": back - 60}), start + ". Unlocked by crumble at 09:39")
+        self.assertEqual(said({"how": "console", "by": [], "at": back - 60}), start + ". Unlocked at its console at 09:39")
+        self.assertEqual(said({"how": "password", "by": [], "at": back - 60, "stranger": True}),
+                         start + ". Unlocked over SSH at 09:39 (SSH key not on record)")
+        for nothing in (None, {}, {"how": "unknown", "by": [], "at": back - 60}, {"how": "tang", "by": ["crumble"], "at": gone - 3600}):
+            self.assertEqual(said(nothing), start)              # not known, or it only had no network: it did not start anew
+
+    def test_a_rented_tang_server_says_who_else_could(self):
+        serves = {"ring": "infra", "on": True, "unlocks": ["damson"], "alone": ["damson"], "rented": True}
+        sub = lambda **kw: ui.tang_rows([{"name": "crumble", "serves": [dict(serves, **kw)]}])[0]["sub"]       # noqa: E731
+        self.assertEqual(sub(), "Unlocks damson. Its provider could too")
+        self.assertEqual(sub(rented=False), "Unlocks damson")
+        self.assertEqual(sub(on=False), "Off: damson waits for a person")
 
 
 @unittest.skipUnless(AGE, "age not installed")
@@ -458,8 +500,8 @@ class TestTheControlNodeSaysIt(StoreBase):
         self.assertEqual((h["damson"]["opened"]["by"], "boot" in h["damson"]["opened"], "opened" in h["crumble"]), (["crumble"], False, False))
         parts = ui.machine_overview(ui.machine("damson", {"phase": "applied", "applied": 5}, h["damson"]))
         rows = [r for p in parts for r in p.get("rows") or []]
-        said = next(r["sub"] for r in rows if r["title"] == "Unlocked by crumble")
-        self.assertRegex(said, r"^Tang server · \d+ s ago$")
+        said = next(r for r in rows if r["title"].startswith("Unlocked by crumble"))
+        self.assertRegex(said["title"] + "|" + said["sub"], r"^Unlocked by crumble( at \d\d:\d\d\|Tang server|\|Tang server · \d\d \w+ \d\d:\d\d)$")
 
     def test_a_restart_of_several_says_it_for_each_machine(self):
         """While the job runs (damson, opened by crumble's Tang server), and after it has ended (quince, unlocked by a person)."""

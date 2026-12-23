@@ -420,12 +420,24 @@ def restore_checks(fleet, ms, hosts, applied, said, looked, now, alone=False):
 
 
 def _place(h, roles):
-    """Where a machine stands, for "elsewhere": a master at a hoster is not at home; else the site it
-    reports from, or its network.site (home by default; cli.site_of)."""
+    """Where a machine stands, for "elsewhere": a rented one (a master that is not at home, any machine at a hosting provider:
+    Host.provider) is "hoster", not at home; else the site it reports from, or its network.site (home by default;
+    cli.site_of)."""
     role = roles.get(h.role)
-    if role is not None and role.node_type == "master" and not (h.role_settings or {}).get("at_home"):
+    if not (h.role_settings or {}).get("at_home") and (h.provider() or role is not None and role.node_type == "master"):
         return "hoster"
     return unlockmod._site(h)
+
+
+def _apart(a, b, roles):
+    """Do two machines stand at different places, so that a copy on one is left when the other's place is lost? Two rented
+    ones do at two providers, or where a person named two sites for them; else nobody can tell, and it is one place."""
+    if _place(a, roles) != _place(b, roles):
+        return True
+    if _place(a, roles) != "hoster":
+        return False
+    sites = {unlockmod._site(a), unlockmod._site(b)}
+    return bool(a.provider() and b.provider() and a.provider() != b.provider()) or len(sites) > 1 and "home" not in sites
 
 
 def copies_seen(fleet, h, hosts, said, looked, now):
@@ -458,7 +470,7 @@ def survives(fleet, roles, hosts, h, site=False):
     servers = [_server_host(fleet, u) for u in _servers(m)] if m is not None and "backup" in m.modules else []
     if any(_offsite(hosts[x]) for x in servers if x in hosts):
         return True
-    return any(x != h.name and (not site or x not in fleet.hosts or _place(fleet.hosts[x], roles) != _place(h, roles)) for x in servers)
+    return any(x != h.name and (not site or x not in fleet.hosts or _apart(fleet.hosts[x], h, roles)) for x in servers)
 
 
 def copies_check(fleet, roles, ms, hosts, said=None, looked=None, now=None):
@@ -479,8 +491,7 @@ def copies_check(fleet, roles, ms, hosts, said=None, looked=None, now=None):
         kept += 1
         if len(servers if offsite else others) + (1 if offsite else 0) < 2:
             few.append(h.name)
-        mine = _place(h, roles)
-        if not offsite and all(o in fleet.hosts and _place(fleet.hosts[o], roles) == mine for o in others):
+        if not offsite and all(o in fleet.hosts and not _apart(fleet.hosts[o], h, roles) for o in others):
             home_only.append(h.name)
         seen = [(to or "offsite", ago) for to, ago in copies_seen(fleet, h, hosts, said, looked, now or time.time())]
         late += [(h.name, to) for to, ago in seen if ago is not None and not 0 <= ago <= DATA_LATE]
@@ -758,6 +769,7 @@ def control_checks(fleet, hosts):
     return out
 
 
+WAYS_MOST = 4       # whose keys open the secret store, named in its check; Controllers has all of them
 WAY_WORDS = {"control": "the control node", "desktop": "the controller the network was set up with"}
 
 
@@ -771,11 +783,14 @@ def ways_check(fleet, fleet_arg):
     do = (("Add controller…", "add-controller"), ("Set up control node…", "control-setup"))
     if not others:
         return _check("keys", False, ("Secret store", "Only the recovery key opens it"), "Only the recovery key opens the secret store.", fix, do)
-    said = names(WAY_WORDS.get(n, n) for n in others)
+    # a count; whose keys they are stands once, behind the ⓘ (backlog 306: every controller stood there twice), the first few
+    said = [WAY_WORDS.get(n, n) for n in others]
+    whose = "It is opened by %s." % names(said if len(said) <= WAYS_MOST else said[:WAYS_MOST - 1] + ["%d more" % (len(said) - WAYS_MOST + 1)])
     if len(others) == 1:
-        return _check("keys", False, ("Secret store", "One key besides the recovery key"), "Only %s opens the secret store, besides the recovery key. If it is lost, the "
-                                     "network comes back only from a network backup and the recovery key." % said, fix, do, info="It is opened by %s." % said)
-    return _check("keys", True, ("Secret store", "%d keys besides the recovery key" % len(others)), "Besides the recovery key, %s open the secret store." % said, fix, info="It is opened by %s." % said)
+        return _check("keys", False, ("Secret store", "One key besides the recovery key"), "One key opens the secret store besides the recovery key. If it is lost, the "
+                                     "network comes back only from a network backup and the recovery key.", fix, do, info=whose)
+    said = "%d keys besides the recovery key" % len(others)
+    return _check("keys", True, ("Secret store", said), "%s open the secret store." % said, fix, info=whose)
 
 
 def key_check():
@@ -938,7 +953,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                 "by_itself": "Nothing. It can still open the secret store, and it knows what it saw.",
                 "you": "Remove it under Controllers, so it can no longer open the secret store or get anything new. "
                        "Then rotate the SSH keys and the service secrets: the backup servers get new passwords too. If it "
-                       "knew the password of the control page, change that too."
+                       "knew the network password, change that too."
                 + (" It also knew the login of the offsite copy of %s: change that password at the offsite host, then in "
                    "the backup server's settings (Offsite password). Until then it can still fetch that copy and read it."
                    % names(offsite) if offsite else "")
@@ -948,7 +963,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                              "It no longer opens the secret store", "Now: %s." % names(computers) if computers else ""),
                         _how("Rotate keys", "kiwi-server rotate %s ssh\nkiwi-server rotate %s seed" % (f, f),
                              "/controllers", "rotate", "SSH keys and service secrets"),
-                        _how("Control page password", line="Change it if it was known there")]
+                        _how("Network password", line="Change it if it was known there")]
                 + [_how("Offsite password, %s" % n, "", _settings(n, "mod:backup-server"), None, "Change it at the offsite host first",
                         "Until then the lost one can still fetch that copy and read it.") for n in offsite]})
 
@@ -968,7 +983,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                              "change the network until it is back."
                 + (" %s can open it too: there it goes on as before." % names(holders) if len(holders) > 1 else ""),
                 "you": ("Start a new machine from the starter stick, and choose Restore network… on its page: the address of %s (%s), "
-                        "the recovery key and the control page's password. " % fetch if fetch else
+                        "the recovery key and the network password. " % fetch if fetch else
                         "Restore the network from a network backup, with the recovery key: on a new machine from the starter stick, "
                         "on its page (Restore network…). ")
                 + "A computer with Kiwi Server can do it too (Restore network…). "
@@ -978,14 +993,14 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                              "Its starter stick asks for the address of %s (%s)." % fetch if fetch else
                              "The newest network backup noted here is on %s." % kept[0][1] if kept else ""),
                         _how("Remove controller", "", "/controllers", None, "Then rotate the keys"),
-                        _how("Download network backup", "kiwi-server backup %s --local <folder>" % f, "/backups/network.tar", "copy",
+                        _how("Backup to file", "kiwi-server backup %s --local <folder>" % f, "/backups/network.tar", "copy",
                              "For the next time, kept elsewhere")]})
 
     # a whole home
     order = [h for h in rebuild_order(fleet, roles, hosts) if h.name not in new]
     out.append({"id": "home", "title": "Site lost", "auto": "Only what stands elsewhere keeps running",
                 "more": "Backups kept only at that site are lost with it.",
-                "by_itself": "Nothing at that site runs any more. A rented master keeps running. Backups and network "
+                "by_itself": "Nothing at that site runs any more. Rented machines keep running. Backups and network "
                              "backups kept on machines at that site are lost with them; the ones kept elsewhere are not.",
                 "you": "Go in this order. First the network itself: from a network backup kept elsewhere, with the "
                        "recovery key, on a new controller or control node. With a new connection, change the machines' "
@@ -1016,9 +1031,8 @@ def proof(fleet, roles, ms, hosts, status=None, now=None, new=()):
     tests = {c["id"].partition(":")[2]: c["ok"] for c in restore_checks(fleet, ms, there, applied, said, looked, now, alone=True)}
     copies, elsewhere = {}, []
     for n in data:
-        mine = _place(there[n], roles)
         away = [ago for to, ago in copies_seen(fleet, there[n], there, said, looked, now)
-                if not to or to != n and (to not in fleet.hosts or _place(fleet.hosts[to], roles) != mine)]
+                if not to or to != n and (to not in fleet.hosts or _apart(fleet.hosts[to], there[n], roles))]
         elsewhere += [n] if away else []
         copies[n] = (True if any(a is not None and 0 <= a <= DATA_LATE for a in away) else None if None in away else False) if away else False
     return {"looked": looked, "said": said or {}, "data": data, "tests": tests, "copies": copies, "away": elsewhere,

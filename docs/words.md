@@ -237,6 +237,7 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | secret store | the encrypted secrets on the control node and on each controller (`secrets.age`); it is opened and closed, never "unlocked" | |
 | idle timeout | Kiwi Server closing the secret store when unused | |
 | App lock | Kiwi's own lock on the phone | |
+| network password | logs in to the control page and opens the secret store there | not "control page password" |
 | recovery key | the secret store's emergency key (never a LUKS key) | |
 | hybrid keys | classical and post-quantum keys combined; classic stays the default | [RFC 9794](https://datatracker.ietf.org/doc/draft-ietf-pquip-pqt-hybrid-terminology/), [age](https://pkg.go.dev/filippo.io/age@v1.3.0) |
 | SSH keys | the keys that open machines over SSH (Admin SSH key) | [ssh-keygen](https://man.openbsd.org/ssh-keygen) |

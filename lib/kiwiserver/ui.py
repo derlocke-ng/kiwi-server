@@ -31,7 +31,7 @@ A place is plain data (dicts and lists, JSON as it is: the Kiwi app could draw i
            table whose rows say their cells (Devices, Desktops)
            {kind: "filters", items: [{label, on, do}], info}  linked toggle buttons, one of them on (the audit log's)
            {kind: "status", icon, title, desc, buttons}  AdwStatusPage: a place with nothing in it yet, and what to do
-           {kind: "sheet", do, parts, buttons, note}  groups of setting rows (`field()`) saved with one Save at their foot
+           {kind: "sheet", do, parts, buttons, note, controller}  groups of setting rows (`field()`) saved with one Save at their foot
            (Access rules, Linked networks); Settings' sections are drawn in one the same way ({kind: "pages"})
     group  {…, key, fold}  fold: the group opens to its rows (Kiwi Server: a toggle in its heading; the page: <details>)
     field  row {…, field: {name, kind (switch, entry, choice, text, hidden), value, hint, options, help}}: a setting
@@ -50,7 +50,7 @@ import re
 import time
 import urllib.parse
 
-from . import areas, bootopen, facts, health, machtable, may, scim, timeline, util
+from . import addflow, addone, areas, bootopen, facts, health, machtable, may, scim, timeline, util
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
@@ -229,7 +229,8 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "ai": listed.get("ai") if isinstance(listed.get("ai"), dict) else None,
             # a backup server's offsite copy: {place, time} (`list`'s offsite); None: it is no backup server
             "offsite": listed.get("offsite") if isinstance(listed.get("offsite"), dict) else None,
-            "engine": listed.get("engine") if (listed.get("engine") or {}).get("state") else None}     # (the control node's: engine_words)
+            # the control node's (engine_words): in the page's listing, in the last look it gives Kiwi Server
+            "engine": next((x["engine"] for x in (listed, said) if (x.get("engine") or {}).get("state")), None)}
 
 
 def engine_words(e):
@@ -496,7 +497,7 @@ def home(net):
     # its maintenance window is on the machine's page: nothing is wrong and nobody is needed (the owner, 19 Dec 2026)
     behind = [m for m in net.get("machines") or [] if m.get("engine") and m["engine"]["state"] not in ("current", "held")]
     if behind:
-        parts.append(group("Changes", [engine_row(m) for m in behind], key="changes", where="page"))
+        parts.append(group("Changes", [engine_row(m) for m in behind], key="changes"))
     rel = net.get("release") or {}
     if rel.get("newer"):            # a newer kiwi-server release is out (control.release_tick): said, with its button
         parts.append(group("Update", [row("kiwi-server %s is out" % rel["newest"], "This network runs %s" % rel["running"],
@@ -809,8 +810,12 @@ def opened_row(m, now=None):
     if not o.get("at"):
         return None
     title, how = bootopen.words(o)
+    when, today = bootopen.clock(o["at"], now)
     fits = len(title) <= TEXT_LIMITS["title"]       # (several long names: all of them behind the ⓘ)
-    return row(title if fits else "Unlocked at boot", " · ".join(x for x in (how, "%s ago" % short((now or time.time()) - o["at"])) if x), lines=0,
+    # "Unlocked by crumble at 08:29"; a day back, or beside long names, the time stands under it
+    whole = "%s at %s" % (title if fits else "Unlocked at boot", when)
+    inside = today and len(whole) <= TEXT_LIMITS["title"]
+    return row(whole if inside else title if fits else "Unlocked at boot", " · ".join(x for x in (how, "" if inside else when) if x), lines=0,
                dot="warn" if o.get("stranger") or o.get("full") else None,
                info=info_of("SSH key %s" % o["key"] if o.get("key") else "", "From %s" % o["from"] if o.get("from") else "", "" if fits else title))
 
@@ -1336,10 +1341,13 @@ def backups(net):
     """Backups as Kiwi Server has them: the network backup first, then each machine's backups in a group of its own
     (its last backup and where its copies are, a rebuilt machine that waits, a backup server's repository), then the
     machines nothing is backed up on."""
-    rows = [go_row("Network backup", "Its settings and keys, to the backup servers", "Back up now", "backup-now"),
+    # (Back up now with nowhere to put it: greyed with the reason, never refused after the click)
+    rows = [go_row("Network backup", "Its settings and keys, to the backup servers", "Back up now", "backup-now")
+            if any(m["phase"] not in FRESH for m in net["machines"]) else
+            row("Network backup", "No machine is set up yet to keep it: Backup to file", off=True),
             go_row("Backup to file", "An encrypted file to keep somewhere else", "Back up…", "backup-file"),
-            dict(go_row("Restore network", "on this controller, from such a file", "Restore…", "restore"), where="app"),
-            row("Restore network", "On a new control node, or in Kiwi Server", where="page")]
+            dict(go_row("Restore network", "On this controller, from such a file", "Restore…", "restore"), where="app"),
+            dict(go_row("Restore network", "On a new control node, or in Kiwi Server", "Recovery plan", "/recovery"), where="page")]
     parts = [group("Network backup", rows, info="Network settings and keys. Backup plus recovery key restore the network; keep it offsite. Only the recovery key decrypts it.")]
     # every machine in one list, its ⓘ once (the UX review of 8 Dec 2026: a group, an ⓘ and two buttons per machine):
     # its last backup with Back up now and Restore… beside it (the owner, 22 Dec 2026: "give Restore its own button";
@@ -1370,7 +1378,7 @@ def backups(net):
     if servers:                 # where they are kept: apart from whose they are (the owner, 19 Dec 2026)
         parts.append(group("Backup servers", [r for m in servers for r in server_rows(m, net)], desc="Where the backups are kept",
                            info=STORED_INFO, link="modules/backup-server/module.yaml", key="servers"))
-    parts.append({"kind": "note", "text": "One file is missing? Look in the app's own trash first. Something else is lost:", "links": [("Recovery plan", "/recovery")]})
+    parts.append({"kind": "note", "text": "One file: look in the app's trash first.", "links": [("Recovery plan", "/recovery")]})
     return {"key": "backups", "title": "Backups", "sub": "", "parts": parts}
 
 
@@ -1705,7 +1713,7 @@ def recovery(rep, error="", now=None):
         # (what helps as its buttons, recovery's `do`: the UX review of 8 Dec 2026, a gap names no place to walk to)
         rows.append(row(c["title"], c["line"], icon=[name, level, ""], lines=0, info=info_of(c.get("info"), c["fix"] if c["ok"] is not True else ""),
                         buttons=[button(d["label"], d["do"]) for d in c.get("do") or []] if c["ok"] is not True else []))
-    desc = ("%d gap%s, each with what to do" % (gaps, "" if gaps == 1 else "s") if gaps else "No gaps found") \
+    desc = ("1 gap, with what to do" if gaps == 1 else "%d gaps, each with what to do" % gaps if gaps else "No gaps found") \
         + (" · checked %s ago" % short(now - rep["looked"]) if rep.get("looked") else "")
     parts = [group("Readiness", rows, desc=desc, link="docs/recovery.md",
                    info="Could this network be restored? A triangle is a gap. A question mark is your choice, or cannot be told from here.")]
@@ -1896,8 +1904,8 @@ def tang_rows(machines):
             names = _either(who, "and") if who else ""
             if not who:
                 sub = "Unlocks no machine now"
-            elif s["on"]:
-                sub = "Unlocks %s" % names
+            elif s["on"]:           # (a rented server's provider reads its disk, and with it the Tang server's keys: backlog 255)
+                sub = "Unlocks %s%s" % (names, ". Its provider could too" if s.get("rented") else "")
             else:
                 sub = "Off: %s" % ("%s %s for a person" % (_either(alone, "and"), "wait" if len(alone) > 1 else "waits") if alone
                                    else "%s still unlock%s with another one" % (names, "" if len(who) > 1 else "s"))
@@ -2000,7 +2008,7 @@ def nbde(machines, said, error="", waiting=()):
             r["expand"] = inside
         rows.append(r)
     parts.append(group("Each machine", rows, info=NBDE_INFO, link="docs/design/unlock.md"))
-    parts.append({"kind": "note", "text": "Network unlock off protects no stolen machine: rotating Tang keys does.",
+    parts.append({"kind": "note", "text": "Machine stolen? Rotate the Tang keys.",
                   "links": [("Rotate keys", "lost")]})
     return {"key": "unlock", "title": "Disk unlock", "sub": "", "parts": parts}
 
@@ -3076,6 +3084,79 @@ def _invite_form(kind):
 BACK_TO_ACCOUNTS = {"to": "/accounts", "label": "Accounts"}
 
 
+# ---- Add machine, Add device: a place per step -----------------------------------------------------------
+# What it is, how it gets its system (a computer: how it is managed), then its form: the choices are addflow's and
+# addone's, and so are the forms' fields. The page posts a form to its ROUTES; Kiwi Server runs kiwi-server.
+def add_rows(f, value=None):
+    """One field of addflow.fields or addone.fields as a setting row (`field()`)."""
+    kind = {"check": "switch", "password": "password", "choice": "choice"}.get(f["type"], "entry")
+    value = f.get("default") if value is None else value
+    r = field(f["label"], f["name"], kind, value if kind == "switch" else "" if value is None else str(value),
+              sub=f.get("sub") or "", hint=f.get("placeholder") or "", info=f.get("info") or f.get("help") or "")
+    r["field"].update({k: f[k] for k in ("required", "pattern", "most", "suggestions") if f.get(k)})
+    if kind == "choice":
+        r["field"]["options"] = [dict(o) for o in f.get("choices") or []]
+    return r
+
+
+def add_choice(xs, where):
+    return [row(t, x, go=where + k) for k, t, x in xs]
+
+
+def add_machine_place(kind="", way=None, alone=False, master="", fields=(), catalogue=(), given=None):
+    """A step of Add machine: its kinds, a kind's ways, or a way's form (`way`: addflow.way's, `fields`: its
+    addflow.fields, `catalogue`: the modules its apps are picked from, `given`: {field: value} known already)."""
+    title = next((t for k, t, _x in addflow.KINDS if k == kind), "")
+    place = {"key": "add-machine", "title": "Add machine", "sub": title, "back": {"to": "/machines", "label": "Machines"}}
+    if not title:
+        return dict(place, parts=[group(addflow.ASK["kind"], add_choice(addflow.KINDS, "/machines/add?kind="))])
+    here = "/machines/add?kind=" + kind
+    if not way:
+        return dict(place, back={"to": "/machines/add", "label": addflow.ASK["kind"]}, parts=[group(addflow.ASK["way"], add_choice(
+            [(w["key"], w["title"], w["text"]) for w in addflow.ways(kind, alone, master)], here + "&way="))])
+    form, given = way["form"], given or {}
+    preset = next((f for f in fields if f["name"] == "preset"), None)
+    own = [f for f in fields if f["type"] not in ("apps", "sign-in", "server") and f is not preset]
+    parts = [group("", [add_rows(f, given.get(f["name"])) for f in own if not f.get("advanced")])]
+    if any(f["type"] == "sign-in" for f in fields):         # (a login in the browser, then the server picked: each side's own)
+        parts.insert(0, {"kind": "slot", "name": "hoster", "title": "Your server", "desc": "Pick it after the login. It is erased."})
+    if any(f.get("advanced") for f in own):
+        parts.append(group("More settings", [add_rows(f, given.get(f["name"])) for f in own if f.get("advanced")]))
+    if preset:
+        if preset["choices"] and preset["default"] not in [o["value"] for o in preset["choices"]]:
+            preset = dict(preset, default=preset["choices"][0]["value"])
+        ticked = next((o["apps"] for o in preset["choices"] if o["value"] == preset["default"]), [])
+        parts += [group("Apps", [add_rows(preset)], desc="A preset, then what else it runs"),
+                  {"kind": "apps", "name": "modules", "post": "modules", "fold": True, "title": "", "desc": "", "on": ticked, "categories": [
+                      {"title": g, "apps": [{"value": x["name"], "label": x["title"], "help": x["text"]} for x in xs]}
+                      for g, xs in addflow.parts(catalogue)]}]
+    return dict(place, sub="%s · %s" % (title, way["title"]), back={"to": here, "label": addflow.ASK["way"]}, parts=[
+        sheet(parts, "add-machine:%s:%s:%s" % (form, kind, way["key"]), addflow.GO.get(form, "Add machine"), addflow.NEXT.get(form, ""))])
+
+
+def add_device_place(kind="", way="", groups=(), pick="", name="", missing="", alone=False):
+    """A step of Add device: smartphone or PC, how a PC is managed, or the form (addone.fields). `missing`: what the network
+    lacks for it (addone.missing), `alone`: it has no master yet."""
+    title = next((t for k, t, _x in addone.KINDS if k == kind), "")
+    place = {"key": "add-device", "title": "Add device", "sub": title, "back": {"to": "/devices", "label": "Devices"}}
+    if not title:
+        return dict(place, parts=[group(addone.ASK["kind"], add_choice(addone.KINDS, "/add?kind=")),
+                                  {"kind": "note", "text": "A server, a board or a router:", "links": [("Add machine", "/machines/add")]},
+                                  {"kind": "note", "text": "A PC on your VPN already:", "links": [("Add controller", "/controllers")]}])
+    if kind == "pc" and not way:
+        return dict(place, back={"to": "/add", "label": addone.ASK["kind"]}, parts=[
+            group(addone.ASK["way"], add_choice(addone.PC_WAYS, "/add?kind=pc&way="))])
+    what, title = way or kind, next((t for k, t, _x in addone.PC_WAYS if k == way), title)
+    parts = [group(title, [add_rows(f) for f in addone.fields(what, groups, pick, name)])]
+    if missing:
+        lacks, _dot, then = missing.partition(". ")
+        parts.insert(0, group("", [row(lacks, then.rstrip("."), icon=["dialog-warning-symbolic", "warn", ""], go="/machines")]))
+    after = "No master yet: it joins on your Wi-Fi." if alone and kind == "phone" else addone.NEXT.get(what, "")
+    form = sheet(parts, "add-device:" + what, addone.GO.get(what, "Add device"), after)
+    return dict(place, sub=title, back={"to": "/add?kind=pc", "label": addone.ASK["way"]} if way else {"to": "/add", "label": addone.ASK["kind"]},
+                parts=[dict(form, controller="auto" if kind == "phone" else "")])
+
+
 def account_new_place(kind=""):
     """New account (or public account), a page of its own (docs/design/look.md: a form is a page, never a dialog)."""
     do = "account-new" + (":" + kind if kind else "")
@@ -3643,7 +3724,7 @@ def spare_parts(s):
     held = was + ([group("Automatic jobs", [row("Paused", s["holds"], lines=0, dot="warn", mark=("spare", "paused"),
                                          buttons=[button("Other is off…", "spare-gone", "", GONE_ASK)])])] if s.get("holds") else [])
     if s.get("silent"):
-        fields = [{"kind": "password", "name": "password", "label": "Control page password", "required": True, "autocomplete": "current-password"}]
+        fields = [{"kind": "password", "name": "password", "label": "Network password", "required": True, "autocomplete": "current-password"}]
         return was + [group("Spare control node", [row(s["machine"], s.get("words") or "", lines=0, dot=s.get("level") or "", mark=("spare", s["machine"]),
                                                  buttons=[button("Open its page", s["url"])] if s.get("url") else [])], info=SPARE_INFO)] + (
             [{"kind": "form", "title": "Take over", "key": "take-over", "do": "spare-take", "info": TAKE_INFO,
@@ -3729,7 +3810,7 @@ def controllers(net):
                                                 # a new one on the page too (the research of 13 Dec 2026, D2: Kiwi Server only)
                                                 go_row("Recovery key", "Opens the store if all controllers are lost",
                                                        "New…", "/controllers/recovery")],
-                           info="Its key opens the secret store. The control page has none of its own: there the page's password does."
+                           info="Its key opens the secret store. The control page has none of its own: there the network password does."
                            if me else
                                 "No controller key: the password opens the store; it closes when idle."))
     else:
@@ -3976,8 +4057,8 @@ def rotate_keys(net, rot):
                 rows.append(row("%s: devices to update" % m, "New WireGuard config: %s" % facts.listed(w["devices"], 34), info=info_of(", ".join(w["devices"])), buttons=[button("Devices", "/devices", "flat")]))
         parts.append(group("Master WireGuard keys", rows,
                            info="Announce, switch (maintenance window), finish a day later. WireGuard-only devices need a new config."))
-    if side_page:                   # (the page's own password: Kiwi Server has none)
-        parts.append({"kind": "form", "title": "Control page password", "do": "page-password", "where": "page",
+    if side_page:                   # (the page's login: Kiwi Server has none)
+        parts.append({"kind": "form", "title": "Network password", "do": "page-password", "where": "page",
                       "info": "The new one has 12 characters or more.",
                       "submit": button("Change password", "page-password"),
                       "fields": [{"kind": "password", "name": "old", "label": "Current password", "required": True,

@@ -296,7 +296,7 @@ control page runs the list as jobs, each marked done:
 | What | How | Cost |
 |---|---|---|
 | Its own access: controller key, SSH key | removed at once | none |
-| The control password | `serve --set-password` | a new login |
+| The network password | `serve --set-password` | a new login |
 | The admin SSH key the network shared | gone: every controller has its own SSH key | one apply per machine |
 | Generated secrets (database, admin and API passwords; all derive from the seed) | a new seed epoch; each module gets a `rotate` step that changes the password where it lives (a database keeps the old one otherwise) | an apply per machine, apps restart |
 | WireGuard keys of masters and nodes | new WireGuard keys, each machine put on the VPN again by the main controller | the VPN drops for a moment per machine |
@@ -307,7 +307,7 @@ control page runs the list as jobs, each marked done:
 
 Built in 2.73.0: the list (`kiwi-server rotate <fleet>`), the SSH keys (`rotate <fleet>
 ssh`: a new admin key and SSH CA, the old ones kept as `.old` until every machine has
-changed; the control page's **Rotate**) and the control password (on the control page). The
+changed; the control page's **Rotate**) and the network password (on the control page). The
 shared admin SSH key stays one SSH key for now: an SSH key per controller comes with scopes.
 
 Built in 2.74.0: the seed (`rotate <fleet> seed`). A module marks a generated secret
@@ -456,7 +456,7 @@ Not the network's secret store. Its own, with only its machines' secrets:
 1. Controllers with their own controller keys; join, accept, deny, remove on the control page;
    sync through the API by revision. Every controller is a main one at first (full trust).
 2. The folder transport (`--dir`).
-3. `rotate`: access keys and the control password, then the seed epoch with the modules'
+3. `rotate`: access keys and the network password, then the seed epoch with the modules'
    rotate steps, then WireGuard.
 4. Scopes: site controllers, their secret stores, per-machine seeds, intermediate CAs, one acting
    controller per machine.

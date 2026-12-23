@@ -27,7 +27,7 @@ what to do, a grey line is something the report cannot tell from there.
 
 | Check | A gap when |
 |---|---|
-| The network backup | no network backup was made, or the newest is older than 14 days. `kiwi-server backup` notes where and when it stored one; so does **Download network backup** on the control page. |
+| The network backup | no network backup was made, or the newest is older than 14 days. `kiwi-server backup` notes where and when it stored one; so does **Backup to file** on the control page. |
 | Each machine that keeps data | it has no backup app, no backup server, a backup server that is only itself, or a backup server that does not list it as a backup client. After a status check: its last backup is older than 36 hours. |
 | Each machine's restore test | the last test of one of its apps failed, its newest test is older than 14 days, or it was applied more than 14 days ago and has not tested a restore yet. A question mark: `backup.restore_test` is off, the machine was not applied since it was turned on, or an app had no room to be tested ([Restore tests](backups-reference.md#restore-tests)). |
 | An encrypted disk | all its Tang servers are on one other machine. If that machine is lost, the disk waits at its next boot until someone types its LUKS password. |
@@ -236,8 +236,8 @@ it saw.
 
 **What you do.** Remove it, so it can no longer open the secret store or get
 anything new. Then rotate the SSH keys that open your machines, and the
-service secrets (the passwords inside your apps). If it knew the password of
-the control page, change that too.
+service secrets (the passwords inside your apps). If it knew the
+network password, change that too.
 
 - In Kiwi Server and on the control page: **Controllers**, the lost
   controller's ⋮, **Lost or stolen…**: *Rotate keys* opens with each step.
@@ -282,7 +282,7 @@ newest network backup itself:
 - the address of one of the network's other machines, for example the rented
   server's (with `:PORT` where its SSH has another port than 22),
 - your recovery key,
-- the control page's password, as it was last. It stays the password.
+- the network password, as it was last. It stays the password.
 
 Every machine that keeps a network backup lets in one more SSH key for this,
 made from the recovery key and that password together. All it can do is hand over
@@ -319,7 +319,7 @@ kiwi-server restore --fetch 203.0.113.40 --into ~/kiwi
 ```
 
 The report says which machine has the newest network backup. Keep one network
-backup away from your machines too: **Download network backup** on the control
+backup away from your machines too: **Backup to file** on the control
 page, or
 `kiwi-server backup <fleet> --local <folder>` for a USB stick.
 
@@ -327,9 +327,13 @@ page, or
 
 This is the case of new hardware, and maybe a new Internet connection.
 
-**Automatic.** Nothing at home runs any more. A rented master keeps running.
+**Automatic.** Nothing at home runs any more. Rented machines keep running.
 Backups and network backups kept on machines in that home are gone with them;
 the ones kept elsewhere are not.
+
+A machine counts as rented when its `vps` names a provider or a server. A master does without that,
+unless it stands at home (`at_home`). Two rented machines count as one place, unless they are at two
+providers or you gave each a site of its own (`network.site`).
 
 **What you do.** Go in this order:
 

@@ -4,7 +4,7 @@ module:
   name: gateway
   title: Gateway (policy routing)
   summary: "Leads the local network into the VPN"
-  version: 1.3.1
+  version: 1.3.2
   description: "Policy routing on the machine: LAN hosts that use this machine as their default gateway leave through the VPN client, or with the mesh app through the machine's own WireGuard to each master; they can reach the VPN but not the container network"
   category: network
   node_types: [node]

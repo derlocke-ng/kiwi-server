@@ -32,17 +32,23 @@ WAIT = 120          # seconds a machine's sites get to answer after its apply
 BUSY = 1800         # ...and as long as its own services say they are still starting, or a restore runs on it (the longest
                     # start an app may take: Nextcloud's and Immich's first one)
 
+# the runtime a machine's stack runs under, as kiwi-stack knows it. A machine can have both programs (uCore), so which one is
+# installed says nothing (a review, 22 Dec 2026)
+RUNTIME = r"""
+rt=$(sed -n 's/^STACK_RUNTIME=//p' "${KIWI_STACK_ENV:-/etc/kiwi-server/stack.env}" 2>/dev/null)
+[ "$rt" = docker ] || rt=podman
+"""
+
 # stdin: nothing. NAMES: the machine's own sites. Asked on the machine, where its names lead to its own
 # reverse proxy. A redirect, a login or a refusal is an answer; 5xx and no answer are not. The
 # certificate is not judged here (kiwi-server check does that from where people are).
-VERIFY_SCRIPT = r'''
+VERIFY_SCRIPT = RUNTIME + r'''
 bad=
 for n in $NAMES; do
     code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 8 "https://$n/" 2>/dev/null)
     case ${code:-000} in 2??|3??|4??) ;; *) bad="$bad $n:${code:-000}" ;; esac
 done
 # and its services that have a health check: one that says it is not well (one still starting is not)
-rt=podman; command -v podman >/dev/null 2>&1 || rt=docker
 for c in $($rt ps --filter health=unhealthy --format '{{.Names}}' 2>/dev/null); do bad="$bad $c:unhealthy"; done
 # a machine answers SSH before kiwi-stack.service has its turn at boot (its job waits, then it is activating): no container is
 # there that could be unwell, and a master was taken for up without its VPN server (a review, 22 Dec 2026)
@@ -60,13 +66,14 @@ echo "busy ${stack:+$stack }$busy"
 '''
 
 # stdin: nothing. NAMES: every site of the network. Asked on a master through its Pi-hole, which
-# sits in the VPN server's network (the master's own system is not on the mesh): as `check` does
-MESH_SCRIPT = r'''
-p=$(podman ps --format '{{.Names}}' | grep -E '^k[mn]-pihole$' | head -1)
-[ -n "$p" ] || { echo "bad"; exit 0; }
+# sits in the VPN server's network (the master's own system is not on the mesh): as `check` does. Without a Pi-hole that
+# runs nothing was asked, and it says so
+MESH_SCRIPT = RUNTIME + r'''
+p=$("$rt" ps --format '{{.Names}}' 2>/dev/null | grep -E '^k[mn]-pihole$' | head -1)
+[ -n "$p" ] || { echo "bad dns:down"; exit 0; }
 bad=
 for n in $NAMES; do
-    code=$(podman exec "$p" curl -sk -o /dev/null -w '%{http_code}' --max-time 3 "https://$n/" 2>/dev/null)
+    code=$("$rt" exec "$p" curl -sk -o /dev/null -w '%{http_code}' --max-time 3 "https://$n/" 2>/dev/null)
     case ${code:-000} in 2??|3??|4??) ;; *) bad="$bad $n:${code:-000}" ;; esac
 done
 echo "bad$bad"
@@ -91,15 +98,6 @@ true
 
 # ---- two masters in use: one after the other, never both away (docs/design/two-masters.md) ------------------------------
 GRACE = 150         # seconds the peers of a master get to shake hands with it again (WireGuard renews a session after 120)
-# the runtime its stack runs under (its role's `runtime`: podman or docker): the one that lists its VPN server or its
-# Pi-hole. A machine can have both programs (uCore), so which one is installed says nothing (a review, 22 Dec 2026)
-RUNTIME = r"""
-rt=podman
-for r in podman docker; do
-    command -v "$r" >/dev/null 2>&1 || continue
-    if "$r" ps --format '{{.Names}}' 2>/dev/null | grep -qE '^k[mn]-(vpn-server|pihole)$'; then rt=$r; break; fi
-done
-"""
 # stdin: nothing. PORTS: the rings it serves. Each answers with its advertisement before the next machine goes:
 # the others' disks open by them at their own restart. A master's lie in its VPN server's container, behind a gate that lets in
 # the addresses of enrolled machines only, never the master's own: asked inside, where there is no gate (kiwi2, 23 Dec 2026: a
@@ -144,7 +142,8 @@ echo "bad$bad"
 echo "started $([ -z "$v" ] || $rt inspect -f '{{.State.StartedAt}}' "$v" 2>/dev/null | tr -d ' \n')"
 echo "shook $n"
 """
-BACK_WORDS = {"vpn-server:down": "its VPN server is not up", "dns:down": "its Pi-hole does not run",
+NO_DNS = "dns:down"
+BACK_WORDS = {"vpn-server:down": "its VPN server is not up", NO_DNS: "its Pi-hole does not run",
               "dns:silent": "its Pi-hole does not answer", "dns:leaving": "it still says that it stops",
               "vpn-server:nobody": "nobody shook hands with its VPN server again"}
 
@@ -381,10 +380,27 @@ def network_names(renderer):
     return sorted({n for _ip, n in renderer.dns_records() if n.count(".") >= 2})
 
 
+def names_through(renderer, fleet, host):
+    """The network's sites that can be asked through this master (MESH_SCRIPT): with two masters in use, without the ones that
+    are at the other one's own address. The masters have no tunnel to each other, so those answer through the other one only,
+    and are asked there (kiwi2, 23 Dec 2026: each update named them as silent; backlog 363)."""
+    from . import cli
+    every, masters = network_names(renderer), fleet.masters()
+    away = {cli.master_address(fleet, m) for m in masters if m.name != host.name} - {""}
+    if len(masters) < 2 or not away:
+        return every
+    at = {}
+    for ip, n in renderer.dns_records():
+        at.setdefault(n, set()).add(ip)
+    return [n for n in every if not at.get(n) or not at[n] <= away]
+
+
 def silent(host, tgt, every, run=remote.run):
     """The network's sites that do not answer through a master now, asked once: before its apply,
-    so that a machine that is off (lemonaide, 28 Nov 2026) does not stop the apply after it."""
-    return [b.rsplit(":", 1)[0] for b in answers(host, tgt, every, run=run, wait=0, script=MESH_SCRIPT)]
+    so that a machine that is off (lemonaide, 28 Nov 2026) does not stop the apply after it. All of them while no
+    Pi-hole runs there: nothing answers through it."""
+    bad = answers(host, tgt, every, run=run, wait=0, script=MESH_SCRIPT)
+    return list(every) if NO_DNS in bad else [b.rsplit(":", 1)[0] for b in bad]
 
 
 def answers(host, tgt, names, run=remote.run, wait=WAIT, sleep=time.sleep, clock=time.monotonic, script=None):
@@ -425,11 +441,12 @@ def unwell(host, tgt, asked, every=(), peers=("", ()), wait=WAIT, **how):
     sites (`every`), its own among them, through its Pi-hole. [] when nothing. `how`: answers' run, sleep and clock."""
     ports = ring_ports(host)
     master = "vpn-server" in (host.modules or []) and not getattr(host, "standby_of", None)
+    every = [] if host.modules and "dns" not in host.modules else list(every)      # (no Pi-hole to ask through)
     return list(dict.fromkeys(
         answers(host, tgt, asked, wait=wait, **how)
         + (answers(host, tgt, [], wait=wait, script="PORTS=%s\n%s" % (shlex.quote(" ".join(ports)), RINGS_SCRIPT), **how) if ports else [])
         + (master_back(host, tgt, peers, wait=wait, **how) if master else [])
-        + (answers(host, tgt, list(every), wait=wait, script=MESH_SCRIPT, **how) if every else [])))
+        + ([BACK_WORDS.get(b, b) for b in answers(host, tgt, every, wait=wait, script=MESH_SCRIPT, **how)] if every else [])))
 
 
 # Several machines rebooted by hand (`power NETWORK MACHINES restart`; the owner, 20 Dec 2026: "would be nice to restart multiple
@@ -562,7 +579,7 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.
             continue
         # what was not well before it does not stop the ones after it
         asked, master = to_ask(renderer, roles, h)
-        every = network_names(renderer) if master else []
+        every = names_through(renderer, fleet, h) if master else []
         before = {which(b) for b in unwell(h, tgt, asked, every, wait=0, **how)}
         asked, every = [n for n in asked if n not in before], [n for n in every if n not in before]
         boot, in_use = needs_restart(h, tgt, run=run)[1], h.name in [m.name for m in masters]

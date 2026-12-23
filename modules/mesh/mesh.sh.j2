@@ -183,7 +183,7 @@ N
     # how long an answer may take: 0.7 s where this ping takes parts of a second, so that two misses are found within 3 s
     wait_for=1; if ping -c 1 -W 0.7 127.0.0.1 >/dev/null 2>&1; then wait_for=0.7; fi
     # ---- the VPN subnet's route: through each master that answers, the first one first -----------------------------------
-    declare -A away=([a]=0 [b]=0) miss=([a]=0 [b]=0) good=([a]=3 [b]=3) up=([a]=1 [b]=1) routed=([a]=on [b]=on)
+    declare -A away=([a]=0 [b]=0) miss=([a]=0 [b]=0) good=([a]=3 [b]=3) up=([a]=1 [b]=1) routed=([a]=on [b]=on) since=([a]=0 [b]=0)
     # - The first master's tunnel at its standby master while the second one answers: the subnet stays with the second.
     #   Every machine is there, and at the standby master only those that lost the first one too. (A machine that lost only
     #   its own way to the first master would reach nobody through the standby.)
@@ -271,7 +271,8 @@ N
         mkdir -p "${at%/*}" && echo "$1" > "$at.new" && mv -f "$at.new" "$at" || return 0
         # (another machine: it counts once it has answered three times, until then the VPN goes through the second master)
         left=$(goes_to a); left=${left%:*}
-        placed=$1; to=$(place a); known[a]=''; down=0; back=0; good[a]=0; up[a]=0; shut_out
+        placed=$1; to=$(place a); known[a]=''; down=0; back=0; good[a]=0; shut_out
+        if [ "${up[a]}" = 1 ]; then up[a]=0; since[a]=$EPOCHSECONDS; fi
         echo "mesh: the first master's tunnel goes to $to now"
         if numbered "${to%:*}"; then connect a "$to" || true; else looking[a]=''; look_up a; fi
     }
@@ -412,19 +413,29 @@ N
         done
         if [ -z "${!n_line[*]}" ]; then site_down; fi
     }
-    says() {        # for kiwi-server's machine agent, which reports it: the port, and each neighbour's way now. Nothing
-        # where this machine has no direct connections: the control node then names it to nobody
-        local name tmp
-        if [ -z "$can" ]; then rm -f "$state"; return 0; fi
+    says() {        # for kiwi-server, which reads this file with each look at the machine:
+        # - "away ADDRESS SINCE": a master that does not answer here while the other one does
+        # - the port and each neighbour's way now. Neither where this machine has no direct connections: the control node
+        #   then names it to nobody
+        local name x o tmp
         mkdir -p "${state%/*}" 2>/dev/null || return 0
         tmp=$(mktemp "$state.XXXXXX" 2>/dev/null) || return 0
         {
-            echo "port $SITE_PORT"
-            for name in "${!n_line[@]}"; do
-                if [ "${n_direct[$name]}" = 1 ]; then echo "$name direct"; else echo "$name master"; fi
-            done | LC_ALL=C sort
+            for x in a b; do
+                o=b; if [ "$x" = b ]; then o=a; fi
+                if [ "${up[$x]}" = 0 ] && [ "${up[$o]}" = 1 ] && [ -e "$sys/kiwi-mesh-$x" ] && [ -e "$sys/kiwi-mesh-$o" ]; then
+                    echo "away ${MASTER[$x]} ${since[$x]}"
+                fi
+            done
+            if [ -n "$can" ]; then
+                echo "port $SITE_PORT"
+                for name in "${!n_line[@]}"; do
+                    if [ "${n_direct[$name]}" = 1 ]; then echo "$name direct"; else echo "$name master"; fi
+                done | LC_ALL=C sort
+            fi
         } > "$tmp"
-        if [ -f "$state" ] && cmp -s "$tmp" "$state"; then rm -f "$tmp"; else chmod 0644 "$tmp"; mv -f "$tmp" "$state"; fi
+        if [ ! -s "$tmp" ]; then rm -f "$tmp" "$state"
+        elif [ -f "$state" ] && [ "$(<"$tmp")" = "$(<"$state")" ]; then rm -f "$tmp"; else chmod 0644 "$tmp"; mv -f "$tmp" "$state"; fi
     }
     names_back                      # (what a watch before this one left)
     # (the network had a standby master, and what came from it was dropped: it may be the master now)
@@ -456,7 +467,7 @@ N
             if [ "$kind" = m ]; then
                 if [ "$ok" = 1 ]; then miss[$x]=0; good[$x]=$(( ${good[$x]} + 1 )); pinged+="${MASTER[$x]} "
                 else good[$x]=0; miss[$x]=$(( ${miss[$x]} + 1 )); fi
-                if [ "${up[$x]}" = 1 ] && [ "${miss[$x]}" -ge 2 ]; then up[$x]=0
+                if [ "${up[$x]}" = 1 ] && [ "${miss[$x]}" -ge 2 ]; then up[$x]=0; since[$x]=$EPOCHSECONDS
                 elif [ "${up[$x]}" = 0 ] && [ "${good[$x]}" -ge 3 ]; then up[$x]=1; fi
             elif [ -n "${n_line[$x]:-}" ]; then
                 if [ "$ok" = 1 ]; then
@@ -526,7 +537,7 @@ changed=0
 put() {     # FILE MODE GROUP: the text on stdin, written only when it is another
     local tmp; tmp=$(mktemp)
     cat > "$tmp"
-    if [ -f "$1" ] && cmp -s "$tmp" "$1"; then rm -f "$tmp"; return 0; fi
+    if [ -f "$1" ] && [ "$(<"$tmp")" = "$(<"$1")" ]; then rm -f "$tmp"; return 0; fi
     install -m "$2" -o root -g "$3" "$tmp" "$1"; rm -f "$tmp"; changed=1
 }
 own=$(address) || own=''

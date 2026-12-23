@@ -147,7 +147,7 @@ class TestOlderKindOnThePage(OlderKindBase):
         self.assertFalse(os.path.exists(os.path.join(c.run, "restore-run")))
         self.assertEqual(self.plain_left([b"private", b"S" * 32, b"PrivateKey=x", PASSPHRASE.encode(), NEW.encode(),
                                           recovery.encode(), b"192.168.1.1"]), [])
-        # the store: what secrets/ held, the page's password and the new recovery key open it; no keyring's way
+        # the store: what secrets/ held, the network password and the new recovery key open it; no keyring's way
         self.assertEqual([n for n, _k in c.store.ways()], ["recovery", "control"])
         with open(os.path.join(folder, "secrets", "deep", "key")) as fh:
             self.assertEqual(fh.read(), "private")

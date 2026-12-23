@@ -1,4 +1,4 @@
-"""The spare control node takes over (docs/design/control-twice.md), started by a person with the control page's password.
+"""The spare control node takes over (docs/design/control-twice.md), started by a person with the network password.
 
 On the spare, in this order:
 

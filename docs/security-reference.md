@@ -100,7 +100,7 @@ others:
 
 - **Joined as controller to a control node** (with a controller invite): the
   control node does the rekey. Your controller sends its new public key, the
-  control password and the public half of the new recovery key. The recovery
+  network password and the public half of the new recovery key. The recovery
   key itself never leaves your controller. The secret store as it was stays on
   the control node. You delete it there with **Delete it** on Controllers, or
   from Kiwi Server: **Controllers**, **Idle timeout**, **Delete the store from

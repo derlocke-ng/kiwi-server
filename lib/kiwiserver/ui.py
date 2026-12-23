@@ -57,7 +57,7 @@ WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable"
          "off": "Switched off"}
 FRESH = ("enroll", "build", "install", "bare")          # `list --porcelain`'s phases before a first apply
 QUIETABLE = ("disk-plain", "data-disk-plain", "swap-plain", "clock", "memory", "failed-units", "unhealthy", "not-applied",
-             "reboot-waits", "image-waits", "image-failed", "master-away")
+             "reboot-waits", "image-waits", "image-failed", "master-away", "master-link")
 
 
 def word(state):
@@ -754,7 +754,7 @@ def master_rows(rep):
     now += [row(title, value=str(value)) for title, value in (
         ("Public endpoint", rep.get("wg_host")), ("VPN address", rep.get("address")), ("Phone range", rep.get("subnet"))) if value]
     now += [row(w.get("machine") or "Network", w["text"], dot="warn", lines=0) for w in rep.get("warnings") or []]
-    then = [row("Apply %s" % name, "It makes VPN server keys of its own")]
+    then = [row("Apply %s" % name, "It makes VPN server keys of its own"), row("Apply %s" % first, "For the link between the two")]
     count = ["%d %s" % (len(places[k]), k if len(places[k]) > 1 else k[:-1]) for k in ("machines", "desktops", "devices") if places.get(k)]
     if count:
         then.append(row("Give addresses", "%s, on its Overview" % ", ".join(count)))

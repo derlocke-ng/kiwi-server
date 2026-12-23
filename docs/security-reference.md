@@ -431,6 +431,14 @@ machine by its SSH host key, which an apply puts on record.
 A machine with a warm standby that was broken into can read the apps it keeps ready. It cannot
 change them on the machine that runs them.
 
+## The link between two masters
+
+Two masters in use pass each other's VPN traffic over a WireGuard link of their own, by the VPN groups of
+both. A master that was broken into can reach the other master's own ports with any VPN address as the
+source, also one of an admin group, and answer in the place of a machine or a phone that the other one
+does not hear at that moment: treat both masters as one level of trust. TLS and SSH host keys still show
+who answers. A device that is cut off at one master does not get in there through the other one.
+
 ## SSH
 
 - **The machines' SSH host keys** are kept in `secrets/known_hosts`. The first

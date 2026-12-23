@@ -68,8 +68,9 @@ are taken, so a rotation reaches 100 machines within minutes.
 Each master asks the others with its report, once a minute (`link_info`, whole when it changed and every
 ten minutes), and the control node takes what is proven:
 
-- **Another CA** only when the CA it knows signed the cross certificate of the new one: a CA's
-  certificate, for the new one's name and key, permitting no name the known CA may not sign. Until
+- **Another CA** only when the CA it knows, or the one before it (`ca_was`: a rotation undone and begun
+  again before the linked network heard of it), signed the cross certificate of the new one: a CA's
+  certificate, for the new one's name and key, permitting no name that CA may not sign. Until
   the rotation ends it keeps the one before (`ca_was`), and goes back to it when the rotation is undone.
 - **A CA nothing proves** changes nothing. *Linked networks* says *Its CA changed: take its link
   file again*, and the audit log has it.

@@ -221,6 +221,22 @@ class TestLinkedCa(unittest.TestCase):
         self.assertIn("went back to the CA it had", done[0])
         self.assertEqual((corp.entry(one)["ca"], corp.entry(one)["ca_was"], refused), (old, None, []))
 
+    def test_undone_and_begun_again_before_the_linked_network_heard_of_it(self):
+        one, corp = self.one, self.corp
+        old = certs.first_cert(one.text("kiwiCA.pem"))
+        self.rotate(one)
+        corp.takes(one)
+        first = corp.entry(one)["ca"]
+        self.rotate(one, undo=True)
+        self.rotate(one)                    # (another kind of key, say)
+        new = certs.first_cert(one.text("kiwiCA.pem"))
+        self.assertNotIn(new, (old, first))
+        self.assertEqual(corp.takes(one)[1], [])
+        self.assertEqual((corp.entry(one)["ca"], corp.entry(one)["ca_was"]), (new, old))
+        one.hears(corp)
+        self.assertNotIn("corp", one.waits())
+        self.assertTrue(verify(corp.trusts_of(one), one.text("hosts", "web.home", "fullchain.pem")))
+
     def test_a_link_file_made_during_a_rotation_knows_both(self):
         one, corp = self.one, self.corp
         self.rotate(one)

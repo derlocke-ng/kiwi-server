@@ -246,7 +246,8 @@ def next_ca(held_ca, was, ca, cross):
 
     - the CA held: as it is; without a cross certificate its rotation is over, and the one before is forgotten;
     - the one before (`was`): the rotation was undone;
-    - another one: only when the CA held signed a cross certificate for its key, and it may sign no other names."""
+    - another one: only when the CA held, or the one before it (undone, and begun again), signed a cross certificate for
+      its key, and it may sign no other names."""
     ca, known = certs.first_cert(ca), certs.certificates(held_ca)
     was = was or (known[1] if len(known) > 1 else None)     # (a link file made during a rotation has both)
     if mark(ca) == mark(held_ca):
@@ -256,14 +257,16 @@ def next_ca(held_ca, was, ca, cross):
     if not cross:
         return None
     cross = certs.first_cert(cross)
+    # signed by the CA held; or by the one before it: that rotation was undone and another one begun before it was heard
+    by = next((c for c in (known[0], was) if c and certs.is_ca(cross) and certs.signed_by(cross, c)), None)
     # (a CA's certificate, not any the CA held signed: every machine of that network has one of those)
-    if not (certs.is_ca(cross) and certs.signed_by(cross, known[0]) and certs.is_ca(ca) and certs.signed_by(ca, ca)
+    if not (by and certs.is_ca(ca) and certs.signed_by(ca, ca)
             and certs.public_key(cross) == certs.public_key(ca) and certs.subject(cross) == certs.subject(ca)):
         return None
-    before, after = certs.ca_permitted(known[0]), certs.ca_permitted(ca)
+    before, after = certs.ca_permitted(by), certs.ca_permitted(ca)
     if before is not None and (after is None or not set(after) <= set(before)):
         return None
-    return ca, known[0]
+    return ca, by
 
 
 def why_not(fleet, by, alias, short, pem, partner_ca):

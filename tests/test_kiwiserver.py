@@ -24268,11 +24268,17 @@ class TestFirstRunPage(StoreBase):
         status, where, _c = self.ask("/machines/add-master", {"address": "192.168.1.9", "way": "elsewhere", "csrf": csrf}, cookie=cookie)
         self.assertTrue(where.startswith("/machines/add?kind=rented&way=elsewhere&answer="), where)    # back on its step
         self.assertIn("inside a local network", self.ask(where, cookie=cookie)[1])            # said where it was asked
+        path = os.path.join(self.dir, "fleet.yaml")             # (mango left through a VPN provider of its own until now)
+        data = yaml.safe_load(util.read_text(path))
+        data["hosts"]["mango"]["node"]["vpn-client"] = {"vpn_provider": "mullvad", "wireguard_addresses": "10.66.1.2/32"}
+        util.write_text(path, yaml.safe_dump(data, sort_keys=False), 0o600)
         status, where, _c = self.ask("/machines/add-master", {"address": "203.0.113.7", "name": "trifle", "csrf": csrf},
                                      cookie=cookie)
         self.assertEqual((status, where.split("?")[0]), (303, "/hosts/trifle"))
         status, home, _c = self.ask(where, cookie=cookie)       # (this test's list of machines does not know it: Home says it)
-        self.assertIn("trifle is added: its next step is below.", self.ask(home, cookie=cookie)[1])
+        body = self.ask(home, cookie=cookie)[1]                 # (said once)
+        self.assertIn("trifle is added: its next step is below. mango&#39;s VPN provider (mullvad) is the exit of trifle now, "
+                      "for the whole network.", body)
         hosts = yaml.safe_load(util.read_text(os.path.join(self.dir, "fleet.yaml")))["hosts"]
         self.assertEqual(hosts["trifle"]["master"]["vpn-server"]["wg_host"], "203.0.113.7")
         self.assertIs(hosts["mango"]["node"]["vpn"], True)

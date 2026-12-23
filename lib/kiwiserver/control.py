@@ -6998,7 +6998,8 @@ class Control:
 
     def add_master(self, address, name="", user="admin", hoster="", server=""):
         """A network without a master gets one (docs/design/no-master.md): its block in the fleet
-        file, and every machine on site back onto the VPN. Returns (its name, the machines moved).
+        file, and every machine on site back onto the VPN. Returns (its name, the machines moved, what became
+        of their VPN providers: setup.onto_the_vpn's sentences).
         `hoster`, `server`: a server picked after signing in at the hoster (hoster_start): its address,
         and the login, which goes into the network's secrets as the first run's does."""
         from . import providers, setup as setupmod, fleettext
@@ -7037,11 +7038,12 @@ class Control:
                 self.store.sync()           # sealed with the network's other secrets
                 self._hoster = {}
                 shutil.rmtree(os.path.join(self.run, "hoster"), ignore_errors=True)
-            moved = setupmod.onto_the_vpn(path)
+            said = []
+            moved = setupmod.onto_the_vpn(path, said)
             self.save_fleet()
         self.audit(user, "master added", hosts=[name] + moved)
         self.fleet_info(fresh=True)
-        return name, moved
+        return name, moved, said
 
     # ---- settings: what the app's form edits, from the page ---------------------------
     def schema(self):

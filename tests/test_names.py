@@ -448,6 +448,9 @@ class TestNames(unittest.TestCase):
     def test_unsigned_copy(self):
         self.assertEqual(self.raised(backup.check_signature, {}, "AGE-SECRET-KEY-1X"), "unsigned-copy")
 
+    def test_copy(self):
+        self.assertEqual(self.raised(backup.read_copy, b"any other file"), "copy")
+
     def test_copy_key_wrong(self):
         with mock.patch.object(backup, "read_copy", lambda data: ({"fleet": "fleet.yaml"}, {store.FILE: b"x", store.RECIPIENTS: b"y"})), \
                 mock.patch.object(store, "decrypt_file", mock.Mock(side_effect=KiwiError("age: no identity matched"))):

@@ -114,11 +114,11 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | QR code | the square barcode | [ISO/IEC 18004](https://www.iso.org/standard/62021.html) |
 | latest handshake | when a machine, desktop or device last talked to the master over the VPN | [wg(8)](https://man7.org/linux/man-pages/man8/wg.8.html) |
 | pre-shared key | WireGuard's extra symmetric key | [WireGuard protocol](https://www.wireguard.com/protocol/) |
-| Auto-connect | Kiwi turning the phone's VPN on automatically away from a site | |
+| Auto-connect | on a phone: Kiwi turns the VPN on automatically away from a site; on a desktop: its VPN moves to the master that answers, and to the network's gateway on a checked LAN | |
 | exit | going out to the Internet through another master or a linked network | [Tailscale exit nodes](https://tailscale.com/kb/1103/exit-nodes) |
 | multihop | an exit through two hops | [Mullvad multihop](https://mullvad.net/en/help/multihop-wireguard) |
-| VPN server | the master's WireGuard server: plain WireGuard; wg-easy in networks made before 18 Dec 2026 | [wg-easy](https://github.com/wg-easy/wg-easy) |
-| VPN client | a node's tunnel to a VPN provider (gluetun) | [gluetun](https://github.com/qdm12/gluetun) |
+| VPN server | the master's WireGuard server: plain WireGuard, or wg-easy where `wg_easy` is on | [wg-easy](https://github.com/wg-easy/wg-easy) |
+| VPN client | the container (gluetun) that is a master's tunnel to a VPN provider, or a node's to its master where an app needs it | [gluetun](https://github.com/qdm12/gluetun) |
 | VPN connection | a desktop's NetworkManager VPN profile | [NetworkManager](https://networkmanager.dev/docs/) |
 | linked network | another Kiwi network linked to this one | |
 | link file | the file two networks exchange to link | |
@@ -240,7 +240,7 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | recovery key | the secret store's emergency key (never a LUKS key) | |
 | hybrid keys | classical and post-quantum keys combined; classic stays the default | [RFC 9794](https://datatracker.ietf.org/doc/draft-ietf-pquip-pqt-hybrid-terminology/), [age](https://pkg.go.dev/filippo.io/age@v1.3.0) |
 | SSH keys | the keys that open machines over SSH (Admin SSH key) | [ssh-keygen](https://man.openbsd.org/ssh-keygen) |
-| SSH CA | short-lived SSH certificates (*Create SSH CA*, *Sign SSH key*, *Trust SSH CA*) | (same source) |
+| SSH CA | short-lived SSH certificates (*Sign SSH key*, *Trust SSH CA*) | (same source) |
 | CA certificate, fingerprint | the network's CA certificate, and the hash that identifies it | [RFC 5280](https://www.rfc-editor.org/rfc/rfc5280) |
 | service secrets | the passwords inside apps | |
 | console password | the password at a machine's console | |

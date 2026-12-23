@@ -203,7 +203,7 @@ class NetworksTest(unittest.TestCase):
             self.read(net, 20, ("papaya",))
             machines = next(p for p in net.json("/unlock")["place"]["parts"] if p.get("title") == "Each machine")
             self.assertEqual([(r["title"], r["sub"], bool(r.get("switch"))) for r in machines["rows"]],
-                             [("papaya", "Not installed yet", False), ("sorbet", "Manual: no machine runs its Tang server", True)])
+                             [("papaya", "Not installed yet", False), ("sorbet", "Manual until papaya is installed", True)])
 
     def test_a_machine_whose_install_media_wait(self):
         with networks.media_made() as net:
@@ -249,12 +249,11 @@ class NetworksTest(unittest.TestCase):
             net.control.fleet_info(fresh=True)
             for path, fields, says, codes in (
                     ("/controllers/invite", {}, "invite", 1),
-                    ("/controllers/sshca-init", {}, "SSH CA", 0),
                     ("/controllers/remove", {"name": "nobody"}, "", 0),
                     ("/controllers/password", {"old": "x", "new": "a", "again": "b"}, "", 0),
                     ("/devices/computer-add", {"name": "anna-laptop"}, "", 0),          # (no control page address yet)
                     ("/devices/add", {"name": "anna-phone"}, "anna-phone", 1),
-                    ("/devices/remove", {"name": "anna-phone"}, "anna-phone is off the VPN.", 0),
+                    ("/devices/remove", {"name": "anna-phone"}, "anna-phone is off the VPN: its WireGuard config no longer connects.", 0),
                     ("/devices/computer-restart", {"name": "nobody"}, "", 0),
                     ("/run", {"action": "backup"}, "", 0),
                     ("/run-many", {"action": "desk-restart", "desk": ["anna-laptop", "nobody"]}, "", 0)):

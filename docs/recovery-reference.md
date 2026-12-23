@@ -32,7 +32,7 @@ what to do, a grey line is something the report cannot tell from there.
 | Each machine's restore test | the last test of one of its apps failed, its newest test is older than 14 days, or it was applied more than 14 days ago and has not tested a restore yet. A question mark: `backup.restore_test` is off, the machine was not applied since it was turned on, or an app had no room to be tested ([Restore tests](backups-reference.md#restore-tests)). |
 | An encrypted disk | all its Tang servers are on one other machine. If that machine is lost, the disk waits at its next boot until someone types its LUKS password. |
 | The master | the network has no copy of its VPN state, or it runs in memory and nothing applies its role after a reboot. The report also says whether it can be installed again from here. |
-| The control node | two masters are in use and it is on the VPN of one of them only (vpn-client without the mesh app). When that master is Unreachable, desktops, phones and people's browsers lose the control page. With the mesh app it is on the VPN of both. |
+| The control node | two masters are in use and it is on the VPN of one of them only (`vpn-client` instead of the `mesh` app). When that master is Unreachable, desktops, phones and people's browsers lose the control page. With the mesh app it is on the VPN of both. |
 | The secret store | besides the recovery key, only one controller or control node can open it. |
 | The recovery key | never checked: a reminder to keep it where you can find it. |
 
@@ -64,9 +64,9 @@ More in [Backups](backups-reference.md#restoring).
 ## A machine is lost or was replaced
 
 **Automatic.** Nothing reinstalls it, and the other machines
-keep running. Once it is installed anew and set up, a machine with the backup
-app finds itself in its backups and restores its data automatically, then backs up
-as before. A machine without backups starts empty.
+keep running. Once it is installed anew and set up, a machine with backups
+on another machine or offsite restores its data automatically, then backs up
+as before. Every other machine starts empty.
 
 An app with a [warm standby](backups-reference.md#warm-standby-for-an-app) (kept ready on a second
 machine) waits for the rebuild too: its replica there is a minute behind, and is for moving
@@ -248,6 +248,9 @@ the control page, change that too.
 kiwi-server secrets remove ~/kiwi/fleet.yaml laptop
 ```
 
+If the network is shared through a synced folder, take away the controller's access to that
+folder as well.
+
 ```bash
 kiwi-server rotate ~/kiwi/fleet.yaml ssh
 ```
@@ -295,7 +298,7 @@ Then, on the new machine's page:
 
 1. **Publish network** (Overview's banner): the machines follow it only
    then. First check whether an app was moved or a machine added since that
-   network backup.
+   network backup, and untick the controllers that were removed since.
 2. **Set up**, on the card *This machine takes the place of …*: it gets the
    lost machine's name, its apps, and its data from the backups. The control page
    moves to its name on your VPN, as at the first set-up. The lost machine must
@@ -335,8 +338,9 @@ the ones kept elsewhere are not.
 2. With a new connection, change the machines' static IP addresses at home in
    their settings before you make their install media.
 3. The master, if it was lost too.
-4. The backup servers, and the machines whose Tang servers unlock other disks.
-5. The other machines, one after the other. Each one whose backups are left
+4. The backup servers of that site, and its machines whose Tang servers unlock
+   other disks. A machine at another site keeps running: do not install it anew.
+5. The other machines of that site, one after the other. Each one whose backups are left
    restores its data automatically.
 
 The report lists the machines in this order, each with its commands. A

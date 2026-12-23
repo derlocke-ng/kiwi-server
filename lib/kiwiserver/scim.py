@@ -30,7 +30,7 @@ from .util import KiwiError
 NAME = re.compile(r"[a-z][a-z0-9_-]{1,31}")
 OWN = re.compile(r"(idm|system|domain)_")                 # Kanidm's own groups (and names): not through SCIM
 RESERVED = {"admin", "idm_admin", "anonymous"}           # Kanidm's own accounts
-STANDING = ("admins", "computers", "tech", "jabber")      # the network's own groups: their members change, they stay
+STANDING = ("admins", "operators", "viewers", "computers", "tech", "jabber")      # the network's own groups: their members change, they stay
 MOST = 200                                               # results in one answer at most (filter.maxResults)
 MAIL = re.compile(r"[^@\s\"'<>,;]+@[^@\s\"'<>,;]+\.[^@\s\"'<>,;]+")
 

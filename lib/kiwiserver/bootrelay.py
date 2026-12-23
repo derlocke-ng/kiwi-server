@@ -13,10 +13,13 @@ on 5G said it "does not wait here": "build that, it's what I'm waiting for, and 
   each key its own `from=`: where that machine itself last connected from (its WireGuard peer, recent handshakes only),
   its site's gateway, and the home's `vpn-server.relay_names`. Never the network's other peers: a stolen machine that
   boots elsewhere is refused before anyone sees it waiting.
-- **The VPN server** (vpn-server.unlock_tunnels: the ports given out) passes those ports from its own VPN address to
-  GATEWAY, for the control node and the admin groups; the master's own firewall lets only that container reach them.
-- **Ports:** a machine's is fixed by its address on the network's first master (10.8.0.9: 61009); the masters', which
-  have none there, come after.
+- **The VPN server** (vpn-server.unlock_tunnels: the ports given out) passes port 22 of the machine's boot address to
+  that port at GATEWAY, for the control node and the admin groups; the master's own firewall lets only that container
+  reach it.
+- **Ports:** a machine's is fixed by its VPN address (10.8.0.9: 61009); the masters' come after.
+- **A name while it waits** (docs/design/one-address.md): `NAME-boot`, at an address of its own on every master: the
+  place in the last /20 of the VPN subnet that its port has after 61000 (61009: 10.8.240.9). It is in the zone, and SSH
+  knows the boot system's host key under it. Kiwi, the page and the command line say the name, never a port.
 - **Only a person unlocks through a tunnel.** The boot system's host key and its tunnel key both lie on its unencrypted
   boot partition, so a tunnel proves where it comes from (the gate), not which disk answers. The watchdog's automatic
   unlock never takes one (`kiwi-server unlock --no-tunnel`).
@@ -28,12 +31,15 @@ that machine's own place, and nothing else.
 """
 import ipaddress
 import json
+import os
 import socket
 
 from . import remote, unitsh, util
 from .util import KiwiError
 
 BASE, SPAN, MASTERS = 61000, 2048, 16       # 61000-65535 is SELinux's unreserved_port_t, above Linux's ephemeral ports
+BOOT_BITS = 20                              # the boot names' range: the last /20 of the VPN subnet (kiwi-modules' vpn-server too)
+BOOT_PORT = 22                              # where a boot name answers, whatever port the boot system has on its LAN
 PORTS = "%d-%d" % (BASE + 1, BASE + SPAN + MASTERS - 1)
 RECORD = "secrets/boot_relay.json"          # {masters: {name: {host_key, keys, vpn}}, machines: {name: {key, port, dials}}}
 LOCKS = "secrets/boot_relay.d"              # one writer of the record, and of each master's side, at a time
@@ -120,27 +126,6 @@ def _vpn_settings(master):
     return resolved if isinstance(resolved, dict) else ((getattr(master, "role_settings_raw", None) or {}).get("vpn-server") or {})
 
 
-def vpn_address(master):
-    """Where a VPN client reaches this master: its VPN server's own address (a standby master's is its master's)."""
-    fleet = master.fleet
-    me = fleet.hosts.get(master.standby_of) if master.standby_of else master
-    me = me or master
-    try:
-        mesh = ipaddress.ip_network(fleet.mesh_of(me), strict=False)
-        first = ipaddress.ip_network(fleet.mesh_default(), strict=False)
-    except ValueError:
-        return ""
-    try:
-        ip = ipaddress.ip_address(str(_vpn_settings(me).get("server_ip") or ""))
-        if ip in mesh:
-            return str(ip)
-        if ip in first:         # a second master's, written for the network's range: the same place in its own
-            return str(ipaddress.ip_address(int(mesh.network_address) + int(ip) - int(first.network_address)))
-    except ValueError:
-        pass
-    return str(mesh.network_address + 1)
-
-
 def listen_address(master):
     """The master's own address on its stack network (the bridge's gateway), where its VPN server's container hands the
     tunnels' ports on: never a public one."""
@@ -218,39 +203,122 @@ def _print(key):
     return unlock.key_print(key)
 
 
+def boot_range(fleet):
+    """The range of the boot names: the last /20 of the network's VPN subnet (10.8.0.0/16: 10.8.240.0/20), or None for a
+    VPN subnet too small for one."""
+    try:
+        net = ipaddress.ip_network(fleet.mesh_default(), strict=False)
+    except ValueError:
+        return None
+    if net.version != 4 or net.prefixlen > BOOT_BITS - 1:
+        return None
+    return list(net.subnets(new_prefix=BOOT_BITS))[-1]
+
+
+def names_address(fleet):
+    """Where every master in use answers names, the same address on each (docs/design/one-address.md): 254.53 in the boot
+    range (10.8.0.0/16: 10.8.254.53), after the last boot name and before the linked networks' /24 (kiwi-modules' vpn-server
+    has it on its wg0). "" where the VPN subnet has no such range, or a master has no DNS server on its VPN. Once the
+    masters' settings are resolved."""
+    rng = boot_range(fleet)
+    for m in fleet.masters():
+        dns = (getattr(m, "module_settings", None) or {}).get("dns") or {}
+        if "dns" not in (m.modules or []) or dns.get("network_mode") != "vpn-server":
+            return ""
+    return str(rng.network_address + 14 * 256 + 53) if rng is not None and fleet.masters() else ""
+
+
+def boot_address(host):
+    """Where this machine's boot system answers through a master while it waits: the place in the boot range that its
+    tunnel's port has after BASE (kiwi-modules' vpn-server passes port 22 there to that port). "" without a port."""
+    rng, port = boot_range(host.fleet), ports(host.fleet).get(host.name)
+    if rng is None or not isinstance(port, int) or not 0 < port - BASE < rng.num_addresses - 1:
+        return ""
+    return str(rng.network_address + (port - BASE))
+
+
+def boot_name(host):
+    """The name of this machine's boot system: NAME-boot under its domain (lime.home: lime-boot.home). A standby master has
+    its master's hostname, and a boot system and host key of its own: named after the machine."""
+    first, dot, rest = str(host.hostname or "").partition(".")
+    first = host.name if host.standby_of and first else first
+    return "%s-boot%s%s" % (first, dot, rest) if first else ""
+
+
+def boot_records(fleet):
+    """[(address, name)] of the boot names, for the zone: every machine whose boot system dials a master. A name a
+    machine of the network has already is left out."""
+    real = {h.hostname for h in fleet.hosts.values()}
+    out = []
+    for name in sorted(participants(fleet)):
+        h = fleet.hosts[name]
+        address, boot = boot_address(h), boot_name(h)
+        if address and boot and boot not in real:
+            out.append((address, boot))
+    return out
+
+
 def tunnels(host):
-    """[{master, address, port}]: where a VPN client reaches this machine's boot system through a master, when it waits.
-    Only what its boot system dials (its last apply) and what each master takes (its key at that port, and the port in
-    what its VPN server passes on). The boot system's host key is the one of its LAN address (the unlock kit's host_key)."""
+    """The masters that carry this machine's tunnel, by name: what its boot system dials (its last apply) and what each
+    master takes (its key at that port, and the port in what its VPN server passes on)."""
     fleet = host.fleet
     rec = _record(fleet)
     mine = rec["machines"].get(host.name) or {}
     key, port = mine.get("key"), mine.get("port")
     if not key or not isinstance(port, int):
         return []
-    want, out, seen = {"key": _print(key), "port": port}, [], set()
+    want, out = {"key": _print(key), "port": port}, []
     for name in mine.get("dials") or []:
         m, got = fleet.hosts.get(name), rec["masters"].get(name) or {}
         passes = got.get("vpn") if isinstance(got.get("vpn"), list) else []
         if m is None or m.role != "master" or port not in passes or (got.get("keys") or {}).get(host.name) != want:
             continue
-        address = vpn_address(m)
-        if address and (address, port) not in seen:
-            seen.add((address, port))
-            out.append({"master": name, "address": address, "port": port})
+        out.append(name)
     return out
 
 
+def boot(host):
+    """{name, address, port}: where a VPN client reaches this machine's boot system while it waits, through whichever
+    master its VPN goes (every master passes the same address); None while no master carries its tunnel. The boot
+    system's host key is the one of its LAN address (the unlock kit's host_key)."""
+    address = boot_address(host)
+    if not address or not tunnels(host):
+        return None
+    return {"name": boot_name(host), "address": address, "port": BOOT_PORT}
+
+
+def named(host, lines, key):
+    """known_hosts lines with this machine's boot key under its boot name and address too (lime-boot.home,10.8.240.9):
+    ssh knows the boot system by a name of its own, so it and the running machine are two hosts with two keys."""
+    name, address = boot_name(host), boot_address(host)
+    if not name or not address or not key:
+        return lines
+    return [ln for ln in lines if not ln.startswith(name + ",") and not ln.startswith(name + " ")] + ["%s,%s %s" % (name, address, key)]
+
+
 # ---- where a machine's tunnel may come from -----------------------------------------------------------------------------
-def _wg_public(host):
-    """The machine's WireGuard public key (the same on every master), from its config's private key; "" without one."""
-    from . import wgeasy
-    raw = getattr(host, "role_settings_raw", None) or {}
-    conf = (raw.get("vpn-client") or {}).get("wireguard_config") or "secrets/%s.conf" % host.hostname
+def _wg_keys(host, master):
+    """The WireGuard public keys this machine's tunnel to `master` may have: its config's, and while it gets a new one
+    (machinekey.py) both. [] without one."""
+    from . import cli, config, wgeasy, wgplain
+    fleet = host.fleet
+    out = []
     try:
-        return wgeasy.public_key(wgeasy.private_key(util.read_text(host.fleet.resolve_path(str(conf)))))
+        conf = "secrets/%s.conf" % cli.conf_stem(fleet, master, host.hostname)
+        if not os.path.isfile(fleet.resolve_path(conf)):
+            conf = config.vpn_conf(host)
+        out.append(wgeasy.config_public(util.read_text(fleet.resolve_path(str(conf)))))
     except (OSError, KiwiError, ValueError, TypeError, AttributeError):
-        return ""
+        pass
+    if wgplain.plain(master):
+        try:
+            clients = json.loads(util.read_text(wgplain.state_path(fleet, wgplain.owner(master)))).get("clients") or {}
+            for c in clients.values():
+                if c.get("name") == host.hostname:
+                    out += [c.get("publicKey"), (c.get("next") or {}).get("publicKey")]
+        except (OSError, ValueError, AttributeError):
+            pass
+    return [k for k in dict.fromkeys(out) if k]
 
 
 def _is_gateway(host):
@@ -295,7 +363,7 @@ def sources(host, master):
     here = site_of(host)
     gateways = [h for h in sorted(fleet.hosts.values(), key=lambda x: x.name)
                 if h.name != host.name and h.role != "master" and not h.standby_of and _is_gateway(h) and site_of(h) == here]
-    peers = [k for k in [_wg_public(host)] + [_wg_public(g) for g in gateways] if k]
+    peers = _wg_keys(host, master) + [k for g in gateways for k in _wg_keys(g, master)]
     names = [str(n) for n in (_vpn_settings(master).get("relay_names") or []) if str(n).strip()] if here == _home(fleet) else []
     return list(dict.fromkeys(peers)), [], list(dict.fromkeys(names))
 

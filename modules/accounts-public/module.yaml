@@ -1,0 +1,170 @@
+schema_version: "1.0"
+
+module:
+  name: accounts-public
+  title: Public accounts (Kanidm)
+  summary: "Accounts for people from the Internet, apart from your own"
+  version: 1.0.1
+  description: "Accounts for strangers who sign up from the Internet: a second Kanidm with its own people, passwords, invite codes and sign-up page, apart from the network's own accounts. It signs people in to Forgejo and Nextcloud as a second provider and gives nobody rights. It needs a public name"
+  category: security
+  node_types: [master, node]
+
+dependencies:
+  required: [reverse-proxy]
+  optional: [vpn-client]
+
+# what its site is called, at the public name of its own
+pages:
+  id-public: {label: Public accounts (Kanidm), about: An account for people from outside, public: accounts_hostname}
+
+network:
+  needs_vpn_dnat: true
+  open_ports: []
+
+firewall:
+  scope: vpn-client
+  rules: []
+
+# asked on the machine before an apply writes anything: Kanidm's own test of its config. One that
+# does not start means no sign-in anywhere. Its image has no shell: the program itself
+preflight:
+  - service: "{{ container_prefix }}-accounts-public"
+    run: "exec /sbin/kanidmd configtest -c /config/server.toml"
+
+# the same as the accounts module's, under names of its own (derived: part, signup_part)
+templates:
+  compose: ../accounts/docker-compose.yml.j2
+  config: ../accounts/server.toml.j2
+  script: ../accounts/accounts.sh.j2
+  setup: ../accounts/setup.service.j2
+  terms: ../accounts/terms.txt.j2
+
+outputs:
+  config: { path: "{{ container_prefix }}-accounts-public/server.toml", mode: 0644 }
+  # what kiwi-server runs over SSH to make accounts and their links
+  script: { path: "kiwi/accounts-public.sh", mode: 0700 }
+  # after every apply: the rules for everyone, and the sign-up page's token in Kanidm
+  setup: { kind: host_unit, name: kn-accounts-public-setup.service }
+  terms: { path: "{{ container_prefix }}-accounts-public/signup/terms.txt", mode: 0644, when: signup }
+
+derived:
+  id_host: "{{ accounts_hostname }}"
+  # people change their display name on a page of ours: Kanidm's own would take the user name along (accounts.sh)
+  name_page: "{{ '' if self_rename else 'yes' }}"
+  # its names on the machine, where the network's own accounts may run too
+  part: accounts-public
+  signup_part: signup-public
+  internal: ""
+  ldap: ""
+
+storage:
+  bind_mounts:
+    - { host: "${DOCKERDIR}/{{ container_prefix }}-accounts-public/data", type: dir, required: true }
+    - { host: "${DOCKERDIR}/{{ container_prefix }}-accounts-public/signup", type: dir, required: true }
+    - { host: "${DOCKERDIR}/{{ container_prefix }}-accounts-public/names", type: dir, required: true }
+
+# nothing here without a public name: people from inside the network have the accounts app
+validate:
+  - when: "not accounts_hostname or (accounts_hostname ~ '.').endswith('.' ~ domain ~ '.')"
+    error: "accounts-public.accounts_hostname: a public name (id.example.org). Inside the network there is the accounts app"
+
+urls:
+  - "Public accounts: https://{{ id_host }}/join — people from the Internet sign up there; kiwi-server accounts --public"
+
+logins:
+  - label: Public accounts (Kanidm)
+    note: "People from the Internet log in here with the account they signed up for. Requests and invite codes are under Accounts on the control page or in Kiwi Server."
+
+nginx:
+  server_name: "{{ id_host }}"
+  # its name on the VPN stays, and sends the browser on to the name it was given
+  alias: "id-public.{{ hostname }}"
+  site: id-public
+  # Kanidm speaks TLS only, with the machine's own certificate
+  proxy_pass: "https://{{ container_prefix }}-accounts-public:8443"
+  client_max_body_size: "10m"
+  # nginx writes a request that failed with all of its address, a password's reset link too: into the file only, not
+  # into the container's log
+  extra_directives:
+    - "error_log /var/log/nginx/error.log warn;"
+  extra_locations:
+    # strangers come to the sign-up page first; people with an account go on to /ui/login
+    - { path: "= /", config: "return 302 /join;", when: signup }
+    - path: "/join"
+      when: signup
+      config: >-
+        set $signup http://{{ container_prefix }}-signup-public:8080;
+        proxy_pass $signup;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+    - path: "/display-name"
+      when: name_page
+      config: >-
+        set $signup http://{{ container_prefix }}-signup-public:8080;
+        proxy_pass $signup;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+  comment: Public accounts (Kanidm)
+
+backup:
+  # its database is one file: saved while the service stands still. With it the sign-up page's
+  # folder: the invite codes given out, the requests waiting, its key to Kanidm; and the names of deleted accounts
+  frozen:
+    containers: ["{{ container_prefix }}-accounts-public"]
+    paths: ["${DOCKERDIR}/{{ container_prefix }}-accounts-public/data", "${DOCKERDIR}/{{ container_prefix }}-accounts-public/signup",
+            "${DOCKERDIR}/{{ container_prefix }}-accounts-public/names"]
+
+# images its scripts run: pulled with the stack's images and kept by the prune
+helper_images: ["{{ tools_image }}"]
+settings:
+  - key: accounts_hostname
+    label: Host name
+    help: "The public name people sign up and log in at, for example id.example.org. The reverse proxy needs Public on. Do not change it once people have passkeys: they belong to the name."
+    default: ""
+    pattern: '[a-z0-9.-]*'
+  - key: self_rename
+    type: bool
+    label: People change their user name
+    help: "On: everyone can change their user name on their account page. Off by default: people change their display name only, at https://<name>/display-name."
+    default: false
+  - key: signup
+    type: bool
+    label: Sign-up page
+    help: "At https://<name>/join: people get an account with an invite code, or ask for one and wait until it is accepted on the control page. Off: only the admins make accounts (kiwi-server accounts --public)."
+    default: true
+  - key: brand
+    label: The network's name
+    help: "On the sign-up page and Kanidm's own pages (logging in, setting a password), with the kiwi as their logo. Empty: Kiwi."
+    default: ""
+    pattern: '[^"`$\\]*'
+  - key: terms
+    type: text
+    label: Terms
+    help: "The terms the sign-up page shows, a paragraph a line. Empty: no spam, no malware, no harassment, nothing against the law; accounts that break them may be closed; no password reset by email."
+    default: ""
+  - key: second_factor
+    type: bool
+    label: Require 2FA
+    help: "On: every account needs a passkey, or a password and a code from an authenticator app. Off: a password alone will do, and people may add a passkey or a code themselves."
+    default: false
+  - key: password_min_length
+    type: int
+    label: Minimum password length
+    help: "How many characters a password has at least. A passkey needs none."
+    default: 12
+  - key: image
+    group: Advanced
+    help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one."
+    default: docker.io/kanidm/server:1.12.4
+  - key: signup_image
+    group: Advanced
+    help: "The sign-up page runs in kiwi-server's control image."
+    default: ghcr.io/derlocke-ng/kiwi-server-control:2
+  - key: tools_image
+    group: Advanced
+    help: "Kanidm's command line, which kiwi/accounts.sh runs to make accounts: the same version as the server."
+    default: docker.io/kanidm/tools:1.12.4

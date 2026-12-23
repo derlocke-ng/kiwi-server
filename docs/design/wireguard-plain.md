@@ -1,7 +1,7 @@
 # The master's VPN server without wg-easy
 
-Status: decided by the owner on 12 Dec 2026 (both questions: yes). Built as an option per master (vpn-server's
-`wg_easy` off, kiwi-server 2.344, kiwi-modules 0.166); wg-easy stays the default until the lab proof.
+Status: decided by the owner on 12 Dec 2026 (both questions: yes). It is the default from
+vpn-server 1.10.0; a master runs wg-easy only when vpn-server's `wg_easy` is on.
 
 ## Why
 
@@ -73,5 +73,5 @@ page goes with it. #590 (wg-easy 15) is not needed.
 ## Switching a master
 
 1. Apply it once with wg-easy, so that the network's copy has every peer (also one added on wg-easy's page).
-2. Set vpn-server's `wg_easy` off and apply it: its peers keep their keys and addresses, no device needs a new config.
+2. Take vpn-server's `wg_easy` out (or set it to `false`) and apply it: its peers keep their keys and addresses, no device needs a new config.
 

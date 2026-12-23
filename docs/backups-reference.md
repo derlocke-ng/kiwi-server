@@ -110,6 +110,10 @@ FILE` the recovery key goes into a new file only you can read, never onto the
 screen. Network backups are signed with it from then on; the old recovery key
 still opens the network backups made before, and nothing after.
 
+On a controller of a network with a control node it also asks for the network password, and
+the control node puts the new key in place. It gets the key's public half, never the recovery
+key itself.
+
 ### Restore a network backup
 
 On your controller, from a file:
@@ -138,6 +142,10 @@ the machine keeps, and `--name` picks one.
   takes a key the command says so, and opening the secret store asks for the
   recovery key.
 
+- A network backup from before the control page got another name brings the former name back. A desktop that moved to
+  the new one asks at the former one when the new one is silent, every ten minutes, and stays with it. To keep the new
+  name, set it again (`control_hostname`).
+
 Then look at what was restored:
 
 ```bash
@@ -145,8 +153,10 @@ kiwi-server list ~/kiwi/fleet.yaml
 ```
 
 The controller that was lost still has a controller key that opens the secret
-store. `kiwi-server secrets status` names the controller keys, and
-`kiwi-server secrets remove` takes one out.
+store, and so does everyone who was removed since the network backup was made.
+The restore says the network backup's date and names them all;
+`kiwi-server secrets status` names them again, and `kiwi-server secrets remove`
+takes one out.
 
 A new control node takes a network backup on its first page:
 [Restore a network from a network backup](control-reference.md#restore-a-network-from-a-network-backup).
@@ -183,9 +193,9 @@ node is the backup server); `backup` on a machine (a backup client) sends it
 there with restic, encrypted, every night and on `sudo kiwi-stack backup`:
 
 ```yaml
-    lychee: { node: { modules: [vpn-client, reverse-proxy, backup-server],
+    lychee: { node: { modules: [mesh, reverse-proxy, backup-server],
                       backup-server: { clients: [papaya.home], data_dir: /mnt/backups } } }
-    papaya: { node: { modules: [vpn-client, cloud, backup],
+    papaya: { node: { modules: [mesh, cloud, backup],
                       backup: { servers: [https://backup.lychee.home] } } }
 ```
 
@@ -303,9 +313,12 @@ repositories, then the other machines.
   instead, and its backups start anew.
 - An app with a database and files gets both from the same run. A run that
   stored only one of them is passed over.
-- When a restore breaks off, the app stays down: only a part of its data is there.
-  Restore it again, or start it on what is there with
-  `sudo kiwi/backup.sh start-anyway vault`.
+- When a restore breaks off, the app stays down: only a part of its data is there, and
+  it is not backed up. Its machine's page and Home say "vault stays down" with two buttons.
+  **Restore again** takes its newest backup; an app that was moving here comes from the
+  backups of the machine it came from. **Start anyway** starts it on what is there. From a
+  terminal: `kiwi-server backups ~/kiwi/fleet.yaml papaya vault --restore`, or
+  `--start-anyway` in its place.
 - A folder that is gone or empty while its last backup has something in it is
   not stored: its disk is probably not there. The backup says so and fails for
   that app until the folder is back. When you emptied it on purpose, run
@@ -337,7 +350,7 @@ older one, turn it on in the machine's backup settings. On the control page and 
 Kiwi Server the setting is **Restore test**; where nobody set it, it is `off`:
 
 ```yaml
-    papaya: { node: { modules: [vpn-client, cloud, backup],
+    papaya: { node: { modules: [mesh, cloud, backup],
                       backup: { servers: [https://backup.lychee.home], restore_test: weekly } } }
 ```
 

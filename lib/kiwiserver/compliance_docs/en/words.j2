@@ -10,13 +10,16 @@
 {% set UPDATES = {"ucore": "rpm-ostree stages the new image; it starts with the next restart in the window",
                   "coreos": "Zincati fetches and stages updates; it restarts only in the window",
                   "debian": "unattended-upgrades", "armbian": "unattended-upgrades",
-                  "coreos-ram": "a new image with new install media; every start begins from the image"} %}
+                  "coreos-ram": "the control node makes the new image and restarts the machine from it in the window"} %}
 {#- What each app's processing is, by module. Its name is its module's title (module.yaml), as the
     activity carries it (named below); only the VPN, which is no single app, has a name here. -#}
 {% set DATA = {
   "accounts": {"purpose": "one login for the network's services",
                "who": "People with an account on the network; people who ask for one",
                "data": "Name, user name, e-mail address, password hash, passkeys and second-factor keys, group memberships, sign-up requests and invite codes"},
+  "accounts-public": {"purpose": "accounts for people from outside, apart from the network's own",
+                      "who": "People who sign up from the Internet; people who ask for an account",
+                      "data": "Name, user name, password hash, passkeys and second-factor keys, sign-up requests and invite codes"},
   "cloud": {"purpose": "keeping and sharing files, contacts and calendars",
             "who": "Its users; people named in the files or sharing them",
             "data": "Files and their versions, contacts, calendars, shares, the activity list; chats and calls when Talk is on; logins"},

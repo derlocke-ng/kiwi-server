@@ -17,7 +17,7 @@ from test_kiwiserver import StoreBase, have, _have_web, serve_app, write  # noqa
 import test_api_link  # noqa: E402
 from test_control_name import Net  # noqa: E402
 
-from kiwiserver import VERSION, cli, control as controlmod, controlsync, machineagent as agent, modules as modmod, names, roles as rolesmod, spare, store as storemod, ui, util  # noqa: E402
+from kiwiserver import VERSION, charge, cli, control as controlmod, controlsync, machineagent as agent, modules as modmod, names, roles as rolesmod, shape, spare, store as storemod, ui, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 PASSWORD = "seven words for a test only"
@@ -36,7 +36,8 @@ class TestData(StoreBase):
         self.dir, self.there = os.path.join(self.tmp, "node"), os.path.join(self.tmp, "kn-control")
         os.makedirs(self.dir)
         os.makedirs(self.there)
-        write(os.path.join(self.dir, "fleet.yaml"), "hosts: {}\n")
+        write(os.path.join(self.dir, "fleet.yaml"), "defaults: {timezone: Pacific/Auckland}\nhosts: {}\n")
+        self.addCleanup(util.network_zone, util._network["path"])
         write(os.path.join(self.dir, "secrets", "seed"), "S" * 32)
         self.store = storemod.Store(self.dir)
         self.store.init()
@@ -66,13 +67,14 @@ class TestData(StoreBase):
 
     def send(self, now=1000.0):
         spare.stage(self.dir, self.work, self.key, now)
-        return spare.send(Host, None, self.work, "https://control.kiwi", "papaya", now, run=self.run_there)
+        return spare.send(Host, None, self.work, "https://control.kiwi", "papaya", now, run=self.run_there, page="https://control-spare.kiwi")
 
     def test_it_gets_everything_once_and_then_only_the_word(self):
         self.assertIsNone(spare.received(self.there))
         self.assertEqual(self.send(), "sent")
         got = spare.received(self.there)
-        self.assertEqual((got["control"], got["url"], got["at"], got["wrong"]), ("papaya", "https://control.kiwi", 1000, ""))
+        self.assertEqual((got["control"], got["url"], got["timezone"], got["at"], got["wrong"]),
+                         ("papaya", "https://control.kiwi", "Pacific/Auckland", 1000, ""))
         for name in controlsync.ON_NODE:
             here = os.path.join(self.dir, name)
             if os.path.isfile(here):
@@ -104,6 +106,20 @@ class TestData(StoreBase):
         kept = [d for d in os.listdir(os.path.join(self.there, "spare")) if spare.DIGEST.fullmatch(d)]
         self.assertEqual(len(kept), 2)
         self.assertNotIn(first, kept)
+
+    def test_after_a_new_recovery_key_the_old_one_opens_nothing_there(self):
+        old = self.store.new_recovery(keep=lambda _s: True)
+        self.changed()
+        self.send()
+        new = self.store.new_recovery(keep=lambda _s: True)
+        self.changed()
+        self.assertEqual(self.send(2000.0), "sent")
+        found = [os.path.join(base, f) for base, _d, fs in os.walk(os.path.join(self.there, "spare")) for f in fs if f.endswith(".age")]
+        self.assertEqual(sorted(os.path.basename(p) for p in found), ["fleet.yaml.age", "secrets.age", "state.age"])
+        for path in found:
+            storemod.decrypt_file(new, path)
+            with self.assertRaises(KiwiError):
+                storemod.decrypt_file(old, path)
 
     def test_the_audit_log_goes_every_ten_minutes_and_with_a_change_at_once(self):
         self.send(1000.0)
@@ -256,6 +272,48 @@ class TestData(StoreBase):
         self.c.spare_tick()                         # the job ended
         self.assertEqual(sent[2:], [self.disk()])
 
+    def test_a_job_asks_that_the_spare_has_what_is_on_the_disk(self):
+        """rotate-machine-key, machine after machine: before one is told, the spare has the store as it is by then, not the
+        one from before the job. A spare that is off does not hold it up for long."""
+        from kiwiserver import machinekey
+        sent, env = self.ticks(), {}
+        self.enterContext(mock.patch.object(self.c.charge, "asks", lambda: True))
+        self.c.spare_tick()
+        before = self.disk()
+
+        def asks():
+            with mock.patch.dict(os.environ, env):
+                return machinekey.spare_knows(wait=20)
+        with self.c.lock, self.c._as_it_begins(True), self.c._spare_asked({"action": "rotate-machine-key"}, env):
+            write(os.path.join(self.dir, "secrets", "new"), "both keys of a machine")
+            self.c.store.sync()
+            self.c.spare_tick()
+            self.assertEqual(sent[-1], before)              # (nobody asked: a job may be between two files)
+            self.assertEqual(asks(), "")
+            self.assertEqual(sent[-1], self.disk())
+            self.assertNotEqual(sent[-1], before)
+            write(os.path.join(self.dir, "secrets", "new"), "the next machine")
+            self.c.store.sync()
+            with mock.patch.object(self.c, "SPARE_FIRST", 0.5), mock.patch.object(self.c, "spare_tick", lambda: time.sleep(3)):
+                self.assertEqual(asks(), "it does not answer")
+            self.assertEqual(asks(), "")
+            self.assertEqual(sent[-1], self.disk())
+            folder = env[machinekey.SPARE_ASK]
+        self.assertFalse(os.path.exists(folder))
+        with self.c._spare_asked({"action": "apply"}, {}) as _:     # (others may write two files at that moment)
+            self.assertEqual(machinekey.spare_knows(), "")
+
+    def test_a_job_of_the_control_nodes_has_the_way_to_ask(self):
+        sent = self.ticks()
+        self.enterContext(mock.patch.object(self.c.charge, "asks", lambda: True))
+        code = "from kiwiserver import machinekey; import os; print('answer=%r %s' % (machinekey.spare_knows(wait=20), machinekey.SPARE_ASK in os.environ))"
+        meta = {"id": "20261223-000000-abcd", "action": "rotate-machine-key", "hosts": [], "user": "admin", "queued": 1}
+        with mock.patch.dict(os.environ, {"PYTHONPATH": os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib")}):
+            self.c._run(meta, [sys.executable, "-c", code])
+        with open(os.path.join(self.c.jobs_dir, meta["id"] + ".log")) as f:
+            self.assertIn("answer='' True", f.read())
+        self.assertEqual(sent[-1], self.disk())
+
     def test_after_a_restart_a_running_job_comes_first(self):
         """Nothing is known about the files on the disk yet: they are read once no job holds them."""
         sent = self.ticks()
@@ -264,6 +322,17 @@ class TestData(StoreBase):
         self.assertEqual(sent, [])
         self.c.spare_tick()
         self.assertEqual(len(sent), 1)
+
+    def test_its_address_is_noted_when_it_is_chosen(self):
+        """Not at the first word to it: this node may be off by then."""
+        info = {"hosts": [{"name": "papaya", "modules": ["control"], "control_url": "https://control.kiwi"}, {"name": "quince", "modules": []}],
+                "spare_choices": ["quince"], "spare_url": "https://control-spare.kiwi", "spare_at": ["10.8.0.40"]}
+        self.ticks(info)
+        with mock.patch.object(controlmod.subprocess, "run", return_value=mock.Mock(returncode=0)), mock.patch.object(self.c, "start", return_value="job"), \
+                mock.patch.object(self.c, "save_fleet"):
+            self.assertEqual(self.c.set_spare("quince"), "job")
+        self.assertEqual(charge.pages(self.c.fleet_dir), ("https://control.kiwi", "https://control-spare.kiwi"))
+        self.assertEqual(charge.holders(self.c.fleet_dir)["quince"]["at"], ["10.8.0.40"])
 
     def test_a_name_is_checked_before_anything_is_done(self):
         """`--porcelain` as the machine's name went to the command as an option, and the audit log said that it is the spare."""
@@ -467,8 +536,11 @@ class TestControlPage(StoreBase):
         self.assertIn("control-spare", self.fleet_file()["hosts"][name]["node"]["modules"])
         self.assertIn("the spare control node is " + name, [e["what"] for e in self.c.audit_tail(10)])
         self.assertIn("no network data sent yet", self.page("/controllers")[1])
-        # the same again changes nothing and starts no job
-        self.assertIsNone(self.call("POST", "/api/spare", {"machine": name})[1]["job"])
+        # the same again changes nothing and starts no job. (With a spare a node answers once it looked whether it was
+        # replaced: a running one did at its start, Control.spare_loop, which does not run here)
+        self.c._looked = True
+        got = self.call("POST", "/api/spare", {"machine": name})[1]
+        self.assertIsNone(got.get("job", got))
 
 
 @unittest.skipUnless(_have_web(), "fastapi or uvicorn not installed")
@@ -480,15 +552,15 @@ class TestPage(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         _server, self.port = serve_app(self, spareweb.make_app(os.path.join(self.tmp, "fleet.yaml"), clock=lambda: 5000.0), log_level="error")
 
-    def ask(self, method, path, body=None):
+    def ask(self, method, path, body=None, **head):
         import http.client
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
-        c.request(method, path, body)
+        c.request(method, path, body, head)
         self.addCleanup(c.close)
         r = c.getresponse()
         return r.status, r.read().decode()
 
-    def received(self, at=4990, digest=None):
+    def received(self, at=4990, digest=None, mark=""):
         files = {n: b"x" for n in spare.NEEDED}
         files["secrets.recipients"] = b"# control (the control page's password)\nage1x\n"
         files["SUMS"] = spare._sums(files)
@@ -499,7 +571,7 @@ class TestPage(unittest.TestCase):
             util.write_bytes(os.path.join(self.tmp, "spare", d, n), data)
         write(os.path.join(self.tmp, "spare", "now"), d + "\n")
         write(os.path.join(self.tmp, "spare", "about.json"), json.dumps(
-            {"control": "papaya", "url": "https://control.kiwi", "digest": digest or d, "at": at}))
+            {"control": "papaya", "url": "https://control.kiwi", "page": "https://control-spare.kiwi", "digest": digest or d, "at": at, "spare": "quince", "shape": mark}))
         return d
 
     def test_it_says_whose_spare_it_is_and_how_old_its_data_is(self):
@@ -510,23 +582,45 @@ class TestPage(unittest.TestCase):
         _status, text = self.ask("GET", "/")
         self.assertIn("of papaya", text)
         self.assertIn("10 s ago", text)
-        got = json.loads(self.ask("GET", "/api/spare")[1])
-        self.assertEqual((got["spare"], got["control"], got["ready"], got["old"], got["at"]), (True, "papaya", True, False, 4990))
+        copy_at = lambda: json.loads(self.ask("GET", "/api/spare")[1])["copy_at"]       # noqa: E731
+        self.assertEqual(copy_at(), 4990)
         self.received(at=4000)
-        self.assertTrue(json.loads(self.ask("GET", "/api/v1/spare")[1])["old"])
+        self.assertIn('<td class="warn">16 min ago', self.ask("GET", "/")[1])
+        self.assertEqual(copy_at(), 4000)
+        # its time is the network's: the spare's container runs in UTC, and the network's file is closed there
+        path = os.path.join(self.tmp, "spare", "about.json")
+        about = json.loads(util.read_text(path))
+        for zone, when in (("Pacific/Auckland", "01 Jan 13:06"), ("Nowhere/None", None)):
+            write(path, json.dumps(dict(about, timezone=zone)))
+            text = self.ask("GET", "/")[1]
+            self.assertIn("as of %s" % (when or ""), text)
         # a word about another state than the one here is no word about this one
         self.received(digest="0" * 64)
-        self.assertEqual(json.loads(self.ask("GET", "/api/spare")[1])["at"], 0)
+        self.assertIsNone(copy_at())
         d = self.received()
         write(os.path.join(self.tmp, "spare", d, "secrets.age"), "y")
-        self.assertIn("secrets.age is damaged", self.ask("GET", "/")[1])
+        text = self.ask("GET", "/")[1]
+        self.assertIn("secrets.age is damaged", text)
+        self.assertIn("sent again within a minute", text)
+        self.assertIsNone(copy_at())
+        # a copy that a newer release wrote in a form this one does not read (shape.py) is none to take over with either
+        self.received(mark="%d 2.999.0" % (shape.SHAPE + 1))
+        text = self.ask("GET", "/")[1]
+        self.assertIn("kiwi-server 2.999.0 wrote it", text)
+        self.assertNotIn("sent again within a minute", text)
+        self.assertIsNone(copy_at())
+        self.received(mark="%d 2.999.0" % shape.SHAPE)
+        self.assertEqual(copy_at(), 4990)
 
     def test_it_is_not_the_control_node(self):
-        for method, path in (("POST", "/api/report"), ("GET", "/api/pieces/role"), ("POST", "/api/client-report"), ("GET", "/api/status"),
-                             ("GET", "/api/ca"), ("POST", "/login")):
+        for method, path in (("POST", "/api/report"), ("GET", "/api/pieces/role"), ("POST", "/api/client-report")):
             self.assertEqual(self.ask(method, path)[0], 421, path)
+        for method, path in (("GET", "/api/status"), ("GET", "/api/ca"), ("POST", "/login")):
+            self.assertEqual(self.ask(method, path)[0], 409, path)
         self.assertEqual(json.loads(self.ask("GET", "/healthz")[1])["spare"], True)
         self.assertEqual(self.ask("GET", "/machines")[0], 303)
+        for path in ("/", "/machines"):                         # a program that only shows its token is no browser
+            self.assertEqual(self.ask("GET", path, Authorization="Bearer x")[0], 409, path)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ module:
   name: paperless
   title: Documents (Paperless)
   summary: "Scanned documents, searchable"
-  version: 1.2.2
+  version: 1.5.0
   description: "Paperless-ngx, scanned documents with OCR and full-text search, behind the reverse proxy at paperless.<hostname>"
   category: productivity
   node_types: [node]
@@ -26,6 +26,7 @@ templates:
   ca_bundle: ca-bundle.sh.j2
   accounts_script: paperless-accounts.sh.j2
   accounts_service: kn-paperless-accounts.service.j2
+  people: paperless-people.sh.j2
 
 outputs:
   # the network's accounts sign people in here (kiwi-server accounts connect): Paperless trusts the network's CA for it
@@ -33,6 +34,8 @@ outputs:
   # and puts the people who come that way in the group "accounts", which it makes
   accounts_script: { path: "kiwi/paperless-accounts.sh", mode: 0700, when: accounts_client }
   accounts_service: { kind: host_unit, name: kn-paperless-accounts.service, when: accounts_client }
+  # ends a person's access here, and an admin's rights (kiwi-server accounts)
+  people: { path: "kiwi/people/paperless.sh", mode: 0700, when: accounts_client }
 
 derived:
   paperless_host: "{{ paperless_domain or 'paperless.' ~ hostname }}"
@@ -68,6 +71,8 @@ nginx:
   server_name: "{{ paperless_host }}"
   # its name on the VPN stays, and sends the browser on to the name it was given
   alias: "{{ 'paperless.' ~ hostname if paperless_domain else '' }}"
+  # and with a public name it answers here on the VPN itself, not through the master
+  vpn_name: paperless-public
   # usable as an onion service: its page and its login form were tried through Tor (it is told its address)
   onion: true
   proxy_pass: "http://paperless"
@@ -97,12 +102,27 @@ fail2ban:
 settings:
   - key: paperless_domain
     label: Host name
-    help: "Empty: paperless.<hostname>."
+    help: "Empty: paperless.<hostname>. With a public name it answers at paperless-public.<hostname> too, on the VPN. Make share links for strangers at the public name."
     default: ""
     pattern: '[a-z0-9.-]*'
   - key: admin_password
     type: secret
     generate: true
+    # only while the user has the generated one: a password a person gave it stays, and so does the value here
+    rotate:
+      in: paperless
+      run: |-
+        : "${OLD:?}"; cd /usr/src/paperless/src && python3 manage.py shell -c '
+        import os, sys
+        from django.contrib.auth import get_user_model
+        user = get_user_model().objects.filter(username="admin").first()
+        if user and user.check_password(os.environ["OLD"]):
+            user.set_password(os.environ["NEW"])
+            user.save()
+        if not (user and user.check_password(os.environ["NEW"])):
+            print("the user admin is gone or has another password than the generated one", file=sys.stderr)
+            sys.exit(77)
+        '
     label: Admin password
     help: "The password of the Paperless user `admin`, set on the first start. Empty: generated from the seed."
   - key: ocr_language
@@ -144,7 +164,8 @@ settings:
     generate: true
     rotate:
       in: paperless-db
-      run: psql -v ON_ERROR_STOP=1 -U paperless -d paperless -c "ALTER USER paperless WITH PASSWORD '$NEW'"
+      run: |-
+        printf "ALTER USER paperless WITH PASSWORD '%s';\n" "$NEW" | psql -v ON_ERROR_STOP=1 -U paperless -d paperless
     group: Generated
     help: "The password of Paperless's database, used only between its containers. Empty: generated from the network's seed."
   - key: extra_env

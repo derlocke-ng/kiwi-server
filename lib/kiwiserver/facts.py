@@ -9,7 +9,7 @@ what is wrong; the app shows that and decides nothing of its own.
 import json
 import re
 import time
-from . import atrest, firmware, util
+from . import atrest, bootopen, firmware, osimage, util
 
 MARK = "--- kiwi-facts ---"
 
@@ -94,6 +94,9 @@ if [ -n "$bt" ] && mkdir -p /run/kiwi-server 2>/dev/null && [ -w /run/kiwi-serve
     echo "$bt" > /run/kiwi-server/btime
     if read -r at by < /run/kiwi-server/clock-back 2>/dev/null; then kv clock_back "$(( $(cut -d. -f1 /proc/uptime) - at )) $by"; fi
 fi
+# with two masters in use: the one its mesh app gets no answer from while the other one answers, and for how long (kiwi-modules' mesh.sh)
+sed -n 's/^away \([0-9.]*\) \([0-9][0-9]*\)$/\1 \2/p' "${KIWI_MESH_STATE:-/run/kiwi-mesh/site}" 2>/dev/null | head -n 2 |
+    while read -r ip since; do kv master_away "$ip $(( $(date +%s) - since ))"; done
 # its runbook went back to the OS image before, and holds OS updates (runbook.py): since when (an age)
 if [ -s /var/lib/kiwi-server/runbook/os.hold ]; then
     kv os_held "$(( $(date +%s) - $(cat /var/lib/kiwi-server/runbook/os.hold) ))"
@@ -131,8 +134,8 @@ fi
 kv failed "$(systemctl --failed --no-legend --plain 2>/dev/null | awk '!/\[systemd-run\] .*podman .*healthcheck run/ {print $1}' | tr '\n' ' ')"
 # bootupd holds the bootloader back when Secure Boot's db lacks Microsoft's 2023 UEFI CA (23 Nov 2026)
 kv secureboot_ca "$(systemctl is-failed -q bootloader-update.service 2>/dev/null && journalctl -b -u bootloader-update.service -o cat 2>/dev/null | grep -q 'UEFI CA 2023' && echo missing)"
-""" + firmware.PROBE + r"""kv kiwi_units "$(systemctl list-units --all --no-legend --plain --type=service 'kiwi-*' 2>/dev/null | awk '{print $1":"$3":"$4}' | tr '\n' ' ')"
-""" + DISK + r"""# the data disks kiwi-server mounts (fleet.yaml mounts) that are not in LUKS
+""" + firmware.PROBE + osimage.PROBE + r"""kv kiwi_units "$(systemctl list-units --all --no-legend --plain --type=service 'kiwi-*' 2>/dev/null | awk '{print $1":"$3":"$4}' | tr '\n' ' ')"
+""" + DISK + bootopen.PROBE + r"""# the data disks kiwi-server mounts (fleet.yaml mounts) that are not in LUKS
 kv plaindata "$(sed -n '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/p' /etc/fstab 2>/dev/null | grep -v '^#' | grep -vc '^/dev/mapper/kiwi-data')"
 # its data disks as the role set them up (roles.mount_lines: NAME LUKS-UUID PLACE WAY a line), each as it is now:
 # "PLACE STATE WAY", "|" between them. STATE: ok (mounted), missing (not plugged in), locked (in LUKS and not opened) or
@@ -167,11 +170,13 @@ if [ -f /etc/kiwi-server/stack.env ]; then
     for c in $("$rt" ps --format '{{.Names}}' 2>/dev/null | grep -E '^k[mn]-tang-[a-z0-9-]+$'); do
         tp=$("$rt" exec "$c" printenv TANG_PORT 2>/dev/null); case $tp in ""|*[!0-9]*) tp=7500 ;; esac
         kv tang_keys "${c#k?-tang-} $(timeout 10 "$rt" exec "$c" tang-show-keys "$tp" 2>/dev/null | grep -E '^[A-Za-z0-9_-]{20,}$' | tr '\n' ',' | sed 's/,$//')"
-    done
+""" + bootopen.TANG + r"""    done
     if [ -x "${STACK_DIR:-}/kiwi/backup.sh" ]; then
         kv backup "$(stat -c %Y "$STACK_DIR/kiwi/backup/last-success" 2>/dev/null || echo 0)"
         if [ -f "$STACK_DIR/kiwi/backup/held" ]; then kv backup_held "$(head -c 300 "$STACK_DIR/kiwi/backup/held" | tr '\n' ' ')"; fi
+        # the apps kept down after a restore that broke off, and their services: down on purpose, not one by one
         kv backup_not_back "$(ls "$STACK_DIR/kiwi/backup/not-back" 2>/dev/null | tr '\n' ' ')"
+        kv backup_kept_down "$(cat "$STACK_DIR"/kiwi/backup/not-back/* 2>/dev/null | tr '\n' ' ')"
         for f in "$STACK_DIR"/kiwi/backup/last-success.*; do
             [ -f "$f" ] && kv backup_copy "${f##*/last-success.} $(stat -c %Y "$f")"
         done
@@ -197,6 +202,8 @@ if [ -f /etc/kiwi-server/stack.env ]; then
     store=$("$rt" inspect "${STACK_PREFIX:-km}-backup-server" --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' 2>/dev/null)
     if [ -n "$store" ] && [ -d "$store" ]; then
         df -kP "$store" | awk 'NR>1{print "disk=" $6, $2, $3; print "backup_store=" $6, $4}'
+        # when its offsite copy was last brought up to date (0: never), where one is set up
+        [ -f "$STACK_DIR/kiwi/backup-offsite.sh" ] && kv backup_offsite "$(stat -c %Y "$STACK_DIR/${STACK_PREFIX:-km}-backup-server/offsite-last" 2>/dev/null || echo 0)"
         for repo in "$store"/*/; do
             [ -d "$repo/snapshots" ] || continue
             kv backup_repo "$(basename "$repo") $(du -sk "$repo" | cut -f1) $(ls "$repo/snapshots" | wc -l) $(find "$repo/data" -type f -mtime -7 -printf '%s\n' 2>/dev/null | awk '{s+=$1} END {print int(s/1024)}')"
@@ -216,6 +223,12 @@ if [ -f /etc/kiwi-server/stack.env ]; then
         [ -f "$c" ] || continue
         kv certificate "$(basename "$(dirname "$c")") $(date -d "$(openssl x509 -enddate -noout -in "$c" 2>/dev/null | cut -d= -f2)" +%s 2>/dev/null)"
     done
+    # the certificate its nginx shows a linked network's devices (linkinfo.py), as the container has it now
+    if [ -f "${STACK_DIR:-}/${STACK_PREFIX:-km}-nginx/alias-fullchain.pem" ]; then
+        ac=$(timeout 8 "$rt" exec "${STACK_PREFIX:-km}-nginx" cat /etc/nginx/alias-fullchain.pem </dev/null 2>/dev/null \
+            | openssl x509 -outform DER 2>/dev/null | sha256sum)
+        kv alias_cert "${ac%% *}"
+    fi
     # the local AI with Unsloth Studio: the models it has, and what its machine's load after a start did, as
     # kn-ai-model.service last asked it (the ai app; backlog 41, 18 Dec 2026). Names only, no key
     if [ -s /run/kiwi-server/ai/models.json ]; then kv ai_models "$(head -c 30000 /run/kiwi-server/ai/models.json | tr -d '\n')"; fi
@@ -234,6 +247,22 @@ if [ -f /etc/kiwi-server/stack.env ]; then
             kv partner_master "$pn $(timeout 8 "$rt" exec "${STACK_PREFIX:-km}-pihole" dig +short +time=2 +tries=1 @127.0.0.1 TXT \
                 "_kiwi-master.$pd" </dev/null 2>/dev/null | tr -d '"' | head -n 1)"
         done < "${STACK_DIR}/kiwi/federation-ask"
+    fi
+    # and what each linked network's master says over the link (its CA, certificates; vpn-server's fed-link, linkinfo.py):
+    # when it says something else than before, and every ten minutes. 300000 characters of it fit in a report
+    if [ -f "${STACK_DIR:-}/${STACK_PREFIX:-km}-vpn-server/fed-link/fed-link.json" ] && mkdir -p /run/kiwi-server/links 2>/dev/null; then
+        left=300000
+        timeout 15 "$rt" exec "${STACK_PREFIX:-km}-fed-link" python3 /app/fed-link.py ask </dev/null 2>/dev/null | while read -r pn said; do
+            case $pn in ""|.*|*[!A-Za-z0-9._-]*) continue ;; esac
+            had=/run/kiwi-server/links/$pn
+            if [ -z "$(find "$had" -mmin -10 2>/dev/null)" ] || [ "$(cat "$had" 2>/dev/null)" != "$said" ]; then
+                if [ "${#said}" -gt 300000 ]; then kv link_info "$pn -"; continue; fi
+                [ "${#said}" -le "$left" ] || continue      # (the next report has room for it)
+                left=$((left - ${#said}))
+                kv link_info "$pn $said"
+                printf '%s\n' "$said" > "$had"
+            fi
+        done
     fi
     "$rt" ps -a --format 'container={{.Names}}|{{.State}}|{{.Status}}|{{.Image}}' 2>/dev/null
     for s in ${STACK_SERVICES:-}; do
@@ -293,6 +322,12 @@ if [ -f /etc/kiwi-server/stack.env ]; then
             awk -v now="$(date +%s)" 'NF==2{t++; if ($2>0 && now-$2<=180) r++} END{print "peers=" t+0, r+0}'
     fi
 fi
+# A CPU stuck in the kernel (its watchdog's soft lockup, a stall RCU sees): said again and again while it lasts, at least
+# every minute. Once is no fault: a virtual machine that was paused says so when it goes on. How long ago the last one
+# was and how many, when they are half a minute apart, from the last ten minutes
+kv kernel_stuck "$(dmesg 2>/dev/null | awk -F'[][]' -v now="$(cut -d. -f1 /proc/uptime)" '
+    /soft lockup - CPU#|self-detected stall on CPU|detected stalls on CPUs/ { t = $2 + 0; if (now - t < 600) { if (!n++) first = t; last = t } }
+    END { if (n > 1 && last - first >= 30) { ago = int(now - last); print (ago > 0 ? ago : 0), n } }')"
 # Packets cut into pieces: a tunnel's MTU is larger than its path carries. The kernel counts
 # the pieces it made and the packets it put together again (IPv4), here and inside the VPN's
 # containers; what the count grew by since the last look is kept in /run with its time.
@@ -326,6 +361,7 @@ BACKUP_LATE = 36 * 3600      # a nightly backup that missed a night
 BACKUP_BAD = 3 * 86400       # three nights missed: as Overview says it (one judge for every place: the research of 13 Dec 2026,
                              # Overview said bad after 3 days and the machine after 7)
 CLOCK_MARGIN = 600                 # seconds a set-back clock is still named after the time has caught up
+STUCK_SHOWN = 600                   # seconds after the kernel's last word of a stuck CPU for which it is named
 FRAGMENT_SHOWN = 3600              # seconds for which packets cut into pieces are named
 BACKUP_FULL_SOON = 30              # days of free space left on a backup node before it is a problem
 CERTIFICATE_LATE = 21 * 86400    # renewal starts at 30 days: this many left and it has been failing
@@ -587,7 +623,10 @@ def parse(data, local_now=None):
     tang_keys = {}                  # the Tang servers it runs: {ring: [thumbprints of their signing keys]}
     bypath = {}                     # /dev/NAME -> its by-path name
     byid_pairs = []                 # (a by-id name, its device): by_id picks one for each disk
+    boot_lines, tang_opened = [], []        # the logins to its boot system; when its Tang servers opened a disk (bootopen.py)
     near = {}                       # the machines at its site: {name: "direct" or "master"} (near.py; its agent's lines)
+    masters_away = []               # the master in use it does not reach: [{address, at}] (named by cli.name_masters_away)
+    here_now = int(local_now if local_now is not None else time.time())
     for line in data.splitlines():
         key, sep, value = line.partition("=")
         if not sep:
@@ -614,10 +653,20 @@ def parse(data, local_now=None):
             name, _, dev = value.partition(" ")
             if name and dev.startswith("/dev/") and dev not in bypath and "-part" not in name:
                 bypath[dev] = name
+        elif key == "boot_line":
+            boot_lines += [value] if len(boot_lines) < bootopen.MOST else []
+        elif key == "tang_opened":
+            name, _, at = value.partition(" ")
+            if at.isdigit() and len(tang_opened) < 10 * bootopen.MOST:
+                tang_opened.append((name, int(at)))
         elif key == "tang_keys":
             ring, _, prints = value.partition(" ")
             if re.fullmatch(r"[a-z0-9-]+", ring):
                 tang_keys[ring] = [p for p in prints.split(",") if re.fullmatch(r"[A-Za-z0-9_-]{20,}", p)]
+        elif key == "master_away":
+            ip, _, age = value.partition(" ")
+            if re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3}){3}", ip) and age.isdigit() and len(masters_away) < 2:
+                masters_away.append({"address": ip, "at": here_now - int(age)})
         elif key == "backup_copy":
             name, _, at = value.partition(" ")
             copies.append({"server": name, "last": _int(at)})
@@ -643,6 +692,8 @@ def parse(data, local_now=None):
             name, _, what = value.partition(" ")
             words = what.split()
             opened[name] = None if not words else [w for w in words if w != "-"]
+        elif key in ("link_info", "alias_cert"):
+            pass                    # (linkinfo: the control node takes them from the report)
         elif key == "partner_master":
             name, _, master = value.partition(" ")
             if master.strip():
@@ -706,6 +757,7 @@ def parse(data, local_now=None):
         "box": raw.get("box", ""),
         "mac": raw.get("mac", ""),
         **({"near": near} if near else {}),     # how it reaches the machines at its site (docs/design/one-address.md)
+        **({"masters_away": masters_away} if masters_away else {}),
         "place": raw.get("place", "")[:16],     # its router's card, summed (machtable.where)
         "here": raw.get("here", "")[:16],       # its own card, summed: the router of what stands behind it
         # (and its router's card unsummed, from a machine without the agent: place_from_raw sums it and drops it)
@@ -722,6 +774,7 @@ def parse(data, local_now=None):
         # the clock was set back (when, by how many seconds); packets were cut into pieces (when, how many)
         "clock_back": _pair(raw.get("clock_back"), "by", local_now if local_now is not None else time.time()),
         "fragmented": _pair(raw.get("fragmented"), "count", local_now if local_now is not None else time.time()),
+        "kernel_stuck": _pair(raw.get("kernel_stuck"), "count", local_now if local_now is not None else time.time()),
         "skew": remote_now - int(local_now if local_now is not None else time.time()) if remote_now else 0,
         "reboot": raw.get("reboot") == "yes",
         "reboot_age": int(raw["reboot_age"]) if str(raw.get("reboot_age") or "").isdigit() else None,
@@ -739,12 +792,13 @@ def parse(data, local_now=None):
         # kiwi's own units on the machine (the update, the runbook, the role): name, active, sub
         "kiwi_units": [{"name": u.split(":")[0][:-len(".service")], "active": u.split(":")[1], "sub": u.split(":")[2]}
                        for u in raw.get("kiwi_units", "").split() if u.count(":") == 2 and u.split(":")[0].endswith(".service")
-                       and u.split(":")[0] != "kiwi-firmware-look.service"],     # (the look at fwupd, for a moment)
+                       and u.split(":")[0] not in ("kiwi-firmware-look.service", "kiwi-image-look.service")],     # (looks, for a moment)
         "runtime": raw.get("runtime", ""),
         # a master: what each linked network opens to this one ({name: [names]}; None: it does not say)
         "opened": opened,
         "partner_masters": partner_masters,     # and the name of each one's master
         "services": services,
+        "kept_down": [s["name"] for s in services if s["name"] in raw.get("backup_kept_down", "").split() and not s["running"]],
         "running": sum(1 for s in services if s["stack"] and s["running"]),
         "expected": sum(1 for s in services if s["stack"] and not s["asleep"]),     # asleep: not missing
         "asleep": [s["name"] for s in services if s["asleep"]],
@@ -765,6 +819,9 @@ def parse(data, local_now=None):
     store = raw.get("backup_store", "").split()
     if len(store) == 2:
         out["backup_store"] = {"mount": store[0], "free_kib": _int(store[1]), "repos": repos}
+        if raw.get("backup_offsite", "").isdigit():
+            last = int(raw["backup_offsite"])
+            out["backup_store"]["offsite"] = {"last": last, "age": remote_now - last if last and remote_now else None}
     if onion:
         out["onion"] = onion
     if certificates:
@@ -782,6 +839,9 @@ def parse(data, local_now=None):
     if held[0].isdigit():               # its window's restart was held back (targets.window_restart_sh): when, by whom
         out["restart_held"] = {"age": remote_now - int(held[0]) if remote_now else None,
                                "who": (held[1] if len(held) > 1 else "").strip()[:120]}
+    image = osimage.of(raw, local_now if local_now is not None else time.time())
+    if image:                           # it runs from RAM: its OS image, how old it is, a newer one (osimage.py)
+        out["image"] = image
     if raw.get("fwupd") == "yes":       # fwupd is there: the firmware updates it offers (firmware.py), maybe none
         out["fwupd"] = True
         out["firmware"] = firmware_found
@@ -792,6 +852,13 @@ def parse(data, local_now=None):
     if raw.get("luks"):
         out["encryption"] = (raw["luks"] if raw["luks"] in ("none", "ram")
                              else ("bound" if _int(raw["luks"]) else "key"))
+    booted = bootopen.boot_of(raw.get("boot_took"), raw.get("boot_log"), boot_lines, raw.get("boot_clevis"), _int(raw.get("uptime")),
+                              local_now if local_now is not None else time.time())
+    if booted:                          # who opened its disk at this start, as far as it knows (Control.opened)
+        out["boot"] = booted
+    if tang_opened and remote_now:      # by this computer's clock
+        out["tang_opened"] = [{"ring": n, "at": int(local_now if local_now is not None else time.time()) - (remote_now - t)}
+                              for n, t in tang_opened]
     if "luks_tang" in raw:              # the Tang servers it is bound to, as its boot system asks them (Control.bind_tick)
         out["tang_urls"] = raw["luks_tang"].split()[:20]
     if raw.get("datadisks"):            # its data disks as it has them now: [{at, state, way}]
@@ -829,6 +896,7 @@ HINTS = {
     "service": "Restart it; its log says why it stopped.",
     "unhealthy": "Its log says why; a restart often helps.",
     "tunnel": "Apply the machine. If it stays, read the VPN client's log.",
+    "master-away": "The master answers others. Check the router at this machine: its firewall may drop the VPN's UDP packets to that master.",
     "secureboot-ca": "The firmware updater fwupd brings the certificate: its update of the Secure Boot Signature "
                      "Database, installed on the machine, then a reboot. A firmware (BIOS) update does too. It adds "
                      "the 2023 certificate and keeps the 2011 one. When fwupd's write is refused (Permission denied), "
@@ -840,6 +908,8 @@ HINTS = {
     "os-held": "Apps that ran before the update did not run in the new OS image: its runbook went back by itself (its Log says which). "
                "It takes OS updates again on that day.",
     "reboot-waits": "Its maintenance window did not reboot it. Reboot it when it suits; its Details say what held it.",
+    "image-waits": "It starts from the same OS image every time. Make its install media again and start it from them.",
+    "image-failed": "It went back to its OS image from before. Update tries the newer one again.",
     "failed-units": "Their log and a restart are with the machine's systemd units.",
     "update-missed": "Its containers keep running on the images they have. The machine tries again by itself; "
                      "Update network does it now.",
@@ -847,14 +917,14 @@ HINTS = {
     "image-kept": "See its log. Go back: previous version. Keep: if it needs time.",
     "image-moved": "Restart now to roll back, else at the next reboot.",
     "crash-loop": "Its log says why it stops: a setting, a full disk or its data.",
+    "kernel-stuck": "Reboot it. If it does not come back, switch it off and on. Its kernel log (dmesg) names the fault.",
     "disk-full": "Remove what is not needed there, or give the machine a bigger disk.",
     "backup-store-full": "Prune removes old backups; or give the backup server more space.",
     "memory": "Fewer apps on it, or more memory.",
     "clock": "Apply the machine: its time service is set up again.",
     "clock-back": "It passes automatically at the time named. Sooner: restart the VPN at the other end (the master's VPN server, or this machine's VPN client).",
     "backups-held": "What holds them is said with its backups: restore them, or back up without restoring.",
-    "restore-broke": "Only a part of its data came back, so it was not started. Restore it again. To start it on what is there, on the "
-                     "machine: kiwi/backup.sh start-anyway and its name.",
+    "restore-broke": "Only a part of its data came back, so it was not started. Nothing of it is backed up until then.",
     "backup-none": "Check that the backup server is reachable.",
     "backup-old": "Check that the backup server is reachable.",
     "copy-old": "Check that this backup server is reachable; the next backup goes there again.",
@@ -888,6 +958,13 @@ _BACK_UP = {"label": "Back up now", "do": "backup-now:{host}"}
 _ITS_BACKUPS = {"label": "Its backups", "do": "/hosts/{host}?tab=backups"}
 _CONTAINERS = {"label": "Containers", "do": "/hosts/{host}?tab=services#containers"}
 ACTIONS = {
+    # an app kept down on half of its data ({target}: the app): from its backup again, or on what is there (backlog 251)
+    "restore-broke": [{"label": "Restore again", "do": "restore-app:{target}:{host}",
+                       "ask": ["Restore {who} again?", "Its newest backup replaces what is there now, then {who} starts.", "Restore"]},
+                      {"label": "Start anyway", "do": "start-anyway:{target}:{host}",
+                       "ask": ["Start {who} on half of its data?", "Files that did not come back are missing. Computers and phones that sync "
+                                                                   "with it may delete theirs too.", "Start anyway"]},
+                      dict(_ITS_BACKUPS, more=True)],
     "unreachable": [_BREAKS],
     "service": [{"label": "Restart", "do": "container:restart:{target}:{host}"}, {"label": "Log", "do": "container:logs:{target}:{host}"}],
     "unhealthy": [{"label": "Restart", "do": "container:restart:{target}:{host}"}, {"label": "Log", "do": "container:logs:{target}:{host}"}],
@@ -910,6 +987,8 @@ ACTIONS = {
     "restart-held": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "restart-held-backup": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "reboot-waits": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
+    "image-failed": [{"label": "Update…", "do": "machine:update:{host}"}],     # (image-waits too, where Update can: renew.told)
+    "kernel-stuck": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "locked": [_UNLOCK, _RINGS, _BREAKS],
     "boot-key": [_BREAKS],
     "rebuilt": [_UNLOCK, _RINGS, _BREAKS],
@@ -919,7 +998,7 @@ ACTIONS = {
     "tunnel": [{"label": "Apply", "run": "apply"}],
     "clock": [{"label": "Apply", "run": "apply"}],
     "certificate": [{"label": "Apply", "run": "apply"}],
-    "backups-held": [_ITS_BACKUPS, _BACKUPS], "restore-broke": [_ITS_BACKUPS, _BACKUPS], "backup-none": [_BACK_UP, _BACKUPS], "backup-old": [_BACK_UP, _BACKUPS],
+    "backups-held": [_ITS_BACKUPS, _BACKUPS], "backup-none": [_BACK_UP, _BACKUPS], "backup-old": [_BACK_UP, _BACKUPS],
     "backup-store-full": [{"label": "Prune now…", "do": "prune:{host}"}, _BACKUPS], "copy-old": [_BACK_UP],
     "restore-test": [_BREAKS, _BACKUPS],
 }
@@ -937,7 +1016,9 @@ QUIETABLE = {"disk-plain": "Disk not encrypted", "data-disk-plain": "A data disk
              "clock": "The clock", "memory": "Little free memory", "failed-units": "Failed systemd units",
              "update-missed": "Apps not updated", "crash-loop": "A container that does not stay up",
              "unhealthy": "A container reports unhealthy", "not-applied": "No role applied yet",
-             "reboot-waits": "An update waits for a reboot"}
+             "reboot-waits": "An update waits for a reboot", "image-waits": "A newer OS image is out",
+             "image-failed": "An OS image did not work", "master-away": "A master it does not reach"}
+MASTER_AWAY = 300              # seconds without an answer from one of two masters before it is said: longer than its restart
 
 
 CRASH_LOOP = 3       # restarts in ten minutes that make a crash loop
@@ -957,6 +1038,7 @@ WORDS = {
     "service": ("{who} stopped", "Its container does not run"),
     "unhealthy": ("{who} unhealthy", "Its health check fails"),
     "tunnel": ("No VPN tunnel", "Its VPN client has no connection"),
+    "master-away": ("{who} unreachable", "The VPN goes through the other master"),
     "failed-units": ("Failed units", ""),
     "update-missed": ("Apps not updated", "Tried again in 6 h"),
     "went-back": ("{who} rolled back", "The update failed"),
@@ -964,6 +1046,7 @@ WORDS = {
     "image-moved": ("{who} rolls back", "At its next restart"),
     "secureboot-ca": ("Secure Boot certificate", "Microsoft's 2023 certificate is missing"),
     "crash-loop": ("Crash loop", ""),
+    "kernel-stuck": ("Kernel stuck", ""),
     "disk-full": ("Disk almost full", ""),
     "backup-store-full": ("Backup space low", ""),
     "memory": ("Memory low", ""),
@@ -973,6 +1056,8 @@ WORDS = {
     "restart-held-backup": ("Reboot postponed", ""),
     "os-held": ("OS update failed", ""),
     "reboot-waits": ("Reboot overdue", ""),
+    "image-waits": ("Update overdue", ""),
+    "image-failed": ("OS update failed", ""),
     "restore-broke": ("{who} stays down", "Its restore broke off"),
     "backups-held": ("Backups on hold", "Restore, or back up without restoring"),
     "backup-none": ("No backup yet", "None has succeeded so far"),
@@ -987,6 +1072,13 @@ WORDS = {
     "rings-bind": ("Tang binding waits", "Bound to its former Tang servers"),
     "rebuilt": ("Being installed", ""),             # (lifecycle.story's own words)
 }
+
+
+def update_waits(f):
+    """How long an OS update has been there without being in use (seconds): it waits for a reboot, or a newer OS image is out
+    than the one the machine starts from (in RAM). 0: none waits."""
+    image = f.get("image") or {}
+    return max(f.get("reboot_age") or 0 if f.get("reboot") else 0, image.get("waits") or 0 if image.get("newer") else 0)
 
 
 def problem(level, text, key, line=None, who="", title=None, **more):
@@ -1037,6 +1129,8 @@ def assess(f, quiet=(), now=None):
             ring, who = s["name"].split("-tang-", 1)[-1], part_word(s["name"])
             notes.append(Note("its Tang server %s is off: network unlock is off" % ring, "Tang server %s off" % ring, "Network unlock is off")
                          if s["state"] == "switched-off" else Note("%s is idle until a player comes" % s["name"], "%s idle" % who, "Starts for a player"))
+        elif s["name"] in (f.get("kept_down") or ()):
+            continue                        # its app stays down after a restore that broke off: said once, below
         elif s["stack"] and not s["running"]:
             if booting and s["state"] in ("inactive", "activating", "created", "missing"):
                 notes.append(Note("%s has not started yet: the machine just booted" % s["name"], "%s starting" % part_word(s["name"]), "The machine just booted"))
@@ -1053,6 +1147,11 @@ def assess(f, quiet=(), now=None):
         if not t["forward"]:
             problems.append(bad("the VPN client %s does not forward: the machines and devices behind it have no internet" % t["container"], "tunnel",
                                 "No internet for what is behind it", title="VPN not forwarding"))
+    for x in f.get("masters_away") or []:
+        if x.get("name"):           # (named: it answers elsewhere, and has not here for a while; cli.name_masters_away)
+            problems.append(warn("no answer from the master %s since %s: its VPN goes through %s" % (
+                                     x["name"], util.at(x["at"], "%d %b %H:%M"), x["other"]),
+                                 "master-away", "The VPN goes through %s" % x["other"], who=x["name"]))
     if f.get("failed_units"):
         problems.append(warn("failed units: %s" % ", ".join(f["failed_units"]), "failed-units", listed(f["failed_units"])))
     # an update of its apps that did not finish (the research of 13 Dec 2026: a postponed one was told to nobody)
@@ -1150,12 +1249,16 @@ def assess(f, quiet=(), now=None):
     if back and now < back["at"] + back["by"] + CLOCK_MARGIN:
         # WireGuard refuses handshakes dated before the last one it took: until the time has caught up
         problems.append(warn("its clock was set back %s at %s: until %s the VPN's other ends may refuse it"
-                             % (lasts_s(back["by"]), time.strftime("%H:%M", time.localtime(back["at"])),
-                                time.strftime("%H:%M", time.localtime(back["at"] + back["by"]))), "clock-back",
-                             "The VPN may refuse it until %s" % time.strftime("%H:%M", time.localtime(back["at"] + back["by"]))))
+                             % (lasts_s(back["by"]), util.at(back["at"]),
+                                util.at(back["at"] + back["by"])), "clock-back",
+                             "The VPN may refuse it until %s" % util.at(back["at"] + back["by"])))
+    stuck = f.get("kernel_stuck")
+    if stuck and now - stuck["at"] < STUCK_SHOWN:
+        problems.append(bad("a CPU is stuck in the kernel (last at %s): parts of the machine stand still until it is rebooted" % util.at(stuck["at"]),
+                            "kernel-stuck", "Last at %s" % util.at(stuck["at"])))
     frag = f.get("fragmented")
     if frag and now - frag["at"] < FRAGMENT_SHOWN:
-        last = time.strftime("%H:%M", time.localtime(frag["at"]))
+        last = util.at(frag["at"])
         notes.append(Note("fragmented packets here (%d, last at %s): a tunnel's MTU is larger than its path carries; "
                           "Measure the MTU, under the machine's ⋮, measures it" % (frag["count"], last), "Fragmented packets",
                           "%d, last at %s" % (frag["count"], last), "A tunnel's MTU is larger than its path carries. Measure MTU is under ⋮."))
@@ -1169,14 +1272,23 @@ def assess(f, quiet=(), now=None):
                              "waits for the next window" % (held.get("who") or "a lock"), "restart-held"))
     if f.get("os_held"):
         problems.append(warn("an OS update failed: the image before it runs again, and OS updates wait until %s"
-                             % time.strftime("%d %b", time.localtime(f["os_held"] + 7 * 86400)), "os-held",
-                             "Rolled back. No OS updates until %s" % time.strftime("%d %b", time.localtime(f["os_held"] + 7 * 86400))))
+                             % util.at(f["os_held"] + 7 * 86400, "%d %b"), "os-held",
+                             "Rolled back. No OS updates until %s" % util.at(f["os_held"] + 7 * 86400, "%d %b")))
     if f.get("reboot") and (f.get("reboot_age") or 0) >= REBOOT_WAITS:
         # weeks: its window did not take it (a guard, a lock, no window); the research of 13 Dec 2026: only a note
         problems.append(warn("an update has waited %d days for a reboot" % (f["reboot_age"] // 86400), "reboot-waits",
                              "An update has waited %d days" % (f["reboot_age"] // 86400)))
     elif f.get("reboot"):
         notes.append(Note("an update is waiting for a reboot", "Reboot pending", "An update waits for it"))
+    image = f.get("image")          # a master in RAM: no reboot brings it a newer image, so it said nothing (backlog 332)
+    if image and image["newer"] and image["waits"] >= REBOOT_WAITS:
+        problems.append(warn("an update has waited %d days: its OS image is %s old, %s is out" % (
+            image["waits"] // 86400, util.count(image["days"], "day"), image["newer"]), "image-waits",
+            "An update has waited %d days" % (image["waits"] // 86400)))
+    elif image and image["newer"]:
+        notes.append(Note("a newer OS image is out (%s)" % image["newer"], "Update pending", "%s is out" % image["newer"]))
+    if image:
+        notes.append(Note("OS image %s" % osimage.line(image), "OS image", osimage.line(image)))
     if f.get("firmware"):
         notes.append(Note("%s: %s" % (util.count(len(f["firmware"]), "firmware update"), firmware.listed(f["firmware"])),
                           "Firmware updates", listed(u["name"] for u in f["firmware"])))
@@ -1195,11 +1307,11 @@ def assess(f, quiet=(), now=None):
             notes.append(Note("through a master to %s at its site: no answer on the LAN" % ", ".join(through),
                               "Through a master", "To %s: no answer on the LAN" % listed(through)))
     for a in f.get("runbook") or []:     # what its runbook did by itself, as the admins wrote it (the last hour)
-        at, what = time.strftime("%H:%M", time.localtime(a["at"])), str(a["what"])
+        at, what = util.at(a["at"]), str(a["what"])
         notes.append(Note("the runbook, %s: %s" % (at, what), "Runbook, %s" % at, *((what,) if len(what) <= 50 else ("An act ran", what))))
     b = f.get("backup")
     for part in (b or {}).get("not_back") or []:
-        problems.append(bad("%s stays down: its restore broke off" % part, "restore-broke", who=part))
+        problems.append(bad("%s stays down: its restore broke off" % part, "restore-broke", who=part, target=part))
     if b:
         if b.get("held"):
             problems.append(warn("backups are held: %s" % b["held"], "backups-held"))

@@ -5,22 +5,23 @@ for the store's keys like everything else at rest). With it each file is told ap
 changed here, changed there, or on both sides. A file one side changed is taken from that
 side. A file both changed is merged when it is a list that only grows (the machines' host
 keys), or the fleet file, key by key, when the two sides changed different keys (one machine's
-setting on the page, another's in the app); it is named otherwise: then a person says which
-copy counts.
+setting on the page, another's in the app); so is the list of the store's keys (merge_ways). It is
+named otherwise: then a person says which copy counts.
 """
 import json
-import time
 import hashlib
 import difflib
 import os
 import re
 import shutil
+import stat
 import tempfile
 
 from . import store as storemod, util
 from .util import KiwiError
 
-BASE = os.path.join("control", "base.age")
+# (one for each other side: a sync with a folder says nothing about what the control node has)
+BASE, FOLDER_BASE = os.path.join("control", "base.age"), os.path.join("control", "base-folder.age")
 LISTS = ("secrets/known_hosts", "secrets/known_hosts.initramfs")    # lines; both sides' are kept
 # YAML files merged key by key: the page changes one machine's setting, the app another's, and
 # both are kept. Only a key both sides changed, to different values, needs a person.
@@ -38,14 +39,14 @@ def _is_token(path):
 
 
 def _token_at(data):
-    """When a login token was kept (its "at"), 0 when it does not say."""
+    """When a login token was kept, or a login's key made (its "at"), 0 when it does not say."""
     try:
         return int(json.loads(data.decode()).get("at") or 0)
     except (ValueError, AttributeError, TypeError):
         return 0
 
 
-def _merge_value(b, h, t):
+def _merge_value(b, h, t, keep=None):
     if h == t or t == b:
         return h
     if h == b:
@@ -54,13 +55,13 @@ def _merge_value(b, h, t):
         base = b if isinstance(b, dict) else {}
         out = {}
         for k in list(h) + [k for k in t if k not in h] + [k for k in base if k not in h and k not in t]:
-            v = _merge_value(base.get(k, _MISSING), h.get(k, _MISSING), t.get(k, _MISSING))
+            v = _merge_value(base.get(k, _MISSING), h.get(k, _MISSING), t.get(k, _MISSING), keep)
             if v is _CONFLICT:
                 return _CONFLICT
             if v is not _MISSING:
                 out[k] = v
         return out
-    return _CONFLICT
+    return {"here": h, "there": t}.get(keep, _CONFLICT)        # (a person's answer, for this key alone)
 
 
 def _when(v):
@@ -72,7 +73,28 @@ def _when(v):
     return None
 
 
-def merge_json(b, h, t):
+def _seeds(d):
+    """How many seeds the pins keep, every one the network had: who has more of them rotated last."""
+    return len([k for k in d if k.startswith("removed/") and "/seed/" in k])
+
+
+def _pin_is_over(k, base, lacks, has):
+    """Is this pin of `has`, which `lacks` has not, one that is over? The app's database got another value there since (its
+    `.given/`), or the app was moved away (`.moved/`). With it back the app would get a password its database does not take."""
+    if k.startswith((".", "removed/")) or k.count("/") != 2:
+        return False
+    mark = next((m for m in (".moved/" + k, ".given/" + k) if m in lacks), None)
+    if mark is None or base.get(mark) == lacks[mark]:
+        return False            # (nothing said there, or nothing since the last sync: this pin is the newer word)
+    if lacks[mark] == has[k]:
+        return mark.startswith(".moved/")       # (the same value either way)
+    if _seeds(lacks) != _seeds(has):
+        return _seeds(lacks) > _seeds(has)
+    # the same seeds: the pin is the newer one when `has` set that very value aside (a move onto a machine with an older copy)
+    return lacks[mark] not in [v for x, v in has.items() if x.startswith("removed/") and x.endswith("/" + k)]
+
+
+def merge_json(b, h, t, keep=None):
     """Three JSON maps (bytes; base may be None) merged key by key, as bytes, or None when a key
     changed on both sides and no time says which is newer."""
     try:
@@ -86,11 +108,18 @@ def merge_json(b, h, t):
     for k in list(hd) + [k for k in td if k not in hd] + [k for k in bd if k not in hd and k not in td]:
         hv, tv = hd.get(k, _MISSING), td.get(k, _MISSING)
         v = _merge_value(bd.get(k, _MISSING), hv, tv)
+        if hv is _MISSING and v is tv and _pin_is_over(k, bd, hd, td) or tv is _MISSING and v is hv and _pin_is_over(k, bd, td, hd):
+            continue
+        if v is _CONFLICT and k.startswith((".given/", ".tried/")):      # (the pins: what a machine was given; its next apply notes it again)
+            v = tv if hv is _MISSING or (tv is not _MISSING and _seeds(td) > _seeds(hd)) else hv
         if v is _CONFLICT:
             wh, wt = _when(hv), _when(tv)
-            if wh is None or wt is None:
+            if wh is not None and wt is not None:
+                v = hv if wh >= wt else tv
+            elif not keep:
                 return None
-            v = hv if wh >= wt else tv
+            else:
+                v = hv if keep == "here" else tv
         if v is not _MISSING:
             out[k] = v
     if out == hd:
@@ -109,7 +138,7 @@ def _inner_comments(text):
     return [ln for ln in lines[i:] if ln.lstrip().startswith("#") or " #" in ln]
 
 
-def merge_yaml(b, h, t):
+def merge_yaml(b, h, t, keep=None):
     """Three YAML files (bytes; base may be None) merged key by key, as bytes, or None when a key
     changed on both sides to different values (or a side is no YAML). The text of the side whose
     data the result equals is kept as it is; a new text keeps here's leading comment lines. A file
@@ -123,7 +152,7 @@ def merge_yaml(b, h, t):
         hd, td = yaml.safe_load(h), yaml.safe_load(t)
     except yaml.YAMLError:
         return None
-    out = _merge_value(bd if bd is not None else _MISSING, hd, td)
+    out = _merge_value(bd if bd is not None else _MISSING, hd, td, keep)
     if out is _CONFLICT or out is _MISSING:
         return None
     if out == hd:
@@ -139,15 +168,193 @@ def merge_yaml(b, h, t):
     return (("\n".join(head) + "\n") if head else "").encode() + text.encode()
 
 
+WAYS, SALT = "secrets.recipients", "control/salt"
+NEVER_OUT = ("control", "recovery")         # the network password's key and the recovery key: only their own commands replace them
+# what is made together with one of the two, and good for nothing beside another one: it comes from the side whose key counts
+COPY_LOGIN = "secrets/copy-login.json"
+ANSWERS = "secrets/answers.age"         # the control node's alone (answers.py): no controller can open it, or has another one to say
+ITS_OWN = (COPY_LOGIN, "secrets/controllers.json", ANSWERS)      # what the control node writes itself: nothing a person added or misses
+WITH = {SALT: "control", COPY_LOGIN: "control", "secrets/" + storemod.COPY_KEY: "recovery"}
+
+
+def _key_words(name):
+    return {"control": "the network password", "recovery": "the recovery key"}.get(name, "the controller key of %s" % name)
+
+
+def merge_ways(base, here, there, keep=None):
+    """The list of the store's keys, merged key by key: (its content, {"control", "recovery": the copy whose key it is, where
+    the two differ}, [what both sides gave another key, in words]). A key that was removed on either side stays out, also when
+    the copy of the last sync does not know it; one that joined again since is in."""
+    texts = [(x.get(WAYS) or b"").decode(errors="replace") for x in (base, here, there)]
+    b, h, t = [storemod.list_ways(x) for x in texts]
+    hr, tr = [storemod.list_removed(x) for x in texts[1:]]
+    # the removals either side knows; over, once one says the key joined again
+    removed = {r: hr.get(r, False) or tr.get(r, False) for r in set(hr) | set(tr)}
+    out_now = {k for (k, _tag), back in removed.items() if not back}
+
+    def text(ways, lost=()):
+        """The list; as the side has it which holds the same."""
+        lines = storemod.list_removals(list(ways) + list(lost), ways, removed)
+        for side, side_ways, its in ((here, h, hr), (there, t, tr)):
+            if sorted(ways) == sorted(side_ways) and lines == its:
+                return side[WAYS]
+        return storemod.Store._ways_text(ways, storemod.list_id(texts[1]), lines).encode()
+
+    of = lambda ways, name: [k for n, k in ways if n == name]           # noqa: E731
+
+    def answer(ways, both, lost=()):
+        sides = {name: here if of(ways, name) == of(h, name) else there for name in NEVER_OUT if of(h, name) != of(t, name)}
+        return text(ways, lost), sides, both
+
+    # a rekey on one side: age encrypts for one kind of key only, so the two lists cannot become one
+    kinds = [{storemod.is_pq(k) for _n, k in ways} for ways in (b, h, t)]
+    if kinds[1] != kinds[2]:
+        moved, other = ((here, h), (there, t)) if kinds[1] != kinds[0] else ((there, t), (here, h))
+        changed = [n for n, k in other[1] if (n, k) not in b and storemod.key_sum(k) not in out_now] + \
+            [n for n, k in b if k not in {x for _n, x in other[1]} and n in {x for x, _k in moved[1]}]
+        if not changed or keep:
+            return answer(moved[1] if not changed else h if keep == "here" else t, [], h + t)
+        return answer(h, ["the secret store's keys (hybrid on one side only, and the other side changed: %s)"
+                          % ", ".join(sorted({_key_words(n) for n in changed}))])
+
+    names = [{k: n for n, k in ways} for ways in (b, h, t)]
+
+    def stays(k):
+        s = storemod.key_sum(k)
+        if s in out_now:
+            return False
+        if k in names[1] and k in names[2]:
+            return True
+        # on one side only: it joined there. Known to both at the last sync, it joined again when the other still has the
+        # removal that is over here; else the other's list has gone back to one from before it joined
+        lacks = tr if k in names[1] else hr
+        return k not in names[0] or any(r[0] == s and lacks.get(r) is False for r in removed)
+    ways = []
+    for k in list(names[1]) + [k for k in names[2] if k not in names[1]]:
+        if stays(k):
+            bn, hn, tn = [x.get(k) for x in names]
+            ways.append((tn if hn in (None, bn) and tn else hn, k))
+    both, lost = [], []
+    for name in NEVER_OUT:
+        if not of(ways, name):
+            hk, tk, bk = of(h, name), of(t, name), of(b, name)
+            ways += [(name, k) for k in (tk if not hk or hk == bk and tk else hk)]
+    for name in sorted({n for n, _k in ways} - {"unnamed"}):
+        if len(of(h, name)) != 1 or len(of(t, name)) != 1 or len(of(ways, name)) != 2:
+            continue                        # (a name one side has twice names no one key: all of them stay)
+        if not keep:
+            both.append(_key_words(name))
+        drop = of(t, name)[0] if keep != "there" else of(h, name)[0]
+        ways.remove((name, drop))
+        lost.append((name, drop))
+    return answer(ways, both, lost)
+
+
+def ways_summary(here, there):
+    """Who can open the store on one side only, in words: names, never a key."""
+    h, t = [storemod.list_ways((x or b"").decode(errors="replace")) for x in (here, there)]
+    lines = ["- %s (only on the other side)" % n for n, k in t if k not in {x for _n, x in h}] + \
+        ["+ %s (only on this controller)" % n for n, k in h if k not in {x for _n, x in t}]
+    return lines or ["  The same controllers and keys."]
+
+
+def one_sided(merged, *sides):
+    """What a merge holds that none of these sides (here, there) had, in words: names and numbers, never a value."""
+    import yaml
+
+    def data(path, *sections):
+        """This file of each."""
+        for tree in (merged,) + sides:
+            try:
+                d = yaml.safe_load(tree.get(path) or b"")
+            except (yaml.YAMLError, ValueError):
+                d = None
+            d = dict(d) if isinstance(d, dict) else {}
+            yield dict(d, **{x: d[x] if isinstance(d.get(x), dict) else {} for x in sections})
+
+    def new(now, *was, at=()):
+        """The keys that only `now` has."""
+        for k, v in now.items():
+            had = [w[k] for w in was if k in w]
+            if not had:
+                yield at + (str(k),)
+            elif isinstance(v, dict) and all(isinstance(x, dict) for x in had):
+                yield from new(v, *had, at=at + (str(k),))
+    keys, links = list(new(*data("fleet.yaml", "hosts", "clients"))), list(new(*data("federation.yaml")))
+    ways = [storemod.list_ways((x.get(WAYS) or b"").decode(errors="replace")) for x in (merged,) + sides]
+    of = lambda section: [k[1] for k in keys if k[0] == section and len(k) == 2]         # noqa: E731
+    more_set = [k[1:] if k[0] in ("hosts", "clients") else k for k in keys if k[0] not in ("hosts", "clients") or len(k) > 2]
+    out = []
+    for one, more, names in (
+            ("the machine", "the machines", of("hosts")), ("the device", "the devices", of("clients")),
+            ("the linked network", "the linked networks", [k[0] for k in links if len(k) == 1]),
+            ("the controller", "the controllers", {n for n, k in ways[0] if k not in {x for w in ways[1:] for _n, x in w}} - set(NEVER_OUT)),
+            ("the setting", "the settings", [".".join(k) for k in more_set + [k for k in links if len(k) > 1]])):
+        names = sorted(names)
+        most = 12 if one == "the setting" else len(names)       # (who and what may have come back: every one by name)
+        if names:
+            out.append("%s %s%s" % (one if len(names) == 1 else more, ", ".join(names[:most]),
+                                    " and %d more" % (len(names) - most) if len(names) > most else ""))
+    files = [p for p in merged if p.startswith("secrets/") and p not in ITS_OWN and not any(p in x for x in sides)]
+    if files:
+        out.append("%d file%s in the secret store" % (len(files), "" if len(files) == 1 else "s"))
+    return out
+
+
+def left_out(merged, side):
+    """Whose key this side has and the merge does not: removed on the other one."""
+    ways = [storemod.list_ways((x.get(WAYS) or b"").decode(errors="replace")) for x in (merged, side)]
+    return sorted({n for n, k in ways[1] if k not in {x for _n, x in ways[0]}} - set(NEVER_OUT))
+
+
+def _shared(b, t):
+    return {k: _shared(b[k], t[k]) if isinstance(b[k], dict) and isinstance(t[k], dict) else b[k]
+            for k in b if k in t and (b[k] == t[k] or isinstance(b[k], dict) and isinstance(t[k], dict))}
+
+
+def from_before(base, there):
+    """The base to merge with a copy from before the last sync: what the last sync and that copy have in common, the settings
+    and pins key by key. Of the rest nothing says which side changed it."""
+    import yaml
+    out = {}
+    for path in [p for p in base if p in there]:
+        if base[path] == there[path]:
+            out[path] = base[path]
+        elif path in YAMLS + JSONS:
+            load = json.loads if path in JSONS else yaml.safe_load
+            try:
+                b, t = load(base[path].decode()), load(there[path].decode())
+            except (ValueError, yaml.YAMLError):
+                continue
+            if isinstance(b, dict) and isinstance(t, dict):
+                out[path] = json.dumps(_shared(b, t)).encode()          # (which is YAML too)
+    return out
+
+
 def merge(base, here, there, keep=None):
     """({path: content} to hold from now on, paths taken from there, paths both changed).
     The three arguments are {path: bytes}; a path that is missing is a file that is not there.
     `keep` ("here" or "there"): a file both changed is taken from that side, everything else is
     merged as always (a person's answer to "which counts?", for what both changed only)."""
-    merged, theirs, both = {}, [], []
-    for path in sorted(set(base) | set(here) | set(there)):
+    merged, theirs, both, sides = {}, [], [], {}
+    if here.get(WAYS) and there.get(WAYS) and here[WAYS] != there[WAYS]:
+        merged[WAYS], sides, both = merge_ways(base, here, there, keep)
+        theirs = [WAYS] if merged[WAYS] != here[WAYS] else []
+    for path in sorted((set(base) | set(here) | set(there)) - set(merged)):
         b, h, t = base.get(path), here.get(path), there.get(path)
-        if h == t or t == b:
+        if path == "fleet.yaml" and (h is None or t is None):       # (nobody removes it: a push was cut off there)
+            merged[path] = t if h is None else h
+            theirs += [path] if h is None else []
+            continue
+        if WITH.get(path) in sides:
+            pick = sides[WITH[path]].get(path)
+            if pick != h:
+                theirs.append(path)
+        elif path == ANSWERS:
+            pick = h if t is None else t
+            if pick != h:
+                theirs.append(path)
+        elif h == t or t == b:
             pick = h
         elif h == b:
             pick = t
@@ -157,16 +364,17 @@ def merge(base, here, there, keep=None):
             lines += [x for x in t.decode(errors="replace").splitlines() if x not in lines]
             pick = ("\n".join(lines) + "\n").encode()
             theirs.append(path)
-        elif _is_token(path) and h is not None and t is not None:
-            # a login both sides renewed (netcup's refresh token changes when it is used): the newer
+        elif (_is_token(path) or path == COPY_LOGIN) and h is not None and t is not None:
+            # a login both sides renewed (netcup's refresh token changes when it is used), or the key a login on the control
+            # node made from the password and the recovery key (the next one makes it again when it is not theirs): the newer
             pick = h if _token_at(h) > _token_at(t) else t
             if pick is t:
                 theirs.append(path)
-        elif path in YAMLS and h is not None and t is not None and merge_yaml(b, h, t) is not None:
-            pick = merge_yaml(b, h, t)
+        elif path in YAMLS and h is not None and t is not None and merge_yaml(b, h, t, keep) is not None:
+            pick = merge_yaml(b, h, t, keep)
             theirs.append(path)
-        elif path in JSONS and h is not None and t is not None and merge_json(b, h, t) is not None:
-            pick = merge_json(b, h, t)
+        elif path in JSONS and h is not None and t is not None and merge_json(b, h, t, keep) is not None:
+            pick = merge_json(b, h, t, keep)
             theirs.append(path)
         elif keep == "there":
             pick = t
@@ -266,12 +474,9 @@ def differences(base, here, there):
         row = {"path": path, "who": who, "state": "only here" if t is None else "only there" if h is None else "changed",
                "lines": []}
         # does the next sync make one of the two by itself? Then there is nothing to decide about it
-        if base is not None:
-            b = base.get(path)
-            one = lambda x: {} if x is None else {path: x}          # noqa: E731
-            row["auto"] = not merge(one(b), one(h), one(t))[2]
-        else:
-            row["auto"] = False
+        of = (WAYS, *WITH) if path in (WAYS, *WITH) else (path,)      # (these go together)
+        some = lambda tree: {p: tree[p] for p in of if tree.get(p) is not None}         # noqa: E731
+        row["auto"] = not merge(some(base or {}), some(here), some(there))[2]
         if path in ("fleet.yaml", "federation.yaml"):
             old = [masked(x) for x in (t or b"").decode(errors="replace").splitlines()]
             new = [masked(x) for x in (h or b"").decode(errors="replace").splitlines()]
@@ -283,6 +488,8 @@ def differences(base, here, there):
                             ["+ %s (only on this controller)" % " ".join(x.split()[:2]) for x in sorted(new - old)])
         elif path in OPEN:
             row["lines"] = open_summary(h, t)
+        elif path == WAYS:
+            row["lines"] = ways_summary(h, t)
         else:
             row["lines"] = secret_summary(h, t)
         out.append(row)
@@ -306,7 +513,7 @@ def open_summary(here, there):
             parts = ["%s %s" % (k, v[k]) for k in sorted(v) if k not in ("seen", "at")]
             w = _when(v)
             if w is not None:
-                parts.append("seen %s" % time.strftime("%d %b %H:%M", time.localtime(w)))
+                parts.append("seen %s" % util.at(w, "%d %b %H:%M"))
             return ", ".join(parts)
         return str(v)
     a, b = load(there), load(here)
@@ -324,12 +531,17 @@ def open_summary(here, there):
 
 
 def read_tree(root):
-    """{relative path: bytes} of every file below root (links are not followed)."""
+    """{relative path: bytes} of every file below root (links are not followed), also while others write there (util.whole): one
+    that is missing here counts as removed in a sync."""
+    return util.whole(root, _files) if os.path.isdir(root) else {}
+
+
+def _files(root):
     out = {}
-    for dp, _dn, fns in os.walk(root):
+    for dp, _dn, fns in util.walk(root):
         for fn in fns:
             p = os.path.join(dp, fn)
-            if fn != ".kiwi-lock" and os.path.isfile(p) and not os.path.islink(p):     # (a writer's lock)
+            if fn != ".kiwi-lock" and stat.S_ISREG(os.lstat(p).st_mode):        # (a writer's lock)
                 out[os.path.relpath(p, root)] = util.read_bytes(p)
     return out
 
@@ -403,16 +615,16 @@ def _unpack(data):
         shutil.rmtree(d, ignore_errors=True)
 
 
-def save_base(fleet_dir, st, tree):
+def save_base(fleet_dir, st, tree, name=BASE):
     """What both sides hold now, for the next time they differ."""
-    path = os.path.join(fleet_dir, BASE)
+    path = os.path.join(fleet_dir, name)
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     util.write_bytes(path, storemod.encrypt_bytes(st.recipients, _pack(tree)), 0o600)
 
 
-def load_base(fleet_dir, identity):
+def load_base(fleet_dir, identity, name=BASE):
     """The tree of the last sync, or None when there was none yet (or it cannot be read)."""
-    path = os.path.join(fleet_dir, BASE)
+    path = os.path.join(fleet_dir, name)
     if not os.path.isfile(path):
         return None
     try:

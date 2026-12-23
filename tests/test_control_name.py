@@ -9,10 +9,12 @@ import tempfile
 import unittest
 from unittest import mock
 
+import yaml
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_kiwiserver import Base, write  # noqa: E402
 
-from kiwiserver import access, cli, clientagent, controlsync, federation, machineagent as agent, names, util, zone  # noqa: E402
+from kiwiserver import access, cli, clientagent, control, controlsync, federation, fleetstate, machineagent as agent, names, pieces, util, zone  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 
@@ -59,7 +61,7 @@ class TestName(Net):
         names.assign(f, self.ms)
         r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
         rec = {x.split("\t")[1]: x.split("\t")[2:] for x in zone.make(f, self.roles, self.ms, r).splitlines()[1:] if x.startswith("A\t")}
-        self.assertEqual(rec["control.kiwi"], ["192.168.1.30", "home", "-", "10.8.0.30"])
+        self.assertEqual(rec["control.kiwi"], ["-", "-", "-", "10.8.0.30"])
         self.assertNotIn("control.papaya.kiwi", rec)
         host = f.hosts["papaya"]
         r.prepare(host)
@@ -89,6 +91,53 @@ class TestName(Net):
             self.assertEqual(got["names"], {"control.kiwi": {"allow": allow, "deny": ["10.10.0.0/16"]}})
 
 
+class TestAskingAServer(unittest.TestCase):
+    """names.asked: one question to one DNS server, over real UDP."""
+
+    def ask(self, answer):
+        import socket
+        import threading
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(s.close)
+        s.bind(("127.0.0.1", 0))
+        s.settimeout(5)
+        got = []
+
+        def serve():
+            data, who = s.recvfrom(512)
+            got.append(data)
+            said = answer(data)
+            if said is not None:
+                s.sendto(said, who)
+        t = threading.Thread(target=serve, daemon=True)
+        t.start()
+        out = names.asked("127.0.0.1", "control.kiwi", 0.5, s.getsockname()[1])
+        t.join(5)
+        self.assertEqual(got[0][2:], b"\x01\0\0\x01\0\0\0\0\0\0\x07control\x04kiwi\0\0\x01\0\x01")
+        return out
+
+    @staticmethod
+    def records(*rows):
+        import struct
+        return lambda q: q[:2] + struct.pack(">HHHHH", 0x8580, 1, len(rows), 0, 0) + q[12:] + b"".join(
+            name + struct.pack(">HHIH", kind, 1, 30, len(data)) + data for name, kind, data in rows)
+
+    def test_its_addresses(self):
+        here = b"\xc0\x0c"
+        self.assertEqual(self.ask(self.records((here, 1, bytes([10, 8, 0, 40])))), ["10.8.0.40"])
+        self.assertEqual(self.ask(self.records((here, 5, b"\x01x\0"), (b"\x01x\x04kiwi\0", 1, bytes([10, 8, 0, 40])), (here, 1, bytes([10, 9, 0, 40])))),
+                         ["10.8.0.40", "10.9.0.40"])
+        self.assertEqual(self.ask(self.records()), [])                      # it does not know the name
+
+    def test_no_answer_and_a_broken_one(self):
+        self.assertIsNone(self.ask(lambda q: None))
+        self.assertIsNone(self.ask(lambda q: b"xx" + self.records()(q)[2:]))        # to another question
+        self.assertIsNone(self.ask(lambda q: q))
+        whole = self.records((b"\xc0\x0c", 1, bytes([10, 8, 0, 40])))
+        for n in (0, 1, 5, 11, 30, 35):
+            self.assertIn(self.ask(lambda q, n=n: whole(q)[:n]), (None, []), n)
+
+
 class TestAddresses(Net):
     def test_who_asks_the_control_node_where(self):
         f = self.net(lychee={"role": "node", "network": {"dhcp": False, "address": "192.168.1.31/24"}, "node": self.node("10.8.0.31")},
@@ -105,13 +154,15 @@ class TestAddresses(Net):
                       clientagent.install_script(f, "desk", agent.url(f, self.ms), "CA\n"))
 
 
-class TestAgent(unittest.TestCase):
+class TestAgent(unittest.TestCase):          # (another name of the page than control.kiwi: "NAME/WAY" in `served` and in what it asked)
     """The agents' shell for real, against a stand-in of curl: `served` holds which way ("name" or an address) answers with what."""
     CURL = r'''#!/bin/bash
-w=name; o=
-while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift ;; --resolve) [ "${2%:*}" = control.kiwi:443 ] || exit 9; w=${2##*:}; shift ;; esac; shift; done
+w=name; o=; r=; n=
+while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift ;; --resolve) r=${2%:*}; w=${2##*:}; shift ;; https://*) n=${1#https://}; n=${n%%/*} ;; esac; shift; done
+[ -z "$r" ] || [ "$r" = "$n:443" ] || exit 9
+[ "$n" = control.kiwi ] || w=$n/$w
 echo "$w" >> T/asked
-c=$(sed -n "s/^$w //p" T/served)
+c=$(sed -n "s|^$w ||p" T/served)
 [ -n "$o" ] && echo "said $c" > "$o"
 printf '%s' "${c:-000}"
 [ -n "$c" ]
@@ -132,8 +183,8 @@ printf '%s' "${c:-000}"
                 os.chmod(os.path.join(self.t, name), 0o755)
         self.conf("%s %s" % (self.LAN, self.VPN))
 
-    def conf(self, at):
-        write(os.path.join(self.t, "agent/conf"), 'URL=https://control.kiwi\nNAME=quince\nAT="%s"\n' % at)
+    def conf(self, at, name="control.kiwi"):
+        write(os.path.join(self.t, "agent/conf"), 'URL=https://%s\nNAME=quince\nAT="%s"\n' % (name, at))
 
     def report(self, served, *args):
         """One run while {way: code} answers -> the ways it asked, in order."""
@@ -175,6 +226,35 @@ printf '%s' "${c:-000}"
         self.conf("")
         self.assertEqual(self.report({}), ["name"])
 
+    def test_a_new_name_counts_once_it_took_a_report(self):
+        """The control page's name changed, and the control node, applied last, does not serve it yet (22 Dec 2026)."""
+        url = lambda: util.read_text(os.path.join(self.t, "state", "url")).strip()       # noqa: E731
+        self.conf(self.LAN)
+        self.report({"name": 200})
+        self.assertEqual(url(), "https://control.kiwi")
+        self.conf(self.LAN, "page.kiwi")
+        new, new_lan = "page.kiwi/name", "page.kiwi/" + self.LAN
+        self.assertEqual(self.report({"name": 200}), [new, new_lan, "name"])            # the new one first, each time
+        self.assertEqual(self.report({self.LAN: 200}), [new, new_lan, "name", self.LAN])         # its name is gone from the DNS
+        self.assertEqual(self.report({self.LAN: 200, new: 403}), [new_lan, new, "name", self.LAN])      # an answer that takes no report
+        self.assertEqual(url(), "https://control.kiwi")
+        self.assertIn("report to https://control.kiwi: 200", util.read_text(os.path.join(self.t, "logged")))
+        # the way that answered the one before is asked of the new one too
+        self.assertEqual(self.report({new_lan: 200, self.LAN: 200}), [new_lan])
+        self.assertEqual(url(), "https://page.kiwi")
+        self.assertEqual(self.report({}), [new_lan, new])                               # the one before is forgotten
+        self.assertIn("report to https://page.kiwi: 000", util.read_text(os.path.join(self.t, "logged")))
+
+    def test_neither_name_takes_it(self):
+        self.report({"name": 200})
+        self.conf("", "page.kiwi")
+        self.assertEqual(self.report({}), ["page.kiwi/name", "name"])
+        self.assertIn("report to https://page.kiwi: 000", util.read_text(os.path.join(self.t, "logged")))       # what the new one said
+        self.assertEqual(self.report({"name": 200}, "last"), ["name"])                  # going down: the one that took the last one
+        for bad in ("http://control.kiwi", "https://x y", "https://", "-o /etc/x"):      # (what is no address is not asked)
+            write(os.path.join(self.t, "state", "url"), bad + "\n")
+            self.assertEqual(self.report({}), ["page.kiwi/name"], bad)
+
     def test_the_last_report_asks_twice_at_most(self):
         self.assertEqual(self.report({self.VPN: 200}, "last"), ["name", self.LAN])
 
@@ -183,6 +263,82 @@ printf '%s' "${c:-000}"
         self.assertIn(agent.WAYS.strip("\n"), script)
         r = subprocess.run(["bash", "-n"], input=script, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
+
+
+class TestTheNodesSide(Net):
+    def node_of(self, f):
+        now = [1000000.0]
+        c = control.Control(f.path, run_dir=os.path.join(self.tmp, "ram"))
+        c.clock = lambda: now[0]
+        return c, now
+
+    def test_a_new_name_is_old_news_after_fifteen_minutes_only(self):
+        """Days of reports to the name of now, then another name is saved: every machine was said to be late at once, before
+        anything was applied (a review, 23 Dec 2026)."""
+        c, now = self.node_of(self.net())
+        page = {"hosts": [{"name": "papaya", "control_url": "https://control.kiwi"}, {"name": "quince"}]}
+
+        def minutes(n, at):
+            for _ in range(n):
+                now[0] += 60
+                c.reported_to("quince", at)
+                said.append(c.old_address("quince"))
+            return said[-1]
+        said = []
+        with mock.patch.object(c, "fleet_info", lambda fresh=False: page):
+            self.assertEqual(minutes(3 * 1440, "control.kiwi"), "")
+            page["hosts"][0]["control_url"] = "https://page.kiwi"
+            self.assertEqual(minutes(15, "control.kiwi"), "")
+            self.assertEqual(set(said), {""})
+            self.assertEqual(minutes(1, "control.kiwi"), "control.kiwi")
+            self.assertEqual(minutes(1, "page.kiwi"), "")
+            # back at the one before, long after the name changed: from then on
+            self.assertEqual(minutes(60, "page.kiwi"), "")
+            self.assertEqual(minutes(15, "control.kiwi"), "")
+            self.assertEqual(minutes(1, "control.kiwi"), "control.kiwi")
+
+    def test_the_control_node_that_takes_its_pieces_itself_has_the_new_address(self):
+        f = self.net()
+        cli.record_control_url(f, self.ms, "papaya")
+        f = self.net({"control": {"control_hostname": "page.kiwi"}})
+        moves = lambda: cli.control_url_moves(f, self.ms, ["quince"])       # noqa: E731
+        self.assertIn("from https://control.kiwi to https://page.kiwi", moves())
+        c, _now = self.node_of(f)
+        sums = {"plain": "p", "secret": "s", "print": "P", "system": "S", "data": "D"}
+        with mock.patch.object(pieces, "read_sums", lambda *a: sums), mock.patch.object(c, "_modules", lambda: self.ms):
+            c._note_runs("quince", {"runs": ("p", "s"), "agent": 9})        # another machine's pieces say nothing of the page
+            self.assertIn("until papaya is applied, which this run does not do", moves())
+            c._note_runs("papaya", {"runs": ("p", "s"), "agent": 9})
+        self.assertEqual(moves(), "")
+        self.assertEqual(cli.fleet_state(f)["rendered"]["papaya"], "P")
+
+    def test_a_desktop_keeps_its_way_in_when_the_control_node_takes_the_new_name_itself(self):
+        """23 Dec 2026: the machine's report noted the new address and forgot the one before, so the next pieces no longer
+        served it, and every desktop that had not moved by then was cut off."""
+        f = self.net()
+        f.raw["clients"] = {"desk": {"kind": "managed"}}
+        write(f.path, yaml.safe_dump(f.raw, sort_keys=False))
+        write(f.resolve_path("secrets/pins.json"), json.dumps({clientagent.SIGNING % "desk": "x"}))
+        cli.record_control_url(f, self.ms, "papaya")
+        fleetstate.change(f.dir, lambda st: st.update(desktop_at={"desk": "control.kiwi"}))
+        clients, f = f.raw["clients"], self.net({"control": {"control_hostname": "page.kiwi"}})
+        f.raw["clients"] = clients
+        write(f.path, yaml.safe_dump(f.raw, sort_keys=False))
+        c, _now = self.node_of(f)
+        sums = {"plain": "p", "secret": "s", "print": "P", "system": "S", "data": "D"}
+        with mock.patch.object(pieces, "read_sums", lambda *a: sums), mock.patch.object(c, "_modules", lambda: self.ms):
+            c._note_runs("papaya", {"runs": ("p", "s"), "agent": 9})
+            state = fleetstate.read(f.dir)
+            self.assertEqual((state["control_url"], state["control_names"]), ("https://page.kiwi", ["control.kiwi"]))
+            self.assertEqual(names.former(f, "page.kiwi"), ["control.kiwi"])
+            # the name given away once no desktop needs it: a late report there does not take it back
+            fleetstate.change(f.dir, lambda st: st.update(desktop_at={"desk": "page.kiwi"}))
+            with mock.patch.object(names, "taken", lambda _f, _ms, name: name == "control.kiwi"):
+                c._desk_at.clear()
+                c.client_at("desk", "control.kiwi")
+            self.assertEqual(fleetstate.read(f.dir)["desktop_at"], {"desk": "page.kiwi"})
+            c.client_at("desk", "control.kiwi")
+            self.assertEqual(fleetstate.read(f.dir)["desktop_at"], {"desk": "control.kiwi"})
 
 
 class TestControllers(Net):

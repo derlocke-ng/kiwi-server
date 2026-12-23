@@ -51,6 +51,7 @@ What you and the people on your network open every day.
 | fail2ban | Locks out addresses that guess passwords | master, node | `fail2ban` |
 | Onion services (Tor) | Opens your apps over Tor, for people without the VPN | master, node | `onion` |
 | Passwords (Vaultwarden) | Passwords on all your devices | node | `vault` |
+| Public accounts (Kanidm) | Accounts for people from the Internet, apart from your own | master, node | `accounts-public` |
 | Tang server (NBDE) | Unlocks your other machines' disks at boot | master, node | `tang` |
 | Tor SOCKS proxy | A way to the Internet through Tor | master, node | `tor` |
 
@@ -63,7 +64,7 @@ What you and the people on your network open every day.
 | Nostr relay (strfry) | A relay for Nostr, the open social network | master, node | `nostr-relay` |
 | TURN server (coturn) | Gets calls through where networks block them | master | `turn` |
 | Virtual IP (VRRP) | One address that a second machine takes over | node | `vip` |
-| WireGuard interfaces | Keeps this machine on the VPN of two masters | node | `mesh` |
+| WireGuard interfaces | One VPN address, through each master and directly at a site | node | `mesh` |
 
 ## The basics
 
@@ -74,7 +75,7 @@ A machine's role brings these. You rarely choose them yourself.
 | DNS server (Pi-hole) | DNS server that blocks ads and trackers | master, node | `dns` |
 | Reverse proxy (nginx) | Opens the apps by name, with https | master, node | `reverse-proxy` |
 | VPN client (gluetun) | Connects the machine to your VPN | master, node | `vpn-client` |
-| VPN server (wg-easy) | The VPN your devices connect to | master | `vpn-server` |
+| VPN server (WireGuard) | The VPN your devices connect to | master | `vpn-server` |
 
 ## Looking after the machines
 

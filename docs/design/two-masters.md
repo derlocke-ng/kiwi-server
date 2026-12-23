@@ -11,14 +11,16 @@ sufficient, autonomous where it can, uptime as high as possible, dynamic and mod
 ## What it is
 
 - **Two masters, one network.** A and B are two masters of the same network, each with its own
-  VPN server, its own VPN subnet, its own Pi-hole, its own Tor and its own Mullvad exit.
+  VPN server and keys, a range of its own for phones, its own Pi-hole, its own Tor and its own Mullvad exit.
   Neither is a standby master of the other.
-- **Everything on the VPN is on both.** A node, a desktop or a phone has one WireGuard key and two
-  VPN addresses, one in each VPN subnet (10.8.0.5 and 10.9.0.5). Each master knows it under its own
-  address. A device added on the control page is added on both masters.
-- **Names answer by the master asked.** A's Pi-hole answers a name with the address in A's VPN
-  subnet, and B's Pi-hole with B's. A machine or device on the VPN has both as DNS servers. When A fails, its resolver
-  asks B, and the answers lead through B. No record is rewritten.
+- **Everything on the VPN is on both.** A node, a desktop or a phone has one WireGuard key and, since
+  December 2026, one VPN address, the same on both masters ([one-address.md](one-address.md)). A device
+  added on the control page is added on both masters.
+- **A name has one address.** Both masters' Pi-holes answer it. A machine or device on the VPN has both
+  as DNS servers. When A fails, its resolver asks B, and a machine's route to the VPN subnet moves to B.
+  The second master keeps a range of its own (10.9.0.0/16) for phones with the plain WireGuard app, which
+  it translates. What this page says further down of an address in each master's VPN subnet is how it was
+  built first.
 - **Exits.** The exit of a machine or device (the master its Internet traffic leaves through) is one master: per
   group (`exit: A` for one group, `B` for another), or the nearest. When its master is gone, a node
   or a desktop moves its exit to the other one by itself. A phone follows when Kiwi, the Android
@@ -173,7 +175,8 @@ properly enable the VPN and change the kill switch properly". Backlog 196.
 - **No master has domains of its own** in version 2: each master's DNS answers every name of the
   network in its own VPN subnet (above), so a domain tied to one master would fail with it.
 - **The watch** (`kiwi-client-watch.service`, `kiwi-client-agent watch`) follows
-  `nmcli monitor`, looks whole every 15 seconds and reads the byte counters every 3 seconds. It
+  `nmcli monitor`, looks whole every 15 seconds and reads the byte counters every 3 seconds (since agent
+  51 it looks whole only when something changed, and sends an echo every 2 seconds: `same` and `still`). It
   reads the kill switch's mode (`kiwi-killswitch status`) and keeps both connections up in `full`
   and `network`. When the mode becomes `own` or `off` it takes them down once (autoconnect off
   too, so a resume does not bring them back); then they are the person's, and the one the person
@@ -203,6 +206,166 @@ properly enable the VPN and change the kill switch properly". Backlog 196.
   page, and with `desktop set … auto_connect=no`.
 
 Tested against stand-ins (`tests/test_auto_connect.py`); not tried on machines yet.
+
+### Version 2 only, with one master too (22 December 2026)
+
+Version 1 of the kill switch's file let a gateway stand in for the VPN by its address and MAC
+address, which any LAN can copy (the security scan's K1 and K3). Machine agent 39 writes version
+2 for every desktop on the VPN, with one master as with two, and no version 1. What the points
+above say about version 1, about a kill switch that refuses version 2, and about a profile that
+differs with one master no longer holds:
+
+- **The profile** carries `killswitch` (the file version 2), `master a|b NAME DNS DOMAIN`,
+  `gateway IP MACS CHECKS NAME`, and `auto_connect off` when the desktop's block says so.
+- **The masters' connections are the agent's** in every case, also without kiwi-killswitch:
+  each routes its master's VPN subnet and may carry the Internet, and `never-default` decides
+  whether it does.
+- **kiwi-killswitch 0.4.4 is needed.** The agent tells an older one by its status (no
+  `network_gateway`) or by the version kiwi installed, says so in its journal and its report
+  (`killswitch old`), and writes no `verified` for it.
+- **Auto-connect off** stops the watch. The minute's report looks instead: the mode, the exit,
+  the LAN.
+- **The kill switch's status** is read when the kill switch signals (`Changed` on the system
+  bus, or its bus name with a new owner), every 5 minutes, and with every look while `busctl
+  monitor` does not run.
+- **The gateway carries the Internet** only after the kill switch's status says `trusted`. The
+  master keeps the default route until then, so there is no moment without either.
+- **A second place to check:** the gateway's own page, `ADDRESS:443=NAME` in the profile's
+  `gateway` line, where NAME is the name its certificate carries.
+- **`leave`** removes the kill switch's file.
+
+### kiwi-killswitch 0.4.5 (22 December 2026)
+
+Machine agent 41. What the section above says about 0.4.4 and about how the agent tells the kill
+switch's version no longer holds:
+
+- **kiwi-killswitch 0.4.5 is needed.** Its status names its version (`version`, in every status,
+  also before the kill switch has read the network's file). The agent reads that key and nothing
+  else; a status without it is an older kill switch's.
+- **The limits of the file** are 0.4.5's: 8 masters, 64 ranges and 8 DNS servers for one master,
+  256 gateways, 16 MAC addresses and 4 check addresses at one gateway, 256 KiB. They are constants
+  in one place (`KS_…` in `clientagent.py`).
+- **`link_losses` in the agent's record.** `verified` carries the sum of `carrier_down_count` of
+  the network card and of the cards directly under it (`lower_*`), a JSON number. The agent reads
+  it before it checks the certificate and writes that value. It is part of what the agent keeps
+  of its check, so a lost link makes the agent check again. Why: NetworkManager keeps an
+  activation when a cable is out for a few seconds, so a check of one LAN still counted after
+  the desktop was plugged into another (kiwi-killswitch 0.4.5's changelog).
+- **The check is repeated** while the record stands (every 60 seconds in agent 41, every 20
+  seconds since agent 43, below). Why: a LAN swapped behind a switch leaves the card's link up,
+  and the other router can have the gateway's address and MAC address. Only the certificate
+  tells the two apart.
+
+### The kill switch's drills (22 December 2026)
+
+Machine agent 43, after kiwi-killswitch's own drills against agent 39:
+
+- **The kill switch's file is compared itself.** The agent compared what it wanted with a
+  checksum it kept of its last write, and only looked whether the file was empty. Another valid
+  file in its place, and a symbolic link, stayed. Now `ks_put` compares the file (content, owner,
+  mode) with every report and every whole look, removes a link, and writes the file by a rename.
+- **A VPN connection that NetworkManager lost** was made again only with a profile, which the
+  agent fetches through the VPN. The agent keeps the profile's lines that make the connections
+  (`vpn.profile` in its state folder, mode 0600: the same WireGuard keys NetworkManager keeps in
+  its connection files) and makes a missing connection again at the next look (`conns_again`).
+  A master that is named is made again at the address it last had when its name has none.
+- **A master that is gone without a word.** The tunnels' byte counters took 30 seconds and more.
+  Now `pick` sends an ICMP echo to the master's own VPN address (`master … ADDRESS` in the
+  profile, the fifth field) through its connection with every look, 2 seconds apart, counted
+  from when the look before began. Three in a row without an answer, and the other master takes
+  over if it answers one. Only an echo counts: a check that falls back to TCP takes a refusal
+  for an answer. A master that answers no echo is asked at a whole look whether it stops in a
+  moment (`_kiwi-leaving`), and then left at once.
+- **The check of a LAN is repeated every 20 seconds** while its record stands, and the watch's
+  whole look comes every 20 seconds then. `gw_answers` tells three results apart: the network's
+  certificate, no answer at all (the record ends the second time in a row), and an answer
+  without the network's certificate (the record ends at once).
+
+### The full test on a managed desktop (22 December 2026)
+
+Machine agent 44, after every way to break the kill switch was tried on a managed desktop with two
+masters. What the sections above say about Auto-connect off no longer holds:
+
+- **The watch always runs.** Auto-connect only decides whether the VPN is moved, to the other
+  master or to the network's gateway. Off, the first master carries the Internet on every LAN and
+  no LAN is checked. The kill switch's mode is followed at once in both cases.
+- **A connection that is not as its profile made it** is made again at the next whole look. The
+  agent keeps a checksum of what makes the connection the profile's (`vpn.made`, `vpn-b.made`:
+  the keys, the master's server, the ranges, the pre-shared key, the kill switch's mark) and
+  compares NetworkManager's file with it. Why: with the server set to another address, WireGuard
+  packets went there, and the kill switch, which reads the server from the connection, said
+  `protected`. `autoconnect` is read from the file as well, not from what the agent set last.
+- **In `off` every master's connection goes down.** The kill switch's status names the first
+  master's connection as `vpn` in `off` too, and the agent took it for the one its person protects.
+- **A panic is root's way out and stays.** `kiwi-killswitch panic` sets the network's file aside by
+  the SHA-256 of its bytes (`network_aside` in the status), so any write ends it, also one that
+  changes only the agent's own part (`prefer`, `verified`). While it is set aside, the agent keeps
+  the file byte for byte until the network's part of it changes, and reports `killswitch aside
+  SINCE`. A file that somebody else changed is still put back.
+- **A stopped `kiwi-killswitchd`** is reported (`killswitch stopped`) and, on a managed desktop,
+  started with the report after that, while its table `inet kiwi_ks` is loaded. A plain stop leaves
+  the table, `panic` removes it: a panic that cannot be saved on a full or read-only disk leaves
+  the service stopped, and it stays so. Not at once, because `panic` stops the service before it
+  removes the table.
+- **Neither master answers:** the count of missed echoes starts again. It ran on while the network
+  card was off, and the first master was left 1.4 s after the link was back.
+- **Tailscale** is stopped and masked on a managed desktop. `tailscaled` was what sent traffic
+  from the LAN address whenever the firewall was open.
+
+### A managed desktop's kill switch is installed by its agent (22 December 2026)
+
+Machine agent 45. A freshly installed managed desktop had the network's locked file and no
+kiwi-killswitch, so nothing enforced it.
+
+- **`kiwi-client-agent ks-install`**, as root, on a managed desktop only. The minute's report
+  starts it through `systemd-run` while the kill switch is missing or older than the agent needs
+  (`ks_job`), so a download holds up neither the report nor the VPN.
+- **kiwi-updater comes first**, for root and in its timer mode: nothing that a user's process
+  starts makes root run it. The agent takes the copy in the OS image, or clones the repository and
+  checks the newest release's tag against the release key that the agent carries.
+- **The kill switch's release key is pinned** in `/etc/kiwi-updater/signers/` before the first
+  install, and kiwi-updater runs with `--signed-only`. A key that root pinned already stays.
+- **It arms itself** from the network's file, which is there before it.
+- **Its app and Quick Settings switch are for the whole computer.** The people on a managed desktop
+  run no scripts from their own folders (the roles' fapolicyd rules), so a copy in each home does not
+  work. The agent makes `/etc/kiwi-killswitch/gui-for-all` before it installs, and kiwi-killswitch
+  (0.5.0 or later) then keeps one copy under `/usr/local`. The agent adds the extension to GNOME's
+  default list in dconf's system database.
+- **`leave` removes neither**: the kill switch may be in use with the person's own connection.
+
+### The tunnel on a managed desktop (22 December 2026)
+
+Machine agent 46. An admin sets full or split tunnel for each managed desktop, and whether its person
+may change it (`tunnel`, `tunnel_choice` in its block; before, `killswitch_mode`). The reason for a
+forced full tunnel: everybody leaves through the company's exit.
+
+| `tunnel`, `tunnel_choice` | `modes` | `default` | `choice` |
+|---|---|---|---|
+| `full`, false | `["full"]` | `full` | not there |
+| `split`, false | `["network"]` | `network` | not there |
+| `full` or `split`, true | `["full", "network"]` | the tunnel | `true` |
+| `off` | `["off"]` | `off` | not there |
+
+- **Always `locked: true`.** `choice` opens the pick between the file's modes and nothing else
+  (kiwi-killswitch 0.5.0). It is written whatever the version: an older kill switch takes no notice
+  of it and stays locked to `default`.
+- **`gateways` stay in every case**, also for a forced full tunnel: in the office the trusted gateway
+  carries the Internet, without the way through a master.
+- **The person's pick is the kill switch's**, not in the file. The agent follows `network_mode`, as on
+  any desktop, and reports it with `network_choice`.
+- **Its WireGuard config** names the network's ranges in either tunnel, so changing the tunnel needs
+  no new one.
+
+### Enforce again (22 December 2026)
+
+Machine agent 47. A panic is ended from the control page: the order `enforce`, signed as every order is, for a managed
+desktop only (on a person's own, the kill switch is theirs). The agent starts the service when it is stopped, also
+without its firewall table: the report alone starts it only while the table is loaded, because a panic can leave it
+stopped on purpose. When the kill switch is set aside, the agent writes the network's file afresh, the same settings with one
+more line end: a set-aside is of the file's exact bytes, so it ends. The agent never picks a mode (`kiwi-killswitch mode`), which
+would keep the network's default as the person's own pick, and a default an admin changes later would not reach the desktop. What
+a person who may choose had picked stays. The agent reads the status again and reports a failure when the kill switch is still set aside. The desktop needs a way to the control node for it. After a
+panic it has one only where the control page is reachable without the masters' connections.
 
 ### The exit per group (8 December 2026)
 
@@ -327,12 +490,12 @@ a standby master into the second master in use, in the fleet file:
 
 - Its block moves out of the first master's `standby:` to a machine of its own (role master), with the settings it
   ran with as a standby master (no ring of its own; no Tor at home), but its own name, its own public endpoint
-  (`vpn-server.wg_host`: its standby address) and its own VPN subnet (`master.mesh_subnet`: the next free /16 after
-  the first master's, or `--vpn-subnet`). A /16 is free when none of the network's ranges, its LANs and VLANs, its
+  (`vpn-server.wg_host`: its standby address) and a range of its own for phones (`master.mesh_subnet`: the next free
+  /16 after the first master's, or `--vpn-subnet`; [one-address.md](one-address.md)). A /16 is free when none of the network's ranges, its LANs and VLANs, its
   LAN groups, the linked networks and the other networks on this computer overlap it.
-- The first master's settings of its VPN subnet move to the same places in the second's: the VPN server's address,
-  the range of the devices in no group, the VPN groups, the legacy isolated subnet and Tor's allow list (Tor's was
-  missing for any second master until now). VPN groups in the first master's own block go to the defaults.
+- The first master's settings of the VPN subnet stay as they are, for both: the range of the devices in no group, the
+  VPN groups, the legacy isolated subnet and Tor's allow list. Its own VPN address is written into its block, the first
+  one nobody has (`vpn-server.server_ip`). VPN groups in the first master's own block go to the defaults.
 - Its first apply takes the first master's wg-easy state off it (a state that holds the public key of another master
   in use, `backup.other_masters_keys`): its wg-easy makes keys of its own at its next start, and the network keeps
   those as its copy. A state that is another master's is never kept as its own.

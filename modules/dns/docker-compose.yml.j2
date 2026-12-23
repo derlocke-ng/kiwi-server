@@ -34,6 +34,9 @@
    again for every connection. A stale cache needs no line: Pi-hole writes use-stale-cache
    itself (dns.cache.optimizer, 3600 s), and a second one stops its DNS (illegal repeated keyword) #}
 {% set lines = ['strict-order', 'no-hosts', 'local-ttl=30'] %}
+{# a second master with a range for phones (vpn-server.phones_subnet): a name has its address in the VPN subnet and the
+   one in that range, and a question gets the one of the range it came in on #}
+{% if (module_config.get('vpn-server') or {}).get('phones_subnet') and 'vpn-server' in modules %}{% set _ = lines.append('localise-queries') %}{% endif %}
 {% if domain %}
 {% if node_type != 'master' and master_ip %}
 {% for m in master_ips %}

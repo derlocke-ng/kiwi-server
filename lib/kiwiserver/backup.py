@@ -34,6 +34,7 @@ import tarfile
 import zlib
 import tempfile
 import time
+import yaml
 
 from . import VERSION, remote, store as storemod, util
 from .util import KiwiError
@@ -310,13 +311,14 @@ def create_copy(fleet, when=None):
     if not st.exists():
         raise KiwiError("this network has no secret store: its network backup is encrypted with a backup passphrase")
     st.sync()                   # what changed in the open store, into secrets.age first
-    files = {storemod.FILE: util.read_bytes(st.file), storemod.RECIPIENTS: util.read_bytes(st.recipients)}
-    for path, name in copy_files(fleet):
-        files[name + ".age"] = storemod.encrypt_bytes(st.recipients, util.read_bytes(path))
-    try:
-        key = util.read_text(fleet.resolve_path("secrets/" + storemod.COPY_KEY)).strip()
-    except OSError:
-        key = ""            # a store made before 2.170.0: unsigned until `secrets copy-key`
+    with st.settled():          # (all of it for the same keys, else no recovery key opened the whole backup)
+        files = {storemod.FILE: util.read_bytes(st.file), storemod.RECIPIENTS: util.read_bytes(st.recipients)}
+        for path, name in copy_files(fleet):
+            files[name + ".age"] = storemod.encrypt_bytes(st.recipients, util.read_bytes(path))
+        try:
+            key = util.read_text(fleet.resolve_path("secrets/" + storemod.COPY_KEY)).strip()
+        except OSError:
+            key = ""            # a store made before 2.170.0: unsigned until `secrets copy-key`
     return pack(os.path.basename(fleet.path), files, when, key or None, missing(fleet))
 
 
@@ -410,6 +412,15 @@ def read_copy(data):
     return manifest, files
 
 
+def made_at(data):
+    """When a copy was made (seconds since the epoch), as its list says; None where it does not."""
+    import calendar
+    try:
+        return calendar.timegm(time.strptime(str(read_copy(data)[0].get("time")), "%Y-%m-%dT%H:%M:%SZ"))
+    except (KiwiError, ValueError):
+        return None
+
+
 def open_copy(data, identity, unsigned_ok=False):
     """(the fleet file's name, {name: plain bytes}, the store's two files) of a copy, opened
     with a key of its store. Nothing reaches a disk: what age reads is staged in memory. Its
@@ -469,6 +480,56 @@ def restore_copy(data, identity, into, unsigned_ok=False):
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         util.write_bytes(path, blob, 0o600)
     return fleet_name, sorted(list(kept) + list(plain))
+
+
+WHOSE = "controllers.json"      # in the secret store: whose the controllers are, and whether roles count (Control._whose)
+
+
+def _with_accounts(fleet_path):
+    """Is the accounts app in this network, whose groups give the roles? True as well when that cannot be told."""
+    from . import config, modules as modmod, roles as rolesmod
+    try:
+        if not (yaml.safe_load(util.read_text(fleet_path)) or {}).get("hosts"):
+            return False                                # (no machine yet, so no app: Fleet.load refuses such a file)
+        fleet, roles, ms = config.Fleet.load(fleet_path), rolesmod.discover(), modmod.discover()
+        unsure = False
+        for h in fleet.hosts.values():
+            if h.role in roles and not h.standby_of:
+                try:
+                    rolesmod.resolve_settings(roles[h.role], h, ms)
+                except KiwiError:       # (a module of the network's own sources, a file that is not here: its apps are not known)
+                    unsure = True
+            if "accounts" in (h.modules or []) or "accounts" in ((h.role_settings_raw or {}).get("modules") or []):
+                return True
+        return unsure
+    except (KiwiError, OSError, ValueError, AttributeError, TypeError, yaml.YAMLError) as e:
+        util.warn("restore: whether this network has the accounts app could not be told: %s" % e)
+        return True
+
+
+def roles_restored(fleet_path, st):
+    """Whether roles count for the controllers of a network just restored, by its own switch in its secret store (`st`,
+    open): True, False (an admin had turned them off, or there is no accounts app), or "again". That is a network backup
+    from before the first person was set, or without the record: nobody can tell whether roles counted later, so they are
+    turned on here. No controller is an admin by a restore; the persons are set again with the network password."""
+    path = os.path.join(st.dir, "secrets", WHOSE)
+    try:
+        got = json.loads(util.read_text(path))
+        controllers = got["controllers"]
+        roles = got.get("roles")
+        if not isinstance(controllers, dict) or roles not in (True, False, None):
+            raise ValueError
+    except FileNotFoundError:
+        controllers, roles = {}, None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return "again"          # (there but unreadable: no controller has a role by it)
+    if roles is not None:
+        return roles
+    if not _with_accounts(fleet_path):
+        return False
+    util.write_text(path, json.dumps({"roles": True, "controllers": controllers}, sort_keys=True) + "\n", 0o600)
+    st.sync()
+    return "again"
 
 
 def recovery_key(path=None, passphrase_path=None):
@@ -1054,6 +1115,8 @@ def give_key(host, tgt, client, private, public, runner=subprocess.run):
             raise KiwiError("%s: something else on its VPN server has the WireGuard key of %s" % (host.name, client))
         if not peers.give_key(client, private, public):
             return False
+        if tgt is None:             # (the caller brings the network's peers onto the master when it is through)
+            return "kept"
         wgplain.push(host, tgt, runner)
         return "live"
     state = wireguard_state(host, tgt, runner)

@@ -155,10 +155,10 @@ class TestWindowsAfterRings(unittest.TestCase):
         self.assertEqual(time_field("papaya")["help"], "HH:MM local time")
         # the page's Settings say the machine's warning, as Kiwi Server's banner does; after Save what was saved
         f.hosts["quince"].validate(None)
-        said = ui.settings_saved("quince", None, True, "", ui.page_warning({"warnings": f.hosts["quince"].warnings}))[0]["rows"][0]
+        said = ui.settings_saved("quince", None, True, ui.page_warning({"warnings": f.hosts["quince"].warnings}))[0]["rows"][0]
         self.assertEqual((said["title"], said["sub"]), ("Check its settings", "Restarts while papaya may restart, where its Tang "
                                                         "server home runs: their maintenance windows overlap"))
-        self.assertNotIn("Restarts", str(ui.settings_saved("quince", "1", True, "", f.hosts["quince"].warnings[0])))
+        self.assertNotIn("Restarts", str(ui.settings_saved("quince", "1", True, f.hosts["quince"].warnings[0])))
 
 
     def test_its_clevis_binding_says_how_many_tang_servers_must_be_up(self):
@@ -180,11 +180,19 @@ class TestWindowsAfterRings(unittest.TestCase):
                         "lime": opened_by("home", "away", updates={"time": "04:00"})})
         self.assertEqual(self.warnings(f, "lime"), [])
 
-    def test_a_machine_in_ram_and_one_without_encryption_move_nothing(self):
+    def test_a_machine_in_ram_moves_others_and_one_without_encryption_moves_nothing(self):
+        # sorbet runs from RAM: the control node restarts it from a newer OS image in its window (23 Dec 2026); its own
+        # window stays, with no disk to unlock
         f = self.fleet({"sorbet": tang("away", target="coreos-ram"), "lime": opened_by("away"),
                         "papaya": tang("home"), "plain": opened_by("home", encryption=False)})
-        self.assertEqual((self.window(f, "lime"), windows.why(windows.of(f.hosts["lime"]))), ("Sun@03:30+90", ""))
+        self.assertEqual((self.window(f, "lime"), windows.why(windows.of(f.hosts["lime"]))),
+                         ("Sun@05:30+90", "After sorbet's maintenance window: its Tang server runs there"))
         self.assertEqual(self.window(f, "plain"), "Sun@03:30+90")
+        f = self.fleet({"sorbet": tang("away", target="coreos-ram", unlock={"rings": ["home"], "threshold": 1}), "papaya": tang("home")})
+        self.assertEqual(self.window(f, "sorbet"), "Sun@03:30+90")
+        # with its updates off nothing restarts it
+        f = self.fleet({"sorbet": tang("away", target="coreos-ram", updates={"enabled": False}), "lime": opened_by("away")})
+        self.assertEqual(self.window(f, "lime"), "Sun@03:30+90")
 
     def test_the_master_whose_tang_port_forward_it_needs_counts_too(self):
         # lime reaches papaya's Tang server at home only through gate's Tang port forward (no shared LAN): papaya
@@ -220,9 +228,9 @@ class TestWindowsAfterRings(unittest.TestCase):
         f.hosts["lime"].cfg["unlock"]["threshold"] = 2
         f._windows = None
         self.assertEqual(self.window(f, "lime"), "Sun@05:30+90")
-        # a master in RAM restarts in no window; its own time is kept, with the warning
+        # a master in RAM restarts in its window too; its own time is kept, with the warning
         f = self.fleet({"gate": dict(gate, target="coreos-ram"), "papaya": papaya, "lime": opened_by("home")})
-        self.assertEqual(self.window(f, "lime"), "Sun@03:30+90")
+        self.assertEqual(self.window(f, "lime"), "Sun@05:30+90")
         f = self.fleet({"gate": gate, "papaya": papaya, "lime": opened_by("home", updates={"time": "04:00"})})
         self.assertEqual(self.warnings(f, "lime"), ["restarts while gate may restart, where the Tang port forward to its Tang "
                                                     "server home runs: their maintenance windows overlap (updates.time)"])

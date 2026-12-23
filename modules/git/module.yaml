@@ -4,7 +4,7 @@ module:
   name: git
   title: Git (Forgejo)
   summary: "A home for your code, like GitHub"
-  version: 1.1.1
+  version: 1.3.0
   description: "Forgejo, git hosting with a web page, behind the reverse proxy at git.<hostname>; git over SSH on a port of its own"
   category: productivity
   node_types: [node]
@@ -26,11 +26,16 @@ firewall:
 templates:
   compose: docker-compose.yml.j2
   start: start.sh.j2
+  people: people.sh.j2
 
 outputs:
   start: { path: "{{ container_prefix }}-git/start.sh", mode: 0755 }
+  # ends a person's access here, and an admin's rights (kiwi-server accounts)
+  people: { path: "kiwi/people/git.sh", mode: 0700, when: any_accounts }
 
 derived:
+  # who signs people in here beside Forgejo itself: the accounts app, the public accounts, or both
+  any_accounts: "{{ accounts_client or public_accounts_client }}"
   git_host: "{{ git_hostname or 'git.' ~ hostname }}"
   admin_address: "{{ admin_email or 'admin@' ~ hostname }}"
 
@@ -148,6 +153,24 @@ settings:
     type: secret
     group: Generated
     help: "Set by kiwi-server with accounts_client: the client's secret, from the network's secret store."
+    default: ""
+  - key: public_accounts_open
+    type: bool
+    label: Public accounts see all
+    help: "Off: who signs in with a public account sees only the repositories they were added to. On: also the public ones and all that every signed-in person sees (visibility: limited), to open issues and pull requests there."
+    default: false
+  - key: public_accounts_client
+    group: Generated
+    help: "Set by kiwi-server when the public accounts log people in here too (kiwi-server accounts <network> --public connect <machine> git): the client's name there."
+    default: ""
+  - key: public_accounts_issuer
+    group: Generated
+    help: "Set by kiwi-server with public_accounts_client: where Forgejo asks the public accounts about the person logging in."
+    default: ""
+  - key: public_accounts_secret
+    type: secret
+    group: Generated
+    help: "Set by kiwi-server with public_accounts_client: the client's secret, from the network's secret store."
     default: ""
   - key: image
     group: Advanced

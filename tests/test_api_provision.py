@@ -200,7 +200,7 @@ class TestProvisionApi(StoreBase):
         self.assertEqual(made["next"]["media"]["state"], "none")
         lychee = self.hosts()["lychee"]
         # (tang: the second machine on site runs a Tang server for the first one, setup.second_tang)
-        self.assertEqual([m for m in lychee["node"]["modules"] if m != "vpn-client"], ["git", "backup", "tang"])
+        self.assertEqual([m for m in lychee["node"]["modules"] if m != "mesh"], ["git", "backup", "tang"])
         self.assertEqual(lychee["target"], "ucore")
         self.assertEqual((self.audit(1)[0]["user"], self.audit(1)[0]["what"], self.audit(1)[0]["hosts"]),
                          ("phone", "machine added", ["lychee"]))
@@ -451,7 +451,7 @@ class TestProvisionApi(StoreBase):
         st, info, headers = self.call("GET", "/api/machines/%s/media?info=1" % master)
         self.assertEqual(st, 200, info)
         self.assertEqual(info, {"state": "ready", "size": len(data), "kind": "iso", "file": master + ".iso", "sha256": sha,
-                                "url": "/api/machines/%s/media" % master})
+                                "outdated": False, "url": "/api/machines/%s/media" % master})
         before = len(self.audit(5000))
         st, body, headers = self.call("GET", "/api/machines/%s/media" % master, raw=True)
         self.assertEqual((st, body), (200, data))

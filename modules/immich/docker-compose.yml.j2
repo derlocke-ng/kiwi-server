@@ -19,6 +19,8 @@ services:
       - IMMICH_MACHINE_LEARNING_ENABLED=false
 {% endif %}
       - TZ={{ timezone }}
+      # (whose password a rotation of the service secrets changes: module.yaml, admin_password)
+      - KIWI_ADMIN_EMAIL={{ admin_email or 'admin@' ~ immich_host }}
 {% if accounts_client and ca_cert_dir %}
       # the accounts' page has a certificate of the fleet's CA
       - NODE_EXTRA_CA_CERTS=/kiwi-ca/kiwiCA.crt

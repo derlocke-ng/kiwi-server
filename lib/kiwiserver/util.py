@@ -1,5 +1,6 @@
 """Small helpers shared by every module: output, hashing, files."""
 import base64
+import datetime
 import hashlib
 import os
 import re
@@ -185,6 +186,54 @@ def tmp_name(path):
     control node's own look ran together)."""
     import threading
     return "%s.%d-%d.tmp" % (path, os.getpid(), threading.get_ident())
+
+
+NEXT = re.compile(r"\.\d+-\d{9,}\.tmp$")          # tmp_name's: a process and a thread (its number is an address)
+
+
+def names(folder):
+    """The names in `folder` while others put files in their place there (write_text: a next file, renamed): without the next files,
+    also one that a crash left. One look can miss a file that is replaced: its new entry lands where the look has been already
+    (23 Dec 2026: one look in ten on a disk that is written without a pause, none in RAM). So it looks until three looks in a row
+    say nothing new. A name that was there and is gone stays in the list: whoever reads it finds out (whole)."""
+    own, seen, same = set(), set(), 0
+    for _ in range(1000):
+        look = os.listdir(folder)
+        now = {NEXT.sub("", n) for n in look}
+        own |= {n for n in look if not NEXT.search(n)}
+        same = same + 1 if now <= seen else 1
+        seen |= now
+        if same == 3:
+            break
+    return sorted(n for n in seen if n in own or os.path.lexists(os.path.join(folder, n)))
+
+
+def walk(root):
+    """os.walk(root) with names(). A folder that goes away on the way is an error, not an empty one."""
+    here = names(root)
+    dirs = [n for n in here if os.path.isdir(os.path.join(root, n))]
+    yield root, dirs, [n for n in here if n not in dirs]
+    for d in dirs:
+        if not os.path.islink(os.path.join(root, d)):
+            yield from walk(os.path.join(root, d))
+
+
+def whole(root, read):
+    """read(root), a folder that others write into, with every file of it: when one goes away on the way (another writer renamed or
+    removed it), all is read once more. After five times, or when the folder itself is gone: FileNotFoundError, never a part."""
+    import time
+    for left in (4, 3, 2, 1, 0):
+        try:
+            was = os.stat(root)
+            got = read(root)
+            now = os.stat(root)
+            if (was.st_dev, was.st_ino) != (now.st_dev, now.st_ino):
+                raise FileNotFoundError("%s was put in another place while it was read" % root)
+            return got
+        except (FileNotFoundError, NotADirectoryError):
+            if not left:
+                raise
+        time.sleep(0.05)
 
 
 def settle(tmp, path):
@@ -512,6 +561,59 @@ def failed(text, what, most=300):
     if line.startswith("error: "):
         line = line[len("error: "):]
     return NamedError(told.names[-1] if told.names else None, (without_command(line) or what)[:most])
+
+
+# ---- the time ----------------------------------------------------------------------------------
+_network = {"path": None, "read": None, "zone": None}      # the fleet file whose defaults.timezone counts, as last read
+
+
+def network_zone(path):
+    """Which network's time zone `at` uses: the one in this fleet file. Set by the control service, a command and the app."""
+    if path != _network["path"]:
+        _network.update(path=path, read=None, zone=None)
+
+
+def zone_named(name):
+    """The time zone of that name, or None."""
+    import zoneinfo
+    try:
+        return zoneinfo.ZoneInfo(str(name or ""))
+    except (OSError, ValueError, zoneinfo.ZoneInfoNotFoundError):
+        return None
+
+
+def zone():
+    """The network's time zone; None (this computer's own) without one in the file, or with a name nobody knows. A file that
+    is not there now (the secret store is closed): the zone it had."""
+    if not _network["path"]:
+        return None
+    import yaml
+    path = os.path.realpath(_network["path"])
+    try:
+        st = os.stat(path)
+        read = (path, st.st_mtime_ns, st.st_size)
+        if _network["read"] != read:
+            found = None
+            try:
+                data = yaml.safe_load(read_text(path)) or {}
+                found = zone_named((data.get("defaults") or {}).get("timezone"))
+            except (ValueError, AttributeError, yaml.YAMLError):
+                pass
+            _network.update(zone=found, read=read)
+    except (OSError, KiwiError):
+        pass
+    return _network["zone"]
+
+
+def local(t, tz=None):
+    """A moment (seconds) as the network's clocks have it: a datetime. `tz`: its zone, where its file is not to be had."""
+    return datetime.datetime.fromtimestamp(t, tz or zone())
+
+
+def at(t, form="%H:%M", tz=None):
+    """A moment (seconds) as people read it, in the network's time zone. Every time shown goes through here: the control
+    node's container runs in UTC, and a restart of 09:32 stood at 08:32 on its page (20 Dec 2026)."""
+    return local(t, tz).strftime(form)
 
 
 def count(n, word, many=None):

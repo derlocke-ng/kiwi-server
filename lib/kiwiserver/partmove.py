@@ -278,19 +278,59 @@ def _pins(fleet):
         return {}
 
 
-def _write_pins(fleet, pins):
-    path = fleet.resolve_path(PINS)
-    # (util makes the folder, and refuses one of a closed store: no plain secrets/ on the disk)
-    util.write_text(path, json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)
+def _of(pins, host, part):
+    """{pin: value}: what the pins hold for the part on this machine, what it was given and what it had there before a move too."""
+    own = "%s/%s/" % (host.hostname, part)
+    return {k: v for k, v in pins.items() if k.startswith((own, ".given/" + own, ".tried/" + own, ".theirs/" + own, config.MOVED + own))}
 
 
 def pin_secrets(fleet, part, src, dst, keys):
-    """The part's generated secrets as `src` has them, pinned under `dst`'s name. Returns how many."""
-    pins = _pins(fleet)
-    for key in keys:
-        pins["%s/%s/%s" % (dst.hostname, part, key)] = fleet.derive_secret(src.hostname, part, key)
-    _write_pins(fleet, pins)
-    return len(keys)
+    """The part's generated secrets as `src` has them, pinned under `dst`'s name. What `dst` had for the part itself (an older
+    copy of it) is set aside, and given back by put_back. Returns (how many, what put_back needs)."""
+    new, was = {"%s/%s/%s" % (dst.hostname, part, key): fleet.derive_secret(src.hostname, part, key) for key in keys}, {}
+
+    def pin(pins):
+        was.update(_of(pins, dst, part))
+        for k, v in was.items():
+            at = k[k.index(dst.hostname + "/"):]
+            if at in new:
+                if v != new[at] and not k.startswith((".tried/", ".theirs/")):
+                    config.pin_aside(pins, at, v)
+                del pins[k]
+        pins.update(new)
+        for key in keys:            # (a value that was set and never confirmed goes along: rotate.in_place)
+            tried = pins.get(".tried/%s/%s/%s" % (src.hostname, part, key))
+            if tried:
+                pins[".tried/%s/%s/%s" % (dst.hostname, part, key)] = tried
+    fleet.change_pins(pin)
+    return len(keys), was
+
+
+def put_back(fleet, part, dst, was):
+    """The move was undone: `dst` has the secrets it had before. Ones it had not stay noted as a moved app's (config.MOVED):
+    what is left there of the copy opens with them."""
+    def back(pins):
+        now = _of(pins, dst, part)
+        for k in now:
+            del pins[k]
+        have = {k[k.index(dst.hostname + "/"):] for k in was}
+        pins.update({config.MOVED + k: v for k, v in now.items() if k.startswith(dst.hostname + "/") and k not in have})
+        pins.update(was)
+    fleet.change_pins(back)
+
+
+def leave_secrets(fleet, part, src, keys):
+    """The part runs elsewhere now: its generated secrets on `src` are a moved app's (config.MOVED). No rotation waits for
+    them; should the part come back there on its old data, they open it, and count as from before (rotate.stuck)."""
+    own = "%s/%s/" % (src.hostname, part)
+    has = {key: fleet.derive_secret(src.hostname, part, key) for key in keys}
+
+    def leave(pins):
+        for key, v in has.items():
+            for before in ("", ".given/", ".tried/", ".theirs/"):
+                pins.pop(before + own + key, None)
+            pins[config.MOVED + own + key] = v
+    fleet.change_pins(leave)
 
 
 def kept_of(fleet, part, src, mod):
@@ -304,7 +344,7 @@ def kept_of(fleet, part, src, mod):
     out = [s.key for s in getattr(mod, "settings", None) or []
            if getattr(s, "type", "") == "secret" and not getattr(s, "generate", False)
            and pins.get("%s/%s/%s" % (src.hostname, part, s.key)) not in (None, "")]
-    if os.path.isfile(fleet.resolve_path(ACCOUNTS % (src.name, part))):
+    if any(os.path.isfile(fleet.resolve_path(ACCOUNTS % (src.name, part + x))) for x in ("", "-public")):
         out.append(SIGN_IN)
     return out
 
@@ -319,18 +359,17 @@ def kept_words(kept):
 
 def carry_kept(fleet, part, src, dst, kept):
     """What kept_of found for the part on `src`, under `dst`'s name now. Returns how many."""
-    pins, n = _pins(fleet), 0
-    for key in kept:
-        value = pins.get("%s/%s/%s" % (src.hostname, part, key)) if key != SIGN_IN else None
-        if value not in (None, ""):
-            pins["%s/%s/%s" % (dst.hostname, part, key)] = value
-            n += 1
+    pins = _pins(fleet)
+    found = {"%s/%s/%s" % (dst.hostname, part, key): pins.get("%s/%s/%s" % (src.hostname, part, key)) for key in kept if key != SIGN_IN}
+    found = {k: v for k, v in found.items() if v not in (None, "")}
+    n = len(found)
     if n:
-        _write_pins(fleet, pins)
-    was = fleet.resolve_path(ACCOUNTS % (src.name, part))
-    if SIGN_IN in kept and os.path.isfile(was):
-        util.write_text(fleet.resolve_path(ACCOUNTS % (dst.name, part)), util.read_text(was), 0o600)
-        n += 1
+        fleet.change_pins(lambda pins: pins.update(found))
+    for part_ in (part, part + "-public"):      # (the network's accounts, and the public ones: cli.accounts_file)
+        was = fleet.resolve_path(ACCOUNTS % (src.name, part_))
+        if SIGN_IN in kept and os.path.isfile(was):
+            util.write_text(fleet.resolve_path(ACCOUNTS % (dst.name, part_)), util.read_text(was), 0o600)
+            n += 1
     return n
 
 
@@ -432,8 +471,8 @@ def setting_words():
 
 
 def _when(days, now=None):
-    t = time.localtime((time.time() if now is None else now) + days * 86400)
-    return "%d %s" % (t.tm_mday, time.strftime("%b %Y", t))
+    t = util.local((time.time() if now is None else now) + days * 86400)
+    return "%d %s" % (t.day, t.strftime("%b %Y"))
 
 
 def old_note(part, src_name, days, now=None):

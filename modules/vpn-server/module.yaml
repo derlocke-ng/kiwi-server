@@ -2,10 +2,10 @@ schema_version: "1.0"
 
 module:
   name: vpn-server
-  title: VPN server (wg-easy)
+  title: VPN server (WireGuard)
   summary: "The VPN your devices connect to"
-  version: 1.8.1
-  description: "WireGuard — the entry point for every device, desktop and node; its default route points at the VPN client for the multihop. wg-easy, or plain WireGuard whose peers come from the network's data (wg_easy off)"
+  version: 1.13.2
+  description: "WireGuard — the entry point for every device, desktop and node; its default route points at the VPN client for the multihop. Plain WireGuard, its peers from the network's data, or wg-easy (wg_easy on)"
   category: core
   node_types: [master]
 
@@ -31,6 +31,8 @@ templates:
   run_script: run.sh.j2
   fed_dns: fed-dns.py.j2
   fed_dns_conf: fed-dns.json.j2
+  fed_link: fed-link.py.j2
+  fed_link_conf: fed-link.json.j2
   wg_conntrack_service: kn-wg-conntrack.service.j2
 
 derived:
@@ -39,6 +41,8 @@ derived:
   # plain WireGuard (docs/design/wireguard-plain.md in kiwi-server): no wg-easy, no API, no web page
   plain: "{{ '' if wg_easy else 'yes' }}"
   wg_page: "{{ 'yes' if wg_easy and has_reverse_proxy else '' }}"
+  # a second master in use: where it answers itself in its range for phones (the place its server_ip has in the VPN subnet)
+  phones_ip: "{{ ((server_ip | parallel([mesh_subnet, phones_subnet])) + [''])[1] if phones_subnet else '' }}"
 
 outputs:
   start_script: { path: "{{ container_prefix }}-vpn-server/start.sh", mode: 0755 }
@@ -50,6 +54,9 @@ outputs:
   server_config: { path: "{{ container_prefix }}-vpn-server/wg0.conf", mode: 0600, when: plain }
   fed_dns: { path: "{{ container_prefix }}-vpn-server/fed-dns/fed-dns.py", mode: 0644, when: translated }
   fed_dns_conf: { path: "{{ container_prefix }}-vpn-server/fed-dns/fed-dns.json", mode: 0644, when: translated }
+  # what this network tells its linked networks over the link (read anew when it changes: it restarts nothing)
+  fed_link: { path: "{{ container_prefix }}-vpn-server/fed-link/fed-link.py", mode: 0644, when: federation }
+  fed_link_conf: { path: "{{ container_prefix }}-vpn-server/fed-link/fed-link.json", mode: 0644, when: federation, live: true }
   wg_conntrack_service: { kind: host_unit, name: kn-wg-conntrack.service }
 
 storage:
@@ -92,13 +99,17 @@ validate:
     error: "federation.yaml: a partner's name, endpoint, public_key, mesh, domain or dns holds a character that is not its own (an address or a name, and nothing behind it)"
   - when: "federation.values() | rejectattr('exit', 'sameas', true) | selectattr('exit') | map(attribute='exit') | sum(start=[]) | reject('in', (groups or {}).keys() | list + (['isolated'] if isolated_subnet else [])) | list"
     error: "federation.yaml: exit names groups this VPN does not have: {{ federation.values() | rejectattr('exit', 'sameas', true) | selectattr('exit') | map(attribute='exit') | sum(start=[]) | reject('in', (groups or {}).keys() | list + (['isolated'] if isolated_subnet else [])) | join(', ') }} (its groups: {{ (groups or {}).keys() | join(', ') }})"
+  - when: "phones_subnet and not phones_ip"
+    error: "vpn-server.phones_subnet: this master's server_ip {{ server_ip }} is not in the VPN subnet {{ mesh_subnet }}, so it has no place in its range for phones"
+  - when: "phones_subnet and phones_subnet == mesh_subnet"
+    error: "vpn-server.phones_subnet is a range of its own, not the VPN subnet {{ mesh_subnet }}"
 
 settings:
   - key: wg_easy
     type: bool
     label: wg-easy
-    help: "On: wg-easy runs the VPN server, with its API and its web page. Off: plain WireGuard; its peers come from the network's data (kiwi-server keeps them and renders wg0.conf), a new one is loaded without dropping anyone, and there is no web page."
-    default: true
+    help: "Off: plain WireGuard; its peers come from the network's data (kiwi-server keeps them and renders wg0.conf), a new one is loaded without dropping anyone, and there is no web page. On: wg-easy runs the VPN server, with its API and its web page."
+    default: false
   - key: server_config
     type: file
     group: Generated
@@ -156,9 +167,15 @@ settings:
     type: list
     group: Advanced
     label: Unlock tunnels
-    help: "The ports where machines waiting at boot offer their boot system's SSH through this master (kiwi-server fills them in): reached at the server's VPN address, from the control node and the admin groups (and the plain VPN subnet with admin_from_mesh). The master passes the bytes on; the SSH inside is the boot system's own. Empty: off."
+    help: "The ports where machines waiting at boot offer their boot system's SSH through this master (kiwi-server fills them in). Each is reached at an address of its own, port 22: the place in the last /20 of the VPN subnet that the port has after 61000 (61005: 10.8.240.5, the machine's NAME-boot), from the control node and the admin groups (and the plain VPN subnet with admin_from_mesh). The master passes the bytes on; the SSH inside is the boot system's own. Empty: off."
     default: []
     pattern: '[0-9]+'
+  - key: phones_subnet
+    group: Advanced
+    label: Range for phones
+    help: "A second master in use: the range at which a phone with the plain WireGuard app reaches the network through this master, which translates it to the VPN subnet. That app can tell two masters apart by range only. kiwi-server fills it in. Empty: none."
+    default: ""
+    pattern: '([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}'
   - key: relay_names
     type: list
     group: Advanced
@@ -186,6 +203,12 @@ settings:
     label: Link secret
     help: "The link's private key derives from it. Empty: generated from the network's seed."
     generate: true
+  - key: link_info
+    type: object
+    group: Generated
+    label: What linked networks are told
+    help: "Per linked network what its master may ask of this one over the link: this network's CA, the certificates it signed for that network, which CA of that network it knows. Nothing secret; kiwi-server fills it in."
+    default: {}
   - key: groups
     type: object
     label: Groups
@@ -230,7 +253,7 @@ settings:
   - key: fed_dns_image
     group: Advanced
     label: Link DNS image
-    help: "Python for the small DNS of a linked network seen under another domain or VPN subnet (fed-dns.py): only with such a linked network."
+    help: "Python for what the masters of linked networks tell each other (fed-link.py), and for the small DNS of a linked network seen under another domain or VPN subnet (fed-dns.py). Only with linked networks."
     default: docker.io/library/python:3.15-alpine
   - key: image
     group: Advanced

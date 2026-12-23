@@ -10,6 +10,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from unittest import mock
@@ -131,7 +132,7 @@ class TestDocuments(Base):
                       "VPN and name lookups", "Control node (kiwi-server)"):
             self.assertRegex(rec, r"### \d\. %s\n" % re.escape(title))
         self.assertIn("Faces recognised by machine learning", rec)
-        self.assertIn("Deleted data stays in the backups until they are pruned; pruned, for up to 12 months.", rec)
+        self.assertIn("Deleted data stays in the backups until they are pruned; pruned, for up to 12 months, at the offsite place 30 days longer.", rec)
         self.assertIn("Recipients | The people the controller lets in; the hosting provider of sorbet; Mullvad and Cloudflare |", rec)
         self.assertIn("Name lookups with the device's address: 91 days", rec)
         # the crypto concept with its TR-02102 notes
@@ -144,7 +145,7 @@ class TestDocuments(Base):
         self.assertIn("| papaya | cloud, paperless, accounts, control | cloud, paperless | lychee | 03:00 |", backup)
         self.assertIn("| lychee | friend | 7 days, 4 weeks, 12 months | Hetzner (Storage Box), every night at 05:30", backup)
         self.assertIn("**Gap:** lychee keeps its backups only on itself.", backup)
-        self.assertIn("**Old snapshots go only when someone prunes them.**", backup)
+        self.assertIn("**Old backups go only when someone prunes them.**", backup)
         self.assertIn("a timer that prunes is **not** set up. The last prune noted here: none.", backup)
         # no secret store in this fleet: the copies are openssl's, with a passphrase, and not signed
         self.assertIn("openssl (AES-256) with a passphrase, and not signed", backup)
@@ -232,7 +233,7 @@ class TestDocuments(Base):
         f["clients"] = [{"name": "annas-laptop", "managed": True}]
         f["groups"] = [{"name": "office", "reach": ["@range", "papaya"], "admin": False, "peers": True, "internet": True}]
         f["backups"].append({"machine": "quince", "site": "home", "parts": ["vault"], "dumped": [], "backed": False,
-                             "servers": [], "elsewhere": [], "at": "", "restore": "auto", "months": None, "offsite": [],
+                             "servers": [], "elsewhere": [], "at": "", "restore": "auto", "longest": None, "endless": [], "tested": False, "offsite": [],
                              "together": False, "itself": False})
         for lang in compliance.LANGS:
             docs = compliance.write(f, lang)
@@ -476,6 +477,244 @@ if __name__ == "__main__":
     unittest.main()
 
 
+HOUR = 3600
+
+
+def looked(hosts=("sorbet", "papaya", "lychee"), **change):
+    """What `status --porcelain` says of the machines above when all is well; `change`: {machine: {fact: value}}, None: it
+    did not answer."""
+    out = []
+    for n in hosts:
+        facts = {"encryption": "none" if n == "lychee" else "clevis"}
+        if n != "sorbet":
+            facts["backup"] = {"last": 1, "age": 6 * HOUR, "copies": [{"server": "backup.lychee.home", "last": 1, "age": 6 * HOUR}], "test_on": True,
+                               "tests": [{"part": "cloud" if n == "papaya" else "immich", "ok": True, "at": 1, "age": 50 * HOUR}]}
+        if n == "lychee":
+            facts["backup_store"] = {"mount": "/var", "free_kib": 1, "repos": [], "offsite": {"last": 1, "age": 4 * HOUR}}
+        facts.update(change.get(n) or {})
+        out.append({"host": n, "ok": True, "facts": facts} if change.get(n, 0) is not None else {"host": n, "ok": False, "error": "timed out"})
+    return {"time": time.time(), "hosts": out}
+
+
+class TestEvidence(Base):
+    """A measure is met only by what was seen (the outside review of 20 Dec 2026, backlog 249): what is only set up, or has
+    nothing to judge by, is unknown, never met. Its acceptance fixtures."""
+
+    def fleet(self, change=None):
+        data = copy.deepcopy(FLEET)
+        for n in ("papaya", "lychee"):
+            data["hosts"][n]["node"]["backup"]["restore_test"] = "weekly"
+        if change:
+            change(data["hosts"])
+        return data
+
+    def checks(self, data, status=None, installed=True):
+        fleet, roles, ms = self.load(data)
+        if installed:
+            cli.record_applied(fleet, *fleet.hosts)
+        got = compliance.checked(fleet, roles, ms, status)
+        return {c["key"]: (c["state"], c["line"]) for c in got["checks"]}, got["score"]
+
+    def test_an_empty_network_proves_nothing(self):
+        got, score = self.checks({"defaults": FLEET["defaults"], "hosts": {"fig": {"role": "bare"}}}, installed=False)
+        for key in ("disks", "logs", "pq", "vpn", "firewall", "hostfw", "access", "tls", "updates", "erase"):
+            self.assertEqual(got[key], ("unknown", "Not installed yet: fig"), key)
+        for key in ("backups", "offsite", "restore"):
+            self.assertEqual(got[key], ("unknown", "No app with data yet"), key)
+        self.assertEqual(got["processors"][0], "partly")                        # (its settings name two; a contract is a person's)
+        self.assertEqual({met for met, _of in score.values()}, {0})             # (nothing at all counts as met)
+
+    def test_an_os_update_that_waits_two_weeks_is_said(self):
+        """A machine in RAM starts from the same OS image every time and was counted as current (23 Dec 2026)."""
+        day = 86400
+        late = {"version": "45.20261118.3.0", "days": 35, "newer": "45.20261201.3.0", "waits": 16 * day}
+        for facts in ({"image": late}, {"reboot": True, "reboot_age": 16 * day}):
+            self.assertEqual(self.checks(self.fleet(), looked(papaya=facts))[0]["updates"], ("partly", "OS update overdue: papaya"))
+        for facts in ({"image": dict(late, waits=3 * day)}, {"image": dict(late, newer="")}, {"reboot": True, "reboot_age": 3 * day}):
+            self.assertEqual(self.checks(self.fleet(), looked(papaya=facts))[0]["updates"], ("ok", "On for all machines"))
+
+    def test_what_is_set_up_and_was_never_seen_is_unknown(self):
+        got, _score = self.checks(self.fleet())
+        self.assertEqual({k: got[k][0] for k in ("backups", "offsite", "restore")}, {"backups": "unknown", "offsite": "unknown", "restore": "unknown"})
+        self.assertEqual(got["backups"][1], "Set up, none seen yet: lychee, papaya")
+        got, _score = self.checks(self.fleet(), looked(papaya=None))            # one that does not answer: the same, by its name
+        self.assertEqual(got["backups"], ("unknown", "Not known, unreachable: papaya"))
+        self.assertEqual(got["restore"], ("unknown", "Not known, unreachable: papaya"))
+
+    def test_a_healthy_network(self):
+        got, _score = self.checks(self.fleet(lambda h: h["lychee"].pop("encryption")), looked(lychee={"encryption": "clevis"}))
+        self.assertEqual(got["disks"], ("ok", "LUKS, as each machine reports"))
+        self.assertEqual(got["backups"], ("ok", "2 machines with data, each in the last 36 h"))
+        self.assertEqual(got["offsite"], ("ok", "At another site or offsite, in the last 36 h"))
+        self.assertEqual(got["restore"], ("ok", "Passed on each machine in the last 14 days"))
+
+    def test_a_backup_app_without_a_server(self):
+        got, _score = self.checks(self.fleet(lambda h: h["papaya"]["node"].update(backup={"servers": [], "restore_test": "weekly"})), looked())
+        for key in ("backups", "offsite", "restore"):
+            self.assertEqual(got[key], ("open", "No backup: papaya"), key)
+
+    def test_a_data_disk_nobody_knows_and_one_that_is_plain(self):
+        def disk(h):
+            h["papaya"]["mounts"] = ["LABEL=data /var/mnt/data"]        # (with its data on it already: opened as it is)
+        got, _score = self.checks(self.fleet(disk), looked())
+        self.assertEqual(got["disks"], ("open", "Not encrypted: lychee"))
+        data = self.fleet(disk)
+        data["hosts"]["lychee"].pop("encryption")
+        got, _score = self.checks(data, looked(lychee={"encryption": "clevis"}))
+        self.assertEqual(got["disks"], ("unknown", "Data disk not known: papaya"))
+        got, _score = self.checks(data, looked(lychee={"encryption": "clevis"}, papaya={"plain_data_disks": 1}))
+        self.assertEqual(got["disks"], ("open", "Not encrypted: papaya"))
+
+    def test_an_offsite_copy_that_never_arrived(self):
+        store = {"mount": "/var", "free_kib": 1, "repos": []}
+        for offsite in ({"last": 0, "age": None}, {"last": 1, "age": 90 * HOUR}):
+            got, _score = self.checks(self.fleet(), looked(lychee={"backup_store": dict(store, offsite=offsite)}))
+            self.assertEqual(got["offsite"], ("open", "None in the last 36 h: lychee"), offsite)    # (papaya's is at another site)
+            self.assertEqual(got["backups"][0], "ok")
+        got, _score = self.checks(self.fleet(), looked(lychee={"backup_store": store}))
+        self.assertEqual(got["offsite"], ("unknown", "Set up, none seen yet: lychee"))
+
+    def test_a_copy_at_the_same_site_only(self):
+        def near(hosts):
+            hosts["lychee"]["network"].pop("site")
+            for k in ("offsite_url", "offsite_user", "offsite_password"):
+                hosts["lychee"]["node"]["backup-server"].pop(k)
+        got, _score = self.checks(self.fleet(near), looked())
+        self.assertEqual(got["offsite"], ("partly", "Same site only: lychee, papaya"))
+
+    def alone(self, hosts):
+        """One machine that keeps its backups only on itself, beside the master."""
+        hosts.pop("papaya")
+        hosts["lychee"]["network"].pop("site")
+        hosts["lychee"]["node"]["backup-server"]["clients"] = ["lychee.home"]
+        for k in ("offsite_url", "offsite_user", "offsite_password"):
+            hosts["lychee"]["node"]["backup-server"].pop(k)
+
+    def test_a_machine_that_keeps_its_backups_on_itself(self):
+        """Review of 22 Dec 2026: "None in the last 36 h" of a machine that backed up 6 hours ago, and its passed test unseen."""
+        got, _score = self.checks(self.fleet(self.alone), looked(("sorbet", "lychee")))
+        self.assertEqual(got["backups"], ("open", "Only on itself: lychee"))
+        self.assertEqual(got["restore"], ("ok", "Passed on each machine in the last 14 days"))
+        got, _score = self.checks(self.fleet(self.alone))
+        self.assertEqual(got["backups"], ("open", "Only on itself: lychee"))
+        self.assertEqual(got["restore"], ("unknown", "Weekly, no result yet: lychee"))
+
+    def test_backups_on_hold_and_a_machine_that_was_off(self):
+        held = {"last": 1, "age": 5 * HOUR, "held": "it was rebuilt", "copies": [{"server": "backup.lychee.home", "last": 1, "age": 5 * HOUR}]}
+        got, _score = self.checks(self.fleet(), looked(papaya={"backup": held}))
+        self.assertEqual(got["backups"], ("open", "On hold: papaya"))
+        got, _score = self.checks(self.fleet(lambda h: h["lychee"].pop("encryption")), looked(papaya=None, lychee={"encryption": "clevis"}))
+        for key in ("backups", "offsite", "restore", "disks"):
+            self.assertEqual(got[key], ("unknown", "Not known, unreachable: papaya"), key)
+
+    def steps(self, change, case):
+        from kiwiserver import recovery
+        fleet, roles, ms = self.load(self.fleet(change))
+        cli.record_applied(fleet, *fleet.hosts)
+        got = next(c for c in recovery.report(fleet, roles, ms, looked())["cases"] if c["id"] == case)
+        return {h["app"]: (h["line"], h["info"]) for h in got["how"] if h["app"]}
+
+    def test_a_lost_site_never_reinstalls_the_other_one(self):
+        """Review of 22 Dec 2026: the backup server at the other site was to be installed anew, which erases the backups."""
+        got = self.steps(None, "home")
+        self.assertEqual(got["rebuild:sorbet"][0], "Only if it is lost too: it stands elsewhere")
+        self.assertEqual(got["rebuild:lychee"], ("Only if it was at the lost site", "It is at friend. Installed anew: data from its backups."))
+        self.assertEqual(got["rebuild:papaya"], ("Only if it was at the lost site", "It is at home. Installed anew: data from its backups."))
+
+    def test_no_data_is_promised_from_backups_that_are_lost_too(self):
+        def near(hosts):            # one backup server on site, no offsite copy
+            hosts["lychee"]["network"].pop("site")
+            for k in ("offsite_url", "offsite_user", "offsite_password"):
+                hosts["lychee"]["node"]["backup-server"].pop(k)
+        gone, back = "New install media, starts empty: its backups were there too", "New install media, data from its backups"
+        self.assertEqual({k: v[0] for k, v in self.steps(near, "home").items() if k in ("rebuild:lychee", "rebuild:papaya")},
+                         {"rebuild:lychee": gone, "rebuild:papaya": gone})
+        got = self.steps(near, "machine")
+        self.assertEqual((got["rebuild:papaya"][0], got["rebuild:lychee"][0]), (back, "New install media, starts empty: its backups were on it"))
+        self.assertIn("move:papaya", got)
+        self.assertNotIn("move:lychee", got)
+        self.assertEqual(self.steps(None, "machine")["rebuild:lychee"][0], back)           # (its offsite copy)
+
+    def test_an_old_backup_and_an_overdue_test(self):
+        old = {"last": 1, "age": 80 * HOUR, "copies": [{"server": "backup.lychee.home", "last": 1, "age": 80 * HOUR}], "test_on": True,
+               "tests": [{"part": "cloud", "ok": True, "at": 1, "age": 20 * 24 * HOUR}]}
+        got, _score = self.checks(self.fleet(), looked(papaya={"backup": old}))
+        self.assertEqual(got["backups"], ("open", "None in the last 36 h: papaya"))
+        self.assertEqual(got["offsite"], ("open", "None in the last 36 h: papaya"))
+        self.assertEqual(got["restore"], ("open", "Failed or too old: papaya"))
+
+    def test_a_machines_own_setting_counts_not_only_the_networks(self):
+        data = self.fleet()
+        data["defaults"] = dict(FLEET["defaults"], privacy={"logs_days": 7, "dns_days": 7})
+        self.assertEqual(self.checks(data)[0]["logs"], ("ok", "Logs 7 days, DNS 7 days"))
+        data["hosts"]["papaya"]["privacy"] = {"logs_days": 400}
+        self.assertEqual(self.checks(data)[0]["logs"], ("partly", "Logs 400 days, DNS 7 days (papaya)"))
+
+    def test_the_documents_say_what_was_seen_and_what_is_only_set_up(self):
+        fleet, roles, ms = self.load(self.fleet())
+        cli.record_applied(fleet, *fleet.hosts)
+        concept = lambda lang, status=None: compliance.make(fleet, roles, ms, lang, now=NOW, status=status)[      # noqa: E731
+            compliance.FILES[lang]["backup"]]
+        said = concept("en")
+        self.assertIn("No status check stands behind this draft", said)
+        self.assertIn("Set up, and not confirmed by a status check: lychee and papaya.", said)
+        self.assertIn("| No result reported yet |", said)
+        self.assertNotIn("snapshot", said)
+        said = concept("en", looked())
+        self.assertIn("Seen at the last status check, not older than 36 hours: lychee and papaya.", said)
+        self.assertRegex(said, r"\| papaya \| cloud \| .* \| passed \|")
+        self.assertIn("**Not tested by it:** whether the app starts", said)
+        de = concept("de", looked(papaya=None))
+        self.assertIn("Bei der letzten Abfrage gesehen, nicht älter als 36 Stunden: lychee.", de)
+        self.assertIn("Eingerichtet, von keiner Abfrage bestätigt: papaya.", de)
+        fleet, roles, ms = self.load()                                      # the restore test off: the gap it is
+        self.assertIn("**Gap:** no restore test is set up on lychee and papaya.", concept("en"))
+
+    def test_retention_is_the_longest_rule_or_has_no_end(self):
+        def years(hosts):
+            hosts["lychee"]["node"]["backup-server"].update(keep_yearly=10)
+        name = compliance.FILES["en"]["processing"]
+        self.assertIn("pruned, for up to 10 years, at the offsite place", self.make("en", self.fleet(years))[name])
+        self.assertIn("Deleted data stays in the backups without an end: pruning is off on lychee.", self.make("en", self.fleet(
+            lambda h: h["lychee"]["node"]["backup-server"].update(prune_every="off")))[name])
+
+    def test_a_company_with_paperless_only(self):
+        def paper(hosts):
+            hosts["papaya"]["node"]["modules"].remove("cloud")
+            hosts["papaya"]["node"].pop("cloud")
+        got, _score = self.checks(self.fleet(paper), looked())
+        self.assertEqual(got["company"], ("unknown", "Not checked: Documents (Paperless)"))
+
+    def test_drafts_and_what_a_person_does_are_never_met(self):
+        got, _score = self.checks(self.fleet(), looked())
+        self.assertEqual({k: got[k][0] for k in ("docs", "processors", "incident", "security")},
+                         {"docs": "partly", "processors": "partly", "incident": "partly", "security": "partly"})
+        got, _score = self.checks(self.fleet(lambda h: h["papaya"]["node"]["modules"].append("vault")), looked())
+        self.assertEqual(got["erase"], ("partly", "By hand: Passwords (Vaultwarden)"))
+
+    def test_the_law_is_cited_by_its_paragraph_and_number(self):
+        """The ten measures are numbers of the second paragraph: "§30 (3)" is another one, about the Commission's act."""
+        from kiwiserver import conformity
+        fleet, roles, ms = self.load(self.fleet())
+        cited = {c["key"]: dict(c["rules"]).get("NIS2") for c in compliance.checked(fleet, roles, ms)["checks"]}
+        self.assertEqual(cited["backups"], "§30 (2) Nr. 3")
+        self.assertEqual(cited["restore"], "§30 (2) Nr. 3, 6")
+        self.assertEqual({w for w in cited.values() if w and not re.fullmatch(r"§30 \(2\) Nr\. \d+(, \d+)*", w)}, {"§32"})
+        self.assertIn("__30.html", conformity.LINKS["NIS2"])
+
+    def test_recovery_calls_no_copy_well_that_nobody_saw(self):
+        from kiwiserver import recovery
+        fleet, roles, ms = self.load(self.fleet())
+        cli.record_applied(fleet, *fleet.hosts)
+
+        def copies(status):
+            return next(c for c in recovery.report(fleet, roles, ms, status)["checks"] if c["id"] == "copies")
+        self.assertEqual([copies(None)[k] for k in ("ok", "line")], [None, "Set up, not seen yet: lychee, papaya"])
+        self.assertEqual([copies(looked())[k] for k in ("ok", "line")], [True, "Two copies, one of them elsewhere"])
+        store = {"mount": "/var", "free_kib": 1, "repos": [], "offsite": {"last": 0, "age": None}}
+        self.assertEqual([copies(looked(lychee={"backup_store": store}))[k] for k in ("ok", "line")], [False, "No fresh copy of lychee offsite"])
+
+
 class TestChecks(Base):
     """Compliance at a glance (conformity.py; the owner, 12 Dec 2026): each measure checked against the network, with
     the rules it serves; facts, never a seal."""
@@ -489,14 +728,14 @@ class TestChecks(Base):
         for key in ("disks", "backups", "offsite", "restore", "tls", "hostfw", "updates"):
             self.assertEqual(state[key], ("unknown", "Not installed yet"), key)
         cli.record_applied(fleet, *fleet.hosts)
-        got = compliance.checked(fleet, roles, ms)
+        got = compliance.checked(fleet, roles, ms, looked())
         self.assertLess(new["score"]["BSI"][0], got["score"]["BSI"][0])         # (not counted as met)
         by = {c["key"]: c for c in got["checks"]}
         for key in ("disks", "store", "backups", "restore", "logs", "tls", "pq", "access", "2fa", "people", "audit",
                     "erase", "docs", "processors", "archive", "updates", "incident", "security", "vpn", "firewall", "hostfw"):
             self.assertIn(key, by)
         for c in got["checks"]:
-            self.assertIn(c["state"], ("ok", "partly", "open"), c["key"])
+            self.assertIn(c["state"], ("ok", "partly", "open") if c["key"] != "tls" else ("unknown",), c["key"])      # (no public service)
             self.assertTrue(c["rules"] and all(f in conformity.FAMILIES for f, _w in c["rules"]), c["key"])
             limits = getattr(ui, "TEXT_LIMITS", {"title": 40, "sub": 60, "info": 140})
             self.assertLessEqual(len(c["title"]), limits["title"], c["title"])

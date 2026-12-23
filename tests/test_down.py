@@ -84,7 +84,7 @@ class DownTest(WebBase):
                 got = ""
                 while "event: down" not in got or not got.endswith("\n\n"):
                     got += r.readline().decode()
-                self.assertIn('data: {"down": []}', got)
+                self.assertIn('data: {"down": [], "say": null}', got)
 
     def test_home_counts_no_fault_for_it(self):
         n = self.names[0]

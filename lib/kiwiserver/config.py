@@ -10,12 +10,14 @@ the role (`node-cloud:`, `master:`) and is described by that role's role.yaml �
 this module only merges those blocks; roles.py validates them.
 """
 import contextlib
+import hashlib
 import ipaddress
 import difflib
 import json
 import os
 import sys
 import re
+import time
 
 import yaml
 
@@ -28,7 +30,7 @@ TARGETS = {
     "ucore":  "uCore — Fedora CoreOS that rebases itself onto a ghcr.io/ublue-os/ucore image",
     "debian": "Debian stable (trixie) netinst with a preseed — unattended-upgrades",
     "armbian": "Armbian on a board (Odroid, Banana Pi): the board's own disk image with the first boot written in",
-    "coreos-ram": "Fedora CoreOS live, in RAM: every boot starts from the OS image, the state on one partition (masters)",
+    "coreos-ram": "Fedora CoreOS live, in RAM: every boot starts from the OS image, nothing stays on a disk (masters)",
 }
 
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -763,13 +765,59 @@ class Host:
         return ["%s: %s" % (self.name, e) for e in errs]
 
 
-def control_on_one_words(on, others, name=""):
+def vpn_conf(host):
+    """Where a machine's WireGuard config lies, as its file says it (the mesh app's or the VPN client's), else where its
+    master puts it: secrets/<hostname>.conf."""
+    raw = getattr(host, "role_settings_raw", None) or {}
+    for app, key in (("mesh", "config_a"), ("vpn-client", "wireguard_config")):
+        block = raw.get(app)
+        if isinstance(block, dict) and block.get(key):
+            return str(block[key])
+    return "secrets/%s.conf" % host.hostname
+
+
+def needs_mesh(host):
+    """Why the mesh app does not help a machine that is on one master's VPN only, and what does: an app that keeps it on the
+    VPN client (kiwi-modules' vpn_client_for). "" where the mesh app does help."""
+    apps = getattr(host, "vpn_client_for", None) or []
+    return "%s runs in the VPN client's network, which reaches one master: move it to another machine" % " and ".join(apps) if apps else ""
+
+
+def control_on_one_words(on, others, name="", host=None):
     """(what, what to do) for a control node with a place on one master only (Fleet.control_on_one): the machine's
     warning says it without its name, the recovery report with it."""
     who = "%s, the control node," % name if name else "the control node"
     return ("%s is on the VPN of %s only: when %s is unreachable, desktops, devices and people's browsers lose the control page"
             % (who, on, on),
+            needs_mesh(host) or
             "give %s the `mesh` app instead of `vpn-client`, so it is on the VPN of %s too" % (name or "it", " and ".join(others)))
+
+
+def change_pins(path, change):
+    """secrets/pins.json (`path`) changed by `change(pins)`, one writer at a time: a rotation's job, a command, a form that is
+    saved and the control node that hears a desktop with its new key write at once, and the last one put back what the other
+    had taken out. Nothing else writes that file."""
+    with util.dir_lock(os.path.dirname(path)):
+        pins = json.loads(util.read_text(path)) if util.there(path) else {}
+        was = dict(pins)
+        change(pins)
+        if pins != was:
+            util.write_text(path, json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)
+    return pins
+
+
+MOVED = ".moved/"       # + pin, in the pins: what an app that was moved had on the machine it left (partmove.leave_secrets)
+
+
+def pin_aside(pins, key, value):
+    """A secret that nothing should need any more, kept under removed/ with the date and never deleted: another value that was
+    set aside for the same thing on the same day stays beside it."""
+    day, n = time.strftime("%Y-%m-%d"), 1
+    at = "removed/%s/%s" % (day, key)
+    while pins.get(at, value) != value:
+        n += 1
+        at = "removed/%s.%d/%s" % (day, n, key)
+    pins[at] = value
 
 
 class Fleet:
@@ -806,8 +854,12 @@ class Fleet:
             adv = domain_advice(d)
             if adv:
                 (self.errors if adv[0] == "error" else self.warnings).append(adv[1])
-        self.errors += self._masters_problems() + self._exits_problems()
+        self.errors += self._masters_problems() + self._exits_problems() + self._boot_range_problems() + self._address_problems()
         self.warnings += self._groups_on_one()
+        if data.get("clients"):         # (desktops: what the network has more of than their kill switch takes in its file)
+            from . import clientagent
+            self.errors += clientagent.tunnel_problems(data["clients"])
+            self.warnings += clientagent.killswitch_problems(self)
         b = self.defaults.get("backup") or {}
         if not isinstance(b.get("hosts") or [], list):
             self.errors.append("backup.hosts must be a list of machine names")
@@ -898,13 +950,42 @@ class Fleet:
         """A master's mesh range: its own `master.mesh_subnet`, else the network's."""
         return str(((getattr(master, "role_settings_raw", None) or {}).get("mesh_subnet")) or self.mesh_default())
 
+    def _address_problems(self):
+        """Each master's VPN address is its own (masters.address_problems)."""
+        from . import masters
+        return masters.address_problems(self)
+
+    def _boot_range_problems(self):
+        """The last /20 of the VPN subnet is where machines that wait at boot answer (NAME-boot, docs/design/one-address.md):
+        no VPN group and no range of devices has a place there. (The linked networks' addresses, its last /24, stay:
+        connections come from there, nothing is asked there.)"""
+        from . import bootrelay
+        boot = bootrelay.boot_range(self)
+        if boot is None:
+            return []
+        out = []
+        for m in self.masters():
+            vs = (m.role_settings_raw or {}).get("vpn-server") or {}
+            named = [("vpn-server.groups.%s" % n, (g or {}).get("subnet")) for n, g in sorted((vs.get("groups") or {}).items())
+                     if isinstance(g, dict)] if isinstance(vs.get("groups"), dict) else []
+            for what, value in named + [("vpn-server.wg_subnet", vs.get("wg_subnet")), ("vpn-server.isolated_subnet", vs.get("isolated_subnet"))]:
+                try:
+                    net = ipaddress.ip_network(str(value), strict=False) if value else None
+                except ValueError:
+                    continue
+                msg = "%s: %s overlaps %s, where machines that wait at boot answer (NAME-boot): give it another range" % (what, net, boot)
+                if net is not None and net.overlaps(boot) and msg not in out:
+                    out.append(msg)
+        return out
+
     def _masters_problems(self):
-        """Two masters in use need ranges of their own that do not overlap: a peer has a place on each."""
-        ms = [h for h in self.hosts.values() if h.role == "master" and not h.standby_of]
+        """A second master in use needs a range of its own, which overlaps nothing: the one it translates for phones with
+        the plain WireGuard app, which can tell two masters apart by range only (docs/design/one-address.md)."""
+        ms = self.masters()         # (the network's first one first: the advice is for the other)
         if len(ms) < 2:
             return []
         out, seen = [], []
-        for h in sorted(ms, key=lambda x: x.name):
+        for h in ms:
             try:
                 net = ipaddress.ip_network(self.mesh_of(h), strict=False)
             except ValueError:
@@ -912,15 +993,18 @@ class Fleet:
                 continue
             for other, onet in seen:
                 if net.overlaps(onet):
-                    out.append("%s and %s are both masters in use, and their VPN subnets overlap (%s, %s): give one "
-                               "a VPN subnet of its own (hosts.%s.master.mesh_subnet, like 10.9.0.0/16)"
-                               % (other, h.name, onet, net, h.name))
+                    out.append("%s and %s are both masters in use, and their ranges overlap (%s, %s): the second one needs "
+                               "a range of its own for phones with the plain WireGuard app (hosts.%s.master.mesh_subnet, like "
+                               "10.9.0.0/16)" % (other, h.name, onet, net, h.name))
+            if seen and net.prefixlen != seen[0][1].prefixlen:      # each address at the same place: as big as the VPN subnet
+                out.append("%s: its range for phones %s is not as big as the VPN subnet %s, which it stands for: give it a /%d "
+                           "(hosts.%s.master.mesh_subnet)" % (h.name, net, seen[0][1], seen[0][1].prefixlen, h.name))
             seen.append((h.name, net))
         return out
 
     def vpn_groups(self):
         """The VPN's groups as the fleet file gives them to the network's first master (vpn-server.groups): {} when it
-        names none. A second master in use has them at the same places in its own range."""
+        names none. A second master in use has the same."""
         every = self.masters()
         groups = ((every[0].role_settings_raw or {}).get("vpn-server") or {}).get("groups") if every else None
         return groups if isinstance(groups, dict) else {}
@@ -928,8 +1012,8 @@ class Fleet:
     def ranges_in_use(self):
         """Every address range the network uses besides its sites' LANs, each with what it is in the words a sentence
         says it with: [(what, ip_network)], the most particular first. A LAN group keeps out of all of them
-        (access.lan_problems): the VPN groups, each master's range of the VPN devices in no group and its isolated
-        subnet, each linked network's groups, each master's VPN subnet, each linked network's VPN subnet as it is seen
+        (access.lan_problems): the VPN groups, the range of the VPN devices in no group and the isolated subnet, each
+        linked network's groups, the VPN subnet, a second master's range for phones, each linked network's VPN subnet as it is seen
         here, each machine's Docker subnet, Docker's default bridge and podman's default network (a container a machine
         runs by itself, outside its stack). A site's LAN and a machine's VLANs are none of them: a LAN group is a piece of
         a site's network (a guest Wi-Fi, a VLAN), and may be the whole of it."""
@@ -943,7 +1027,7 @@ class Fleet:
             if n.version == 4 and all(n != o for _w, o in out):
                 out.append((what, n))
         every = self.masters()
-        whose = (lambda m: "%s's " % m.name) if len(every) > 1 else (lambda m: "the ")     # noqa: E731
+        whose = lambda m: "the " if m is every[0] else "%s's " % m.name     # noqa: E731  (a second master's are the network's: said once)
         partners = {}
         for m in every:
             # its VPN server's settings as resolved, the module's defaults in them (an older network's groups keep 10.8
@@ -970,8 +1054,8 @@ class Fleet:
                 except (ValueError, TypeError):
                     continue
                 add("%s's VPN group %s" % (name, g), net)
-        for m in every:
-            add(whose(m) + "VPN subnet", self.mesh_of(m))
+        for i, m in enumerate(every):       # (the boot names' range is a part of the first)
+            add("the VPN subnet" if i == 0 else "%s's range for phones" % m.name, self.mesh_of(m))
         for name, p in sorted(partners.items()):
             add("the linked network %s" % name, (p.get("seen_as") or {}).get("mesh") or p.get("mesh"))
         from kiwimodules.modules import DEFAULT_SUBNET      # (a machine's stack network when it sets none)
@@ -1074,12 +1158,15 @@ class Fleet:
         if not os.path.isfile(path):
             raise KiwiError("fleet file not found: %s" % util.shown_path(os.path.abspath(path)))
         try:
-            data = yaml.load(util.read_text(path), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))     # libyaml: 10x
+            text = util.read_text(path)
+            data = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))     # libyaml: 10x
         except yaml.YAMLError as e:
             raise KiwiError("%s: not valid YAML: %s" % (path, e))
         from . import federation
         federation.inject(os.path.dirname(os.path.abspath(path)), data)
-        return cls(path, data)
+        fleet = cls(path, data)
+        fleet.text_sum = hashlib.sha256(text.encode()).hexdigest()      # of the file as it was read (cli._inputs_now)
+        return fleet
 
     def resolve_path(self, p):
         p = os.path.expanduser(str(p))
@@ -1133,37 +1220,59 @@ class Fleet:
             return {}
         return json.loads(util.read_text(p))
 
+    def change_pins(self, change):
+        return change_pins(self.resolve_path("secrets/pins.json"), change)
+
+    def old_keys(self, kind, name):
+        """The keys from before a new seed (rotate.seed_begin) that a machine ("machine", its host name: its report key) may
+        still have, or the sums of the ones a desktop ("desktop", its name) may still check its answers with (answers.OLD), until
+        it reported with the one of now."""
+        return [v for k, v in sorted(self.pins().items()) if k.startswith(".old-key/%s/%s/" % (kind, name))]
+
     def seed_from(self):
-        """The id of the seed this one replaced, or "": a machine takes a changed seed from
-        that one only."""
+        """The ids of the seeds before this one, a space between them, or "": a machine takes a changed seed from one of
+        them only. All that the store keeps (rotate.seed_begin), so one that was off or skipped in several rotations too."""
         p = self.resolve_path("secrets/rotation.json")
-        if not util.there(p):
-            return ""
-        state = json.loads(util.read_text(p))
-        return str((state.get("seed") or {}).get("from") or (state.get("last") or {}).get("seed_from") or "")
+        state = json.loads(util.read_text(p)) if util.there(p) else {}
+        ids = [m.group(1) for m in (re.fullmatch(r"removed/[^/]+/seed/([0-9a-f]+)", k) for k in sorted(self.pins())) if m]
+        ids += [str((state.get("last") or {}).get("seed_from") or ""), str((state.get("seed") or {}).get("from") or "")]
+        now = self.seed_id() if self.has_seed() else ""
+        return " ".join(x for x in dict.fromkeys(ids) if x and x != now)
 
     def derive_secret(self, *parts, length=32):
         """A generated secret, stable for the same seed and the same parts:
         the derivation lives in kiwimodules.machine, shared with the
         standalone render. A pinned one keeps its value."""
         from kiwimodules.machine import derive_secret
-        pin = self.pins().get("/".join(str(x) for x in parts)) if length == 32 else None
-        return pin or derive_secret(self.seed(), *parts, length=length)
+        key = "/".join(str(x) for x in parts)
+        pin = self.pins().get(key) or self.pins().get(MOVED + key)      # (back on a machine it was moved from: its old data)
+        return pin[:length] if pin else derive_secret(self.seed(), *parts, length=length)
 
     def name_mark(self, kind, name):
-        """What the report key of a machine ("machine", its host name) or desktop ("desktop", its name) is derived with besides
-        its name: () for the first one of that name, (MARK,) for one added after another was removed. That key opens the
-        pieces made for the machine, its secrets among them: by the name alone, a removed one held its successor's."""
+        """What the report key of a machine ("machine", its host name) or the LUKS password of a desktop ("desktop", its name) is
+        derived with besides its name: () for the first one of that name, (MARK,) for one added after another was removed. A machine's key opens
+        the pieces made for it, its secrets among them: by the name alone, a removed one held its successor's."""
         mark = self.pins().get(".again/%s/%s" % (kind, name))
         return (mark,) if mark else ()
 
     def name_is_free(self, kind, name):
-        """One of that name leaves the network: the next one gets another report key (name_mark)."""
+        """One of that name leaves the network: the next one derives others (name_mark), and the keys it had before a
+        new seed count no more, nor a desktop's signing key and the one-time key of its enrolment code. A desktop's LUKS
+        passwords, the one of now and those from before, are set aside with the date, as a machine's are."""
         import secrets
-        path, pins = self.resolve_path("secrets/pins.json"), self.pins()
-        pins[".again/%s/%s" % (kind, name)] = secrets.token_hex(16)
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-        util.write_text(path, json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)
+        from . import clientagent
+        now = clientagent.disk_kept(self, name) if kind == "desktop" and self.has_seed() else {}      # (by the name mark it has yet)
+
+        def free(pins):
+            for k, v in now.items():
+                pins.setdefault(k, v)
+            pins[".again/%s/%s" % (kind, name)] = secrets.token_hex(16)
+            for k in [k for k in pins if k.startswith(".old-key/%s/%s/" % (kind, name))]:
+                del pins[k]
+            for k in (".signing-key/%s/%s" % (kind, name), ".enrol/%s/%s" % (kind, name), ".had-disk/%s/%s" % (kind, name)):
+                pins.pop(k, None)
+            clientagent.disk_aside(pins, [k for k in pins if kind == "desktop" and k.startswith("%s/client-disk/" % name)])
+        self.change_pins(free)
 
     def names(self):
         return list(self.hosts)

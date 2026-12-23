@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Whose a controller is (backlog 184, step 4) on the control page with the made-up network, saved as HTML for pictures
-(tests/drills/add-shots.sh): Controllers with each one's person, the page that asks for it, the audit log naming people.
+(tests/drills/add-shots.sh): Controllers with each one's person, the page that asks for it, a shared one's Admin here, the audit log naming people.
 
     podman run --rm --network none -v "$PWD":/src:ro,z -v OUT:/out:z -w /src --entrypoint python3 \\
         -e PYTHONPATH=/src/lib ghcr.io/derlocke-ng/kiwi-server-control:2 tests/drills/person-files.py /out
@@ -52,7 +52,8 @@ def main():
     case.c.audit("office-pc", "apply", hosts=["fig"], result="ok", person="carla")
     case.c.audit("annas-pixel", "reboot", hosts=["quince"], result="ok")
     case.c.audit("account:anna", "login", address="10.9.2.14")
-    shots = [("controllers", "/controllers"), ("person-computer", "/controllers/berts-laptop/person"), ("activity", "/activity")]
+    shots = [("controllers", "/controllers"), ("person-computer", "/controllers/berts-laptop/person"),
+             ("person-shared", "/controllers/office-pc/person"), ("activity", "/activity")]
     for n, (name, path) in enumerate(shots, 1):
         code, body = case.ask(path)
         with open(os.path.join(out, "%02d-%s.html" % (n, name)), "w") as fh:

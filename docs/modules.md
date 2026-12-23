@@ -36,7 +36,7 @@ Templates are Jinja2. Every template sees the **machine context**:
 | `has_<module>` | `has_cloud`, `has_reverse_proxy` … for every enabled module |
 | `module_config` | every enabled module's resolved settings, by module name |
 | `dns_records`, `mesh_ips` | the network's `(address, name)` records and the VPN addresses in them |
-| `enable_vpn_dnat`, `module_rules` | whether VPN traffic on 80/443 is forwarded to the reverse proxy, and the iptables rules other modules add to the VPN client |
+| `enable_vpn_dnat`, `module_rules` | whether VPN traffic on 80/443 is forwarded to the reverse proxy, and the ways in from the VPN that other modules name |
 | `upstreams`, `servers` | the reverse proxy's aggregated blocks |
 | `<file setting>_present` | `wireguard_config_present` — whether that file setting was given |
 
@@ -61,7 +61,7 @@ module:
   node_types: [node]             # where it may run (default: both)
 
 dependencies:
-  required: [vpn-client, reverse-proxy]   # added automatically, rendered first
+  required: [vpn-client, reverse-proxy]   # (the mesh app does for vpn-client) added automatically, rendered first
   optional: []
 
 network:
@@ -69,7 +69,7 @@ network:
   open_ports: ["{{ sftp_port }}/tcp"]     # what the HOST firewall must allow (templated)
 
 firewall:
-  scope: vpn-client              # vpn-client: the rules are collected into gluetun's post-rules.
+  scope: vpn-client              # vpn-client: ways in from the VPN, for the mesh app and gluetun alike.
   rules:                         # host / self: the module applies its own rules (gw.sh, start.sh);
     - "-t nat -A PREROUTING -d ${VPN_IP} -p tcp --dport {{ sftp_port }} -j DNAT --to-destination {{ container_ip }}:22"
                                  # rules: listed under those scopes are documentation, nothing reads them
@@ -87,6 +87,9 @@ outputs:                         # where rendered templates and file settings la
   names: { path: "{{ container_prefix }}-pihole/names/kiwi.hosts", live: true }
                                  # live: the running part reads the file again by itself, so a
                                  # change restarts nothing (dnsmasq's hostsdir, for example)
+  server: { path: "{{ container_prefix }}-x/{{ item }}.conf", each: servers }
+                                 # each: one file per key of a map setting or value of a list;
+                                 # {{ item }} is that key, in the path (or a unit's name) and in the template
 
 storage:
   volumes: [portainer_data]      # named volumes (the compose fragment may declare them too)
@@ -201,7 +204,7 @@ hosts:
     node-cloud:
       vpn_ip: 10.8.0.25                 # a role (stack) setting
       vault: { vault_domain: https://pw.papaya.home }   # a module setting
-      modules: [vpn-client, reverse-proxy, vault]    # replaces the preset's list
+      modules: [mesh, reverse-proxy, vault]    # replaces the preset's list
 ```
 
 A role preset can seed module settings with `module_defaults:` in its

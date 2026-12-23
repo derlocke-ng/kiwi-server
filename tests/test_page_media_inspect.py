@@ -540,7 +540,7 @@ class TestThePage(StoreBase):
         self.assertEqual(headers.get("cache-control") or headers.get("Cache-Control"), "no-store")      # (review, 8)
         self.assertEqual(self.c.audit_tail(1)[0]["what"], "install media fetched")
         st, to, _c = self.form("/hosts/n/media/drop", {"csrf": self.csrf, "back": "media"}, self.cookie)
-        self.assertEqual((st, to), (303, "/hosts/n/install-media"))
+        self.assertEqual((st, to.partition("?answer=")[0]), (303, "/hosts/n/install-media"))
         self.assertFalse(os.path.exists(iso))
         self.assertEqual(self.c.audit_tail(1)[0]["what"], "install media removed")
 
@@ -548,13 +548,13 @@ class TestThePage(StoreBase):
         write(os.path.join(self.c.media_dir(), "n", "n.iso"), "ISO")
         for path in ("/hosts/n/inspect", "/hosts/n/inspect?show=script", "/hosts/n/install-media", "/hosts/n/media"):
             self.assertEqual(self.get(path, cookie="")[:2], (303, "/login"), path)                  # not logged in
-            self.assertEqual(self.get(path, token="stranger")[:2], (303, "/login"), path)          # no controller's key
+            self.assertEqual(self.get(path, token="stranger")[:2], (401, '{"error":"log in"}'), path)          # no controller's key
             self.assertEqual(self.get(path, cookie="kiwi_session=forged")[:2], (303, "/login"), path)
         n = len(self.c.audit_tail(50))
         # forms: the session's token, or a controller's key
         self.assertEqual(self.form("/run", {"action": "build", "host": "n"}, self.cookie)[:2], (303, "/login"))
         self.assertEqual(self.form("/run", {"action": "build", "host": "n", "csrf": "wrong"}, self.cookie)[:2], (303, "/login"))
-        self.assertEqual(self.form("/run", {"action": "build", "host": "n"}, token="stranger")[:2], (303, "/login"))
+        self.assertEqual(self.form("/run", {"action": "build", "host": "n"}, token="stranger")[:2], (401, ""))
         self.assertEqual(self.form("/hosts/n/media/drop", {"back": "media"}, self.cookie)[:2], (303, "/login"))
         self.assertTrue(os.path.exists(os.path.join(self.c.media_dir(), "n", "n.iso")))
         self.assertEqual(len(self.c.audit_tail(50)), n)          # nothing was done, nothing shown

@@ -271,12 +271,35 @@ class TestNames(unittest.TestCase):
         self.assertEqual(self.raised(store.unwrap, wrapped, "wrong one"), "key-password-wrong")
 
     def test_changed_both_sides(self):
-        with mock.patch("kiwiserver.merge.load_base", lambda d, k: {}), \
+        with mock.patch("kiwiserver.merge.load_base", lambda d, k, name="": {}), \
                 mock.patch.object(controlsync, "_there_tree", lambda d, got, k: {"fleet.yaml": b"b"}), \
                 mock.patch.object(controlsync, "_tree", lambda d, n, k: {"fleet.yaml": b"a"}), \
                 mock.patch("kiwiserver.merge.merge", lambda base, here, there, keep=None: ({}, [], ["fleet.yaml"])):
             self.assertEqual(self.raised(controlsync._reconcile, self.tmp, "fleet.yaml", None, {}, "k", "the control node"),
                              "changed-both-sides")
+
+    def test_one_sided_kept(self):
+        """A sync of a copy with no last sync to go by: what only one side had is in both, and the app says so."""
+        err = io.StringIO()
+        with mock.patch("kiwiserver.merge.load_base", lambda d, k, name="": None), mock.patch("kiwiserver.merge.put_tree"), \
+                mock.patch.object(controlsync, "_there_tree", lambda d, got, k: {}), \
+                mock.patch.object(controlsync, "_tree", lambda d, n, k: {"secrets/a.conf": b"a"}), \
+                mock.patch.dict(os.environ, {util.NAMES_ASKED: "1"}), contextlib.redirect_stderr(err):
+            controlsync._reconcile(self.tmp, "fleet.yaml", mock.MagicMock(), {}, "k", "the control node's network data")
+        self.assertEqual(util.said(err.getvalue()).names, ("one-sided-kept",))
+        self.assertIn("Only here: 1 file in the secret store. Remove again", err.getvalue())
+
+    def test_restored_controllers(self):
+        """A network backup opened on a computer: whose keys open its store again is said, by name."""
+        st = types.SimpleNamespace(ways=lambda: [("recovery", "a"), ("laptop", "b"), ("lost-tablet", "c")], runtime=lambda: self.tmp)
+        err = io.StringIO()
+        with mock.patch.object(backup, "made_at", lambda _d: 1765300000), \
+                mock.patch.object(backup, "restore_copy", lambda *a: ("fleet.yaml", ["fleet.yaml"])), mock.patch.object(store, "Store", lambda d: st), \
+                mock.patch.dict(os.environ, {util.NAMES_ASKED: "1"}), contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            cli.restore_copy(types.SimpleNamespace(identity="k"), "x.tar", b"", self.tmp)
+        self.assertEqual(util.said(err.getvalue()).names, ("restored-controllers",))
+        self.assertIn("these controllers of the network backup of %s open the secret store again: laptop, lost-tablet. Remove who was removed since: "
+                      % util.at(1765300000, "%d %b %Y %H:%M"), err.getvalue())
 
     def test_unknown_controller(self):
         api = controlsync.Api("https://control.kiwi")
@@ -321,7 +344,9 @@ class TestNames(unittest.TestCase):
     def test_not_in_charge(self):
         """The spare control node, or one that was replaced: it answers, and is not the one to log in to."""
         api = controlsync.Api("https://control.kiwi")
-        with mock.patch.object(controlsync.Api, "call", lambda self, *a, **k: (421, {})):
+        said = b'{"error":"not-in-charge","charge":"gate","url":"https://control-spare.kiwi"}'
+        conn = mock.Mock(getresponse=lambda: mock.Mock(status=409, read=lambda *a: said))
+        with mock.patch.object(controlsync.Api, "_connection", lambda self, *a: conn):
             self.assertEqual(self.raised(api.login, "desk", "KEY", self.tmp), "not-in-charge")
 
     def taker(self):
@@ -441,6 +466,44 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(backup, "_openssl", lambda *a: b"noise, no gzip"):     # (once in 256: past openssl's check)
             self.assertEqual(self.raised(backup.restore, b"Salted__x", "not it", "/nonexistent"), "passphrase-wrong")
 
+    def test_not_an_admin(self):
+        """The network's data asked for by a controller whose person is no admin."""
+        api = types.SimpleNamespace(call=lambda method, path, body=None: (403, {"error": "role", "needs": "admin"}))
+        with mock.patch.object(controlsync, "api_for", lambda d, key=None: (api, "key")):
+            self.assertEqual(self.raised(controlsync._pull_api, self.tmp, "fleet.yaml"), "not-an-admin")
+
+    def test_not_itself(self):
+        """Admin here of a shared controller, asked by that controller."""
+        node = types.SimpleNamespace(SHARED="*", controllers=lambda: [("lime", "age1lime")], controller_persons=lambda: {"lime": "*"})
+        self.assertEqual(self.raised(controlmod.Control.set_admin_here, node, "lime", True, "lime", asked_by="lime"), "not-itself")
+
+    def test_recovery_not_sent(self):
+        """The control node's answer to a new recovery key is missing, or the settings are not encrypted for it yet."""
+        key, both = store.keygen(False)[0], (400, {"error": "keep both recovery keys: the new one is in place", "both": True})
+        for call in (mock.Mock(side_effect=KiwiError("no answer")), mock.Mock(return_value=both)):
+            with mock.patch.object(controlsync, "api_for", lambda *a, _call=call: (types.SimpleNamespace(call=_call), "k")):
+                self.assertEqual(self.raised(controlsync.recovery_api, self.tmp, "fleet.yaml", "pw", key), "recovery-not-sent")
+        with mock.patch.object(controlsync, "api_for", lambda *a: (types.SimpleNamespace(call=lambda *a: (400, {"error": "wrong"})), "k")):
+            self.assertEqual(self.raised(controlsync.recovery_api, self.tmp, "fleet.yaml", "pw", key), None)
+
+    def test_first_person(self):
+        """A controller that would be no admin itself once roles count: the first person, and Controller roles on."""
+        whose = {"controllers": {}}
+        node = types.SimpleNamespace(
+            SHARED="*", NOBODY="-", _no_ones=set(), _ids={}, lock=contextlib.nullcontext(), controllers=lambda: [("lime", "age1lime"), ("pixel", "age1pixel")],
+            has_accounts=lambda: True, roles_on=lambda whose=None: False, _roles_known=lambda: None, _whose=lambda: whose,
+            controller_persons=lambda whose=None: {}, account_role={"anna": "admin", "olga": "operator"}.get,
+            _key_sums=lambda: {"lime": "1", "pixel": "2"}, _follow_now=lambda: None, _person_said=lambda *a: None, person_of=lambda user: "")
+        node._stays_admin = types.MethodType(controlmod.Control._stays_admin, node)
+        for controller, person in (("pixel", "olga"), ("pixel", "anna"), ("pixel", "*")):
+            self.assertEqual(self.raised(controlmod.Control.set_person, node, controller, person, "lime", True), "first-person")
+        self.assertEqual(self.raised(controlmod.Control.set_roles, node, True, "lime", True), "first-person")
+        put = []
+        node._whose_put, node.audit = put.append, lambda *a, **kw: None
+        self.assertEqual(self.raised(controlmod.Control.set_person, node, "lime", "anna", "lime", True), None)     # (its own: nobody's to say)
+        controlmod.Control.set_person(node, "lime", "anna", "admin")            # the page's login: taken
+        self.assertEqual(len(put), 1)
+
     def test_no_such_machine(self):
         doc = formmod.Doc.parse(FLEET)
         self.assertEqual(self.raised(doc.block, "nope"), "no-such-machine")
@@ -455,6 +518,11 @@ class TestNames(unittest.TestCase):
         node = types.SimpleNamespace(locked=lambda: False, devices=lambda: [], controllers=lambda: [("annas-phone", "age1x")])
         self.assertEqual(self.raised(controlmod.Control.phone_code, node, "https://control.papaya.home", "annas-phone"),
                          "computer-exists")
+
+    def test_no_such_account(self):
+        from kiwiserver import offboard
+        control = mock.Mock(accounts_read=lambda *_a: [{"name": ["anna"], "memberof": []}])
+        self.assertEqual(self.raised(offboard.Offboarding(control)._person, "carla"), "no-such-account")
 
     def test_no_such_device(self):
         node = types.SimpleNamespace(locked=lambda: False, devices=lambda: [])
@@ -506,6 +574,18 @@ class TestNames(unittest.TestCase):
             cli.secrets_keep(self.path, st)
         self.assertIn("kept-in-store", util.said(err.getvalue()).names, out.getvalue() + err.getvalue())
         self.assertIn("is in the secret store now", out.getvalue())
+
+    def test_recovery_not_sent(self):
+        """secrets recovery on a controller, and the control node does not take the push: the old key counts there."""
+        asked = []
+        st = types.SimpleNamespace(dir=self.tmp, exists=lambda: True, is_open=lambda: True, sync=lambda: False,
+                                   new_recovery=lambda *a, **kw: asked.append(kw))
+        with mock.patch.object(store.Store, "for_fleet", lambda *a, **kw: st), mock.patch("sys.stdin", io.StringIO("AGE-SECRET-KEY-1X\n")), \
+                mock.patch.object(cli, "share", mock.Mock(side_effect=KiwiError("the control node does not answer"))):
+            rc, out, err = self.run_cli("secrets", "recovery", self.path, "--key-stdin")
+        self.assertEqual((rc, err.names), (1, ("recovery-not-sent",)), out + err)
+        self.assertEqual(asked, [{"secret": "AGE-SECRET-KEY-1X"}])
+        self.assertIn("keep both recovery keys", err)
 
     def test_sign_in_page(self):
         """vps login: the line before the page to open (the app opens it: nobody reads a closed output)."""

@@ -167,7 +167,9 @@ already running as you when you open the secret store next.
 4. With the new `secrets.age` back on the laptop, `secrets unlock` works there
    too.
 
-`secrets remove fleet.yaml laptop` takes a controller out again. A copy of the
+`secrets remove fleet.yaml laptop` takes a controller out again. It refuses the recovery
+key, and the network password's key while there is a control node: a new recovery key or a
+new password replaces those. A copy of the
 secret store it kept still opens with its controller key: treat a lost
 controller's secrets as known. A controller never saves over a `secrets.age`
 another one saved since it opened it; it says so and keeps its changes in
@@ -261,7 +263,7 @@ page and in Kiwi Server shows it for every machine; a machine's own settings are
 on one node runs a *Tang server*, and another machine's `unlock:` block binds its disk to it:
 
 ```yaml
-    papaya: { node: { modules: [vpn-client, tang] } }          # serves the ring infra on port 7500
+    papaya: { node: { modules: [mesh, tang] } }                # serves the ring infra on port 7500
     lychee: { debian: { encrypt: true }, unlock: { rings: [infra], ssh: true } }
 ```
 
@@ -398,7 +400,11 @@ signs its report with a key of its own,
 (root only, on its encrypted disk). The key does two things: it says how that machine is, and
 it opens the settings and secrets made for that machine. A machine that was broken into can
 lie about itself and about nothing else. When a machine or desktop is removed, its key counts
-no longer, and one that you add later under the same name gets another key. The report is the
+no longer, and one that you add later under the same name gets another key. A desktop's reports are
+signed with a key pair that the desktop makes when it is enrolled: the control node keeps the public
+half only ([its signing key](design/clients.md#its-signing-key)). What the control node answers a
+desktop is signed with a key pair of the control node's, whose private half only its password and the
+recovery key open ([the design](design/clients.md#what-the-control-nodes-answers-are-signed-with)). The report is the
 output of the same script the control node runs over SSH for its status check; it holds no
 password and no private key. It travels over HTTPS with the network's CA certificate, on the
 VPN or the LAN. The machine agent takes no jobs from the answer: it changes nothing on the
@@ -458,19 +464,65 @@ change them on the machine that runs them.
   address, so there the limit is the service's, three times as high.
   `reverse-proxy: { rate_limit: 50 }` changes it, `0` switches it off. Services on
   the VPN are not limited.
-- **An SSH CA** (`kiwi-server sshca fleet.yaml init`, kept as
-  `secrets/ssh_ca`): every apply then gives the machine a host certificate
-  for its names and addresses, so it is known at a new address without
-  trusting the first host key shown there, and its sshd takes user certificates.
+- **An SSH CA** (made with the network, kept as `secrets/ssh_ca`): every apply
+  gives the machine a host certificate for its names and addresses, so it is known
+  at a new address without trusting the first host key shown there, and its sshd
+  takes user certificates.
   - `sshca fleet.yaml sign ~/.ssh/id_ed25519.pub --days 30` signs an SSH key,
     which then logs in on every machine for that long.
   - `sshca fleet.yaml trust` puts the CA in your `~/.ssh/known_hosts`.
-  - On the control page: **Controllers**, **SSH CA**: **Create SSH CA** makes
-    the CA, and **Sign SSH key** signs a pasted public key; the certificate is
-    shown once, to save next to the key. In Kiwi Server: **Controllers**,
-    **SSH CA**.
+  - On the control page: **Controllers**, **SSH CA**: **Sign SSH key** signs a
+    pasted public key; the certificate is shown once, to save next to the key.
+    In Kiwi Server: **Controllers**, **SSH CA**.
   - `admin.ssh_keys` keep working beside it; unlocking a disk at boot over SSH keeps its
     own SSH key.
+
+### SSH logins in the audit log
+
+Every controller holds the network's SSH key, so a machine's own log says only that this
+key logged in. The network therefore records SSH logins centrally:
+
+- Each machine's agent reads its journal once a minute and tells the control node who
+  logged in by SSH since its last report, and which programs they ran with `sudo` at a
+  terminal. A login counts only when a process of `root` wrote it (sshd, logind), and
+  only for the machine's admin user and `root`. A `sudo` run counts by the session of
+  the login it belongs to. Logins with a forced command (backups, standbys) are left
+  out.
+- The control node writes them into its audit log as *Logged in by SSH* and *Ran with
+  sudo*, with the machine, the address the login came from, and who it was. The same
+  login is one entry per hour, by the time of the login: a machine that could not report
+  for a while brings what happened meanwhile. One machine writes at most 60 entries per
+  hour; then one entry says that more came (*SSH logins left out*). The same entry says
+  when a machine's agent lost its place in the journal and logins may be missing.
+- The *Activity* page shows one row per person, address, machine and hour: *Logged in by
+  SSH · 4 times*, and the programs of that hour in one *Ran with sudo* row. A login by an
+  unknown key has its own row per key, with the key's fingerprint behind the ⓘ. These rows
+  take no place from other entries. The page shows the newest 60 entries of each machine
+  and at most 240 in all; one row says where a machine's older ones are left out. The log
+  itself keeps every entry.
+- **Who it was.** Every network has an SSH CA from its first run. kiwi-server logs in with
+  a certificate that is valid for one day and names the controller and the account logged
+  in at that computer. The audit log then shows the controller's person (Controllers,
+  *Person…*), with the controller behind the ⓘ. Without a certificate it names the SSH
+  key from `admin.ssh_keys` by its name (the last words of its line), unless that is the
+  name of a controller, a device or an account: then it is *SSH key*. For the network's
+  own key it names the device with that address on the VPN, else *network SSH key*. Any
+  other login is *SSH key* or *password*.
+- `kiwi-server ssh <fleet> <machine>` opens a shell with that certificate, so your own
+  logins are named too. Plain `ssh` with the network's key is named by the VPN device it
+  comes from, when the machine sees that address.
+- Left out: the control node's own logins (its jobs and checks), and logins of other
+  users than the machine's admin user and `root`, such as the accounts of an SFTP app.
+
+**Limits.** An entry is the machine's word: nobody else saw the login, and a machine that
+somebody is `root` on reports what they make it report, or nothing. The certificate is
+signed with the network's SSH CA, and every controller holds that CA: it tells people
+apart who use kiwi-server as it is, and it is no proof against an admin who wants to
+hide, because they can sign any name, also the control node's. On a machine that runs
+`vpn-client` instead of the `mesh` app, SSH to its VPN address is forwarded inside that container, so sshd
+sees the container's address for every login that comes through the VPN: there the
+address in the entry says nothing, and a login without a certificate is named by its key
+only.
 
 ## TLS
 
@@ -584,9 +636,21 @@ says how, and how fast you get an answer.
 ### Which versions get security fixes
 
 Only the newest release. A fix comes as a new release, so update to it. The
-control image `ghcr.io/derlocke-ng/kiwi-server-control:2` holds the newest
-release. It is rebuilt every Saturday, so it also has the newest security fixes
-of its Debian packages.
+control image of the newest release is built anew every Saturday, so it also
+has the newest security fixes of its Fedora packages. It is pushed under the
+release's own name, for example
+`ghcr.io/derlocke-ng/kiwi-server-control:2.415.0`, and under
+`ghcr.io/derlocke-ng/kiwi-server-control:2`; the two names are always the same
+image. A control node's unit names the release, and the control node's machine
+takes the image built anew with its weekly image update.
+
+So the name of a release's image stands for the release's source code, which
+never changes under that name. The image itself changes: while a release is
+the newest one, its image is replaced every Saturday by one with the same code
+on newer Fedora packages, and its digest (the checksum that names one exact
+image) is another one then. The image of an older release is not built again.
+If you need one exact build, name the image by its digest
+(`…/kiwi-server-control@sha256:…`); an update never changes such an image.
 
 ### The SBOM of a release
 
@@ -601,7 +665,11 @@ JSON files that Syft makes:
 | `kiwi-server-control-<version>.cdx.json` | the control image of that version: its Fedora packages and Python packages |
 
 They are made by the workflow `.github/workflows/sbom.yml`, after the release's
-control image is pushed.
+control image is pushed. The file of the control image follows the week's
+build: after every Saturday's build of the newest release's image, the workflow
+makes it anew and replaces the one on the release. So it lists what the image
+under the release's name holds now, not what it held when the release came
+out. The file of the source tree never changes.
 
 ### Scans of the control image
 

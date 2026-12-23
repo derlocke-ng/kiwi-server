@@ -6,6 +6,7 @@ first run in a folder of the test's own."""
 import base64
 import json
 import os
+import re
 import sys
 import unittest
 import urllib.error
@@ -40,7 +41,6 @@ def key(n):
 
 def said_cli_only(lines):
     """The lines of Link network's answer that name a file, a folder or a command (backlog 97): none may."""
-    import re
     return [x for x in lines if "kiwi-server" in x or "federation.yaml" in x or re.search(r"(?<![\w.])(?:~|\.{1,2})?/[A-Za-z_.~]", x)]
 
 
@@ -121,14 +121,60 @@ class TestLinkApi(StoreBase):
             self.assertEqual(self.call(method, path, {}, token="nope")[0], 401, path)
             self.assertEqual(self.call(method, path, {}, token=None, cookie=True)[0], 401, path)   # the page has its forms
 
+    # ---- a desktop enrolled from a joined controller -----------------------------------------------------------
+    def test_desktop_install_runs_the_control_nodes_script(self):
+        """`desktop install`: the control node's own enrolment script, on the stdin of `sudo sh` (or of the other computer's
+        shell), never on a command line; a computer that is no controller is told what to do."""
+        import contextlib
+        import io
+        import subprocess
+        from kiwiserver import cli, controlsync, machineagent, remote
+        self.network()
+        path = os.path.realpath(self.c.fleet_path)
+        util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {"annas-laptop": {}}), 0o600)
+        self.c.save_fleet()
+        ran, real = [], subprocess.run
+
+        def run(argv, *a, **kw):
+            if argv[0] != "sudo":
+                return real(argv, *a, **kw)
+            ran.append((argv, kw["input"].decode()))
+            return subprocess.CompletedProcess(argv, 0)
+
+        def install(*where):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                return cli.main(["desktop", "install", path, "annas-laptop", *where]), err.getvalue()
+        with mock.patch.object(controlsync, "remote_of", lambda _d: None):
+            rc, said = install("--here")
+        self.assertEqual(rc, 1)
+        self.assertIn("join it as a controller first", said)
+        api = controlsync.Api(self.url)
+        api.token = "tok"
+        with mock.patch.object(controlsync, "remote_of", lambda _d: {"url": self.url}), \
+                mock.patch.object(controlsync, "api_for", lambda *a, **k: (api, None)), \
+                mock.patch.object(machineagent, "url", lambda *a: "https://control.home"), \
+                mock.patch.object(subprocess, "run", run), \
+                mock.patch.object(remote, "run", lambda target, script, data=None, **kw: ran.append(([target, script], data.decode()))):
+            self.assertEqual(install("--here"), (0, ""))
+            self.assertEqual(install("--ssh", "anna@192.0.2.7"), (0, ""))
+        self.assertEqual([argv for argv, _s in ran], [["sudo", "sh"], ["anna@192.0.2.7", "sh"]])
+        brought = [re.search(r"^key='([A-Za-z0-9]+) [A-Za-z0-9+/=]+'$", script, re.M).group(1) for _argv, script in ran]
+        self.assertNotEqual(*brought)                                   # an enrolment of its own each time
+        pins = json.loads(util.read_text(os.path.join(self.dir, "secrets", "pins.json")))
+        self.assertEqual(pins[".enrol/desktop/annas-laptop"].split(" ")[1], brought[1])
+
     # ---- a desktop's Remove… -----------------------------------------------------------------------------------
     def test_a_desktop_is_removed_as_its_page_removes_it(self):
         self.network()
         path = os.path.realpath(self.c.fleet_path)
         util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {"annas-laptop": {}, "desk2": {}}), 0o600)
         self.c.save_fleet()
+        from desktop_keys import pair
+        from kiwiserver import clientagent, config
+        config.Fleet.load(self.c.fleet_path).change_pins(lambda pins: pins.update({clientagent.SIGNING % n: pair(n)[1] for n in ("annas-laptop", "desk2")}))
         was, kept = self.c._client_keys()["annas-laptop"], self.c._client_keys()["desk2"]
-        from kiwiserver import clientagent
+        self.assertEqual(was["public"], pair("annas-laptop")[1])
         clientagent.keep(self.c.reports_dir, "annas-laptop", b"agent 26\n")
         st, out, _h = self.call("DELETE", "/api/desktops/Annas-Laptop")
         self.assertEqual(st, 200, out)
@@ -137,7 +183,7 @@ class TestLinkApi(StoreBase):
         before = util.read_text(path)
         util.write_text(path, fleettext.put(before, ["clients"], {"annas-laptop": {}, "desk2": {}}), 0o600)
         now = self.c._client_keys()
-        self.assertNotEqual(now["annas-laptop"], was)
+        self.assertEqual(now["annas-laptop"]["public"], "")             # no key of hers counts before an enrolment of its own
         self.assertEqual(now["desk2"], kept)
         util.write_text(path, before, 0o600)
         self.assertEqual(out["removed"], "annas-laptop")

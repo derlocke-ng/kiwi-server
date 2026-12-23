@@ -313,36 +313,46 @@ def swap(host, tgt, keep=lambda: None):
              % (host.name, key_path))
 
 
-def renew(host, tgt, keep=lambda: None):
+def renew(host, tgt, keep=lambda: None, anew=False):
     """A new LUKS password for a machine that has one on record: somebody was told the old one, typed it on site, or left.
     The new one goes into the secret store first (`keep` writes it to the disk here), then into the disk in place of the old
     one, and is tried there; only then it is the one on record. A run that is cut off goes on where it was, with the same
     new one. The Tang servers' bindings are key slots of their own and stay. Its data disks in LUKS have the same password
     and take the new one with it (unlock.data_disks); one that is not there keeps the old one, which stays on record for
-    it (earlier_keys), and this says so."""
+    it (earlier_keys), and this says so.
+
+    `anew` (an offboarding, for a machine that had a new one waiting when it began): whoever read the network's data until
+    then knows the one that waits, or put it there. The disk may have it already, so that run is finished first, and then
+    another new one follows."""
+    from . import unlock
     key = current_key(host)
     if not key:
         raise KiwiError("%s has no LUKS password on record: nothing to replace" % host.name)
     if at_first_boot(host):
         raise KiwiError("%s still has the one-time LUKS password of its install: its first apply replaces it" % host.name)
     renew_path = _path(host.fleet, host.name, "renew")
-    new = _read(renew_path) or _make(renew_path, KEY_LENGTH)
-    keep()
-    words = remote.run(tgt, SWAP_SCRIPT, ("%s\n%s\n\n" % (key, new)).encode()).decode(errors="replace").split()
-    if not words or words[0] not in ("swapped", "already"):
-        os.remove(renew_path)
-        raise KiwiError("%s: no disk there opens with the LUKS password on record, so it stays as it is. Was it changed by hand?" % host.name)
-    # the one it had stays on record beside the new one until each of its data disks took the new one too (one that is
-    # not plugged in takes it at the apply after it is back): kept before the new one counts, so no run that is cut
-    # off forgets it
-    from . import unlock
     data = bool(unlock.data_rows(host))
-    if data:
-        keep_earlier(host, key)
-    util.settle(renew_path, key_file(host))
-    if os.path.isfile(opens_path(host)):
-        os.remove(opens_path(host))
-    keep()
+
+    def put(key, new):
+        keep()
+        words = remote.run(tgt, SWAP_SCRIPT, ("%s\n%s\n\n" % (key, new)).encode()).decode(errors="replace").split()
+        if not words or words[0] not in ("swapped", "already"):
+            os.remove(renew_path)
+            raise KiwiError("%s: no disk there opens with the LUKS password on record, so it stays as it is. Was it changed by hand?" % host.name)
+        # the one it had stays on record beside the new one until each of its data disks took the new one too (one that is
+        # not plugged in takes it at the apply after it is back): kept before the new one counts, so no run that is cut
+        # off forgets it
+        if data:
+            keep_earlier(host, key)
+        util.settle(renew_path, key_file(host))
+        if os.path.isfile(opens_path(host)):
+            os.remove(opens_path(host))
+        keep()
+    new = _read(renew_path)
+    if new and anew:
+        put(key, new)
+        key, new = new, ""
+    put(key, new or _make(renew_path, KEY_LENGTH))
     left = []
     if data:
         got = unlock.data_disks(host, tgt, password_only=True)

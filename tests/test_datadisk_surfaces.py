@@ -264,8 +264,9 @@ class TestTheControlNode(test_api_node_writes.NodeApi):
         self.now = PHOTOS
         st, text, to = self.page("/hosts/%s/disks/use" % self.host, {"disk": SSD, "how": "erase", "typed": SSD, "mark": MARK})
         self.assertEqual(st, 303)
-        self.assertIn("holds something else now than what was shown", to)
-        self.assertIn("photos-2019-2026", to)
+        text = self.page(to)[1]                                                 # the disk's page again, with why
+        self.assertIn("holds something else now than what was shown", text)
+        self.assertIn("photos-2019-2026", text)
         st, out = self.call("POST", "/api/machines/%s/disks" % self.host, {"disk": SSD, "how": "erase", "name": SSD, "mark": MARK})
         self.assertEqual(st, 400, out)
         self.assertEqual((self.lines(), self.erases()), ([], []))
@@ -320,15 +321,20 @@ class TestTheControlNode(test_api_node_writes.NodeApi):
         for typed in ("", "sdb", WD):
             st, text, to = self.page("/hosts/%s/disks/use" % self.host, {"disk": SSD, "how": "erase", "typed": typed, "mark": MARK})
             self.assertEqual(st, 303)
-            self.assertIn("Erasing it needs its name typed", to)
+            self.assertTrue(to.startswith("/hosts/%s/disks/use?disk=%s&answer=" % (self.host, SSD)), to)
+            self.assertIn("rasing it needs its name typed", self.page(to)[1])
             self.assertEqual((self.lines(), self.erases()), ([], []))
         st, text, to = self.page("/hosts/%s/disks/use" % self.host, {"disk": SSD, "how": "erase", "typed": SSD, "mark": MARK})
         self.assertEqual(st, 303)
-        self.assertIn("/hosts/%s/disks?added=" % self.host, to)
+        self.assertTrue(to.startswith("/hosts/%s/disks?answer=" % self.host), to)       # (no words in the address)
+        text = self.page(to)[1]
+        self.assertIn("/dev/disk/by-id/%s is a data disk now: Apply mounts it." % SSD, text)
+        self.assertIn(">Apply %s</button>" % self.host, text)
         self.assertEqual(self.lines(), ["/dev/disk/by-id/%s /mnt/data xfs" % SSD])
         self.assertEqual(len(self.erases()), 1)
         st, text, to = self.page("/hosts/%s/disks/use?disk=%s" % (self.host, "nvme-Samsung_SSD_980_250GB_S64DNX0R"))
         self.assertEqual(st, 303)                                               # the system disk: no such page
+        self.assertIn("This disk cannot be used for data now.", self.page(to)[1])
 
 
 if __name__ == "__main__":

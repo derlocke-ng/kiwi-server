@@ -15,12 +15,18 @@ the next tick, and one that was never started in time is said in the audit log, 
 import json
 import os
 import re
+import urllib.parse
 import urllib.request
 
 from . import util
 
-# the newest release (the org move, later: here)
+# the newest release (the org move, later: here). The registry is asked first: the list of the control image's tags says
+# which releases there are and that their image is there, in one question, and without the limit api.github.com has for
+# questions without a login (60 an hour for each address, which a VPN's exit shares among everybody behind it)
+REGISTRY_TOKEN = "https://ghcr.io/token?service=ghcr.io&scope=repository:derlocke-ng/kiwi-server-control:pull"
+REGISTRY_TAGS = "https://ghcr.io/v2/derlocke-ng/kiwi-server-control/tags/list?n=1000"
 RELEASES = "https://api.github.com/repos/derlocke-ng/kiwi-server/releases/latest"
+ASKED = "ghcr.io, api.github.com"       # whom, in words for people
 HANDED = "handed-over.json"     # in the control node's folder: outlives its restart
 VALID = 3600                    # seconds a hand-over waits for the restart that takes it
 FALLBACK = 1200                 # after the self-update's job ended without a restart: the update runs on this release
@@ -29,8 +35,9 @@ FALLBACK = 1200                 # after the self-update's job ended without a re
 
 
 def version(s):
-    """(major, minor, patch) of "2.347.2" or "v2.347.2", else None."""
-    m = re.match(r"v?(\d+)\.(\d+)\.(\d+)", str(s or "").strip())
+    """(major, minor, patch) of "2.347.2" or "v2.347.2", else None. A plain release version and nothing else: what
+    comes back from a registry or from GitHub goes into an image's name ("2.999.0-rc1", or one with a space, did)."""
+    m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(s or "").strip())
     return tuple(int(x) for x in m.groups()) if m else None
 
 
@@ -40,20 +47,56 @@ def newer(this, other):
     return bool(a and b and b > a)
 
 
-def newest(fetch=None, timeout=8):
-    """The latest release's version ("2.347.2"), or "" when it cannot be asked: then nothing goes first."""
+def takes(this, other):
+    """Is `other` a release an update of `this` takes: a later one of the same major? The next major is never taken
+    by an update; the page says that it is out, and a person starts it (the owner, 22 Dec 2026)."""
+    a, b = version(this), version(other)
+    return bool(a and b and b > a and b[0] == a[0])
+
+
+def ask(url, headers=None, timeout=8):
+    """(what `url` answers, the address its answer goes on at: the Link header's next page, or "")."""
+    req = urllib.request.Request(url, headers=dict({"User-Agent": "kiwi-server"}, **(headers or {})))
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        more = re.search(r'<([^>]+)>\s*;\s*rel="next"', r.headers.get("Link") or "")
+        return r.read(), (urllib.parse.urljoin(url, more.group(1)) if more else "")
+
+
+def released(timeout=8):
+    """The releases whose control image the registry has, as (major, minor, patch), newest last; None when the
+    registry gives no answer. Only tags that are a plain release version (`main` and the major's tag are none)."""
+    try:
+        token = json.loads(ask(REGISTRY_TOKEN, timeout=timeout)[0]).get("token") or ""
+        url, tags = REGISTRY_TAGS, []
+        for _page in range(50):
+            body, url = ask(url, {"Authorization": "Bearer " + token}, timeout)
+            tags += json.loads(body).get("tags") or []
+            if not url:
+                break
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+    return sorted({version(t) for t in tags if isinstance(t, str) and not t.startswith("v") and version(t)})
+
+
+def newest(fetch=None, timeout=8, major=None):
+    """The newest release's version ("2.347.2"), or "" when nobody can be asked: then nothing goes first. With
+    `major`, the newest of that major. The registry is asked (its image is there then); when it gives no answer,
+    GitHub's latest release. `fetch` (the tests'): GitHub alone, through it."""
+    if fetch is None:
+        have = released(timeout)
+        if have is not None:
+            have = [v for v in have if major is None or v[0] == major]
+            return "%d.%d.%d" % have[-1] if have else ""
     try:
         if fetch is not None:
             data = fetch(RELEASES)
         else:
-            req = urllib.request.Request(RELEASES, headers={"Accept": "application/vnd.github+json",
-                                                            "User-Agent": "kiwi-server"})
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                data = r.read()
+            data = ask(RELEASES, {"Accept": "application/vnd.github+json"}, timeout)[0]
         tag = json.loads(data).get("tag_name") or ""
     except (OSError, ValueError, AttributeError):
         return ""
-    return tag.lstrip("v") if version(tag) else ""
+    got = version(tag)
+    return "%d.%d.%d" % got if got and (major is None or got[0] == major) else ""
 
 
 def _path(d):
@@ -68,9 +111,10 @@ def read(d):
         return None
 
 
-def hand_over(d, user, frm, to, now):
-    """The network's update, waiting for the control node's restart on the newer release."""
-    util.write_text(_path(d), json.dumps({"user": user, "from": frm, "to": to, "at": now, "ended": None}), 0o600)
+def hand_over(d, user, frm, to, now, person=""):
+    """The network's update, waiting for the control node's restart on the newer release. `person`: whom `user` did it for
+    (a shared controller names one)."""
+    util.write_text(_path(d), json.dumps({"user": user, "person": person, "from": frm, "to": to, "at": now, "ended": None}), 0o600)
 
 
 def ended(d, now):

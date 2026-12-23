@@ -332,13 +332,16 @@ def script(win):
                         raise RuntimeError("a smartphone's Group offers %s" % names)
                     if area.manage.get_title() != "Controller":
                         raise RuntimeError("a smartphone's switch is called %r, not Controller" % area.manage.get_title())
-                    if area.manage.get_active() or not area.traffic.get_visible():
-                        raise RuntimeError("a smartphone in the default group may manage the network: %s" % area.manage.get_active())
+                    if area.manage.get_active() or not area.traffic.get_visible() or area.tunnel_choice.get_visible():
+                        raise RuntimeError("a smartphone in the default group: may manage %s, tunnel choice asked %s"
+                                           % (area.manage.get_active(), area.tunnel_choice.get_visible()))
                     area.group.set_selected(area.groups.index("admins"))
                     yield 200
-                    if not area.manage.get_active() or area.traffic.get_visible():
-                        raise RuntimeError("a smartphone in admins: may manage %s, traffic asked %s"
-                                           % (area.manage.get_active(), area.traffic.get_visible()))
+                    if not area.manage.get_active() or not area.traffic.get_visible() or not area.tunnel_choice.get_visible() \
+                            or area.tunnel_choice.get_active():         # (an admin says so; off as it starts)
+                        raise RuntimeError("a smartphone in admins: may manage %s, traffic asked %s, tunnel choice asked %s, on %s"
+                                           % (area.manage.get_active(), area.traffic.get_visible(), area.tunnel_choice.get_visible(),
+                                              area.tunnel_choice.get_active()))
                     area.add_one("pc")
                     yield from settled(400)
                     ways = [x.get_title() for x in walk(area.nav.get_visible_page()) if isinstance(x, Adw.ActionRow)]
@@ -450,6 +453,17 @@ def script(win):
         win.fleet_info["changed"] = []
         win.update_changes()
         yield 200
+
+    at("a shared row's switch does what it says")   # (until 22 Dec 2026 it did nothing: its handler was gone by the click)
+    did, real = [], win.ui_action
+    win.ui_action = lambda do, *_a, **_kw: (lambda: did.append(do))
+    try:
+        row = win.ui_row({"title": "A switch", "switch": {"on": False, "do": "nothing:on"}})
+    finally:
+        win.ui_action = real
+    next(x for x in walk(row) if isinstance(x, Gtk.Switch)).set_active(True)
+    if did != ["nothing:on"]:
+        raise RuntimeError("a row's switch did %s" % did)
 
     if FRESH:           # Access rules with something to switch (the made-up network's file cannot be read by the real command)
         at("Access rules: a change, and the window's bar")
@@ -829,6 +843,26 @@ def script(win):
             raise RuntimeError("a machine that is not set up yet could be ticked: %s" % sorted(win.ticked))
     elif not win.ticked or not all(b.get_sensitive() for b in win.m_bar_buttons):
         raise RuntimeError("ticking machines does not offer Check, Preview and Apply for them (%s)" % sorted(win.ticked))
+    # the same buttons as the control page's bar, each with a way here (22 Dec 2026: Update and a desktop's Restart were the page's alone)
+    bar = gui.uimod.ticked_bar()
+    for what, mine in (("machines", win.m_bar_buttons), ("desktops", win.m_desk_buttons)):
+        want, have = [b["label"] for b in bar[what]], [(b.get_label() or "").replace("Apply again", "Apply") for b in mine]
+        if have != want:
+            raise RuntimeError("the bar for ticked %s has %s, the control page's %s" % (what, have, want))
+        for b in bar[what]:
+            if win.ui_then(b["do"], b["label"], b.get("ask")) is None:
+                raise RuntimeError("the bar's %s has no way in the app" % b["label"])
+    if not FRESH:
+        for x in bar["machines"]:
+            if x["label"] not in ("Update", "Reboot"):
+                continue
+            next(b for b in win.m_bar_buttons if b.ks_do == x["do"]).emit("clicked")
+            yield from settled(300)
+            asked = win.get_visible_dialog()        # (its own question, with the machines' names; not the page's before it)
+            if asked is None or not asked.get_heading().startswith(x["label"] + " ") or asked.get_heading() == x["ask"][0]:
+                raise RuntimeError("%s for the ticked machines asks %r" % (x["label"], asked and asked.get_heading()))
+            asked.force_close()
+            yield from settled(300)
     win.ticked.clear()
     win.render_machines()
     yield 200

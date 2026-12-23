@@ -34,6 +34,24 @@ INSTALL_TIMEOUT = 3600
 HTTP_TIMEOUT = 120
 
 
+class _Told:
+    """What is uploaded, read through this: how far it is, every few minutes (a job that says nothing for an hour is ended)."""
+
+    EVERY = 300
+
+    def __init__(self, f, size, say, clock=time.monotonic):
+        self.f, self.size, self.say, self.clock = f, size, say, clock
+        self.sent, self.last = 0, clock()
+
+    def read(self, n=-1):
+        data = self.f.read(n)
+        self.sent += len(data)
+        if data and self.clock() - self.last >= self.EVERY:
+            self.last = self.clock()
+            self.say("%d of %d MB uploaded" % (self.sent >> 20, self.size >> 20))
+        return data
+
+
 class Netcup:
     def __init__(self, token_path, base=BASE):
         self.token_path = token_path
@@ -204,17 +222,21 @@ class Netcup:
 
     # ---- ISOs -----------------------------------------------------------------
 
-    def upload_iso(self, key, path):
+    def upload_iso(self, key, path, say=util.say):
         d = self.api("POST", "/users/%s/isos/%s" % (self.user_id(), urllib.parse.quote(key)), query={"multipart": "false"})
         size = thin.size(path)
         with thin.open_media(path) as f:
-            status, payload = self._http("PUT", d["presignedUrl"], f,
+            status, payload = self._http("PUT", d["presignedUrl"], _Told(f, size, say),
                                          {"Content-Length": str(size), "Content-Type": "application/octet-stream"})
         if status >= 300:
             raise KiwiError("netcup's storage refused the ISO: %d %s" % (status, payload.decode(errors="replace")[:200]))
 
     def delete_iso(self, key):
         self.api("DELETE", "/users/%s/isos/%s" % (self.user_id(), urllib.parse.quote(key)))
+
+    def stored_isos(self):
+        """The names of the images in the account's storage."""
+        return [str(x.get("key") or "") for x in self.api("GET", "/users/%s/isos" % self.user_id()) or [] if isinstance(x, dict)]
 
     def attach_iso(self, sid, key):
         self.wait(self.api("POST", "/servers/%d/iso" % sid, {"userIsoName": key, "changeBootDeviceToCdrom": True}), "attaching the ISO")

@@ -1,0 +1,313 @@
+"""The list of the secret store's keys (secrets.recipients) when two copies of it changed: merge.merge_ways, and what every
+reader of the list makes of the lines for the keys that were removed."""
+import os
+import sys
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "lib"))
+from kiwiserver import backup, merge, store  # noqa: E402
+
+LIST, SALT, LOGIN, SIGNS = "secrets.recipients", "control/salt", "secrets/copy-login.json", "secrets/" + store.COPY_KEY
+SID = "0123456789abcdef"
+
+
+def key(name, pq=False):
+    text = "".join("qpzry9x8gf2tvdw0"[ord(c) % 16] for c in name)
+    return "age1pq1" + (text * 1952)[:1952] if pq else "age1" + (text * 58)[:58]
+
+
+class Copy:
+    """One copy of the list, changed as the store changes it."""
+
+    def __init__(self, *names, text=None, salt="s0"):
+        self.text = text or store.Store._ways_text([(n, key(n)) for n in names], SID)
+        self.salt, self.signs = salt, "k0"
+
+    def again(self):
+        new = Copy(text=self.text, salt=self.salt)
+        new.signs = self.signs
+        return new
+
+    def set(self, ways):
+        was = self.text
+        self.text = store.Store._ways_text(ways, SID, store.list_removals(store.list_ways(was), ways, store.list_removed(was)))
+        return self
+
+    def add(self, name, public=None):
+        return self.set(store.list_ways(self.text) + [(name, public or key(name))])
+
+    def remove(self, name):
+        return self.set([(n, k) for n, k in store.list_ways(self.text) if n != name])
+
+    def password(self, which):
+        self.salt = "salt of " + which
+        return self.remove("control").add("control", key(which))
+
+    def recovery(self, which):
+        self.signs = "signs for " + which
+        return self.remove("recovery").add("recovery", key(which))
+
+    def before(self):
+        """Without the lines for what was removed."""
+        self.text = store.Store._ways_text(store.list_ways(self.text), SID)
+        return self
+
+    def tree(self):
+        return {LIST: self.text.encode(), SALT: self.salt.encode(), LOGIN: b"login " + self.salt.encode(), SIGNS: self.signs.encode()}
+
+
+def both_ways(base, here, there, **kw):
+    """The merge, seen from each side: ({name: key}, salt, the question)."""
+    out = []
+    for a, b, keep in ((here, there, {"here": "here", "there": "there"}), (there, here, {"here": "there", "there": "here"})):
+        merged, _theirs, both = merge.merge(base.tree() if base else {}, a.tree(), b.tree(), **{k: keep[v] for k, v in kw.items()})
+        out.append((sorted(store.list_ways(merged[LIST].decode())), merged[SALT].decode(), both))
+    return out
+
+
+class TestMergedList(unittest.TestCase):
+    FIRST = ("desktop", "recovery", "control", "laptop")
+
+    def setUp(self):
+        self.base = Copy(*self.FIRST)
+        self.here, self.there = self.base.again(), self.base.again()
+
+    def names(self, *more, without=()):
+        return sorted((n, key(n)) for n in self.FIRST + more if n not in without)
+
+    def is_(self, want, salt="s0", base=None, **kw):
+        for got in both_ways(base or self.base, self.here, self.there, **kw):
+            self.assertEqual(got, (want, salt, []))
+
+    def test_joined_here_and_removed_there(self):
+        self.here.add("tablet")
+        self.there.remove("laptop")
+        self.is_(self.names("tablet", without=("laptop",)))
+
+    def test_joined_then_removed_while_the_last_sync_is_older(self):
+        """A sync brought the new one here and was cut off: what both had last does not know it."""
+        self.there.add("tablet")
+        self.here = self.there.again()
+        self.there.remove("tablet")
+        self.is_(self.names())
+
+    def test_the_same_key_joins_again(self):
+        self.there.remove("laptop").add("laptop")
+        self.is_(self.names())
+        # the removal had reached the other side, or what both had last
+        self.there = self.base.again().remove("laptop")
+        self.here, gone = self.there.again(), self.there.again()
+        self.there.add("laptop")
+        self.is_(self.names())
+        self.is_(self.names(), base=gone)
+        # ... removed once more: out, whichever of these was the last sync
+        self.here = self.there.again()
+        self.there.remove("laptop")
+        for base in (self.base, gone, self.here):
+            self.is_(self.names(without=("laptop",)), base=base)
+        # ... and in once more
+        last = self.there.again()
+        self.there.add("laptop")
+        self.here = last.again().add("tablet")
+        for base in (self.base, gone, last):
+            self.is_(self.names("tablet"), base=base)
+
+    def test_removed_on_both_sides_joined_again_on_one(self):
+        self.here.remove("laptop")
+        self.there.remove("laptop")
+        self.is_(self.names(without=("laptop",)))
+        self.there.add("laptop")            # (it knows nothing of the other removal: out, and it joins once more)
+        self.is_(self.names(without=("laptop",)))
+
+    def test_joined_again_with_another_key(self):
+        self.there.remove("laptop").add("laptop", key("its new key"))
+        self.is_(sorted(self.names(without=("laptop",)) + [("laptop", key("its new key"))]))
+
+    def test_a_password_and_its_salt(self):
+        self.there.password("new")
+        self.here.add("tablet")
+        want = sorted(self.names("tablet", without=("control",)) + [("control", key("new"))])
+        self.is_(want, "salt of new")
+        self.is_(want, "salt of new", keep="here")          # (nothing was asked: nothing to keep)
+        self.is_(want, "salt of new", keep="there")
+
+    def test_a_password_there_and_a_recovery_key_here(self):
+        """Each with what is made with it, also when the last sync is older than what one side has."""
+        self.there.password("new")
+        self.here.recovery("new too")
+        stale = self.there.again()
+        for here, there in ((self.here, self.there), (stale, stale.again().password("newer")), (stale, stale.again().recovery("newer"))):
+            for a, b in ((here, there), (there, here)):
+                merged, _theirs, both = merge.merge(self.base.tree(), a.tree(), b.tree())
+                self.assertEqual(both, [])
+                ways, theirs, ours = dict(store.list_ways(merged[LIST].decode())), there.tree(), here.tree()
+                salt = theirs if ways["control"] == dict(store.list_ways(there.text))["control"] else ours
+                signs = theirs if ways["recovery"] == dict(store.list_ways(there.text))["recovery"] else ours
+                self.assertEqual((merged[SALT], merged[LOGIN], merged[SIGNS]), (salt[SALT], salt[LOGIN], signs[SIGNS]))
+                if here is stale:
+                    self.assertEqual(merged[LIST].decode(), there.text)
+
+    def test_the_key_a_login_made_is_nobodys_question(self):
+        """The same two keys on both sides, and no last sync to go by (it was cut off): the login's key made last counts."""
+        old, new = ({LIST: self.base.text.encode(), LOGIN: b'{"key": "%d", "at": %d}' % (n, n)} for n in (1, 2))
+        for here, there in ((old, new), (new, old)):
+            for base in ({}, {LOGIN: b'{"key": "0", "at": 0}'}):
+                merged, theirs, both = merge.merge(base, here, there)
+                self.assertEqual((merged[LOGIN], theirs, both), (new[LOGIN], [LOGIN] if there is new else [], []))
+
+    def test_the_pair_that_signs_for_desktops_is_the_control_nodes(self):
+        """No controller can open it, so nobody is asked: the control node's counts, whoever changed it last."""
+        path = merge.ANSWERS
+        for base in ({}, {path: b"0"}, {path: b"1"}, {path: b"2"}):
+            merged, theirs, both = merge.merge(base, {path: b"1"}, {path: b"2"})
+            self.assertEqual((merged[path], theirs, both), (b"2", [path], []))
+            merged, theirs, both = merge.merge(base, {path: b"1"}, {})          # (it has none: this one, which its own file outranks)
+            self.assertEqual((merged[path], theirs, both), (b"1", [], []))
+        self.assertEqual(merge.merge({path: b"1"}, {}, {path: b"1"})[0][path], b"1")    # (gone here: it comes back)
+
+    def test_one_name_and_another_key_on_each_side(self):
+        for name, words, change in (("control", "the network password", lambda c, x: c.password(x)),
+                                    ("recovery", "the recovery key", lambda c, x: c.recovery(x)),
+                                    ("tablet", "the controller key of tablet", lambda c, x: c.add("tablet", key(x)))):
+            with self.subTest(name):
+                self.setUp()
+                change(self.here, "of here")
+                change(self.there, "of there")
+                self.here.add("only-here")
+                self.there.remove("laptop")
+                for _ways, _salt, asked in both_ways(self.base, self.here, self.there):
+                    self.assertEqual(asked, [words])
+                for keep in ("here", "there"):
+                    want = sorted(self.names("only-here", without=("laptop", name)) + [(name, key("of " + keep))])
+                    self.is_(want, "salt of of " + keep if name == "control" else "s0", keep=keep)
+                    # who lost it does not come back with the next sync
+                    whole = merge.merge(self.base.tree(), self.here.tree(), self.there.tree(), keep=keep)[0]
+                    kept = (self.here if keep == "here" else self.there).tree()
+                    self.assertEqual([whole[p] for p in (SALT, LOGIN, SIGNS)], [kept[p] for p in (SALT, LOGIN, SIGNS)])
+                    merged = whole[LIST].decode()
+                    gone = Copy(text=merged)
+                    self.assertIs(dict((k, b) for (k, _t), b in store.list_removed(merged).items())[
+                        store.key_sum(key("of there" if keep == "here" else "of here"))], False)
+                    old, self.there = self.there, gone
+                    if name != "control":
+                        for ways, _s, _asked in both_ways(self.base, gone, self.here if keep == "there" else old):
+                            self.assertEqual([k for n, k in ways if n == name], [key("of " + keep)])
+                    self.there = old
+
+    def test_one_name_twice_and_keys_without_a_name(self):
+        """Nobody is merged away because somebody else has the same name, or none."""
+        self.base.set(store.list_ways(self.base.text) + [("laptop", key("second")), ("unnamed", key("x")), ("unnamed", key("y"))])
+        self.here, self.there = self.base.again(), self.base.again()
+        self.here.add("tablet")
+        self.there.set(store.list_ways(self.there.text) + [("unnamed", key("z"))])
+        want = sorted(self.names("tablet") + [("laptop", key("second")), ("unnamed", key("x")), ("unnamed", key("y")), ("unnamed", key("z"))])
+        self.is_(want)
+        self.here.set([(n, k) for n, k in store.list_ways(self.here.text) if k != key("x")])
+        self.is_([w for w in want if w[1] != key("x")])
+        # a third one of that name, on one side: all of them
+        self.there.set(store.list_ways(self.there.text) + [("laptop", key("third"))])
+        self.is_(sorted([w for w in want if w[1] != key("x")] + [("laptop", key("third"))]))
+
+    def test_a_side_without_the_lines(self):
+        self.there.add("tablet").before()
+        self.here.add("phone")
+        self.is_(self.names("tablet", "phone"))
+        # what is gone there is gone here too, also when it had joined again before
+        self.base.remove("laptop").add("laptop")
+        self.here, self.there = self.base.again().add("phone"), self.base.again().remove("laptop").before()
+        self.is_(self.names("phone", without=("laptop",)))
+
+    def test_an_older_list_put_back(self):
+        """Only a list that says so ends a removal, never one that does not know of it."""
+        old = self.base.again()
+        self.base.remove("laptop")
+        self.here, self.there = self.base.again(), old
+        self.is_(self.names(without=("laptop",)))
+        self.here.add("phone")
+        self.is_(self.names("phone", without=("laptop",)))
+
+    def test_the_network_password_and_the_recovery_key_stay(self):
+        for name in merge.NEVER_OUT:
+            with self.subTest(name):
+                self.setUp()
+                self.there.remove(name)
+                self.here.add("tablet")
+                self.is_(self.names("tablet"))
+                self.here.remove("tablet")
+                self.is_(self.names())
+                self.there.before()
+                self.is_(self.names())
+        # a removal of that very key noted on the other side
+        self.setUp()
+        self.there.password("new").password("newer")
+        self.here.password("new")
+        for ways, salt, both in both_ways(self.base, self.here, self.there):
+            self.assertEqual((dict(ways)["control"], salt, both), (key("newer"), "salt of newer", []))
+
+    def test_a_rekey_on_one_side(self):
+        """age encrypts for one kind of key: the two lists cannot be one."""
+        new = [("desktop", key("d", True)), ("control", key("c", True)), ("recovery", key("r", True))]
+        self.here.set(new)
+        self.here.salt = "s1"
+        self.is_(sorted(new), "s1")
+        self.there.remove("laptop")             # (it did not come along anyway)
+        self.is_(sorted(new), "s1")
+        self.there.add("tablet")
+        for _ways, _salt, asked in both_ways(self.base, self.here, self.there):
+            self.assertEqual(asked, ["the secret store's keys (hybrid on one side only, and the other side changed: "
+                                     "the controller key of tablet)"])
+        self.is_(sorted(new), "s1", keep="here")
+        self.is_(self.names("tablet", without=("laptop",)), "s0", keep="there")
+        # it was there for a moment only, and the last sync does not know it
+        self.there, self.here = self.base.again().add("tablet"), self.base.again().add("tablet").set(new)
+        self.here.salt = "s1"
+        self.is_(sorted(new), "s1")
+
+    def test_the_text_is_a_sides_own_where_nothing_was_merged(self):
+        self.there.add("tablet")
+        for a, b in ((self.here, self.there), (self.there, self.here)):
+            merged, theirs, _both = merge.merge(self.base.tree(), a.tree(), b.tree())
+            self.assertEqual(merged[LIST].decode(), self.there.text)
+            self.assertEqual(theirs, [LIST] if a is self.here else [])
+
+    def test_what_a_person_sees(self):
+        self.here.add("tablet").password("a")
+        self.there.remove("laptop").password("b")
+        rows = {r["path"]: r for r in merge.differences(self.base.tree(), self.here.tree(), self.there.tree())}
+        self.assertEqual([rows[p]["auto"] for p in (LIST, SALT)], [False, False])
+        self.assertEqual(rows[LIST]["lines"], ["- control (only on the other side)", "+ laptop (only on this controller)",
+                                               "+ tablet (only on this controller)", "+ control (only on this controller)"])
+        self.assertNotIn("age1", repr(rows))
+        self.setUp()
+        self.here.add("tablet")
+        self.there.password("b")
+        self.assertTrue(all(r["auto"] for r in merge.differences(self.base.tree(), self.here.tree(), self.there.tree())))
+
+
+class TestReaders(unittest.TestCase):
+    """Who else reads the list gets past the lines for removed keys."""
+
+    def test_the_lines(self):
+        c = Copy("desktop", "recovery", "control").add("laptop").remove("laptop").add("phone").remove("phone").add("phone")
+        lines = [x for x in c.text.splitlines() if x.startswith("# removed: ")]
+        self.assertEqual((len(lines), sum(x.endswith(" back") for x in lines)), (2, 1))
+        self.assertNotIn(key("laptop"), c.text)
+        self.assertEqual([n for n, _k in store.list_ways(c.text)], ["desktop", "recovery", "control", "phone"])
+        self.assertEqual(store.list_id(c.text), SID)
+        self.assertEqual(store.recovery_public(c.text), key("recovery"))
+        backup._check_recipients(c.text.encode())
+        # a release before reads each name from the comment right above its key
+        rows = c.text.splitlines()
+        self.assertEqual([rows[i - 1].split("(")[0].strip("# ") for i, x in enumerate(rows) if x.startswith("age1")],
+                         ["desktop", "recovery", "control", "phone"])
+
+    def test_a_damaged_line_removes_nobody(self):
+        c = Copy("desktop", "recovery", "control", "laptop")
+        c.text = c.text.replace("# desktop", "# removed: laptop\n# removed: %s\n# desktop" % store.key_sum(key("laptop")), 1)
+        self.assertEqual(store.list_removed(c.text), {})
+        self.assertEqual([n for n, _k in store.list_ways(c.text)], ["desktop", "recovery", "control", "laptop"])
+
+
+if __name__ == "__main__":
+    unittest.main()

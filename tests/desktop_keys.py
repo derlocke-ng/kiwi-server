@@ -1,0 +1,39 @@
+"""A desktop's signing key and its signed requests, for the tests (clientagent.request_text), and the control node's answers:
+openssl as its agent runs it."""
+import base64
+import functools
+import subprocess
+import tempfile
+
+from kiwiserver import clientagent
+
+
+def openssl(*args, data=b""):
+    return subprocess.run(["openssl"] + list(args), input=data, capture_output=True, check=True).stdout
+
+
+@functools.lru_cache(maxsize=None)
+def pair(which="one"):
+    """(the private key as its agent keeps it, its public half as the control node does): another one for each `which`."""
+    pem = openssl("ecparam", "-name", "prime256v1", "-genkey", "-noout")
+    return pem.decode(), base64.b64encode(openssl("ec", "-pubout", "-outform", "DER", data=pem)).decode()
+
+
+def headers(pem_path, what, name, when, answers, body=None):
+    """The headers of a request signed with the key in this file; `answers`: the public key it checks the answer with."""
+    held = clientagent.held_sum(answers)
+    sign = base64.b64encode(openssl("dgst", "-sha256", "-sign", pem_path, data=clientagent.request_text(what, name, when, held, body).encode()))
+    return {"X-Kiwi-Client": name, "X-Kiwi-Time": str(when), "X-Kiwi-Answers": held, "X-Kiwi-Sign": sign.decode()}
+
+
+def by_control(text, which="control"):
+    """What the control node signs an answer with (answers.py): `text` with the pair whose public half is pair(which)[1]."""
+    with tempfile.NamedTemporaryFile("w", suffix=".pem") as f:
+        f.write(pair(which)[0])
+        f.flush()
+        return base64.b64encode(openssl("dgst", "-sha256", "-sign", f.name, data=text.encode())).decode()
+
+
+def answer(what, name, body, which="control"):
+    """The signature that comes with a desktop's `what` ("profile", "agent")."""
+    return by_control(clientagent.answer_text(what, name, body), which)

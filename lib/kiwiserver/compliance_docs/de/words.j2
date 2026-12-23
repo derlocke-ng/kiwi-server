@@ -10,12 +10,15 @@
 {% set UPDATES = {"ucore": "rpm-ostree legt das neue Image bereit; es startet mit dem nächsten Neustart im Wartungsfenster",
                   "coreos": "Zincati holt Updates und legt sie bereit; Neustart nur im Wartungsfenster",
                   "debian": "unattended-upgrades", "armbian": "unattended-upgrades",
-                  "coreos-ram": "ein neues Image mit neuen Installationsmedien; jeder Start beginnt mit dem Image"} %}
+                  "coreos-ram": "der Control Node erstellt das neue Image und startet die Maschine im Wartungsfenster damit neu"} %}
 {% set DAYS = {"Mon": "Mo", "Tue": "Di", "Wed": "Mi", "Thu": "Do", "Fri": "Fr", "Sat": "Sa", "Sun": "So"} %}
 {% set DATA = {
   "accounts": {"name": "Konten (Kanidm)", "purpose": "ein Login für die Dienste des Netzwerks",
                "who": "Personen mit einem Konto im Netzwerk; Personen, die eines beantragen",
                "data": "Name, Benutzername, E-Mail-Adresse, Passwort-Hash, Passkeys und Schlüssel für den zweiten Faktor, Gruppenmitgliedschaften, Anträge auf ein Konto und Einladungscodes"},
+  "accounts-public": {"name": "Öffentliche Konten (Kanidm)", "purpose": "Konten für Personen von außen, getrennt von denen des Netzwerks",
+                      "who": "Personen, die sich aus dem Internet anmelden; Personen, die ein Konto beantragen",
+                      "data": "Name, Benutzername, Passwort-Hash, Passkeys und Schlüssel für den zweiten Faktor, Anträge auf ein Konto und Einladungscodes"},
   "cloud": {"name": "Dateien (Nextcloud)", "purpose": "Dateien, Kontakte und Kalender ablegen und teilen",
             "who": "Die Benutzer; Personen, die in den Dateien genannt sind oder sie teilen",
             "data": "Dateien und ihre Versionen, Kontakte, Kalender, Freigaben, die Aktivitätsliste; Chats und Anrufe, wenn Talk an ist; Anmeldungen"},

@@ -14,7 +14,6 @@ docker directory, service user, VPN address …) and each enabled module's
 
     node-cloud:
       vpn_ip: 10.8.0.25
-      vpn-client: { wireguard_config: secrets/sh3.conf }
       cloud:      { nc_hostname: cloud.sh3.kiwi }
 
 The rendered script is self-contained: generated settings as KS_* variables,
@@ -79,7 +78,7 @@ def resolve_settings(role, host, modset=None):
     try:
         out = _resolver.resolve_settings(role, host, modset)
     except KiwiError as e:
-        if re.search(r"vpn-client\.wireguard_config: file not found", str(e)):      # (its master issues it: the first set-up)
+        if re.search(r"(vpn-client\.wireguard_config|mesh\.config_a): file not found", str(e)):      # (its master issues it: the first set-up)
             raise util.NamedError(util.NOT_INSTALLED, str(e), "%s is not installed yet" % host.name)
         raise
     privacy.fill(host)
@@ -271,6 +270,8 @@ def mount_lines(mounts, ways=None):
     name (datadisk.erase)."""
     from . import luks
     ways = ways or {}
+    if not mounts:
+        return no_mount_lines()
     out = ["# ---- data disks (fleet.yaml mounts) --------------------------------------",
            "ks_mounts() {",
            "    local dev at fmt enc way real state fs name kf mk made half src uuid opts piece etc=${KS_ETC:-/etc} sbin=${KS_SBIN:-/usr/local/sbin}",
@@ -458,21 +459,25 @@ def _opener_lines():
 
 def no_mount_lines():
     """The role script's part for a machine without data disks: what an earlier role put there for them goes (its
-    lines in fstab and crypttab, the table, the unit). The key files stay: a disk taken out of the fleet file by
-    mistake opens again with its line back."""
-    return ["# ---- data disks: none (what an earlier role set up for them goes) ----------",
+    lines in fstab and crypttab, the table, the unit), each looked for by itself: a stop between two of them leaves
+    the rest for the next apply. The key files stay: a disk taken out of the fleet file by mistake opens again with its
+    line back."""
+    return ["# ---- data disks (fleet.yaml mounts): none, and none left from before -----",
             "ks_mounts() {"] + PLACE_LINES + [
-            "    local f etc=${KS_ETC:-/etc} unit=${KS_SYSTEMD_DIR:-/etc/systemd/system}/kiwi-data-disks.service",
-            "    [[ -e $etc/kiwi-server/disks/table || -e $unit ]] || return 0",
-            "    while read -r _ _ f _; do [[ -z $f ]] || ks_place -i \"$f\"; done < <(cat $etc/kiwi-server/disks/table 2>/dev/null || true)",
-            "    for f in $etc/fstab $etc/crypttab; do",
-            "        grep -qs '^# kiwi-server mounts: begin' \"$f\" || continue",
-            "        sed '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/d' \"$f\" > \"$f.kiwi-new\" && chmod --reference=\"$f\" \"$f.kiwi-new\" \\",
-            "            && sync \"$f.kiwi-new\" && mv -f \"$f.kiwi-new\" \"$f\"",
+            "    local f etc=${KS_ETC:-/etc} unit=${KS_SYSTEMD_DIR:-/etc/systemd/system}/kiwi-data-disks.service left=",
+            "    for f in crypttab fstab; do",
+            "        grep -q '^# kiwi-server mounts: begin' $etc/$f 2>/dev/null || continue",
+            "        cp -p $etc/$f $etc/$f.kiwi-new",
+            "        sed '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/d' $etc/$f > $etc/$f.kiwi-new",
+            "        sync $etc/$f.kiwi-new 2>/dev/null",
+            "        mv -f $etc/$f.kiwi-new $etc/$f; left=1",
             "    done",
-            "    systemctl disable -q kiwi-data-disks.service 2>/dev/null || true",
-            "    rm -f $etc/kiwi-server/disks/table \"$unit\" ${KS_SBIN:-/usr/local/sbin}/kiwi-data-disks /run/kiwi-server/data-disks",
-            "    systemctl daemon-reload",
+            "    if [[ -e $etc/kiwi-server/disks/table || -e $unit ]]; then",
+            "        while read -r _ _ f _; do [[ -z $f ]] || ks_place -i \"$f\"; done < <(cat $etc/kiwi-server/disks/table 2>/dev/null || true)",
+            "        systemctl disable -q kiwi-data-disks.service 2>/dev/null || true",
+            "        rm -f \"$unit\" ${KS_SBIN:-/usr/local/sbin}/kiwi-data-disks /run/kiwi-server/data-disks $etc/kiwi-server/disks/table; left=1",
+            "    fi",
+            "    [[ -z $left ]] || systemctl daemon-reload",
             "}", ""]
 
 
@@ -1121,7 +1126,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
         lines += mount_lines(mounts, ways)
         data += ["disk " + row for row in mount_rows(mounts, ways)]
     else:
-        lines += no_mount_lines()
+        lines += mount_lines([])        # the last one that left the fleet file leaves the machine's files too
     from . import rings as ringsmod
     tangs = ringsmod.role_lines(host) if bundle is not None else []
     lines += tangs

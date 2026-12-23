@@ -61,7 +61,7 @@ _kiwi_server() {
     local cur prev cmds
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    cmds="init add names backups sshca preview plan check link federate validate list show render build script ca openwrt apply next adopt take-in serve accounts signup control ram-watch watch status runbook gone remove connect logins ssh-config device enroll desktop client qr secrets mtu vps backup restore prune recovery compliance access onion rotate nbde unlock wake netboot power firmware move renumber warm-standby standby masters parts switchover switch container service history ai ring disks roles modules sources targets toolchain doctor version help update machine data network app disk"
+    cmds="init add names backups sshca preview plan check link federate validate list show render build script ca openwrt apply next adopt take-in serve accounts signup control ram-watch watch status runbook gone remove connect logins ssh-config ssh device enroll desktop client qr secrets mtu vps backup restore prune recovery compliance access onion rotate nbde unlock wake netboot power firmware move renumber warm-standby standby masters parts switchover switch container service history ai ring disks roles modules sources targets toolchain doctor version help update machine data network app disk"
 
     [[ -n ${_KIWI_SERVER_TABLE+x} ]] ||
         _KIWI_SERVER_TABLE=$(KIWI_COMPLETING=1 timeout 2 kiwi-server completion 2>/dev/null)
@@ -130,7 +130,7 @@ _kiwi_server() {
     [[ -z ${said-} ]] || verb="$verb said"       # (its action is said already: only the network and the machine)
     case "$verb" in
         "")  mapfile -t COMPREPLY < <(compgen -W "$cmds" -- "$cur") ;;
-        validate|list|show|preview|plan|check|link|federate|render|build|script|ca|openwrt|backup|backups|prune|nbde|unlock|wake|netboot|move|renumber|warm-standby|standby|masters|parts|switchover|switch|apply|adopt|take-in|status|enroll|ram-watch|watch|remove|logins|ssh-config|disks|next|container|service|history|power|"power said"|firmware|device|secrets|vps|ai|control|desktop|client)
+        validate|list|show|preview|plan|check|link|federate|render|build|script|ca|openwrt|backup|backups|prune|nbde|unlock|wake|netboot|move|renumber|warm-standby|standby|masters|parts|switchover|switch|apply|adopt|take-in|status|enroll|ram-watch|watch|remove|logins|ssh-config|ssh|disks|next|container|service|history|power|"power said"|firmware|device|secrets|vps|ai|control|desktop|client)
             net=$(_kiwi_server_net "$fleet")
             if [[ -z $fleet ]]; then        # a fleet file, or a machine of the default network (not for a path)
                 mapfile -t COMPREPLY < <(compgen -f -X '!*.y*ml' -- "$cur"

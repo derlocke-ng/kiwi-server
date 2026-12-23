@@ -39,6 +39,7 @@ PRESETS = {         # what a machine on site does, in the words the wizard shows
 GATEWAYS = ("gateway", "cloud-gateway")
 FILES_PRESETS = ("cloud", "cloud-gateway")    # the first of these gets the Accounts app (with_accounts)      # the presets that lead a home into the VPN: they need a master
 # apps that keep nobody's files: a machine with another one is what the first run backs up
+VPN_APPS = ("mesh", "vpn-client")          # a node's way onto the VPN: one of them, the mesh app in every preset
 PLUMBING = ("vpn-client", "vpn-server", "dns", "dhcp-relay", "reverse-proxy", "gateway", "mesh", "vip", "cache", "netboot",
             "tang", "tor", "turn", "onion", "control", "fail2ban", "authenticator", "portainer", "backup", "backup-server")
 NEED_MASTER = ("gateway", "mesh", "turn", "onion", "tor", "btcpay", "downloader", "hub", "xmpp")      # apps that go through the VPN
@@ -158,12 +159,12 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
     # with a person's computer, and the file no longer read)
     if serves:
         modules = [m for m in (preset_modules(preset) if modules is None else modules) if m != "tang"
-                   and not (modules is None and alone(data) and m == "vpn-client")] + ["tang"]
+                   and not (modules is None and alone(data) and m in VPN_APPS)] + ["tang"]
         more.insert(0, '      tang: { rings: { house: "%s" } }' % AT_HOME["house"])       # (under its `node:`)
     if modules is not None:
         modules = [str(m) for m in modules if m]
-        if not alone(data) and "vpn-client" not in modules:
-            modules = ["vpn-client"] + modules
+        if not alone(data) and not set(VPN_APPS) & set(modules):
+            modules = ["mesh"] + modules
         if "backup" in modules:
             # where its backups go: to the network's backup server (one with an offsite copy first), or to its own. Without,
             # the machine got its VPN place and then failed: "node.backup.servers is required" (the first-use walk)
@@ -391,14 +392,13 @@ def alone(data):
 
 def onto_the_vpn(path):
     """A network without a master gets one: each machine on site that is off the VPN (`vpn: false`)
-    goes back on it. Its VPN client comes back (`enroll` fetches its config once the master runs)
+    goes back on it. The mesh app comes back (`enroll` fetches its config once the master runs)
     and leads its own module list when it has one. Changed in the text, so comments stay; where
     the text is laid out otherwise, the file is written from its data. The machines that changed."""
     import yaml
     from . import fleettext
     text = util.read_text(path)
     data = yaml.safe_load(text) or {}
-    domain = (data.get("defaults") or {}).get("domain") or "home"
     edits, changed = [], []
     hosts = data.get("hosts") or {}
     masters = [n for n, h in hosts.items() if (h or {}).get("role") == "master"]
@@ -425,17 +425,21 @@ def onto_the_vpn(path):
             else:
                 util.warn("%s's VPN provider (%s) is not used any more: the network leaves through its master's exit; "
                           "its WireGuard key may go back to the VPN provider" % (name, own["vpn_provider"]))
-        edits += [(["hosts", name, "node", "vpn"], True),
-                  (["hosts", name, "node", "vpn-client"], {"wireguard_config": "secrets/%s.%s.conf" % (name, domain)})]
-        if isinstance(node.get("modules"), list) and "vpn-client" not in node["modules"]:
-            edits.append((["hosts", name, "node", "modules"], ["vpn-client"] + list(node["modules"])))
+        edits.append((["hosts", name, "node", "vpn"], True))
+        if "vpn-client" in node:            # (left in, the machine would have that client in place of the mesh app)
+            edits.append((["hosts", name, "node", "vpn-client"], None))
+        if isinstance(node.get("modules"), list) and "mesh" not in node["modules"]:
+            edits.append((["hosts", name, "node", "modules"], ["mesh"] + [m for m in node["modules"] if m != "vpn-client"]))
     for keys, value in edits:
         d = data
         for k in keys[:-1]:
             d = d[k]
-        d[keys[-1]] = value
+        if value is None:
+            del d[keys[-1]]
+        else:
+            d[keys[-1]] = value
         if text is not None:
-            text = fleettext.put(text, keys, value)
+            text = fleettext.drop(text, keys) if value is None else fleettext.put(text, keys, value)
     if changed:
         util.write_text(path, text if text is not None else
                         yaml.safe_dump(data, sort_keys=False, default_flow_style=False), 0o600)
@@ -470,13 +474,11 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
     elif role == "node" and off:
         lines += ["    node:", "      preset: %s" % (preset or "minimal"), "      vpn: false"]
         if modules is not None:
-            lines.append("      modules: [%s]" % ", ".join(m for m in modules if m != "vpn-client"))
+            lines.append("      modules: [%s]" % ", ".join(m for m in modules if m not in VPN_APPS))
         if network:         # the caller writes its own
             lines += ["    network:", "      dhcp: false", '      address: ""        # its static IP address on site, like 192.168.1.31/24']
     elif role == "node":
-        domain = (data.get("defaults") or {}).get("domain") or "home"
-        lines += ["    node:", "      preset: %s" % (preset or "minimal"),
-                  "      vpn-client: { wireguard_config: secrets/%s.%s.conf }" % (name, domain)]
+        lines += ["    node:", "      preset: %s" % (preset or "minimal")]
         if modules is not None:
             lines.append("      modules: [%s]" % ", ".join(modules))
     block = "\n".join([x for x in lines if x] + list(more)) + "\n"
@@ -722,9 +724,11 @@ def apps_of(n):
 
 
 def machine_modules(n):
-    """What a machine of the answers runs, its VPN client with it."""
+    """What a machine of the answers runs, its way onto the VPN with it: the mesh app, or the VPN client where it is named."""
     apps = apps_of(n)
-    return preset_modules(n.get("preset") or "cloud") if apps is None else ["vpn-client"] + [x for x in apps if x != "vpn-client"]
+    if apps is None:
+        return preset_modules(n.get("preset") or "cloud")
+    return ["vpn-client" if "vpn-client" in apps else "mesh"] + [x for x in apps if x not in VPN_APPS]
 
 
 def _keeps_files(n):
@@ -892,12 +896,12 @@ def with_accounts(nodes, on=True):
     out = [dict(n) for n in nodes]
     have = [i for i, n in enumerate(out) if "accounts" in machine_modules(n)]
     for i in have[1:]:
-        out[i]["apps"] = [x for x in machine_modules(out[i]) if x not in ("accounts", "vpn-client")]
+        out[i]["apps"] = [x for x in machine_modules(out[i]) if x not in ("accounts", "mesh")]
     if have or not on:
         return out
     first = next((i for i, n in enumerate(out) if apps_of(n) is None and _keeps_files(n)), None)
     if first is not None:
-        out[first]["apps"] = [x for x in machine_modules(out[first]) if x != "vpn-client"] + ["accounts"]
+        out[first]["apps"] = [x for x in machine_modules(out[first]) if x != "mesh"] + ["accounts"]
     return out
 
 
@@ -1022,7 +1026,7 @@ def check(a):
         if n.get("preset", "cloud") not in PRESETS:
             bad["nodes.%d.preset" % i] = "%s is not one of %s." % (n.get("preset"), ", ".join(PRESETS))
         elif apps_of(n) is not None:
-            known = {x["name"] for g in apps_catalogue()[0] for x in g["apps"]} | {"vpn-client"}
+            known = {x["name"] for g in apps_catalogue()[0] for x in g["apps"]} | set(VPN_APPS)
             odd = [x for x in apps_of(n) if x not in known]
             if odd:
                 bad["nodes.%d.apps" % i] = "%s is no app a machine on site can run here." % ", ".join(odd)
@@ -1145,6 +1149,17 @@ def make(answers, fleet_dir):
         ssh_key = "secrets/admin_ed25519.pub"
     else:
         ssh_key = a["admin_key"]
+    # the network's SSH CA (sshca.py), from the start: a login at a machine says with its certificate who it is
+    # (sshlogins.py), and a machine is known at a new address (trust, once the fleet file is written). The machines
+    # trust it with their first apply
+    ca = os.path.join(fleet_dir, "secrets", "ssh_ca")
+    if not os.path.isfile(ca):
+        os.makedirs(os.path.dirname(ca), mode=0o700, exist_ok=True)
+        r = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "kiwi ssh ca (%s)" % domain, "-f", ca],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            raise KiwiError("ssh-keygen: %s" % r.stderr.strip()[:200])
+        made.append(ca)
     defaults = {
         "target": "ucore", "role": "bare", "domain": domain,
         "timezone": a.get("timezone") or "UTC", "locale": a.get("locale") or "en_US.UTF-8", "keyboard": a.get("keyboard") or "us",
@@ -1203,18 +1218,16 @@ def make(answers, fleet_dir):
     master_ring = bool(a.get("master_ring")) and not alone
     for n in a.get("nodes") or []:
         name = n["name"]
-        node = {"preset": n.get("preset") or "cloud",
-                "vpn-client": {"wireguard_config": "secrets/%s.%s.conf" % (name, domain)}}
+        node = {"preset": n.get("preset") or "cloud"}
         if sorted(machine_modules(n)) != sorted(preset_modules(node["preset"])):       # other apps than its preset's
             node["modules"] = machine_modules(n)
         if alone:       # no VPN: its home address stands in, and the first machine answers for the names
-            del node["vpn-client"]
             node["vpn"] = False
             if node.get("modules"):
-                node["modules"] = [x for x in node["modules"] if x != "vpn-client"]
+                node["modules"] = [x for x in node["modules"] if x not in VPN_APPS]
             if not [x for x in hosts.values() if "dns" in x["node"].get("modules", [])]:
                 node["modules"] = ["dns"] + [x for x in node.get("modules") or preset_modules(node["preset"])
-                                             if x not in ("vpn-client", "dns")]
+                                             if x not in VPN_APPS + ("dns",)]
         h = {"role": "node", "target": n.get("target") or "ucore", "disk": n.get("disk") or "auto", "node": node}
         if n.get("address"):
             address = str(n["address"]) if "/" in str(n["address"]) else "%s/%d" % (n["address"], prefix)
@@ -1227,7 +1240,7 @@ def make(answers, fleet_dir):
                 h["target"] = "coreos"
                 del h["disk"]
                 node["modules"] = (node.get("modules") or [x for x in preset_modules(node["preset"])
-                                                          if not (alone and x == "vpn-client")]) + ["control"]
+                                                          if not (alone and x in VPN_APPS)]) + ["control"]
                 if a.get("lan_gateway"):
                     h["network"]["dns"] = [a["lan_gateway"]]
             # encrypted, as every machine (docs/design/encryption.md): the first machine with a fixed
@@ -1236,7 +1249,7 @@ def make(answers, fleet_dir):
             if ring_host is None:
                 ring_host = name
                 node["modules"] = (node.get("modules") or [x for x in preset_modules(node["preset"])
-                                                           if not (alone and x == "vpn-client")]) + ["tang"]
+                                                           if not (alone and x in VPN_APPS)]) + ["tang"]
                 node["tang"] = {"rings": {"home": AT_HOME["home"]}}
                 served["home"] = name
                 if master_ring:     # the master's ring `away` opens it, answering the home's address only
@@ -1246,7 +1259,7 @@ def make(answers, fleet_dir):
                 if "house" not in served:       # the second machine runs one too: it unlocks the first
                     served["house"] = name
                     node["modules"] = (node.get("modules") or [x for x in preset_modules(node["preset"])
-                                                               if not (alone and x == "vpn-client")]) + ["tang"]
+                                                               if not (alone and x in VPN_APPS)]) + ["tang"]
                     node["tang"] = {"rings": {"house": AT_HOME["house"]}}
                     if not hosts[ring_host].get("unlock", {}).get("rings"):
                         hosts[ring_host]["unlock"] = dict(hosts[ring_host].get("unlock") or {}, rings=["house"])
@@ -1284,6 +1297,14 @@ def write(path, data):
             "# kiwi-server list says what each machine needs next. Docs: README.md, docs/modules.md\n")
     import yaml
     util.write_text(path, head + yaml.safe_dump(data, sort_keys=False, default_flow_style=False), 0o600)
+
+
+def trust(path):
+    """The line that lets ssh believe the new network's SSH CA, into its known_hosts (sshca.trust, as a rotation and
+    an apply write it). After `write`: the line names the machines of the fleet file at `path`."""
+    from . import sshca
+    fleet = config.Fleet.load(path)
+    sshca.trust(fleet, fleet.resolve_path("secrets/known_hosts"))
 
 
 def next_steps(fleet_path):

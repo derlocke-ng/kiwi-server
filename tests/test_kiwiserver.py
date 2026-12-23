@@ -29028,6 +29028,35 @@ class TestRecovery(Base):
         self.assertEqual(unlock.control_rings(config.Fleet.load(with_control("house, home")[0].path).hosts["papaya"]),
                          ["house", "home"])
 
+    def test_a_master_behind_an_ip_address_is_named_while_someone_would_lose_it(self):
+        def said(at, second=False, away=False):
+            f = self.network()
+            data = yaml.safe_load(util.read_text(f.path))
+            sorbet = data["hosts"]["sorbet"]
+            sorbet["master"]["vpn-server"]["wg_host"] = at
+            if second:
+                data["hosts"]["peach"] = json.loads(json.dumps(sorbet))
+            if away:
+                data["hosts"]["quince"]["network"] = dict(data["hosts"]["quince"].get("network") or {}, site="office")
+            write(f.path, yaml.safe_dump(data))
+            fleet = config.Fleet.load(f.path)
+            self.assertEqual(len(fleet.masters()), 2 if second else 1)
+            got = recovery.endpoint_check(fleet, self.roles, fleet.hosts["sorbet"])
+            return got[0] if got else None
+        alone = said("203.0.113.7")                                             # one master: everything hangs on it
+        self.assertEqual((alone["ok"], alone["title"], alone["line"]),
+                         (False, "Public endpoint of sorbet", "An IP address: nobody finds it at another one"))
+        self.assertIn("Point a DNS name at it", alone["fix"])
+        self.assertEqual(alone["do"], [{"label": "VPN server settings", "do": "/hosts/sorbet?tab=settings&section=mod:vpn-server"}])
+        self.assertIsNone(said("203.0.113.7", second=True))                     # two, and every machine at one place
+        self.assertIs(said("203.0.113.7", second=True, away=True)["ok"], False)
+        self.assertIs(said("2001:db8::7")["ok"], False)
+        self.assertIs(said("vpn.example.org")["ok"], True)                      # a name moves with it
+        self.assertIsNone(said(""))
+        # the first run says it where the address is asked for, on every surface (the question's own help)
+        asked = {q["id"]: q for step in setupmod.questions(setupmod.detect(probe=False)) for q in step["questions"]}
+        self.assertIn("by a name they also find it at another IP address", asked["master_address"]["help"])
+
     def test_the_master_its_vpn_state_its_reinstall_and_a_master_in_memory(self):
         f = self.network()
         _r, checks = self.report(f)

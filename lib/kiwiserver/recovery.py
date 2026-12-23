@@ -685,6 +685,29 @@ def power_cut_checks(fleet, hosts, fleet_arg, new=()):
                    "machines that run a Tang server off.")]
 
 
+def endpoint_check(fleet, roles, master):
+    """What the network's machines and devices call the master on the Internet (vpn-server.wg_host): behind an IP address
+    nobody finds it at another one. Said while the network hangs on this master alone, or a machine stands somewhere else
+    than the others: that one is reached through the VPN only. Nothing with a second master and every machine at one place."""
+    from . import ddns
+    at = str(((master.role_settings_raw or {}).get("vpn-server") or {}).get("wg_host") or "").strip()
+    if not at or master.name not in [m.name for m in fleet.masters()]:      # (a standby has its master's)
+        return []
+    n, title = master.name, "Public endpoint of %s" % master.name
+    if ddns.is_name(at):
+        return [_check("master-endpoint:" + n, True, (title, "A name: it can move to another IP address"),
+                       "%s is reached by the name %s: pointed at another IP address, everyone finds it there." % (n, at))]
+    machines = [h for h in fleet.hosts.values() if not _is_master(h, roles)]
+    places = {_place(h, roles) for h in machines}
+    if len(fleet.masters()) > 1 and len(places) < 2:
+        return []
+    return [_check("master-endpoint:" + n, False, (title, "An IP address: nobody finds it at another one"),
+                   "The network connects to %s at the IP address %s. When it gets another one, no machine and no device finds it, and "
+                   "one at another site cannot be reached to tell it." % (n, at),
+                   "Point a DNS name at it, set that as its public endpoint and apply every machine while it still answers.",
+                   (("VPN server settings", _settings(n, "mod:vpn-server")),))]
+
+
 def master_checks(fleet, roles, hosts, applied, fleet_arg, new=()):
     out = []
     control = any("control" in h.modules for h in hosts.values())
@@ -701,6 +724,7 @@ def master_checks(fleet, roles, hosts, applied, fleet_arg, new=()):
                                   "The network has no copy of the VPN state of %s. Set up again, it would not know your "
                                   "devices: each would need its WireGuard config again." % n,
                                   "Apply it once: it keeps a copy.", (("Apply", "apply:" + n),)))
+        out += endpoint_check(fleet, roles, h)
         if h.target == "coreos-ram":
             timer = os.path.isfile(os.path.join(backupmod._user_units(), ram_t._unit(fleet.path) + ".timer"))
             if control or timer:

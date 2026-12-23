@@ -7619,7 +7619,8 @@ def make_app(control: Control):
                                     dns_domains=split_domains(), through=through)
             if what == "tunnel-choice":            # may its person change its tunnel (a controller's own phone)
                 control.set_tunnel_choice(name, on == "on", u)
-                return RedirectResponse("/devices", status_code=303)
+                return went(request, "/devices", "%s: %s" % (name, "its person may change its tunnel now." if on == "on"
+                                                              else "only an admin changes its tunnel now."))
             if what == "group":                 # into another VPN group (its page's Move): an address there, the same key
                 config = control.set_device_group(name, group.strip(), u)
                 try:

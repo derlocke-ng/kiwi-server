@@ -362,6 +362,7 @@ if [ "${1:-}" = leave ]; then
     # this computer leaves the network: everything the agent put on it goes, the agent last
     [ "$(id -u)" = 0 ] || { echo "as root: sudo $0 leave" >&2; exit 2; }
     systemctl disable --now -q kiwi-client-agent.timer 2>/dev/null; systemctl disable --now -q kiwi-client-watch.service 2>/dev/null
+    nft delete table ip kiwi_client_near 2>/dev/null
     dev=$(luks); slot=$(cat "$st/unlock.slot" 2>/dev/null)
     if [ -n "$slot" ] && [ -n "$dev" ]; then clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1 && echo "the disk no longer unlocks by the network's Tang servers (its LUKS password does, as before)"; fi
     con=$(cat "$st/vpn.name" 2>/dev/null)     # the one it made, not one of the same name made by hand
@@ -1317,7 +1318,7 @@ near_off() {    # none any more: another LAN, one that counts as checked no more
             [ "${NG[$v]:-}" != direct ] || { NEAR_LEFT[$v]=$ifc; NEAR_LEFT_N=10; }
         done < "$wst/near.on"
         rm -f "${wst:?}/near.on"
-        nft delete table ip kiwi_client_near 2>/dev/null
+        NG=(); near_names
         say "reaches the nodes through its master"
     fi
     NN=() NP=() NK=() NX=() NL=() NG=() NT=() NW=() NR=() NQ=(); NEAR_REC= NEAR_IF=; rm -f "${wst:?}/near.took"
@@ -1331,16 +1332,17 @@ near_tell() {   # a node answers where it heard this computer last: one ping thr
     NEAR_LEFT_N=$((NEAR_LEFT_N - 1)); [ "$NEAR_LEFT_N" -gt 0 ] || NEAR_LEFT=()
 }
 near_names() {  # a second master gives a node's name an address of its own range (NX), which only that master knows: it means the
-    # node's VPN address while the node is reached directly
+    # node's VPN address while the node is reached directly. The chains stay once they were made, with a rule that needs connection
+    # tracking: without both the kernel translates an open connection no more either, and it breaks (lab, 24 Dec 2026)
     local v r=
     for v in "${!NG[@]}"; do [ "${NG[$v]}" != direct ] || [ "${NX[$v]}" = - ] || r="$r ip daddr ${NX[$v]} dnat to $v;"; done
-    if [ -z "$r" ]; then nft delete table ip kiwi_client_near 2>/dev/null; return 0; fi
+    [ -n "$r" ] || nft list table ip kiwi_client_near >/dev/null 2>&1 || return 0
     nft -f - 2>/dev/null <<N
 table ip kiwi_client_near
 delete table ip kiwi_client_near
 table ip kiwi_client_near {
-    chain out { type nat hook output priority -110; policy accept;$r }
-    chain pre { type nat hook prerouting priority -110; policy accept;$r }
+    chain out { type nat hook output priority -110; policy accept;$r ct state new accept; }
+    chain pre { type nat hook prerouting priority -110; policy accept;$r ct state new accept; }
 }
 N
 }

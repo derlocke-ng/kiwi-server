@@ -244,7 +244,8 @@ connection goes on.
   that goes, and is told the nodes with the answer. The PC keeps the last ones: at a site it knows they are tried at
   once.
 - **The second master's range.** Names asked at the second master have addresses in it (10.9.0.5). While `lime` is
-  direct, the PC translates a new connection to 10.9.0.5 to 10.8.0.5, so that it goes over the LAN too.
+  direct, the PC translates a new connection to 10.9.0.5 to 10.8.0.5, so that it goes over the LAN too. It keeps the
+  translation of an open one when it leaves; one opened elsewhere stays with the second master.
 - **The kill switch** needs no change: on a trusted gateway's LAN it lets the PC reach that LAN, and the VPN subnet out
   through the masters' connections. It takes any peer's handshake as a sign that a connection works, a node's too. A
   silent master is found by the agent, whose echo goes to the master's own address, which no node's peer carries.
@@ -309,6 +310,7 @@ the nodes' agents (they ask every 5 seconds, not every minute), systemd-networkd
 |---|---|
 | The PC comes home, a connection to `lime` open | direct 8 to 24 s after the cable (DHCP, the check of the LAN and the nodes' next report among them); the same address and connection, longest silence 3.7 s |
 | It leaves, the connection open | through a master after 1.2 s, in both directions; the same connection, 3.7 s |
+| It comes home and leaves with connections open to `lime` in the second master's range, opened elsewhere and at home | the same connections, at most 3.7 s |
 | `lime` answers nothing on the LAN any more, then again | through the master after 6.6 s, direct again 4.7 s after it answers; `kumquat` stays direct |
 | The gateway goes off, and with it the way to the Internet | the PC drops its peers after 7 to 14 s; direct again 22 to 63 s after it is back |
 | A master goes off | the direct connections go on, 0.1 s of silence; the agent asks the other master within 7 s |
@@ -323,7 +325,8 @@ the nodes' agents (they ask every 5 seconds, not every minute), systemd-networkd
 A cable moved to another LAN within a few seconds is no new activation to NetworkManager: the peers stayed until the check
 there failed, which takes seconds when nobody answers. A lost link takes them away at once now. A report within ten seconds
 of the last one was dropped by the control node, so that a PC heard of the nodes a minute late now and then; one from
-another LAN counts at once.
+another LAN counts at once. The table of the translation went when the PC left home, and a connection it had translated
+broke: its chains stay now, with a rule that needs connection tracking.
 
 The first version of the check asked a neighbour at its normal address. Once both sides had given the
 direct connection up, each answered through a master, and it never came back. The second had no IPv4

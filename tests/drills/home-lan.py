@@ -14,6 +14,8 @@ It changes the machine it runs on: a throwaway VM only, reached at an address th
     tests/drills/home-lan.py root@ADDRESS [CASE ...]        NETNS_SSH as in one-address-netns.py
     KILLSWITCH=FOLDER    a checkout of kiwi-killswitch: also the cases with it, full and network
 
+modules/mesh has to be the mesh app 0.7.0 or later: an older one takes no PC as a peer.
+
 The VM (Fedora) has python3 with fastapi, uvicorn, python-multipart, jinja2, PyYAML and cryptography, NetworkManager,
 wireguard-tools, iptables-nft, nftables, dnsmasq, dig, openssl, conntrack."""
 import hashlib
@@ -286,6 +288,28 @@ def case_leave(d):
     under(until(lambda: d.address[PC] not in d.piece("lime"), 90), 90, "the control node names the PC to lime no more after, s")
     under(until(lambda: d.address[PC] not in d.peers("lime"), 20), 20, "and lime has no peer for it after, s")
     same(sh("test -s /run/kiwi-client-watch/near.on && echo there", check=False), "", "the PC's peers")
+
+
+def case_range(d):
+    print("== connections to the second master's address of a node, home and away")
+    other = d.address["lime"].replace("10.8.", "10.9.", 1)
+    d.cable("office")
+    master(d, "lime", 40, "at the office: lime through a master after, s")
+    until(lambda: d.rtt(other), 20)
+    p, q = d.reads(d.address["lime"], 70), d.reads(other, 70)
+    time.sleep(3)
+    d.cable("home", wait=False)
+    direct(d, "lime", 50, "home: lime directly after, s")
+    under(until(lambda: (d.rtt(other) or 99) < 10, 5), 5, "and at the second master's address, s")
+    r = d.reads(other, 50)              # (one opened at home)
+    time.sleep(12)
+    d.cable("office", wait=False)
+    under(until(lambda: d.from_node("lime") == "master", 40), 40, "gone: lime reaches the PC through a master after, s")
+    until(lambda: d.rtt(other), 20)
+    same(d.rtt(other) > 10, True, "at the second master's address through that master")
+    d.ends(p, 12, "opened away, at its VPN address")
+    d.ends(q, 12, "opened away, at the second master's address")
+    d.ends(r, 12, "opened at home, at the second master's address")
 
 
 def case_silent(d):

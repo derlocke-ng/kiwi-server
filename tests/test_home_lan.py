@@ -188,7 +188,10 @@ class TestDirect(Watched):
         # stopped: its peers go (ExecStopPost)
         self.run_agent("forget")
         self.assertEqual(self.peers(), {})
-        self.assertIn("nft delete table ip kiwi_client_near", self.read("nft"))
+        # the translation has no rule any more; its chains stay, for the connections that are open
+        last = self.read("nft-in").rsplit("delete table", 1)[1]
+        self.assertIn("hook output priority -110; policy accept; ct state new accept; }", last)
+        self.assertNotIn("dnat", last)
 
     def test_nothing_is_done_on_any_other_lan(self):
         cases = {"another router": lambda: self.w("neigh", "10.79.0.30 dev enp1s0 lladdr 52:54:00:00:00:99 REACHABLE\n"),

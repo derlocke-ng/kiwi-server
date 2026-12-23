@@ -470,7 +470,7 @@ class TestMasters(Base):
         """It starts with the first one's settings, the key at the VPN provider too (backlog 204 c). Said before it is put in use and
         by validate after it, until it has another one; nothing is refused, and OpenVPN has a login, no key."""
         f = self.network()
-        said = "it uses the VPN provider key of crumble. Give it a key of its own"
+        said = "it uses the VPN provider key of crumble. Give it a key of its own or take its VPN client out"
         rc, out, err = self.run_cli("masters", f.path, "crumble-b", "--in-use", "--dry-run", "--porcelain")
         self.assertEqual(rc, 0, err)
         rows = ui.master_rows(json.loads(out))[0]

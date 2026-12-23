@@ -57,11 +57,11 @@ Routers connect to the VPN with `kiwi-server openwrt` or the steps in
 Devices and nodes reach the Internet through the master.
 From there they leave one of three ways:
 
-- **Riseup** (what the first-run setup suggests): they come out at a Riseup server.
+- **The master's own connection** (the first-run setup's default): they come out at the
+  master's public IP address. This is the simplest; there is nothing to sign up for.
+- **Riseup**, a second VPN behind the master: they come out at a Riseup server.
   It is free and needs no account; Riseup is run by volunteers, so it is slower than a
   paid VPN provider. See [Riseup](#riseup).
-- **The master's own connection**: they come out at the master's public IP address.
-  This is the simplest; there is nothing to sign up for.
 - **A VPN provider**: they come out at the provider's servers, and the master's own
   address stays out of what they do. Every provider gluetun runs with WireGuard
   works: Mullvad, Proton VPN, NordVPN, Surfshark, AirVPN, Windscribe, IVPN and

@@ -1513,7 +1513,8 @@ def warn_provider_key_shared(h):
     other = next((m for m in every[:every.index(h)] if key(m) == key(h)), None)
     if other is None:
         return
-    msg = "it uses the VPN provider key of %s. Give it a key of its own: a provider expects one per machine, or connections may drop" % other.name
+    msg = ("it uses the VPN provider key of %s. Give it a key of its own or take its VPN client out: with one key on two machines "
+           "connections may drop" % other.name)
     if msg not in h.warnings:
         h.warnings.append(msg)
 

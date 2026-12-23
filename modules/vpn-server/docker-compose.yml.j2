@@ -98,6 +98,31 @@ services:
         max-size: 10m
     volumes:
       - {{ docker_dir }}/{{ container_prefix }}-vpn-server:/etc/wireguard:z
+{% if federation %}
+  # what this network tells its linked networks over the link, and asks of them (fed-link.py)
+  {{ container_prefix }}-fed-link:
+    image: {{ fed_dns_image }}
+    container_name: {{ container_prefix }}-fed-link
+    network_mode: "service:{{ container_prefix }}-vpn-server"
+    command: ["python3", "/app/fed-link.py", "serve"]
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 51824), 5)\""]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    read_only: true
+    cap_drop: [ALL]
+    user: "65534:65534"
+    depends_on:
+      - {{ container_prefix }}-vpn-server
+    restart: unless-stopped
+    # an update that leaves it unwell goes back to the image it had (kiwi-stack): it keeps no data to migrate
+    labels:
+      kiwi.update.go-back: "true"
+    volumes:
+      - {{ docker_dir }}/{{ container_prefix }}-vpn-server/fed-link:/app:ro,z
+{% endif %}
 {% if translated %}
   # the link's DNS: a partner's names under the alias it has here (fed-dns.py; Pi-hole asks it)
   {{ container_prefix }}-fed-dns:

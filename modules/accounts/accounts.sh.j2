@@ -38,13 +38,13 @@ pw=$($rt exec {{ container_prefix }}-accounts kanidmd recover-account idm_admin 
 k() { $rt run --rm --log-driver none --network host -e KANIDM_URL=$url -e KANIDM_SKIP_HOSTNAME_VERIFICATION=true -e KANIDM_ACCEPT_INVALID_CERTS=true \
           -e KANIDM_NAME=idm_admin -e RUST_LOG=error ${KANIDM_PASSWORD:+-e KANIDM_PASSWORD} -v "$work:/root:z" "$tools" kanidm "$@" </dev/null; }
 # the network's admins (the group `admins`) are told to each service in its own words: kiwi_roles
-# [admin] (Forgejo's admin group, Nextcloud's group admin), immich_role admin (Immich's role). Only
-# the group's members get the claims; everyone else gets none of them, but for Immich: it changes a role only when it is
-# told one, so who is taken out of admins stayed an admin there. They are in kiwi_not_admin, whose word is "user"
+# [admin] (Forgejo's admin group, Nextcloud's group admin), immich_role admin (Immich's role). Everyone else is in
+# kiwi_not_admin, whose word is "user" in both: Nextcloud and Immich change a role only when they are told one
 # (not one word for everybody: Kanidm joins the words of all of a person's groups)
 admins_claims() {
     for g in admins kiwi_not_admin; do k group get $g 2>&1 | grep -q "name: $g" || k group create $g >/dev/null 2>&1; done
     k system oauth2 update-claim-map "$1" kiwi_roles admins admin >/dev/null 2>&1 || true
+    k system oauth2 update-claim-map "$1" kiwi_roles kiwi_not_admin user >/dev/null 2>&1 || true
     k system oauth2 update-claim-map-join "$1" kiwi_roles array >/dev/null 2>&1 || true
     k system oauth2 update-claim-map "$1" immich_role admins admin >/dev/null 2>&1 || true
     k system oauth2 update-claim-map "$1" immich_role kiwi_not_admin user >/dev/null 2>&1 || true
@@ -71,7 +71,7 @@ not_admins() {      # kiwi_not_admin: every person who is not in admins
 }
 # the rules for everyone, set again when the settings change: what a person needs to sign in,
 # how long a password is at least, and (Jabber) that LDAP takes the same password as the pages
-policy="{{ 'mfa' if second_factor else 'any' }} {{ password_min_length }} {{ 'jabber' if ldap else '' }} look2 admins3 computers1 tech1 roles1 {{ brand or 'Kiwi' }}"
+policy="{{ 'mfa' if second_factor else 'any' }} {{ password_min_length }} {{ 'jabber' if ldap else '' }} look2 admins4 computers1 tech1 roles1 {{ brand or 'Kiwi' }}"
 mark={{ docker_dir }}/{{ container_prefix }}-accounts/data/.kiwi-policy
 if [ "$policy" != "$(cat "$mark" 2>/dev/null)" ]; then
     k group account-policy enable idm_all_persons >/dev/null 2>&1 || true

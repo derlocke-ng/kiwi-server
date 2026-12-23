@@ -23,6 +23,7 @@ FILE = "offboard.json"
 KEEP = 50                       # finished ones kept, for who asks later (their audit entries stay as the log's do)
 TRIES = 3                       # a job that this node's own restart cut is started again, so often at most
 AGAIN = 2                       # a rotation whose job ended well and that still shows none since they left: so often anew
+REPORT_WAIT = 3600              # seconds the machines have after a new seed to report with their new key: then it says who did not
 WAIT = 3                        # seconds a click waits for what follows it: in the usual case all of it is done by then
 DESK_DAYS = 7                   # a desktop's disk takes its new LUKS password with its agent's next report: so long waited for
 SETTLED = ("ok", "skipped")
@@ -253,10 +254,9 @@ class Offboarding:
 
     def _kept(self):
         """The generated secrets no rotation changes (rotate.kept): (the apps with an admin password of their own, the rest)."""
-        from . import cli, config, rotate
+        from . import rotate
         with contextlib.suppress(KiwiError, OSError, ValueError, KeyError):
-            fleet = config.Fleet.load(self.c.fleet_path)
-            return rotate.kept(fleet, cli.modset(fleet))
+            return rotate.kept(*self.c.with_apps()[:2])
         return [], []
 
     def _person(self, name):
@@ -305,14 +305,20 @@ class Offboarding:
                 under is None and done is not None and done != was_done and done[0] != was_open)
 
     def _stuck(self):
-        """The service secrets that still have their value from before the seed of now (rotate.stuck), as "machine app", and the
-        machines that lack the files of one that was changed since (rotate.behind); None when the network's data cannot be
-        read just now."""
-        from . import cli, config, rotate
+        """The service secrets that still have their value from before the seed of now, as "machine app", and the machines that
+        lack the files of one that was changed since (Control.seed_left); and what no rotation reaches now: an app that is
+        switched off, a desktop's disk (rotate.left_behind). None when the network's data cannot be read just now."""
+        from . import rotate
         try:
-            fleet = config.Fleet.load(self.c.fleet_path)
-            return list(dict.fromkeys(["%s %s" % (n, s.partition(".")[0]) for n, s in rotate.stuck(fleet, cli.modset(fleet))]
-                                      + ["%s (not applied)" % n for n in rotate.behind(fleet)]))
+            return list(dict.fromkeys(self.c.seed_left() + rotate.left_behind(*self.c.with_apps())))
+        except (KiwiError, OSError, ValueError, KeyError):
+            return None
+
+    def _unreported(self):
+        """The machines that have not reported since the last new seed: one that was skipped has the values from before
+        (Control.seed_waits). None when the network's data cannot be read just now."""
+        try:
+            return self.c.seed_waits()
         except (KiwiError, OSError, ValueError, KeyError):
             return None
 
@@ -434,9 +440,12 @@ class Offboarding:
         try:
             for rec in self.under_way():
                 self._snapshot(rec["name"])
+            before = self._access_left()
             for rec in self.under_way():
                 self._access(rec, asked)
                 self._looked(rec["name"])
+            if self._access_left() != before:   # their access ended just now: the spare has that before a rotation begins
+                self.c.spare_first()            # (one that takes over in the middle of it goes on with it, and lets nobody in)
             if self._held(asked):       # (a removal may have waited for a long job: another machine took over meanwhile)
                 return started
             busy = any(s["state"] == "running" for rec in self.under_way() for s in rec["steps"])
@@ -458,6 +467,11 @@ class Offboarding:
             if s is not None and (only is None or s["state"] == only):
                 s.update(change)
                 self._write(rec)
+
+    def _access_left(self):
+        """What is still to be removed of anybody's access."""
+        return [(r["name"], s["key"]) for r in self.under_way() for s in r["steps"]
+                if s["key"].partition(":")[0] in ACCESS and s["state"] == "waiting"]
 
     def _access(self, rec, asked=False):
         """The account, the controllers and their VPN devices; each on its own, so that one that fails holds up no other.
@@ -521,12 +535,21 @@ class Offboarding:
                         s.update(state="failed", at=int(self.c.clock()), error="Cut off %d times" % TRIES)
                 elif s["state"] == "begun":
                     self._settle(rec, s)
+                elif s["state"] == "failed" and s["key"] == "seed" and s.get("pins") and s.get("waits"):   # (which ones reported since)
+                    away = self._unreported()
+                    if away is not None:
+                        s["waits"] = [n for n in s["waits"] if n in away]
+                        s["error"] = self._old_words(s["pins"], s["waits"])
             devices = self.c.devices() if any(h["key"].startswith("added:") and not h["done"] for h in rec["hand"]) else []
             for h in rec["hand"]:
                 if h["key"].startswith("added:") and not h["done"] and h["key"][6:] not in devices:
                     h.update(done=True, at=int(self.c.clock()), by="removed")
             if json.dumps(rec, sort_keys=True) != before:
                 self._write(rec)
+
+    @staticmethod
+    def _old_words(left, away):
+        return "Still the old value: %s%s" % (", ".join(left), ". No report since: %s" % ", ".join(away) if away else "")
 
     def _settle(self, rec, s):
         """A step whose job ended well. Done is what the rotations' state shows: a rotation that began after this
@@ -552,16 +575,23 @@ class Offboarding:
             return
         under, older, new = self._since(rec, s["key"])
         mine = s["state"] == "begun" and not s.get("older")     # one begun for this offboarding was under way
-        if under and kind in LONG:      # one from before (`older`) ends first, then a new one is begun
+        if under and (kind in LONG or (mine and kind == "seed")):      # one from before (`older`) ends first, then a new one is begun
             s.update(state="begun", older=older, error="")
         elif new and kind == "seed":
             # a new seed is one half: a secret that lives in an app's database keeps its value when it could not be changed there
-            left = self._stuck()
-            if left is None:
+            # (pins); and a machine that has not reported since has all of them from before (waits)
+            left, away = self._stuck(), self._unreported()
+            made = s.setdefault("made", now)
+            if left is None or away is None:
                 s.update(state="begun", older=False)
+            elif left:
+                s.update(state="failed", at=now, older=False, pins=left, waits=away, error=self._old_words(left, away))
+            elif away and now - made < REPORT_WAIT:
+                s.update(state="begun", older=False, pins=[], waits=away, error="")
+            elif away:
+                s.update(state="failed", at=now, older=False, pins=[], waits=away, error="No report since: %s" % ", ".join(away))
             else:
-                s.update(state="failed" if left else "ok", at=now, older=False, pins=left,
-                         error="Still the old value: %s" % ", ".join(left) if left else "")
+                s.update(state="ok", at=now, older=False, pins=[], waits=[], error="")
         elif new:
             s.update(state="ok", at=now, error="", older=False)
         elif mine:                      # neither under way nor finished: a person took it back (Rotate keys)
@@ -579,7 +609,8 @@ class Offboarding:
             for s in [s for s in (rec or {}).get("steps") or [] if s["state"] == "waiting" and s["key"].partition(":")[0] in JOBS]:
                 kind, _c, what = s["key"].partition(":")
                 action, goes = JOBS[kind]
-                first = [t for t in rec["steps"] if t.get("with") == s["key"] and t["state"] != "ok" and not t.get("pins")]
+                first = [t for t in rec["steps"] if t.get("with") == s["key"] and t["state"] != "ok"
+                         and not t.get("pins") and not t.get("waits")]
                 if first:               # (a new seed before the desktops' LUKS passwords, which derive from it)
                     continue
                 if kind == "luks" and s.get("made"):        # made already (Retry): waited for anew, no third password
@@ -587,13 +618,20 @@ class Offboarding:
                     self._write(rec)
                     continue
                 under, older, new = self._since(rec, s["key"]) if kind != "luks" else (False, False, False)
-                again = ""
+                again, hosts = "", s.get("hosts") or [] if goes == "hosts" else []
                 if new and kind == "seed":      # (the seed is new; what kept its value is tried again, without another seed)
-                    left = self._stuck()
-                    if left is None:
+                    left, away = self._stuck(), self._unreported()
+                    if left is None or away is None:
                         continue
-                    s["pins"], again = left, "again" if left else ""
-                if new and not again:   # rotated since they left (another one's offboarding, a person under Rotate keys): that is it
+                    if away and not left and not s.get("waits"):        # (made by somebody else: their reports are waited for)
+                        s.update(state="begun", older=False, pins=[], waits=away, made=int(self.c.clock()), error="")
+                        self._write(rec)
+                        continue
+                    s.update(pins=left, waits=away, made=int(self.c.clock()))
+                    again = "again" if left and (not away or self.c.seed_left()) else ""     # (it changes nothing of an app that is off)
+                    if away and not again:      # (Retry: they get what they lack, as any apply brings it)
+                        action, hosts = "apply", away
+                if new and not again and not hosts:     # rotated since they left (another one's offboarding, a person under Rotate keys)
                     s.update(state="ok", at=int(self.c.clock()), error="")
                     self._write(rec)
                     continue
@@ -604,7 +642,7 @@ class Offboarding:
                 try:
                     with self.c.done_for(rec["by"], rec.get("person")):
                         # (luks: the machines whose new one waited when they left: not gone on with, luks.renew)
-                        jid = self.c.start(action, s.get("hosts") or [] if goes == "hosts" else [], user=rec["by"],
+                        jid = self.c.start(action, hosts, user=rec["by"],
                                            module=what if goes == "module" else "", at=again or ",".join(s.get("anew") or []))
                 except (KiwiError, OSError, ValueError) as e:
                     s.update(state="failed", at=int(self.c.clock()), error=str(e)[:300])
@@ -651,7 +689,7 @@ class Offboarding:
                 if s is None or (what == "skip" and key == "account"):
                     raise KiwiError("this step cannot be changed now")
                 other = next((t for t in rec["steps"] if t["key"] == s.get("with")), None)
-                if what == "skip" and other is not None and other["state"] != "skipped" and not s.get("pins"):
+                if what == "skip" and other is not None and other["state"] != "skipped" and not s.get("pins") and not s.get("waits"):
                     raise KiwiError("%s: skip %s first" % (TIED, other["title"]))
                 s.update(state="waiting" if what == "retry" else "skipped", error="", tries=0, again=0, older=False)
                 for t in rec["steps"] if what == "retry" else ():       # (and what it goes with, when that was left out)

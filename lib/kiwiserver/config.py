@@ -10,6 +10,7 @@ the role (`node-cloud:`, `master:`) and is described by that role's role.yaml â€
 this module only merges those blocks; roles.py validates them.
 """
 import contextlib
+import hashlib
 import ipaddress
 import difflib
 import json
@@ -769,6 +770,33 @@ def control_on_one_words(on, others, name=""):
             "give %s the `mesh` app instead of `vpn-client`, so it is on the VPN of %s too" % (name or "it", " and ".join(others)))
 
 
+def change_pins(path, change):
+    """secrets/pins.json (`path`) changed by `change(pins)`, one writer at a time: a rotation's job, a command, a form that is
+    saved and the control node that hears a desktop with its new key write at once, and the last one put back what the other
+    had taken out. Nothing else writes that file."""
+    with util.dir_lock(os.path.dirname(path)):
+        pins = json.loads(util.read_text(path)) if util.there(path) else {}
+        was = dict(pins)
+        change(pins)
+        if pins != was:
+            util.write_text(path, json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)
+    return pins
+
+
+MOVED = ".moved/"       # + pin, in the pins: what an app that was moved had on the machine it left (partmove.leave_secrets)
+
+
+def pin_aside(pins, key, value):
+    """A secret that nothing should need any more, kept under removed/ with the date and never deleted: another value that was
+    set aside for the same thing on the same day stays beside it."""
+    day, n = time.strftime("%Y-%m-%d"), 1
+    at = "removed/%s/%s" % (day, key)
+    while pins.get(at, value) != value:
+        n += 1
+        at = "removed/%s.%d/%s" % (day, n, key)
+    pins[at] = value
+
+
 class Fleet:
     def __init__(self, path, data):
         if not isinstance(data, dict):
@@ -808,10 +836,7 @@ class Fleet:
         if data.get("clients"):         # (desktops: what the network has more of than their kill switch takes in its file)
             from . import clientagent
             self.errors += clientagent.tunnel_problems(data["clients"])
-            try:
-                self.warnings += clientagent.killswitch_problems(self)
-            except (AttributeError, KeyError, TypeError, ValueError):
-                pass
+            self.warnings += clientagent.killswitch_problems(self)
         b = self.defaults.get("backup") or {}
         if not isinstance(b.get("hosts") or [], list):
             self.errors.append("backup.hosts must be a list of machine names")
@@ -1110,12 +1135,15 @@ class Fleet:
         if not os.path.isfile(path):
             raise KiwiError("fleet file not found: %s" % util.shown_path(os.path.abspath(path)))
         try:
-            data = yaml.load(util.read_text(path), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))     # libyaml: 10x
+            text = util.read_text(path)
+            data = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))     # libyaml: 10x
         except yaml.YAMLError as e:
             raise KiwiError("%s: not valid YAML: %s" % (path, e))
         from . import federation
         federation.inject(os.path.dirname(os.path.abspath(path)), data)
-        return cls(path, data)
+        fleet = cls(path, data)
+        fleet.text_sum = hashlib.sha256(text.encode()).hexdigest()      # of the file as it was read (cli._inputs_now)
+        return fleet
 
     def resolve_path(self, p):
         p = os.path.expanduser(str(p))
@@ -1170,16 +1198,7 @@ class Fleet:
         return json.loads(util.read_text(p))
 
     def change_pins(self, change):
-        """secrets/pins.json changed by `change(pins)`, one writer at a time: a rotation's job, a command and the control
-        node that hears a desktop with its new key write at once, and the last one put back what the other had taken out."""
-        path = self.resolve_path("secrets/pins.json")
-        with util.dir_lock(os.path.dirname(path)):
-            pins = self.pins()
-            was = dict(pins)
-            change(pins)
-            if pins != was:
-                util.write_text(path, json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)
-        return pins
+        return change_pins(self.resolve_path("secrets/pins.json"), change)
 
     def old_keys(self, kind, name):
         """The keys from before a new seed (rotate.seed_begin) that a machine ("machine", its host name: its report key) or
@@ -1187,20 +1206,22 @@ class Fleet:
         return [v for k, v in sorted(self.pins().items()) if k.startswith(".old-key/%s/%s/" % (kind, name))]
 
     def seed_from(self):
-        """The id of the seed this one replaced, or "": a machine takes a changed seed from
-        that one only."""
+        """The ids of the seeds before this one, a space between them, or "": a machine takes a changed seed from one of
+        them only. All that the store keeps (rotate.seed_begin), so one that was off or skipped in several rotations too."""
         p = self.resolve_path("secrets/rotation.json")
-        if not util.there(p):
-            return ""
-        state = json.loads(util.read_text(p))
-        return str((state.get("seed") or {}).get("from") or (state.get("last") or {}).get("seed_from") or "")
+        state = json.loads(util.read_text(p)) if util.there(p) else {}
+        ids = [m.group(1) for m in (re.fullmatch(r"removed/[^/]+/seed/([0-9a-f]+)", k) for k in sorted(self.pins())) if m]
+        ids += [str((state.get("last") or {}).get("seed_from") or ""), str((state.get("seed") or {}).get("from") or "")]
+        now = self.seed_id() if self.has_seed() else ""
+        return " ".join(x for x in dict.fromkeys(ids) if x and x != now)
 
     def derive_secret(self, *parts, length=32):
         """A generated secret, stable for the same seed and the same parts:
         the derivation lives in kiwimodules.machine, shared with the
         standalone render. A pinned one keeps its value."""
         from kiwimodules.machine import derive_secret
-        pin = self.pins().get("/".join(str(x) for x in parts))
+        key = "/".join(str(x) for x in parts)
+        pin = self.pins().get(key) or self.pins().get(MOVED + key)      # (back on a machine it was moved from: its old data)
         return pin[:length] if pin else derive_secret(self.seed(), *parts, length=length)
 
     def name_mark(self, kind, name):
@@ -1213,15 +1234,18 @@ class Fleet:
     def name_is_free(self, kind, name):
         """One of that name leaves the network: the next one gets another report key (name_mark), and the keys it had before a
         new seed count no more, nor a desktop's signing key and the one-time key of its enrolment code. A desktop's LUKS
-        passwords from before are set aside with the date, as a machine's are."""
+        passwords, the one of now and those from before, are set aside with the date, as a machine's are."""
         import secrets
         from . import clientagent
+        now = clientagent.disk_kept(self, name) if kind == "desktop" and self.has_seed() else {}      # (by the name mark it has yet)
 
         def free(pins):
+            for k, v in now.items():
+                pins.setdefault(k, v)
             pins[".again/%s/%s" % (kind, name)] = secrets.token_hex(16)
             for k in [k for k in pins if k.startswith(".old-key/%s/%s/" % (kind, name))]:
                 del pins[k]
-            for k in (".signing-key/%s/%s" % (kind, name), ".enrol/%s/%s" % (kind, name)):
+            for k in (".signing-key/%s/%s" % (kind, name), ".enrol/%s/%s" % (kind, name), ".had-disk/%s/%s" % (kind, name)):
                 pins.pop(k, None)
             clientagent.disk_aside(pins, [k for k in pins if kind == "desktop" and k.startswith("%s/client-disk/" % name)])
         self.change_pins(free)

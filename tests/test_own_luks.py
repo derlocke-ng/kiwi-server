@@ -12,8 +12,9 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
+from test_ui import SheetCtx  # noqa: E402
 from test_kiwiserver import Base, WebBase, _have_web, have, write  # noqa: E402
-from kiwiserver import cli, luks, remote, ui, util  # noqa: E402
+from kiwiserver import cli, luks, remote, ui, uihtml, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 OWN = "correct horse 7 battery!"
@@ -195,6 +196,7 @@ class TestOwnLuks(Base):
         form = ui.luks_new_place(m)["parts"][0]
         self.assertEqual(([f["name"] for f in form["fields"]], form["submit"]["label"]), (["new", "again"], "New LUKS password"))
         self.assertFalse(any(f.get("required") for f in form["fields"]))        # empty: generated
+        self.assertIn('placeholder="empty: generated"', str(uihtml.draw([form], SheetCtx())))      # (in sight on the page)
         self.assertEqual(ui.luks_new_place(dict(m, new=True))["title"], "LUKS password")
         self.assertIn(ui.LUKS_WAITS, [p.get("text") for p in ui.luks_new_place(dict(m, luks_waits=True))["parts"]])
 

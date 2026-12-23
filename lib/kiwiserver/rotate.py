@@ -346,8 +346,8 @@ def seed_asked(fleet):
 
 
 def seed_desktops(pins, desktops):
-    """The desktops for which a LUKS password or the key of their answers from before a new seed is still kept
-    (secrets/pins.json): each takes the new ones while it is on, nobody has to do anything (docs/design/rotate-seed.md)."""
+    """The desktops for which a LUKS password from before a new seed, or the pair whose public half they had before, is still
+    kept (secrets/pins.json): each takes the new ones while it is on, nobody has to do anything (docs/design/rotate-seed.md)."""
     from . import clientagent
     keys = {k.split("/")[2] for k in pins if k.startswith(".old-key/desktop/")}
     disks = {k.split("/")[0] for k in pins if k.split("/")[1:2] == ["client-disk"]}
@@ -442,7 +442,6 @@ def _kept(fleet, ms):
         out[".old-key/machine/%s/%s" % (h.hostname, was)] = machineagent.key(fleet, h)
     out["box/salt"] = fleet.derive_secret("box", "salt")
     for name in _desks(fleet, fleet.pins()):
-        out[".old-key/desktop/%s/%s" % (name, was)] = clientagent.answers_key(fleet, name)
         out.update(clientagent.disk_kept(fleet, name))      # (also one whose person keeps it now: its disk may have the network's)
     return out
 

@@ -341,8 +341,9 @@ def encrypt_bytes(recipients_file, data, what=""):
 
 
 def encrypt_to(public, data):
-    """Data for one public key."""
-    r = _age(["age", "-e", "-r", public], is_pq(public), data)
+    """Data for one public key, or for each of a list."""
+    keys = [public] if isinstance(public, str) else list(public)
+    r = _age(["age", "-e"] + [x for k in keys for x in ("-r", k)], any(is_pq(k) for k in keys), data)
     if r.returncode != 0:
         raise KiwiError("age could not encrypt: %s" % r.stderr.decode(errors="replace").strip()[:200])
     return r.stdout
@@ -720,6 +721,7 @@ class Store:
             self._put_recovery(public, copy_key)
 
     def _put_recovery(self, public, copy_key):
+        from . import answers
         if not self.is_open():      # (closed while the key was being kept)
             raise util.NamedError("store-locked", "the secret store is closed: nothing changed, the old recovery key is still the one", page=util.STORE_CLOSED)
         path = os.path.join(self._tree(), COPY_KEY)
@@ -730,6 +732,7 @@ class Store:
         self._write_copy_key(path, (copy_key + "\n").encode())
         ways = [(n, k) for n, k in self.ways() if n != "recovery"] + [("recovery", public)]
         try:
+            answers.Answers(self).write_for(public)
             self._set_ways(ways, self.store_id())
         except Exception:
             # not put in place: the tree keeps the old copy key, so no copy is signed for a key nobody holds
@@ -1108,6 +1111,12 @@ class Store:
         sid = self.store_id()        # kept in the file, so the other computers' keyrings still find it
         self._set_ways(keep, sid)
 
+    def set_ways(self, ways):
+        """The keys that open the store, as a whole: encrypted anew for them once, whatever joins and leaves."""
+        if not ways:
+            raise KiwiError("nothing would open the secret store")
+        self._set_ways(ways, self.store_id())
+
     # ---- the file on disk: another computer may have saved it since it was opened ----------
 
     def _file_digest_path(self):
@@ -1287,14 +1296,18 @@ class Store:
         return recovery[0], saved
 
     def unlock(self, identity):
+        from . import answers
         self.recover_move()
-        self._open(self._decrypt(identity))
+        data, pairs = self._decrypt(identity), answers.Answers(self)
+        had = pairs._state()
+        self._open(data)
         self._remember_file()
         if os.path.islink(self.link):
             os.remove(self.link)
         elif os.path.exists(self.link):
             raise KiwiError("%s exists and is not the secret store's link: move it away first" % self.link)
         os.symlink(self._tree(), self.link)
+        pairs.opened(identity, had)             # (they lie behind the link)
         if public_of(identity) in [k for _n, k in self.ways()]:     # (another one, an old password say: whoever opened it decides)
             try:
                 with self.alone():

@@ -53,9 +53,8 @@ LIMIT = 64 * 1024
 # 49: its profile names the control page's address: a new one is asked first and counts once it took a report
 # 50: one address on both masters (docs/design/one-address.md): its connections carry it alone, and where a master is asked is
 # told by the profile, never read from a route
-# 51: its watch starts next to no program while nothing changes
-# 52: when the page's address is silent, the one it had before is asked too (a network backup from before a change of the name)
-VERSION = 52        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 53: the control node's answers are signed with a key pair; the desktop has the public half
+VERSION = 53        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -396,9 +395,14 @@ else
     exec 9>/run/kiwi-client-agent.lock; flock -n 9 || exit 0
     body=$(mktemp) || exit 0; resp=$(mktemp) || exit 0; err=$(mktemp) || exit 0; trap 'rm -f "$body" "$resp" "$err"' EXIT
 fi
-held=$(cat "$d/key" 2>/dev/null)        # what the control node's answers are signed with; another one comes with the profile
+held=$(cat "$d/answers.pub" 2>/dev/null)        # the public half of the key the control node signs its answers with; a new one comes with the profile
 hs=$(printf 'kiwi-answers\n%%s' "$held" | sha256sum | cut -c1-16)
-hmac() { openssl dgst -sha256 -hmac "$held" -r 2>/dev/null | cut -d' ' -f1; }
+by_control() {  # SIGNATURE, and on stdin what was signed: is it the control node's?
+    local key sig rc; key=$(mktemp) && sig=$(mktemp) || return 1
+    printf -- '-----BEGIN PUBLIC KEY-----\n%%s\n-----END PUBLIC KEY-----\n' "$(printf '%%s' "$held" | fold -w 64)" > "$key"
+    printf '%%s' "$1" | base64 -d > "$sig" 2>/dev/null && openssl dgst -sha256 -verify "$key" -signature "$sig" >/dev/null 2>&1; rc=$?
+    rm -f "$key" "$sig"; return $rc
+}
 asks() {        # WHAT [SUM OF THE BODY]: a request's headers (hdr), signed with this computer's own key. They say which key it
     # checks the answer with
     local when sig; when=$(date +%%s)
@@ -1767,7 +1771,7 @@ renew() {       # VERSION: a newer agent from the control node, signed for this 
     code=$(curl -sS "${lan_opt[@]}" --max-time 30 --cacert "$d/ca.pem" -o "$p" -D "$h" -w '%%{http_code}' "${hdr[@]}" "$URL/api/client/agent" 2>/dev/null)
     got=$(sed -n 's/^[Xx]-[Kk]iwi-[Ss]ign: *//p' "$h" | tr -d '\r\n'); sum=$(sha256sum < "$p" | cut -d' ' -f1)
     if [ "$code" != 200 ]; then say "its new agent ($1): $code"
-    elif [ -z "$got" ] || [ "$got" != "$(printf 'agent\n%%s\n%%s' "$NAME" "$sum" | hmac)" ]; then say "its new agent is not signed by the control node: left"
+    elif ! printf 'client-agent-is\n%%s\n%%s' "$NAME" "$sum" | by_control "$got"; then say "its new agent is not signed by the control node: left"
     elif sh "$p" < /dev/null > "$err" 2>&1; then           # (it keeps the keys it has)
         say "its agent is version $1 now (it was $VERSION)"
         rm -f "$st/profile.sum"     # the new agent applies the profile once more: what it does better counts at once
@@ -1821,11 +1825,11 @@ profile() {     # the profile from the control node, signed for this computer; a
     code=$(curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$p" -D "$h" -w '%%{http_code}' "${hdr[@]}" "$URL/api/client/profile" 2>/dev/null)
     got=$(sed -n 's/^[Xx]-[Kk]iwi-[Ss]ign: *//p' "$h" | tr -d '\r\n'); sum=$(sha256sum < "$p" | cut -d' ' -f1)
     if [ "$code" != 200 ]; then say "its profile: $code"
-    elif [ -z "$got" ] || [ "$got" != "$(printf 'profile\n%%s\n%%s' "$NAME" "$sum" | hmac)" ]; then say "its profile is not signed by the control node: left"
+    elif ! printf 'client-profile-is\n%%s\n%%s' "$NAME" "$sum" | by_control "$got"; then say "its profile is not signed by the control node: left"
     else
         # the service secrets were rotated: another key for the control node's answers, from the next run on, and that at once
-        ak=$(sed -n 's/^answers_key //p' "$p" | head -n 1 | tr -cd 'A-Za-z0-9')
-        if [ -n "$ak" ] && [ "$ak" != "$held" ]; then (umask 077; printf '%%s' "$ak" > "$d/key.new") && put "$d/key" && AGAIN=1; fi
+        ak=$(sed -n 's/^answers_key //p' "$p" | head -n 1 | tr -cd 'A-Za-z0-9+/=')
+        if [ -n "$ak" ] && [ "$ak" != "$held" ]; then (umask 077; printf '%%s' "$ak" > "$d/answers.pub.new") && put "$d/answers.pub" && AGAIN=1; fi
         page_said "$p"
         NETWORK=$(sed -n 's/^network //p' "$p" | tr -cd 'a-z0-9-'); NETWORK=${NETWORK:-kiwi}
         if apply "$p" && [ -z "${DISK_WAITS:-}" ]; then echo "$sum" > "$st/profile.sum"; say "its profile is applied (${sum:0:12})"; fi
@@ -1858,7 +1862,7 @@ orders() {      # the control node's answer: lines "order ID WHAT - AT SIGNATURE
         case $id in ""|*[!A-Za-z0-9-]*) continue ;; esac
         case $at in ""|*[!0-9]*) continue ;; esac
         grep -qx "$id" "$st/done" 2>/dev/null && continue             # done once, never again
-        if [ "$(printf 'client-order\n%%s\n%%s\n%%s\n%%s\n%%s' "$NAME" "$id" "$what" "$target" "$at" | hmac)" != "$sign" ]; then
+        if ! printf 'client-order\n%%s\n%%s\n%%s\n%%s\n%%s' "$NAME" "$id" "$what" "$target" "$at" | by_control "$sign"; then
             say "order $id is not signed by the control node: left"; continue
         fi
         echo "$id" >> "$st/done"
@@ -2098,7 +2102,7 @@ TIMER = ("[Unit]\nDescription=kiwi-server: report to the control node every minu
 WATCH = ("[Unit]\nDescription=kiwi-server: the VPN follows the kill switch's mode and, with Auto-connect, where this computer is\n"
          "After=NetworkManager.service\n\n[Service]\nExecStart=%s watch\nExecStopPost=%s forget\nRestart=always\nRestartSec=10\n\n"
          "[Install]\nWantedBy=multi-user.target\n" % (SCRIPT_PATH, SCRIPT_PATH))
-# on stdin what an enrolment brings: "ONE-TIME-KEY KEY-OF-THE-ANSWERS", never part of a command line; the computer makes its own
+# on stdin what an enrolment brings: "ONE-TIME-KEY PUBLIC-KEY-OF-THE-ANSWERS", never part of a command line; the computer makes its own
 # signing key with it (enrolled). Nothing: a newer agent on a computer that is enrolled, which keeps its keys
 INSTALL = "set -eu\n" + unitsh.PRELUDE + r'''
 for t in curl openssl sha256sum flock ip lsblk base64; do command -v "$t" >/dev/null || { echo "this computer has no $t" >&2; exit 3; }; done
@@ -2106,7 +2110,7 @@ install -d -m 0700 %(dir)s
 key=$(cat)
 umask 077
 if [ -n "$key" ]; then
-    printf '%%s' "${key#* }" > %(dir)s/key.new && mv %(dir)s/key.new %(dir)s/key
+    printf '%%s' "${key#* }" > %(dir)s/answers.pub.new && mv %(dir)s/answers.pub.new %(dir)s/answers.pub
     rm -f %(dir)s/sign.next         # (a pair made for an earlier code: every code makes a new one)
     printf '%%s' "${key%%%% *}" > %(dir)s/first.new && mv %(dir)s/first.new %(dir)s/first
 fi
@@ -2171,16 +2175,8 @@ P256 = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d03010703420004")  
 CODE_USED = "this enrolment code is used up, too old or unknown: make a new one on the control page (the desktop's page, Enrolment code)"
 
 
-def answers_key(fleet, name):
-    """What the control node's answers to a desktop are signed with (its profile, its orders, a new agent): from the seed, by
-    its name, and another one for each desktop that gets the name of a removed one (config.Fleet.name_mark). After a new
-    seed its profile brings it the new one; until it has that, its answers are signed with the one it has. The desktop's
-    requests are signed with its own key (SIGNING), never with this one."""
-    return fleet.derive_secret("client", name, "key", *fleet.name_mark("desktop", name))
-
-
 def held_sum(key_text):
-    """How a desktop's requests name the key it checks the answers with: a sum, not the key."""
+    """How a desktop's requests name the public key it checks the answers with (answers.py)."""
     return hashlib.sha256(("kiwi-answers\n%s" % key_text).encode()).hexdigest()[:16]
 
 
@@ -2470,22 +2466,14 @@ def rows(folder, clients, boxes=None, now=None):
     return out
 
 
-def agent_signature(key_text, name, body):
-    """What signs a new agent for the client, as profile_signature a profile."""
-    text = "agent\n%s\n%s" % (name, hashlib.sha256(body).hexdigest())
-    return hmac.new(key_text.encode(), text.encode(), hashlib.sha256).hexdigest()
+def answer_text(what, name, body):
+    """What the control node signs (answers.py) with a client's `what`: its "profile", or a newer "agent". For this client only."""
+    return "client-%s-is\n%s\n%s" % (what, name, hashlib.sha256(body).hexdigest())
 
 
-def profile_signature(key_text, name, body):
-    """What signs a profile for the client: only the control node (with the seed) and the client can."""
-    text = "profile\n%s\n%s" % (name, hashlib.sha256(body).hexdigest())
-    return hmac.new(key_text.encode(), text.encode(), hashlib.sha256).hexdigest()
-
-
-def order_signature(key_text, name, oid, what, target, at):
-    """'client-order' first: an order for a client never passes for one for a machine."""
-    text = "client-order\n%s\n%s\n%s\n%s\n%s" % (name, oid, what, target, at)
-    return hmac.new(key_text.encode(), text.encode(), hashlib.sha256).hexdigest()
+def order_text(name, oid, what, target, at):
+    """What it signs with an order for a client."""
+    return "client-order\n%s\n%s\n%s\n%s\n%s" % (name, oid, what, target, at)
 
 
 def vpn_conf_path(fleet, name):
@@ -3079,13 +3067,12 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agen
     WireGuard config, as NetworkManager imports it) when it has a place on the VPN, with how much
     goes through it: `split` only the network, `full` everything (the config's own AllowedIPs say
     which); every name is asked at the network's DNS in both. `place`: where it reports from (own_first)."""
-    from . import connect as connectmod
+    from . import answers, connect as connectmod
     domain = str(fleet.defaults.get("domain") or "home")
     tls = fleet.defaults.get("tls") or {}
     ca_path = os.path.join(fleet.resolve_path(tls.get("ca_dir") or "secrets/ca"), "kiwiCA.pem")
     lines = ["profile 1", "network %s" % re.sub(r"[^a-z0-9-]", "", domain.split(".")[0].lower()),
-             "connection %s" % connectmod.connection_name(domain), "agent_version %d" % VERSION,
-             "answers_key " + answers_key(fleet, name)]
+             "connection %s" % connectmod.connection_name(domain), "agent_version %d" % VERSION] + ["answers_key " + half for half in [answers.public(fleet)] if half]
     if page and page[0]:        # (where the control page is now, with its addresses: agent 49 goes there once it answered)
         lines.append("control " + " ".join([page[0]] + list(page[1])))
     if os.path.isfile(ca_path):
@@ -3180,9 +3167,10 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agen
 def join_script(fleet, name, url, ca, one_time):
     """The install script for a computer that joins by a one-time code, with that code's one-time key (enrol_begin) in it: it
     goes through the pipe into `sudo sh` and lies on no disk. The computer makes its signing key itself."""
-    brings = "%s %s" % (one_time, answers_key(fleet, name))
-    if not re.fullmatch(r"[A-Za-z0-9]+ [A-Za-z0-9]+", brings):
-        raise KiwiError("the desktop's keys are not of letters and digits")
+    from . import answers
+    brings = "%s %s" % (one_time, answers.public(fleet))
+    if not re.fullmatch(r"[A-Za-z0-9]+ [A-Za-z0-9+/]+=*", brings):
+        raise KiwiError("the control node has no key for its answers to desktops yet")
     script = install_script(fleet, name, url, ca)
     return script.replace("key=$(cat)\n", "key='%s'\n" % brings, 1)
 

@@ -58,8 +58,42 @@ So the pair from before counts until the control node has the new one, and at no
 two. A one-time key that is used up, too old or from before a rotation of the service secrets is
 refused; the desktop then keeps the pair it has, or says that it needs an enrolment code.
 
-What the control node answers is signed with another key, made from the seed for this desktop. The
-install script brings it, and after a new seed [the profile brings the new one](rotate-seed.md#a-desktop).
+## What the control node's answers are signed with
+
+A key pair of the control node's (ECDSA, P-256), one for all desktops. It signs a desktop's profile,
+its jobs and a newer agent, each together with the desktop's name. The desktop keeps the public half
+(`/etc/kiwi-client/answers.pub`): the install script brings it, and a new one comes with the profile.
+Without it, or with a signature that does not match, the desktop takes nothing.
+
+The private half is a file of its own, encrypted for the control node's password and the recovery key.
+It is open in the control node's memory while the store is open. The file lies in two places:
+
+- `control/answers.age`, the control node's own. It counts while it opens. The spare control node has it
+  too.
+- `secrets/answers.age`, a copy in the secret store, for a network backup. Every controller has it with
+  the store, and none can open it.
+
+A controller writes the store, so it could put another pair there. The control node does not take it:
+which pair is the one of now says its own file. It puts its pair back into the store, the audit log
+says **Signing key refused**, and no profile that names another pair is signed.
+
+| What changes | Order | Cut in between |
+|---|---|---|
+| Nothing yet: the first desktop | the control node makes a pair; the store is written to the disk before a script or profile names it | the store is as before: the pair is noted in it again |
+| A new seed | [Rotating the service secrets](rotate-seed.md#a-desktop) | there |
+| The control node's password | both files for the old and the new password; the store's keys in one step; then both for the new one only | one of the two passwords opens the store, and the files with it |
+| The control node's password, set on a controller with SSH | the controller sends the store; the control node writes its own file for the new password, then closes | the next login opens that one and puts it back into the store |
+| The recovery key | both files for the old and the new one; the store's keys; then both for the new one only | one of them opens all |
+| Hybrid keys for the store | the store's file for the new keys, in memory; the store moves in one step; then the control node's own | before the move its own opens, after it the store's |
+
+A file that does not open at a login (the machine had no memory left for `age`) is kept as
+`control/answers.age.before-…` and tried again at every login.
+
+When no key that opens the file is there (a controller set another password while the control node was
+off, and its disk is not encrypted), the control node makes a new pair, its log names the desktops, and
+each needs an enrolment code. The same when a network backup from before the last rotation is restored on
+another machine.
+A desktop keeps working meanwhile: it only takes no profile and no job.
 
 ## Pentest systems
 

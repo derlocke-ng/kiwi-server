@@ -19092,9 +19092,9 @@ class TestWeb(WebBase):
         self.assertEqual((out["devices"], out["groups"], out["default_group"]), (["annas-phone", "laptop"], ["devices", "guests"], "devices"))
         self.assertEqual(out["rows"], [
             {"name": "annas-phone", "address": "10.8.3.2", "group": "devices", "master": "sorbet", "site": "hoster", "split": True,
-             "places": [], "internet": "", "own_key": True},
+             "places": [], "internet": "", "own_key": True, "tunnel_choice": None},
             {"name": "laptop", "address": "10.8.4.7", "group": "guests", "master": "sorbet", "site": "hoster", "split": False,
-             "places": [], "internet": "", "own_key": False}])
+             "places": [], "internet": "", "own_key": False, "tunnel_choice": None}])
         # the Machines table, as the page shows it: the masters, each site's machines with its desktops under them
         out = said["/api/machine-table"][1]
         self.assertEqual((out["all"], out["shown"], out["filtered"], out["q"]), (5, 5, False, ""))
@@ -26166,12 +26166,13 @@ class TestFirstRunPage(StoreBase):
         import urllib.error
         import urllib.request
         import desktop_keys
-        from kiwiserver import clientagent, machineagent as agentmod
+        from kiwiserver import answers as answersmod, clientagent, machineagent as agentmod
         cookie, _csrf = self.made()
         path = os.path.realpath(self.c.fleet_path)
         util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {"pentest-1": {}}), 0o600)
         fleet = config.Fleet.load(self.c.fleet_path)
-        key = clientagent.answers_key(fleet, "pentest-1")
+        self.c.answers.ready(fleet)
+        key = answersmod.public(fleet)
         pem, other = os.path.join(self.tmp, "sign.pem"), os.path.join(self.tmp, "other.pem")
         write(pem, desktop_keys.pair()[0])
         write(other, desktop_keys.pair("other")[0])
@@ -26236,7 +26237,7 @@ class TestFirstRunPage(StoreBase):
         with urllib.request.urlopen(req) as r:
             prof, sig = r.read(), r.headers.get("X-Kiwi-Sign")
         self.assertEqual(hashlib.sha256(prof).hexdigest(), want)
-        self.assertEqual(sig, clientagent.profile_signature(key, "pentest-1", prof))
+        self.assertTrue(clientagent.signed(key, clientagent.answer_text("profile", "pentest-1", prof), sig))
         self.assertIn(b"\nca ", prof)
         req = urllib.request.Request(self.url + "/api/client/profile", headers=desktop_keys.headers(other, "profile", "pentest-1", when, key))
         with self.assertRaises(urllib.error.HTTPError) as e:
@@ -26248,8 +26249,9 @@ class TestFirstRunPage(StoreBase):
         with self.assertRaisesRegex(KiwiError, "no managed desktop: its person restarts it"):
             self.c.order("pentest-1", "restart", "kn-vault")
         lines = self.c.client_answer("pentest-1", held, b"facts\n")
-        self.assertEqual(lines[1], "order %s update - %d %s" % (o["id"], o["at"], clientagent.order_signature(
-            key, "pentest-1", o["id"], "update", "-", o["at"])))
+        line, sig = lines[1].rsplit(" ", 1)
+        self.assertEqual(line, "order %s update - %d" % (o["id"], o["at"]))
+        self.assertTrue(clientagent.signed(key, clientagent.order_text("pentest-1", o["id"], "update", "-", o["at"]), sig))
         self.c.client_answer("pentest-1", held, ("kiwi-done %s 0 started\n" % o["id"]).encode())
         self.assertEqual(self.c.orders("pentest-1")[-1]["state"], "ok")
         # installed over the VPN: its one-time key goes with the first report over its own connection, by a job, asked once
@@ -26354,7 +26356,7 @@ class TestFirstRunPage(StoreBase):
         self.assertNotIn(key, command)
         status, script, _ = self.ask("/api/client/join/" + code)
         self.assertEqual(status, 200)
-        self.assertRegex(script, r"\nkey='[0-9a-f]{64} %s'\n" % key)                 # a one-time key, and what its answers are signed with
+        self.assertRegex(script, r"\nkey='[0-9a-f]{64} %s'\n" % re.escape(key))                 # a one-time key, and what its answers are signed with
         self.assertIn("NAME=pentest-1\n", script)
         self.assertEqual(self.ask("/api/client/join/" + code)[0], 410)               # once
         self.assertEqual(self.ask("/api/client/join/" + "x" * 32)[0], 410)
@@ -26369,7 +26371,7 @@ class TestFirstRunPage(StoreBase):
         req = urllib.request.Request(self.url + "/api/client/agent", headers=desktop_keys.headers(pem, "agent", "pentest-1", when, key))
         with urllib.request.urlopen(req) as r:
             new, sig = r.read(), r.headers.get("X-Kiwi-Sign")
-        self.assertEqual(sig, clientagent.agent_signature(key, "pentest-1", new))
+        self.assertTrue(clientagent.signed(key, clientagent.answer_text("agent", "pentest-1", new), sig))
         self.assertIn(b"key=$(cat)", new)
         self.assertNotIn(key.encode(), new)
         req = urllib.request.Request(self.url + "/api/client/agent", headers=desktop_keys.headers(pem, "profile", "pentest-1", when, key))     # a profile's signature
@@ -26453,7 +26455,9 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("Phoenix Desktop, keyboard de, /dev/nvme0n1, 192.168.1.40/24, Wi-Fi Home", mine)
         luks = self.c.desk_password("pentest-1")                               # its LUKS password: short, the same on
         self.assertRegex(luks, r"^[a-km-np-x2-9]{16}$")                        # every keyboard layout
-        self.assertIn(luks, mine)
+        self.assertNotIn(luks, mine)                                           # on Show only, and then in the audit log
+        self.assertIn('href="/desktops/pentest-1?show=luks"', mine)
+        self.assertIn(luks, self.ask("/desktops/pentest-1?show=luks", cookie=cookie)[1])
         status, where, _c = self.ask("/desktops/pentest-1/media", {"csrf": csrf}, cookie=cookie)
         self.assertEqual(status, 303)
         self.assertTrue(where.startswith("/jobs/"), where)

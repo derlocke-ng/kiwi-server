@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 
@@ -47,6 +48,32 @@ class WordsTest(unittest.TestCase):
         self.assertEqual(opts("lime", "", people), ["", "anna", "bert", "*", "-"])
         self.assertEqual(opts("pixel", "gone", people, phone=True), ["anna", "bert", "gone", "-"])      # (its account was removed)
 
+    def test_a_shared_one_has_admin_here(self):
+        c = [{"name": "lime", "kind": "computer", "person": "*", "admin_here": True}, {"name": "fig", "kind": "computer", "person": "*", "admin_here": False}]
+        rows = next(p for p in ui.controllers({"side": "page", "controllers": c, "admins": {"state": "on"}})["parts"] if p.get("title") == "Controllers")["rows"]
+        self.assertEqual([r["sub"] for r in rows], ["Kiwi Server · shared · admin here", "Kiwi Server · shared"])
+        place = lambda *a, **k: ui.controller_person_place("lime", *a, **k)["parts"]     # noqa: E731
+        self.assertEqual(len(place("anna", [], admin_here=False)), 1)               # (anna's: her role counts)
+        self.assertEqual(len(place("*", [])), 1)                                    # (not known here: not drawn)
+        off, on = place("*", [], admin_here=False)[1]["rows"][0], place("*", [], admin_here=True)[1]["rows"][0]
+        self.assertEqual((off["title"], off["switch"]["on"], off["switch"]["do"]), ("Admin here", False, "controller-admin:on:lime"))
+        self.assertEqual((on["switch"]["on"], on["switch"]["do"], on["switch"]["ask"]), (True, "controller-admin:off:lime", None))
+        self.assertEqual(off["switch"]["ask"][0], "Allow admin work on lime?")
+        mine = place("*", [], admin_here=True, mine=True)[1]["rows"][0]             # the controller itself: said, no switch
+        self.assertEqual((mine.get("switch"), mine["sub"]), (None, "On. Set on another controller"))
+
+    def test_the_command_line_sets_admin_here(self):
+        calls = []
+
+        class Api:
+            def call(self, method, path, body=None):
+                calls.append((method, path, body))
+                return 200, {"controllers": [{"name": "lime", "person": "*", "admin_here": body["on"]}]}
+        with unittest.mock.patch.object(controlsync, "api_for", lambda fleet_dir, key=None: (Api(), "key")):
+            self.assertEqual(controlsync.controllers_api("/n", admin_here=("lime", True))[0]["admin_here"], True)
+            self.assertEqual(controlsync.controllers_api("/n", admin_here=("lime", False))[0]["admin_here"], False)
+        self.assertEqual(calls, [("POST", "/api/controllers/lime/admin-here", {"on": True}), ("POST", "/api/controllers/lime/admin-here", {"on": False})])
+
     def test_who_is_logged_in_here(self):
         had = {k: os.environ.pop(k, None) for k in ("SUDO_USER", "LOGNAME")}
         try:
@@ -82,7 +109,7 @@ class PersonTest(WebBase):
             return e.code, json.loads(e.read())
 
     def last(self, n=1):
-        return [(e["user"], e.get("person"), e["what"]) for e in self.c.audit_tail(n)]
+        return [(e["user"], e.get("person"), e["what"]) for e in self.c.audit_tail(n + 12) if "the secret store" not in e["what"]][:n]
 
     def test_a_phone_is_annas(self):
         self.c.audit("pixel", "before")
@@ -139,6 +166,21 @@ class PersonTest(WebBase):
         self.assertEqual((status, where.partition("?answer=")[0]), (303, "/controllers"))
         self.assertEqual(self.c.controller_persons(), {"pixel": "anna"})
         self.assertIn("Kiwi app · anna", self.ask("/controllers?look=shared")[1])
+        # a shared computer has its "Admin here" under it: off, turned on with the page's own form
+        self.assertNotIn("Admin here", self.ask("/controllers/pixel/person")[1])
+        status, where = self.ask("/controllers/person", {"name": "lime", "person": "*", "csrf": csrf})
+        self.assertEqual((status, where.partition("?answer=")[0]), (303, "/controllers"))
+        status, body = self.ask("/controllers/lime/person")
+        self.assertIn("Admin here", body)
+        self.assertIn('role="switch" aria-checked="false"', body)
+        status, where = self.ask("/controllers/admin-here", {"name": "lime", "on": "on", "csrf": csrf})
+        self.assertEqual((status, where.partition("?answer=")[0]), (303, "/controllers/lime/person"))
+        self.assertEqual(self.c.admin_here(), {"lime"})
+        self.assertIn('role="switch" aria-checked="true"', self.ask("/controllers/lime/person")[1])
+        self.assertIn(" · shared · admin here", self.ask("/controllers?look=shared")[1])
+        self.assertEqual(self.ask("/controllers/admin-here", {"name": "lime", "on": "on"})[0], 303)       # (no csrf: the login page)
+        self.assertEqual(self.ask("/controllers/admin-here", {"name": "lime", "on": "off", "csrf": csrf})[0], 303)
+        self.assertEqual(self.c.admin_here(), set())
         self.assertEqual(self.ask("/controllers/recovery-not/person")[0], 303)
 
 

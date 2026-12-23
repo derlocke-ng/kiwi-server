@@ -494,6 +494,7 @@ class Control:
         self._waiting = {}                    # name -> its join request: {key, fingerprint, invite, since, from, again, code, expires, meta, client}
         self._refused = {}                    # name -> until when a refused one is told so
         self._phone_lock = threading.Lock()   # phone-codes.json (a phone's one-time place on the VPN)
+        self._own_lock = threading.Lock()       # one phone's own place at a time (add_own_device)
         self._moved_lock = threading.Lock()   # moved.json (what moves left behind, partmove.py)
         self._sweeping = threading.Lock()     # one sweep of the one-time places at a time (sweep_soon)
         self._netboot_lock = threading.Lock()     # the installers that wait: a report's word or the sweep, one at a time
@@ -529,6 +530,7 @@ class Control:
         self._accounts_kept = {}              # the Accounts page's reads: argv -> (until, answer); "down" -> (until, error)
         self._play_last = {}                  # the game page: (machine, container) -> when it was last clicked
         self._play_conf = (0, None)           # the accounts' OpenID configuration, as last asked: (until, conf)
+        self._shown = set()                  # secrets shown since this node started (shown): one entry each
         self.offboard_lock = threading.RLock()  # an offboarding's record, read and written in one piece (offboard.py)
         self.offboard_work = threading.Lock()   # its removals and jobs, one at a time: a machine's job may hold them up
         self._barred = None                   # (controllers, accounts) of who is being offboarded: refused (barred)
@@ -550,6 +552,12 @@ class Control:
             util.warn("the open network data was not taken over from the process before: %s" % e)
 
     # ---- the password and the store ----------------------------------------------------
+    @property
+    def answers(self):
+        """The key pair that signs this node's answers to the desktops (answers.py)."""
+        from . import answers
+        return answers.Answers(self.store)
+
     @property
     def salt_file(self):
         return os.path.join(self.dir, "salt")
@@ -1243,27 +1251,40 @@ class Control:
         return compliance.archive_name(lang), r.stdout
 
     def _open(self, identity):
-        """The store into RAM, then the fleet files beside it; fleet.yaml becomes a link there."""
+        """The store into RAM, then the fleet files beside it; fleet.yaml becomes a link there. Both or none: a change of the
+        password cut off between the two leaves files that this key does not open, and the recovery key opens both."""
+        was_locked = self.locked()
         self.store.unlock(identity)
-        ram = os.path.join(self.store.runtime(), "fleet")
-        os.makedirs(ram, mode=0o700, exist_ok=True)
-        for name in FLEET_FILES:
-            path = self._fleet_file(name)
-            if not os.path.isfile(path + ".age"):
-                # the last linked network was removed on a controller, whose push took the file away. Kept in mind, it looked
-                # like a push not taken yet for good: no job ran and nothing changed here was saved
-                self._saved.pop(name, None)
-                self._age.pop(name, None)
-                if os.path.islink(path):
+        if os.path.isfile(self.disk_key_file) and not self.answers.held():
+            self.answers.opened(util.read_text(self.disk_key_file).strip())     # (a controller changed the password: the one before)
+        try:
+            ram = os.path.join(self.store.runtime(), "fleet")
+            os.makedirs(ram, mode=0o700, exist_ok=True)
+            for name in FLEET_FILES:
+                path = self._fleet_file(name)
+                if not os.path.isfile(path + ".age"):
+                    # the last linked network was removed on a controller, whose push took the file away. Kept in mind, it looked
+                    # like a push not taken yet for good: no job ran and nothing changed here was saved
+                    self._saved.pop(name, None)
+                    self._age.pop(name, None)
+                    if os.path.islink(path):
+                        os.remove(path)
+                    continue
+                data = storemod.decrypt_file(identity, path + ".age")
+                util.write_bytes(os.path.join(ram, name), data, 0o600)
+                if os.path.islink(path) or os.path.exists(path):
                     os.remove(path)
-                continue
-            data = storemod.decrypt_file(identity, path + ".age")
-            util.write_bytes(os.path.join(ram, name), data, 0o600)
-            if os.path.islink(path) or os.path.exists(path):
-                os.remove(path)
-            os.symlink(os.path.join(ram, name), path)
-            self._saved[name] = hashlib.sha256(data).hexdigest()
-            self._age[name] = util.sha256_file(path + ".age")
+                os.symlink(os.path.join(ram, name), path)
+                self._saved[name] = hashlib.sha256(data).hexdigest()
+                self._age[name] = util.sha256_file(path + ".age")
+        except KiwiError:
+            if was_locked:              # (open already: reload_if_pushed closes it)
+                for name in self._saved:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(self._fleet_file(name))
+                self._saved, self._age = {}, {}
+                self.store.lock()
+            raise
         self._note_files()
         if os.path.exists(self._keys_note):
             try:
@@ -1534,9 +1555,14 @@ class Control:
             raise util.NamedError("store-locked", "the secret store is closed: log in")
         salt = pysecrets.token_hex(16)
         public = storemod.public_of(self._password_key(password, salt))
-        if any(name == "control" for name, _key in self.store.ways()):
-            self.store.remove("control")
-        self.store.add("control", public)
+        with self.answers.steady():
+            self.answers.write_for(public)
+            # (in one step: a store without a key for the control node is written to the disk in no moment)
+            if any(name == "control" for name, _key in self.store.ways()):
+                self.store.replace("control", public)
+            else:
+                self.store.add("control", public)
+            self.answers.write_for()
         util.write_text(self.salt_file, salt + "\n", 0o600)
         self._note_copy_login(password)
 
@@ -1877,16 +1903,25 @@ class Control:
                        for n, k in stay.items()}
                 self._whose_put(lambda got: [e.update(keys=sorted(set(e.get("keys") or []) | {new[n]}))
                                              for n, e in got["controllers"].items() if n in new])
+            listed = {n for n, _k in self.store.ways()}
+            aside = [n for n, _k in self.controllers() if n not in listed and n not in stay]
             also = {self._fleet_file(n) + ".age": util.read_bytes(self._fleet_file(n))
                     for n in self._saved if os.path.isfile(self._fleet_file(n))}
-            got = self.store.move_pq(dict(stay, control=key), recovery=recovery, copy_key=copy_key, also=also,
-                                     writes={self.salt_file: (salt + "\n").encode()})
+            # (one file for one kind of key only: the pairs go into the store for the new ones, and back when it does not move)
+            with self.answers.steady():
+                try:
+                    self.answers.write_for(*[k if storemod.is_public(k) else storemod.public_of(k) for k in (key, recovery)], only=True)
+                    got = self.store.move_pq(dict(stay, control=key), recovery=recovery, copy_key=copy_key, also=also,
+                                             writes={self.salt_file: (salt + "\n").encode()})
+                finally:
+                    self.answers.write_for()
             self._identity = key
             for n in self._saved:
                 if os.path.isfile(self._fleet_file(n) + ".age"):
                     self._age[n] = util.sha256_file(self._fleet_file(n) + ".age")
             self._note_files()
             self._drop_move_key()
+            got = dict(got, dropped=list(got["dropped"]) + aside)       # (a key that only proves a controller is of the old kind too)
         finally:
             self.lock.release()
         threading.Thread(target=self.arm_auto, daemon=True).start()     # the ring held the old password's key
@@ -2004,7 +2039,7 @@ class Control:
         return [n for n in rotatemod.agent_reports(fleet, self.reports_dir, self.agents_seen())[0] if fleet.hosts[n].hostname in old]
 
     def _seed_desktops(self):
-        """The desktops that still have a LUKS password or the key of their answers from before a new seed (rotate.seed_desktops); not one
+        """The desktops that still have a LUKS password or the key for their answers from before a new seed (rotate.seed_desktops); not one
         that reports no LUKS password of the network's: it has none to change."""
         from . import clientagent, config, rotate as rotatemod
         if self.locked():
@@ -2788,8 +2823,10 @@ class Control:
             try:
                 self._open(self._identity)
                 self.audit("control", "took the pushed network data")
+                self._answers_own()
                 return "reloaded"
             except KiwiError:
+                self.answers.keep_own()
                 self._close()
                 self.audit("control", "closed: the pushed secret store does not open with the old password")
                 return "locked"
@@ -2802,7 +2839,17 @@ class Control:
     # an invite made on the page lets one computer in; a controller proves who it is by opening
     # a challenge encrypted to its key, and may then fetch and replace the encrypted fleet.
     def controllers(self):
-        return self.store.ways() if self.store.exists() else []
+        """[(name, public key)]: every key that proves a controller. Those that open the secret store (its recipients), and
+        those that only prove whose they are, kept in the record of whose the controllers are (keys_follow)."""
+        return self._with_aside(self._whose()) if self.store.exists() else []
+
+    def _with_aside(self, whose):
+        ways = self.store.ways()
+        names, keys, pq = {n for n, _k in ways}, {k for _n, k in ways}, any(storemod.is_pq(k) for _n, k in ways)
+        # (one of the other kind is from before a rekey: it joins again, as the recipients that did not come along)
+        return ways + [(n, str(e["key"])) for n, e in sorted(((whose or {}).get("controllers") or {}).items())
+                       if e.get("key") and n not in names and n not in ("control", "recovery") and e["key"] not in keys and storemod.is_public(str(e["key"]))
+                       and storemod.is_pq(str(e["key"])) == pq]
 
     # ---- a controller's watch (backlog 74): which machines wait for their unlock, read with a token of its own --------
     # Kiwi keeps its controller key behind its lock; the watch token, which reads this one list only, it keeps where no
@@ -3024,8 +3071,9 @@ class Control:
     # Kept in the secret store beside the controllers' keys (secrets/controllers.json), so it goes where they go: into the
     # network backup, to a restored control node, to the other controllers. A copy lies in the control node's own folder
     # for while the store is closed. {"roles": true once they count, false when an admin turned them off, "controllers":
-    # {name: {"person": account, "*" or "-", "keys": [sums of the keys it is about]}}}. An entry counts only for a
-    # controller with that key: another one that gets the name later never has its person.
+    # {name: {"person": account, "*" or "-", "keys": [sums of the keys it is about], "admin": Admin here, "key": its public
+    # key while it does not open the store, "device": its phone's own place on the VPN (_own_new)}}, "reseal": true while the files are being encrypted for other keys}. An entry
+    # counts only for a controller with that key: another one that gets the name later never has its person.
     WHOSE = "controllers.json"
 
     def _persons_file(self):
@@ -3095,7 +3143,7 @@ class Control:
         got = self._whose()
         got = {"roles": True, "controllers": {}} if got is None else json.loads(json.dumps(got))
         change(got)
-        sums = self._key_sums()
+        sums = self._key_sums(got)
         got["controllers"] = {n: e for n, e in got["controllers"].items() if n in sums and sums[n] in (e.get("keys") or [])}
         try:
             util.write_text(path, json.dumps(got, sort_keys=True) + "\n", 0o600)
@@ -3108,9 +3156,121 @@ class Control:
             raise
         self._whose_copy()
 
-    def _key_sums(self):
+    def _key_sums(self, whose=None):
         """{controller: the sum of its key}."""
-        return {n: hashlib.sha256(str(k).encode()).hexdigest() for n, k in self.controllers()}
+        return {n: self._key_sum(k) for n, k in (self._with_aside(whose) if whose is not None else self.controllers())}
+
+    @staticmethod
+    def _key_sum(key):
+        return hashlib.sha256(str(key).encode()).hexdigest()
+
+    # ---- only an admin's controller opens the secret store --------------------------------------------------------------
+    # The network's data is encrypted for its recipients. A controller whose person is no admin is none of them: its key
+    # is kept beside the record of whose it is, and proves it at each login (challenge), which needs no more.
+    def _should_open(self, name, whose):
+        """Is this controller a recipient of the network's data? None: not known now, it stays what it is."""
+        from . import may
+        if name in ("control", "recovery"):
+            return True
+        if whose is None:
+            return None
+        if not self.roles_on(whose):
+            return True
+        person = self.controller_persons(whose).get(name) or ""
+        if person == self.SHARED:
+            return name in self.admin_here(whose)
+        if person in ("", self.NOBODY):
+            return False
+        role = may.role_of_groups(self.role_groups().get(person) or [])
+        if role == "admin" and not self.account_role(person):       # (an admin's, too old to count: the accounts do not answer)
+            return None
+        return role == "admin" if self._roles_read or person in self._roles_said else None
+
+    def _follow_due(self):
+        """([controllers that become recipients], [those that end being one], an interrupted change to finish?)."""
+        whose = self._whose()
+        ways = {n for n, _k in self.store.ways()}
+        add, drop = [], []
+        for n, _k in self.controllers():
+            want = self._should_open(n, whose)
+            if want is True and n not in ways:
+                add.append(n)
+            elif want is False and n in ways:
+                drop.append(n)
+        return add, drop, bool((whose or {}).get("reseal"))
+
+    def _twice(self):
+        """Has a name two keys in the list of who opens the store? (A copy put there over SSH: replace takes none.)"""
+        names = [n for n, _k in self.store.ways()]
+        return len(set(names)) != len(names)
+
+    def _keys_follow(self):
+        """The recipients as the roles have it, under self.lock and with the store open: (added, dropped). The record says
+        first what is under way, so a power cut in the middle is finished by the next tick."""
+        add, drop, reseal = self._follow_due()
+        if not (add or drop or reseal or self._twice()) or self._pushed():
+            return [], []
+        ways = self.store.ways()
+        if "control" not in dict(ways):         # (a store this node could not open again)
+            return [], []
+        keys = dict(self.controllers())
+
+        def under_way(got):
+            got["reseal"] = True
+            for n in drop:
+                e = got["controllers"].setdefault(n, {})
+                e.update(key=keys[n], keys=sorted(set(e.get("keys") or []) | {self._key_sum(keys[n])}))
+        self._whose_put(under_way)
+        if self._twice():
+            for n in self.store.one_key_each(**({"control": storemod.public_of(self._key())} if self._key() else {})):
+                self.audit("control", "the secret store had two keys for %s: one is left" % n)
+            ways = self.store.ways()
+        if add or drop:
+            self.store.set_ways([(n, k) for n, k in ways if n not in drop] + [(n, keys[n]) for n in add])
+        self._for_the_keys_now()
+
+        def done(got):
+            got.pop("reseal", None)
+            now = {n for n, _k in self.store.ways()}
+            for n, e in got["controllers"].items():
+                if n in now:
+                    e.pop("key", None)
+        self._whose_put(done)
+        return add, drop
+
+    def keys_follow(self, wait=5):
+        """After a change of a role, a person or a switch, and at every tick: the recipients follow. What cannot be done now
+        (a job runs, the store is closed) the next tick does; until then the role refuses what the key would open."""
+        if self.locked() or not self.store.exists():
+            return
+        if any(self._follow_due()) or self._twice():
+            if not self.lock.acquire(timeout=wait):
+                return
+            try:
+                add, drop = self._keys_follow()
+            finally:
+                self.lock.release()
+            for n in add:
+                self.audit("control", "%s opens the secret store: an admin's controller" % n, host=n)
+            for n in drop:
+                self.audit("control", "%s does not open the secret store any more: not an admin's controller. What it saw before "
+                                      "it knows" % n, host=n)
+        self._boot_keys_follow()
+
+    def _boot_keys_follow(self):
+        """A controller that does not open the store has no key in the boot systems either (the unlock kit is an admin's)."""
+        from . import config, unlock
+        aside = {n for n, _k in self.controllers()} - {n for n, _k in self.store.ways()}
+        if aside:
+            for n in sorted(aside & set(unlock.controller_keys(config.Fleet.load(self.fleet_path)))):
+                self.set_unlock_key(n, None, user="control")
+
+    def _follow_now(self):
+        """keys_follow right after a change here; what goes wrong is said, and tried again by the tick."""
+        try:
+            self.keys_follow()
+        except (KiwiError, OSError, ValueError) as e:
+            util.warn("control: who opens the secret store was not changed yet: %s" % e)
 
     _no_ones, _over_ids, _ids = frozenset(), frozenset(), {}      # (a Control made without its files, as some tests do)
 
@@ -3156,6 +3316,7 @@ class Control:
                 self._stays_admin(user, self.controller_persons(whose).get(user))
             self._whose_put(lambda got: got.update(roles=bool(on)))
         self._roles_said_on(user, on)
+        self._follow_now()
 
     def _roles_known(self):
         """The accounts' roles read once, for a network that never did: roles are about to count for the controllers."""
@@ -3224,21 +3385,178 @@ class Control:
             if whose is not None and mine == person and not first:
                 return
 
+            sums = self._key_sums()
+
             def change(got):
-                got["controllers"].pop(controller, None)
-                if person:
-                    got["controllers"][controller] = {"person": person, "keys": [self._key_sums()[controller]]}
-                    if self._ids.get(person):       # (the account itself: the next one of this name is somebody else)
-                        got["controllers"][controller]["id"] = self._ids[person]
+                was = got["controllers"].pop(controller, None) or {}
+                stays = {k: was[k] for k in ("key", "device") if k in was}      # (its key and its phone's place are not the person's)
+                if person or stays:
+                    got["controllers"][controller] = dict(stays, keys=[sums[controller]], **({"person": person} if person else {}))
+                if self._ids.get(person):       # (the account itself: the next one of this name is somebody else)
+                    got["controllers"][controller]["id"] = self._ids[person]
                 if first:
                     got["roles"] = True
             self._whose_put(change)
-            self._no_ones.discard(self._key_sums().get(controller))
+            self._no_ones.discard(sums[controller])
         if person not in ("", self.SHARED, self.NOBODY) and person not in self._ids:
             self._roles_looked = 0              # (its id with the next look at the accounts: _persons_ids)
         self._person_said(user, controller, person, who)
         if first:
             self.audit(user, "controllers' roles on", person=who)
+        self._follow_now()
+
+    # ---- a shared controller where admins work (docs/design/controllers.md, Roles) --------------------------------
+    # What a shared controller names is its own word, so an account named there is an operator at most. A computer that
+    # admins share keeps their role where an admin said so: a switch per shared controller, off until then.
+    def admin_here(self, whose=None):
+        """The shared controllers an admin switched "Admin here" on for: {names}. In the record of whose they are, so
+        another person or another key ends it."""
+        whose = whose or self._whose() or {"controllers": {}}
+        return {n for n, p in self.controller_persons(whose).items() if p == self.SHARED and whose["controllers"][n].get("admin") is True}
+
+    def set_admin_here(self, controller, on, user="admin", asked_by=None):
+        """"Admin here" of a shared controller. On: the account it names has its own role in full; off: operator at
+        most (may.SHARED_MOST). `asked_by`: the controller whose token the request came with (None: the page's login
+        alone); never the one it is for, which would say so of itself."""
+        if controller not in dict(self.controllers()) or controller in ("control", "recovery"):
+            raise util.NamedError("no-such-controller", "no such controller: %s" % controller)
+        if self.controller_persons().get(controller) != self.SHARED:
+            raise KiwiError("%s is not a shared controller: its person's role counts there" % controller)
+        if asked_by == controller:
+            raise util.NamedError("not-itself", "Admin here is set from another controller or on the control page, not on %s "
+                                                "itself" % controller)
+        with self.lock:
+            if self.controller_persons().get(controller) != self.SHARED or (controller in self.admin_here()) == bool(on):
+                return
+            self._whose_put(lambda got: got["controllers"][controller].update(admin=bool(on)))
+        self.audit(user, "%s: admin here %s" % (controller, "on" if on else "off"))
+        self._follow_now()
+
+    def _let_in(self, name, key, meta=None):
+        """A new controller's key, under self.lock. Once roles count it has no person yet, so its key proves it and opens
+        nothing until an admin sets one; before that it is an admin's, a recipient of the network's data. `meta`: its
+        invite's; a phone's code names the phone's own place on the VPN, kept from here on (_own_new)."""
+        entry = {"keys": [self._key_sum(key)]}
+        if self.roles_on():
+            entry["key"] = key
+        else:
+            self.store.add(name, key)
+            self._for_the_keys_now()
+        if (meta or {}).get("tunnel"):
+            entry["device"] = self._own_new(meta)
+        if len(entry) > 1:
+            self._whose_put(lambda got: got["controllers"].update({name: entry}))
+
+    # ---- a phone's own place on the VPN (docs/design/phone-vpn.md) -----------------------------------------------------
+    # The phone's code is an admin's yes to one place on the VPN: the name, the group, the tunnel and whether the person may
+    # change the tunnel. It stays with the controller, so that a phone whose person is no admin makes that place itself, reads
+    # its configuration and nothing else of the devices.
+    OWN_FOR = 3600          # seconds from the join's yes in which the phone makes its place
+
+    def _own_new(self, meta):
+        """{name, group, tunnel: "full" or "split", tunnel_choice, until}; and once the phone made it `key`, its public key."""
+        return {"name": str(meta["as"]), "group": str(meta.get("group") or ""), "tunnel": meta["tunnel"],
+                "tunnel_choice": bool(meta.get("tunnel_choice")), "until": int(self.clock()) + self.OWN_FOR}
+
+    def own_device(self, controller, whose=None):
+        """The record of this controller's own phone, or None."""
+        whose = whose or self._whose()
+        e = ((whose or {}).get("controllers") or {}).get(controller) or {}
+        sums = self._key_sums() if e.get("device") else {}
+        return dict(e["device"]) if e.get("device") and sums.get(controller) in (e.get("keys") or []) else None
+
+    def _own_put(self, name, **changes):
+        """The records of the device `name`, changed (None: that key goes), under self.lock."""
+        def change(got):
+            for e in got["controllers"].values():
+                if (e.get("device") or {}).get("name") == name:
+                    e["device"].update(changes)
+                    e["device"] = {k: v for k, v in e["device"].items() if v is not None}
+        if any((e.get("device") or {}).get("name") == name for e in (self._whose() or {"controllers": {}})["controllers"].values()):
+            self._whose_put(change)
+
+    def waits_for_person(self, controller):
+        """Has nobody said yet whose this controller is? (Then it has no role; "nobody's" is an answer.)"""
+        whose = self._whose()
+        return whose is not None and not self.controller_persons(whose).get(controller)
+
+    def may_own(self, controller, method, path, name=""):
+        """What a controller without the role for it may do with its own phone all the same (may.OWN); the group, the key and the
+        tunnel of a new one: add_own_device."""
+        own = self.own_device(controller)
+        if own is None:
+            return False
+        role, waits = self.role_of(controller, controller=True), self.waits_for_person(controller)
+        if path == "/api/watch":
+            return waits and bool(own.get("key")) and own["name"] in self.devices()
+        if method == "POST":
+            return bool(role or waits) and self.clock() <= own.get("until", 0)
+        if method == "DELETE":
+            from . import addone
+            return bool(role or waits) and name == addone.bootstrap_name(own["name"])
+        if name != own["name"] or not own.get("key") or not (role or waits):
+            return False
+        return method == "GET" or (method == "PUT" and own.get("tunnel_choice") is True)
+
+    def may_split(self, controller, name):
+        """May this controller change the tunnel of the device? An admin's any; else its own, where its record allows it."""
+        from . import may
+        return may.allows(self.role_of(controller, controller=True), "settings") or self.may_own(controller, "PUT", "/api/devices/{name}", name)
+
+    def add_own_device(self, controller, name, group, split, public_key, admin):
+        """The phone's own place, made with the key the phone made: {config, split}, or None when this is not the place of its
+        record. Asked again with the same key (an answer that got lost), the same answer. `admin`: its role lets it add any
+        device; it chooses the tunnel. For who is none the record does: the group, and the tunnel unless the person may
+        change it."""
+        with self._own_lock:
+            own = self.own_device(controller)
+            if own is None or name != own["name"] or not public_key or (group and group != own["group"] and not admin):
+                return None
+            there = name in self.devices()
+            if there:
+                if own.get("key") != public_key or not self._own_made(name):
+                    raise util.NamedError("device-exists", "a device called %s exists already" % name)
+                got = self.device_info(name)
+                return {"config": got["config"], "split": got["split"]}
+            if not admin and not own.get("tunnel_choice"):
+                split = own["tunnel"] == "split"
+            with self.lock:                     # (first: an answer lost in a restart finds whose key it was)
+                self._own_put(name, key=public_key)
+            try:
+                config = self.add_device(name, group or own["group"], controller, split=split, public_key=public_key)
+            except Exception:
+                if name not in self.devices() or not self._own_made(name):
+                    with self.lock:
+                        self._own_put(name, key=None)
+                raise
+            if config:
+                with self.lock:
+                    self._own_put(name, tunnel="split" if split else "full")
+            return {"config": config, "split": split}
+
+    def _own_made(self, name):
+        """Does the device carry a key made on the phone? (Not one that somebody else added under this name meanwhile.)"""
+        from . import wgeasy
+        return wgeasy.own_key(self.device_config(name) or "")
+
+    def drop_own_join(self, controller, name):
+        """The phone's one-time place on the VPN, taken off by the phone; gone already is as good."""
+        if self.place_anywhere(name):
+            self.remove_device(name, controller)
+        self._phone_code_drop(name)
+
+    def set_tunnel_choice(self, name, on, user="admin"):
+        """May the person of this phone change its tunnel? An admin's choice; an admin's own phone always may."""
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        with self.lock:
+            has = [e["device"] for e in (self._whose() or {"controllers": {}})["controllers"].values() if (e.get("device") or {}).get("name") == name]
+            if not has:
+                raise util.NamedError("no-such-device", "there is no controller's own device called %s" % name)
+            if all(bool(d.get("tunnel_choice")) == bool(on) for d in has):
+                return
+            self._own_put(name, tunnel_choice=bool(on))
+        self.audit(user, "%s: the person may %s" % (name, "change its tunnel" if on else "not change its tunnel"))
 
     def persons_over(self, names, ids=()):
         """These accounts are deleted, or new: the controllers of who had the name are nobody's from now on, so that the next
@@ -3373,8 +3691,7 @@ class Control:
         self._joins.pop(hit, None)              # used
         self._join_tries.pop(address, None)
         with self.lock:
-            self.store.add(name, key)
-            self._for_the_keys_now()
+            self._let_in(name, key, meta)
             # what it is, where that is known: a phone's QR code or the Kiwi app says so, Kiwi Server says so
             self.note_kind(name, "phone" if meta.get("bootstrap") or client == "kiwi-app" else
                            "computer" if client == "kiwi-server" else "")
@@ -3453,8 +3770,7 @@ class Control:
         if other:
             raise storemod.KindError(other)
         with self.lock:
-            self.store.add(name, w["key"])
-            self._for_the_keys_now()
+            self._let_in(name, w["key"], w["meta"])
             self.note_kind(name, "phone" if w["meta"].get("bootstrap") or w["client"] == "kiwi-app" else
                            "computer" if w["client"] == "kiwi-server" else "")
         self.audit(user, "allowed %s to manage the network" % name, host=name, fingerprint=w["fingerprint"])
@@ -3478,8 +3794,11 @@ class Control:
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         with self.lock:
-            self.store.remove(name)
-            self._for_the_keys_now()
+            if name in dict(self.store.ways()):
+                self.store.remove(name)
+                self._for_the_keys_now()
+            elif name not in dict(self.controllers()):
+                raise util.NamedError("no-such-controller", "no such controller: %s" % name)
             if name in self.controller_kinds():
                 self.note_kind(name)
             self._whose_put(lambda got: got["controllers"].pop(name, None))      # (another of this name is asked about anew)
@@ -3557,7 +3876,7 @@ class Control:
                 self.save_fleet()
             if base != controlsync.node_digest(self.fleet_dir):
                 return None
-            persons, roles = self.controller_persons(), self.roles_on()
+            persons, roles, here = self.controller_persons(), self.roles_on(), self.admin_here()
             joined, gone = self._push_checked(files["secrets.recipients"])
             with self.store.alone():        # (no other command here saves the open store over it)
                 notes = []
@@ -3590,6 +3909,8 @@ class Control:
                     self._person_said(name, n, now.get(n, ""))
             if self.roles_on() != roles:
                 self._roles_said_on(name, not roles)
+            for n in sorted(self.admin_here() ^ here):
+                self.audit(name, "%s: admin here %s" % (n, "off" if n in here else "on"))
         return new
 
     def _push_checked(self, recipients):
@@ -3709,9 +4030,10 @@ class Control:
         """The role of who asks ("": none). The page's login: the network password's ("admin") is an admin's, an
         account's ("account:NAME") its groups'. `controller`: a controller by its name, never taken for a login of the
         page whatever it is called. It has its person's role; a shared one the role of the account it names,
-        may.SHARED_MOST at most (what it names is its own word); one without a person has none. While roles do not count
-        for controllers (roles_on: no person was ever set, or an admin turned them off) every one is an admin. `watch`: asked with its watch token, which names
-        nobody: a shared controller's reads (who made the token could)."""
+        may.SHARED_MOST at most (what it names is its own word) unless an admin switched "Admin here" on for it
+        (set_admin_here); one without a person has none. While roles do not count for controllers (roles_on: no person
+        was ever set, or an admin turned them off) every one is an admin. `watch`: asked with its watch token, which
+        names nobody: a shared controller's reads (who made the token could)."""
         from . import may
         who = str(who or "")
         if not controller:
@@ -3727,7 +4049,9 @@ class Control:
         self._at_work = self.clock()
         if person == self.SHARED:
             said = self.account_role(SAID_PERSON.get())
-            return may.least_of([said, may.SHARED_MOST]) or ("viewer" if watch else "")
+            if who not in self.admin_here(whose):
+                said = may.least_of([said, may.SHARED_MOST])
+            return said or ("viewer" if watch else "")
         return self.account_role(person)
 
     # ---- audit ----------------------------------------------------------------------
@@ -3755,6 +4079,18 @@ class Control:
                 # go at the next look, and no half-written copy is left beside the log
                 with contextlib.suppress(OSError):
                     os.remove(util.tmp_name(path))
+
+    def shown(self, user, mark, what, **more):
+        """An entry in the audit log for a secret a controller asks for again and again (Kiwi reads its phone's VPN
+        configuration every half hour): one for each person and each secret, `mark` its sum, until this node starts anew."""
+        key = (user, self.person_of(user), what, str(mark))
+        with self._audit_lock:
+            if key in self._shown:
+                return
+            if len(self._shown) >= 10000:
+                self._shown.clear()
+            self._shown.add(key)
+        self.audit(user, what, **more)
 
     def _kept_restarts(self, machine, at):
         """The newest kept job that restarted this machine before `at`, within two hours: [it] or []."""
@@ -5568,7 +5904,7 @@ class Control:
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         words = [str(a) for a in argv if not str(a).startswith("--")]
-        told = words[:1] and words[0] in ("disable", "enable", "delete", "member", "group", "update")
+        told = words[:1] and words[0] in ("disable", "enable", "delete", "member", "group", "role", "update")
         if told:                    # (its answer first; then the apps are told, people_soon)
             argv = tuple(argv) + ("--later",)
         try:        # where a person has data: every part on every machine is asked
@@ -5578,6 +5914,8 @@ class Control:
         except subprocess.TimeoutExpired:
             raise KiwiError("the machines did not answer in time")
         if r.returncode:
+            if words[:1] == ["role"]:           # (three groups one after the other: some of it may be done)
+                self._roles_looked, self._accounts_kept = 0, {}
             raise util.failed(r.stderr, "not done")
         if words and words[0] not in ("list", "invites", "requests", "where", "groups", "members"):
             self._accounts_kept = {}          # something changed: the page asks anew
@@ -5600,15 +5938,19 @@ class Control:
         elif words[:1] == ["member"] and len(words) > 2 and words[1] in may.GROUPS:
             # (as the accounts say it is now; an answer without that: as it was asked)
             self.role_note(words[2], words[1], (said.get("member") or (words[3] if len(words) > 3 else "on")) == "on")
+        elif words[:1] == ["role"] and len(words) > 1:
+            now = said.get("groups") or []          # (the one it has first: its login does not end in between)
+            for g in sorted(may.GROUPS, key=lambda g: g not in now):
+                self.role_note(words[1], g, g in now)
         elif words[:1] == ["group"] and len(words) > 3 and words[1] in may.GROUPS and words[2] in ("add", "remove"):
             for name in words[3:]:
                 self.role_note(name, words[1], words[2] == "add" if "members" not in said else name in said["members"])
-        if "--public" not in argv and words[:1] in (["group"], ["update"], ["enable"], ["import"], ["member"], ["delete"], ["disable"]):
+        if "--public" not in argv and words[:1] in (["group"], ["update"], ["enable"], ["import"], ["member"], ["role"], ["delete"], ["disable"]):
             self._roles_looked = 0      # (the next tick looks: what a read under way just then kept is set right)
-        if words and words[0] in ("invite", "revoke", "accept", "deny", "create", "link", "delete", "jabber", "desktop", "connect", "member",
+        if words and words[0] in ("invite", "revoke", "accept", "deny", "create", "link", "delete", "jabber", "desktop", "connect", "member", "role",
                                   "update", "disable", "enable", "group"):
             self.audit(user, "accounts: %s%s" % ("XMPP " if "--jabber" in argv else "public " if "--public" in argv else "", words[0]),
-                       name=" ".join(words[1:4] if words[0] == "member" else words[1:][:102] if words[0] == "group" else words[1:2]))
+                       name=" ".join(words[1:4] if words[0] in ("member", "role") else words[1:][:102] if words[0] == "group" else words[1:2]))
         try:
             got = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else None
         except (ValueError, IndexError):
@@ -7865,21 +8207,42 @@ class Control:
         return self._read_once("agent-was", read).get(name) or ("", [])
 
     # ---- people's computers (docs/design/clients.md): their agents' reports -------------------
+    def _answers_ready(self, fleet):
+        """answers.ready, and a line in the audit log when the network's data named another pair than this node's."""
+        answers = self.answers
+        got = answers.ready(fleet)
+        if answers.foreign:
+            self.audit("control", "another key for the answers to desktops: not taken")
+        return got
+
+    def _answers_own(self):
+        """After a controller's push, before anything else goes out: the pair of now is this node's, whatever the push says."""
+        from . import clientagent, config
+        try:
+            fleet = config.Fleet.load(self.fleet_path)
+            if clientagent.names(fleet) or self.answers.held():
+                self._answers_ready(fleet)
+                self.store.sync()
+        except (KiwiError, OSError, ValueError) as e:       # (a desktop's next report does it, and nothing is signed before)
+            util.warn("control: the key for the answers to desktops: %s" % e)
+
     def _client_keys(self):
-        """{client: {"public": its signing key's public half ("" before its first contact), "answers": [what its answers are
-        signed with, then the ones from before a new seed that it may still check them with]}} for the clients the fleet
-        file lists."""
+        """{client: {"public": its signing key's public half ("" before its first contact), "answers": [the pair its answers are
+        signed with (answers.ready), then the ones from before a new seed that it may still check them with]}} for the
+        clients the fleet file lists."""
         from . import clientagent, config
 
         def read():
             fleet = config.Fleet.load(self.fleet_path)
+            listed = clientagent.names(fleet)
+            answers = self._answers_ready(fleet) if listed else []
             pins = fleet.pins()
             return {n: {"public": pins.get(clientagent.SIGNING % n) or "",
-                        "answers": [clientagent.answers_key(fleet, n)] + fleet.old_keys("desktop", n)} for n in clientagent.names(fleet)}
+                        "answers": answers[:1] + [k for k in fleet.old_keys("desktop", n) if k in answers[1:]]} for n in listed}
         return self._read_once("client-keys", read)
 
     def _client_asks(self, what, name, when, held, sign, body=None):
-        """A request of a desktop, signed with its own key: (the key its answer is signed with, None), or (None, why not)."""
+        """A request of a desktop, signed with its own key: (the pair its answer is signed with, None), or (None, why not)."""
         from . import clientagent
         if self.locked():
             return None, "the control node is locked"
@@ -7894,10 +8257,9 @@ class Control:
         why = clientagent.check(keys["public"], what, name, when, held, sign, body, now=self.clock())
         if why:
             return None, why
-        key = next((k for k in keys["answers"] if clientagent.held_sum(k) == held), None)
-        if key is None:         # (a network backup from before was restored, say: it would refuse every answer)
+        if held not in keys["answers"]:     # (a network backup from before was restored, say: it would refuse every answer)
             return None, "it checks the answers with a key this control node does not have: enrol it again (the desktop's page, Enrolment code)"
-        return key, None
+        return held, None
 
     def _from_before(self):
         """What the secret store keeps from before a new seed until a machine or desktop has the new one (rotate.seed_begin):
@@ -8110,7 +8472,7 @@ class Control:
         except (KiwiError, OSError) as e:       # (it asks again in a minute)
             util.warn("control: the profile of %s waits: %s" % (name, e))
             return None, "its profile cannot be given out now"
-        return body, clientagent.profile_signature(key, name, body)
+        return self._signed_for(key, "profile", name, body)
 
     def client_agent(self, name, when, held, sign):
         """(the newest agent's installer, its signature) for a client that asks with its own key
@@ -8122,7 +8484,19 @@ class Control:
         fleet = config.Fleet.load(self.fleet_path)
         body = clientagent.install_script(fleet, name, machineagent.url(fleet, self._modules()),
                                           util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem"))).encode()
-        return body, clientagent.agent_signature(key, name, body)
+        return self._signed_for(key, "agent", name, body)
+
+    def _signed_for(self, key, what, name, body):
+        """(body, its signature with this pair), or (None, why not). A profile that names another pair than this node's as the
+        one of now is not signed: the desktop would take its answers from who has that one."""
+        from . import clientagent
+        names = [x.split()[1:] for x in body.decode(errors="replace").splitlines() if x.startswith("answers_key ")] if what == "profile" else []
+        if any(x != [self.answers.half()] for x in names):
+            return None, "its profile cannot be given out now"
+        try:
+            return body, self.answers.sign(key, clientagent.answer_text(what, name, body))
+        except KiwiError as e:
+            return None, str(e)
 
     def client_answer(self, name, held, body):
         """What a client's agent is told after its report was taken: which profile is its own, and
@@ -8134,9 +8508,8 @@ class Control:
             util.warn("control: the profile of %s: %s" % (name, e))
             lines = []
         try:
-            keys = (self._client_keys().get(name) or {}).get("answers") or []
-            key = next((k for k in keys if clientagent.held_sum(k) == held), None)
-            return lines + (self._orders_out(name, body, client=True, key=key) if key else [])
+            known = held in ((self._client_keys().get(name) or {}).get("answers") or [])
+            return lines + (self._orders_out(name, body, client=True, key=held) if known else [])
         except (KiwiError, OSError, ValueError) as e:
             util.warn("control: the jobs for %s: %s" % (name, e))
             return lines
@@ -8331,6 +8704,7 @@ class Control:
             except OSError:
                 pass
         url, ca = machineagent.url(fleet, self._modules()), util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem"))
+        self._answers_ready(fleet)
         script = clientagent.join_script(fleet, name, url, ca, clientagent.enrol_begin(fleet, name, int(self.clock()) + self.INVITE_HOURS * 3600))
         self.store.sync()       # (a control node that starts again in between still knows it)
         return script
@@ -8699,10 +9073,11 @@ class Control:
                 host=name)
         if not lines:
             return []
-        key = key or self._agent_keys().get(name)
-        sign = clientagent.order_signature if client else agent.order_signature
-        return ["order %s %s %s %s %s" % (o["id"], o["what"], o["target"], o["at"],
-                                          sign(key, name, o["id"], o["what"], o["target"], o["at"]))
+        def sign(*order):
+            if client:
+                return self.answers.sign(key, clientagent.order_text(name, *order))
+            return agent.order_signature(self._agent_keys().get(name), name, *order)
+        return ["order %s %s %s %s %s" % (o["id"], o["what"], o["target"], o["at"], sign(o["id"], o["what"], o["target"], o["at"]))
                 for o in lines]
 
     # ---- install media's own key: taken once, for the first contact (machineagent.first_key) --------------------
@@ -9844,7 +10219,11 @@ class Control:
             changed = os.stat(d).st_mtime_ns
         except OSError:
             changed = 0
-        return self._read_once("devices", read, also=(tuple(names), changed, tuple(sorted(groups.items())),
+        try:
+            said = os.stat(self._whose_file()).st_mtime_ns
+        except OSError:
+            said = 0
+        return self._read_once("devices", read, also=(tuple(names), changed, said, tuple(sorted(groups.items())),
                                                       tuple(sorted(masters.items())), json.dumps(two, sort_keys=True),
                                                       json.dumps(info.get("exits") or {}, sort_keys=True)))
 
@@ -10036,6 +10415,8 @@ class Control:
                 self.save_fleet()
         if r.returncode != 0:
             raise util.failed(r.stderr or r.stdout, "the master did not give the WireGuard config again")
+        with self.lock:
+            self._own_put(name, tunnel="split" if split else "full")
         self.audit(user, "%s: traffic through the VPN: %s" % (name, "split tunnel" if split else "full tunnel"))
         return self.device_config(name)
 
@@ -10085,6 +10466,8 @@ class Control:
                 self.save_fleet()
         if r.returncode != 0:
             raise util.failed(r.stderr or r.stdout, "the master did not remove the device")
+        with self.lock:
+            self._own_put(name, key=None, until=0)      # (a controller's own phone: its place is gone, what an admin said of it stays)
         self.audit(user, "removed the device %s" % name)
 
     # ---- one "Add a phone or computer" (addone.py) ------------------------------------------
@@ -10215,7 +10598,7 @@ class Control:
 
     PLACE_LIFE = 3600       # a joined phone's one-time place, at most: the master ends it too, at the code's end + this
 
-    def phone_code(self, base_url, name, group="", user="admin"):
+    def phone_code(self, base_url, name, group="", user="admin", split=False, tunnel_choice=False):
         """The one QR code of a phone that may be a controller (addone.phone_link): an invite for the name, and
         where the network has a VPN a one-time place on it (NAME-join, only the network through it, in the group
         access.JOIN_GROUP that reaches only this control page) whose config rides in the code, so the Kiwi app
@@ -10223,7 +10606,8 @@ class Control:
         made in part is found and taken off, or used again by the next try). It goes when the invite runs out
         unused, two minutes after the phone made its own place, an hour after the join at the latest
         (sweep_phone_codes), and each master ends it by itself as well (backup.end_key_at), also while this
-        page is locked. Returns {name, link, until, vpn}."""
+        page is locked. `split`: the tunnel of the phone's own place; `tunnel_choice`: its person may change that (_own_new).
+        Returns {name, link, until, vpn, tunnel, tunnel_choice}."""
         from . import access as accessmod, addone
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
@@ -10259,12 +10643,13 @@ class Control:
             if r.returncode != 0 or not config:
                 raise util.failed(r.stderr or r.stdout, "the master made no VPN config for %s" % place)
             self.audit(user, "made the one-time VPN key %s, for the phone %s" % (place, name))
-        link = self.new_invite(base_url, user, meta={"as": name, "group": group, "bootstrap": place if config else ""})
+        link = self.new_invite(base_url, user, meta={"as": name, "group": group, "bootstrap": place if config else "",
+                                                     "tunnel": "split" if split else "full", "tunnel_choice": bool(tunnel_choice)})
         until = self._joins_until(link)
         if config:          # the place's time is the invite's, set now that both are made
             self._phone_code_put(place, until=until)
         return {"name": name, "link": addone.phone_link(base_url, link.partition("#join=")[2], name, group, config),
-                "until": until, "vpn": bool(config)}
+                "until": until, "vpn": bool(config), "tunnel": "split" if split else "full", "tunnel_choice": bool(tunnel_choice)}
 
     def _joins_until(self, link):
         h = hashlib.sha256(link.partition("#join=")[2].encode()).hexdigest()
@@ -10356,7 +10741,8 @@ class Control:
                 `tunnel_choice`: its person may change it.
         `traffic`: everything or network; not given, each kind's own (addone.traffic_default): a managed desktop, a phone
         and only its VPN everything, a desktop only the network, as before. A controller needs a group that opens the admin
-        pages, and whether it does must be known (fail closed).
+        pages, and whether it does must be known (fail closed). `tunnel_choice` with a phone that is a controller: its
+        person may change its tunnel (an admin always may).
         Returns {kind, name, ...}: link and until (a controller phone), config (phone, vpn), join_code
         (desktop, managed), invite (manage on vpn and desktop). KiwiError says why not."""
         from . import addone
@@ -10374,7 +10760,8 @@ class Control:
                 raise util.NamedError("computer-exists", "a controller called %s manages the network already: another name"
                                       % name)
         if kind == "phone" and manage:
-            return dict(self.phone_code(base_url, name, group, user), kind=kind)
+            return dict(self.phone_code(base_url, name, group, user, split=addone.traffic_split(traffic or addone.traffic_default(kind)),
+                                        tunnel_choice=tunnel_choice), kind=kind)
         split = addone.traffic_split(traffic or addone.traffic_default(kind))
         if kind in ("phone", "vpn"):
             out = {"kind": kind, "name": name, "config": self.add_device(name, group, user, split=split), "split": split}
@@ -10461,6 +10848,7 @@ class Control:
                     util.warn("control: what people may do in the apps: %s" % e)
                 try:                            # who is at work with an account: the role it has now
                     self.roles_tick()
+                    self.keys_follow()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: who may still manage the network: %s" % e)
                 # who is being offboarded: their VPN devices off again, the next rotation (behind charge.holds() above: only

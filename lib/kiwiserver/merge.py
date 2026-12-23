@@ -171,7 +171,8 @@ WAYS, SALT = "secrets.recipients", "control/salt"
 NEVER_OUT = ("control", "recovery")         # the network password's key and the recovery key: only their own commands replace them
 # what is made together with one of the two, and good for nothing beside another one: it comes from the side whose key counts
 COPY_LOGIN = "secrets/copy-login.json"
-ITS_OWN = (COPY_LOGIN, "secrets/controllers.json")      # what the control node writes itself: nothing a person added or misses
+ANSWERS = "secrets/answers.age"         # the control node's alone (answers.py): no controller can open it, or has another one to say
+ITS_OWN = (COPY_LOGIN, "secrets/controllers.json", ANSWERS)      # what the control node writes itself: nothing a person added or misses
 WITH = {SALT: "control", COPY_LOGIN: "control", "secrets/" + storemod.COPY_KEY: "recovery"}
 
 
@@ -346,6 +347,10 @@ def merge(base, here, there, keep=None):
             continue
         if WITH.get(path) in sides:
             pick = sides[WITH[path]].get(path)
+            if pick != h:
+                theirs.append(path)
+        elif path == ANSWERS:
+            pick = h if t is None else t
             if pick != h:
                 theirs.append(path)
         elif h == t or t == b:

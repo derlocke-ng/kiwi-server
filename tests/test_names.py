@@ -466,6 +466,17 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(backup, "_openssl", lambda *a: b"noise, no gzip"):     # (once in 256: past openssl's check)
             self.assertEqual(self.raised(backup.restore, b"Salted__x", "not it", "/nonexistent"), "passphrase-wrong")
 
+    def test_not_an_admin(self):
+        """The network's data asked for by a controller whose person is no admin."""
+        api = types.SimpleNamespace(call=lambda method, path, body=None: (403, {"error": "role", "needs": "admin"}))
+        with mock.patch.object(controlsync, "api_for", lambda d, key=None: (api, "key")):
+            self.assertEqual(self.raised(controlsync._pull_api, self.tmp, "fleet.yaml"), "not-an-admin")
+
+    def test_not_itself(self):
+        """Admin here of a shared controller, asked by that controller."""
+        node = types.SimpleNamespace(SHARED="*", controllers=lambda: [("lime", "age1lime")], controller_persons=lambda: {"lime": "*"})
+        self.assertEqual(self.raised(controlmod.Control.set_admin_here, node, "lime", True, "lime", asked_by="lime"), "not-itself")
+
     def test_recovery_not_sent(self):
         """The control node's answer to a new recovery key is missing, or the settings are not encrypted for it yet."""
         key, both = store.keygen(False)[0], (400, {"error": "keep both recovery keys: the new one is in place", "both": True})

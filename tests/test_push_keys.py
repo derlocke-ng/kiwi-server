@@ -193,6 +193,32 @@ class PushKeysTest(WebBase):
             self.assertEqual([n for n, _k in storemod.Store(shut).ways()].count("recovery"), 1)
             self.assertEqual(sorted(config.Fleet.load(os.path.join(shut, "fleet.yaml")).hosts), ["a"])
 
+    def test_a_list_with_a_name_twice_is_put_right(self):
+        """A copy put there over SSH, which nothing checks: the next step that follows the roles leaves one key for each name."""
+        hidden, public = storemod.keygen(self.c.store.pq())
+        for name in ("control", "recovery"):
+            mine = dict(self.c.store.ways())
+            self.c.store._set_ways(self.c.store.ways() + [(name, public)], self.c.store.store_id())
+            with self.c.lock:
+                self.c._for_the_keys_now()
+            self.assertTrue(storemod.decrypt_file(hidden, self.c.store.file))
+            self.c.keys_follow()
+            self.assertEqual(dict(self.c.store.ways()), mine)
+            for path in (self.c.store.file, self.c.fleet_path + ".age"):
+                self.assertRaises(util.KiwiError, storemod.decrypt_file, hidden, path)
+            self.assertIn("the secret store had two keys for %s: one is left" % name, self.said())
+        self.c.lock_store()
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+
+    def test_the_record_of_the_persons_gives_no_kept_name_a_key(self):
+        public = storemod.keygen(self.c.store.pq())[1]
+        with self.c.lock:
+            self.c._whose_put(lambda got: got["controllers"].update(recovery={"key": public, "keys": [self.c._key_sum(public)]}))
+        self.assertNotEqual(dict(self.c.controllers())["recovery"], public)
+        ways = [w for w in self.c.store.ways() if w[0] != "recovery"]
+        with mock.patch.object(self.c.store, "ways", lambda: ways):
+            self.assertNotIn("recovery", dict(self.c.controllers()))
+
     def test_the_recovery_key_is_told_by_its_whole_name(self):
         text = "# recovery-pc (its secret key is in that controller's keyring)\nage1first\n# recovery (kept by the owner)\nage1second\n"
         self.assertEqual(storemod.recovery_public(text), "age1second")

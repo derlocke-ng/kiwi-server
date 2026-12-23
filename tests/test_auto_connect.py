@@ -17,10 +17,10 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 import desktop_keys  # noqa: E402
-from kiwiserver import clientagent, machtable, ui, util  # noqa: E402
+from kiwiserver import answers, clientagent, machtable, ui, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
-KEY = "clientdeskkey" + "x" * 19        # what the network below makes for it (Fleet.derive_secret): its profile names it
+KEY = desktop_keys.pair("control")[1]     # the public half of what the control node signs its answers with: its profile names it
 CA = "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n"
 CONF_A = ("[Interface]\nPrivateKey = x\nAddress = 10.10.0.40/24\nDNS = 10.10.0.1\n[Peer]\nPublicKey = y\nPresharedKey = z\n"
           "AllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\nEndpoint = 203.0.113.10:51820\n")
@@ -73,7 +73,7 @@ class Fleet:
         return ()
 
     def pins(self):
-        return {}
+        return {answers.PIN: "seed %s ways" % KEY}
 
     def derive_secret(self, *parts, length=32):
         return ("".join(parts).replace("-", "") + "x" * length)[:length]
@@ -632,7 +632,7 @@ class Harness(unittest.TestCase):
         for d in ("agent", "bin", "run", "state", "anchors", "sys/net", "udp"):
             os.makedirs(os.path.join(self.t, d))
         self.w("agent/conf", "URL=https://control.home\nNAME=desk\n")
-        self.w("agent/key", KEY, 0o600)
+        self.w("agent/answers.pub", KEY, 0o600)
         self.w("agent/sign.pem", desktop_keys.pair()[0], 0o600)
         self.w("agent/salt", "s\n")
         self.w("agent/ca.pem", CA)
@@ -708,7 +708,7 @@ class Harness(unittest.TestCase):
     def give(self, body):
         self.body = body
         self.w("profile", body.decode())
-        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
+        self.w("profile.sign", desktop_keys.answer("profile", "desk", body))
 
     def env(self, **more):
         return dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"], **more)
@@ -2153,7 +2153,7 @@ cat T/ks-status
         def order(oid):
             at = int(self.read("now") or time.time())
             self.w("answer", "profile %s\norder %s enforce - %d %s\n" % (hashlib.sha256(self.body).hexdigest(), oid, at,
-                                                                     clientagent.order_signature(KEY, "desk", oid, "enforce", "-", at)))
+                                                                     desktop_keys.by_control(clientagent.order_text("desk", oid, "enforce", "-", at))))
             self.w("ks-ran", "")
             self.w("logged", "")
             self.run_agent()

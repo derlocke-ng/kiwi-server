@@ -23,7 +23,7 @@ MAY = (("read", "viewer"),            # see the network: machines, services, dev
 LEAST = dict(MAY)
 
 # the groups of the network's accounts that give a role (the accounts app, Kanidm): the highest one counts
-GROUPS = {"admins": "admin", "operators": "operator"}
+GROUPS = {"admins": "admin", "operators": "operator", "viewers": "viewer"}
 # the most a shared controller has, whoever it names: what it names is its own word (X-Kiwi-Person)
 SHARED_MOST = "operator"
 
@@ -232,7 +232,8 @@ ROUTES.update(_routes(
     "GET:/controllers/{name}/person POST:/controllers/{what} POST:/controllers/password-mode GET:/api/controllers",
     "POST:/controllers/roles POST:/api/controllers/roles",
     "POST:/api/controllers/password GET:/api/controllers/waiting POST:/api/controllers/waiting/{name}",
-    "DELETE:/api/controllers/{name} POST:/api/controllers/{name}/person POST:/api/control/password",
+    "DELETE:/api/controllers/{name} POST:/api/controllers/{name}/person POST:/api/controllers/{name}/admin-here",
+    "POST:/api/control/password",
     # the spare control node chosen, and "this is the control node" said again after another one took over
     "POST:/controllers/former-end GET:/api/control/former POST:/api/control/former",
     "POST:/controllers/spare POST:/api/spare POST:/controllers/act-again POST:/api/charge/again",
@@ -252,6 +253,18 @@ ROUTES.update(_routes(
     # a device's VPN configuration (its keys are in it)
     "GET:/api/devices/{name}"))
 
+# what a controller may do with its own phone without the role its rule asks for (Control.may_own): make the place on the
+# VPN its code named, read its configuration, change its tunnel where an admin allowed it, take off its one-time place,
+# and be told of a machine that waits
+OWN = frozenset([("POST", "/api/devices"), ("GET", "/api/devices/{name}"), ("PUT", "/api/devices/{name}"),
+                 ("DELETE", "/api/devices/{name}"), ("POST", "/api/watch"), ("DELETE", "/api/watch"), ("GET", "/api/watch")])
+
+# places that show more only when asked to: the word that takes (the route asks for it itself, too)
+SHOWS = {"/hosts/{name}": {"luks": "secrets"}, "/desktops/{name}": {"luks": "secrets"},
+         "/hosts/{name}/server": {"rescue": "secrets"}}
+# folds of a place that lead to a change: a button to one is for who may make it
+MARKS = {"rebuild": "settings", "remove": "settings", "move": "settings", "link": "settings"}
+
 WORDS = tuple(word for word, _least in MAY)
 SPECIAL = (OPEN, SELF, WATCH, JOB, ORDER)
 
@@ -263,6 +276,25 @@ def route_rule(method, path, params=None):
     if isinstance(rule, dict):
         return rule.get(str((params or {}).get("what") or ""), rule[""])
     return rule
+
+
+def takes(method, path, params=None, fields=None, query=None, mark="", job=""):
+    """The word of MAY a link or a form of a place takes, by the same tables as the gate; "" for none (what is open, or
+    asks for a login only). `path`, `params`: the route's; `fields`: the form's; `query`: of a link; `mark`: its #;
+    `job`: the action of the job a path names. For the hiding: a page offers nobody what the gate refuses them."""
+    rule, fields = route_rule(method, path, params), fields or {}
+    if rule == JOB:
+        action = str(fields.get("action") or job or "")
+        if action in ("desk-update", "desk-profile", "desk-restart"):       # (the ticked desktops: /run-many)
+            return order_needs(action.split("-", 1)[1]) or WORDS[-1]
+        return job_needs(action, fields.get("at")) or "jobs"
+    if rule == ORDER:
+        return order_needs(str(fields.get("what") or "")) or "jobs"
+    if rule in (OPEN, SELF):
+        return ""
+    if rule == WATCH:
+        return "read"
+    return (SHOWS.get(path) or {}).get((query or {}).get("show")) or MARKS.get(mark) or rule or WORDS[-1]
 
 
 def problems(routes, actions, orders):

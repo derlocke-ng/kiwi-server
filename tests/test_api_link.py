@@ -159,7 +159,7 @@ class TestLinkApi(StoreBase):
             self.assertEqual(install("--here"), (0, ""))
             self.assertEqual(install("--ssh", "anna@192.0.2.7"), (0, ""))
         self.assertEqual([argv for argv, _s in ran], [["sudo", "sh"], ["anna@192.0.2.7", "sh"]])
-        brought = [re.search(r"^key='([A-Za-z0-9]+) [A-Za-z0-9]+'$", script, re.M).group(1) for _argv, script in ran]
+        brought = [re.search(r"^key='([A-Za-z0-9]+) [A-Za-z0-9+/=]+'$", script, re.M).group(1) for _argv, script in ran]
         self.assertNotEqual(*brought)                                   # an enrolment of its own each time
         pins = json.loads(util.read_text(os.path.join(self.dir, "secrets", "pins.json")))
         self.assertEqual(pins[".enrol/desktop/annas-laptop"].split(" ")[1], brought[1])
@@ -170,8 +170,11 @@ class TestLinkApi(StoreBase):
         path = os.path.realpath(self.c.fleet_path)
         util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {"annas-laptop": {}, "desk2": {}}), 0o600)
         self.c.save_fleet()
+        from desktop_keys import pair
+        from kiwiserver import clientagent, config
+        config.Fleet.load(self.c.fleet_path).change_pins(lambda pins: pins.update({clientagent.SIGNING % n: pair(n)[1] for n in ("annas-laptop", "desk2")}))
         was, kept = self.c._client_keys()["annas-laptop"], self.c._client_keys()["desk2"]
-        from kiwiserver import clientagent
+        self.assertEqual(was["public"], pair("annas-laptop")[1])
         clientagent.keep(self.c.reports_dir, "annas-laptop", b"agent 26\n")
         st, out, _h = self.call("DELETE", "/api/desktops/Annas-Laptop")
         self.assertEqual(st, 200, out)
@@ -180,7 +183,7 @@ class TestLinkApi(StoreBase):
         before = util.read_text(path)
         util.write_text(path, fleettext.put(before, ["clients"], {"annas-laptop": {}, "desk2": {}}), 0o600)
         now = self.c._client_keys()
-        self.assertNotEqual(now["annas-laptop"], was)
+        self.assertEqual(now["annas-laptop"]["public"], "")             # no key of hers counts before an enrolment of its own
         self.assertEqual(now["desk2"], kept)
         util.write_text(path, before, 0o600)
         self.assertEqual(out["removed"], "annas-laptop")

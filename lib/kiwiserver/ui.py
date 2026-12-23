@@ -3763,7 +3763,7 @@ def rotate_keys(net, rot):
         + ([row("Not reached", facts.listed(rot["seed_off"], TEXT_LIMITS["sub"]),
                 info="Passwords from before. An app: switch it on, then press Retry here. A desktop: its person changes the LUKS password.")]
            if rot.get("seed_off") else []),
-        info="Inter-app passwords, Pi-hole and wg-easy admin passwords. Some apps restart. App admin and DB passwords unchanged."))
+        info="Inter-app passwords, Pi-hole and wg-easy admin passwords. Some apps restart. A password you gave an app admin stays."))
     rings = rot.get("rings") or []
     if rings:
         parts.append(group("Tang keys", [_rotation_row(

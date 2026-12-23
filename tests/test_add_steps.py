@@ -11,8 +11,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 from kiwiserver import addflow, addone, cli, ui  # noqa: E402
 
 CATALOGUE = [{"name": "git", "title": "Forgejo", "category": "productivity", "summary": "Git server"},
-             {"name": "dns", "title": "AdGuard Home", "category": "network", "summary": "DNS and blocklists"}]
-PRESETS = [("minimal", "VPN only", []), ("cloud", "Home cloud", ["git"])]
+             {"name": "dns", "title": "Pi-hole", "category": "network", "summary": "DNS and blocklists"}]
+PRESETS = [("minimal", "VPN only", []), ("cloud", "Cloud", ["git"])]
 FILLED = {"name": "fig", "address": "192.168.1.31", "code": "abcd-1234", "login": "odroid", "password": "pw once", "board": "odroidm1",
           "preset": "cloud", "modules": ["git", "dns"], "target": "ucore", "gateway": "192.168.1.1", "plain": "yes", "full": "yes"}
 

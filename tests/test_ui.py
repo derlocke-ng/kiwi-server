@@ -272,8 +272,8 @@ def made_up_limits():
 def add_places():
     """Every step of Add machine and of Add device."""
     catalogue = [{"name": "git", "title": "Forgejo", "category": "productivity", "summary": "Git server"},
-                 {"name": "dns", "title": "AdGuard Home", "category": "network", "summary": "DNS and blocklists"}]
-    presets = [("minimal", "VPN only", []), ("cloud", "Home cloud", ["git"])]
+                 {"name": "dns", "title": "Pi-hole", "category": "network", "summary": "DNS and blocklists"}]
+    presets = [("minimal", "VPN only", []), ("cloud", "Cloud", ["git"])]
     yield ui.add_machine_place()
     for kind in [k for k, _t, _x in ui.addflow.KINDS if k != "desktop"]:        # (a desktop: Add device's)
         for alone, master in ((True, ""), (False, "sorbet")):

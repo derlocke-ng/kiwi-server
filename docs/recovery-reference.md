@@ -64,9 +64,9 @@ More in [Backups](backups-reference.md#restoring).
 ## A machine is lost or was replaced
 
 **Automatic.** Nothing reinstalls it, and the other machines
-keep running. Once it is installed anew and set up, a machine with the backup
-app finds itself in its backups and restores its data automatically, then backs up
-as before. A machine without backups starts empty.
+keep running. Once it is installed anew and set up, a machine with backups
+on another machine or offsite restores its data automatically, then backs up
+as before. Every other machine starts empty.
 
 An app with a [warm standby](backups-reference.md#warm-standby-for-an-app) (kept ready on a second
 machine) waits for the rebuild too: its replica there is a minute behind, and is for moving
@@ -335,8 +335,9 @@ the ones kept elsewhere are not.
 2. With a new connection, change the machines' static IP addresses at home in
    their settings before you make their install media.
 3. The master, if it was lost too.
-4. The backup servers, and the machines whose Tang servers unlock other disks.
-5. The other machines, one after the other. Each one whose backups are left
+4. The backup servers of that site, and its machines whose Tang servers unlock
+   other disks. A machine at another site keeps running: do not install it anew.
+5. The other machines of that site, one after the other. Each one whose backups are left
    restores its data automatically.
 
 The report lists the machines in this order, each with its commands. A

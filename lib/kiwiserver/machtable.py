@@ -115,18 +115,18 @@ def desktops(clients, reports=None, why=""):
     return out
 
 
-KILLSWITCH = ("full", "network", "off")     # clientagent.MODES: the kill switch's modes
+TUNNELS = ("full", "split", "off")          # a managed desktop's `tunnel` (clientagent.tunnel_of); off: no VPN
 
 
 def added_mode(conf):
-    """The kill switch mode a desktop starts with as it was added: full when its VPN file (`conf`, a
-    path) sends everything through the VPN (AllowedIPs 0.0.0.0/0), network otherwise."""
+    """The tunnel a desktop starts with as it was added: full when its VPN file (`conf`, a path) sends
+    everything through the VPN (AllowedIPs 0.0.0.0/0), split otherwise."""
     try:
         with open(conf, encoding="utf-8", errors="replace") as fh:
             text = fh.read()
     except OSError:
-        return "network"
-    return "full" if re.search(r"(?m)^\s*AllowedIPs\s*=.*\b0\.0\.0\.0/0", text) else "network"
+        return "split"
+    return "full" if re.search(r"(?m)^\s*AllowedIPs\s*=.*\b0\.0\.0\.0/0", text) else "split"
 
 
 def ring_holders(data):
@@ -166,10 +166,10 @@ def ring_gaps(data):
     return out
 
 
-def desk_settings(block, managed=None, mode=None, rings=None, network_rings=(), apps=None, auto=None):
-    """A desktop's block with its settings changed (None: left as it is), checked: the kill switch is
-    the network's on a managed desktop only (the mode it runs with, `full` unless said), its person's
-    own on any other (clientagent.killswitch_policy); its rings are the network's; `apps` the Flatpak ids a managed
+def desk_settings(block, managed=None, tunnel=None, choice=None, rings=None, network_rings=(), apps=None, auto=None):
+    """A desktop's block with its settings changed (None: left as it is), checked: what goes through the VPN is the
+    network's to set on a managed desktop only (`tunnel`: full unless said, split or off; `choice`: its person may change
+    it between full and split, off unless said), its person's own on any other (clientagent.killswitch_masters); its rings are the network's; `apps` the Flatpak ids a managed
     one has; `auto` Auto-connect with two masters (clientagent.auto_connect: on unless said). KiwiError says what is wrong."""
     b = dict(block or {})
     if auto is not None:                    # (backlog 196, 18 Dec 2026: on by default, so only `false` is written)
@@ -184,18 +184,30 @@ def desk_settings(block, managed=None, mode=None, rings=None, network_rings=(), 
             b["kind"] = "managed"
         else:
             b.pop("kind", None)
-    b.pop("killswitch_modes", None)         # no longer read: only a managed computer is restricted
     if b.get("kind") != "managed":
-        if mode not in (None, "", "auto"):
-            raise KiwiError("the kill switch of an unmanaged desktop is its person's: the network sets it on a managed desktop")
-        b.pop("killswitch_mode", None)
-    elif mode is not None:
-        if mode in ("", "auto", "full"):    # full: a managed desktop's own
-            b.pop("killswitch_mode", None)
-        elif mode not in KILLSWITCH:
-            raise KiwiError("the kill switch's mode is full (full tunnel), network (split tunnel) or off")
-        else:
-            b["killswitch_mode"] = mode
+        if tunnel or choice:
+            raise KiwiError("the tunnel of an unmanaged desktop is its person's: the network sets it on a managed desktop")
+        b.pop("tunnel", None)
+        b.pop("tunnel_choice", None)
+    else:
+        if tunnel is not None:
+            if tunnel and tunnel not in TUNNELS:
+                raise KiwiError("the tunnel is full, split or off")
+            if tunnel in ("", "full"):      # full: a managed desktop's own
+                b.pop("tunnel", None)
+            else:
+                b["tunnel"] = tunnel
+        if choice is not None:
+            if choice not in (True, False):
+                raise KiwiError("the tunnel's user choice is on or off")
+            if choice:
+                b["tunnel_choice"] = True
+            else:
+                b.pop("tunnel_choice", None)
+        if b.get("tunnel") == "off" and b.get("tunnel_choice"):
+            if choice:
+                raise KiwiError("with the tunnel off there is no user choice: it is between full and split tunnel")
+            b.pop("tunnel_choice")          # (set to off now: the choice goes with it)
     if apps is not None:
         from . import clientagent
         ids = clientagent.app_ids(apps)

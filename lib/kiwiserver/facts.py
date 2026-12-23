@@ -9,7 +9,7 @@ what is wrong; the app shows that and decides nothing of its own.
 import json
 import re
 import time
-from . import atrest, firmware, util
+from . import atrest, bootopen, firmware, util
 
 MARK = "--- kiwi-facts ---"
 
@@ -126,7 +126,7 @@ kv failed "$(systemctl --failed --no-legend --plain 2>/dev/null | awk '!/\[syste
 # bootupd holds the bootloader back when Secure Boot's db lacks Microsoft's 2023 UEFI CA (23 Nov 2026)
 kv secureboot_ca "$(systemctl is-failed -q bootloader-update.service 2>/dev/null && journalctl -b -u bootloader-update.service -o cat 2>/dev/null | grep -q 'UEFI CA 2023' && echo missing)"
 """ + firmware.PROBE + r"""kv kiwi_units "$(systemctl list-units --all --no-legend --plain --type=service 'kiwi-*' 2>/dev/null | awk '{print $1":"$3":"$4}' | tr '\n' ' ')"
-""" + DISK + r"""# the data disks kiwi-server mounts (fleet.yaml mounts) that are not in LUKS
+""" + DISK + bootopen.PROBE + r"""# the data disks kiwi-server mounts (fleet.yaml mounts) that are not in LUKS
 kv plaindata "$(sed -n '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/p' /etc/fstab 2>/dev/null | grep -v '^#' | grep -vc '^/dev/mapper/kiwi-data')"
 # its machine agent could not bind its disk to the Tang servers its pieces name (machineagent: rings)
 # its disks, as data (docs/design/disks.md): each whole disk with what is on it, and the name of it that does not change
@@ -146,11 +146,13 @@ if [ -f /etc/kiwi-server/stack.env ]; then
     for c in $("$rt" ps --format '{{.Names}}' 2>/dev/null | grep -E '^k[mn]-tang-[a-z0-9-]+$'); do
         tp=$("$rt" exec "$c" printenv TANG_PORT 2>/dev/null); case $tp in ""|*[!0-9]*) tp=7500 ;; esac
         kv tang_keys "${c#k?-tang-} $(timeout 10 "$rt" exec "$c" tang-show-keys "$tp" 2>/dev/null | grep -E '^[A-Za-z0-9_-]{20,}$' | tr '\n' ',' | sed 's/,$//')"
-    done
+""" + bootopen.TANG + r"""    done
     if [ -x "${STACK_DIR:-}/kiwi/backup.sh" ]; then
         kv backup "$(stat -c %Y "$STACK_DIR/kiwi/backup/last-success" 2>/dev/null || echo 0)"
         if [ -f "$STACK_DIR/kiwi/backup/held" ]; then kv backup_held "$(head -c 300 "$STACK_DIR/kiwi/backup/held" | tr '\n' ' ')"; fi
+        # the apps kept down after a restore that broke off, and their services: down on purpose, not one by one
         kv backup_not_back "$(ls "$STACK_DIR/kiwi/backup/not-back" 2>/dev/null | tr '\n' ' ')"
+        kv backup_kept_down "$(cat "$STACK_DIR"/kiwi/backup/not-back/* 2>/dev/null | tr '\n' ' ')"
         for f in "$STACK_DIR"/kiwi/backup/last-success.*; do
             [ -f "$f" ] && kv backup_copy "${f##*/last-success.} $(stat -c %Y "$f")"
         done
@@ -176,6 +178,8 @@ if [ -f /etc/kiwi-server/stack.env ]; then
     store=$("$rt" inspect "${STACK_PREFIX:-km}-backup-server" --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' 2>/dev/null)
     if [ -n "$store" ] && [ -d "$store" ]; then
         df -kP "$store" | awk 'NR>1{print "disk=" $6, $2, $3; print "backup_store=" $6, $4}'
+        # when its offsite copy was last brought up to date (0: never), where one is set up
+        [ -f "$STACK_DIR/kiwi/backup-offsite.sh" ] && kv backup_offsite "$(stat -c %Y "$STACK_DIR/${STACK_PREFIX:-km}-backup-server/offsite-last" 2>/dev/null || echo 0)"
         for repo in "$store"/*/; do
             [ -d "$repo/snapshots" ] || continue
             kv backup_repo "$(basename "$repo") $(du -sk "$repo" | cut -f1) $(ls "$repo/snapshots" | wc -l) $(find "$repo/data" -type f -mtime -7 -printf '%s\n' 2>/dev/null | awk '{s+=$1} END {print int(s/1024)}')"
@@ -525,6 +529,7 @@ def parse(data, local_now=None):
     silenced = []                   # what kiwi-stack keeps out of its log: [{name, since, message}]
     tang_keys = {}                  # the Tang servers it runs: {ring: [thumbprints of their signing keys]}
     bypath = {}                     # /dev/NAME -> its by-path name
+    boot_lines, tang_opened = [], []        # the logins to its boot system; when its Tang servers opened a disk (bootopen.py)
     near = {}                       # the machines at its site: {name: "direct" or "master"} (near.py; its agent's lines)
     for line in data.splitlines():
         key, sep, value = line.partition("=")
@@ -549,6 +554,12 @@ def parse(data, local_now=None):
             name, _, dev = value.partition(" ")
             if name and dev.startswith("/dev/") and dev not in bypath and "-part" not in name:
                 bypath[dev] = name
+        elif key == "boot_line":
+            boot_lines += [value] if len(boot_lines) < bootopen.MOST else []
+        elif key == "tang_opened":
+            name, _, at = value.partition(" ")
+            if at.isdigit() and len(tang_opened) < 10 * bootopen.MOST:
+                tang_opened.append((name, int(at)))
         elif key == "tang_keys":
             ring, _, prints = value.partition(" ")
             if re.fullmatch(r"[a-z0-9-]+", ring):
@@ -680,6 +691,7 @@ def parse(data, local_now=None):
         "opened": opened,
         "partner_masters": partner_masters,     # and the name of each one's master
         "services": services,
+        "kept_down": [s["name"] for s in services if s["name"] in raw.get("backup_kept_down", "").split() and not s["running"]],
         "running": sum(1 for s in services if s["stack"] and s["running"]),
         "expected": sum(1 for s in services if s["stack"] and not s["asleep"]),     # asleep: not missing
         "asleep": [s["name"] for s in services if s["asleep"]],
@@ -700,6 +712,9 @@ def parse(data, local_now=None):
     store = raw.get("backup_store", "").split()
     if len(store) == 2:
         out["backup_store"] = {"mount": store[0], "free_kib": _int(store[1]), "repos": repos}
+        if raw.get("backup_offsite", "").isdigit():
+            last = int(raw["backup_offsite"])
+            out["backup_store"]["offsite"] = {"last": last, "age": remote_now - last if last and remote_now else None}
     if onion:
         out["onion"] = onion
     if certificates:
@@ -727,6 +742,13 @@ def parse(data, local_now=None):
     if raw.get("luks"):
         out["encryption"] = (raw["luks"] if raw["luks"] in ("none", "ram")
                              else ("bound" if _int(raw["luks"]) else "key"))
+    booted = bootopen.boot_of(raw.get("boot_took"), raw.get("boot_log"), boot_lines, raw.get("boot_clevis"), _int(raw.get("uptime")),
+                              local_now if local_now is not None else time.time())
+    if booted:                          # who opened its disk at this start, as far as it knows (Control.opened)
+        out["boot"] = booted
+    if tang_opened and remote_now:      # by this computer's clock
+        out["tang_opened"] = [{"ring": n, "at": int(local_now if local_now is not None else time.time()) - (remote_now - t)}
+                              for n, t in tang_opened]
     if "luks_tang" in raw:              # the Tang servers it is bound to, as its boot system asks them (Control.bind_tick)
         out["tang_urls"] = raw["luks_tang"].split()[:20]
     if raw.get("blockdevs"):            # (not "disks": that is its filesystems and how full they are)
@@ -786,8 +808,7 @@ HINTS = {
     "clock": "Apply the machine: its time service is set up again.",
     "clock-back": "It passes automatically at the time named. Sooner: restart the VPN at the other end (the master's VPN server, or this machine's VPN client).",
     "backups-held": "What holds them is said with its backups: restore them, or back up without restoring.",
-    "restore-broke": "Only a part of its data came back, so it was not started. Restore it again. To start it on what is there, on the "
-                     "machine: kiwi/backup.sh start-anyway and its name.",
+    "restore-broke": "Only a part of its data came back, so it was not started. Nothing of it is backed up until then.",
     "backup-none": "Check that the backup server is reachable.",
     "backup-old": "Check that the backup server is reachable.",
     "copy-old": "Check that this backup server is reachable; the next backup goes there again.",
@@ -821,6 +842,13 @@ _BACK_UP = {"label": "Back up now", "do": "backup-now:{host}"}
 _ITS_BACKUPS = {"label": "Its backups", "do": "/hosts/{host}?tab=backups"}
 _CONTAINERS = {"label": "Containers", "do": "/hosts/{host}?tab=services#containers"}
 ACTIONS = {
+    # an app kept down on half of its data ({target}: the app): from its backup again, or on what is there (backlog 251)
+    "restore-broke": [{"label": "Restore again", "do": "restore-app:{target}:{host}",
+                       "ask": ["Restore {who} again?", "Its newest backup replaces what is there now, then {who} starts.", "Restore"]},
+                      {"label": "Start anyway", "do": "start-anyway:{target}:{host}",
+                       "ask": ["Start {who} on half of its data?", "Files that did not come back are missing. Computers and phones that sync "
+                                                                   "with it may delete theirs too.", "Start anyway"]},
+                      dict(_ITS_BACKUPS, more=True)],
     "unreachable": [_BREAKS],
     "service": [{"label": "Restart", "do": "container:restart:{target}:{host}"}, {"label": "Log", "do": "container:logs:{target}:{host}"}],
     "unhealthy": [{"label": "Restart", "do": "container:restart:{target}:{host}"}, {"label": "Log", "do": "container:logs:{target}:{host}"}],
@@ -852,7 +880,7 @@ ACTIONS = {
     "tunnel": [{"label": "Apply", "run": "apply"}],
     "clock": [{"label": "Apply", "run": "apply"}],
     "certificate": [{"label": "Apply", "run": "apply"}],
-    "backups-held": [_ITS_BACKUPS, _BACKUPS], "restore-broke": [_ITS_BACKUPS, _BACKUPS], "backup-none": [_BACK_UP, _BACKUPS], "backup-old": [_BACK_UP, _BACKUPS],
+    "backups-held": [_ITS_BACKUPS, _BACKUPS], "backup-none": [_BACK_UP, _BACKUPS], "backup-old": [_BACK_UP, _BACKUPS],
     "backup-store-full": [{"label": "Prune now…", "do": "prune:{host}"}, _BACKUPS], "copy-old": [_BACK_UP],
     "restore-test": [_BREAKS, _BACKUPS],
 }
@@ -970,6 +998,8 @@ def assess(f, quiet=(), now=None):
             ring, who = s["name"].split("-tang-", 1)[-1], part_word(s["name"])
             notes.append(Note("its Tang server %s is off: network unlock is off" % ring, "Tang server %s off" % ring, "Network unlock is off")
                          if s["state"] == "switched-off" else Note("%s is idle until a player comes" % s["name"], "%s idle" % who, "Starts for a player"))
+        elif s["name"] in (f.get("kept_down") or ()):
+            continue                        # its app stays down after a restore that broke off: said once, below
         elif s["stack"] and not s["running"]:
             if booting and s["state"] in ("inactive", "activating", "created", "missing"):
                 notes.append(Note("%s has not started yet: the machine just booted" % s["name"], "%s starting" % part_word(s["name"]), "The machine just booted"))
@@ -1083,12 +1113,12 @@ def assess(f, quiet=(), now=None):
     if back and now < back["at"] + back["by"] + CLOCK_MARGIN:
         # WireGuard refuses handshakes dated before the last one it took: until the time has caught up
         problems.append(warn("its clock was set back %s at %s: until %s the VPN's other ends may refuse it"
-                             % (lasts_s(back["by"]), time.strftime("%H:%M", time.localtime(back["at"])),
-                                time.strftime("%H:%M", time.localtime(back["at"] + back["by"]))), "clock-back",
-                             "The VPN may refuse it until %s" % time.strftime("%H:%M", time.localtime(back["at"] + back["by"]))))
+                             % (lasts_s(back["by"]), util.at(back["at"]),
+                                util.at(back["at"] + back["by"])), "clock-back",
+                             "The VPN may refuse it until %s" % util.at(back["at"] + back["by"])))
     frag = f.get("fragmented")
     if frag and now - frag["at"] < FRAGMENT_SHOWN:
-        last = time.strftime("%H:%M", time.localtime(frag["at"]))
+        last = util.at(frag["at"])
         notes.append(Note("fragmented packets here (%d, last at %s): a tunnel's MTU is larger than its path carries; "
                           "Measure the MTU, under the machine's ⋮, measures it" % (frag["count"], last), "Fragmented packets",
                           "%d, last at %s" % (frag["count"], last), "A tunnel's MTU is larger than its path carries. Measure MTU is under ⋮."))
@@ -1102,8 +1132,8 @@ def assess(f, quiet=(), now=None):
                              "waits for the next window" % (held.get("who") or "a lock"), "restart-held"))
     if f.get("os_held"):
         problems.append(warn("an OS update failed: the image before it runs again, and OS updates wait until %s"
-                             % time.strftime("%d %b", time.localtime(f["os_held"] + 7 * 86400)), "os-held",
-                             "Rolled back. No OS updates until %s" % time.strftime("%d %b", time.localtime(f["os_held"] + 7 * 86400))))
+                             % util.at(f["os_held"] + 7 * 86400, "%d %b"), "os-held",
+                             "Rolled back. No OS updates until %s" % util.at(f["os_held"] + 7 * 86400, "%d %b")))
     if f.get("reboot") and (f.get("reboot_age") or 0) >= REBOOT_WAITS:
         # weeks: its window did not take it (a guard, a lock, no window); the research of 13 Dec 2026: only a note
         problems.append(warn("an update has waited %d days for a reboot" % (f["reboot_age"] // 86400), "reboot-waits",
@@ -1128,11 +1158,11 @@ def assess(f, quiet=(), now=None):
             notes.append(Note("through a master to %s at its site: no answer on the LAN" % ", ".join(through),
                               "Through a master", "To %s: no answer on the LAN" % listed(through)))
     for a in f.get("runbook") or []:     # what its runbook did by itself, as the admins wrote it (the last hour)
-        at, what = time.strftime("%H:%M", time.localtime(a["at"])), str(a["what"])
+        at, what = util.at(a["at"]), str(a["what"])
         notes.append(Note("the runbook, %s: %s" % (at, what), "Runbook, %s" % at, *((what,) if len(what) <= 50 else ("An act ran", what))))
     b = f.get("backup")
     for part in (b or {}).get("not_back") or []:
-        problems.append(bad("%s stays down: its restore broke off" % part, "restore-broke", who=part))
+        problems.append(bad("%s stays down: its restore broke off" % part, "restore-broke", who=part, target=part))
     if b:
         if b.get("held"):
             problems.append(warn("backups are held: %s" % b["held"], "backups-held"))

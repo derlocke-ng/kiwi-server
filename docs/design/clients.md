@@ -26,17 +26,40 @@ system runs on which hardware now.
 A script and a systemd timer, as on the machines. Nothing listens on the desktop.
 
 - **Enrols** with a link from the control page or Kiwi Server, at home or over the VPN: the same
-  kind of link as a controller invite or a phone's. It gets its name, its signing key, the control
-  node's address and the network's CA.
+  kind of link as a controller invite or a phone's. It gets its name, the control node's address and
+  the network's CA, and makes its [signing key](#its-signing-key).
 - **Reports** every minute, signed with its signing key: the hardware's sum, its system and
   version, how long it has run, whether its VPN is up and in which mode, whether its disk is bound
   to Tang servers, its pending updates. Offline (away, no VPN), it reports when it is back.
 - **Pulls its profile** from the control node and applies what changed: the CA in the system's
   trust store, its VPN connection in NetworkManager, the DNS mode (DNS only, or all traffic
-  through the VPN; trusted networks with a gateway node), its Clevis policy. A profile is
-  signed with the desktop's signing key, as jobs are.
+  through the VPN; trusted networks with a gateway node), its Clevis policy. A profile is signed for
+  this desktop with a key of the control node's, as jobs are.
 - **Takes jobs**, as the machine agent on the machines does: `update` (rpm-ostree on Bluefin and
   Silverblue, apt on Debian and Kali), `profile` (apply the profile now).
+
+## Its signing key
+
+A key pair (ECDSA, P-256) that the desktop makes itself. The private half never leaves it
+(`/etc/kiwi-client/sign.pem`, root only); the control node keeps the public half in the secret store
+and checks every report and every request for the profile or a new agent with it. Nothing of it
+derives from the network's seed.
+
+| Step | Cut after it |
+|---|---|
+| 1. The enrolment code is used: the control node makes a one-time key, good for a day, writes the store to the disk and gives it out with the install script | the code is used up: make another one. The desktop's pair from before, if it has one, still counts |
+| 2. The desktop writes the one-time key (`first`) | its agent goes on with step 3 at its next start |
+| 3. It makes a new pair (`sign.next`), on the disk before anything is sent | the same pair is used again |
+| 4. It sends the public half, signed with the one-time key | it sends it again |
+| 5. The control node keeps the public half in place of the one before, the one-time key goes, the store is written to the disk, then it answers | the desktop sends the same public half again: it counts already, and the answer says so |
+| 6. The desktop drops `first`, and `sign.next` becomes `sign.pem` | without `first`, `sign.next` is the one that counts: its next start puts it in place |
+
+So the pair from before counts until the control node has the new one, and at no moment are there
+two. A one-time key that is used up, too old or from before a rotation of the service secrets is
+refused; the desktop then keeps the pair it has, or says that it needs an enrolment code.
+
+What the control node answers is signed with another key, made from the seed for this desktop. The
+install script brings it, and after a new seed [the profile brings the new one](rotate-seed.md#a-desktop).
 
 ## Pentest systems
 

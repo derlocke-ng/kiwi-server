@@ -117,7 +117,10 @@ start_older() { # the master as it would be weeks later: on the older image, the
     until_ready "$OLD"
 }
 
-update() { ks update fleet.yaml trifle >> "$W/update.log" 2>&1; }
+update() { # with the newer stock image at hand, as if it had just been fetched: a gigabyte, and seven updates here
+    ln -f "older/$(stock "$NEW")" cache/; ln -f "older/$(stock "$NEW").sig" cache/
+    ks update fleet.yaml trifle >> "$W/update.log" 2>&1
+}
 
 cut_after() { # CALL: the process that does the update is killed right after this call to the provider was done
     local job i
@@ -184,11 +187,14 @@ PY
 )
 [[ -n ${NEW:-} ]] || fail "Fedora's list of releases did not come"
 say "from $OLD to $NEW"
-stock=fedora-coreos-$OLD-live-iso.x86_64.iso
-[[ -f older/$stock ]] || box coreos-installer download -C older --image-url "$FCOS/prod/streams/$STREAM/builds/$OLD/x86_64/$stock"  # (checks the signature)
+stock() { echo "fedora-coreos-$1-live-iso.x86_64.iso"; }
+for v in "$OLD" "$NEW"; do          # (coreos-installer checks the signature, and keeps no file that is not whole)
+    [[ -f older/$(stock "$v") ]] || box coreos-installer download -C older --fetch-retries 5 \
+        --image-url "$FCOS/prod/streams/$STREAM/builds/$v/x86_64/$(stock "$v")" 2>&1 | grep -v "^Read disk"
+done
 ks render fleet.yaml trifle --no-backup -o out >/dev/null
 rm -f older/trifle.iso
-box coreos-installer iso customize --live-ignition out/trifle/trifle.ign -o older/trifle.iso "older/$stock"
+box coreos-installer iso customize --live-ignition out/trifle/trifle.ign -o older/trifle.iso "older/$(stock "$OLD")"
 echo "$ADDRESS $(cut -d' ' -f1,2 secrets/ram/trifle/ssh_host_ed25519_key.pub)" > pinned
 
 if ! virsh net-info "$NET" >/dev/null 2>&1; then
@@ -243,8 +249,7 @@ for step in $STEPS; do
     update)
         update || fail "the update: $W/update.log"
         check "$NEW"
-        [[ -z $(find cache media -name '*.iso*') ]] || fail "it left its downloads behind: $(find cache media -name '*.iso*')"
-        ks build fleet.yaml trifle --no-backup >/dev/null ;;        # (media somebody made: from here on the download stays for them)
+        [[ -z $(find cache media -name '*.iso*') ]] || fail "it left its downloads behind: $(find cache media -name '*.iso*')" ;;
     upload)
         cut_after upload; until_ready "$OLD"; check "$OLD"
         update || fail "the update after it: $W/update.log"

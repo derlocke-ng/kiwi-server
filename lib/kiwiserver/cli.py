@@ -3668,6 +3668,8 @@ def finish_image(args, fleet, h, role, well, ready=lambda: None, whole=True):
             with _media_in_ram(fleet):
                 _drop_made(media_dir_for(args, fleet), h.name)
         renewal = _renewal(fleet, h, _image_store(fleet, h), role, well, ready)
+        if whole and rec.get("until") and os.environ.get("KIWI_CONTROL_OWN") != "1":
+            renewal.note(until=0)           # (begun by the control node in a window, and a person wants it now)
         if whole:
             try:
                 return renewal.through() or "over", renewal.why
@@ -7616,8 +7618,8 @@ def cmd_status(args):
                 measured.pop("gwmac", None)
         state, problems, notes = facts.assess(measured, quiet=h.cfg.get("quiet") or [])
         if measured.get("image"):       # it runs from RAM: whether Update brings it a newer image, or one did not work there
-            can = h.provider() in ("", "netcup") and os.path.isfile(fleet.resolve_path("secrets/netcup.token"))
-            if renewmod.told(measured["image"], renewmod.failed(fleet_state(fleet), h.name), problems, notes, h.cfg.get("quiet") or [], can):
+            if renewmod.told(measured["image"], renewmod.failed(fleet_state(fleet), h.name), problems, notes, h.cfg.get("quiet") or [],
+                             renewmod.can(fleet, h)):
                 state = "bad" if state == "bad" else "warn"
         if "backup-server" in (h.modules or []):
             level, text = backupmod.prune_note(fleet, h.name)

@@ -3,6 +3,7 @@ back when it is not. A provider and a machine are played here; the process that 
 import argparse
 import ast
 import contextlib
+import datetime
 import functools
 import io
 import os
@@ -10,13 +11,14 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from kiwiserver import careful, cli, connect, facts, iso, jobsummary, osimage, remote, renew, thin, ui, util  # noqa: E402
+from kiwiserver import careful, cli, connect, control as controlmod, facts, iso, jobsummary, osimage, remote, renew, thin, ui, util  # noqa: E402
 from kiwiserver.targets import ram  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 import test_kiwiserver as tk  # noqa: E402
@@ -685,6 +687,46 @@ class TestUpdateNetwork(tk.Base):
         rc, out, err = self.update("gate")
         self.assertEqual((rc, self.w["gate"].runs), (0, NEW), err)
 
+    def test_a_window_that_ends_before_its_image_is_ready(self):
+        """Started by the control node in the maintenance window (image_tick): after its end no master goes down."""
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_OWN": "1", "KIWI_UNTIL": "1000"}):
+            rc, _out, err = self.update("gate")
+        w = self.w["gate"]
+        self.assertEqual((rc, w.runs, w.power_on, list(w.store)), (1, OLD, True, ["old-gate.iso"]), err)
+        self.assertNotIn("gate: reboot", " ".join(self.log))
+        self.assertIn("its maintenance window ended before its new OS image was ready", err)
+        self.assertNotIn(renew.KEY, cli.fleet_state(self.f))
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_OWN": "1", "KIWI_UNTIL": str(2 ** 40)}):
+            rc, _out, err = self.update("gate")
+        self.assertEqual((rc, w.runs), (0, NEW), err)
+
+    def test_its_window_is_over_when_somebody_goes_on_with_it(self):
+        """The control node restarted after the upload: the look every minute keeps to the window too, a person does not."""
+        for person in (False, True):
+            self.broken_off()
+            w = self.w["gate"]
+            w.power_on, w.role = True, True
+            w.runs, w.attached, w.store = OLD, "old-gate.iso", {"old-gate.iso": OLD, "new-gate.iso": NEW}
+            cli.change_state(self.f, lambda st: st[renew.KEY]["gate"].update(until=int(self.now[0]) - 60))
+            if person:
+                rc, _out, said = self.update("gate")
+                self.assertEqual((rc, w.runs, w.role), (0, NEW, True), said)
+            else:
+                said = self.look(2)
+                self.assertIn("its maintenance window ended", said)
+                self.assertEqual((w.power_on, w.runs, list(w.store)), (True, OLD, ["old-gate.iso"]))
+            self.assertNotIn(renew.KEY, cli.fleet_state(self.f))
+
+    def test_by_itself_never_without_a_way_back(self):
+        w = self.w["gate"]
+        w.attached, w.store = None, {}
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_OWN": "1", "KIWI_UNTIL": str(2 ** 40)}):
+            rc, _out, err = self.update("gate")
+        self.assertEqual((rc, self.log), (1, ["gate: role"]))
+        self.assertIn("there is no way back if the new one does not start: not by itself", err)
+        self.assertEqual(self.update("gate")[0], 0)         # a person's does
+        self.assertEqual(w.runs, NEW)
+
     def test_the_first_master_dies_while_the_second_ones_image_is_uploaded(self):
         """It was well after its turn, an hour ago: it is asked again right before the other one goes down."""
         up = self.w["gate-b"].upload_iso
@@ -860,6 +902,115 @@ class TestTheApp(unittest.TestCase):
             told = re.search(r"^QUIETABLE = (\(.*?\))$", fh.read(), re.M | re.S).group(1)
         self.assertEqual(ast.literal_eval(told), ui.QUIETABLE)
         self.assertLessEqual(set(ui.QUIETABLE), set(facts.QUIETABLE))
+
+
+class TestInItsWindow(tk.Base):
+    """The control node's part: in the maintenance window it starts by itself what Update on the machine's page does."""
+
+    def setUp(self):
+        super().setUp()
+        ram_master = lambda **k: dict({"role": "master", "target": "coreos-ram", "master": self.master()}, **k)       # noqa: E731
+        self.f = self.fleet({"defaults": self.base_defaults(disk=None, timezone="UTC", updates={"days": ["Sun"], "time": "03:30", "length_minutes": 90}),
+                             "hosts": {"gate": ram_master(vps={"server": 7}),
+                                       "gate-b": ram_master(vps={"server": 8}, master=self.master(mesh_subnet="10.9.0.0/16"))}})
+        tk.write(self.f.resolve_path("secrets/netcup.token"), "{}")
+        self.sunday = datetime.datetime(2026, 12, 27, 3, 30, tzinfo=datetime.timezone.utc).timestamp()
+        self.now, self.jobs = [self.sunday - 60], []
+        self.c = controlmod.Control(self.f.path, kiwi_cmd=["false"], clock=lambda: self.now[0], run_dir=os.path.join(self.tmp, "ram"))
+        self.rows = {n: {"host": n, "state": "ok", "facts": {"image": {"version": OLD, "newer": NEW}}} for n in ("gate", "gate-b")}
+        for p in (mock.patch.object(controlmod.Control, "locked", lambda _self: False),
+                  mock.patch.object(self.c, "status", lambda: {"hosts": list(self.rows.values())}),
+                  mock.patch.object(self.c, "_masters", lambda: ["gate", "gate-b"]),
+                  mock.patch.object(self.c, "start", lambda action, hosts, **k: self.jobs.append((action, hosts, k)) or "job")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def tick(self, minutes=0):
+        self.now[0] += 60 * minutes
+        return self.c.image_tick()
+
+    def test_one_master_after_the_other(self):
+        self.assertIsNone(self.tick())                          # a minute before the window
+        self.assertEqual(self.tick(1), "job")
+        ask = {"user": "control", "self_first": False, "until": self.sunday + 90 * 60}
+        self.assertEqual(self.jobs, [("update", ["gate"], ask)])
+        self.c._busy = {"gate"}
+        self.assertIsNone(self.tick(1))                         # its job runs
+        self.c._busy = None
+        self.rows["gate"]["state"] = "down"
+        self.assertIsNone(self.tick(5))                         # not while the first is away
+        self.rows["gate"].update(state="ok", facts={"image": {"version": NEW, "newer": ""}})
+        self.assertEqual(self.tick(5), "job")
+        self.assertEqual([h for _a, h, _k in self.jobs], [["gate"], ["gate-b"]])
+        self.rows["gate-b"]["facts"] = {"image": {"version": NEW, "newer": ""}}
+        self.assertIsNone(self.tick(35))
+
+    def test_one_that_did_not_work_out(self):
+        del self.rows["gate-b"]["facts"]["image"]
+        self.tick(1)
+        for _ in range(100):                                    # tried again after half an hour, and an hour after that no more: the window is over
+            self.tick(1)
+        self.assertEqual(len(self.jobs), 2)
+        self.now[0] = self.sunday + 7 * 86400
+        self.assertEqual(self.tick(), "job")                    # the next window
+        # it went back to the image before: that release waits a week, a newer one does not
+        self.now[0] += 7 * 86400
+        cli.change_state(self.f, lambda st: st.setdefault(renew.FAILED, {}).update(
+            gate={"version": NEW, "before": OLD, "at": int(self.now[0]) - 60, "why": "it did not answer"}))
+        self.assertIsNone(self.tick())
+        self.rows["gate"]["facts"]["image"]["newer"] = "45.20270115.3.0"
+        self.assertEqual(self.tick(), "job")
+
+    def test_not_where_it_cannot_or_shall_not(self):
+        self.tick(1)
+        self.jobs.clear()
+        self.c._image_tried.clear()
+        os.rename(self.f.resolve_path("secrets/netcup.token"), os.path.join(self.tmp, "away"))
+        self.assertIsNone(self.tick())                          # no way to its provider: its page says how
+        os.rename(os.path.join(self.tmp, "away"), self.f.resolve_path("secrets/netcup.token"))
+        cli.change_state(self.f, lambda st: st.setdefault(renew.KEY, {}).update({n: {"phase": "boot"} for n in ("gate", "gate-b")}))
+        self.assertIsNone(self.tick())                          # one is under way: the look every minute goes on with it
+        cli.change_state(self.f, lambda st: st.pop(renew.KEY))
+        text = util.read_text(self.f.path)
+        tk.write(self.f.path, text.replace("days: [Sun]", "enabled: false").replace("- Sun", "- Sun\n    enabled: false"))
+        self.assertIsNone(self.tick())                          # updates are off
+        tk.write(self.f.path, text)
+        with mock.patch.object(controlmod.storemod.Store, "exists", lambda _self: True):
+            self.assertIsNone(self.tick())                      # its store stays closed after a restart: nobody would go on
+            with mock.patch.object(self.c, "auto_state", lambda: {"disk": True}):
+                self.assertEqual(self.tick(), "job")
+        self.c._image_tried.clear()
+        tk.write(self.f.path, text.replace("server: 7", "note: x").replace("server: 8", "note: x"))
+        self.assertIsNone(self.tick())                          # nobody said that it is at netcup
+
+    def test_the_job_hears_when_the_window_ends(self):
+        """From the timer to the process: KIWI_UNTIL, and that nobody asked for it."""
+        seen = []
+
+        class Ran:
+            pid, returncode, stdin = 1, 0, None
+
+            def __init__(self, _argv, env=None, **_k):
+                seen.append({k: env.get(k) for k in ("KIWI_UNTIL", "KIWI_CONTROL_OWN")})
+
+            def wait(self, timeout=None):
+                return 0
+
+            def poll(self):
+                return 0
+        mock.patch.stopall()
+        info = {"hosts": [{"name": "gate", "role": "master"}, {"name": "gate-b", "role": "master"}]}
+        with mock.patch.object(controlmod.Control, "locked", lambda _self: False), mock.patch.object(self.c, "fleet_info", lambda: info), \
+                mock.patch.object(controlmod.subprocess, "Popen", Ran), mock.patch.object(self.c, "_pushed", lambda: False):
+            self.c.start("update", ["gate"], user="control", self_first=False, until=self.sunday + 5400)
+            end = time.time() + 20
+            while not seen and time.time() < end:
+                time.sleep(.05)
+        self.assertEqual(seen[:1], [{"KIWI_UNTIL": str(int(self.sunday + 5400)), "KIWI_CONTROL_OWN": "1"}])
+
+    def test_the_timer_looks(self):
+        import inspect
+        self.assertIn("self.image_tick()", inspect.getsource(controlmod.Control))
 
 
 class TestTheRestart(unittest.TestCase):

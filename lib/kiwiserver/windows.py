@@ -11,8 +11,8 @@ the role's window step (roles.window_lines), the machine agent's window (pieces.
 A machine's own `updates.time` is a person's choice: kept exactly, and a warning says when its window overlaps a
 Tang server's machine's. A Tang server's machine whose own disk other Tang servers unlock (a chain) gets its window
 first. Machines that unlock each other's disks (a cycle) keep their times, with the warning. A machine in RAM
-(coreos-ram) has no window of its own (the boot from a new ISO is its update); one with `encryption: false` has no
-disk to unlock.
+(coreos-ram) has no disk to unlock, and the control node restarts it from a newer OS image in its window
+(control.image_tick); one with `encryption: false` has no disk to unlock either.
 
 The machines on the way to a Tang server count the same (backlog 99): the master whose Tang port forward passes a
 Tang server at home on to a machine at another site (unlock.relays: no unlock.via, not one LAN; or unlock.via to the
@@ -100,7 +100,7 @@ def parse(u):
 
 def _facts(h):
     """What the plan reads of a machine: its window as set, whether the time is its own, its time zone, whether it
-    runs in RAM, the Tang servers that unlock its disk at boot (unlock.rings, how many of them must answer, and its
+    the Tang servers that unlock its disk at boot (unlock.rings, how many of them must answer, and its
     switch; only where it opens by itself and has a disk to unlock), the way to them (unlock.via, unlock.openers), the
     ones it runs, and what makes it a machine on the way: its LAN and site, a master's public address, the control
     node."""
@@ -111,7 +111,7 @@ def _facts(h):
     un = cfg.get("unlock") if isinstance(cfg.get("unlock"), dict) else {}
     rings, need, switch, via, openers = [], 0, "", {}, None
     if isinstance(un.get("rings"), list) and un["rings"] and un.get("opens", "by-itself") != "by-a-person" \
-            and cfg.get("encryption", True) is not False:
+            and cfg.get("encryption", True) is not False and str(cfg.get("target")) != "coreos-ram":
         rings = [str(r) for r in un["rings"]]
         t = un.get("threshold", 1)
         need = t if isinstance(t, int) and not isinstance(t, bool) and 1 <= t <= len(rings) else len(rings)
@@ -135,7 +135,7 @@ def _facts(h):
     net = cfg.get("network") if isinstance(cfg.get("network"), dict) else {}
     master = getattr(h, "role", "") == "master" and not getattr(h, "standby_of", None)
     vs = raw.get("vpn-server") if isinstance(raw.get("vpn-server"), dict) else {}
-    return {"updates": dict(u), "own": own, "tz": str(cfg.get("timezone") or "UTC"), "ram": str(cfg.get("target")) == "coreos-ram",
+    return {"updates": dict(u), "own": own, "tz": str(cfg.get("timezone") or "UTC"),
             "rings": rings, "need": need, "switch": switch, "serves": serves, "via": via, "openers": openers,
             "opener": opens_way, "lan": "" if net.get("dhcp", True) else str(net.get("address") or ""),
             "site": _site(h, net), "master": master, "standby": bool(getattr(h, "standby_of", None)),
@@ -297,8 +297,7 @@ def plan(hosts):
             way_on[name].setdefault(m, []).append((ring, kind))
     # every machine whose restart may keep its disk locked: its Tang servers' and the ones on the way to them
     near = {name: list(dict.fromkeys(list(ring_on[name]) + list(way_on[name]))) for name in facts}
-    # a machine in RAM restarts in no window: as a Tang server's machine (or one on the way) it is never in the way
-    window = {name: None if x["ram"] else parse(x["updates"]) for name, x in facts.items()}
+    window = {name: parse(x["updates"]) for name, x in facts.items()}
     movable = {name for name, x in facts.items() if not x["own"] and window[name] is not None and near[name]}
 
     def opens(name):
@@ -329,7 +328,7 @@ def plan(hosts):
     out, done = {}, {}
 
     def ring_windows(name, pick):
-        return [(m, None if facts[m]["ram"] else parse(pick(m)["updates"]), facts[m]["tz"]) for m in near[name]]
+        return [(m, parse(pick(m)["updates"]), facts[m]["tz"]) for m in near[name]]
 
     def resolve(name):
         if name in done:

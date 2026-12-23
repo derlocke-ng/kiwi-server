@@ -68,8 +68,8 @@ is `ram.copy_to_ram`, off by default.
 |---|---|---|
 | `ram.copy_to_ram` | `false` | on: the live image into RAM too, 3 GiB at least, the medium may go |
 
-`updates:` is the containers' maintenance window as everywhere; an OS update is a new live
-image, booted (`renew.py`, below). Backups are the `backup` app's settings. `coreos.stream`, `kernel_arguments` and
+`updates:` is the maintenance window as everywhere, for the containers and for a newer OS
+image (`renew.py`, below). Backups are the `backup` app's settings. `coreos.stream`, `kernel_arguments` and
 `console` apply. `disk:` and `unlock:` do not.
 
 ## Built since the prototype

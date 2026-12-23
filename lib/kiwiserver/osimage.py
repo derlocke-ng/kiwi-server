@@ -7,7 +7,7 @@ with a known hole while every surface called it up to date (23 Dec 2026).
 So the machine asks itself, as it asks fwupd (firmware.py): once a day, in a unit of its own, Fedora's stream file, for the
 stream's newest release and when it came out. The stream is told by the running release's own number (X.Y.Z.N: Z is 3 for
 stable, 2 for testing, 1 for next). What it found is kept in /run: "VERSION WHEN", or nothing while its image is the newest.
-Only that file is fetched; the image itself comes with Update network (renew.py)."""
+Only that file is fetched; the image itself comes in its maintenance window or with Update network (renew.py)."""
 import datetime
 import json
 import re

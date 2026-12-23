@@ -60,6 +60,20 @@ def failed(state, name):
     return dict(rec) if isinstance(rec, dict) else {}
 
 
+def can(fleet, host):
+    """Can Update bring this machine a newer image: through its provider's API, with the network's token?"""
+    return host.target == "coreos-ram" and host.provider() in ("", "netcup") \
+        and os.path.isfile(fleet.resolve_path("secrets/netcup.token"))
+
+
+def in_time(until, now):
+    """For a change the control node began in the machine's maintenance window (`until`: when that ends): NotNow when the
+    window is over before the machine went down."""
+    if until and int(until) <= now:
+        raise NotNow("its maintenance window ended before its new OS image was ready: it waits for the next one. "
+                     "Update on its page does it at once")
+
+
 def held(state, name, version, now=None):
     """Until when this release is not tried again unasked (a time), or 0."""
     was = failed(state, name)
@@ -100,7 +114,8 @@ def alone(fleet, name):
 
 def told(image, was, problems, notes, quiet, can):
     """A machine's rows about its OS image, with what only the network knows (`problems` and `notes` in place): `was`: the
-    last image that did not work there (failed()), `can`: Update can bring it one. True when that is a new problem."""
+    last image that did not work there (failed()), `can`: Update can bring it one (and the control node does in the
+    machine's maintenance window, Control.image_tick). True when that is a new problem."""
     # (just started it has not asked yet whether a newer one is out: what the network remembers says it at once)
     if was and (was.get("version") == image.get("newer") or not image.get("newer") and osimage.newer(was.get("version"), image["version"])):
         problems[:] = [p for p in problems if p["key"] != "image-waits"]
@@ -114,7 +129,8 @@ def told(image, was, problems, notes, quiet, can):
         return True
     for p in problems if can else ():
         if p["key"] == "image-waits":
-            p.update(hint="Update makes its new OS image and restarts it from there.", actions=facts.actions("image-failed"))
+            p.update(hint="In its maintenance window, or now with Update." if os.environ.get("KIWI_CONTROL_HOST") else
+                     "Update makes its new OS image and restarts it from there.", actions=facts.actions("image-failed"))
     return False
 
 
@@ -197,10 +213,16 @@ class Renewal:
             raise KiwiError("an OS image of %s from before is still in the provider's storage, with its SSH host key, and cannot be "
                             "deleted now: no new one is uploaded. Nothing was changed" % self.host.name)
         old = self.client.attached_iso(server)
+        own = os.environ.get("KIWI_CONTROL_OWN") == "1"
+        if not old and own:                 # (at night nobody reads that, and nobody is there when it does not start)
+            raise KiwiError("no image is attached at its provider now, so there is no way back if the new one does not start: not by "
+                            "itself. Update on its page does it")
         if not old:
             self.say("no image is attached at the provider now: if the new one does not start, there is no way back to an earlier one")
         # noted before the first byte goes out: a run that ends here leaves the next one the name to delete
-        self.note(phase="upload", server=server, new=key, old=old or "", version=version, had=had, drop=[], tries=0, since=int(self.clock()))
+        until = os.environ.get("KIWI_UNTIL") or ""      # (kept with it: also for whoever goes on with it later)
+        self.note(phase="upload", server=server, new=key, old=old or "", version=version, had=had, drop=[], tries=0, since=int(self.clock()),
+                  **({"until": int(until)} if own and until.isdigit() else {}))
         try:
             self.say("uploading its new OS image %s (%d MB); it runs meanwhile" % (version, thin.size(media) >> 20))
             self.client.upload_iso(key, media, say=self.say)
@@ -244,6 +266,7 @@ class Renewal:
             # rebooted with every look, and one that is blank since goes on whatever the other master does
             down, state = rec.get("down"), self.look()[1] if rec.get("phase") == "switch" else ""
             if rec.get("phase") == "switch" and (not down or state == "ready"):
+                in_time(rec.get("until"), self.clock())
                 self.ready()
                 if state == "ready":                # (what it holds in RAM, once more: peers that came while it uploaded)
                     self.keep()

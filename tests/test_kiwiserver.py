@@ -9624,7 +9624,7 @@ class TestForm(Base):
         parts = self.field(found, "node.modules")
         self.assertEqual([o["value"] for o in parts["options"] if o["on"]], ["cloud", "mesh", "portainer", "reverse-proxy", "vault"])
         self.assertNotIn("vpn-server", [o["value"] for o in parts["options"]])              # a master's part
-        self.assertEqual(self.field(found, "role")["options"][0], {"value": "bare", "label": "bare"})
+        self.assertEqual(self.field(found, "role")["options"][0], {"value": "bare", "label": "Bare machine"})
         # a module's default is the preset's where the preset has one
         gw = self.groups({"defaults": {}, "hosts": {"g": {"role": "node", "node": {"preset": "gateway"}}}}, "g")
         self.assertIs(self.field(gw, "node.dns.expose_web_ui")["inherited"], True)
@@ -29009,7 +29009,8 @@ class TestRecovery(Base):
         self.assertEqual((checks["keys"]["line"], checks["keys"]["text"]),
                          ("2 keys besides the recovery key", "2 keys besides the recovery key open the secret store."))
         self.assertEqual(checks["keys"]["info"], "It is opened by the controller the network was set up with and laptop.")
-        with mock.patch.object(store.Store, "ways", lambda _s: [("c%02d" % n, "x") for n in range(1, 15)] + [("recovery", "x")]):
+        with mock.patch.object(store.Store, "exists", lambda _s: True), \
+                mock.patch.object(store.Store, "ways", lambda _s: [("c%02d" % n, "x") for n in range(1, 15)] + [("recovery", "x")]):
             check = recovery.ways_check(f, "fleet.yaml")
         self.assertEqual((check["line"], check["info"]), ("14 keys besides the recovery key", "It is opened by c01, c02, c03 and 11 more."))
 

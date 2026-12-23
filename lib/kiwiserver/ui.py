@@ -809,8 +809,12 @@ def opened_row(m, now=None):
     if not o.get("at"):
         return None
     title, how = bootopen.words(o)
+    when, today = bootopen.clock(o["at"], now)
     fits = len(title) <= TEXT_LIMITS["title"]       # (several long names: all of them behind the ⓘ)
-    return row(title if fits else "Unlocked at boot", " · ".join(x for x in (how, "%s ago" % short((now or time.time()) - o["at"])) if x), lines=0,
+    # "Unlocked by crumble at 08:29"; a day back, or beside long names, the time stands under it
+    whole = "%s at %s" % (title if fits else "Unlocked at boot", when)
+    inside = today and len(whole) <= TEXT_LIMITS["title"]
+    return row(whole if inside else title if fits else "Unlocked at boot", " · ".join(x for x in (how, "" if inside else when) if x), lines=0,
                dot="warn" if o.get("stranger") or o.get("full") else None,
                info=info_of("SSH key %s" % o["key"] if o.get("key") else "", "From %s" % o["from"] if o.get("from") else "", "" if fits else title))
 
@@ -1896,8 +1900,8 @@ def tang_rows(machines):
             names = _either(who, "and") if who else ""
             if not who:
                 sub = "Unlocks no machine now"
-            elif s["on"]:
-                sub = "Unlocks %s" % names
+            elif s["on"]:           # (a rented server's provider reads its disk, and with it the Tang server's keys: backlog 255)
+                sub = "Unlocks %s%s" % (names, ". Its provider could too" if s.get("rented") else "")
             else:
                 sub = "Off: %s" % ("%s %s for a person" % (_either(alone, "and"), "wait" if len(alone) > 1 else "waits") if alone
                                    else "%s still unlock%s with another one" % (names, "" if len(who) > 1 else "s"))

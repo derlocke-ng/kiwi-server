@@ -4140,6 +4140,7 @@ def cmd_recover(args):
 
 
 ACKS = "acks.json"      # beside the look's state: {key: {by, at}} (health.update)
+OPENED = "opened.json"  # there too: {machine: who opened its disk at its last start} (Control.opened)
 
 
 def cmd_notify(args):
@@ -4236,8 +4237,12 @@ def cmd_notify(args):
         acks = json.loads(util.read_text(os.path.join(os.path.dirname(path), ACKS)))
     except (OSError, ValueError):
         acks = {}
+    try:            # who opened each machine's disk at its last start: the control node's, beside it too (Control.opened)
+        opened = json.loads(util.read_text(os.path.join(os.path.dirname(path), OPENED)))
+    except (OSError, ValueError):
+        opened = {}
     events = health.update(state, machines, services, happened, time.time(), after=60 * (10 if after is None else int(after)),
-                           acks=acks if isinstance(acks, dict) else {})
+                           acks=acks if isinstance(acks, dict) else {}, opened=opened if isinstance(opened, dict) else {})
     sent = []
     if events and not args.no_send:
         title, text, level = health.message(events, network, agentmod.url(fleet, ms) or "")

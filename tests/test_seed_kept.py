@@ -271,10 +271,42 @@ class TestSeedKept(Seeds):
         self.assertEqual([x for x in rotate.stuck(self.now(), self.ms) if x[0] == "fig"], [])
         self.assertNotEqual(self.there("fig"), old)
 
+    def moved(self):
+        keys, g = self.two(), self.now()
+        partmove.pin_secrets(g, "immich", g.hosts["fig"], g.hosts["plum"], keys)
+        self.on("plum")
+        partmove.leave_secrets(self.now(), "immich", g.hosts["fig"], keys)
+        rotate.note_given(self.now(), self.ms, list(self.now().hosts.values()))
+
+    def test_a_moved_app_is_not_from_before_while_nothing_was_rotated(self):
+        self.moved()
+        nothing = lambda: self.assertEqual((rotate.stuck(self.now(), self.ms), rotate.lacking(self.now(), self.ms),      # noqa: E731
+                                            rotate.lacking(self.now(), self.ms, ["plum"]), rotate.left_behind(self.now(), self.ms)), ([],) * 4)
+        nothing()
+        self.on()
+        nothing()                                       # (switched off there: neither)
+        self.on("plum")
+        self.turn()                                     # a new seed, and its database did not answer
+        self.assertEqual(rotate.stuck(self.now(), self.ms), [("plum", "immich.db_password")])
+
+    def test_back_after_a_move_and_a_new_seed_only_the_data_opens_with_what_it_had(self):
+        """What a restart changes is the new one there too: nothing on the old machine's disk needs the one from before."""
+        s = next(s for s in self.ms.get("immich").settings if s.key == "admin_password")
+        for k, v in (("rotate", "restart"), ("rotate_steps", [])):
+            self.enterContext(mock.patch.object(s, k, v, create=True))
+        value = lambda key: self.now().derive_secret("fig.kiwi", "immich", key)     # noqa: E731
+        self.moved()
+        was = {k: value(k) for k in ("db_password", "admin_password")}
+        self.turn(before=self.changed)
+        self.on("fig")
+        rotate.note_given(self.now(), self.ms, [self.now().hosts["fig"]])
+        self.assertEqual({k: value(k) == v for k, v in was.items()}, {"db_password": True, "admin_password": False})
+        self.assertIn(("fig", "immich.db_password"), rotate.stuck(self.now(), self.ms))
+
     def test_a_move_that_is_undone_gives_the_machine_its_own_back(self):
         keys = self.two()
         self.on("fig", "plum")                          # (plum had an Immich of its own once)
-        own = self.there("plum")
+        own = "own-of-plum-from-before-a-seed"
         self.now().change_pins(lambda pins: pins.update({"plum.kiwi/immich/db_password": own}))
         self.on("fig")
         was, g = self.now().pins(), self.now()

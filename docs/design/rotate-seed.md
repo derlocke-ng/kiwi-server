@@ -47,6 +47,8 @@ Each time a machine is given its files (an apply, its pieces, install media), ki
 `secrets/pins.json`, under `.given/`, what the machine keeps when its files change. A new seed pins
 all of it, in the fleet file or not. So the app comes back to its database and the disk to its key.
 *Remove…* of a machine or desktop sets its passwords aside under `removed/` with the date.
+What an app had on the machine it was moved from stays under `.moved/`: its old data there opens with
+it should the app come back, and no rotation waits for it.
 
 A machine that was off or skipped has an older seed. It takes an apply from any seed that the
 network had before (`KS_SEED_FROM`). A machine whose seed the network does not know refuses the

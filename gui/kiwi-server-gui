@@ -3597,6 +3597,11 @@ class AccountsDialog(Area):
                 got["offboarding"] = json.loads(out)["open"] if rc == 0 else None
             except (ValueError, KeyError):
                 got["offboarding"] = None
+            rc, out, _err = run_cli(self.win.cli, ["control", "admins", path, "--porcelain"], timeout=60)
+            try:
+                got["emergency_only"] = bool((json.loads(out).get("admins") or {}).get("emergency_only")) if rc == 0 else False
+            except (ValueError, AttributeError):
+                got["emergency_only"] = False
             GLib.idle_add(lambda: self.build(got) and False)
         threading.Thread(target=work, daemon=True).start()
 
@@ -3605,7 +3610,7 @@ class AccountsDialog(Area):
         path = self.win.doc.path
 
         def work():
-            rc, out, err = run_cli(self.win.cli, ["accounts", path] + list(args), timeout=180)
+            rc, out, err = run_cli(self.win.cli, ["accounts", path] + list(args), timeout=600)     # (each app is told too)
             GLib.idle_add(lambda: self.after(rc, out, err, done_text, show) and False)
         threading.Thread(target=work, daemon=True).start()
 
@@ -3643,6 +3648,8 @@ class AccountsDialog(Area):
                 "id_host": uimod.accounts_host(got.get("listed")), "play": bool(self.play_group),
                 "public": self.public_view(got, titles, secrets_dir),
                 "offboards": got.get("offboarding") is not None, "offboarding": got.get("offboarding") or [],
+                "access": peoplemod.everybody(fleetstate.read(self.win.doc.dir), has, "public" in got),
+                "emergency_only": got.get("emergency_only"),
                 "connectable": [{"host": h["name"], "module": m, "label": label if m in ("control", "control-page") else titles.get(m) or label,
                                  "connected": os.path.isfile(os.path.join(secrets_dir, "%s-%s.json" % (h["name"], m)))}
                                 for h in hosts for m, label in self.CONNECTABLE
@@ -3654,6 +3661,7 @@ class AccountsDialog(Area):
             "invite-revoke": lambda rest: self.answer("revoke", rest), "invite-make": self.make_invite,
             "account-new": lambda kind, typed: self.create(typed.get("name", ""), kind), "account-link": self.reset_link,
             "account-delete": self.delete, "sso-public": lambda rest: self.single_sign_on(rest, ["--public"]),
+            "account-disable": lambda rest: self.switch("disable", rest), "account-enable": lambda rest: self.switch("enable", rest),
             "account-erase": lambda name, typed=None: self.erase(name or (typed or dict()).get("name", "")),
             "account-group": self.right, "sso": self.single_sign_on, "accounts": self.sub,
             "scim-make": lambda _r, *_t: self.scim("new"), "scim-drop": lambda _r, *_t: self.scim("withdraw"),
@@ -3869,6 +3877,10 @@ class AccountsDialog(Area):
         kind, name = uimod.account_kind(rest)
         self.act(["delete", name] + self.of(kind), "%s deleted" % name)
 
+    def switch(self, what, rest):
+        kind, name = uimod.account_kind(rest)
+        self.act([what, name] + self.of(kind), "%s %sd" % (name, what))
+
     def reset_link(self, rest):
         kind, name = uimod.account_kind(rest)
         self.act(["link", name] + self.of(kind), "A reset link for %s" % name,
@@ -4051,7 +4063,7 @@ class AccountsDialog(Area):
 
     def confirm_delete(self, name):
         d = Adw.AlertDialog(heading="Delete the account %s?" % name,
-                            body="Its person can no longer log in anywhere. Their files in Nextcloud or Forgejo stay.")
+                            body="Its person can no longer log in anywhere. Their files in Nextcloud or Forgejo stay. " + uimod.LOSES)
         d.add_response("cancel", "Cancel")
         d.add_response("delete", "Delete")
         d.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
@@ -4770,7 +4782,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
 # control page's, from kiwiserver's plain modules
 from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, machtable, wgeasy  # noqa: E402
 # each shared place said once (kiwiserver.ui): drawn here with libadwaita's widgets, by the page as HTML in its measures
-from kiwiserver import rotate as rotatemod, ui as uimod  # noqa: E402
+from kiwiserver import fleetstate, people as peoplemod, rotate as rotatemod, ui as uimod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
 from kiwiserver.form import BASE_GROUPS, SECTION_TARGETS  # noqa: E402
 from kiwiserver.util import KiwiError, NAMES_ASKED, NAME_LINES, at as timed, network_zone, said as split_names, told  # noqa: E402

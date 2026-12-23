@@ -1048,7 +1048,7 @@ class PlacesTest(unittest.TestCase):
         anna = next(r for p in place["parts"] if p.get("title") == "Accounts" for r in p["rows"] if r["title"] == "anna")
         self.assertEqual([x["title"] for x in anna["expand"]], ["Admin", "Desktop login", "Tech", "Game page"])
         self.assertEqual(anna["expand"][0]["switch"]["do"], "account-group:admins:on:anna")
-        self.assertEqual([e["label"] for e in anna["menu"]], ["Offboard…", "Erase everywhere…", "Delete…"])      # (destructive last)
+        self.assertEqual([e["label"] for e in anna["menu"]], ["Disable…", "Offboard…", "Erase everywhere…", "Delete…"])      # (destructive last)
         none = ui.accounts({"available": False})["parts"][0]
         self.assertEqual((none["kind"], none["buttons"][0]["do"]), ("status", "/machines"))
         shown = ui.accounts(made_up_accounts(shown={"title": "An invite code", "value": "kiwi-1", "text": "Give it", "note": "Once"}))
@@ -1071,7 +1071,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual((waits["hanna"]["pills"], waits["emil"]["pills"]), ([("public", "dim")], []))
         ida = by["Public accounts"]["rows"][0]
         self.assertEqual((ida["title"], [b["do"] for b in ida["buttons"]], [e["do"] for e in ida["menu"]], ida.get("expand")),
-                         ("ida", ["account-link:public:ida"], ["account-delete:public:ida"], None))
+                         ("ida", ["account-link:public:ida"], ["account-disable:public:ida", "account-delete:public:ida"], None))
         self.assertEqual([b["do"] for b in by["Public accounts"]["buttons"]], ["accounts:invite-public", "accounts:new-public"])
         fold = place["parts"][-1]
         self.assertIn("1 of 3", fold["title"])

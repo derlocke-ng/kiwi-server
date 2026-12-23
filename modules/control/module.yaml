@@ -4,7 +4,7 @@ module:
   name: control
   title: Control node (kiwi-server)
   summary: "The control page of your network"
-  version: 1.8.0
+  version: 1.9.0
   description: "The control node (design/control-plane.md in kiwi-server): kiwi-server with the control page at control.<domain>, for the VPN only. It keeps the fleet file and the secrets in the secret store, which its password opens into RAM; then it runs a status check on every machine by itself, applies the role of RAM masters, and runs the applies started from a phone."
   category: system
   node_types: [node]
@@ -53,6 +53,8 @@ nginx:
     name: control
     server: "{{ container_prefix }}-control:8740"
   server_name: "{{ control_hostname or 'control.' ~ hostname }}"
+  # its names from before, with the same rules: a desktop that was off when the name changed knows no other
+  also: "{{ former_hostnames }}"
   proxy_pass: "http://control"
   client_max_body_size: "65m"      # a network backup is 64 MB at most
   proxy_read_timeout: 300s
@@ -216,6 +218,12 @@ settings:
     label: Host name
     help: "Empty: control.<domain>."
     default: ""
+  - key: former_hostnames
+    group: Generated
+    label: Former host names
+    help: "Filled in by kiwi-server: names of the control page from before, served while a desktop uses them."
+    default: ""
+    pattern: '[a-z0-9. -]*'
   - key: status_page
     type: bool
     label: Status page

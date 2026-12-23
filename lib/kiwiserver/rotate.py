@@ -466,6 +466,10 @@ def _seed_begin(fleet, ms, why, asked):
         def keep(pins):
             for k in follow:
                 pins.pop(k, None)           # pinned by an older release that could not change it yet
+            for k in [k for k in pins if k.startswith(config.MOVED)]:       # (a restart is enough for these: the new one counts there too)
+                m, key = k.split("/")[2:4]
+                if m in ms.modules and any(s.key == key and getattr(s, "rotate", "") == "restart" for s in ms.get(m).settings):
+                    del pins[k]
             for k in [k for k in pins if k.startswith(GIVEN)]:      # given out once, and not in the fleet file now
                 kept.setdefault(k[len(GIVEN):], pins[k])
             for k, v in kept.items():
@@ -557,13 +561,30 @@ def in_place(fleet, h, tgt, roles, ms, say=util.say, run=None, keep=lambda: None
     return changed
 
 
+def _from_before(fleet, pins):
+    """is_old(module, key, value): is this pin from before a new seed? Not when it is what the seed of now gives one of the
+    machines: an app that was moved keeps the value of the machine it came from. Each secret is derived once for all pins."""
+    from kiwimodules.machine import derive_secret
+    names = {h.hostname for h in fleet.hosts.values()} | {k.split("/")[1] for k in pins if k.startswith(config.MOVED)}
+    seed, now = fleet.seed() if fleet.has_seed() else None, {}
+
+    def is_old(module, key, value):
+        if seed is None:
+            return True
+        if (module, key) not in now:
+            now[module, key] = {derive_secret(seed, n, module, key) for n in names}
+        return value not in now[module, key]
+    return is_old
+
+
 def stuck(fleet, ms):
     """[(machine, module.setting)]: the secrets that are changed where they live and still have their value from before a new
     seed (in_place did not work, or the machine was left out). While a rotation is under way: the ones to come too."""
     pins = fleet.pins()
-    by_host = {h.hostname: h for h in fleet.hosts.values()}
+    by_host, is_old = {h.hostname: h for h in fleet.hosts.values()}, _from_before(fleet, pins)
     return [(by_host[n].name, "%s.%s" % (m, s.key)) for n, m, s in generated(fleet, ms)
             if getattr(s, "rotate", "") == "exec" and "%s/%s/%s" % (n, m, s.key) in pins
+            and is_old(m, s.key, pins["%s/%s/%s" % (n, m, s.key)])
             and not ((by_host[n].role_settings_raw or {}).get(m) or {}).get(s.key)]     # (written in the fleet file: not ours)
 
 
@@ -573,10 +594,12 @@ def left_behind(fleet, ms, unknown=()):
     password, when it had the network's. A machine whose settings are not worked out is left out (`unknown`, see resolve)."""
     from . import clientagent
     pins, out = fleet.pins(), []
+    is_old = _from_before(fleet, pins)
     for h in [h for h in fleet.hosts.values() if h.role_settings and h.name not in unknown]:
         for host, module, key in [k.split("/") for k in sorted(pins) if k.count("/") == 2 and k.startswith(h.hostname + "/")]:
             if module in ms.modules and module not in h.modules \
-                    and any(s.key == key and getattr(s, "rotate", "") == "exec" for s in ms.get(module).settings):
+                    and any(s.key == key and getattr(s, "rotate", "") == "exec" for s in ms.get(module).settings) \
+                    and is_old(module, key, pins["%s/%s/%s" % (host, module, key)]):
                 out.append("%s %s (switched off)" % (h.name, module))
     out += ["%s (LUKS password)" % n for n, block in clientagent.names(fleet).items()
             if not clientagent.disk_by_network(block) and clientagent.HAD_DISK % n in pins
@@ -612,11 +635,13 @@ def lacking(fleet, ms, unknown=()):
     state, pins = load(fleet), fleet.pins()
     if state.get("seed"):
         return []
+    is_old = _from_before(fleet, pins)
     out = [(n, s.partition(".")[0]) for n, s in stuck(fleet, ms) if n not in unknown]
     for h in [fleet.hosts[n] for n in unknown]:
         for host, module, key in [k.split("/") for k in sorted(pins) if k.count("/") == 2]:
             if host == h.hostname and module in ms.modules \
-                    and any(s.key == key and getattr(s, "rotate", "") == "exec" for s in ms.get(module).settings):
+                    and any(s.key == key and getattr(s, "rotate", "") == "exec" for s in ms.get(module).settings) \
+                    and is_old(module, key, pins["%s/%s/%s" % (host, module, key)]):
                 out.append((h.name, module))
     return list(dict.fromkeys(out + [(n, "") for n in behind(fleet, state)]))
 

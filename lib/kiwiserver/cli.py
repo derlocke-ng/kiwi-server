@@ -10580,6 +10580,7 @@ def _switch(args, held):
             start_app(src_name, s_tgt, services)
             util.warn("%s: nothing was switched over, %s runs on %s again" % (dst_name, part, src_name))
         raise
+    partmove.leave_secrets(fleet, part, src, p["pins"])     # (no way back from here: also when its apply fails)
     util.say("the fleet file: %s is among %s's apps now%s" % (part, dst_name, ", as %s" % p["name"] if p["name"] else ""))
     # kept ready there (its containers made, its images there): it starts now, and the apply below
     # makes it that machine's own
@@ -10618,7 +10619,6 @@ def _switch(args, held):
                           "%s is on %s now, but %s could not be applied: its Apply tries again" % (part, dst_name, dst_name))
     if not runs:
         point()
-    partmove.leave_secrets(fleet, part, src, p["pins"])
     if p["carry"]:              # (cmd_prune: its backups on src age with the new ones)
         change_state(fleet, lambda state: partmove.note_move(state, part, src_name, dst_name, time.time()))
     # how long the part was away, said now: what follows only tells the other machines where it is

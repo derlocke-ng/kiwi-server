@@ -12656,7 +12656,7 @@ class TestManage(Base):
     def luks_file(self, kind):
         return os.path.join(self.tmp, "secrets", "luks", "d." + kind)
 
-    def luks_apply(self, f, state="swapped /dev/vda5\n", reencrypt_fails=False, pending=True, flags=(), disks="uuid-of-the-old-disk"):
+    def luks_apply(self, f, state="swapped /dev/vda5\n", reencrypt_fails=False, pending=True, flags=(), disks="uuid-of-the-old-disk", seeds=""):
         if pending:
             write(self.luks_file("once"), self.ONCE)
         calls = []
@@ -12666,6 +12666,9 @@ class TestManage(Base):
                 return b""
             if script == luks.DISKS_SCRIPT:
                 return (disks + "\n").encode()
+            if "STACK_SEED_ID" in script:           # (asked first, and changes nothing: seedline.look)
+                self.assertEqual(calls, [])
+                return seeds.encode()
             calls.append((script, data))
             if "luksChangeKey" in script:
                 return state.encode()
@@ -12891,6 +12894,15 @@ class TestManage(Base):
         self.assertEqual(calls[0][1].decode().split("\n")[1], new)   # the same new key, not another
         self.assertTrue(self.sent_role(calls))
         self.assertFalse(os.path.exists(self.luks_file("once")))
+
+    def test_newer_service_secrets_stop_an_apply_before_anything_changes(self):
+        """The network was restored from an older backup (seedline.py): not even the disk's key is changed, and the way out is said."""
+        f = self.luks_host(role="master")
+        rc, _out, err, calls = self.luks_apply(f, seeds="cccc11112222\nseed cccc11112222 %s\n" % f.seed_id())
+        self.assertEqual((rc, calls), (1, []), err)
+        self.assertIn("rotate %s seed" % f.path, err)
+        rc, _out, err, calls = self.luks_apply(f, seeds="cccc11112222\nseed cccc11112222 dddd11112222\n")
+        self.assertNotIn("rotate %s seed" % f.path, err)        # (not this network's: the machine's own check refuses it)
 
     def test_no_disk_that_opens_stops_before_the_role(self):
         rc, _out, err, calls = self.luks_apply(self.luks_host(), state="none\n")

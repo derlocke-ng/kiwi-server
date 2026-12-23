@@ -9,7 +9,6 @@ setting on the page, another's in the app); it is named otherwise: then a person
 copy counts.
 """
 import json
-import time
 import hashlib
 import difflib
 import os
@@ -306,7 +305,7 @@ def open_summary(here, there):
             parts = ["%s %s" % (k, v[k]) for k in sorted(v) if k not in ("seen", "at")]
             w = _when(v)
             if w is not None:
-                parts.append("seen %s" % time.strftime("%d %b %H:%M", time.localtime(w)))
+                parts.append("seen %s" % util.at(w, "%d %b %H:%M"))
             return ", ".join(parts)
         return str(v)
     a, b = load(there), load(here)

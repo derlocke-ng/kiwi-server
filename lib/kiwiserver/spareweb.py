@@ -41,15 +41,15 @@ def state(fleet_dir, now=None, taker=None):
     """What the screen and GET /api/spare say."""
     now = time.time() if now is None else now
     got = spare.received(fleet_dir) or {}
-    charge = chargemod.read(fleet_dir)
+    charge, zone = chargemod.read(fleet_dir), util.zone_named(got.get("timezone"))
     at, left = got.get("at") or 0, takeover.unsent(fleet_dir)
     # (just replaced: nothing came from the one that took over yet, and its name is in the charge)
     control = got.get("control") or (charge["name"] if charge["number"] else "")
     return dict({"spare": True, "machine": os.environ.get("KIWI_CONTROL_HOST") or "", "control": control,
                  "url": got.get("url") or "", "at": at, "heard": spare.heard(at, now), "old": not at or now - at > spare.OLD,
-                 "when": time.strftime("%d %b %H:%M", time.localtime(at)) if at else "", "wrong": got.get("wrong") or "",
+                 "when": util.at(at, "%d %b %H:%M", zone) if at else "", "wrong": got.get("wrong") or "",
                  "ready": bool(got) and not got.get("wrong"), "unsent": left,
-                 "unsent_words": ", ".join(time.strftime("%d %b %H:%M", time.localtime(t)) for t in left[:5])},
+                 "unsent_words": ", ".join(util.at(t, "%d %b %H:%M", zone) for t in left[:5])},
                 **(taker.state() if taker else {"taking": False, "step": "", "error": "", "busy": ""}))
 
 

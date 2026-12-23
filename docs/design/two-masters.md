@@ -309,6 +309,27 @@ masters. What the sections above say about Auto-connect off no longer holds:
 - **Tailscale** is stopped and masked on a managed desktop. `tailscaled` was what sent traffic
   from the LAN address whenever the firewall was open.
 
+### A managed desktop's kill switch is installed by its agent (22 December 2026)
+
+Machine agent 45. A freshly installed managed desktop had the network's locked file and no
+kiwi-killswitch, so nothing enforced it.
+
+- **`kiwi-client-agent ks-install`**, as root, on a managed desktop only. The minute's report
+  starts it through `systemd-run` while the kill switch is missing or older than the agent needs
+  (`ks_job`), so a download holds up neither the report nor the VPN.
+- **kiwi-updater comes first**, for root and in its timer mode: nothing that a user's process
+  starts makes root run it. The agent takes the copy in the OS image, or clones the repository and
+  checks the newest release's tag against the release key that the agent carries.
+- **The kill switch's release key is pinned** in `/etc/kiwi-updater/signers/` before the first
+  install, and kiwi-updater runs with `--signed-only`. A key that root pinned already stays.
+- **It arms itself** from the network's file, which is there before it.
+- **Its app and Quick Settings switch are for the whole computer.** The people on a managed desktop
+  run no scripts from their own folders (the roles' fapolicyd rules), so a copy in each home does not
+  work. The agent makes `/etc/kiwi-killswitch/gui-for-all` before it installs, and kiwi-killswitch
+  (0.5.0 or later) then keeps one copy under `/usr/local`. The agent adds the extension to GNOME's
+  default list in dconf's system database.
+- **`leave` removes neither**: the kill switch may be in use with the person's own connection.
+
 ### The exit per group (8 December 2026)
 
 A group names the master its Internet goes through; without it, the network's first master:

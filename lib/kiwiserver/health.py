@@ -75,7 +75,7 @@ PAGES = {}
 
 
 def register(pages):
-    """{first part of a site's name: {label, about, module}} of the fleet's modules."""
+    """{first part of a site's name, or the whole name: {label, about, module}} of the fleet's modules."""
     for key, page in (pages or {}).items():
         if isinstance(page, dict):
             PAGES[str(key)] = {"label": str(page.get("label") or ""), "about": str(page.get("about") or ""),
@@ -84,7 +84,7 @@ def register(pages):
 
 def _said(site, what):
     first = site.split(".", 1)[0]
-    return (PAGES.get(first) or {}).get(what) or (built_in().get(first) or {}).get(what) or ""
+    return (PAGES.get(site) or PAGES.get(first) or {}).get(what) or (built_in().get(first) or {}).get(what) or ""
 
 
 def about(site):

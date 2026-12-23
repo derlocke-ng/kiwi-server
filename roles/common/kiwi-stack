@@ -144,14 +144,64 @@ case "${1:-}" in
 esac
 compose() { docker compose --file "$STACK_DIR/docker-compose.yml" "$@"; }
 # An app whose restore broke off has half of its data and stays down until it came back whole or a person starts it (kiwi-modules'
-# backup.sh, keep_down): its services, by the files it leaves. podman: their units are masked; docker: a compose up leaves
-# them out (--scale NAME=0).
-up_all() { # docker: every service of the stack, but those
-    local s kept=()
+# backup.sh, keep_down): its services, by the files it leaves. podman: their units are masked; docker: a compose up names
+# the others.
+up_all() { # docker: every service of the stack, but those, those whose own check says no, and what needs one of them
+    local s need no away=" " more=1 rest=() rc=0
+    no=" $(checked_no | tr '\n' ' ') "
     for s in $STACK_SERVICES; do        # (only what is in the stack now: compose refuses a name it does not know, and starts nothing)
-        ! grep -qxF -- "$s" "$STACK_DIR"/kiwi/backup/not-back/* 2>/dev/null || kept+=("--scale=$s=0")
+        if [[ $no == *" $s "* ]] || kept_down "$s" 2>/dev/null; then away+="$s "; fi
     done
-    compose up --detach --remove-orphans "${kept[@]}"
+    if [[ $away == " " ]]; then compose up --detach --remove-orphans; return; fi
+    while (( more )); do
+        more=0
+        while IFS=$'\t' read -r s need; do
+            if [[ $away == *" $need "* && $away != *" $s "* ]]; then away+="$s "; more=1; fi
+        done < <(compose_needs)
+    done
+    # these go first, then the others by their names: with --scale NAME=0 compose starts nothing at all when another container
+    # is in that one's network, or when nothing needs it
+    # shellcheck disable=SC2086   # names, one word each
+    compose rm --stop --force $away || rc=1         # (one that cannot be removed: said by its exit code, the others start)
+    while read -r s; do [[ -z $s || $away == *" $s "* ]] || rest+=("$s"); done < <(compose config --services)
+    (( ! ${#rest[@]} )) || compose up --detach --remove-orphans "${rest[@]}" || rc=1
+    return "$rc"
+}
+kept_down() { # CONTAINER...: is one of them of an app whose restore broke off?
+    local s
+    for s; do grep -qxF -- "$s" "$STACK_DIR"/kiwi/backup/not-back/* 2>/dev/null && { echo "$s stays down: its restore broke off (kiwi-stack restore)" >&2; return 0; }; done
+    return 1
+}
+# docker: the services that may not start now. One may name a command that has to say yes first (x-kiwi-check in the compose
+# file: an app that goes out through the VPN only, and its rule on the machine); podman runs it as the unit's ExecStartPre.
+# (One in a profile is not started by an `up`: not asked)
+checked_no() {
+    local s cmd
+    while IFS=$'\t' read -r s cmd; do
+        timeout -k 5 "${KS_CHECK_LIMIT:-20}" bash -c "$cmd" >/dev/null 2>&1 </dev/null && continue
+        echo "$s"
+        echo "kiwi-stack: $s does not start: what it needs on this machine is not there ($cmd)" >&2
+    done < <(compose_look x-kiwi-check)
+}
+compose_needs() { compose_look needs; }      # "SERVICE<tab>NEEDED" for each depends_on and each network_mode: service:NEEDED
+compose_look() { # x-kiwi-check|needs: "SERVICE<tab>VALUE" from the compose file, as kiwi-modules writes it; none of a service in a profile
+    awk -v what="$1" '
+        function plain(v) { return v ~ /^".*"$/ || v ~ /^\047.*\047$/ ? substr(v, 2, length(v) - 2) : v }
+        function add(v) { if (v != "") out[++n] = name "\t" v }
+        function flush(  i) { if (!profile) for (i = 1; i <= n; i++) print out[i]; n = profile = list = 0 }
+        /^[^ #]/ { flush(); on = /^services:/; next }
+        !on { next }
+        /^  [^ #]/ { flush(); name = $1; sub(/:$/, "", name); name = plain(name); next }
+        /^    [^ #-]/ { list = 0 }
+        /^    profiles:/ { profile = 1 }
+        what == "x-kiwi-check" && /^    x-kiwi-check: / { add(plain(substr($0, 19))) }
+        what != "needs" { next }
+        /^    network_mode: / { v = plain($2); if (sub(/^service:/, "", v)) add(v) }
+        /^    depends_on: *\[/ { v = $0; gsub(/^[^[]*\[|\].*$|[ "\047]/, "", v); m = split(v, all, ","); for (i = 1; i <= m; i++) add(all[i]); next }
+        /^    depends_on:/ { list = 1; next }
+        list && /^ +- / { add(plain($2)); next }
+        list && /^      [^ #]/ { v = $1; sub(/:$/, "", v); add(plain(v)) }
+        END { flush() }' "$STACK_DIR/docker-compose.yml" 2>/dev/null || true
 }
 units() { local s; for s in $STACK_SERVICES; do printf '%s.service\n' "$s"; done; }
 # The proxy's files are written in place (the container mounts these very files), and the whole one lies beside as FILE.whole
@@ -216,6 +266,7 @@ ready() {     # VERB [CONTAINER...]: those of the ready ones, or all of them
                    systemctl daemon-reload
                    for s in "$@"; do systemctl start "$s.service" || return 1; done
                else
+                   ! kept_down "$@" || return 1
                    compose --profile kiwi-ready up --detach "$@" || return 1
                fi
                echo "started: $*"
@@ -253,6 +304,7 @@ lease() {     # VERB [CONTAINER...]: those of the leased ones, or all of them
         start) if [[ $STACK_RUNTIME == podman ]]; then
                    for s in "$@"; do systemctl start "$s.service" || return 1; done
                else
+                   ! kept_down "$@" || return 1
                    compose --profile kiwi-leased up --detach "$@" || return 1
                fi ;;
         stop)  if [[ $STACK_RUNTIME == podman ]]; then
@@ -270,8 +322,8 @@ fi
 # The network's names as this machine answers them (kiwi-server's docs/design/names.md): its view of the network's
 # zone, which kiwi-server's machine agent keeps, in a file of the names folder its Pi-hole reads, as its bundle says
 # (STACK_NAMES_VIEW). The library has it (ks_names_write): an apply writes the view too, before the files that leave
-# the network's records out (backlog 4, 18 Dec 2026). The agent runs this with every report: a gateway answers in the
-# range of a master that answers now.
+# the network's records out (backlog 4, 18 Dec 2026). The agent runs this with every report: a new zone is answered
+# within a minute. Every name has one address (kiwi-server's docs/design/one-address.md).
 if [[ ${1:-} == names ]]; then
     # (every machine's agent holds the zone since backlog 4's PR 6: one that answers no names has nothing to write)
     if [[ -z ${STACK_NAMES_VIEW:-} && ! -e ${STACK_DIR:-}/${STACK_PREFIX:-}-pihole/names/zone.hosts ]]; then exit 0; fi
@@ -1374,6 +1426,9 @@ vpn_restart() {
         done
     else
         for s in ${STACK_VPN_DEPENDENTS:-}; do
+            # (docker restart starts one that is stopped; one that is held back has no container)
+            docker inspect -f '{{.Id}}' "$s" >/dev/null 2>&1 || continue
+            ! kept_down "$s" 2>/dev/null || continue
             [[ " ${STACK_LEASED:-} " == *" $s "* && $(docker inspect -f '{{.State.Running}}' "$s" 2>/dev/null) != true ]] || running+=("$s")
         done
         docker restart "$STACK_VPN_CONTAINER" "${running[@]}"
@@ -1677,9 +1732,11 @@ if [[ $STACK_RUNTIME == podman ]]; then
     esac
 else
     case "${1:-}" in
-        start)   proxy_start; "$0" stay || true; vpn_endpoint || true; units_before; up_all; mesh_route; own_dns on; timers_from_now; host_units restart --no-block ;;
+        start)   proxy_start; "$0" stay || true; vpn_endpoint || true; rc=0; units_before; up_all || rc=1
+                 mesh_route; own_dns on; timers_from_now; host_units restart --no-block; exit "$rc" ;;
         up)      proxy_whole || true; [[ -n ${KS_LEFT:-} ]] || "$0" stay || true      # (an apply has sent the names to the other master: ks_docker_up)
-                 vpn_endpoint || true; units_before; up_all || exit 1; mesh_route; own_dns on ;;
+                 vpn_endpoint || true; rc=0; units_before; up_all || rc=1
+                 mesh_route; own_dns on; exit "$rc" ;;
         stop)    "$0" leave || true; own_dns off; host_units_stop; compose down ;;
         restart) "$0" stop; "$0" start ;;
         update)  update_verb "${@:2}"; mesh_route; "$0" stay || true; if any_restarted; then host_units restart --no-block; fi; exit "$UPDATE_RC" ;;

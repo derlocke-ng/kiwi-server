@@ -28,6 +28,7 @@ BUILT_IN = {
     "dhcp-relay": {"where": "here", "need": "must"},
     "vpn-server": {"where": "here", "need": "must"},
     "vpn-client": {"where": "here"},
+    "mesh": {"where": "here"},
     "reverse-proxy": {"where": "here"},
     "tang": {"where": "here", "need": "must"},
     "control": {"where": "here", "need": "must"},

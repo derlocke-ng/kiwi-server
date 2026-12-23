@@ -4,8 +4,8 @@ module:
   name: accounts
   title: Accounts (Kanidm)
   summary: "One login for all your apps"
-  version: 1.7.1
-  description: "One account for the network's services: Kanidm keeps the people, their passwords and passkeys, and lets Forgejo, Nextcloud and the others log them in (single sign-on, OpenID Connect); XMPP can check its passwords too (LDAP). People get an account with an invite code or by signing up, as the network's sign-up page says, and set their password with a reset link: no email. At id.<hostname>"
+  version: 1.9.0
+  description: "One account for the network's services: Kanidm keeps the people, their passwords and passkeys, and lets Forgejo, Nextcloud and the others log them in (single sign-on, OpenID Connect); XMPP can check its passwords too (LDAP). People get an account with an invite code or by signing up, as the network's sign-up page says, and set their password with a reset link: no email. At id.<hostname>, on the VPN only: strangers get accounts of the accounts-public app"
   category: security
   node_types: [master, node]
 
@@ -46,6 +46,10 @@ derived:
   id_host: "{{ accounts_hostname or 'id.' ~ hostname }}"
   # people change their display name on a page of ours: Kanidm's own would take the user name along (accounts.sh)
   name_page: "{{ '' if self_rename else 'yes' }}"
+  # its names on the machine; the accounts-public module has the same templates with others
+  part: accounts
+  signup_part: signup
+  internal: "yes"
 
 storage:
   bind_mounts:
@@ -65,6 +69,8 @@ nginx:
   # its name on the VPN stays, and sends the browser on to the name it was given
   alias: "{{ 'id.' ~ hostname if accounts_hostname else '' }}"
   site: id
+  # never on the Internet and never over Tor: the network's admins and the logins of its computers are in here
+  internal: true
   # Kanidm speaks TLS only, with the machine's own certificate
   proxy_pass: "https://{{ container_prefix }}-accounts:8443"
   client_max_body_size: "10m"
@@ -104,7 +110,7 @@ helper_images: ["{{ tools_image }}"]
 settings:
   - key: accounts_hostname
     label: Host name
-    help: "Empty: id.<hostname>. A name outside the network's domain opens it to the Internet through the reverse proxy, so that strangers can sign up and log in. Do not change it once people have passkeys: they belong to the name."
+    help: "Empty: id.<hostname>. Another name inside the network's domain; it answers on the VPN only. For people from the Internet there is the accounts-public app. Do not change it once people have passkeys: they belong to the name."
     default: ""
     pattern: '[a-z0-9.-]*'
   - key: ldap
@@ -115,7 +121,7 @@ settings:
   - key: self_rename
     type: bool
     label: People change their user name
-    help: "On: everyone can change their user name on their account page. Nextcloud knows people by it: a new name starts with an empty Nextcloud, and whoever takes the name of a person who left opens that person's files. Off by default: people change their display name only, at https://<name>/display-name."
+    help: "On: everyone can change their user name on their account page. The apps know them by the account's id and keep their data; Forgejo and Immich keep the name and address of the first sign-in and refuse whoever takes that name later. Off by default: people change their display name only, at https://<name>/display-name."
     default: false
   - key: signup
     type: bool
@@ -146,12 +152,6 @@ settings:
     group: Advanced
     help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one."
     default: docker.io/kanidm/server:1.12.4
-  - key: onion
-    type: object
-    group: Generated
-    label: Onion addresses
-    help: "Filled in by kiwi-server when the onion app publishes the accounts: service -> its .onion address. Someone who comes over Tor then gets links that stay on Tor."
-    default: {}
   - key: signup_image
     group: Advanced
     help: "The sign-up page runs in kiwi-server's control image."

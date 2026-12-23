@@ -19,6 +19,7 @@ fi
 wg-quick up "$conf" || exit 1
 declare -A seen=()      # KEY: the bytes it had sent at the last look
 declare -A at=()        # OLD: the key that has the address. wg0.conf names the first one: a changed one is loaded without moving it
+declare -A tie=()       # OLD: both shook hands in the same second: nobody knows which came last
 next() {        # each machine with a next key: its address to the key that sent something since the last look
   local shook holds got old new addr so sn ro rn to said=''
   if grep -q '^# Next = ' "$conf"; then
@@ -31,9 +32,12 @@ next() {        # each machine with a next key: its address to the key that sent
       # (not by the handshakes alone: they count in seconds, and two in the same one left the machine out until its next, 2 minutes)
       if [ "$ro" != "${seen[$old]:-0}" ] && [ "$rn" != "${seen[$new]:-0}" ]; then
         so=$(awk -v k="$old" '$1 == k {print $2}' <<< "$shook"); sn=$(awk -v k="$new" '$1 == k {print $2}' <<< "$shook")
-        if [ "${sn:-0}" -gt "${so:-0}" ]; then to=$new; elif [ "${sn:-0}" -lt "${so:-0}" ]; then to=$old; fi
-      elif [ "$ro" != "${seen[$old]:-0}" ]; then to=$old
-      elif [ "$rn" != "${seen[$new]:-0}" ]; then to=$new; fi
+        tie[$old]=''
+        if [ "${sn:-0}" -gt "${so:-0}" ]; then to=$new; elif [ "${sn:-0}" -lt "${so:-0}" ]; then to=$old; else to=$new; tie[$old]=1; fi
+      elif [ "$ro" != "${seen[$old]:-0}" ]; then to=$old; tie[$old]=''
+      elif [ "$rn" != "${seen[$new]:-0}" ]; then to=$new; tie[$old]=''
+      # a tie, and silence since: what a key without the address sends is not counted, so each has it in turn until one is heard
+      elif [ -n "${tie[$old]:-}" ]; then if [ "$to" = "$new" ]; then to=$old; else to=$new; fi; fi
       seen[$old]=$ro; seen[$new]=$rn
       if ! awk -v k="$to" -v a="$addr" '$1 == k && $2 == a {f = 1} END {exit !f}' <<< "$holds"; then
         wg set wg0 peer "$to" allowed-ips "$addr" || continue

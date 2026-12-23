@@ -167,7 +167,9 @@ already running as you when you open the secret store next.
 4. With the new `secrets.age` back on the laptop, `secrets unlock` works there
    too.
 
-`secrets remove fleet.yaml laptop` takes a controller out again. A copy of the
+`secrets remove fleet.yaml laptop` takes a controller out again. It refuses the recovery
+key, and the network password's key while there is a control node: a new recovery key or a
+new password replaces those. A copy of the
 secret store it kept still opens with its controller key: treat a lost
 controller's secrets as known. A controller never saves over a `secrets.age`
 another one saved since it opened it; it says so and keeps its changes in
@@ -261,7 +263,7 @@ page and in Kiwi Server shows it for every machine; a machine's own settings are
 on one node runs a *Tang server*, and another machine's `unlock:` block binds its disk to it:
 
 ```yaml
-    papaya: { node: { modules: [vpn-client, tang] } }          # serves the ring infra on port 7500
+    papaya: { node: { modules: [mesh, tang] } }                # serves the ring infra on port 7500
     lychee: { debian: { encrypt: true }, unlock: { rings: [infra], ssh: true } }
 ```
 
@@ -516,8 +518,8 @@ key logged in. The network therefore records SSH logins centrally:
 somebody is `root` on reports what they make it report, or nothing. The certificate is
 signed with the network's SSH CA, and every controller holds that CA: it tells people
 apart who use kiwi-server as it is, and it is no proof against an admin who wants to
-hide, because they can sign any name, also the control node's. On a machine with its own
-VPN client container, SSH to its VPN address is forwarded inside that container, so sshd
+hide, because they can sign any name, also the control node's. On a machine that runs
+`vpn-client` instead of the `mesh` app, SSH to its VPN address is forwarded inside that container, so sshd
 sees the container's address for every login that comes through the VPN: there the
 address in the entry says nothing, and a login without a certificate is named by its key
 only.

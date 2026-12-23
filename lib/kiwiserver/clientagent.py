@@ -51,8 +51,10 @@ LIMIT = 64 * 1024
 # 47: a managed desktop takes "enforce": its kill switch, set aside by root's panic or stopped, runs and applies the network's
 # settings again
 # 49: its profile names the control page's address: a new one is asked first and counts once it took a report
-# 50: the control node's answers are signed with a key pair; the desktop has the public half
-VERSION = 50        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 50: one address on both masters (docs/design/one-address.md): its connections carry it alone, and where a master is asked is
+# told by the profile, never read from a route
+# 53: the control node's answers are signed with a key pair; the desktop has the public half
+VERSION = 53        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -94,8 +96,9 @@ fi
 [ -s /var/lib/kiwi-client/kind ] && echo "kind $(cat /var/lib/kiwi-client/kind)"
 if [ -s /var/lib/kiwi-client/unlock.json ]; then [ -s /var/lib/kiwi-client/unlock.slot ] && echo "unlock bound" || echo "unlock waits"; fi
 # two masters, everything through the VPN: which one carries its Internet now (a: its first connection, b: its
-# second), and that master's address (the first of the range routed into the connection): which master is first
-# goes by its group's exit, so only the address names it (agent 18)
+# second), and where that connection asks its master for names, which is the master itself (its first DNS server):
+# which master is first goes by its group's exit, so only the address names it (agent 18; 48: no longer the first
+# address of a route, which is the desktop's own group's with one address on both masters)
 # gw is the network's gateway on a LAN the agent checked (exit_gateway, its name; agent 32), none no master (split tunnel,
 # or the kill switch's own or off)
 x=$(cat /var/lib/kiwi-client/exit 2>/dev/null)
@@ -105,8 +108,8 @@ if [ -s /var/lib/kiwi-client/vpn-b.sum ]; then
     elif [ "$x" != none ]; then
         echo "exit ${x:-a}"
         c=$(cat /var/lib/kiwi-client/vpn.name 2>/dev/null); [ "$x" = b ] && c=$c-b
-        r=$([ -n "$c" ] && ip -4 route show dev "$c" 2>/dev/null | awk '$1 ~ /\// && $1 != "0.0.0.0/0" {print $1; exit}')
-        n=${r%%%%/*}; [ -n "$n" ] && echo "exit_via ${n%%.*}.$(( ${n##*.} + 1 ))"
+        n=$([ -n "$c" ] && nmcli -g ipv4.dns connection show "$c" 2>/dev/null | cut -d, -f1 | tr -d ' ')
+        case $n in ""|*[!0-9.]*) ;; *) echo "exit_via $n" ;; esac
     fi
 fi
 [ -s /var/lib/kiwi-client/auto ] && echo "auto_connect $(cat /var/lib/kiwi-client/auto)"        # on or off (agent 32; one master too: 39)
@@ -891,16 +894,22 @@ forget() {      # nothing this agent checked counts any more: when its watch sta
 }
 conn_of() { local c; c=$(cat "$st/vpn.name" 2>/dev/null); [ "$1" = b ] && c=$c-b; echo "$c"; }       # LETTER: its connection
 master_name() { awk -v l="$1" '$1 == l {print $2; exit}' "$st/masters" 2>/dev/null; }                # LETTER: its master
+asked_of() {    # CONNECTION: where it asks its master for names, which is the master itself: the first DNS server of the
+    # config that master issued. (Not the first address of a range routed into it: a desktop has one address on both
+    # masters, so its own group's range is routed into both; docs/design/one-address.md)
+    local a; a=$(nmcli -g ipv4.dns connection show "$1" 2>/dev/null | cut -d, -f1 | tr -d ' ')
+    case $a in ""|*[!0-9.]*) return 0 ;; esac
+    echo "$a"
+}
 active() {      # CONNECTION: up now, as NetworkManager said at this look (ACTIVE: asked once a look, and again after a change)
     [ -n "${ACTIVE+x}" ] || ACTIVE=$(nmcli -t -f NAME connection show --active 2>/dev/null)
     printf '%%s\n' "$ACTIVE" | grep -qx "$1"
 }
-dns_of() {      # LETTER: its master's DNS server (the profile's), else the master's address (the first of its range)
-    local ip r
+dns_of() {      # LETTER: its master's DNS server (the profile's), else its connection's own
+    local ip
     ip=$(awk -v l="$1" '$1 == l {print $3; exit}' "$st/masters" 2>/dev/null | cut -d, -f1)
     if [ -n "$ip" ] && [ "$ip" != - ]; then echo "$ip"; return 0; fi
-    r=$(ip -4 route show dev "$(conn_of "$1")" 2>/dev/null | awk '$1 ~ /\// && $1 != "0.0.0.0/0" {print $1; exit}')
-    r=${r%%/*}; [ -n "$r" ] && echo "${r%%.*}.$(( ${r##*.} + 1 ))"
+    asked_of "$(conn_of "$1")"
 }
 addr_of() { awk -v l="$1" '$1 == l {print $5; exit}' "$st/masters" 2>/dev/null; }          # LETTER: its master's own VPN address
 echoes() {      # LETTER: its master answers an ICMP echo at its own VPN address, through its own connection, within a second. An
@@ -2805,6 +2814,14 @@ def disk_by_network(block):
     return inst.get("disk_key", "network") != "own"
 
 
+def one_address(data):
+    """A config with the computer's one address alone (/32), not the /24 its master writes: it has the same address on both
+    masters, and two connections with the same /24 would each have a route to it. What went to an address of its own
+    group's range could leave through the second master's connection, whose peer does not carry the VPN subnet, and be
+    dropped. What each connection carries is its AllowedIPs."""
+    return re.sub(rb"(?m)^(\s*Address\s*=\s*[0-9.]+)/\d+", rb"\1/32", data)
+
+
 def with_range(data, mesh):
     """A config whose AllowedIPs name its master's range too: a connection that sends everything keeps the
     route to its own range while it does not carry the Internet (the other master does, the network's gateway
@@ -2822,17 +2839,12 @@ def with_range(data, mesh):
 
 
 def master_address(fleet, master):
-    """A master's own address on its VPN: its vpn-server's `server_ip`, else the first of its VPN subnet. A desktop's agent
-    sends its echoes there (the script's `echoes`)."""
-    import ipaddress
-    vs = (getattr(master, "module_settings", None) or {}).get("vpn-server") or {}
+    """Where a desktop's connection reaches a master (cli.master_asked): the first master at its own VPN address, a second
+    one at that address's place in its own range. A desktop's agent sends its echoes there (the script's `echoes`)."""
+    from . import cli
     try:
-        return str(ipaddress.ip_address(str(vs.get("server_ip") or "")))
-    except ValueError:
-        pass
-    try:
-        return str(ipaddress.ip_network(str(fleet.mesh_of(master)), strict=False)[1])
-    except (ValueError, IndexError, AttributeError):
+        return cli.master_asked(fleet, master)
+    except (AttributeError, IndexError, KiwiError, ValueError):
         return ""
 
 
@@ -2894,12 +2906,14 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agen
         policy = tunnel_of(names(fleet).get(name))      # (managed: the network's, whatever its config was made with)
         if order:
             data = with_range(data, fleet.mesh_of(order[0]))
+        if len(every) > 1:
+            data = one_address(data)
         lines += ["vpn " + base64.b64encode(data).decode(), "vpn_mode " + (policy[0] if policy else "full" if full else "split"),
                   "search " + ",".join(["~" + domain] + ["~" + d for d in sorted(set(linked)) if d and d != domain])]
     if len(every) > 1:          # the second master in use: its own connection (docs/design/two-masters.md)
         conf_b = at(order[1])
         if os.path.isfile(conf_b):
-            lines.append("vpn_b " + base64.b64encode(with_range(util.read_bytes(conf_b), fleet.mesh_of(order[1]))).decode())
+            lines.append("vpn_b " + base64.b64encode(one_address(with_range(util.read_bytes(conf_b), fleet.mesh_of(order[1])))).decode())
     # a master's new WireGuard key, announced (docs/design/rotate-ca-vpn.md): its connection (a: the first, b: the
     # second) takes it by itself when that master stays silent
     if os.path.isfile(first):
@@ -2910,8 +2924,8 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agen
             under = {}
         for letter, m in zip("ab", list(order)[:2]):
             e = under.get(m.name)
-            if e:
-                lines.append("vpn_next %s %s %s %s" % (letter, e["address"], e["old"], e["new"]))
+            if e:       # (the master where this computer's connection reaches it: a second master in its own range)
+                lines.append("vpn_next %s %s %s %s" % (letter, master_address(fleet, m) or e["address"], e["old"], e["new"]))
     if os.path.isfile(first):
         # its masters (a: `vpn`, b: `vpn_b`) with their resolvers, the network's gateways with where they are checked, and
         # kiwi-killswitch's network file (version 2; backlog 196, 18 Dec 2026): the agent keeps the masters' connections,

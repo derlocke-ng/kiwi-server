@@ -9,7 +9,8 @@ start.sh kiwi-modules renders for it, over a real WireGuard link.
 
 Checks, one PASS or FAIL line each: the client reaches web at its alias address and web sees b's
 address for a (`as`); what b does not share is refused; a's own mesh is still a's; the link's DNS
-answers web.b.home with web's alias address.
+answers web.b.home with web's alias address; each master tells the other its part over the link (fed-link),
+and nobody on the VPN.
 
     python3 tests/drills/translate-netns.py --home KIWI-MODULES-CHECKOUT      (or a kiwi-server checkout)
 """
@@ -72,6 +73,7 @@ def master(name, me, other, seen_mesh, seen_domain, share):
             "master": {"modules": ["vpn-server", "dns"], "mesh_subnet": "10.9.0.0/16",
                        "vpn-server": {"wg_host": me["ip"], "server_ip": "10.9.0.1", "wg_subnet": "10.9.0.0/24",
                                       "wg_default_address": "10.9.0.x", "federation_secret": me["secret"],
+                                      "link_info": {other["name"]: {"ca": "what %s tells %s" % (name, other["name"])}},
                                       "federation": {other["name"]: {
                                           "endpoint": other["ip"], "public_key": wg_public(other["secret"]),
                                           "mesh": "10.9.0.0/16", "domain": "home", "dns": "10.9.0.1",
@@ -98,7 +100,8 @@ def render(m):
     with open(os.path.join(out, "km-vpn-server", "start.sh")) as fh:
         start = fh.read()
     link = start[start.index("# federation (docs/design/federation.md"):]
-    return link, out
+    # the link's private key is a file beside it, /etc/wireguard/ in the container
+    return link.replace("/etc/wireguard/", os.path.join(out, "km-vpn-server") + "/"), out
 
 
 a = {"name": "gate-a", "ip": "192.0.2.1", "secret": "drill-secret-a"}
@@ -112,8 +115,9 @@ for ns in ("A", "B", "client", "web", "mine"):
     sh("ip netns add %s" % ns)
     sh("ip link set lo up", ns)
 sh("ip link add name eth0 netns A type veth peer name eth0 netns B")
-sh("ip addr add 192.0.2.1/24 dev eth0 && ip link set eth0 up", "A")
-sh("ip addr add 192.0.2.2/24 dev eth0 && ip link set eth0 up", "B")
+# (a way to everywhere, as every master has one: without any the kernel takes nothing in from the link's own address)
+sh("ip addr add 192.0.2.1/24 dev eth0 && ip link set eth0 up && ip route add default via 192.0.2.254", "A")
+sh("ip addr add 192.0.2.2/24 dev eth0 && ip link set eth0 up && ip route add default via 192.0.2.254", "B")
 sh("ip link add name wg0 netns A type veth peer name eth0 netns client")
 sh("ip link add name wg0 netns B type veth peer name eth0 netns web")
 sh("ip link add name wgn netns A type veth peer name eth0 netns mine")       # a's own node, at b's web's address
@@ -223,7 +227,24 @@ if ans != "10.209.0.5" and os.environ.get("KIWI_DRILL_DEBUG"):
 ans = sh("dig +short +time=3 +tries=1 @127.0.0.1 -p 5353 web.home", "A", check_rc=False).stdout.strip()
 check(ans == "", "a name outside the alias is not the link's to answer")
 
-for p in (web, mine, dnsa, dnsb):
+# ---- what the masters tell each other: each one's server in its namespace, asked by the other's ----
+def told(ns, out):
+    d = os.path.join(out, "km-vpn-server", "fed-link")
+    said = sh("%s %s/fed-link.py ask %s/fed-link.json" % (sys.executable, d, d), ns, check_rc=False).stdout.split()
+    return (said[0], json.loads(base64.b64decode(said[1]))) if len(said) == 2 else said
+
+
+links = [subprocess.Popen(["ip", "netns", "exec", ns, sys.executable, os.path.join(out, "km-vpn-server", "fed-link", "fed-link.py"), "serve",
+                           os.path.join(out, "km-vpn-server", "fed-link", "fed-link.json")]) for ns, out in (("A", out_a), ("B", out_b))]
+time.sleep(1)
+for ns, out, want in (("A", out_a, ("gate-b", {"ca": "what gate-b tells gate-a"})), ("B", out_b, ("gate-a", {"ca": "what gate-a tells gate-b"}))):
+    got = told(ns, out)
+    check(got == want, "gate-%s is told its part by the other master: %r" % (ns.lower(), got))
+check(get("http://10.9.0.1:51824/link") == "", "a client of the VPN gets no answer there")
+got = get("http://10.209.0.1:51824/link")
+check(got == '{"ca": "what gate-b tells gate-a"}', "through the link a client of a reads a's part, and nothing of another one: %r" % got)
+
+for p in [web, mine, dnsa, dnsb] + links:
     p.kill()
 print("%d wrong" % fails)
 if not opts.keep:

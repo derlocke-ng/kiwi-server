@@ -438,6 +438,59 @@ def keyring_clear(store_id):
     return r.returncode == 0
 
 
+# ---- the list of keys (secrets.recipients) ---------------------------------------------------
+# Under its first lines a line for each key that was taken out: `# removed: SUM TAG`, the key's hash and a tag of that one
+# removal; when the key joins again, ` back` is added to it. So two copies of the list say which one knows more: a key that is
+# in one of them only has just joined, or was removed there (merge.merge_ways). For age, and for a release before, a comment.
+_REMOVED = re.compile(r"# removed: ([0-9a-f]{32}) ([0-9a-f]{8})( back)?")
+
+
+def key_sum(public):
+    return hashlib.sha256(str(public).strip().encode()).hexdigest()[:32]
+
+
+def list_ways(text):
+    """[(name, public key)] of a list of keys, in its order."""
+    out, name = [], ""
+    for line in text.splitlines():
+        if line.startswith("# ") and "who can open" not in line and not line.startswith(("# store: ", "# removed: ")):
+            name = line[2:].split("(")[0].strip()
+        elif line.startswith("age1"):
+            out.append((name or "unnamed", line.strip()))
+            name = ""
+    return out
+
+
+def list_removed(text):
+    """{(a key's hash, the removal's tag): whether the key joined again since}."""
+    out = {}
+    for m in map(_REMOVED.fullmatch, text.splitlines()):
+        if m:
+            out[m.group(1), m.group(2)] = bool(m.group(3)) or out.get((m.group(1), m.group(2)), False)
+    return out
+
+
+def list_id(text):
+    """The store's id: its `# store:` line, else the hash of the first key."""
+    lines = text.splitlines()
+    for line in lines:
+        if line.startswith("# store: "):
+            return line.split(":", 1)[1].strip()
+    keys = [line.strip() for line in lines if line.strip() and not line.startswith("#")]
+    return hashlib.sha256(keys[0].encode()).hexdigest()[:16]
+
+
+def list_removals(before, ways, removed=None):
+    """The removals to write beside `ways`, after `before` [(name, key)] with the removals `removed`: a key that is gone gets
+    one, those of a key that is there are over."""
+    now, removed = {key_sum(k) for _n, k in ways}, dict(removed or {})
+    out = {(k, tag): back or k in now for (k, tag), back in removed.items()}
+    open_ = {k for (k, _tag), back in out.items() if not back}
+    for k in sorted({key_sum(k) for _n, k in before} - now - open_):
+        out[k, os.urandom(4).hex()] = False
+    return out
+
+
 class Store:
     def __init__(self, fleet_dir):
         self.dir = os.path.abspath(fleet_dir)
@@ -455,27 +508,13 @@ class Store:
     def store_id(self):
         """What each computer's keyring files its key under: the hash of the first key, or the
         `# store:` line written once that key had to go."""
-        with open(self.recipients) as f:
-            lines = f.read().splitlines()
-        for line in lines:
-            if line.startswith("# store: "):
-                return line.split(":", 1)[1].strip()
-        keys = [line.strip() for line in lines if line.strip() and not line.startswith("#")]
-        return hashlib.sha256(keys[0].encode()).hexdigest()[:16]
+        return list_id(util.read_text(self.recipients))
 
     # ---- who can open it: one key per computer, plus the recovery key ----------------------
 
     def ways(self):
         """[(name, public key)] in the order of secrets.recipients."""
-        out, name = [], ""
-        with open(self.recipients) as f:
-            for line in f.read().splitlines():
-                if line.startswith("# ") and "who can open" not in line and not line.startswith("# store: "):
-                    name = line[2:].split("(")[0].strip()
-                elif line.startswith("age1"):
-                    out.append((name or "unnamed", line.strip()))
-                    name = ""
-        return out
+        return list_ways(util.read_text(self.recipients))
 
     def pq(self):
         """Whether its keys are post-quantum. One kind per store: a key added is made of its kind."""
@@ -546,8 +585,9 @@ class Store:
             self._changed()
 
     @staticmethod
-    def _ways_text(ways, store_id):
+    def _ways_text(ways, store_id, removed=None):
         lines = ["# who can open secrets.age: one public key per way of opening it", "# store: %s" % store_id]
+        lines += ["# removed: %s %s%s" % (k, tag, " back" if back else "") for (k, tag), back in sorted((removed or {}).items())]
         for name, key in ways:
             note = "its secret key is in the keyring" if name == "desktop" else (
                 "kept by the owner" if name == "recovery" else
@@ -556,10 +596,19 @@ class Store:
             lines += ["# %s (%s)" % (name, note), key]
         return "\n".join(lines) + "\n"
 
+    def _next_text(self, ways, store_id):
+        """The list with these keys, after the one that is there: what left it is noted."""
+        try:
+            was = util.read_text(self.recipients)
+        except OSError:
+            was = ""
+        return self._ways_text(ways, store_id, list_removals(list_ways(was), ways, list_removed(was)))
+
     def _write_ways(self, ways, store_id):
+        text = self._next_text(ways, store_id)
         tmp = util.tmp_name(self.recipients)
         with open(tmp, "w") as f:
-            f.write(self._ways_text(ways, store_id))
+            f.write(text)
         os.chmod(tmp, 0o644)
         util.settle(tmp, self.recipients)
 
@@ -788,7 +837,7 @@ class Store:
             data = snapshot(copy)
         finally:
             shutil.rmtree(work, ignore_errors=True)
-        text = self._ways_text(kept, sid)
+        text = self._next_text(kept, sid)
         # in the order they are put in place: the store first, the list of its keys after the files
         # encrypted for them, the salt last
         files = [self.file] + list(also) + [self.recipients] + list(writes)

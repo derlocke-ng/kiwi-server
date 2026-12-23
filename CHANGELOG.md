@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.420.0 — Roles on the control page, signed answers for desktops, OS updates for a master in RAM
+
+- **Roles:** an account in the group `operators` starts jobs and updates on the control page and in Kiwi, and changes no settings and no accounts; one in `viewers` only reads. Neither sees secrets. The role is under the account's ⋮, and people are shown only what their role may do. `GET /api/me` says what one may do.
+- **Controllers have their person's role.** A shared controller is an operator at most, unless an admin turns on *Admin here* for it. Only admins' controllers, the control node and the recovery key open the secret store.
+- **A role that ends takes with it** the admin's open controller invites and waiting jobs. The controllers of a deleted account belong to nobody.
+- **The last admin:** the network password logs in whenever no admin account could, also with *emergency only* on.
+- **Phones:** an admin decides per phone whether its person may change full or split tunnel; off unless turned on.
+- **The control node signs its answers to desktops with a key pair of its own.** Only the control node can use the private half, and a controller cannot put another pair in place. Desktops enrolled before this release need a new enrolment code.
+- **A master in RAM gets its newer OS image** with *Update network* and in its maintenance window, one master after the other: made on the control node, uploaded to the provider, and back to the image before when the new one does not start.
+- **New recovery key** from a controller: the control node puts it in place, with the network password. After a password change that was cut off, the recovery key opens the control node again.
+- **The proxy's log has no queries** (reverse-proxy 1.5.8): a password's reset link or a share's token is not in there any more.
+- **Kiwi Server:** the switches in the rows of NBDE, Controllers and an account's groups work again.
+- **Audit log:** each time a secret is shown or downloaded, with the account's name.
+
 ## 2.419.0 — Access that ends with a person, machine keys that rotate, a restore that loses nothing
 
 - **When a person leaves:** *Disable*, *Delete* and *Offboard* end their access in Nextcloud, Forgejo, Immich, Paperless and Vaultwarden at once. Their files stay.

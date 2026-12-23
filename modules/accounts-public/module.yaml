@@ -4,7 +4,7 @@ module:
   name: accounts-public
   title: Public accounts (Kanidm)
   summary: "Accounts for people from the Internet, apart from your own"
-  version: 1.0.0
+  version: 1.0.1
   description: "Accounts for strangers who sign up from the Internet: a second Kanidm with its own people, passwords, invite codes and sign-up page, apart from the network's own accounts. It signs people in to Forgejo and Nextcloud as a second provider and gives nobody rights. It needs a public name"
   category: security
   node_types: [master, node]
@@ -83,6 +83,10 @@ nginx:
   # Kanidm speaks TLS only, with the machine's own certificate
   proxy_pass: "https://{{ container_prefix }}-accounts-public:8443"
   client_max_body_size: "10m"
+  # nginx writes a request that failed with all of its address, a password's reset link too: into the file only, not
+  # into the container's log
+  extra_directives:
+    - "error_log /var/log/nginx/error.log warn;"
   extra_locations:
     # strangers come to the sign-up page first; people with an account go on to /ui/login
     - { path: "= /", config: "return 302 /join;", when: signup }

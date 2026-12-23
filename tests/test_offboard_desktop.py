@@ -39,7 +39,7 @@ class WholeFlowTest(test_new_seed.TestDesktop):
         return next(s for s in rec["steps"] if s["key"] == key)
 
     def test_from_the_click_to_the_disk(self):
-        password, key = self.desk.keys()[0], self.desk.read("agent/key")
+        password, key = self.desk.keys()[0], self.desk.read("agent/answers.pub")
         rec = self.o.begin("carla", ["luks"], user="annas-pc")
         self.assertEqual(rec["also"], ["seed"])
         self.o.tick()
@@ -62,7 +62,7 @@ class WholeFlowTest(test_new_seed.TestDesktop):
             self.assertEqual(self.desk.answer(), "200")
         self.settled("after")
         self.assertNotIn(password, self.desk.keys())
-        self.assertNotEqual(self.desk.read("agent/key"), key)
+        self.assertNotEqual(self.desk.read("agent/answers.pub"), key)
         self.o.tick()
         self.assertEqual((self.step("luks")["state"], self.step("luks")["waits"], len(self.jobs)), ("ok", [], 2))
         self.o.mark("carla", "seed", "retry", "annas-pc")   # the databases answer again

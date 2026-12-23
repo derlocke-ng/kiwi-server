@@ -958,9 +958,9 @@ DESK_INSTALL = ("system", "keymap", "timezone", "lang", "disk", "disk_key", "net
 def _desktop_bodies(name, a, b):
     """One desktop's changes (its block under `clients:` as read, `a`, and as now, `b`) as its Settings on the control
     page save them: ([{desktop, settings, paths}, {desktop, install, paths}], the keys they cannot say). `settings` as
-    PUT /api/desktops/NAME/settings takes them (managed, killswitch_mode, rings, apps, auto_connect: machtable.desk_settings), `install` as
+    PUT /api/desktops/NAME/settings takes them (managed, tunnel, tunnel_choice, rings, apps, auto_connect: machtable.desk_settings), `install` as
     PUT /api/desktops/NAME/install ("" back to its default, a Wi-Fi taken away null). A settings body may be empty: the
-    node drops what no longer counts (killswitch_modes; a kill switch's mode with managed off) with any of them."""
+    node drops what no longer counts (the tunnel with managed off) with any of them."""
     a = a if isinstance(a, dict) else {}
     b = b if isinstance(b, dict) else {}
     settings, paths, inst, rest = {}, [], {}, []
@@ -970,13 +970,15 @@ def _desktop_bodies(name, a, b):
             continue
         if k == "kind" and b.get(k) in (None, "managed"):
             settings["managed"] = managed
-        elif k == "killswitch_mode" and managed:
-            settings["killswitch_mode"] = str(b.get(k) or "full")
+        elif k == "tunnel" and managed:
+            settings["tunnel"] = "off" if b.get(k) is False else str(b.get(k) or "full")
+        elif k == "tunnel_choice" and managed:
+            settings["tunnel_choice"] = b.get(k) is True
         elif k == "auto_connect":
             settings["auto_connect"] = b.get(k) is not False
         elif k == "apps" and managed:
             settings["apps"] = [str(x) for x in ([b[k]] if isinstance(b.get(k), str) else b.get(k) or [])]
-        elif k in ("killswitch_mode", "killswitch_modes") and k not in b:
+        elif k in ("tunnel", "tunnel_choice") and k not in b:
             pass                # (gone: the node drops it too)
         elif k == "unlock" and isinstance(b.get(k, {}), dict) and isinstance(a.get(k, {}), dict) \
                 and isinstance((b.get(k) or {}).get("rings") or [], list) \

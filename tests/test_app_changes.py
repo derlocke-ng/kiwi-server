@@ -55,14 +55,14 @@ def on_node(data, bodies):
 def desktops_on_node(data, bodies):
     """What the control node makes of a desktop's bodies: its Settings' checks and changes (control.set_computer and
     set_desk_install: machtable.desk_settings with the network's Tang servers, machtable.desk_install), the API's keys as
-    web.py reads them (killswitch_mode is the mode; a Wi-Fi null is none). The real node: test_api_node_writes.py."""
+    web.py reads them (tunnel_choice is the choice; a Wi-Fi null is none). The real node: test_api_node_writes.py."""
     data = copy.deepcopy(data)
     for b in bodies:
         block = data["clients"][b["desktop"]] or {}
         if "settings" in b:
             s = b["settings"]
             block = machtable.desk_settings(block, network_rings=machtable.rings_of(data), managed=s.get("managed"),
-                                            mode=s.get("killswitch_mode"), rings=s.get("rings"), apps=s.get("apps"))
+                                            tunnel=s.get("tunnel"), choice=s.get("tunnel_choice"), rings=s.get("rings"), apps=s.get("apps"))
         else:
             block = machtable.desk_install(block, **{k: ({} if k == "wifi" and v is None else v) for k, v in b["install"].items()})
         data["clients"][b["desktop"]] = block
@@ -411,13 +411,12 @@ class TestDocChanges(unittest.TestCase):
 # a network with desktops and a Tang server for them (papaya's tang: the ring infra)
 DESKS = copy.deepcopy(NET)
 DESKS["hosts"]["papaya"]["node"]["modules"].append("tang")
-DESKS["clients"] = {"desk": {}, "office": {"kind": "managed", "killswitch_modes": ["full", "off"],
-                                           "apps": ["org.mozilla.firefox"]}}
+DESKS["clients"] = {"desk": {}, "office": {"kind": "managed", "apps": ["org.mozilla.firefox"]}}
 
 
 class TestDesktopChanges(unittest.TestCase):
     """form.doc_changes for a desktop's settings (backlog 5, step 2: #743 left them in `rest`): as its Settings on the
-    control page save them, PUT /api/desktops/NAME/settings ({managed, killswitch_mode, rings}) and /install, after the
+    control page save them, PUT /api/desktops/NAME/settings ({managed, tunnel, tunnel_choice, rings}) and /install, after the
     machines' bodies. Kiwi Server changes the block with the page's own functions (machtable.desk_settings, desk_install)."""
 
     def changed(self, change, old=None):
@@ -447,20 +446,21 @@ class TestDesktopChanges(unittest.TestCase):
 
         def change(d):
             self.settings(d, "desk", managed=True)
-            self.settings(d, "desk", mode="network", rings=["infra"], apps=["org.gimp.GIMP"])
+            self.settings(d, "desk", tunnel="split", choice=True, rings=["infra"], apps=["org.gimp.GIMP"])
             self.install(d, "desk", keymap="de", network={"address": "192.168.1.40/24", "gateway": "192.168.1.1", "dns": "192.168.1.1"},
                          wifi={"ssid": "Home", "password": "a wifi password"})
         self.assertEqual(self.sends(change), [
-            {"desktop": "desk", "settings": {"managed": True, "killswitch_mode": "network", "rings": ["infra"], "apps": ["org.gimp.GIMP"]}},
+            {"desktop": "desk", "settings": {"managed": True, "tunnel": "split", "tunnel_choice": True, "rings": ["infra"],
+                                             "apps": ["org.gimp.GIMP"]}},
             {"desktop": "desk", "install": {"keymap": "de", "network": {"address": "192.168.1.40/24", "gateway": "192.168.1.1",
                                                                        "dns": ["192.168.1.1"]},
                                             "wifi": {"ssid": "Home", "password": "a wifi password"}}}])
 
     def test_managed_off_and_back_to_the_defaults(self):
-        """Managed off takes its kill switch's mode with it, and the old killswitch_modes, there as here; a setting of the
+        """Managed off takes its tunnel and its choice with it, there as here; a setting of the
         install taken away is "" (its default), the Wi-Fi null (none)."""
         old = copy.deepcopy(DESKS)
-        old["clients"]["office"].update(killswitch_mode="off", install={"keymap": "de", "wifi": {"ssid": "Home"}},
+        old["clients"]["office"].update(tunnel="split", tunnel_choice=True, install={"keymap": "de", "wifi": {"ssid": "Home"}},
                                         unlock={"rings": ["infra"]})
 
         def change(d):
@@ -468,8 +468,10 @@ class TestDesktopChanges(unittest.TestCase):
             self.install(d, "office", keymap="", wifi={})
         self.assertEqual(self.sends(change, old), [{"desktop": "office", "settings": {"managed": False, "rings": []}},
                                                    {"desktop": "office", "install": {"keymap": "", "wifi": None}}])
-        # only the old key going (any change of its settings drops it): an empty body, which the node takes the same way
-        self.assertEqual(self.sends(lambda d: self.settings(d, "office")), [{"desktop": "office", "settings": {}}])
+        self.assertEqual(self.sends(lambda d: self.settings(d, "office", tunnel="full", choice=False), old),
+                         [{"desktop": "office", "settings": {"tunnel": "full", "tunnel_choice": False}}])
+        self.assertEqual(self.sends(lambda d: self.settings(d, "office", tunnel="off"), old),       # (the choice goes with it)
+                         [{"desktop": "office", "settings": {"tunnel": "off", "tunnel_choice": False}}])
 
     def test_what_its_settings_cannot_say(self):
         """A desktop added or removed (its own commands), and what its Settings have no field for: the copy is written as a

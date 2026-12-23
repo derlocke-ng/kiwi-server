@@ -840,6 +840,26 @@ def script(win):
             raise RuntimeError("a machine that is not set up yet could be ticked: %s" % sorted(win.ticked))
     elif not win.ticked or not all(b.get_sensitive() for b in win.m_bar_buttons):
         raise RuntimeError("ticking machines does not offer Check, Preview and Apply for them (%s)" % sorted(win.ticked))
+    # the same buttons as the control page's bar, each with a way here (22 Dec 2026: Update and a desktop's Restart were the page's alone)
+    bar = gui.uimod.ticked_bar()
+    for what, mine in (("machines", win.m_bar_buttons), ("desktops", win.m_desk_buttons)):
+        want, have = [b["label"] for b in bar[what]], [(b.get_label() or "").replace("Apply again", "Apply") for b in mine]
+        if have != want:
+            raise RuntimeError("the bar for ticked %s has %s, the control page's %s" % (what, have, want))
+        for b in bar[what]:
+            if win.ui_then(b["do"], b["label"], b.get("ask")) is None:
+                raise RuntimeError("the bar's %s has no way in the app" % b["label"])
+    if not FRESH:
+        for x in bar["machines"]:
+            if x["label"] not in ("Update", "Reboot"):
+                continue
+            next(b for b in win.m_bar_buttons if b.ks_do == x["do"]).emit("clicked")
+            yield from settled(300)
+            asked = win.get_visible_dialog()        # (its own question, with the machines' names; not the page's before it)
+            if asked is None or not asked.get_heading().startswith(x["label"] + " ") or asked.get_heading() == x["ask"][0]:
+                raise RuntimeError("%s for the ticked machines asks %r" % (x["label"], asked and asked.get_heading()))
+            asked.force_close()
+            yield from settled(300)
     win.ticked.clear()
     win.render_machines()
     yield 200

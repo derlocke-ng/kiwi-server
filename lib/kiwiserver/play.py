@@ -55,8 +55,9 @@ def token(session_key, name, now=None, hours=HOURS):
     return "%s|%s" % (body, hmac.new(_key(session_key), body.encode(), hashlib.sha256).hexdigest())
 
 
-def who(session_key, tok, now=None):
-    """The person a game page's token belongs to, or None."""
+def who(session_key, tok, now=None, ended=None):
+    """The person a game page's token belongs to, or None. `ended(name)`: when their account was last disabled or deleted;
+    a token from before that is nobody's."""
     parts = (tok or "").split("|")
     if len(parts) != 3 or not NAME.match(parts[0]):
         return None
@@ -65,7 +66,9 @@ def who(session_key, tok, now=None):
         alive = int(parts[1]) > (now if now is not None else time.time())
     except ValueError:
         return None
-    return parts[0] if alive and hmac.compare_digest(good, parts[2]) else None
+    if not alive or not hmac.compare_digest(good, parts[2]):
+        return None
+    return None if ended and int(parts[1]) - HOURS * 3600 <= ended(parts[0]) else parts[0]
 
 
 def csrf(session_key, tok):

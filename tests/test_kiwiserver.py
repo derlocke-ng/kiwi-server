@@ -13902,6 +13902,8 @@ class TestEraseCommand(Base):
         def run(tgt, script, *a, **kw):
             if "KIWI-EARLIER" in script:                                    # her id, which Nextcloud goes by
                 return b'KIWI-LIST [{"name": ["dora"], "uuid": ["7c9e6679-7425-40de-944b-e07fc1f90ae7"]}]\nKIWI-END\nKIWI-EARLIER {"earlier": []}\n'
+            if script.endswith('" people'):                                 # what she may still do in the apps (test_people.py)
+                return b'{"people": [], "earlier": []}\n'
             sent.append((tgt, script))
             return self.ANSWER if "KIWI-PART" in script else b""
         with mock.patch.object(remote, "run", run), mock.patch.object(remote, "reach", lambda h, o=None: "core@" + h.name):

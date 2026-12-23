@@ -1,0 +1,567 @@
+"""What a person may still do in the apps ends with their account (lib/kiwiserver/people.py)."""
+import copy
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import types
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+from kiwiserver import people, play                 # noqa: E402
+from kiwiserver.modules import modules_dir          # noqa: E402
+from kiwiserver.util import KiwiError               # noqa: E402
+
+ANNA, BEN, CARLA, DORA = ("%s-1111-4111-8111-111111111111" % (x * 8) for x in "abcd")
+NOW = time.time()
+
+
+def person(pid, name, off=False, admin=False):
+    p = {"uuid": [pid], "name": [name], "memberof": ["idm_all_persons@id.x.home"] + (["admins@id.x.home"] if admin else [])}
+    return dict(p, account_expire=["1970-01-01T00:00:00Z"]) if off else p
+
+
+def answer(*entries, earlier=()):
+    return json.dumps({"people": list(entries), "earlier": [{"name": n, "until": "2026-12-01", "id": i} for n, i in earlier]})
+
+
+def host(name, *apps, **more):
+    return types.SimpleNamespace(name=name, modules=list(apps) + list(more.get("plain", ())),
+                                 module_settings={a: {"accounts_client": "x"} for a in apps})
+
+
+def fleet_people(folder):
+    from kiwiserver import fleetstate
+    return fleetstate.read(folder)["people"]
+
+
+class Network:
+    """Machines whose apps answer for real: SCRIPT runs in bash, over scripts that keep who is on in a file."""
+    HOOK = r'''#!/bin/bash
+f=%s; [ ! -e $f.down ] || { echo "%s does not run" >&2; exit 75; }
+op=$1; shift; echo "$op $*" >> $f.log
+for id; do
+    s=$(sed -n "s/^$id //p" $f); [ -n "$s" ] || continue
+    case $op/$s in end/on|begin/off|noadmin/admin) echo "changed $id" ;; end/off) echo "already $id"; continue ;; *) continue ;; esac
+    case $op in end) n=off ;; *) n=on ;; esac
+    sed -i "s/^$id .*/$id $n/" $f
+done
+[ ! -e $f.open ] || [ $op != end ] || cat $f.open
+echo "done"
+'''
+
+    def __init__(self, tmp, hosts):
+        self.tmp, self.hosts, self.kept, self.accounts, self.off = tmp, hosts, {}, answer(person(ANNA, "anna")), set()
+        for h in hosts:
+            os.makedirs(self.dir(h.name))
+            for a in h.module_settings:
+                self.hook(h.name, a)
+
+    def dir(self, name):
+        return os.path.join(self.tmp, name, "home/u/docker/kiwi/people")
+
+    def file(self, name, app):
+        return os.path.join(self.tmp, name, app)
+
+    def hook(self, name, app, **who):
+        with open(os.path.join(self.dir(name), app + ".sh"), "w") as f:
+            f.write(self.HOOK % (self.file(name, app), app))
+        self.put(name, app, who)
+
+    def put(self, name, app, who):
+        with open(self.file(name, app), "w") as f:
+            f.write("".join("%s %s\n" % x for x in who.items()))
+
+    def users(self, name, app):
+        with open(self.file(name, app)) as f:
+            return dict(line.split() for line in f)
+
+    def log(self, name, app):
+        p = self.file(name, app) + ".log"
+        if not os.path.exists(p):
+            return []
+        with open(p) as f:
+            lines = f.read().splitlines()
+        os.unlink(p)
+        return lines
+
+    def run(self, tgt, script, data=None, timeout=None):
+        if tgt in self.off:
+            raise KiwiError("%s did not answer" % tgt)
+        if data is None:                            # accounts.sh people
+            if isinstance(self.accounts, KiwiError):
+                raise self.accounts
+            return self.accounts.encode()
+        assert script.startswith("sudo bash -c "), script[:60]
+        r = subprocess.run(["bash", "-c", script[5:].replace("/home/*", os.path.join(self.tmp, tgt, "home/*")).replace("/var" + self.tmp, "/none")],
+                           input=data, capture_output=True, timeout=60)
+        assert r.returncode == 0, r.stderr
+        return r.stdout
+
+    def settle(self, now=None, **kw):
+        def change(f):
+            new = copy.deepcopy({"people": self.kept} if self.kept else {})
+            f(new)
+            self.kept = json.loads(json.dumps(new.get("people") or {}))
+        return people.settle(change, lambda: {"people": copy.deepcopy(self.kept)}, self.hosts, self.hosts[0],
+                             run=self.run, reach=lambda h, _s: h.name, now=now or NOW, **kw)
+
+
+class TestPeople(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.net = Network(t.name, [host("mango", "git", plain=("accounts",)), host("fig", "cloud", "vault")])
+        for name, app in (("mango", "git"), ("fig", "cloud"), ("fig", "vault")):
+            self.net.put(name, app, {ANNA: "on", BEN: "on"})
+
+    def everywhere(self, pid):
+        return [self.net.users(*x)[pid] for x in (("mango", "git"), ("fig", "cloud"), ("fig", "vault"))]
+
+    def test_a_disabled_account_ends_everywhere_and_enabled_begins_again(self):
+        n = self.net
+        n.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben"))
+        s = n.settle()
+        self.assertEqual((self.everywhere(ANNA), self.everywhere(BEN), s["waiting"]), (["off"] * 3, ["on"] * 3, []))
+        n.log("mango", "git")
+        n.settle()                                          # nothing new: no app is asked
+        self.assertEqual(n.log("mango", "git"), [])
+        n.settle(now=NOW + people.AGAIN + 1)                # but once a day: its data may be a restored copy
+        self.assertEqual(n.log("mango", "git"), ["end " + ANNA])
+        n.accounts = answer(person(ANNA, "anna"), person(BEN, "ben"))
+        people.ask(n.kept, on=["anna"])
+        n.settle()
+        self.assertEqual(self.everywhere(ANNA), ["on"] * 3)
+        self.assertEqual((n.kept["gone"], [x["name"] for x in n.kept["back"].values()]), ({}, ["anna"]))     # (kept for some days)
+
+    def test_a_deleted_account_ends_by_its_id_and_not_who_has_the_name_now(self):
+        n = self.net
+        n.accounts = answer(person(BEN, "anna"), earlier=[("anna", ANNA)])
+        n.settle()
+        self.assertEqual((self.everywhere(ANNA), self.everywhere(BEN)), (["off"] * 3, ["on"] * 3))
+
+    def test_no_answer_or_an_empty_one_ends_nobody(self):
+        n = self.net
+        n.accounts = answer(person(ANNA, "anna", admin=True), person(BEN, "ben"))
+        n.settle()
+        before = copy.deepcopy(n.kept)
+        for broken in (KiwiError("mango did not answer"), "", "[]", "null", "{}", '{"people": []}', answer(), answer(earlier=[("anna", ANNA)]),
+                       '{"people": [{"name": ["anna"]}], "earlier": []}', '{"people": "x", "earlier": []}', "accounts: usage"):
+            n.accounts = broken
+            s = n.settle()
+            self.assertTrue(s["unknown"], broken)
+            self.assertEqual(people.status(n.kept)["unread"]["why"], s["unknown"])      # said until they answer
+            self.assertEqual((self.everywhere(ANNA), self.everywhere(BEN), {k: v for k, v in n.kept.items() if k != "unread"}),
+                             (["on"] * 3, ["on"] * 3, before), broken)
+            self.assertEqual(n.log("fig", "cloud"), [], broken)
+        n.accounts = answer(person(ANNA, "anna", admin=True), person(BEN, "ben"))
+        self.assertEqual(n.settle()["unread"], {})
+
+    def test_an_older_copy_of_the_accounts_ends_nobody_and_opens_nothing(self):
+        n = self.net
+        n.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben"), person(CARLA, "carla"))
+        n.settle()
+        # restored from before: ben and carla are not made yet, anna is not disabled yet
+        n.accounts = answer(person(ANNA, "anna"), person(DORA, "dora"))
+        s = n.settle(now=NOW + people.AGAIN + 1)
+        self.assertEqual((self.everywhere(ANNA), self.everywhere(BEN)), (["off"] * 3, ["on"] * 3))
+        self.assertEqual([a["name"] for a in s["again"]], ["anna"])
+        self.assertIn("enable the account", " ".join(people.words(s)))
+        people.ask(n.kept, on=["anna"])                     # a person's word opens them
+        n.settle()
+        self.assertEqual(self.everywhere(ANNA), ["on"] * 3)
+
+    def test_the_accounts_on_another_machine_or_new_ones_end_nobody(self):
+        n = self.net
+        n.accounts = answer(person(ANNA, "anna"), person(BEN, "ben"))
+        n.settle()
+        n.hosts.reverse()                                   # moved with its data: the same people
+        n.settle()
+        n.accounts = answer(person(DORA, "admin", admin=True))      # begun anew: other people
+        n.settle()
+        self.assertEqual((self.everywhere(ANNA), self.everywhere(BEN)), (["on"] * 3, ["on"] * 3))
+
+    def test_an_app_that_does_not_answer_gets_it_later(self):
+        n = self.net
+        n.off.add("fig")
+        down = n.file("mango", "git") + ".down"
+        open(down, "w").close()
+        n.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben"))
+        s = n.settle()
+        self.assertEqual([(w["machine"], w["app"], w["why"]) for w in s["waiting"]],
+                         [("fig", "cloud", "fig did not answer"), ("fig", "vault", "fig did not answer"), ("mango", "git", "git does not run")])
+        os.unlink(down)
+        n.off.clear()
+        n.accounts = KiwiError("the accounts are away now")          # what is known already still goes there
+        s = n.settle(now=NOW + 300)
+        self.assertEqual((self.everywhere(ANNA), s["waiting"]), (["off"] * 3, []))
+
+    def test_enabled_while_an_app_is_away_begins_there_later(self):
+        n = self.net
+        n.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben"))
+        n.settle()
+        n.off.add("fig")
+        n.accounts = answer(person(ANNA, "anna"), person(BEN, "ben"))
+        people.ask(n.kept, on=["anna"])
+        n.settle()
+        self.assertEqual(self.everywhere(ANNA), ["on", "off", "off"])
+        n.off.clear()
+        n.settle()
+        self.assertEqual(self.everywhere(ANNA), ["on"] * 3)
+
+    def test_whom_the_app_itself_had_disabled_stays_so(self):
+        n = self.net
+        n.accounts = answer(person(BEN, "ben", off=True), person(ANNA, "anna"))
+        n.settle()                                          # (from here on it is known what Kiwi ended)
+        n.put("mango", "git", {ANNA: "off", BEN: "off"})
+        n.accounts = answer(person(BEN, "ben", off=True), person(ANNA, "anna", off=True))
+        n.settle()
+        n.accounts = answer(person(BEN, "ben"), person(ANNA, "anna"))
+        people.ask(n.kept, on=["anna", "ben"])
+        n.settle()
+        self.assertEqual(self.everywhere(ANNA), ["off", "on", "on"])
+        self.assertEqual(self.everywhere(BEN), ["on"] * 3)
+
+    def test_an_app_that_moved_does_not_open_again_whom_its_admin_disabled_since(self):
+        n = self.net
+        n.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben"))
+        n.settle()
+        os.unlink(os.path.join(n.dir("mango"), "git.ended"))        # moved here with its data: what Kiwi ended is not known
+        n.accounts = answer(person(ANNA, "anna"), person(BEN, "ben"))
+        people.ask(n.kept, on=["anna"])
+        n.settle()
+        self.assertEqual(self.everywhere(ANNA), ["on"] * 3)
+        n.put("mango", "git", {ANNA: "off", BEN: "on"})
+        n.settle(now=NOW + people.AGAIN + 60)                       # "enabled" is said again for days
+        self.assertEqual(self.everywhere(ANNA), ["off", "on", "on"])
+
+    def test_only_who_was_an_admin_is_no_admin_any_more(self):
+        n = self.net
+        for app in ("cloud", "vault"):
+            n.put("fig", app, {ANNA: "admin", BEN: "admin"})
+        n.accounts = answer(person(ANNA, "anna", admin=True), person(BEN, "ben"))
+        n.settle()
+        self.assertEqual(n.users("fig", "cloud"), {ANNA: "admin", BEN: "admin"})       # ben: the app's own admin
+        n.accounts = answer(person(ANNA, "anna"), person(BEN, "ben"))
+        n.settle()                                          # nobody is an admin at all: not known
+        self.assertEqual(n.users("fig", "cloud"), {ANNA: "admin", BEN: "admin"})
+        n.accounts = answer(person(ANNA, "anna"), person(BEN, "ben"), person(DORA, "dora", admin=True))
+        n.settle()
+        self.assertEqual(n.users("fig", "cloud"), {ANNA: "on", BEN: "admin"})
+        self.assertIn("anna", n.kept["ended"])
+        n.put("fig", "cloud", {DORA: "admin"})              # the last one, taken out here: a person's word
+        n.accounts = answer(person(ANNA, "anna"), person(DORA, "dora"))
+        people.ask(n.kept, noadmin=["dora"])
+        n.settle()
+        self.assertEqual(n.users("fig", "cloud"), {DORA: "on"})
+
+    def test_what_stays_open_is_named_with_what_to_do(self):
+        n = self.net
+        n.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben"))
+        with open(n.file("fig", "vault") + ".open", "w") as f:
+            f.write("open %s byhand\n" % ANNA)
+        with open(n.file("fig", "cloud") + ".open", "w") as f:
+            f.write("open %s links 1\n" % ANNA)
+        os.unlink(os.path.join(n.dir("mango"), "git.sh"))   # an app without such a script
+        s = n.settle()
+        self.assertEqual([(x["app"], x["name"], x["what"], x["n"]) for x in s["open"]],
+                         [("cloud", "anna", "links", 1), ("vault", "anna", "byhand", 0), ("git", "anna", "none", 0)])
+        self.assertEqual(s["waiting"], [])
+        said = " ".join(people.words(s))
+        self.assertIn("1 public link still open in Nextcloud on fig", said)
+        self.assertIn("master password still logs in", said)
+
+    def test_a_cut_after_the_note_is_made_up_for(self):
+        n = self.net
+        n.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben"))
+        real, people.ask_apps = people.ask_apps, lambda *a: (_ for _ in ()).throw(RuntimeError("cut"))
+        try:
+            with self.assertRaises(RuntimeError):
+                n.settle()
+        finally:
+            people.ask_apps = real
+        self.assertIn(ANNA, n.kept["gone"])
+        n.accounts = KiwiError("away")
+        n.settle()
+        self.assertEqual(self.everywhere(ANNA), ["off"] * 3)
+
+    def test_an_erased_person_is_named_no_more(self):
+        n = self.net
+        n.accounts = answer(person(BEN, "ben"), earlier=[("anna", ANNA)])
+        n.settle()
+        n.settle(erased="anna")                             # still noted there: data of that name is kept somewhere
+        self.assertIn(ANNA, n.kept["gone"])
+        n.accounts = answer(person(BEN, "ben"))
+        n.settle(erased="anna")
+        self.assertNotIn(ANNA, json.dumps({k: v for k, v in n.kept.items() if k != "ended"}))
+
+    def command(self, public=False):
+        """`kiwi-server accounts` of a network with Forgejo: (run it, what the accounts' script was told, the public accounts' answer)."""
+        import contextlib
+        import io
+        from unittest import mock
+        import yaml
+        from kiwiserver import cli, remote
+        n = self.net
+        os.makedirs(os.path.join(n.tmp, "secrets", "accounts"))     # as `accounts connect` leaves it: not in the network file
+        for kind in ("",) + (("-public",) if public else ()):
+            with open(os.path.join(n.tmp, "secrets", "accounts", "mango-git%s.json" % kind), "w") as f:
+                json.dump({"client": "git-mango", "issuer": "https://id.mango.home/x", "secret": "made-up"}, f)
+        path = os.path.join(n.tmp, "fleet.yaml")
+        with open(path, "w") as f:
+            node = {"modules": ["reverse-proxy", "accounts", "git"], "vpn": False}
+            if public:
+                node["modules"].append("accounts-public")
+                node.update({"reverse-proxy": {"public": True}, "accounts-public": {"accounts_hostname": "id.example.org"}})
+            yaml.safe_dump({"defaults": {"admin": {"user": "core", "ssh_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ made@up"]}, "domain": "home"},
+                            "hosts": {"mango": {"role": "node", "network": {"dhcp": False, "address": "192.168.1.30/24", "gateway": "192.168.1.1"},
+                                                "node": node}}}, f)
+        said, outside = [], [""]
+
+        def run(tgt, script, data=None, timeout=None, **_kw):
+            if data is None and script.endswith('" people'):
+                return (outside[0] if "/accounts-public.sh" in script else n.accounts).encode()
+            if data is None:
+                said.append(("public " if "/accounts-public.sh" in script else "") + script.rsplit('"$S" ', 1)[-1])
+                return b"done\n"
+            return n.run(tgt, script, data, timeout)
+
+        def kiwi(*args):
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(remote, "run", run), mock.patch.object(remote, "reach", lambda h, o=None: h.name), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(cli.main(["accounts", path] + list(args)), 0, err.getvalue())
+            return out.getvalue(), err.getvalue()
+        return kiwi, said, outside
+
+    def test_the_command_disables_and_every_app_hears_it(self):
+        """`accounts NETWORK disable|enable|member admins NAME off`, through the command itself."""
+        from kiwiserver import fleetstate
+        n, (kiwi, said, _outside) = self.net, self.command()
+        n.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben", admin=True))
+        kiwi("disable", "anna", "--later")                          # the control page answers first, and asks the apps by itself
+        self.assertEqual((n.users("mango", "git")[ANNA], said), ("on", ["disable anna"]))
+        self.assertIn("anna", fleetstate.read(n.tmp)["people"]["ended"])
+        kiwi("disable", "anna")
+        self.assertEqual(n.users("mango", "git"), {ANNA: "off", BEN: "on"})
+        n.off.add("mango")
+        n.accounts = answer(person(ANNA, "anna"), person(BEN, "ben", admin=True))
+        self.assertIn("mango did not answer", kiwi("enable", "anna")[1])
+        n.off.clear()
+        self.assertEqual(json.loads(kiwi("access")[0])["waiting"], [])
+        self.assertEqual(n.users("mango", "git"), {ANNA: "on", BEN: "on"})
+        n.put("mango", "git", {BEN: "admin"})
+        n.accounts = answer(person(BEN, "ben"))
+        kiwi("member", "admins", "ben", "off")
+        self.assertEqual(n.users("mango", "git"), {BEN: "on"})
+        n.accounts = ""
+        self.assertIn("nobody's access is changed", kiwi("access")[1])
+
+    @unittest.skipUnless(os.path.isdir(os.path.join(modules_dir(), "accounts-public")), "until a kiwi-modules release with accounts-public is vendored")
+    def test_the_command_with_public_means_the_public_accounts(self):
+        """The same name there is somebody else, and logs in to no page of ours."""
+        from kiwiserver import fleetstate
+        n, (kiwi, said, outside) = self.net, self.command(public=True)
+        n.accounts = answer(person(BEN, "ben", admin=True))
+        n.put("mango", "git", {BEN: "on", CARLA: "on"})
+        kiwi("access")
+        outside[0] = answer(person(CARLA, "ben", off=True), person(DORA, "dora"))
+        kiwi("disable", "ben", "--public")
+        self.assertEqual((n.users("mango", "git"), said), ({BEN: "on", CARLA: "off"}, ["public disable ben"]))
+        self.assertFalse(fleetstate.read(n.tmp)["people"].get("ended"))
+        outside[0] = answer(person(CARLA, "ben"), person(DORA, "dora"))
+        kiwi("enable", "ben", "--public")
+        self.assertEqual(n.users("mango", "git"), {BEN: "on", CARLA: "on"})
+        outside[0] = ""
+        self.assertIn("nobody's access is changed", kiwi("access", "--public")[1])
+        self.assertEqual(n.users("mango", "git"), {BEN: "on", CARLA: "on"})
+
+    def test_a_public_account_ends_where_public_accounts_sign_in(self):
+        """People from outside (accounts-public) have a list of their own: neither list ends anybody of the other, and no
+        login at the control page ends with one of the same name."""
+        n = self.net
+        for h in n.hosts:
+            for app in ("git", "cloud"):
+                if app in h.module_settings:
+                    h.module_settings[app]["public_accounts_client"] = "y"
+        for name, app in (("mango", "git"), ("fig", "cloud"), ("fig", "vault")):
+            n.put(name, app, {ANNA: "on", CARLA: "on"})
+        kept, own, n.kept = {}, answer(person(ANNA, "anna")), {}
+
+        def change(f):
+            new = {"people": kept.get("people") or {}, "people_public": kept.get("people_public") or {}}
+            f(new)
+            kept.update(json.loads(json.dumps(new)))
+
+        def look(public):
+            return people.settle(change, lambda: copy.deepcopy(kept), n.hosts, n.hosts[0], run=n.run, reach=lambda h, _s: h.name, now=NOW,
+                                 public=public)
+        n.accounts = own
+        look(False)
+        n.accounts = answer(person(CARLA, "anna", off=True), person(DORA, "dora"))      # the same name, somebody else
+        look(True)
+        self.assertEqual([n.users(*x) for x in (("mango", "git"), ("fig", "cloud"), ("fig", "vault"))],
+                         [{ANNA: "on", CARLA: "off"}, {ANNA: "on", CARLA: "off"}, {ANNA: "on", CARLA: "on"}])
+        self.assertNotIn("anna", (kept["people"].get("ended") or {}))
+        n.accounts = answer()
+        self.assertTrue(look(True)["unknown"])
+        n.accounts = answer(person(CARLA, "anna"), person(DORA, "dora"))                 # a restored older copy
+        look(True)
+        self.assertEqual(people.everybody(kept)["again"][0]["public"], True)
+        n.accounts = own
+        look(False)
+        self.assertEqual(n.users("fig", "cloud"), {ANNA: "on", CARLA: "off"})
+
+    def two(self):
+        """A computer that has a control node, and the node: (its folder, the node's, trade their notes, one look)."""
+        from kiwiserver import fleetstate
+        pc, node = os.path.join(self.net.tmp, "pc"), os.path.join(self.net.tmp, "node")
+        for d in (pc, node):
+            os.makedirs(os.path.join(d, "control"))
+            os.makedirs(os.path.join(d, "output"))
+        with open(os.path.join(pc, fleetstate.REMOTE), "w") as f:
+            f.write("https://control.home\n")
+
+        def trade():
+            steps = fleetstate.outbox(pc)
+            fleetstate.take(pc, fleetstate.receive(node, steps), len(steps))
+
+        def look(where, now=NOW, **ask):
+            if ask:
+                fleetstate.change(where, lambda s: people.ask(s.setdefault("people", {}), **ask))
+            return people.settle(lambda f: fleetstate.change(where, f), lambda: fleetstate.read(where), self.net.hosts, self.net.hosts[0],
+                                 run=self.net.run, reach=lambda h, _s: h.name, now=now)
+        trade()
+        return pc, node, trade, look
+
+    def test_disabled_then_deleted_from_a_computer_reads_the_same_on_the_control_node(self):
+        from kiwiserver import fleetstate
+        pc, node, trade, look = self.two()
+        self.net.accounts = answer(person(ANNA, "zora", off=True), person(BEN, "ben"))
+        look(pc)
+        trade()
+        self.net.accounts = answer(person(BEN, "ben"), earlier=[("zora", ANNA)])
+        look(pc)
+        trade()
+        self.assertEqual(fleetstate.read(node)["people"]["gone"], fleetstate.read(pc)["people"]["gone"])
+        self.assertEqual(fleetstate.read(node)["people"]["gone"][ANNA]["name"], "zora")
+
+    def test_enabled_on_a_computer_while_the_control_node_is_away(self):
+        """The node did not hear of it and its daily look ends the person again: the apps open as soon as it hears."""
+        pc, node, trade, look = self.two()
+        self.net.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben"))
+        look(node)
+        trade()
+        self.net.accounts = answer(person(ANNA, "anna"), person(BEN, "ben"))
+        look(pc, on=["anna"])
+        self.assertEqual(self.everywhere(ANNA), ["on"] * 3)
+        look(node, now=NOW + people.AGAIN + 5)
+        self.assertEqual(self.everywhere(ANNA), ["off"] * 3)
+        trade()
+        said = look(node, now=NOW + people.AGAIN + 10)
+        self.assertEqual((self.everywhere(ANNA), said["again"], said["waiting"]), (["on"] * 3, [], []))
+        look(node, now=NOW + 10 * 86400)                    # and that note does not stay for ever
+        self.assertEqual((fleet_people(node)["back"], self.everywhere(ANNA)), ({}, ["on"] * 3))
+
+    def test_a_renamed_person_is_enabled_by_the_name_of_now(self):
+        n = self.net
+        n.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben"))
+        n.settle()
+        n.accounts = answer(person(ANNA, "anna-k"), person(CARLA, "anna", off=True), person(BEN, "ben"))
+        self.assertEqual([a["name"] for a in n.settle()["again"]], ["anna-k"])
+
+    def test_an_app_that_is_no_more_waits_no_longer(self):
+        n = self.net
+        n.off.add("fig")
+        n.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben"))
+        self.assertEqual(len(n.settle()["waiting"]), 2)
+        del n.hosts[1]
+        n.settle(now=NOW + 300)
+        self.assertEqual(people.status(n.kept)["waiting"], [])
+        n.hosts[:] = [host("fig", "cloud")]                 # nor when the accounts app is gone with it
+        self.assertEqual(people.everybody({"people": {"apps": {"fig/cloud": {"state": "waiting"}}}}, own=False)["waiting"], [])
+
+    def test_the_control_node_looks_again_soon_when_it_could_not_look(self):
+        from unittest import mock
+        from kiwiserver import control
+        c, runs = control.Control.__new__(control.Control), []
+        c.now, c.clock, c._people_looked = 0, lambda: c.now, 0
+        c.people_soon, c.locked = lambda: runs.append(c.now), lambda: False
+        c.has_accounts = c.has_public_accounts = lambda: True
+        self.net.accounts = KiwiError("the admin could not log in")
+        self.net.settle()
+        with mock.patch.object(control.Control, "people_access", lambda _c: people.status(self.net.kept)):
+            for c.now in range(60, 700, 60):
+                c.people_tick()
+        self.assertEqual(runs, [300, 600])
+
+    def test_the_page_says_what_waits_what_is_open_and_offers_enable(self):
+        from kiwiserver import ui
+        v = {"available": True, "people": ui.account_people([person(ANNA, "anna", off=True), person(BEN, "ben")]), "access": {
+            "waiting": [{"machine": "fig", "app": "cloud", "title": "Nextcloud", "why": "", "since": 0}],
+            "open": [{"machine": "fig", "app": "vault", "title": "Vaultwarden", "name": "anna", "id": ANNA, "day": "2026-12-23", "what": "byhand", "n": 0}],
+            "again": [{"name": "carla", "day": "2026-12-01"}], "ended": 1}}
+        parts = {p.get("title"): p for p in ui.accounts(v)["parts"]}
+        self.assertEqual([r["title"] for r in parts["App access"]["rows"]], ["Nextcloud: fig", "anna", "carla"])
+        self.assertIn("Master password still works", parts["App access"]["rows"][1]["sub"])
+        self.assertEqual(parts["App access"]["rows"][2]["buttons"][0]["do"], "account-enable:carla")
+        anna, ben = parts["Accounts"]["rows"]
+        self.assertEqual((anna["buttons"][0]["do"], anna["pills"][0][0]), ("account-enable:anna", "disabled"))
+        ask = next(m for m in ben["menu"] if m["do"] == "account-disable:ben")["ask"][1]
+        self.assertIn("shared in Nextcloud stops for colleagues", ask)
+        self.assertNotIn("App access", {p.get("title") for p in ui.accounts(dict(v, access={"waiting": [], "open": [], "again": []}))["parts"]})
+
+    def test_the_page_warns_of_the_last_admin_and_names_what_is_unclear(self):
+        from kiwiserver import ui
+
+        def asked(*people_, **more):
+            """{what a click does: its question} of the page with these people."""
+            v = dict({"available": True, "people": ui.account_people(people_), "invites": [], "waiting": []}, **more)
+            found = {}
+
+            def walk(x):
+                if isinstance(x, dict):
+                    if x.get("do") and x.get("ask"):
+                        found[x["do"]] = " ".join(x["ask"])
+                    x = list(x.values())
+                for y in x if isinstance(x, (list, tuple)) else ():
+                    walk(y)
+            walk(ui.accounts(v))
+            return found
+        anna, ben = person(ANNA, "anna", admin=True), person(BEN, "ben", admin=True)
+        does = ("account-disable:anna", "account-delete:anna", "account-group:admins:off:anna")
+        said = asked(anna, person(CARLA, "carla"), person(BEN, "ben", admin=True, off=True), emergency_only=True)
+        for do in does:
+            self.assertIn(ui.OFFBOARD_LAST, said[do])
+        self.assertNotIn(ui.OFFBOARD_LAST, said["account-disable:carla"])
+        for other in (asked(anna, ben, emergency_only=True), asked(anna)):          # somebody else is left, or the network password
+            self.assertNotIn(ui.OFFBOARD_LAST, " ".join(other.values()))
+        rows = str(ui.access_rows({"unread": {"why": "Kanidm does not answer", "since": 1}, "open": [
+            {"name": "carla", "id": CARLA, "machine": "mango", "app": "git", "title": "Forgejo", "day": "2026-12-23", "what": "shared", "n": 0}]}))
+        self.assertIn("Kanidm does not answer", rows)
+        self.assertIn("another account signs in as the same user", rows)
+
+    def test_a_login_at_the_control_page_ends_with_the_command_line(self):
+        """`accounts disable` on a computer or in a terminal here writes the state file: the next request sees it."""
+        from kiwiserver import control as controlmod, fleetstate
+        c = controlmod.Control.__new__(controlmod.Control)
+        c.fleet_dir, c._ended, c._people_kept, c.clock = self.net.tmp, {}, (None, {}), time.time
+        login = ("account:anna", int(time.time()) - 60, 0)
+        self.assertFalse(c._has_ended(login))
+        fleetstate.change(self.net.tmp, lambda s: people.over(s.setdefault("people", {}), ["anna"], time.time()))
+        self.assertTrue(c._has_ended(login))
+        self.assertFalse(c._has_ended(("account:ben", login[1], 0)))
+        self.assertFalse(c._has_ended(("admin", login[1], 0)))
+        self.assertFalse(c._has_ended(("account:anna", int(time.time()) + 2, 0)))       # logged in again after Enable
+
+    def test_the_game_pages_login_ends(self):
+        tok = play.token(b"k", "anna", now=NOW)
+        self.assertEqual(play.who(b"k", tok, now=NOW + 5, ended=lambda n: 0), "anna")
+        self.assertIsNone(play.who(b"k", tok, now=NOW + 5, ended=lambda n: NOW + 1))
+        self.assertEqual(play.who(b"k", play.token(b"k", "anna", now=NOW + 9), now=NOW + 10, ended=lambda n: NOW + 1), "anna")
+
+
+if __name__ == "__main__":
+    unittest.main()

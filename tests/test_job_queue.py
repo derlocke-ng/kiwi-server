@@ -31,13 +31,13 @@ class QueueBase(WebBase):
 
     def setUp(self):
         super().setUp()
+        self.c.look = lambda: None                  # (before the login: it takes a look, which came into the book late now and then)
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         self.book, self.go = os.path.join(self.tmp, "book"), os.path.join(self.tmp, "go")
         os.makedirs(self.go)
         open(self.book, "w").close()
         self.c.kiwi = [sys.executable, "-c", SCRIPT % (HOSTS, self.book, self.go, self.go, self.book, self.book + ".told", self.go)]
         self.c.fleet_info = lambda *a, **k: {"hosts": [{"name": n, "phase": "applied"} for n in HOSTS]}
-        self.c.look = lambda: None
         self.c.QUEUE_TICK = 0.2
 
     def tearDown(self):

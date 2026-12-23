@@ -215,6 +215,12 @@ rotation brings an SSH key per controller.)
   A synced folder has a base of its own, `control/base-folder.age`. Without a base (a copy that
   never synced there) nothing counts as removed: both sides' content stays, and what only one
   side had is named.
+- A base counts only while the other side comes after it. The control node keeps the revisions
+  its controllers synced with (`control/revisions`, the newest 500), a synced folder keeps them in
+  its manifest (`before`). A side that does not know this controller's last sync was put back to an
+  older state: only what the base and that side have in common then counts as the base, and what
+  only one side has stays and is named. The sync after one that was cut off between the files and
+  the record (`.unfinished` beside the stamp) runs without a base.
 - The list of keys (`secrets.recipients`) is merged key by key. It keeps a line for each key that
   was removed (`# removed: HASH TAG`; ` back` at its end once the key joined again), so a copy that
   still has the key is told apart from one where it just joined. The salt goes with the network

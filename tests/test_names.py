@@ -289,6 +289,18 @@ class TestNames(unittest.TestCase):
         self.assertEqual(util.said(err.getvalue()).names, ("one-sided-kept",))
         self.assertIn("Only here: 1 file in the secret store. Remove again", err.getvalue())
 
+    def test_restored_controllers(self):
+        """A network backup opened on a computer: whose keys open its store again is said, by name."""
+        st = types.SimpleNamespace(ways=lambda: [("recovery", "a"), ("laptop", "b"), ("lost-tablet", "c")], runtime=lambda: self.tmp)
+        err = io.StringIO()
+        with mock.patch.object(backup, "made_at", lambda _d: 1765300000), \
+                mock.patch.object(backup, "restore_copy", lambda *a: ("fleet.yaml", ["fleet.yaml"])), mock.patch.object(store, "Store", lambda d: st), \
+                mock.patch.dict(os.environ, {util.NAMES_ASKED: "1"}), contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            cli.restore_copy(types.SimpleNamespace(identity="k"), "x.tar", b"", self.tmp)
+        self.assertEqual(util.said(err.getvalue()).names, ("restored-controllers",))
+        self.assertIn("these controllers of the network backup of %s open the secret store again: laptop, lost-tablet. Remove who was removed since: "
+                      % util.at(1765300000, "%d %b %Y %H:%M"), err.getvalue())
+
     def test_unknown_controller(self):
         api = controlsync.Api("https://control.kiwi")
         with mock.patch.object(controlsync.Api, "call", lambda self, method, path, body=None: (403, {})):

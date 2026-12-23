@@ -38,7 +38,7 @@ def _is_token(path):
 
 
 def _token_at(data):
-    """When a login token was kept (its "at"), 0 when it does not say."""
+    """When a login token was kept, or a login's key made (its "at"), 0 when it does not say."""
     try:
         return int(json.loads(data.decode()).get("at") or 0)
     except (ValueError, AttributeError, TypeError):
@@ -170,7 +170,8 @@ def merge_yaml(b, h, t, keep=None):
 WAYS, SALT = "secrets.recipients", "control/salt"
 NEVER_OUT = ("control", "recovery")         # the network password's key and the recovery key: only their own commands replace them
 # what is made together with one of the two, and good for nothing beside another one: it comes from the side whose key counts
-WITH = {SALT: "control", "secrets/copy-login.json": "control", "secrets/" + storemod.COPY_KEY: "recovery"}
+COPY_LOGIN = "secrets/copy-login.json"
+WITH = {SALT: "control", COPY_LOGIN: "control", "secrets/" + storemod.COPY_KEY: "recovery"}
 
 
 def _key_words(name):
@@ -297,6 +298,36 @@ def one_sided(merged, *sides):
     return out
 
 
+def left_out(merged, side):
+    """Whose key this side has and the merge does not: removed on the other one."""
+    ways = [storemod.list_ways((x.get(WAYS) or b"").decode(errors="replace")) for x in (merged, side)]
+    return sorted({n for n, k in ways[1] if k not in {x for _n, x in ways[0]}} - set(NEVER_OUT))
+
+
+def _shared(b, t):
+    return {k: _shared(b[k], t[k]) if isinstance(b[k], dict) and isinstance(t[k], dict) else b[k]
+            for k in b if k in t and (b[k] == t[k] or isinstance(b[k], dict) and isinstance(t[k], dict))}
+
+
+def from_before(base, there):
+    """The base to merge with a copy from before the last sync: what the last sync and that copy have in common, the settings
+    and pins key by key. Of the rest nothing says which side changed it."""
+    import yaml
+    out = {}
+    for path in [p for p in base if p in there]:
+        if base[path] == there[path]:
+            out[path] = base[path]
+        elif path in YAMLS + JSONS:
+            load = json.loads if path in JSONS else yaml.safe_load
+            try:
+                b, t = load(base[path].decode()), load(there[path].decode())
+            except (ValueError, yaml.YAMLError):
+                continue
+            if isinstance(b, dict) and isinstance(t, dict):
+                out[path] = json.dumps(_shared(b, t)).encode()          # (which is YAML too)
+    return out
+
+
 def merge(base, here, there, keep=None):
     """({path: content} to hold from now on, paths taken from there, paths both changed).
     The three arguments are {path: bytes}; a path that is missing is a file that is not there.
@@ -326,8 +357,9 @@ def merge(base, here, there, keep=None):
             lines += [x for x in t.decode(errors="replace").splitlines() if x not in lines]
             pick = ("\n".join(lines) + "\n").encode()
             theirs.append(path)
-        elif _is_token(path) and h is not None and t is not None:
-            # a login both sides renewed (netcup's refresh token changes when it is used): the newer
+        elif (_is_token(path) or path == COPY_LOGIN) and h is not None and t is not None:
+            # a login both sides renewed (netcup's refresh token changes when it is used), or the key a login on the control
+            # node made from the password and the recovery key (the next one makes it again when it is not theirs): the newer
             pick = h if _token_at(h) > _token_at(t) else t
             if pick is t:
                 theirs.append(path)

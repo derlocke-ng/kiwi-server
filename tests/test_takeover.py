@@ -641,7 +641,7 @@ class TestAnotherRelease(Two):
 class TestEveryFile(unittest.TestCase):
     """Everything in the control node's folder (control/) goes to the spare but what spare.STAYS names. Whoever adds a file
     decides, and writes it down: here, or there with the reason."""
-    GOES = {"audit.jsonl", "password.json", "scim.json", "controller-kinds.json", "controller-persons.json", "media-keys.json", "moved.json",
+    GOES = {"revisions", "audit.jsonl", "password.json", "scim.json", "controller-kinds.json", "controller-persons.json", "media-keys.json", "moved.json",
             "phone-codes.json", "rotation-steps.json", "agents-seen.json", "waiting.json", "acks.json", "join-group.json", "first-admin.json",
             "watch.json", "ca.pem", "kiwi-phones.json", "moves.json", "restored.json", "salt",
              "pieces", "offboard.json", "roles.json", "keys-change",

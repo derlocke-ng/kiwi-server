@@ -462,6 +462,8 @@ def home(net):
                                            go="/hosts/%s" % x["name"]) for x in two],
                            desc=(carries + ".") if carries else "", key="masters",
                            info="Every machine and device has the same VPN address on both masters. When one is unreachable, the other carries the network."))
+    if net.get("restored"):             # (the page has its banner, with a tick for each controller)
+        parts.append(restored_part(net["restored"]))
     if (net.get("store") or {}).get("kind") == "plain":
         parts.append(group("Protect the secret store", [row(
             "Plain files on this controller", "Protect encrypts it and gives you a recovery key",
@@ -546,6 +548,20 @@ def home(net):
             "Phone or PC: VPN, desktop, controller", go="add:device")]
         + ([] if alone else [row("Access rules", "VPN groups, linked networks", go="/access")])))
     return {"key": "home", "title": "Overview", "sub": checked_line(net), "parts": parts}
+
+
+def restored_part(r):
+    """The control node was restored from a network backup, and the machines do not follow it yet (Control.restored)."""
+    who = r.get("controllers") or []
+    return group("Restored network", [
+        row("Backup of %s" % util.at(r["made"], "%d %b %Y %H:%M") if r.get("made") else "Not published yet",
+            "Machines keep what they run until you publish it", dot="warn", lines=0,
+            info="A network backup can be older than they are. Check first: was an app moved or a machine added since?",
+            buttons=[button("Publish network", "restored-publish", "suggested", ask=[
+                "Publish the restored network?", "Every machine then follows it, as after a change.", "Publish network"])])] + (
+        [row("Controllers", ", ".join(who), lines=0, go="/controllers",
+             info="Each opens the secret store again. Remove who was removed since that network backup, before you publish.")] if who else []),
+        key="restored", where="app")
 
 
 def incident_row(e):

@@ -1,5 +1,6 @@
 """The runbook (runbook.py, docs/design/runbook.md): the table in the fleet file, checked, and what
 it says per machine. Nothing acts by it yet."""
+import fcntl
 import os
 import sys
 import types
@@ -31,7 +32,7 @@ class TestRunbook(unittest.TestCase):
                          (None, "restart"))
         self.assertEqual(runbook.sentence("part-down", medlar["part-down"]),
                          "When an app is down: restarted after 2 minutes, at most 3 times, then you are told.")
-        self.assertEqual(runbook.sentence("disk-full", medlar["disk-full"]), "When its disk fills up: container images no container uses are removed at 90 %.")
+        self.assertEqual(runbook.sentence("disk-full", medlar["disk-full"]), "When its disk fills up: old images of its apps are removed at 90 %.")
         self.assertEqual(runbook.sentence("machine-gone", None), "When it is unreachable: you are told; nothing is done.")
         self.assertEqual(runbook.errors(f), [])
 
@@ -100,7 +101,7 @@ class MachineBase(unittest.TestCase):
         self.put("now", str(self.now))
         env = dict(os.environ, PATH=self.bin + ":" + os.environ["PATH"], NET=self.net, KIWI_RUNBOOK_DIR=os.path.join(self.net, "conf"),
                    KIWI_RUNBOOK_RUN=os.path.join(self.net, "run"), KIWI_RUNBOOK_KEEP=os.path.join(self.net, "keep"),
-                   KIWI_STOPPED_DIR=os.path.join(self.net, "stopped"))
+                   KIWI_STOPPED_DIR=os.path.join(self.net, "stopped"), KIWI_APPLY_LOCK=os.path.join(self.net, "apply.lock"))
         subprocess.run([os.path.join(self.bin, "kiwi-runbook")], env=env, check=True, timeout=30)
 
     def did(self):
@@ -192,13 +193,14 @@ class TestApply(unittest.TestCase):
 
 @unittest.skipUnless(__import__("shutil").which("bash") and __import__("shutil").which("flock"), "bash and flock needed")
 class TestDiskFull(MachineBase):
-    """disk-full on the machine: `df` says how full, `podman image prune` is written down."""
+    """disk-full on the machine: `df` says how full, what is asked of kiwi-stack and of podman is written down."""
 
     def setUp(self):
         super().setUp()
         self.put("conf/conf", runbook.conf([("-", "disk-full", "prune-images", 90, 0)]))
         for name, text in (("df", '#!/bin/bash\necho " Use%%"; echo " $(cat "$NET/pct")%%"\n'),
-                           ("podman", '#!/bin/bash\necho "podman $*" >> "$NET/did"; [ "$1" = image ] && echo 70 > "$NET/pct"; exit 0\n')):
+                           ("podman", '#!/bin/bash\necho "podman $*" >> "$NET/did"\n'),
+                           ("kiwi-stack", '#!/bin/bash\necho "kiwi-stack $*" >> "$NET/did"; echo 70 > "$NET/pct"\n')):
             with open(os.path.join(self.bin, name), "w") as fh:
                 fh.write(text.replace("%%", "%"))
             os.chmod(os.path.join(self.bin, name), 0o755)
@@ -209,13 +211,23 @@ class TestDiskFull(MachineBase):
         self.assertEqual(self.did(), [])
         self.put("pct", "93")
         self.tick()
-        self.assertEqual(self.did(), ["podman image prune -af --filter until=24h"])
-        self.assertIn("the disk was at 93 %: images no container uses removed, now at 70 %", self.log())
+        self.assertEqual(self.did(), ["kiwi-stack old-images quiet"])      # the stack's own only, never the runtime's prune
+        self.assertIn("the disk was at 93 %: old images of its apps removed, now at 70 %", self.log())
         self.put("pct", "95")
         self.tick(10)
         self.assertEqual(len(self.did()), 1)                    # once an hour at most
         self.tick(60)
         self.assertEqual(len(self.did()), 2)
+
+    def test_not_while_an_apply_runs(self):
+        """An image the apply has just pulled looks old until its container is made: the next minute looks again."""
+        self.put("pct", "93")
+        with open(os.path.join(self.net, "apply.lock"), "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.tick()
+            self.assertEqual((self.did(), os.path.exists(os.path.join(self.net, "keep", "log"))), ([], False))
+        self.tick(1)
+        self.assertEqual(self.did(), ["kiwi-stack old-images quiet"])
 
     def test_the_line_for_the_machine(self):
         f = fleet([{"case": "disk-full", "for": "all", "do": "prune-images", "at": 85}])

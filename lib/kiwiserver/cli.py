@@ -4806,7 +4806,8 @@ def secrets_store(args):
         if args.host == "control" and has_control_node(args.fleet):
             raise util.Worded("that is the network password's key, which opens the control node: a new password replaces it "
                               "(control page, Controllers; or kiwi-server serve %s --set-password, then control push)" % typed_path(args.fleet),
-                              "that is the network password's key, which opens the control node: a new password replaces it (Controllers)")
+                              "that is the network password's key, which opens the control node: a new password replaces it "
+                              "(control page, Controllers)")
         st.remove(args.host)
         util.say("%s can no longer open %s as it is now. A copy it kept still opens with its controller key: if that "
                  "controller is lost, treat the network's secrets as known" % (args.host, store.FILE))

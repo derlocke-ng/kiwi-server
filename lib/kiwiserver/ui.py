@@ -258,7 +258,7 @@ def engine_row(m, listed=True):
     if e["state"] == "held":
         what = ", ".join(e["held"])
         return row(name if listed else "Restart scheduled", what + (", " + e["window"] if e["window"] else ""), lines=2,
-                   info="The rest of the change is in place. Restart now restarts it at once instead of in the maintenance window.",
+                   info="The rest of the change is in place. Through the VPN, if just switched on for an app, starts with this restart.",
                    buttons=[button("Restart now", "held-now:" + name, ask=["Restart %s now?" % what, "%s away for a moment on %s." % (
                        "It is" if len(e["held"]) == 1 else "They are", name), "Restart now"])])
     failed = e["state"] == "failed"

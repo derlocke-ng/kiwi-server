@@ -248,6 +248,10 @@ connection goes on.
 - **The kill switch** needs no change: on a trusted gateway's LAN it lets the PC reach that LAN, and the VPN subnet out
   through the masters' connections. It takes any peer's handshake as a sign that a connection works, a node's too. A
   silent master is found by the agent, whose echo goes to the master's own address, which no node's peer carries.
+- **Who may change it.** It belongs to Auto-connect; there is no second switch. On a managed PC the admin sets it, on
+  unless turned off, and its person's own choice counts only with `tunnel_choice`, one permission with the tunnel. On any
+  other PC the person's choice counts. kiwi-killswitch keeps it, as the tunnel's; the agent reads it from its status
+  (`network_auto_connect`).
 - **Packages.** The PC needs `wg` (wireguard-tools). Without it the nodes are reached through the master, and the agent
   says so once.
 

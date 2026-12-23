@@ -801,6 +801,7 @@ ks_seen() {     # STATUS: whether the kill switch here is one this agent works w
     # the tunnel in force and whether its person may change it (network_mode, network_choice), for the report
     t=$(printf '%%s\n' "$1" | sed -n 's/^\(network_mode\|network_choice\) = \(.*\)/\1 \2/p' | tr 'A-Z' 'a-z')
     [ "$t" = "$(cat "$st/ks.tunnel" 2>/dev/null)" ] || printf '%%s\n' "$t" > "$st/ks.tunnel"
+    auto_own "$1"
     # set aside by root's `kiwi-killswitch panic` (network_aside): no protection until the network sends changed settings.
     # Root's way out of a file that locks a computer out, so the agent does not undo it; it says so, here and in each report
     if [ "$(printf '%%s\n' "$1" | ks_key network_aside | tr 'A-Z' 'a-z')" = true ]; then
@@ -818,7 +819,7 @@ ks_seen() {     # STATUS: whether the kill switch here is one this agent works w
 ks_now() {      # STAT: the kill switch's status (GetStatus, by its own command). The watch keeps what it read and reads again
     # after each of the kill switch's signals (events), every 5 minutes, and with every look while it gets no signals; a
     # look without the watch reads each time. Nothing without a kill switch here, or while it does not answer
-    if [ ! -x /usr/local/sbin/kiwi-killswitchd ]; then STAT= KS_AT=; rm -f "$st/ks.ok" "$st/ks.old" "$st/ks.error" "$st/ks.aside" "$st/ks.tunnel"; return 0; fi
+    if [ ! -x /usr/local/sbin/kiwi-killswitchd ]; then STAT= KS_AT=; auto_own ""; rm -f "$st/ks.ok" "$st/ks.old" "$st/ks.error" "$st/ks.aside" "$st/ks.tunnel"; return 0; fi
     if [ -z "${KS_LISTENS:-}" ] || [ -n "${KS_NEW:-}" ] || [ -z "${KS_STAT:-}" ] || [ $((SECONDS - ${KS_AT:-0})) -ge "${KIWI_KS_POLL:-300}" ]; then
         KS_STAT=$(ks_status); KS_AT=$SECONDS; KS_NEW=; KS_WAIT=
     fi
@@ -851,24 +852,37 @@ auto_of() {     # PROFILE: its masters, the network's gateways and the kill swit
     # watch runs with a place on the VPN, on or off: the kill switch's mode is followed at once in both. Auto-connect
     # (off: `auto_connect off`, the choice made for this computer) only decides whether its VPN is moved: to the other
     # master, and to the network's gateway on a LAN this agent checked (the owner, 22 Dec 2026)
-    local p=$1 was
+    local p=$1
     sed -n 's/^master //p' "$p" > "$st/masters.new" && mv -f "$st/masters.new" "$st/masters"
     sed -n 's/^gateway //p' "$p" > "$st/gateways.new" && mv -f "$st/gateways.new" "$st/gateways"
     sed -n 's/^killswitch //p' "$p" | base64 -d > "$st/ks.json.new" 2>/dev/null && mv -f "$st/ks.json.new" "$st/ks.json"
     rm -f "$st/ks.json.new"
     if [ ! -s "$st/masters" ]; then         # no place on the VPN (any more): nothing to look at
-        rm -f "$st/masters" "$st/gateways" "$st/ks.json" "$st/prefer" "$st/ksmode" "$st/exit" "$st/auto" "$st/near" "${vrec:?}"
+        rm -f "$st/masters" "$st/gateways" "$st/ks.json" "$st/prefer" "$st/ksmode" "$st/exit" "$st/auto" "$st/auto.set" "$st/auto.own" "$st/near" "${vrec:?}"
         watch_set no; return 0
     fi
     grep -q '^b ' "$st/masters" || rm -f "$st/prefer"
-    was=$(cat "$st/auto" 2>/dev/null)
-    if [ "$(sed -n 's/^auto_connect //p' "$p")" = off ]; then
-        echo off > "$st/auto"; [ "$was" = off ] || say "Auto-connect is off: its VPN stays with its first master, on every LAN"
-    else
-        echo on > "$st/auto"; [ "${was:-on}" = on ] || say "Auto-connect is on: its VPN follows where it is"
-    fi
+    if [ "$(sed -n 's/^auto_connect //p' "$p")" = off ]; then echo off > "$st/auto.set"; else echo on > "$st/auto.set"; fi
+    auto_now
     watch_set yes
     return 0
+}
+auto_now() {    # Auto-connect as it counts ($st/auto): what the network set; or its person's own choice (auto_own), where the network
+    # leaves the tunnel to them: a computer that is not managed, or a managed one with `tunnel_choice` (the network's file says so)
+    local was now
+    line was "$st/auto"; line now "$st/auto.set"
+    if [ -s "$st/auto.own" ] && grep -Eq '"locked": *false|"choice": *true' "$st/ks.json" 2>/dev/null; then line now "$st/auto.own"; fi
+    [ -n "$now" ] && [ "$now" != "$was" ] || return 0
+    echo "$now" > "$st/auto"
+    if [ "$now" = off ]; then say "Auto-connect is off: its VPN stays with its first master, on every LAN"
+    elif [ -n "$was" ]; then say "Auto-connect is on: its VPN follows where it is"; fi
+}
+auto_own() {    # STATUS: its person's own choice, which the kill switch keeps (network_auto_connect: on or off; none without it)
+    local x= was
+    case $'\n'${1,,}$'\n' in *$'\nnetwork_auto_connect = on\n'*) x=on ;; *$'\nnetwork_auto_connect = off\n'*) x=off ;; esac
+    line was "$st/auto.own"; [ "$x" != "$was" ] || return 0
+    if [ -n "$x" ]; then echo "$x" > "$st/auto.own"; else rm -f "$st/auto.own"; fi
+    [ ! -s "$st/masters" ] || auto_now
 }
 ks_text() {     # the kill switch's file: the network's (its profile), `prefer` the master that answers, and this agent's word on the
     # LAN it checked (`verified`, with NetworkManager's run: nm_invocation, and how often the card had lost its link when
@@ -2831,6 +2845,13 @@ def _ks_modes(block, conf_text):
         default = {"split": "network"}.get(managed[0], managed[0])
         return (["full", "network"] if managed[1] else [default]), default, True, managed[1]
     return list(MODES), "full" if full else "network", False, False     # a client added with --full starts with everything
+
+
+def auto_connect_own(block):
+    """Is Auto-connect its person's own choice (the owner, 23 Dec 2026)? On a computer that is not managed; on a managed one where
+    the admin allows it, with the tunnel: one permission, `tunnel_choice`. The agent's auto_now says the same."""
+    tunnel = tunnel_shown(block)
+    return tunnel is None or tunnel[1]
 
 
 def auto_connect(block):

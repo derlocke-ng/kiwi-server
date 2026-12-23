@@ -1897,6 +1897,33 @@ class TestTheAgent(Harness):
         self.assertGreaterEqual(self.read("ks-asked").count("asked"), 3)
         self.assertIn("mode own\n", self.read("run/kiwi-client/connect"))
 
+    def test_a_persons_own_auto_connect_counts_where_the_network_allows_it(self):
+        """Decided 23 Dec 2026: Auto-connect goes with `tunnel_choice`, one permission; a computer that is not managed is its
+        person's own. The kill switch keeps the choice and says it in its status (network_auto_connect)."""
+        now = 1000
+        for block, theirs in (({}, True), ({"kind": "managed"}, False), ({"kind": "managed", "tunnel_choice": True}, True)):
+            for network, own in ((True, "off"), (False, "on")):
+                with self.subTest(block=block, network=network, own=own):
+                    word = "on\n" if network else "off\n"
+                    self.w("ks-status", FULL)
+                    self.give(clientagent.profile(network_folder(clients={"desk": dict(block, auto_connect=network)}), "desk", gateways=[MANGO]))
+                    self.apply()
+                    self.look(now)
+                    self.assertEqual(self.read("state/auto"), word)
+                    self.w("ks-status", FULL.rstrip("\n") + "\nnetwork_auto_connect = %s\n" % own)
+                    self.look(now + 20)
+                    self.assertEqual(self.read("state/auto"), own + "\n" if theirs else word)
+                    self.w("ks-status", FULL.rstrip("\n") + "\nnetwork_auto_connect = perhaps\n")       # (no choice)
+                    self.look(now + 40)
+                    self.assertEqual(self.read("state/auto"), word)
+                now += 100
+        # allowed no more: the network's setting with the profile that says so
+        self.w("ks-status", FULL.rstrip("\n") + "\nnetwork_auto_connect = off\n")
+        for choice, word in ((True, "off\n"), (False, "on\n")):
+            self.give(clientagent.profile(network_folder(clients={"desk": {"kind": "managed", "tunnel_choice": choice}}), "desk", gateways=[MANGO]))
+            self.apply()
+            self.assertEqual(self.read("state/auto"), word)
+
     def test_auto_connect_off_moves_nothing_and_the_watch_still_follows_the_mode(self):
         """Decided 22 Dec 2026: the watch always runs, for the kill switch's signals; Auto-connect only decides whether the
         VPN is moved, to the other master or to the network's gateway. (Off was "no watch": a new mode was followed with

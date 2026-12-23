@@ -2349,7 +2349,7 @@ TUNNEL_WORDS = {"full": "Full tunnel", "split": "Split tunnel", "off": "Off"}
 # (the classic drawings of the page and of Kiwi Server say the same)
 TUNNEL_INFO = ("Full tunnel: its Internet leaves through a master. On the LAN of a gateway node the gateway carries it, with that "
                "site's address.")
-TUNNEL_CHOICE_INFO = "If you allow the choice again later, the desktop returns to what the person had chosen last."
+TUNNEL_CHOICE_INFO = "Full or split tunnel, and Auto-connect. Allowed again later, the desktop returns to what the person had chosen last."
 TUNNEL_OWN_INFO = "Full or split is only the default its config was made with. Its person sets the tunnel on the desktop."
 ORDER_WORDS = {"update": "OS update", "profile": "Apply profile", "restart": "Restart", "enforce": "Enforce again"}
 
@@ -2540,8 +2540,8 @@ def desktop_overview(v, said, now):
 
 
 # (the classic drawing of Kiwi Server says the same)
-AUTO_CONNECT_INFO = ("Moves its VPN to the master that answers, and to the network's gateway on a LAN it checked. Off: its first "
-                     "master, everywhere.")
+AUTO_CONNECT_INFO = ("At home over the LAN, elsewhere through the master that answers. Off: no LAN connection at home and no "
+                     "automatic change of master.")
 
 
 def desk_apps(block):

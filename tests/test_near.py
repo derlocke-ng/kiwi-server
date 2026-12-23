@@ -288,8 +288,12 @@ class TestAtHome(AtSite):
         self.assertEqual((self.nodes_of(c), self.told_to(c, "lime"), self.told_to(c, "papaya")), (["papaya"], [], ["desk"]))
 
     def test_auto_connect_off_is_off_at_both_ends(self):
-        c = self.with_desk(block={"auto_connect": False})
-        self.assertEqual((self.nodes_of(c), self.told_to(c, "lime")), ([], []))
+        for block, there in (({"kind": "managed"}, False), ({"kind": "managed", "tunnel_choice": True}, True), ({}, True)):
+            c = self.with_desk(block=dict(block, auto_connect=False))
+            # (its report says that it uses it: its person's own choice, where they have one, else a report from before)
+            self.assertEqual((self.nodes_of(c), self.told_to(c, "lime")), (["lime", "nashi"], ["desk"]) if there else ([], []), block)
+            self.says(c, near_on=False)
+            self.assertEqual((self.nodes_of(c), self.told_to(c, "lime")), ([], []), block)
 
     def test_a_group_given_less_than_everything_gets_none(self):
         """The masters' rules would not see what goes over the LAN: fail closed."""

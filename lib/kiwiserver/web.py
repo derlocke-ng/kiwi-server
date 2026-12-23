@@ -5418,7 +5418,7 @@ def make_app(control: Control):
         """{managed, tunnel, tunnel_choice, rings, apps, auto_connect} -> as GET: saved as its Settings save them (control.set_computer:
         the checks of machtable.desk_settings, the audit log under the controller). A key left out stays as it is; `managed` true
         or false; `tunnel` full, split or off and `tunnel_choice` true or false (its person may change it between full and
-        split), on a managed desktop only; `rings` the Tang servers it is bound to, [] none; `apps` the Flatpak ids a managed desktop has; `auto_connect`
+        split, and Auto-connect), on a managed desktop only; `rings` the Tang servers it is bound to, [] none; `apps` the Flatpak ids a managed desktop has; `auto_connect`
         true or false (two masters: its VPN follows where it is). Kiwi Server's Save and `desktop set` send it."""
         who = bearer(request)
         if not who:

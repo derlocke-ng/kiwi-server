@@ -8134,7 +8134,8 @@ class Control:
                        and s.get("state") != "skipped"}
         out = {}
         for name, block in clientagent.names(fleet).items():
-            if name in leaves or not clientagent.auto_connect(block):
+            # (its person's own choice, where they have one: its report says what counts there)
+            if name in leaves or not (clientagent.auto_connect(block) or clientagent.auto_connect_own(block)):
                 continue
             try:
                 age = self.clock() - os.path.getmtime(clientagent.report_path(self.reports_dir, name))

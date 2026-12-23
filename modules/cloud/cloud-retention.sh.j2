@@ -15,12 +15,15 @@ occ_set() { flock -w 600 /run/kn-cloud-config.lock {{ runtime }} exec --user "$W
 # Up in a minute after a restart, up to half an hour on the very first start. The container's start
 # script gives a new Nextcloud its values after the installation and starts PHP (port 9000) only
 # when it is through: a value set here before that would be set back.
+up=
 for _ in {1..360}; do
     status=$(occ status --output=json 2>/dev/null || true)
     [[ $status == *'"installed":true'*'"maintenance":false'*'"needsDbUpgrade":false'* ]] \
-        && {{ runtime }} exec nextcloud-aio-nextcloud nc -z 127.0.0.1 9000 2>/dev/null && break
+        && {{ runtime }} exec nextcloud-aio-nextcloud nc -z 127.0.0.1 9000 2>/dev/null && { up=yes; break; }
     sleep 5
 done
+# never beside the start script: both would write config.php (the unit runs this again)
+[[ -n $up ]] || { echo "kiwi: Nextcloud is not up: what it keeps is set later" >&2; exit 1; }
 
 # a system value, written only when it differs: Nextcloud writes the whole config.php for each one
 system() { # KEY VALUE [TYPE]

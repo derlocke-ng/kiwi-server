@@ -50,14 +50,14 @@ import re
 import time
 import urllib.parse
 
-from . import areas, bootopen, facts, health, machtable, timeline, util
+from . import areas, bootopen, facts, health, machtable, scim, timeline, util
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
          "off": "Switched off"}
 FRESH = ("enroll", "build", "install", "bare")          # `list --porcelain`'s phases before a first apply
 QUIETABLE = ("disk-plain", "data-disk-plain", "swap-plain", "clock", "memory", "failed-units", "unhealthy", "not-applied",
-             "reboot-waits")
+             "reboot-waits", "image-waits")
 
 
 def word(state):
@@ -258,7 +258,7 @@ def engine_row(m, listed=True):
     if e["state"] == "held":
         what = ", ".join(e["held"])
         return row(name if listed else "Restart scheduled", what + (", " + e["window"] if e["window"] else ""), lines=2,
-                   info="The rest of the change is in place. Restart now restarts it at once instead of in the maintenance window.",
+                   info="The rest of the change is in place. Through the VPN, if just switched on for an app, starts with this restart.",
                    buttons=[button("Restart now", "held-now:" + name, ask=["Restart %s now?" % what, "%s away for a moment on %s." % (
                        "It is" if len(e["held"]) == 1 else "They are", name), "Restart now"])])
     failed = e["state"] == "failed"
@@ -458,11 +458,10 @@ def home(net):
     parts += [dict(summary(net, n), key="summary"), {"kind": "tiles", "tiles": tiles, "most": len(tiles)}]
     two, carries = machtable.masters_now(machtable.masters_in_use(net.get("info") or {}), [] if locked else ms)
     if two:
-        parts.append(group("Masters", [row(x["name"], x.get("mesh") or "", pills=[(x["words"], x["level"] if x["level"] in ("ok", "warn", "bad") else "dim")],
+        parts.append(group("Masters", [row(x["name"], x.get("address") or x.get("mesh") or "", pills=[(x["words"], x["level"] if x["level"] in ("ok", "warn", "bad") else "dim")],
                                            go="/hosts/%s" % x["name"]) for x in two],
                            desc=(carries + ".") if carries else "", key="masters",
-                           info="Every machine and device has a VPN address on both masters. When one is unreachable, the other "
-                                "carries the network."))
+                           info="Every machine and device has the same VPN address on both masters. When one is unreachable, the other carries the network."))
     if (net.get("store") or {}).get("kind") == "plain":
         parts.append(group("Protect the secret store", [row(
             "Plain files on this controller", "Protect encrypts it and gives you a recovery key",
@@ -1971,7 +1970,7 @@ def nbde(machines, said, error="", waiting=()):
                                      tip="Its Tang server runs for a while: reboot the machine now, and if it waits at boot "
                                          "it unlocks within seconds")]
             r["switch"] = {"on": bool(m.get("switch_on")), "do": "ring:%s:%s" % ("off" if m.get("switch_on") else "on", m["switch"]),
-                           "tip": "Network unlock: its Tang server %s on %s runs or is stopped" % (m["switch"], m.get("switch_server"))}
+                           "tip": "Network unlock: its Tang server %s runs or is stopped" % m["switch"]}
         elif m.get("rings") and not m.get("auto", True) and any(x.get("on") is False for x in m["rings"]) and "automated" not in m["way"]:
             pass                    # (it waits because its Tang server is off: the switch is there, above)
         elif m.get("rings"):        # its Tang servers unlock others too: its own Clevis binding goes or comes back
@@ -2041,10 +2040,10 @@ def vpn_group_place(name, d, choices):
 
 
 def device_row(d, groups=False):
-    """A device's row of the Devices table (machtable.device_rows): its group, its VPN address on each master, its traffic;
+    """A device's row of the Devices table (machtable.device_rows): its group, its VPN address and the masters it is on, its traffic;
     under ⋮ its QR code again, the other traffic, its VPN group (`groups`: the network has VPN groups), and Remove."""
     places = d.get("places") or []
-    address = ", ".join("%s %s" % (p.get("address") or "–", p.get("master") or "") for p in places) if places else d.get("address")
+    address = ", ".join("%s %s" % (a or "–", " ".join(on)) for a, on in machtable.places_by(places)) if places else d.get("address")
     change = "full" if d.get("split") else "split"
     again = "" if d.get("own_key") else " It needs its new QR code or WireGuard config afterwards."
     return {"name": d["name"], "sub": "", "tags": [], "go": None, "mark": ("device", d["name"]),
@@ -2921,12 +2920,16 @@ def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=N
         p = p or {}
         ex = p.get("exit")
         c = cas.get(n)
-        said = ("Not offered: its link file brought no CA" if c.get("missing") else "Not offered") if c and not c["offered"] \
-            else "%s's pages open without a warning" % n
+        off = bool(c) and not c["offered"]
+        said = "Its CA changed: take its link file again" if c and c.get("other") else \
+            "Not offered: its link file brought no CA" if off and c.get("missing") else "Not offered" if off else \
+            "New since %s: import it again" % _day(c["since"]) if c and c.get("since") else "%s's pages open without a warning" % n
+        why = "" if not c or c.get("other") else "Take their link file again to bring it." if c.get("missing") else c["why"] if off else \
+            "Where the old one is imported." if c.get("since") else ""
         # (no CA in its link file: theirs taken again brings it, under Link a network on this same place)
-        ca = row("CA certificate", said, info=info_of("Take their link file again to bring it." if c and c.get("missing") else c["why"] if c and not c["offered"] else "", "Fingerprint %s" % c["mark"] if c and c.get("mark") else ""),
-                 buttons=[button("Save…", "partner-ca:" + n)] if not c or c["offered"] else
-                 [button("Their link file…", "link")] if c.get("missing") else [], mark=("ca", n))
+        ca = row("CA certificate", said, info=info_of(why, "Fingerprint %s" % c["mark"] if c and c.get("mark") else ""),
+                 buttons=[button("Save…", "partner-ca:" + n)] if not c or c["offered"] and not c.get("other") else
+                 [button("Their link file…", "link")] if c.get("missing") or c.get("other") else [], mark=("ca", n))
         inner.append(group(n, [
             field("Shared here", "share." + n, "entry", " ".join(p.get("share") or []), hint="e.g. cloud.papaya",
                   info="What %s may reach of this network: the same as its row under Access rules." % n),
@@ -2966,6 +2969,7 @@ def federation_changes(partners, typed):
 
 # ---- Accounts ----
 SSO_MODULES = ("git", "cloud", "paperless", "vault", "immich", "control", "control-page")      # what the accounts can sign people in to
+PUBLIC_SSO = ("git", "cloud")       # what keeps the public accounts' people apart from the network's own (cli.PUBLIC_CALLBACKS)
 SSO_MODULE = {"control-page": "control"}       # (a sign-in that is no module of its own: the module it comes with)
 
 
@@ -2978,14 +2982,24 @@ def account_people(raw, play_group=""):
         out.append({"name": name, "display": (p.get("displayname") or [name])[0], "jabber": any(g.startswith("jabber@") for g in groups),
                     "games": bool(play_group) and any(g.startswith(play_group + "@") for g in groups),
                     "admin": any(g.startswith("admins@") for g in groups), "computers": any(g.startswith("computers@") for g in groups),
-                    "tech": any(g.startswith("tech@") for g in groups)})
+                    "tech": any(g.startswith("tech@") for g in groups), "off": not scim.active(p, time.time())})
     return sorted(out, key=lambda p: p["name"])
 
 
-def accounts_host(hosts):
-    """The web address of the accounts' sign-up (id.papaya.example), from the listing's hosts."""
-    holder = next((h for h in hosts or [] if "accounts" in (h.get("modules") or [])), None) or {}
-    return next((s for s in (holder.get("site_labels") or {}) if health.module_of(s) == "accounts"), "id.%s" % holder.get("hostname", ""))
+def accounts_host(listed, kind="accounts"):
+    """The web address of an accounts app's sign-up (id.papaya.example), from the listing; kind: its module."""
+    return ((listed or {}).get("accounts_at") or {}).get(kind) or ""
+
+
+# the kinds beside the network's accounts, as a button's `do` names them, with the switch `kiwi-server accounts` takes
+ACCOUNT_KINDS = {"xmpp": "--jabber", "public": "--public"}
+INVITE_TITLES = {"": "New invite code", "xmpp": "New XMPP invite code", "public": "New public invite code"}
+
+
+def account_kind(rest):
+    """What follows a button's verb, `[KIND:]WHAT` -> (kind or "", what)."""
+    kind, colon, what = str(rest or "").partition(":")
+    return (kind, what) if colon and kind in ACCOUNT_KINDS else ("", str(rest or ""))
 
 
 def request_row(r, now, **kw):
@@ -2995,9 +3009,9 @@ def request_row(r, now, **kw):
     return row(r["name"], " · ".join(x for x in (why, when) if x), lines=0, info=more, **kw)
 
 
-def _requests(waiting, xmpp, now):
-    tag = "xmpp:" if xmpp else ""
-    rows = [request_row(r, now, mark=("request", r["name"]),
+def _requests(waiting, kind, now):
+    tag = kind + ":" if kind else ""
+    rows = [request_row(r, now, mark=("request", r["name"]), pills=[({"xmpp": "XMPP", "public": "public"}[kind], "dim")] if kind else [],
                         buttons=[button("Accept", "signup-accept:%s%s" % (tag, r["hint"]), "suggested"),
                                  button("Deny", "signup-deny:%s%s" % (tag, r["hint"]),
                                         ask=["Deny %s?" % r["name"], "They are told no when they come back with their request "
@@ -3006,8 +3020,8 @@ def _requests(waiting, xmpp, now):
     return rows or [row("Nobody is waiting", icon=["emblem-ok-symbolic", "dim", ""])]
 
 
-def _invites(invites, xmpp, now):
-    tag = "xmpp:" if xmpp else ""
+def _invites(invites, kind, now):
+    tag = kind + ":" if kind else ""
     rows = []
     for i in reversed(list(invites or [])):
         live = bool(i.get("live"))
@@ -3019,12 +3033,12 @@ def _invites(invites, xmpp, now):
     return rows or [row("No invite codes yet", "New invite code, below, makes one to give a person.", lines=0)]
 
 
-def _invite_form(xmpp):
-    tag = ":xmpp" if xmpp else ""
-    return {"kind": "form", "title": "New XMPP invite code" if xmpp else "New invite code", "do": "invite-make" + tag,
+def _invite_form(kind):
+    tag = ":" + kind if kind else ""
+    return {"kind": "form", "title": INVITE_TITLES[kind], "do": "invite-make" + tag,
             "submit": button("Make invite code", "invite-make" + tag, "suggested"),
             "info": "It is shown once. Give it to the person; they enter it at /join%s." % (
-                " on the XMPP server's web address" if xmpp else ", with a name of their choice"),
+                {"xmpp": " on the XMPP server's web address", "public": " of the public accounts"}.get(kind, ", with a name of their choice")),
             "fields": [{"name": "note", "label": "Note", "hint": "only for you to remember"},
                        {"name": "uses", "label": "Uses", "value": "1", "pattern": "[0-9]{1,2}", "number": True},
                        {"name": "days", "label": "Valid for (days)", "value": "14", "pattern": "[0-9]{1,2}", "number": True}]}
@@ -3033,19 +3047,20 @@ def _invite_form(xmpp):
 BACK_TO_ACCOUNTS = {"to": "/accounts", "label": "Accounts"}
 
 
-def account_new_place():
-    """New account, a page of its own (docs/design/look.md: a form is a page, never a dialog)."""
-    return {"key": "account-new", "title": "New account", "sub": "", "back": BACK_TO_ACCOUNTS, "parts": [
-        {"kind": "form", "title": "", "do": "account-new", "key": "acc-name", "submit": button("Create account", "account-new", "suggested"),
+def account_new_place(kind=""):
+    """New account (or public account), a page of its own (docs/design/look.md: a form is a page, never a dialog)."""
+    do = "account-new" + (":" + kind if kind else "")
+    return {"key": "account-new", "title": "New public account" if kind else "New account", "sub": "", "back": BACK_TO_ACCOUNTS, "parts": [
+        {"kind": "form", "title": "", "do": do, "key": "acc-name", "submit": button("Create account", do, "suggested"),
          "info": "It comes with a reset link that sets its password or a passkey: hand it to its person.",
          "fields": [{"name": "name", "label": "Name", "hint": "lowercase letters and digits", "pattern": "[a-z][a-z0-9_-]{1,31}",
                      "required": True}]}]}
 
 
-def invite_place(xmpp=False):
-    """New invite code (for the accounts, or XMPP's), a page of its own."""
-    return {"key": "invite-new", "title": "New XMPP invite code" if xmpp else "New invite code", "sub": "", "back": BACK_TO_ACCOUNTS,
-            "parts": [dict(_invite_form(xmpp), title="")]}
+def invite_place(kind=""):
+    """New invite code (for the accounts, XMPP's or the public accounts), a page of its own."""
+    return {"key": "invite-new", "title": INVITE_TITLES[kind], "sub": "", "back": BACK_TO_ACCOUNTS,
+            "parts": [dict(_invite_form(kind), title="")]}
 
 
 IMPORT_INFO = ("Columns: name, display name, groups (computers, tech, admins …). Any wrong line: nothing is made. "
@@ -3061,6 +3076,11 @@ def account_import_place(text=""):
                      "hint": "name,display name,groups\nanna,Anna Berg,computers tech", "value": text, "required": True}]}]}
 
 
+def used_text(day):
+    """A new account whose name a deleted one had until `day`: Forgejo and Immich keep its name and address for that person."""
+    return "In use before, until %s. Forgejo and Immich may refuse the new person: erase the account and create it again." % day
+
+
 def account_imported_place(people):
     """What an import made: each new account's reset link, shown this once; the ones there already; what failed."""
     ok, bad = ["emblem-ok-symbolic", "ok", ""], ["dialog-warning-symbolic", "bad", ""]
@@ -3070,9 +3090,12 @@ def account_imported_place(people):
     there = [row(p["name"], "Groups: %s" % (", ".join(p["groups"]) or "none"), icon=ok) for p in people if p.get("exists")]
     failed = [row(p["name"], "Not made" if p.get("error") else "Groups not set: %s" % ", ".join(p["failed"]), icon=bad)
               for p in people if p.get("error") or p.get("failed")]
+    used = [row(p["name"], used_text(p["used"]), icon=bad, lines=0) for p in made if p.get("used")]
     parts = []
     if rows:
         parts.append(group("Reset links", rows, desc="Shown once. One per person, valid for a day.", where="page", once=True))
+    if used:
+        parts.append(group("Names in use before", used))
     if failed:
         parts.append(group("Failed", failed))
     if there:
@@ -3114,6 +3137,7 @@ def offboard_place(v):
     access = [row("Account", "Disabled, no admin any more" if v.get("admin") else "Disabled: no login anywhere")]
     if v.get("last_admin"):
         access.insert(0, row("Last admin", OFFBOARD_LAST, lines=0, dot="bad", go="/controllers"))
+    access.append(row("Apps", "Sessions, tokens and SSH keys end. Files stay", info=LOSES + " Public links of Immich and Paperless stay open."))
     access += [row(c["name"], "Controller: removed") for c in v["controllers"]]
     access += [row(d, "VPN device: removed") for d in v["devices"]]
     if not v["controllers"]:
@@ -3122,7 +3146,7 @@ def offboard_place(v):
     access += [row(c, "Controller without a person: it stays", lines=0, go="/controllers") for c in v.get("unset") or []]
     access += [row(c["name"], offboard_named(c), lines=0, go="/controllers") for c in v.get("named") or []]
     go = button("Offboard…", "account-offboard-go:" + name, "destructive", [
-        "Offboard %s?" % name, "Their access ends now. Then the control node rotates what is switched on.", "Offboard"])
+        "Offboard %s?" % name, "Their access ends now, in the apps too. " + LOSES + " Then the control node rotates what is switched on.", "Offboard"])
     parts = [group("Access", access, info=OFFBOARD_ACCESS_INFO)]
     if v["hand"]:
         parts.append(group("By hand", [row(h["title"], h["why"], lines=0, info=info_of(h.get("info"))) for h in v["hand"]],
@@ -3262,14 +3286,69 @@ def once_of(place, shown):
     return place
 
 
+LOSES = "What they shared in Nextcloud stops for colleagues too."
+OPEN_INFO = ("The account is off. What an app keeps apart from it stays until you end it there. Looked at once a day.")
+
+
+def access_rows(a):
+    """Accounts' group App access (people.status): the apps that were not told yet, what of a former account is still
+    open there, and an account that is active again although it was ended."""
+    rows = [row("%s: %s" % (w["title"], w["machine"]), beside(w["why"] or "No answer")[0], pills=[("waiting", "warn")], lines=0,
+                info=beside(w["why"])[1] if w["why"] else "") for w in (a or {}).get("waiting") or []]
+    u = (a or {}).get("unread")
+    if u:
+        rows.insert(0, row("Public accounts" if u.get("public") else "Accounts", beside(u["why"])[0], pills=[("waiting", "warn")], lines=0, info=beside(u["why"])[1]))
+    for x in (a or {}).get("open") or []:
+        said = {"links": "%d public link%s: end %s there" % (x["n"], "" if x["n"] == 1 else "s", "it" if x["n"] == 1 else "them"),
+                "shared": "another account signs in as the same user"}.get(
+            x["what"], "Master password still works: disable the user there" if x["app"] == "vault" else "Not ended: remove the user there")
+        rows.append(row(x["name"], "%s: %s" % (x["title"], said), pills=[("still open", "bad")], lines=0))
+    rows += [row(x["name"], "Active in the accounts, ended in the apps on %s" % x["day"], pills=[("check", "warn")], lines=0,
+                 buttons=[button("Enable", "account-enable:" + ("public:" if x.get("public") else "") + x["name"])],
+                 info="A restored older copy of the accounts app can say so. Enable opens the apps again; Disable… ends the login too.")
+             for x in (a or {}).get("again") or []]
+    return rows
+
+
+PUBLIC_INFO = ("The accounts-public app: people from outside. No admin rights, no VPN, no desktop. In Forgejo and Nextcloud they "
+               "are users apart from the network's own.")
+
+
+def public_accounts(p, waiting, now):
+    """Accounts' sections for people from outside (the module accounts-public, docs/design/two-accounts.md): their accounts,
+    with no rights to give, and their invite codes. `p`: {people, invites, waiting, id_host, connectable, error}."""
+    parts = []
+    if p.get("error"):
+        parts.append(group("", [row(p["error"], icon=["dialog-warning-symbolic", "bad", ""], lines=0)]))
+    rows = [row(x["name"], x["display"] if x["display"] != x["name"] else "", mark=("public account", x["name"]),
+                pills=[("disabled", "warn")] if x.get("off") else [],
+                buttons=[button("Enable", "account-enable:public:" + x["name"]) if x.get("off") else
+                         button("Reset link", "account-link:public:" + x["name"])],
+                menu=([] if x.get("off") else [
+                      {"label": "Disable…", "line": "No login, in the apps too. Enable undoes it", "do": "account-disable:public:" + x["name"],
+                       "ask": ["Disable the public account %s?" % x["name"], "Its person is logged out everywhere. Their files stay. " + LOSES,
+                               "Disable"]}]) + [{"label": "Delete…", "line": "The account only: their files stay in the apps", "do": "account-delete:public:" + x["name"],
+                       "apart": True, "ask": ["Delete the public account %s?" % x["name"], "Its person can no longer log in. Their "
+                                              "files in Nextcloud or Forgejo stay. " + LOSES, "Delete"]}]) for x in p.get("people") or []]
+    parts.append(group("Public accounts", rows or [row("No public accounts yet", "People sign up themselves, or New public account…", lines=0)],
+                       desc="Sign-up at %s/join." % p["id_host"] if p.get("id_host") else "", info=PUBLIC_INFO,
+                       link="docs/accounts.md#public-accounts",
+                       buttons=[button("Invite code…", "accounts:invite-public", "flat"),
+                                button("New public account…", "accounts:new-public", "flat")]))
+    live = [i for i in p.get("invites") or [] if i.get("live")]
+    if live:
+        parts.append(group("Public invite codes", _invites(live, "public", now)))
+    return parts
+
+
 def accounts(v, now=None):
     """Accounts as both sides show them (docs/design/look.md; the owner, 12 Dec 2026: "the webui is dogshit … like
     accounts"): who waits for an answer (sign-up requests, XMPP's among them) when someone does, the accounts with New
     account… and Invite code… (pages of their own), each opening to its rights (Admin, Desktop login, the game page;
     Reset link; Erase everywhere and Delete under ⋮), the invite codes that still work, single sign-on folded at the
     foot, and what is rare under the area's ⋮. `v`: {available, people (account_people), invites, waiting, jabber:
-    {waiting, invites} or None, error, id_host, play (the game page's group is there), connectable: [{host, module,
-    label, connected}], shown: what the page shows once (a code, a link)}."""
+    {waiting, invites} or None, public (public_accounts) or None, error, id_host, play (the game page's group is there),
+    connectable: [{host, module, label, connected}], shown: what the page shows once (a code, a link)}."""
     now = now or time.time()
     parts, ok = [], ["emblem-ok-symbolic", "ok", ""]
     shown = v.get("shown")
@@ -3281,11 +3360,14 @@ def accounts(v, now=None):
         parts.append(group("", rows, where="page", once=True))     # (a controller gets it as shown_once, never in the place)
     if v.get("error"):
         parts.append(group("", [failed("No answer", v["error"])]))
+    pub = v.get("public")
+    pwaiting = list((pub or {}).get("waiting") or [])
     if v.get("waits"):
         parts.append({"kind": "status", "icon": "system-users-symbolic", "title": "Not installed yet",
                       "desc": "The accounts run on %s." % v["waits"], "buttons": [button(v["waits"], "/hosts/%s" % v["waits"], "suggested")]})
-        return once_of({"key": "accounts", "title": "Accounts", "sub": "", "parts": parts}, shown)
-    if not v.get("available"):
+        if pub is None:
+            return once_of({"key": "accounts", "title": "Accounts", "sub": "", "parts": parts}, shown)
+    elif not v.get("available") and pub is None:
         parts.append({"kind": "status", "icon": "system-users-symbolic", "title": "No accounts yet",
                       "desc": "No accounts app. Add it in a machine's Settings.",
                       "buttons": [button("Machines", "/machines", "suggested")]})
@@ -3295,20 +3377,27 @@ def accounts(v, now=None):
     site = v.get("id_host") or ""
     waiting = list(v.get("waiting") or [])
     jwaiting = list((j or {}).get("waiting") or [])
-    if waiting or jwaiting:                 # (only when someone waits: no "Nobody is waiting" section)
-        parts.append(group("Waiting for you", (_requests(waiting, False, now) if waiting else [])
-                           + (_requests(jwaiting, True, now) if jwaiting else []),
-                           desc="They signed up at %s/join and wait for your answer." % site if site else "",
+    at = [h for h, some in ((site, waiting or jwaiting), ((pub or {}).get("id_host"), pwaiting)) if h and some]
+    if waiting or jwaiting or pwaiting:     # (only when someone waits: no "Nobody is waiting" section)
+        parts.append(group("Waiting for you", [r for kind, some in (("", waiting), ("xmpp", jwaiting), ("public", pwaiting)) if some
+                                               for r in _requests(some, kind, now)],
+                           desc="They signed up%s and wait for your answer." % (" at %s/join" % at[0] if len(at) == 1 else "") if at else "",
                            info="Accept creates the account; the user sets a password via the reset link shown with their request code. No email.", link="docs/roles-reference.md#accounts"))
     leaving = {r["name"] for r in v.get("offboarding") or []}
     if leaving:
         parts.append(group("Offboarding", offboard_rows(v["offboarding"])))
+    left = access_rows(v.get("access"))
+    if left:
+        parts.append(group("App access", left, info=OPEN_INFO))
     rows = []
+    ruling = [p["name"] for p in people if p["admin"] and not p.get("off")] if v.get("emergency_only") else []
     for p in people:
+        last = OFFBOARD_LAST + "." if ruling == [p["name"]] else ""      # (nobody else could log in at the page then)
         rights = [x for x, on in (("admin", p["admin"]), ("tech", p.get("tech")), ("desktop login", p["computers"]), ("game page", p.get("games"))) if on]
         inside = [row("Admin", "Forgejo, Nextcloud, Immich, desktops",
-                      info="An admin of Forgejo, Nextcloud and Immich from the next login there; sudo on the managed desktops.",
-                      switch={"on": p["admin"], "do": "account-group:admins:%s:%s" % ("off" if p["admin"] else "on", p["name"])}),
+                      info="An admin of Forgejo, Nextcloud and Immich from the next login there; sudo on the managed desktops. Off: at once.",
+                      switch=dict({"on": p["admin"], "do": "account-group:admins:%s:%s" % ("off" if p["admin"] else "on", p["name"])},
+                                  **({"ask": ["Remove the last admin?", last, "Remove"]} if last else {}))),
                   row("Desktop login", "Logs in to the managed desktops with this account",
                       switch={"on": p["computers"], "do": "account-group:computers:%s:%s" % ("off" if p["computers"] else "on", p["name"])}),
                   row("Tech", "Terminal and KVM on managed desktops",
@@ -3318,33 +3407,41 @@ def accounts(v, now=None):
             inside.append(row("Game page", "Starts and stops the game servers at the game page",
                               switch={"on": bool(p.get("games")), "do": "account-group:games:%s:%s" % ("off" if p.get("games") else "on", p["name"])}))
         rows.append(row(p["name"], " · ".join(x for x in (p["display"] if p["display"] != p["name"] else "", "XMPP" if p["jabber"] else "") if x),
-                        pills=[(x, "dim") for x in rights], expand=inside, mark=("account", p["name"]),
-                        buttons=[button("Reset link", "account-link:" + p["name"])],
-                        menu=([] if p["name"] in leaving or not v.get("offboards", True) else [
+                        pills=([("disabled", "warn")] if p.get("off") else []) + [(x, "dim") for x in rights], expand=inside, mark=("account", p["name"]),
+                        buttons=[button("Enable", "account-enable:" + p["name"]) if p.get("off") else
+                                 button("Reset link", "account-link:" + p["name"])],
+                        menu=([] if p.get("off") else [
+                              {"label": "Disable…", "line": "No login, in the apps too. Enable undoes it", "do": "account-disable:" + p["name"],
+                               "ask": ["Disable the account %s?" % p["name"], " ".join(filter(None, (
+                                   last, "Its person is logged out everywhere. Their files stay.", LOSES))), "Disable"]}]) + ([] if p["name"] in leaving or not v.get("offboards", True) else [
                               {"label": "Offboard…", "line": "Ends access, rotates what they knew", "do": "account-offboard:" + p["name"]}]) + [
                               {"label": "Erase everywhere…", "line": "All app data, then the account",
                                "do": "account-erase:" + p["name"], "apart": True},
                               {"label": "Delete…", "line": "The account only: their files stay in the apps", "do": "account-delete:" + p["name"], "apart": True,
-                               "ask": ["Delete the account %s?" % p["name"], "Its person can no longer log in anywhere. Their files in "
-                                       "Nextcloud or Forgejo stay.", "Delete"]}]))
-    parts.append(group("Accounts", rows or [row("No accounts yet", "New account…, or an invite code for a person to sign up",
-                                                lines=0)],
-                       # (one blue button: Accept where someone waits, else New account)
-                       buttons=[button("Invite code…", "accounts:invite", "flat"),
-                                button("New account…", "accounts:new", "flat" if waiting or jwaiting else "suggested")]))
+                               "ask": ["Delete the account %s?" % p["name"], " ".join(filter(None, (
+                                   last, "Its person can no longer log in anywhere. Their files in Nextcloud or Forgejo stay.", LOSES))), "Delete"]}]))
+    if v.get("available") and not v.get("waits"):
+        parts.append(group("Accounts", rows or [row("No accounts yet", "New account…, or an invite code for a person to sign up",
+                                                    lines=0)],
+                           # (one blue button: Accept where someone waits, else New account)
+                           buttons=[button("Invite code…", "accounts:invite", "flat"),
+                                    button("New account…", "accounts:new", "flat" if waiting or jwaiting or pwaiting else "suggested")]))
     live = [i for i in v.get("invites") or [] if i.get("live")]
     if live:                                # (the ones that still work; spent and expired ones are gone)
-        parts.append(group("Invite codes", _invites(live, False, now),
+        parts.append(group("Invite codes", _invites(live, "", now),
                            desc="Given to people to sign up at %s/join." % site if site else ""))
     if j is not None:
         jlive = [i for i in j.get("invites") or [] if i.get("live")]
-        parts.append(group("XMPP invite codes", _invites(jlive, True, now) if jlive else
+        parts.append(group("XMPP invite codes", _invites(jlive, "xmpp", now) if jlive else
                            [row("None that works now", "XMPP addresses are kept apart from these accounts.", lines=0)],
                            buttons=[button("XMPP invite code…", "accounts:invite-xmpp", "flat")]))
-    sso = [row(c["label"], c["host"], pills=[("single sign-on on", "ok")] if c["connected"] else [], gap=True,
-               buttons=[] if c["connected"] else [button("Enable single sign-on", "sso:%s:%s" % (c["module"], c["host"]))])
-           for c in v.get("connectable") or []]
-    on = sum(1 for c in v.get("connectable") or [] if c["connected"])
+    if pub is not None:
+        parts += public_accounts(pub, pwaiting, now)
+    services = [(c, "sso", "") for c in v.get("connectable") or []] + [(c, "sso-public", "public accounts") for c in (pub or {}).get("connectable") or []]
+    sso = [row(c["label"], " · ".join(x for x in (c["host"], whose) if x), pills=[("single sign-on on", "ok")] if c["connected"] else [],
+               gap=True, buttons=[] if c["connected"] else [button("Enable single sign-on", "%s:%s:%s" % (do, c["module"], c["host"]))])
+           for c, do, whose in services]
+    on = sum(1 for c, _do, _whose in services if c["connected"])
     parts.append({"kind": "fold", "title": "Single sign-on: %d of %d services" % (on, len(sso)) if sso else "Single sign-on",
                   "parts": [group("", sso or [row("No service that can do so yet", "Forgejo and Nextcloud can")],
                                   desc="Enable, then apply its machine." if sso else "",
@@ -3353,7 +3450,10 @@ def accounts(v, now=None):
     menu = [{"label": "Import CSV…", "line": "Many accounts at once, with groups", "do": "accounts:import"},
             {"label": "SCIM token…", "line": "Entra ID or Okta provisioning", "do": "accounts:scim"},
             {"label": "Erase deleted user…", "line": "Leftover app data by account name",
-             "do": "accounts:erase"}]
+             "do": "accounts:erase"}] if v.get("available") else []
+    if (pub or {}).get("id_host"):
+        menu.insert(0, {"label": "Public sign-up page", "line": "%s/join, for people from outside" % pub["id_host"],
+                        "do": "https://%s/join" % pub["id_host"]})
     if site:
         menu.insert(0, {"label": "Sign-up page", "line": "%s/join, where people sign up" % site, "do": "https://%s/join" % site})
     return once_of({"key": "accounts", "title": "Accounts", "sub": "", "parts": parts, "menu": menu}, shown)
@@ -3396,7 +3496,8 @@ def admins_group(a):
                             mark=("admin", p["name"]), gap=True,
                             buttons=[button("Set password", p["link"], "suggested")] if p.get("link") else [],
                             menu=[{"label": "Remove…", "line": "The account stays", "apart": True, "do": "account-group:admins:off:%s" % p["name"],
-                                   "ask": ["Remove %s from admins?" % p["name"], "The account stays.", "Remove"]}]))
+                                   "ask": ["Remove %s from admins?" % p["name"], "The account stays." + (
+                                       " %s." % OFFBOARD_LAST if a.get("emergency_only") and len(a["people"]) == 1 else ""), "Remove"]}]))
         if st == "on" and not a.get("people"):
             rows.append(row("No admins yet", "Add admin… makes one", lines=0))
     rows.append(row("Network password", "Emergency only" if a.get("emergency_only") else "Daily login", info=PASSWORD_INFO,
@@ -3624,6 +3725,9 @@ def rotate_job(rest):
                 "busy": "Rotating Tang keys…"} if len(arg) == 1 else None
     if what == "ca":
         step = arg[0] if arg else ""
+        if step == "skip" and len(arg) == 2:        # a linked network its finish does not wait for
+            return {"fields": {"action": "rotate-ca", "at": "skip:" + arg[1]}, "argv": ["ca", "--skip=" + arg[1]],
+                    "busy": "Skipping %s…" % arg[1]}
         if step in ("finish", "undo"):
             return {"fields": {"action": "rotate-ca", "at": step}, "argv": ["ca", "--" + step],
                     "busy": "Finishing the CA's rotation…" if step == "finish" else "Back to the old CA…"}
@@ -3707,7 +3811,7 @@ def rotate_keys(net, rot):
         + ([row("Not reached", facts.listed(rot["seed_off"], TEXT_LIMITS["sub"]),
                 info="Passwords from before. An app: switch it on, then press Retry here. A desktop: its person changes the LUKS password.")]
            if rot.get("seed_off") else []),
-        info="Inter-app passwords, Pi-hole and wg-easy admin passwords. Some apps restart. App admin and DB passwords unchanged."))
+        info="Inter-app passwords, Pi-hole and wg-easy admin passwords. Some apps restart. A password you gave an app admin stays."))
     rings = rot.get("rings") or []
     if rings:
         parts.append(group("Tang keys", [_rotation_row(
@@ -3726,7 +3830,10 @@ def rotate_keys(net, rot):
                         info=info_of("Finish waits for %s" % _who_why(ca["waits"])) if ca.get("waits") else "",
                         menu=[{"label": "Undo…", "line": "The old CA signs again", "do": "rotate:ca:undo",
                                "ask": ["Undo the CA's rotation?", "The old CA signs again, and the new one is no longer "
-                                                                  "trusted.", "Undo"]}])]
+                                                                  "trusted.", "Undo"]}] + [
+                             {"label": "Skip %s…" % n, "line": "The finish does not wait for it", "do": "rotate:ca:skip:%s" % n,
+                              "ask": ["Skip %s?" % n, "It knows only the old CA until it takes your new link file.", "Skip"]}
+                             for n in ca.get("linked") or []])]
             if ca.get("waits"):
                 rows.append(row("Finish", "Waits for %s" % _waiting(ca["waits"]), off=True))
             else:
@@ -3737,7 +3844,7 @@ def rotate_keys(net, rot):
                                                  "device with only the old CA certificate no longer reaches the machines.",
                                                  "Finish"])]))
             rows.append(row("kiwiCA.pem", "Both CA certificates", buttons=[button("Download", "/api/client/ca", "flat")],
-                            info="For phones and computers where it was imported by hand, and for linked networks.",
+                            info="For phones and computers where it was imported by hand. Linked networks learn it over the link.",
                             where="page"))
         else:
             rows = [row("CA certificate", " · ".join(x for x in (kind, ("last rotated %s" % _day(ca.get("last"))) if ca.get("last") else "") if x),

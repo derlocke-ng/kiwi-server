@@ -57,7 +57,7 @@ def way(kind, key, alone=False, master=""):
 # the parts, grouped by what they are for, in the order one looks for them (the app's Settings, Add a part)
 GROUPS = (("productivity", "Productivity"), ("storage", "Storage"), ("network", "Network"),
           ("security", "Security"), ("gaming", "Gaming"), ("core", "Core"), ("system", "System"))
-IMPLIED = ("vpn-client",)          # every machine on the VPN has it: not a choice
+IMPLIED = ("mesh", "vpn-client")          # every machine on the VPN has it: not a choice
 
 
 def parts(modules, node_type="node"):

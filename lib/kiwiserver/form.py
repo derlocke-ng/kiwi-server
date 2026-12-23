@@ -451,6 +451,33 @@ def _resolve(wanted, needs):
     return out
 
 
+def client_says(block, conf, mods):
+    """What a machine's VPN client settings (`block`) say about its way onto the VPN, for runs(). `conf`: its own WireGuard
+    config's file name, <hostname>.conf; another one is another VPN's."""
+    raw = lambda m: block(m) if isinstance(block(m), dict) else {}      # noqa: E731
+    client = raw("vpn-client")
+    named = str(client.get("wireguard_config") or "")
+    return {"set": bool(client),        # (as kiwimodules.resolver.another_vpn)
+            "other": str(client.get("vpn_provider") or "custom") != "custom" or str(client.get("vpn_type") or "wireguard") != "wireguard"
+            or bool(client.get("wireguard_private_key")) or bool(named and named.split("/")[-1] != conf),
+            "apps": [m for m, s in mods.items() if s.get("in_vpn_client") and not raw(m).get("without_vpn") or raw(m).get("through_vpn")]}
+
+
+def runs(wanted, needs, client, listed):
+    """What a node with the list `wanted` runs, with what that needs: the mesh app or the VPN client, as kiwi-modules decides
+    it. The client takes the mesh app's place when it is the network's own and somebody named it or an app runs in it, and
+    when it has settings and the list is the preset's (`listed`: it is the machine's own)."""
+    on = _resolve(wanted, needs)
+    if "mesh" not in on or not client:
+        return on
+    apps, named = set(client["apps"]) & set(on), "vpn-client" in wanted
+    if (client["set"] and not listed) or (not client["other"] and (named or apps)):
+        return ["vpn-client" if x == "mesh" else x for x in on if x != "vpn-client"]
+    if apps and "vpn-client" not in on:         # another VPN's client beside the mesh app, for those apps
+        return ["vpn-client"] + on
+    return on if named or apps else [x for x in on if x != "vpn-client"]        # (the mesh app is what the others need)
+
+
 def _as_list(v):
     if isinstance(v, list):
         return [str(x) for x in v]
@@ -513,7 +540,10 @@ def _role_groups(doc, host, role, mods):
         inherited = (_as_list(doc.get(None, (name, "modules"))) if host is not None else None) or usual
         own = _as_list(doc.get(host, (name, "modules")))
         wanted = own or inherited
-        on = _resolve(wanted, needs)
+        blocks = lambda m: doc.value(host, (name, m)) if host is not None else doc.get(None, (name, m))        # noqa: E731
+        client = client_says(blocks, "%s.%s.conf" % (host, doc.value(host, ("domain",), "") or "home"), mods) if name == "node" else None
+        every = _as_list(doc.get(None, (name, "modules"))) is not None
+        on = runs(wanted, needs, client, own is not None or every)
         kind = role.get("node_type") or "node"
         offered = [m for m in mods if kind in (mods[m].get("node_types") or [kind]) or m in on]
         main.append({"path": [name, "modules"], "name": "%s.modules" % name, "type": "modules", "label": "Apps",
@@ -521,7 +551,8 @@ def _role_groups(doc, host, role, mods):
                      "options": [{"value": m, "label": mods[m]["title"], "help": mods[m].get("description", ""),
                                   "on": m in on, "needs": needs.get(m) or [],
                                   "category": mods[m].get("category") or "", "source": mods[m].get("source") or ""} for m in offered],
-                     "placeholder": "", "value": own, "inherited": inherited, "wanted": wanted, "secret": False,
+                     "placeholder": "", "value": own, "inherited": inherited, "wanted": wanted,
+                     "client": dict(client, listed=every) if client else None, "secret": False,
                      "set": own is not None, "inherited_set": True, "more": False})
         defaults = dict(role.get("module_defaults") or {})
         if preset:      # the preset's own defaults win over the role's
@@ -694,8 +725,18 @@ def changes(found, posted):
             picked = [m for m in got if m in needs]
             if set(picked) == {o["value"] for o in f["options"] if o["on"]}:
                 continue
-            new = [m for m in f["wanted"] if m in picked] + [m for m in picked if m not in f["wanted"]]
-            if set(_resolve(new, needs)) == set(_resolve(f["inherited"], needs)):
+            wanted, client = list(f["wanted"]), f.get("client")
+            shown = [o["value"] for o in f["options"] if o["on"]]
+            if "vpn-client" in shown and "mesh" in picked and "mesh" not in shown and not (client and set(client["apps"]) & set(picked)):
+                picked = [m for m in picked if m != "vpn-client"]       # ticked in its place
+            if "mesh" in wanted and "mesh" not in picked and "vpn-client" in picked:
+                # the VPN client in the mesh app's place: for an app only (then the list keeps the mesh app), or somebody's choice
+                if "vpn-client" in shown and "vpn-client" not in wanted and not (client and client["set"]):
+                    picked = ["mesh" if m == "vpn-client" else m for m in picked]
+                else:
+                    wanted = ["vpn-client" if m == "mesh" else m for m in wanted if m != "vpn-client"]
+            new = [m for m in wanted if m in picked] + [m for m in picked if m not in wanted]
+            if set(runs(new, needs, client, True)) == set(runs(f["inherited"], needs, client, bool(client and client["listed"]))):
                 new = None          # the usual list again
             if new != f["value"]:
                 out[path] = new

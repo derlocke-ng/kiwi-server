@@ -196,6 +196,12 @@ N
             else ip route replace table "$t" "$subnet" dev "kiwi-mesh-$1" proto static src "$own" metric "${METRIC[$1]}" 2>/dev/null || true; fi
         done
     }
+    # A master that this machine does not reach is asked for at its own address through the other one, which sends it on over
+    # the link between the two (vpn-server's masters.sh). The packet a second still goes into the master's own tunnel
+    declare -A by=([a]=a [b]=b)
+    master_by() {   # LETTER LETTER: the first one's own address goes through the second one's tunnel
+        if ip route replace "${MASTER[$1]}/32" dev "kiwi-mesh-$2" proto static src "$own" 2>/dev/null; then by[$1]=$2; fi
+    }
     # ---- where the masters are -----------------------------------------------------------------------------------------
     # A finding lies in its file of $looks until it is read; an empty file is none
     found() { local f=$looks/$1; [ -s "$f" ] || return 1; cat "$f"; : > "$f"; }          # NAME: what was found, once
@@ -505,6 +511,10 @@ N
                 # (again every ten seconds, and every second while it is not on: systemd-networkd puts its routes back)
                 if [ "${routed[$x]}" != "$want" ] || [ "$want" != on ] || (( tick % every == 0 )); then route_to "$x" "$want"; fi
                 routed[$x]=$want
+                if [ -n "${MASTER[$x]}" ]; then
+                    over=$x; if [ "${up[$x]}" = 0 ] && [ "${up[$o]}" = 1 ] && [ -e "$sys/kiwi-mesh-$o" ]; then over=$o; fi
+                    if [ "${by[$x]}" != "$over" ] || (( tick % every == 0 )); then master_by "$x" "$over"; fi
+                fi
             done
         fi
         says

@@ -392,13 +392,15 @@ def alone(data):
     return bool(hosts) and not any((h or {}).get("role") == "master" for h in hosts.values())
 
 
-def onto_the_vpn(path):
+def onto_the_vpn(path, said=None):
     """A network without a master gets one: each machine on site that is off the VPN (`vpn: false`)
     goes back on it. The mesh app comes back (`enroll` fetches its config once the master runs)
     and leads its own module list when it has one. Changed in the text, so comments stay; where
-    the text is laid out otherwise, the file is written from its data. The machines that changed."""
+    the text is laid out otherwise, the file is written from its data. The machines that changed.
+    `said`: a list that gets what became of a VPN provider, a short sentence each."""
     import yaml
     from . import fleettext
+    said = [] if said is None else said
     text = util.read_text(path)
     data = yaml.safe_load(text) or {}
     edits, changed = [], []
@@ -423,10 +425,12 @@ def onto_the_vpn(path):
                 if isinstance(mods, list) and "vpn-client" not in mods:
                     edits.append((["hosts", m, "master", "modules"], ["vpn-client"] + list(mods)))
                 exit_taken = True
-                util.say("%s's VPN provider (%s) is the exit of %s now, for the whole network" % (name, own["vpn_provider"], m))
+                said.append("%s's VPN provider (%s) is the exit of %s now, for the whole network" % (name, own["vpn_provider"], m))
+                util.say(said[-1])
             else:
-                util.warn("%s's VPN provider (%s) is not used any more: the network leaves through its master's exit; "
-                          "its WireGuard key may go back to the VPN provider" % (name, own["vpn_provider"]))
+                said.append("%s's VPN provider (%s) is not used any more: the network leaves through its master's exit; "
+                            "its WireGuard key may go back to the VPN provider" % (name, own["vpn_provider"]))
+                util.warn(said[-1])
         edits.append((["hosts", name, "node", "vpn"], True))
         if "vpn-client" in node:            # (left in, the machine would have that client in place of the mesh app)
             edits.append((["hosts", name, "node", "vpn-client"], None))

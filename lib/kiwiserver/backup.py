@@ -453,13 +453,13 @@ def read_copy(data):
                     raise KiwiError("the network backup holds something that is not allowed: %r" % m.name[:80])
                 files[m.name] = tar.extractfile(m).read()
     except (tarfile.TarError, EOFError):
-        raise KiwiError("this is not a network backup, or it is cut short")
+        raise util.NamedError("copy", "this is not a network backup, or it is cut short")
     try:
         manifest = json.loads(files.pop(MANIFEST))
         fmt, fleet_name = manifest["format"], manifest["fleet"]
         listed = {f["name"]: f["sha256"] for f in manifest["files"]}
     except (KeyError, ValueError, TypeError):
-        raise KiwiError("this is not a network backup: it has no list of its files")
+        raise util.NamedError("copy", "this is not a network backup: it has no list of its files")
     if fmt != FORMAT:
         raise KiwiError("this network backup is of a kind this version does not know (%r): a newer kiwi-server opens it" % (fmt,))
     if set(listed) != set(files):
@@ -469,7 +469,7 @@ def read_copy(data):
             raise KiwiError("the network backup is damaged: %s is not what its list says" % name)
     needed = (storemod.FILE, storemod.RECIPIENTS)
     if not _safe(fleet_name) or "/" in fleet_name or not all(n in files for n in needed + (fleet_name + ".age",)):
-        raise KiwiError("this is not a network backup: the secret store or the fleet file is missing")
+        raise util.NamedError("copy", "this is not a network backup: the secret store or the fleet file is missing")
     for name in files:
         plain = name[:-4]
         if name not in needed and (not name.endswith(".age") or not plain or plain in needed

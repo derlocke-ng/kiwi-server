@@ -601,20 +601,18 @@ class TestOlderKindThroughTheForm(OlderKindBase):
             s.sendall(b"POST /setup/restore HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1000000\r\n"
                       b"Content-Type: multipart/form-data; boundary=x\r\n\r\n--x\r\n")
             return s
+        # it has the one place once it was asked whether its address is locked out: nothing waits between the two, so the next
+        # request finds the place taken. Seen there, not guessed from the answers to others (one was taken, 23 Dec 2026)
+        asked, locked = threading.Event(), self.c.setup_code_locked
+
+        def noted(where):
+            asked.set()
+            return locked(where)
+        self.c.setup_code_locked = noted
+        self.addCleanup(setattr, self.c, "setup_code_locked", locked)
         slow = sending()
         try:
-            held = 0
-            for n in range(1, 81):      # until it holds the one place: asked with a form without a network backup, which restores
-                # nothing (a whole one that got there first was taken, 23 Dec 2026). Three times in a row: a place is given back
-                # just after its answer, so one 429 may still be about the question before
-                held = held + 1 if self.send(fields, {})[0] == 429 else 0
-                if held == 3:
-                    break
-                if not held and n % 10 == 0:        # it came while a question had the place, and was refused itself: another one
-                    slow.close()
-                    slow = sending()
-                time.sleep(0.1)
-            self.assertEqual(held, 3)
+            self.assertTrue(asked.wait(60))
             status, body, _h, cookie = self.send(fields, copy)
             self.assertEqual(status, 429)
             self.assertIn("Another network backup is being sent to this machine", body)

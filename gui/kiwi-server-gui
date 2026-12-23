@@ -13334,15 +13334,28 @@ class Window(Adw.ApplicationWindow):
             if kind == "master":            # what `kiwi-server add` writes; wg_host is the user's to fill in
                 self.doc.set(name, ("target",), "debian")
                 self.doc.set(name, ("master", "modules"), ["vpn-server", "dns", "tor", "reverse-proxy"])
+                exit_of, unused = "", []        # (a VPN provider of theirs: the first one's is the master's exit now, setup.onto_the_vpn)
                 for h in self.doc.hosts() if alone else []:     # its machines on site go onto its VPN
                     if self.doc.get(h, ("node", "vpn")) is False:
                         self.doc.set(h, ("node", "vpn"), True)
-                        self.doc.set(h, ("node", "vpn-client"), None)       # (a VPN provider's: the master has the exit now)
+                        own = self.doc.get(h, ("node", "vpn-client"))
+                        if isinstance(own, dict) and own.get("vpn_provider") not in (None, "", "custom"):
+                            if exit_of:
+                                unused.append(h)
+                            else:
+                                exit_of = h
+                                self.doc.set(name, ("master", "vpn-client"), dict(own))
+                                self.doc.set(name, ("master", "modules"), ["vpn-client", "vpn-server", "dns", "tor", "reverse-proxy"])
+                        self.doc.set(h, ("node", "vpn-client"), None)
                         mods = self.doc.get(h, ("node", "modules"))
                         if isinstance(mods, list) and "mesh" not in mods:
                             self.doc.set(h, ("node", "modules"), ["mesh"] + [x for x in mods if x != "vpn-client"])
                 if alone:
                     self.toast("Your machines on site go onto %s's VPN: set it up first, then each of them" % name)
+                if exit_of:
+                    self.toast("%s's VPN provider is the exit of %s now" % (exit_of, name))
+                if unused:
+                    self.toast("Not used any more: the VPN provider of %s" % ", ".join(unused))
             elif kind == "node" and alone:
                 self.doc.set(name, ("node", "preset"), "minimal")
                 self.doc.set(name, ("node", "vpn"), False)

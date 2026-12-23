@@ -6490,6 +6490,17 @@ class TestSshPort(Base):
         self.assertEqual((now, len(scripts)), ("core@203.0.113.7", 1))   # not proven: 22 stays
         self.assertIn("sshd -t", scripts[0][1])
 
+    def test_back_to_22_closes_the_other_port_only_from_22_itself(self):
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"fig": {"target": "debian"}}})
+        h = f.hosts["fig"]
+        for state, calls in ((b"", 1), (b"both\n", 1), (b"alone\n", 2)):
+            scripts = []
+            with mock.patch.object(remote, "run", lambda tgt, script, **kw: scripts.append(script) or state), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(sshport.ensure(h, "core@10.8.0.5"), "core@10.8.0.5")
+            self.assertEqual(len(scripts), calls, state)
+        self.assertIn("port=22\n", scripts[1])
+
     def test_a_forwarded_port_in_front_of_22_is_kept(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"fig": {"target": "debian"}}})
         h = f.hosts["fig"]
@@ -6884,6 +6895,34 @@ class TestAccess(Base):
         compose = files["docker-compose.yml"][0] + files.get("kiwi/env/kn-hub.env", [""])[0]
         self.assertIn("HUB_ICE=turn:turn.example.net:3478", compose)
         self.assertNotIn("vpn.example.org", compose)
+
+    def test_a_phones_one_time_key_reaches_the_control_page(self):
+        """23 Dec 2026, the emulated phone: the page is control.home on whatever machine, the group was given control.papaya,
+        no record says that, and the master left the rule out: no QR code joined from outside. The whole way, as
+        Control.join_group makes the group: the master lets it to the page's machine for the web only, the machine
+        shows it the control page and refuses it every other name."""
+        f = self.fleet({"defaults": self.base_defaults(domain="home"), "hosts": {
+            "gate": {"role": "master", "target": "debian", "master": self.master(**{"vpn-server": {
+                "wg_host": "vpn.example.org", "wg_password": "w"}})},
+            "papaya": {"role": "node", "node": self.node_cloud(modules=["vpn-client", "reverse-proxy", "cloud", "control"])}}})
+        rc, out, err = TestManage.run_cli(self, "access", f.path, accessmod.JOIN_GROUP, "--new", "control.papaya",
+                                          "--peers", "no", "--internet", "no", "--admin", "no")
+        self.assertEqual(rc, 0, err)
+        fleet, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))
+        r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out"), None, ms)
+        records = r.dns_records()
+        self.assertIn(("10.8.0.25", "control.home"), records)
+        self.assertNotIn("control.papaya.home", [n for _a, n in records])
+        subnet = fleet.hosts["gate"].module_settings["vpn-server"]["groups"][accessmod.JOIN_GROUP]["subnet"]
+        start = vpn_rules(r.bundle(fleet.hosts["gate"], r.prepare(fleet.hosts["gate"])).files)
+        self.assertIn("-s %s -d 10.8.0.25 -p tcp --dport 443 -j ACCEPT" % subnet, start)
+        self.assertNotIn("-s %s -d 10.8.0.25 -j ACCEPT" % subnet, start)
+        self.assertNotIn("reach control.papaya: no such name", start)
+        node = fleet.hosts["papaya"]
+        nginx = r.bundle(node, r.prepare(node)).files["kn-nginx/nginx.conf"][0]
+        page, cloud = (nginx.split("server_name %s;" % n, 1)[1].split("server {", 1)[0] for n in ("control.home", "cloud.papaya.home"))
+        self.assertNotIn("deny %s;" % subnet, page)
+        self.assertIn("deny %s;" % subnet, cloud)
 
     def test_every_app_is_the_pages_without_the_admin_pages_and_without_ssh(self):
         f = self.fleet({"defaults": self.base_defaults(domain="home"), "hosts": {
@@ -12662,7 +12701,8 @@ class TestManage(Base):
         calls = []
 
         def fake_run(tgt, script, data=None, runner=None, **kw):
-            if wakemod.LEARN in script or script in (unlock.BOUND_SCRIPT, unlock.UNBIND_SCRIPT) or "kiwi-asleep" in script:   # their own tests
+            if wakemod.LEARN in script or script in (unlock.BOUND_SCRIPT, unlock.UNBIND_SCRIPT) or "kiwi-asleep" in script \
+                    or "SSH_CONNECTION" in script:              # their own tests
                 return b""
             if script == luks.DISKS_SCRIPT:
                 return (disks + "\n").encode()
@@ -12953,7 +12993,8 @@ class TestManage(Base):
         calls = []
 
         def fake_run(tgt, script, data=None, runner=None, **kw):
-            if wakemod.LEARN in script or script in (unlock.BOUND_SCRIPT, unlock.UNBIND_SCRIPT) or "kiwi-asleep" in script:   # their own tests
+            if wakemod.LEARN in script or script in (unlock.BOUND_SCRIPT, unlock.UNBIND_SCRIPT) or "kiwi-asleep" in script \
+                    or "SSH_CONNECTION" in script:              # their own tests
                 return b""
             calls.append(("run", tgt, script, data))
             if "role.done" in script:
@@ -24268,11 +24309,17 @@ class TestFirstRunPage(StoreBase):
         status, where, _c = self.ask("/machines/add-master", {"address": "192.168.1.9", "way": "elsewhere", "csrf": csrf}, cookie=cookie)
         self.assertTrue(where.startswith("/machines/add?kind=rented&way=elsewhere&answer="), where)    # back on its step
         self.assertIn("inside a local network", self.ask(where, cookie=cookie)[1])            # said where it was asked
+        path = os.path.join(self.dir, "fleet.yaml")             # (mango left through a VPN provider of its own until now)
+        data = yaml.safe_load(util.read_text(path))
+        data["hosts"]["mango"]["node"]["vpn-client"] = {"vpn_provider": "mullvad", "wireguard_addresses": "10.66.1.2/32"}
+        util.write_text(path, yaml.safe_dump(data, sort_keys=False), 0o600)
         status, where, _c = self.ask("/machines/add-master", {"address": "203.0.113.7", "name": "trifle", "csrf": csrf},
                                      cookie=cookie)
         self.assertEqual((status, where.split("?")[0]), (303, "/hosts/trifle"))
         status, home, _c = self.ask(where, cookie=cookie)       # (this test's list of machines does not know it: Home says it)
-        self.assertIn("trifle is added: its next step is below.", self.ask(home, cookie=cookie)[1])
+        body = self.ask(home, cookie=cookie)[1]                 # (said once)
+        self.assertIn("trifle is added: its next step is below. mango&#39;s VPN provider (mullvad) is the exit of trifle now, "
+                      "for the whole network.", body)
         hosts = yaml.safe_load(util.read_text(os.path.join(self.dir, "fleet.yaml")))["hosts"]
         self.assertEqual(hosts["trifle"]["master"]["vpn-server"]["wg_host"], "203.0.113.7")
         self.assertIs(hosts["mango"]["node"]["vpn"], True)
@@ -25393,7 +25440,7 @@ class TestFirstRunPage(StoreBase):
         form = {"recovery": recovery, "code": c2.setup_code(), "password": new, "again": new, "controller_name": "phone", "controller_key": phone}
         manifest, files = backup.read_copy(data)
         unsigned = {"copy": ("old.tar", backup.pack(manifest["fleet"], files))}
-        for wrong, sent, reason in ((dict(form, code="0000-0000"), copy, "code"), (form, {}, "copy"), (dict(form, again="another, long too"), copy, "password"),
+        for wrong, sent, reason in ((dict(form, code="0000-0000"), copy, "code"), (form, {}, "copy"), (form, {"copy": ("half.tar", data[:700])}, "copy"), (dict(form, again="another, long too"), copy, "password"),
                                     (dict(form, recovery=store.keygen(pq)[0]), copy, "copy-key-wrong"), (form, unsigned, "unsigned-copy"),
                                     (dict(form, controller_name="pixel"), copy, "controller-name"),           # another phone has it
                                     (dict(form, controller_name="recovery"), copy, "controller-refused"), (dict(form, controller_key="x"), copy, "controller-refused"),

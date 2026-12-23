@@ -445,7 +445,8 @@ who answers. A device that is cut off at one master does not get in there throug
   contact accepts a new machine's host key; a changed host key (a reinstall) is refused
   until you drop the old line (`ssh-keygen -R <host> -f secrets/known_hosts`).
 - **SSH off port 22**: `admin: { ssh_port: 41022 }` moves sshd at the next
-  apply without a lockout (both ports until the new one is proven).
+  apply without a lockout (both ports until the new one is proven). Back to 22 the same way: over the
+  VPN both ports stay open until SSH on 22 is reached without the redirect.
 - **A firewall on every machine** (uCore: firewalld; the others: nftables): only SSH and the ports of the
   machine's apps are open. Where it is ours, new SSH connections from one address are
   limited to 20 a minute ([Machines](machines-reference.md#firewall)).

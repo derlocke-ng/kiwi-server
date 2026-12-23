@@ -330,6 +330,40 @@ kiwi-killswitch, so nothing enforced it.
   default list in dconf's system database.
 - **`leave` removes neither**: the kill switch may be in use with the person's own connection.
 
+### The tunnel on a managed desktop (22 December 2026)
+
+Machine agent 46. An admin sets full or split tunnel for each managed desktop, and whether its person
+may change it (`tunnel`, `tunnel_choice` in its block; before, `killswitch_mode`). The reason for a
+forced full tunnel: everybody leaves through the company's exit.
+
+| `tunnel`, `tunnel_choice` | `modes` | `default` | `choice` |
+|---|---|---|---|
+| `full`, false | `["full"]` | `full` | not there |
+| `split`, false | `["network"]` | `network` | not there |
+| `full` or `split`, true | `["full", "network"]` | the tunnel | `true` |
+| `off` | `["off"]` | `off` | not there |
+
+- **Always `locked: true`.** `choice` opens the pick between the file's modes and nothing else
+  (kiwi-killswitch 0.5.0). It is written whatever the version: an older kill switch takes no notice
+  of it and stays locked to `default`.
+- **`gateways` stay in every case**, also for a forced full tunnel: in the office the trusted gateway
+  carries the Internet, without the way through a master.
+- **The person's pick is the kill switch's**, not in the file. The agent follows `network_mode`, as on
+  any desktop, and reports it with `network_choice`.
+- **Its WireGuard config** names the network's ranges in either tunnel, so changing the tunnel needs
+  no new one.
+
+### Enforce again (22 December 2026)
+
+Machine agent 47. A panic is ended from the control page: the order `enforce`, signed as every order is, for a managed
+desktop only (on a person's own, the kill switch is theirs). The agent starts the service when it is stopped, also
+without its firewall table: the report alone starts it only while the table is loaded, because a panic can leave it
+stopped on purpose. When the kill switch is set aside, the agent picks the network's default mode
+(`kiwi-killswitch mode`), which ends the set-aside and leaves the network's file as it is. A person who may choose
+starts with the default again then. A kill switch that was only stopped keeps the person's pick. The agent reads the
+status again and reports a failure when the kill switch is still set aside. The desktop needs a way to the control node for it. After a
+panic it has one only where the control page is reachable without the masters' connections.
+
 ### The exit per group (8 December 2026)
 
 A group names the master its Internet goes through; without it, the network's first master:

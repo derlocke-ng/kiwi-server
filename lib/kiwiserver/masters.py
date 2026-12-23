@@ -16,6 +16,7 @@ import ipaddress
 import re
 import json
 import os
+import sys
 
 import yaml
 
@@ -535,7 +536,7 @@ def listing(fleet, roles, ms):
 
 
 def cmd(args):
-    """`kiwi-server masters <network> [standby --in-use [--vpn-subnet S] [--dry-run]] [--porcelain]`."""
+    """`kiwi-server masters <network> [standby --in-use [--vpn-subnet S] [--dry-run] [--yes]] [--porcelain]`."""
     from . import cli
     places = getattr(args, "places", False)
     if args.name and not args.in_use and not places:
@@ -567,6 +568,10 @@ def cmd(args):
         if dry:
             rep = preview(fleet, roles, ms, args.name, args.vpn_subnet or "")
         else:
+            if not getattr(args, "yes", False) and not args.porcelain and sys.stdin.isatty():      # a person at a terminal: looked at first
+                say(preview(fleet, roles, ms, args.name, args.vpn_subnet or ""), fleet.path, True)
+                if input("Put %s in use as a master? [y/N] " % args.name).strip().lower() not in ("y", "yes"):
+                    raise KiwiError("nothing is changed")
             done = in_use(fleet, args.name, args.vpn_subnet or "")
             fleet, roles, ms = cli.load(args)
             rep = report(fleet, roles, ms, done)

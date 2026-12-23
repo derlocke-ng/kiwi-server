@@ -234,6 +234,7 @@ ROUTES.update(_routes(
     "POST:/api/controllers/password GET:/api/controllers/waiting POST:/api/controllers/waiting/{name}",
     "DELETE:/api/controllers/{name} POST:/api/controllers/{name}/person POST:/api/control/password",
     # the spare control node chosen, and "this is the control node" said again after another one took over
+    "POST:/controllers/former-end GET:/api/control/former POST:/api/control/former",
     "POST:/controllers/spare POST:/api/spare POST:/controllers/act-again POST:/api/charge/again",
     "POST:/api/invite GET:/api/invites DELETE:/api/invites/{invite_id}",
     # a person who managed the network leaves: their controllers end and the keys are rotated (offboard.py)

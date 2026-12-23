@@ -142,6 +142,9 @@ the machine keeps, and `--name` picks one.
   takes a key the command says so, and opening the secret store asks for the
   recovery key.
 
+- A network backup from before the control page got another name brings the former name back. Set the new one again
+  (`control_hostname`) before the control node is applied: desktops that moved to it do not find the page otherwise.
+
 Then look at what was restored:
 
 ```bash

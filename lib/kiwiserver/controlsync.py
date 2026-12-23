@@ -26,6 +26,7 @@ import socket
 import ssl
 import sys
 import tarfile
+import threading
 import urllib.parse
 
 from . import remote, store as storemod, util
@@ -40,6 +41,12 @@ CHANGED_NOW = "the control node's network data changed just now: %s again"
 # the node's side: sha256sum lines of its files that exist, in this order
 REMOTE_DIGEST = ("cd %(dir)s 2>/dev/null || exit 0; [ -f secrets.age ] || exit 0; "
                  "for f in " + " ".join(ON_NODE) + "; do [ -f $f ] && sha256sum $f; done | sha256sum | cut -d' ' -f1")
+# On a control node, the revisions its controllers synced with, the newest last (a synced folder's stand in its manifest).
+# One it lacks at a controller's next sync: its data is from before that sync (restored from a backup, or its spare took over
+# without the last minutes), and what is missing there was not removed there.
+KNOWN, KNOWN_MOST = "control/revisions", 500
+UNFINISHED = ".unfinished"      # beside the record of the last sync: one began to write here and has not noted its end
+_known_lock = threading.Lock()
 
 
 
@@ -101,14 +108,49 @@ def _stamp(fleet_dir, name=STAMP):
     return (parts[0], parts[1]) if len(parts) == 2 else ("", "")
 
 
+def _unfinished(fleet_dir, way):
+    os.makedirs(os.path.join(fleet_dir, "control"), mode=0o700, exist_ok=True)
+    util.write_text(os.path.join(fleet_dir, way + UNFINISHED), "", 0o600)
+
+
 def _set_stamp(fleet_dir, here, there, name=STAMP):
     os.makedirs(os.path.join(fleet_dir, "control"), mode=0o700, exist_ok=True)
     util.write_text(os.path.join(fleet_dir, name), "%s %s\n" % (here, there), 0o600)
 
 
-def remote_state(tgt, rdir):
-    """The digest of the node's files, or ''."""
-    return remote.run(tgt, REMOTE_DIGEST % {"dir": shlex.quote(rdir)}).decode().strip()
+def known(fleet_dir):
+    p = os.path.join(fleet_dir, KNOWN)
+    return util.read_text(p).split() if os.path.isfile(p) else []
+
+
+def _with(revisions, *more):
+    """The list with these at its end, each once, the oldest dropped."""
+    more = [x for x in dict.fromkeys(more) if x]
+    return ([x for x in revisions if x not in more] + more)[-KNOWN_MOST:]
+
+
+def note_known(fleet_dir, *revisions):
+    """On the control node: a controller has these from here on (KNOWN)."""
+    with _known_lock:
+        had = known(fleet_dir)
+        if all(not x or x in had for x in revisions):
+            return
+        os.makedirs(os.path.join(fleet_dir, "control"), mode=0o700, exist_ok=True)
+        util.write_text(os.path.join(fleet_dir, KNOWN), "\n".join(_with(had, *revisions)) + "\n", 0o600)
+
+
+def _note_there(*revisions):
+    """note_known over SSH, in the node's folder."""
+    return "(umask 077; for r in %s; do grep -qxF \"$r\" %s 2>/dev/null || echo \"$r\" >> %s; done) 2>/dev/null || true" % (
+        " ".join(revisions), KNOWN, KNOWN)
+
+
+def remote_state(tgt, rdir, then=""):
+    """(the digest of the node's files, or ''; whether the node knows this controller's last sync, `then`)."""
+    at = {"dir": shlex.quote(rdir)}
+    said = remote.run(tgt, "d=$(%s); [ -n \"$d\" ] || exit 0; echo \"$d\"; cd %s; grep -qxF %s %s 2>/dev/null && echo known; %s"
+                      % (REMOTE_DIGEST % at, at["dir"], shlex.quote(then or "-"), KNOWN, _note_there('"$d"'))).decode().split()
+    return (said[0] if said else ""), "known" in said[1:]
 
 
 def _store(fleet_dir):
@@ -138,8 +180,8 @@ def push(fleet, host, tgt, force=False, identity=None, keep=None):
     fleet_dir, fleet_name = os.path.dirname(fleet.path), os.path.basename(fleet.path)
     rdir = remote_dir(host)
     st = _store(fleet_dir)
-    there = remote_state(tgt, rdir)
     _here, then = _stamp(fleet_dir)
+    there, knows = remote_state(tgt, rdir, then)
     if there and there != then and not force:
         # another controller's push since this copy's last sync, or before its first; an apply or an enroll there, or only its
         # own save of the same content (it encrypts anew): the two copies become one here, file by file, and that one goes there
@@ -147,7 +189,7 @@ def push(fleet, host, tgt, force=False, identity=None, keep=None):
         if not key:
             raise KiwiError("the control node's network data is another than at this controller's last sync with it: %s"
                             % util.do("Sync now, with the secret store open", "kiwi-server control pull first, or push --force to overwrite it"))
-        _reconcile(fleet_dir, fleet_name, st, _fetch(tgt, rdir), key, "the control node's network data", keep=keep)
+        _reconcile(fleet_dir, fleet_name, st, _fetch(tgt, rdir), key, "the control node's network data", keep=keep, back=bool(then) and not knows)
     blobs = _blobs(fleet_dir, fleet_name, st)
     d = blobs_digest(blobs)
     now = "" if force else ("if [ \"$(%s)\" != %s ]; then rm -rf \"$d/.incoming\"; echo changed; exit 0; fi; "
@@ -160,9 +202,10 @@ def push(fleet, host, tgt, force=False, identity=None, keep=None):
               "for f in %(files)s; do if [ -f \".incoming/$f\" ]; then mv -f \".incoming/$f\" \"$f\"; else rm -f \"$f\"; fi; done; "
               # nothing of an older layout stays in the clear: a plain fleet file, job logs on disk
               "for f in %(plain)s; do if [ -f \"$f\" ] && [ ! -L \"$f\" ]; then rm -f \"$f\"; fi; done; "
-              "rm -rf .incoming control/jobs control/status.json; "
+              "rm -rf .incoming control/jobs control/status.json; %(known)s; "
               "sync -f \"$d\" 2>/dev/null || sync"
-              % {"d": shlex.quote(rdir), "files": " ".join(ON_NODE), "plain": " ".join(PLAIN), "now": now})
+              % {"d": shlex.quote(rdir), "files": " ".join(ON_NODE), "plain": " ".join(PLAIN), "now": now,
+                 "known": _note_there(*[x for x in (then, d) if x])})
     if remote.run(tgt, script, pack(blobs)).strip() == b"changed":
         raise KiwiError(CHANGED_NOW % util.do("Sync now", "kiwi-server control push"))
     _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), d)
@@ -177,7 +220,7 @@ def pull(fleet, host, tgt, force=False, identity=None, keep=None):
     st = _store(fleet_dir)
     here, then = _stamp(fleet_dir)
     changed_here = here_digest(fleet_dir, fleet_name) != here and not force        # (no last sync: nothing says it is not)
-    there = remote_state(tgt, rdir)
+    there, knows = remote_state(tgt, rdir, then)
     if not there:
         raise KiwiError("%s holds no network data yet: %s" % (host.name, util.do("Sync now, on a controller that has it", "kiwi-server control push")))
     if there == then:       # nothing new there; only here: the push sends it (None: this copy is newer)
@@ -187,7 +230,7 @@ def pull(fleet, host, tgt, force=False, identity=None, keep=None):
         raise KiwiError("pull needs the controller key, and the keyring has none: %s" % util.do(
             "Join as controller…, or open the store with the recovery key", "kiwi-server control pull <network> --identity FILE (the recovery key)"))
     got = _fetch(tgt, rdir)
-    if changed_here or not force and _older_list(st, got):      # both changed: push makes one copy of the two and sends it
+    if changed_here or not force and (then and not knows or _older_list(st, got)):      # both changed: push makes one copy of the two and sends it
         return push(fleet, host, tgt, identity=key, keep=keep)
     n = _take(fleet_dir, fleet_name, st, got, key)
     _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), there)
@@ -946,8 +989,8 @@ def seal(fleet_dir, fleet_name, st):
         os.remove(os.path.join(fleet_dir, KEYS_NOTE))
 
 
-def _take(fleet_dir, fleet_name, st, got, key):
-    """What came from the node, opened with this computer's key and put in place."""
+def _take(fleet_dir, fleet_name, st, got, key, way=STAMP):
+    """What came from the node or the folder (`way`), opened with this computer's key and put in place."""
     tmp = util.tmp_name(os.path.join(fleet_dir, "control", ".pull.age"))
     os.makedirs(os.path.dirname(tmp), mode=0o700, exist_ok=True)
     plain = {}
@@ -960,6 +1003,8 @@ def _take(fleet_dir, fleet_name, st, got, key):
         if os.path.exists(tmp):
             os.remove(tmp)
     was_open, had = st.is_open(), st.exists()
+    before = _tree(fleet_dir, fleet_name, key) if had and way == FOLDER_STAMP and remote_of(fleet_dir) else None
+    _unfinished(fleet_dir, way)
     for name, content in list(plain.items()) + [(n, got[n]) for n in AS_IS if n in got]:
         dest = _local(fleet_dir, fleet_name, name)
         os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
@@ -968,6 +1013,8 @@ def _take(fleet_dir, fleet_name, st, got, key):
         # the open tree was the old store's (saved before, so nothing is lost), or this copy is
         # new; a locked store stays locked: the sync runs in the background, people unlock
         st.unlock(key)
+    if before is not None:
+        _brought(fleet_dir, way, _tree(fleet_dir, fleet_name, key), before)
     return len(plain) + len([n for n in AS_IS if n in got])
 
 
@@ -992,18 +1039,24 @@ def _base(way):
 def _save_base(fleet_dir, fleet_name, st, key=None, way=STAMP):
     """What both sides hold now, kept for the next time both have changed (merge.py). A locked
     store is read in memory with this computer's key; without one the older base stays, which
-    can only make the next merge more careful."""
+    can only make the next merge more careful. The end of a sync (UNFINISHED)."""
     from . import merge
-    if not st.exists():
-        return
-    if not st.is_open() and not key:
-        try:
+    if st.exists() and not st.is_open() and not key:
+        with contextlib.suppress(KiwiError):
             key = storemod.keyring_key(st.store_id())
-        except KiwiError:
-            return
-        if not key:
-            return
-    merge.save_base(fleet_dir, st, _tree(fleet_dir, fleet_name, key), _base(way))
+    if st.exists() and (st.is_open() or key):
+        merge.save_base(fleet_dir, st, _tree(fleet_dir, fleet_name, key), _base(way))
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(os.path.join(fleet_dir, way + UNFINISHED))
+
+
+def _brought(fleet_dir, way, now, before):
+    """A synced folder beside a control node does not know what was removed there: what came from it is named."""
+    from . import merge
+    came = merge.one_sided(now, before) if way == FOLDER_STAMP and remote_of(fleet_dir) else []
+    if came:
+        util.warn("new here from the synced folder: %s. The folder does not know what was removed at the control node: remove it again "
+                  "then" % ", ".join(came), "one-sided-kept")
 
 
 def _there_tree(fleet_dir, got, key):
@@ -1025,9 +1078,9 @@ def _there_tree(fleet_dir, got, key):
     return there
 
 
-def compare(fleet_dir, fleet_name, got, key, way=STAMP):
-    """What differs between this copy and the other side's (`got`, its files as they travel; `way`: whose last sync),
-    and who changed it since the last sync: merge.differences."""
+def compare(fleet_dir, fleet_name, got, key, way=STAMP, back=False):
+    """What differs between this copy and the other side's (`got`, its files as they travel; `way`: whose last sync; `back`:
+    it is from before that), and who changed it since the last sync: merge.differences."""
     from . import merge
     st = storemod.Store(fleet_dir)         # (a synced folder's fleet has no control password: not _store)
     if not st.exists():
@@ -1035,23 +1088,31 @@ def compare(fleet_dir, fleet_name, got, key, way=STAMP):
     st.sync()
     if not key:
         raise KiwiError("this computer has no controller key for the network in its keyring: %s" % util.do("Join as controller…", "--identity FILE"))
-    base = merge.load_base(fleet_dir, key, _base(way))
-    return merge.differences(base, _tree(fleet_dir, fleet_name, key), _there_tree(fleet_dir, got, key))
+    cut = os.path.isfile(os.path.join(fleet_dir, way + UNFINISHED))
+    base, there = None if cut else merge.load_base(fleet_dir, key, _base(way)), _there_tree(fleet_dir, got, key)
+    older = back and base is not None
+    rows = merge.differences(merge.from_before(base, there) if older else base, _tree(fleet_dir, fleet_name, key), there)
+    return [dict(x, who="unknown" if x["who"] == "both" else x["who"]) for x in rows] if older else rows
 
 
 def other_copy(fleet_dir, fleet=None, host=None, tgt=None, key=None):
-    """The other side's files as they travel: from the control node's API, a synced folder, or
-    over SSH (`fleet`, `host`, `tgt`)."""
+    """(the other side's files as they travel, whether they are from before this controller's last sync): from the control
+    node's API, a synced folder, or over SSH (`fleet`, `host`, `tgt`)."""
+    folder = folder_of(fleet_dir)
+    _here, then = _stamp(fleet_dir, STAMP if tgt is not None or remote_of(fleet_dir) else FOLDER_STAMP)
     if tgt is not None:
-        return _fetch(tgt, remote_dir(host))
+        there, knows = remote_state(tgt, remote_dir(host), then)
+        return _fetch(tgt, remote_dir(host)), bool(then) and there != then and not knows
     if remote_of(fleet_dir):
         api, _key = api_for(fleet_dir, key)
+        there, back = _revision(api, then)
         status, out = api.call("GET", "/api/fleet")
         if status != 200 or not out.get("files"):
             raise KiwiError("the control node holds no network data, or refused (%s)" % _said(status, out))
-        return {n: base64.b64decode(b) for n, b in out["files"].items() if n in ON_NODE}
-    if folder_of(fleet_dir):
-        return _folder_files(folder_of(fleet_dir))
+        return {n: base64.b64decode(b) for n, b in out["files"].items() if n in ON_NODE}, back
+    if folder:
+        there = folder_state(folder)
+        return _folder_files(folder), bool(then) and there != then and then not in _folder_known(folder)
     raise KiwiError("this network is not shared with a control node or a synced folder")
 
 
@@ -1065,13 +1126,15 @@ def _older_list(st, got):
     return any(not back and r[0] in keys and not knows.get(r) for r, back in storemod.list_removed(util.read_text(st.recipients)).items())
 
 
-def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP):
+def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP, back=False):
     """Both copies changed since they last agreed: this copy becomes the two together. `got`
     is the other side's files as they travel. Returns the paths taken from there; raises when
-    a file changed on both sides. With no last sync to go by, what only one side has may be new
-    or removed on the other: it stays, and is named."""
+    a file changed on both sides. With no last sync to go by, or with a copy from before it (`back`), what
+    only one side has may be new or removed on the other: it stays, and is named. So also after a sync that was
+    cut off here (UNFINISHED): this copy may hold what came then, and the record does not say so."""
     from . import merge
-    base = merge.load_base(fleet_dir, key, _base(way))
+    cut = os.path.isfile(os.path.join(fleet_dir, way + UNFINISHED))
+    base = None if cut else merge.load_base(fleet_dir, key, _base(way))
     try:
         there = _there_tree(fleet_dir, got, key)
     except storemod.AgeTooOld:
@@ -1088,12 +1151,16 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP)
     here = _tree(fleet_dir, fleet_name, key)
     if there == here:       # the same content, only encrypted anew there: nothing to merge
         return []
+    if back and base is not None:
+        base = merge.from_before(base, there)
+    alone = back or base is None        # (nothing says what was removed)
     merged, theirs, both = merge.merge(base or {}, here, there, keep=keep)
     if both:
         raise util.NamedError("changed-both-sides", "%s: %s. Which counts for that? "
                               "kiwi-server control push --keep here keeps this controller's, --keep there %s; everything "
-                              "else is merged either way" % ("another value on each side" if base is None else
+                              "else is merged either way" % ("another value on each side" if alone else
                                                              "changed on both sides since the last sync", ", ".join(both), other))
+    _unfinished(fleet_dir, way)
     with st.alone():
         # the merged list of keys first, then the store, encrypted for it: also when only the list changed, and in a store
         # that is closed (put_tree encrypts all of that one)
@@ -1114,14 +1181,22 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP)
     # (a file with comments of its own is not merged: it comes whole from the side that counts)
     lost = [x for tree in (here, there) for x in merge.one_sided(tree, merged, base or {})] if keep else []
     left = "Left out by that answer: %s. " % ", ".join(lost) if lost else ""
-    if base is None:
+    if alone:
         sides = ["Only %s: %s. " % (where, ", ".join(what)) for where, what in (
             ("here", merge.one_sided(merged, there)), ("there", merge.one_sided(merged, here))) if what]
+        out = merge.left_out(merged, there)
+        if out:
+            sides.append("Removed there again: %s. " % ", ".join(out))
         if sides or left:
-            util.warn("this controller has no record of a last sync with %s, so what only one side had is in both now. %s%s"
-                      "Remove again what was removed before" % (other, "".join(sides), left), "one-sided-kept")
+            why = ("%s is from before this controller's last sync (restored from a backup, say)" % other if back
+                   else "the last sync with %s was cut off" % other if cut
+                   else "this controller has no record of a last sync with %s" % other)
+            util.warn("%s, so what only one side had is in both now. %s%sRemove again what was removed before" % (why, "".join(sides), left),
+                      "one-sided-kept")
     elif left:
         util.warn("the network data is one again. %sAdd again what is still needed" % left, "one-sided-kept")
+    else:
+        _brought(fleet_dir, way, merged, here)
     return theirs
 
 
@@ -1480,7 +1555,20 @@ def waiting_api(fleet_dir, key=None):
     if status != 200 or not isinstance(out, dict):
         raise KiwiError("the control node refused (%s)" % _said(status, out))
     said = out.get("waiting") or {k: out.get(k) or [] for k in ("changed", "newer_release")}    # (an older node: as listed)
-    return {k: list(said.get(k) or []) for k in ("changed", "newer_release", "asking")}
+    return dict({k: list(said.get(k) or []) for k in ("changed", "newer_release", "asking")}, restored=out.get("restored"))
+
+
+def restored_api(fleet_dir, key=None, publish=False, remove=()):
+    """The network backup the control node was restored from, while it waits to be published: {at, made, controllers}, or None.
+    `publish`: it reaches the machines, and the controllers `remove` go first."""
+    api, _key = api_for(fleet_dir, key)
+    if publish:
+        status, out = api.call("POST", "/api/restored/publish", {"remove": list(remove)})
+    else:
+        status, out = api.call("GET", "/api/machines")
+    if status != 200 or not isinstance(out, dict):
+        raise KiwiError("the control node refused (%s)" % _said(status, out))
+    return out.get("published") if publish else out.get("restored")
 
 
 def activity_api(fleet_dir, key=None):
@@ -1718,17 +1806,23 @@ def push_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
         return n
 
 
+def _revision(api, then):
+    """(the control node's revision, whether its data is from before this controller's last sync with it, `then`)."""
+    status, out = api.call("GET", "/api/fleet/revision" + ("?since=" + then if then else ""))
+    if status != 200:
+        raise KiwiError("the control node refused (%s)" % _said(status, out))
+    there = out.get("revision") or ""
+    return there, bool(then) and there != then and not out.get("known")
+
+
 def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None):
     st = _store(fleet_dir)
     if api:
         _key = key
     else:
         api, _key = api_for(fleet_dir, key)
-    status, out = api.call("GET", "/api/fleet/revision")
-    if status != 200:
-        raise KiwiError("the control node refused (%s)" % _said(status, out))
-    there = out.get("revision") or ""
     _here, then = _stamp(fleet_dir)
+    there, back = _revision(api, then)
     if there and there == then and _here and not force and here_digest(fleet_dir, fleet_name) == _here:
         return 0, api       # nothing new on either side: nothing to send (a push made a new revision for nothing)
     if there and there != then and not force:
@@ -1739,9 +1833,9 @@ def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None)
             raise KiwiError("the control node refused (%s)" % _said(status, out))
         there = out["revision"]
         _reconcile(fleet_dir, fleet_name, st, {n: base64.b64decode(b) for n, b in out["files"].items() if n in ON_NODE},
-                   _key, "the control node's network data", keep)
+                   _key, "the control node's network data", keep, back=back)
     blobs = _blobs(fleet_dir, fleet_name, st)
-    status, out = api.call("PUT", "/api/fleet", {"base": there, "files": {
+    status, out = api.call("PUT", "/api/fleet", {"base": there, "since": then, "files": {
         n: base64.b64encode(b).decode() for n, b in blobs.items()}})
     if status == 409:
         raise KiwiError(CHANGED_NOW % util.do("Sync now", "kiwi-server control push"))
@@ -1791,9 +1885,10 @@ def _pull_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
     if st.exists() and then and not force:
         # the revision first: the whole fleet only when there is something new there (the app
         # pulls whenever the control node says something changed)
-        status, out = api.call("GET", "/api/fleet/revision")
-        if status == 200 and (out or {}).get("revision") == then:
+        there, back = _revision(api, then)
+        if there == then:
             return (None if changed_here else 0), api
+        changed_here = changed_here or back         # (it lacks what this controller had from it: the two become one)
     status, out = api.call("GET", "/api/fleet")
     if status != 200 or not out.get("files"):
         raise KiwiError("the control node holds no network data, or refused (%s)" % _said(status, out))
@@ -1862,6 +1957,14 @@ def folder_state(folder):
     return str(manifest.get("revision") or "")
 
 
+def _folder_known(folder):
+    """The revisions the folder had before this one, in its manifest: as KNOWN on a control node."""
+    try:
+        return [str(x) for x in json.loads(util.read_text(os.path.join(folder, MANIFEST))).get("before") or []]
+    except (OSError, ValueError, AttributeError, TypeError):
+        return []
+
+
 def _plain_store(fleet_dir):
     st = storemod.Store(fleet_dir)
     if not st.exists():
@@ -1878,14 +1981,15 @@ def push_dir(fleet_dir, fleet_name, folder, force=False, keep=None, key=None):
 def _push_dir(fleet_dir, fleet_name, folder, force=False, keep=None, key=None):
     st = _plain_store(fleet_dir)
     folder = os.path.abspath(os.path.expanduser(folder))
-    there = folder_state(folder)
+    there, before = folder_state(folder), _folder_known(folder)
     _here, then = _stamp(fleet_dir, FOLDER_STAMP)
     if there and there != then and not force:       # another computer saved there: the two become one here
         key = key or storemod.keyring_key(st.store_id())
         if not key:
             raise KiwiError("the folder's network data changed since this controller last synced, and the controller key "
                             "is not in the keyring: %s" % util.do("Join as controller…", "kiwi-server control pull first, or push --force"))
-        _reconcile(fleet_dir, fleet_name, st, _folder_files(folder), key, "the folder's network data", keep, FOLDER_STAMP)
+        _reconcile(fleet_dir, fleet_name, st, _folder_files(folder), key, "the folder's network data", keep, FOLDER_STAMP,
+                   back=bool(then) and then not in before)
     blobs = _blobs(fleet_dir, fleet_name, st)
     os.makedirs(os.path.join(folder, "control"), exist_ok=True)
     manifest = os.path.join(folder, MANIFEST)
@@ -1898,7 +2002,7 @@ def _push_dir(fleet_dir, fleet_name, folder, force=False, keep=None, key=None):
         elif os.path.isfile(path):
             os.remove(path)
     revision = blobs_digest(blobs)
-    util.write_text(manifest, json.dumps({"revision": revision, "files": {
+    util.write_text(manifest, json.dumps({"revision": revision, "before": _with(before, there, then), "files": {
         n: hashlib.sha256(b).hexdigest() for n, b in blobs.items()}}, indent=1) + "\n", 0o644)
     _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), revision, FOLDER_STAMP)
     _remember_folder(fleet_dir, folder)
@@ -1933,8 +2037,8 @@ def _pull_dir(fleet_dir, fleet_name, folder, force=False, key=None, keep=None):
         _remember_folder(fleet_dir, folder)
         return 0
     got = _folder_files(folder)
-    if changed_here or not force and _older_list(st, got):      # both changed: push_dir makes one copy of the two and saves it there
-        return push_dir(fleet_dir, fleet_name, folder, keep=keep, key=key)
+    if changed_here or not force and (then and then not in _folder_known(folder) or _older_list(st, got)):
+        return push_dir(fleet_dir, fleet_name, folder, keep=keep, key=key)      # both changed: it makes one copy of the two and saves it there
     if not st.exists():                     # a new computer: the list of keys first, to find its own
         util.write_bytes(st.recipients, got["secrets.recipients"], 0o644)
     key = key or storemod.keyring_key(st.store_id())
@@ -1942,7 +2046,7 @@ def _pull_dir(fleet_dir, fleet_name, folder, force=False, key=None, keep=None):
         raise KiwiError("this computer has no controller key for the network in its keyring: %s" % util.do(
             "Join as controller…, with the synced folder", "--identity FILE, or join first (kiwi-server control join <network> --dir %s)" % folder))
     try:
-        n = _take(fleet_dir, fleet_name, st, got, key)
+        n = _take(fleet_dir, fleet_name, st, got, key, FOLDER_STAMP)
     except KiwiError:
         raise util.NamedError("join-not-accepted", "this computer's controller key does not open the network data in %s: it is not "
                               "accepted yet (on a controller: %s), or it was removed" % (folder, util.do("Controllers, Accept", "kiwi-server control accept")))

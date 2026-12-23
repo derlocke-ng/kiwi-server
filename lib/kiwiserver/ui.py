@@ -3084,7 +3084,7 @@ def add_rows(f, value=None):
     kind = {"check": "switch", "password": "password", "choice": "choice"}.get(f["type"], "entry")
     value = f.get("default") if value is None else value
     r = field(f["label"], f["name"], kind, value if kind == "switch" else "" if value is None else str(value),
-              hint=f.get("placeholder") or "", info=f.get("info") or f.get("help") or "")
+              sub=f.get("sub") or "", hint=f.get("placeholder") or "", info=f.get("info") or f.get("help") or "")
     r["field"].update({k: f[k] for k in ("required", "pattern", "most", "suggestions") if f.get(k)})
     if kind == "choice":
         r["field"]["options"] = [dict(o) for o in f.get("choices") or []]

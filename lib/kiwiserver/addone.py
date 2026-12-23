@@ -67,7 +67,7 @@ TUNNEL_INFO_PHONE = ("Full: its Internet too. Split: only the network; with Andr
                      "no Internet.")
 TUNNEL_LOCK = "With Android's Block connections without VPN it then has no Internet."      # ...and where a phone's is changed
 # the admin decides whether who uses a phone may change its tunnel (the owner, 22 Dec 2026); the desktops' choice has the same words
-TUNNEL_CHOICE = "The person may change it"
+TUNNEL_CHOICE, TUNNEL_CHOICE_SAYS = "User choice", "The person may change it"
 TUNNEL_CHOICE_INFO = "On: they choose full or split tunnel in the Kiwi app. An admin always may."
 ON_VPN_INFO = "Its machine agent sets up its VPN connection and keeps it."
 
@@ -98,7 +98,7 @@ def fields(way, groups=(), pick="", name=""):
     out.append(f("traffic", TRAFFIC, "choice", TUNNEL_INFO_PHONE if phone else TRAFFIC_INFO, traffic_default(way),
                  choices=[{"value": k, "label": t} for k, t in TRAFFIC_CHOICES]))
     if phone:           # (shown while Controller is on: the Kiwi app is what changes it)
-        out.append(f("tunnel_choice", TUNNEL_CHOICE, "check", TUNNEL_CHOICE_INFO, False))
+        out.append(f("tunnel_choice", TUNNEL_CHOICE, "check", TUNNEL_CHOICE_INFO, False, sub=TUNNEL_CHOICE_SAYS))
     return out
 
 

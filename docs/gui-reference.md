@@ -312,11 +312,12 @@ the control node: without one, the desktops are listed by name.
 is, then only what that kind needs, as the control page does
 ([control.md](add-devices.md)):
 
-- *Smartphone*: a name, a *Group* (each with its access) and *Controller* (it may
-  manage the network). With it, the control node makes the phone's one QR code
+- *Smartphone*: a name, a *Group* (each with its access), *Controller* (it may
+  manage the network) and *VPN traffic*. As a *Controller* it also has *User choice* (the
+  person may change the tunnel), and the control node makes the phone's one QR code
   (`kiwi-server control add <fleet> phone <name> --manage`): in Kiwi on the phone,
-  *Join as controller*, scan it. Without it, *VPN traffic* and then the
-  device's QR code and its WireGuard config.
+  *Join as controller*, scan it. Otherwise the device's QR code and its WireGuard config
+  are shown.
 - *PC or laptop*: *Desktop* and *Managed desktop* ask for a name, *On the VPN*, a group and
   *VPN traffic* (*Split tunnel* first), then show its enrolment
   code; *Only its VPN* asks the same as a phone and shows its QR code and WireGuard config.

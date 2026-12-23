@@ -80,7 +80,8 @@ class StepsTest(unittest.TestCase):
         self.assertEqual(phone["traffic"]["field"]["value"], "everything")
         # (who may change it: the admin's to say, off; both sides show it while Controller is on)
         self.assertIs(phone["tunnel_choice"]["field"]["value"], False)
-        self.assertEqual(phone["traffic"]["info"], addone.TUNNEL_INFO_PHONE)
+        self.assertEqual((phone["tunnel_choice"]["title"], phone["tunnel_choice"]["sub"]), ("User choice", "The person may change it"))
+        self.assertEqual(phone["traffic"]["field"]["help"], addone.TUNNEL_INFO_PHONE)
         self.assertEqual(fields_of(ui.add_device_place("pc", "desktop"))["traffic"]["field"]["value"], "network")
         lacks = ui.add_device_place("pc", "managed", missing=addone.NO_ACCOUNTS)["parts"][0]["parts"][0]["rows"][0]
         self.assertEqual((lacks["title"], lacks["go"]), ("No Accounts app yet", "/machines"))

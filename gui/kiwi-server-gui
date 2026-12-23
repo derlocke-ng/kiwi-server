@@ -6387,7 +6387,11 @@ class CopyDialog(Adw.Dialog):
         if self.restore:
             self.close()
             self.win.open_path(os.path.join(into, "fleet.yaml"))
-            self.win.toast("Restored into %s" % tilde(into))
+            if told(out, out, "restored-controllers"):      # who opens the secret store again: by name
+                self.win.toast("Restored into %s: check the controllers" % tilde(into), "warn", next(
+                    (ln.replace("warning: ", "") for ln in lines if ln.startswith("warning: these controllers")), ""))
+            else:
+                self.win.toast("Restored into %s" % tilde(into))
             # a copy holds the keys in the clear inside its passphrase: on this computer they
             # go into a store of its own right away, with a recovery key of its own
             if not os.path.isfile(os.path.join(into, "secrets.age")):
@@ -11376,7 +11380,7 @@ class Window(Adw.ApplicationWindow):
                 "keys": ("hybrid" if s.get("keys") == "post-quantum" else "classic") if s.get("store") else None,
                 "kept_on": self.kept_on() if self.doc.path else "", "synced": self.synced_when() if self.doc.path else "",
                 "machines": ms, "info": self.fleet_info or {}, "store": store, "locked": self.locked(), "checked": self.checked,
-                "asking": self.fleet_info.get("asking") or [],
+                "asking": self.fleet_info.get("asking") or [], "restored": self.fleet_info.get("restored") if self.doc.path else None,
                 "polling": self.polling, "here": {"on_vpn": self.on_network}, "emergencies": self.emergencies if self.doc.path else [],
                 "silent": self.silent if self.doc.path else [], "device_count": self.device_count(),
                 "controllers": ctl, "sshca": ca, "titles": self.part_titles(),
@@ -11518,6 +11522,7 @@ class Window(Adw.ApplicationWindow):
                                                    "Setting the spare control node…"), setattr(self, "_controllers_asked", False)),
             "former-end": lambda: (self.spawn(["control", "former", path, "--remove", rest], "Ending the former address…"),
                                    setattr(self, "_controllers_asked", False)),
+            "restored-publish": lambda: self.spawn(["control", "publish", path, "--yes"], "Publishing the restored network…"),
             "spare-gone": lambda: (self.spawn(["control", "spare", path, "--gone"], "Starting automatic jobs…"),
                                    setattr(self, "_controllers_asked", False)),
             "spare-take": lambda typed: (self.spawn(["control", "take-over", path], "The spare control node takes over…",
@@ -13157,6 +13162,7 @@ class Window(Adw.ApplicationWindow):
             self.fleet_info["judged"] = listing.get("judged") or "here"  # "control": as the control node says
             self.fleet_info["newer_release"] = listing.get("newer_release") or []    # a newer release's steps only
             self.fleet_info["asking"] = listing.get("asking") or []      # no report of them since the control node started
+            self.fleet_info["restored"] = listing.get("restored")       # it was restored from a network backup: to be published
             self.fleet_info["linked"] = listing.get("linked") or []      # networks linked to this one: in the picture
             self.fleet_info["masters"] = listing.get("masters") or []    # two masters in use: each with its range
             if isinstance(devices, DeviceDialog) and self.fleet_info["masters"] != had:

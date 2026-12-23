@@ -333,6 +333,15 @@ class TestNames(unittest.TestCase):
                 mock.patch.object(merge, "store_tree", mock.Mock(side_effect=KiwiError("age: no identity matched"))):
             self.assertEqual(self.raised(controlsync._pull_dir, self.tmp, "fleet.yaml", folder), "join-not-accepted")
 
+    def test_folder_not_signed(self):
+        folder, tree = os.path.join(self.tmp, "shared"), {merge.FOLDER_KEYS: store.folder_keys(None, "", first=True)}
+        os.makedirs(folder)
+        with mock.patch.object(controlsync, "_in_folder", lambda f: ({}, {"secrets.recipients": b"", "secrets.age": b""}, "a revision")), \
+                mock.patch.object(store, "keyring_key", lambda *a: "AGE-SECRET-KEY-1X"), \
+                mock.patch.object(store.Store, "store_id", lambda self: "id"), \
+                mock.patch.object(merge, "store_tree", lambda *a: tree):
+            self.assertEqual(self.raised(controlsync._pull_dir, self.tmp, "fleet.yaml", folder), "folder-not-signed")
+
     def test_control_node_silent(self):
         api = controlsync.Api("https://127.0.0.1:9")
         conn = mock.Mock()

@@ -27,7 +27,7 @@ def made_up_net(**more):
                  "controllers": [{"name": "desktop", "words": "", "kind": "computer", "me": True, "removable": False},
                                  {"name": "office-laptop", "words": "", "kind": "computer", "me": False, "removable": True}],
                  "spare": {"machine": "quince", "choices": ["quince"], "words": "network data sent 10 s ago", "url": "https://control-spare.example"},
-                 "sshca": {"made": False}, "keys": "classic"}, **more)
+                 "sshca": {"made": True, "fingerprint": "SHA256:x"}, "keys": "classic"}, **more)
 
 
 def every(parts):
@@ -272,6 +272,17 @@ def places():
     yield ui.accounts({"available": False}), ("app", "page")
     # SCIM token… (Accounts ⋮): none yet, one made, a new one shown once
     yield ui.scim_place({"url": "https://control.papaya.example/scim/v2", "made": None}), ("app", "page")
+    steps = [{"key": "ssh", "title": "SSH keys", "why": "They held the network's data", "on": True},
+             {"key": "seed", "title": "Service secrets", "why": "Not seen by them", "on": False}]
+    hand = [{"key": "ssh-keys", "title": "Added SSH keys", "why": "Is one theirs? anna@lime", "do": "/settings"},
+            {"key": "xmpp", "title": "XMPP account", "why": "Kept apart from this account", "do": ""}]
+    hand.append({"key": "added:carlas-ipad", "title": "carlas-ipad", "why": "VPN device they added on 2026-12-20", "do": "device-remove:carlas-ipad"})
+    yield ui.offboard_place({"name": "carla", "display": "Carla Weiss", "record": None, "admin": True, "shared": [], "devices": ["carlas-pixel"],
+                             "unset": ["thinkpad"], "controllers": [{"name": "carlas-pixel", "kind": "phone"}], "steps": steps, "hand": hand}), ("app", "page")
+    done = [{"key": "account", "title": "Account", "state": "ok"}, {"key": "controller:carlas-pixel", "title": "carlas-pixel", "state": "failed", "error": "x"}]
+    yield ui.offboard_place({"name": "carla", "display": "Carla Weiss", "record": {"name": "carla", "steps": done + [
+        dict(s, state=st, job="20261222-100000-abcdef") for s, st in zip(steps * 3, ("running", "failed", "waiting", "skipped", "begun"))],
+        "hand": [dict(hand[0], done=False), dict(hand[1], done=True), dict(hand[2], done=False)]}}), ("app", "page")
     yield ui.scim_place({"url": "https://control.papaya.example/scim/v2", "made": {"made": 1766000000, "by": "kiwi-phone"}},
                         {"title": "SCIM token", "text": "Shown once. Secret Token in Entra ID or Okta", "value": "tok-xyz",
                          "note": "The one before no longer works"}), ("app", "page")
@@ -285,7 +296,6 @@ def places():
     yield ui.home(net), ("app", "page")
     for side in ("app", "page"):            # (a place made for one side: what is in it is that side's)
         yield ui.controllers(dict(net, side=side)), (side,)
-        yield ui.controllers(made_up_net(sshca={"made": True, "fingerprint": "SHA256:x"}, side=side)), (side,)
         yield ui.controllers(made_up_net(locked=True, side=side)), (side,)
         # the spare control node: the other one is not heard, and (Kiwi Server) the control node is silent
         yield ui.controllers(made_up_net(side=side, spare=dict(net["spare"], holds="quince, the other control node, does not answer"))), (side,)
@@ -979,7 +989,7 @@ class PlacesTest(unittest.TestCase):
         anna = next(r for p in place["parts"] if p.get("title") == "Accounts" for r in p["rows"] if r["title"] == "anna")
         self.assertEqual([x["title"] for x in anna["expand"]], ["Admin", "Desktop login", "Tech", "Game page"])
         self.assertEqual(anna["expand"][0]["switch"]["do"], "account-group:admins:on:anna")
-        self.assertEqual([e["label"] for e in anna["menu"]], ["Erase everywhere…", "Delete…"])      # (destructive last)
+        self.assertEqual([e["label"] for e in anna["menu"]], ["Offboard…", "Erase everywhere…", "Delete…"])      # (destructive last)
         none = ui.accounts({"available": False})["parts"][0]
         self.assertEqual((none["kind"], none["buttons"][0]["do"]), ("status", "/machines"))
         shown = ui.accounts(made_up_accounts(shown={"title": "An invite code", "value": "kiwi-1", "text": "Give it", "note": "Once"}))
@@ -1591,7 +1601,7 @@ class SharedPageTest(unittest.TestCase):
         saved = []                          # (the same handler as the page's own form: only what changed is written)
         with mock.patch.object(case.c, "save_settings", lambda host, changes, user="admin": saved.append((host, changes)) or ["x"]):
             code, where = case.ask("/hosts/papaya/settings", {"csrf": csrf, "then": "", "f:timezone": "Europe/Paris"})[:2]
-        self.assertEqual((code, where), (303, "/hosts/papaya/settings?saved=1"))
+        self.assertEqual((code, where.split("&answer=")[0]), (303, "/hosts/papaya/settings?saved=1"))
         self.assertEqual(saved, [("papaya", {("timezone",): "Europe/Paris"})])
         self.assertIn("Saved.", case.ask(where)[1])
         # lychee has reported from the friend's for two days (the made-up `reported`): one quiet row, and its Take posts
@@ -1610,7 +1620,7 @@ class SharedPageTest(unittest.TestCase):
         saved.clear()
         with mock.patch.object(case.c, "save_settings", lambda host, changes, user="admin": saved.append((host, changes)) or ["x"]):
             code, where = case.ask("/hosts/lychee/settings", {"csrf": csrf, "f:network.site": "friend"})[:2]
-        self.assertEqual((code, where), (303, "/hosts/lychee/settings?saved=1"))
+        self.assertEqual((code, where.split("&answer=")[0]), (303, "/hosts/lychee/settings?saved=1"))
         self.assertEqual(saved, [("lychee", {("network", "site"): "friend"})])
         self.assertIn('<div class="settings', case.ask("/hosts/papaya/settings?look=classic")[1] + '<div class="settings')
         case.c.accounts = madeup.accounts                       # Accounts: the made-up sign-up (as page-tour.py)
@@ -1634,7 +1644,7 @@ class SharedPageTest(unittest.TestCase):
         asked = []
         with mock.patch.object(case.c, "save_access", lambda changes, **kw: asked.append((changes, kw)) or []):
             code, where = case.ask("/access", {"csrf": csrf, "apps.family": "yes", "p.family": ""})[:2]
-        self.assertEqual((code, where), (303, "/access"))
+        self.assertEqual((code, where.split("&")[0]), (303, "/access?saved=0"))
         self.assertEqual(asked[0][0]["family"]["reach"], ["apps"])
         status, body = case.ask("/federation")           # Linked networks: none yet, and what to do
         self.assertEqual(status, 200)

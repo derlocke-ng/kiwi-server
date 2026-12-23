@@ -28,18 +28,20 @@ SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ControlMast
             "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"]
 KNOWN_HOSTS = ""   # the fleet's own known_hosts (secrets/known_hosts): set by configure()
 IDENTITIES = []    # private keys of the fleet's admin.ssh_keys that exist next to their .pub
+CERTIFICATES = []  # and what says who uses them (sshca.own_certificate): the machines' sshd log its name
 
 
-def configure(known_hosts, identities=()):
+def configure(known_hosts, identities=(), certificates=()):
     """The fleet keeps the machines' host keys next to its other secrets: a
     fresh machine is accepted on first contact, a changed key (a reinstall)
     is refused with a message that says what to do. The machines trust the
     keys in admin.ssh_keys; when the private key of one lies next to its .pub
     (a key made for the fleet, under its directory), ssh uses those keys and
     no other — the operator's agent may hold keys the machines never saw."""
-    global KNOWN_HOSTS, IDENTITIES
+    global KNOWN_HOSTS, IDENTITIES, CERTIFICATES
     KNOWN_HOSTS = known_hosts or ""
     IDENTITIES = [str(i) for i in identities]
+    CERTIFICATES = [str(c) for c in certificates if c]
 
 
 def jump_opts():
@@ -57,6 +59,8 @@ def ssh_opts(identities=True):
         opts += ["-o", "IdentitiesOnly=yes"]
         for i in IDENTITIES:
             opts += ["-i", i]
+        for c in CERTIFICATES:
+            opts += ["-o", "CertificateFile=%s" % c]
     return opts
 
 

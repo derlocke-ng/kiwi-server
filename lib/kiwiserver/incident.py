@@ -6,6 +6,9 @@ the report says what the network knows and leaves the rest as fields to fill in.
 import datetime
 import json
 import re
+import time
+
+from . import util
 
 # what in the audit log matters for an incident, and how it is grouped (by the words the control node writes)
 NOTABLE = (("access", re.compile(r"^(login failed|join refused|removed controller|made a controller invite|joined as controller|"
@@ -49,7 +52,7 @@ def parse_time(text):
     for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d", "%Y-%m-%dT%H:%M:%S%z"):
         try:
             t = datetime.datetime.strptime(text, fmt)
-            return t.timestamp() if t.tzinfo else t.replace(tzinfo=datetime.datetime.now().astimezone().tzinfo).timestamp()
+            return t.timestamp() if t.tzinfo else t.replace(tzinfo=util.zone()).timestamp()
         except ValueError:
             continue
     return None
@@ -77,11 +80,11 @@ def kind(e):
 def report(lines, since, until, lang="de", network="", now=None):
     """The report's Markdown."""
     w = WORDS["de" if lang not in WORDS else lang]
-    now = now or datetime.datetime.now().astimezone()
+    now = now or util.local(time.time())
     got = entries(lines, since, until)
 
     def fmt(t):
-        return datetime.datetime.fromtimestamp(t).astimezone().strftime("%Y-%m-%d %H:%M")
+        return util.at(t, "%Y-%m-%d %H:%M")
     out = ["# %s" % w["title"], "", "_%s_" % w["draft"], "",
            "- %s: %s" % (w["network"], network or "–"), "- %s: %s – %s" % (w["period"], fmt(since), fmt(until)),
            "- %s: %s" % (w["made"], now.strftime("%Y-%m-%d %H:%M")), "", "## %s" % w["deadlines"], ""]

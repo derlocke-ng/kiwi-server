@@ -496,6 +496,8 @@ def form(p, ctx):
     head = '<div class="adw-gh"><div class="adw-gl"><h2 class="heading">%s</h2>%s</div>%s</div>' % (
         esc(p.get("title") or ""), said, ('<div class="adw-hs">%s</div>' % suffix) if suffix else "") if p.get("title") or suffix else ""
     rows = []
+    # a tick that goes with another one (`with`): on whenever that one is, in the browser; the server does the same
+    needs = {f["with"]: f["name"] for f in p["fields"] if f.get("with")}
     for f in p["fields"]:
         kind = f.get("kind")
         if kind == "text":
@@ -509,10 +511,15 @@ def form(p, ctx):
                             '<option value="%s"%s>%s</option>' % (esc(v), " selected" if str(v) == str(f.get("value") or "") else "", esc(lb))
                             for v, lb in f.get("options") or [])))
         elif kind == "check":
+            tie = ""
+            if f.get("with"):
+                tie = ' onchange="var o=this.form.elements[%s];if(o&amp;&amp;o.checked)this.checked=true"' % esc(_js(f["with"]))
+            elif f["name"] in needs:
+                tie = ' onchange="var t=this.form.elements[%s];if(t&amp;&amp;this.checked)t.checked=true"' % esc(_js(needs[f["name"]]))
             rows.append('<label class="adw-row adw-set"><span class="adw-rt"><span class="title">%s</span>%s</span><span class="adw-rs">'
-                        '<input class="adw-sw" type="checkbox" role="switch" name="%s" value="1"%s></span></label>' % (
+                        '<input class="adw-sw" type="checkbox" role="switch" name="%s" value="1"%s%s></span></label>' % (
                             esc(f["label"]), ('<span class="subtitle">%s</span>' % esc(f["hint"])) if f.get("hint") else "", esc(f["name"]),
-                            " checked" if f.get("value") else ""))
+                            " checked" if f.get("value") else "", tie))
         elif kind == "password":        # (AdwPasswordEntryRow: nothing typed comes back into the page)
             rows.append('<label class="adw-row adw-entry"><span class="adw-elabel">%s</span><input type="password" name="%s" '
                         'autocomplete="%s"%s%s></label>' % (
@@ -536,7 +543,7 @@ def form(p, ctx):
                 (' id="%s"' % esc(p["key"])) if p.get("key") else "", method, esc(action), asks(b.get("ask"), label=b["label"]),
                 ctx.tok if method == "post" else "",
                 "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in a.get("fields", {}).items()),
-                head, "".join(rows), " suggested" if b.get("style") == "suggested" else "", esc(b["label"]), opens))
+                head, "".join(rows), " " + b["style"] if b.get("style") in ("suggested", "destructive") else "", esc(b["label"]), opens))
 
 
 # ---- Settings (ui.settings): Kiwi Server's list of sections beside the section one looks at, in one form ----

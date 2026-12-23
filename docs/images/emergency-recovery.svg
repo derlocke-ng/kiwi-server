@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 560" font-family="system-ui, sans-serif" font-size="13">
+  <rect width="760" height="560" fill="#fff"/>
+  <text x="380" y="26" text-anchor="middle" font-size="16" font-weight="700">Three parts on paper, any two open everything</text>
+  <!-- the parts -->
+  <rect x="24" y="46" width="200" height="92" rx="8" fill="#eef4fb" stroke="#2f6db5" stroke-width="2"/>
+  <text x="124" y="70" text-anchor="middle" font-weight="700">Part 1</text>
+  <text x="124" y="90" text-anchor="middle" fill="#555">20 words and a QR code</text>
+  <text x="124" y="110" text-anchor="middle" fill="#555">+ USB stick</text>
+  <text x="124" y="128" text-anchor="middle" font-size="12">with person A</text>
+  <rect x="280" y="46" width="200" height="92" rx="8" fill="#eef4fb" stroke="#2f6db5" stroke-width="2"/>
+  <text x="380" y="70" text-anchor="middle" font-weight="700">Part 2</text>
+  <text x="380" y="90" text-anchor="middle" fill="#555">20 words and a QR code</text>
+  <text x="380" y="110" text-anchor="middle" fill="#555">+ USB stick</text>
+  <text x="380" y="128" text-anchor="middle" font-size="12">with person B</text>
+  <rect x="536" y="46" width="200" height="92" rx="8" fill="#f7f8fa" stroke="#9aa4b2" stroke-dasharray="5 4"/>
+  <text x="636" y="70" text-anchor="middle" font-weight="700">Part 3</text>
+  <text x="636" y="90" text-anchor="middle" fill="#555">20 words and a QR code</text>
+  <text x="636" y="110" text-anchor="middle" fill="#555">+ USB stick</text>
+  <text x="636" y="128" text-anchor="middle" font-size="12">with person C, not needed today</text>
+  <!-- one alone -->
+  <line x1="636" y1="138" x2="636" y2="176" stroke="#d9730d" stroke-width="2"/>
+  <rect x="536" y="176" width="200" height="56" rx="8" fill="#fbf6ee" stroke="#d9b98a"/>
+  <text x="636" y="200" text-anchor="middle" font-weight="700">One part alone</text>
+  <text x="636" y="219" text-anchor="middle" fill="#555">tells nothing, opens nothing</text>
+  <!-- together -->
+  <g stroke="#2f6db5" stroke-width="2.5" fill="none">
+    <line x1="124" y1="138" x2="210" y2="176"/><line x1="380" y1="138" x2="294" y2="176"/>
+  </g>
+  <rect x="112" y="176" width="280" height="56" rx="8" fill="#2f6db5"/>
+  <text x="252" y="200" text-anchor="middle" fill="#fff" font-weight="700">The USB stick, started on any PC</text>
+  <text x="252" y="219" text-anchor="middle" fill="#fff">runs in memory, changes nothing on a disk</text>
+  <line x1="252" y1="232" x2="252" y2="262" stroke="#2f6db5" stroke-width="2.5"/>
+  <!-- the network backup -->
+  <rect x="24" y="262" width="712" height="96" rx="8" fill="#e8f1fb" stroke="#2f6db5" stroke-width="2"/>
+  <text x="380" y="284" text-anchor="middle" font-weight="700">The network backup, encrypted. The newest one it finds</text>
+  <rect x="40" y="296" width="216" height="48" rx="5" fill="#fff" stroke="#7a9cc6"/>
+  <text x="148" y="316" text-anchor="middle">on the stick</text>
+  <text x="148" y="334" text-anchor="middle" fill="#555" font-size="12">as old as the stick</text>
+  <rect x="272" y="296" width="216" height="48" rx="5" fill="#fff" stroke="#7a9cc6"/>
+  <text x="380" y="316" text-anchor="middle">on a disk of any machine</text>
+  <text x="380" y="334" text-anchor="middle" fill="#555" font-size="12">from last night</text>
+  <rect x="504" y="296" width="216" height="48" rx="5" fill="#fff" stroke="#7a9cc6"/>
+  <text x="612" y="316" text-anchor="middle">at the storage provider</text>
+  <text x="612" y="334" text-anchor="middle" fill="#555" font-size="12">from last night, if the house is gone</text>
+  <!-- what they get -->
+  <g stroke="#2f6db5" stroke-width="2.5" fill="none">
+    <line x1="124" y1="358" x2="124" y2="392"/><line x1="380" y1="358" x2="380" y2="392"/><line x1="636" y1="358" x2="636" y2="392"/>
+  </g>
+  <rect x="24" y="392" width="200" height="120" rx="8" fill="#f7f8fa" stroke="#667"/>
+  <text x="124" y="418" text-anchor="middle" font-weight="700">Copy files</text>
+  <text x="124" y="442" text-anchor="middle" fill="#555">photos, documents, mail,</text>
+  <text x="124" y="460" text-anchor="middle" fill="#555">from a disk or a backup</text>
+  <text x="124" y="478" text-anchor="middle" fill="#555">into folders on another disk</text>
+  <rect x="280" y="392" width="200" height="120" rx="8" fill="#f7f8fa" stroke="#667"/>
+  <text x="380" y="418" text-anchor="middle" font-weight="700">See passwords</text>
+  <text x="380" y="442" text-anchor="middle" fill="#555">disks and admin logins,</text>
+  <text x="380" y="460" text-anchor="middle" fill="#555">the letter, and the vaults</text>
+  <text x="380" y="478" text-anchor="middle" fill="#555">that were shared for this</text>
+  <rect x="536" y="392" width="200" height="120" rx="8" fill="#f7f8fa" stroke="#667"/>
+  <text x="636" y="418" text-anchor="middle" font-weight="700">Start the network again</text>
+  <text x="636" y="442" text-anchor="middle" fill="#555">on the old machines</text>
+  <text x="636" y="460" text-anchor="middle" fill="#555">or on new ones, as in</text>
+  <text x="636" y="478" text-anchor="middle" fill="#555">Restore network</text>
+  <text x="380" y="542" text-anchor="middle" fill="#555" font-size="12">The recovery key of the network's owner stays as it is. The parts are a second way in, and are replaced on their own.</text>
+</svg>

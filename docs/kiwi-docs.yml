@@ -67,6 +67,7 @@ pages:
   - design/local-first.md: "Design: local first"
   - design/ai.md: "Design: a local AI"
   - design/recovery.md: "Design: autonomy and recovery"
+  - design/emergency-recovery.md: "Design: emergency recovery by other people (a proposal)"
   - design/emergency-channel.md: "Design: Tor, Nostr and answers from the road (a proposal)"
   - design/clients.md: "Design: desktops and Kiwi Agent"
   - design/onion.md: "Design: onion services"

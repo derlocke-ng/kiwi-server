@@ -11,6 +11,7 @@ clear; it opens all of it into RAM with its password (control.py). Not output/, 
 node's own control/ files.
 """
 import base64
+import contextlib
 import hashlib
 import http.client
 import io
@@ -584,6 +585,19 @@ def controllers_api(fleet_dir, remove=None, key=None, person=None):
     return out.get("controllers") or []
 
 
+def offboard_api(fleet_dir, name, body=None, key=None):
+    """Offboarding as the control node has it (POST /api/accounts/offboard/NAME): {} asks, {"rotate": [...]} begins it,
+    {"key", "what"} is a word on one line. Without a name: {"open": [...]}, who is being offboarded."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = (api.call("POST", "/api/accounts/offboard/%s" % urllib.parse.quote(str(name), safe=""), body or {}) if name
+                   else api.call("GET", "/api/accounts/offboard"))
+    if status in (404, 405) and "error" not in out:
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date first")
+    if status != 200:
+        raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    return out
+
+
 def admins_api(fleet_dir, emergency=None, key=None, roles=None):
     """Controllers' Admins as the control node has them (GET /api/controllers, `admins`); with `emergency` ("on"/"off")
     the network password is set to emergencies only, or back to the daily login, first; with `roles` ("on"/"off") the controllers' roles are turned on or off."""
@@ -885,8 +899,11 @@ KEYS_NOTE = os.path.join("control", "keys-change")      # there while the networ
 
 
 def _blobs(fleet_dir, fleet_name, st):
-    if os.path.exists(st.changing):         # (closed, else its sync had finished it: the other side would get a list and a store that do not fit)
-        raise KiwiError("a change of the secret store's keys was cut off here: %s first" % util.do("open the secret store", "kiwi-server secrets open"))
+    with st.settled():          # (else the other side would get a list and a store that do not fit)
+        return _blobs_now(fleet_dir, fleet_name, st)
+
+
+def _blobs_now(fleet_dir, fleet_name, st):
     blobs = {}
     for name in PLAIN:
         path = _local(fleet_dir, fleet_name, name)
@@ -911,7 +928,7 @@ def seal(fleet_dir, fleet_name, st):
         path = _local(fleet_dir, fleet_name, name)
         if os.path.isfile(path) and os.path.isfile(path + ".age"):
             util.write_bytes(path + ".age", storemod.encrypt_bytes(st.recipients, util.read_bytes(path)), 0o600)
-    if os.path.exists(os.path.join(fleet_dir, KEYS_NOTE)):
+    with contextlib.suppress(FileNotFoundError):
         os.remove(os.path.join(fleet_dir, KEYS_NOTE))
 
 
@@ -1044,13 +1061,23 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None):
         raise util.NamedError("changed-both-sides", "changed on both sides since the last sync: %s. Which counts for that? "
                               "kiwi-server control push --keep here keeps this controller's, --keep there %s; everything "
                               "else is merged either way" % (", ".join(both), other))
-    merge.put_tree(fleet_dir, fleet_name, PLAIN, merged, st=st)
-    for name in ("secrets.recipients", "control/salt"):
-        if name in merged:
-            dest = os.path.join(fleet_dir, name)
+    with st.alone():
+        # who opens the store first, then the store, encrypted for them: the other way round a closed one stayed encrypted for
+        # the list from before (a new recovery key made at the control node opened nothing of the copy that was sent back)
+        listed = merged.get("secrets.recipients")
+        other_keys = listed is not None and listed != here.get("secrets.recipients")
+        if other_keys:
+            util.write_text(st.changing, "", 0o600)
+            util.write_bytes(st.recipients, listed, 0o644)
+        merge.put_tree(fleet_dir, fleet_name, PLAIN, merged, st=st)
+        if "control/salt" in merged:
+            dest = os.path.join(fleet_dir, "control/salt")
             os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
-            util.write_bytes(dest, merged[name], 0o644 if name == "secrets.recipients" else 0o600)
-    st.sync()
+            util.write_bytes(dest, merged["control/salt"], 0o600)
+        if st.is_open():
+            st.sync()               # (and what the note says)
+        elif other_keys:
+            os.remove(st.changing)  # (put_tree encrypted all of a closed one for the new list)
     return theirs
 
 
@@ -1640,13 +1667,22 @@ def trade_state(fleet_dir, api):
 
 def recovery_api(fleet_dir, fleet_name, password, recovery, key=None):
     """A new recovery key through the control node: it gets the public half, the copy key and the network password, never the
-    recovery key itself. Then this copy takes the node's."""
+    recovery key itself. Then this copy takes the node's. NamedError "recovery-not-sent": both keys are to be kept for now."""
     api, key = api_for(fleet_dir, key)
-    status, out = api.call("POST", "/api/store/recovery", {"password": password or "", "recovery": storemod.public_of(recovery),
-                                                            "copy_key": storemod.copy_key_from(recovery)})
+    try:
+        status, out = api.call("POST", "/api/store/recovery", {"password": password or "", "recovery": storemod.public_of(recovery),
+                                                                "copy_key": storemod.copy_key_from(recovery)})
+    except (KiwiError, OSError) as e:       # (it may have the new one: only its answer is missing)
+        raise util.NamedError("recovery-not-sent", "keep both recovery keys: the control node did not say whether it took the new one (%s)" % e)
+    if status != 200 and out.get("both"):
+        raise util.NamedError("recovery-not-sent", str(out.get("error") or "keep both recovery keys"))
     if status != 200:
         raise KiwiError("%s: the old recovery key is still the one" % _said(status, out))
-    pull_api(fleet_dir, fleet_name, key=key)
+    try:
+        pull_api(fleet_dir, fleet_name, key=key)
+    except (KiwiError, OSError) as e:
+        raise util.NamedError("recovery-not-sent", "keep both recovery keys: the control node opens with the new one, and the secret store of this "
+                              "controller still opens with the old one, until a sync with it has gone through (%s)" % e)
 
 
 def push_api(fleet_dir, fleet_name, force=False, key=None, keep=None):

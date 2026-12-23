@@ -43,6 +43,10 @@ audit log names them. Controllers lists them with their last login; **Add admin�
 stays as the emergency login: with **Network password · Emergency only** it works only while the secret store is closed
 or the accounts are down, and each use is in the audit log.
 
+The audit log also has who logged in to a machine by SSH, and which programs they ran there with `sudo`. It names the
+controller and its person. The [security reference](security-reference.md#ssh-logins-in-the-audit-log) says
+how, and names its limits.
+
 ## Keys that may be known
 
 If a phone, a computer or a machine is lost or stolen, remove it first and then rotate the keys it knew: **Controllers**, the ⋮ at the lost one,

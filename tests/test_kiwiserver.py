@@ -12902,7 +12902,11 @@ class TestManage(Base):
         self.assertEqual((rc, calls), (1, []), err)
         self.assertIn("rotate %s seed" % f.path, err)
         rc, _out, err, calls = self.luks_apply(f, seeds="cccc11112222\nseed cccc11112222 dddd11112222\n")
-        self.assertNotIn("rotate %s seed" % f.path, err)        # (not this network's: the machine's own check refuses it)
+        self.assertEqual((rc, calls), (1, []), err)             # (not this network's: another way out)
+        self.assertNotIn("rotate %s seed" % f.path, err)
+        self.assertIn("secrets/seed was lost", err)
+        rc, _out, err, _calls = self.luks_apply(f, seeds="Welcome to papaya\ncccc11112222\n")     # (what a login shell says first)
+        self.assertNotIn("does not know", err)
 
     def test_no_disk_that_opens_stops_before_the_role(self):
         rc, _out, err, calls = self.luks_apply(self.luks_host(), state="none\n")

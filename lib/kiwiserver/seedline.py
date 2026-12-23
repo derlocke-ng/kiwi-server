@@ -179,7 +179,7 @@ def refuse(fleet, host, tgt):
                           "%s has newer service secrets than this network, which was restored from an older backup. Nothing "
                           "changed on it. Rotate the service secrets (Controllers, Rotate keys): that brings every machine "
                           "onto one set" % host.name)
-    if has and has not in _known(fleet, host):
+    if _ID.fullmatch(has) and has not in _known(fleet, host):       # (not what a login shell prints before it)
         raise util.KiwiError("%s: its service secrets are of a seed this network does not know (%s): nothing changed on it. %s"
                              % (host.name, has[:20], LOST))
 
@@ -195,7 +195,7 @@ def refuse_lost(fleet):
             continue                        # (it does not answer: the others say it)
         if has in _known(fleet, h) or later(fleet, ids):
             return
-        strange = strange or has
+        strange = strange or (_ID.fullmatch(has) and has)
     if strange:
         raise util.KiwiError("the machines' service secrets are of a seed this network does not know (%s): nothing changed. %s"
                              % (strange[:20], LOST))

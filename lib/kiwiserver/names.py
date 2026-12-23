@@ -138,14 +138,21 @@ def errors(fleet, ms):
         who = "the machine %s" % machines[name] if name in machines else "%s on %s" % (seen[name][1], seen[name][0]) if name in seen else ""
         desks = needs(fleet, state, name) if who else []
         if desks:
-            errs.append("the name %s is wanted twice: by %s and as the control page's former name, which %s still use%s. Give it another name, "
-                        "or end the former one (Controllers, Former address)" % (name, who, ", ".join(desks), "" if len(desks) > 1 else "s"))
+            # (before the page's machine is applied the name is no former one yet, and End refuses it)
+            end = ", or end the former one (Controllers, Former address)" if name in (state.get("control_names") or []) else ""
+            errs.append("the name %s is wanted twice: by %s and as the control page's former name, which %s still use%s. Give it another name%s"
+                        % (name, who, ", ".join(desks), "" if len(desks) > 1 else "s", end))
     return errs
 
 
 def _wanted(fleet, ms, given):
     """The names of the machines and of their parts."""
     return {h.hostname for h in fleet.hosts.values()} | {name_of(fleet, h, m, ms, given) for h in fleet.hosts.values() for m in _listed(h)}
+
+
+def taken(fleet, ms, name):
+    """Does a machine or one of its parts have this name?"""
+    return name in _wanted(fleet, ms, plan(fleet, ms))
 
 
 def assign(fleet, ms):

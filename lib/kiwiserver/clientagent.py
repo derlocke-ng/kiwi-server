@@ -45,7 +45,8 @@ LIMIT = 64 * 1024
 # again; in off every master's connection goes down; a kill switch that is stopped or set aside is in its report, and started
 # again on a managed computer; no move to the other master when neither answers; a managed computer runs no Tailscale; its
 # watch runs with Auto-connect off too, and Auto-connect only decides whether its VPN is moved
-VERSION = 44        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 45: a managed desktop's agent installs kiwi-killswitch itself, from its signed release, and updates one that is too old
+VERSION = 45        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 WATCH_UNIT = "kiwi-client-watch"
@@ -104,13 +105,17 @@ fi
 [ -s /var/lib/kiwi-client/auto ] && echo "auto_connect $(cat /var/lib/kiwi-client/auto)"        # on or off (agent 32; one master too: 39)
 # its kill switch, when something is wrong with it: none on a managed desktop, which has the network's locked file and its
 # Internet beside the VPN (backlog 274, found on a freshly installed one, 22 Dec 2026); a network file it refused, with its
-# reason (its status's network_error); one older than this agent needs (agent 39; the first two: 40)
-if [ "$(cat /var/lib/kiwi-client/kind 2>/dev/null)" = managed ] && [ -s /var/lib/kiwi-client/ks.json ] && [ ! -x /usr/local/sbin/kiwi-killswitchd ]; then
-    echo "killswitch missing"
+# reason (its status's network_error); one older than this agent needs (agent 39; the first two: 40). A managed desktop's
+# agent installs and updates it itself (ks_job), and says why it could not (agent 45)
+why=$([ -s /var/lib/kiwi-client/ks.why ] && printf ': %%s' "$(head -c 160 /var/lib/kiwi-client/ks.why | tr -cd ' -~')")
+half=   # (its installer failed or was cut after some of its files)
+if [ ! -e /var/lib/kiwi-client/ks.old ] && { [ -e /var/lib/kiwi-client/ks.going ] || { [ -n "$why" ] && [ ! -e /var/lib/kiwi-client/ks.ok ]; }; }; then half=1; fi
+if [ "$(cat /var/lib/kiwi-client/kind 2>/dev/null)" = managed ] && [ -s /var/lib/kiwi-client/ks.json ] && { [ ! -x /usr/local/sbin/kiwi-killswitchd ] || [ -n "$half" ]; }; then
+    echo "killswitch missing$why"
 elif [ -e /var/lib/kiwi-client/ks.stopped ]; then echo "killswitch stopped"         # (its service does not run: agent 44)
 elif [ -s /var/lib/kiwi-client/ks.error ]; then echo "killswitch refused $(head -c 160 /var/lib/kiwi-client/ks.error | tr -cd ' -~')"
 elif [ -s /var/lib/kiwi-client/ks.aside ]; then echo "killswitch aside $(cut -d' ' -f2 /var/lib/kiwi-client/ks.aside | tr -cd '0-9')"   # (root's panic, since when: 44)
-elif [ -e /var/lib/kiwi-client/ks.old ]; then echo "killswitch old"; fi
+elif [ -e /var/lib/kiwi-client/ks.old ]; then echo "killswitch old$why"; fi
 # what a rotation of the CA or a master's WireGuard key waits for (docs/design/rotate-ca-vpn.md): the CA it checks the
 # control node with (its certificates' SHA-256 fingerprints), the master keys its VPN connections name, and the new ones
 # its profile announced (agent 20). Public things only
@@ -152,8 +157,12 @@ SCRIPT = r'''#!/bin/bash
 # update the system now, apply the profile now. Nothing else: never a command.
 d=%(dir)s
 VERSION=%(version)s
+KS_NEEDS=0.4.5          # the kiwi-killswitch it works with, or a later one (clientagent.KS_NEEDS)
+KS_MANAGED=0.5.0        # and on a managed computer: its app and switch for everybody (clientagent.KS_MANAGED)
 . "$d/conf" || exit 0
 st=/var/lib/kiwi-client; mkdir -p -m 0700 "$st" 2>/dev/null
+ks_needs() { if [ "$(cat "$st/kind" 2>/dev/null)" = managed ]; then echo "$KS_MANAGED"; else echo "$KS_NEEDS"; fi; }
+ks_new() { local n; n=$(ks_needs); [ -n "$1" ] && [ "$(printf '%%s\n%%s\n' "$n" "$1" | sort -V | head -n 1)" = "$n" ]; }      # VERSION: new enough
 # With the kill switch in full, the control node's LAN address is reached while the network's gateway is trusted and the address
 # is on this computer's own LAN. While a master carries the Internet, only the gateways' check addresses are open on the
 # LAN, and only to root
@@ -244,6 +253,91 @@ if [ "${1:-}" = apps ]; then            # a managed computer's apps as its profi
     [ -n "$left" ] || rm -f "$st/apps.want"
     exit 0
 fi
+ks_gui() {      # kiwi-killswitch's installer puts its app and its Quick Settings switch here for everybody while this file is there: made
+    # before root's kiwi installs or updates it (its own word, 22 Dec 2026; older releases than 0.5.0 take no notice). Noted when
+    # it is this agent's (ks.gui): any admin may make that file, and theirs stays
+    [ -f /etc/kiwi-killswitch/gui-for-all ] && return 0
+    mkdir -p -m 0755 /etc/kiwi-killswitch; : > "$st/ks.gui"; : > /etc/kiwi-killswitch/gui-for-all; chmod 0644 /etc/kiwi-killswitch/gui-for-all
+}
+ks_gui_off() {  # the file goes again, when this agent made it
+    [ ! -e "$st/ks.gui" ] || rm -f /etc/kiwi-killswitch/gui-for-all "$st/ks.gui"
+}
+going() {       # FILE: an installer starts: noted on the disk with this boot, until it has ended well. One that failed or was cut (a power
+    # cut, a restart) left some of its files, the first of them the program itself: that it is there says nothing
+    cat /proc/sys/kernel/random/boot_id > "$st/$1" 2>/dev/null; sync -f "$st/$1" 2>/dev/null
+}
+if [ "${1:-}" = ks-install ]; then
+    # a managed computer's kiwi-killswitch from its signed release, or a newer one when the one here is too old (ks_job
+    # runs this as root). kiwi (kiwi-updater) installs it: root's part of kiwi first when it is not here, from a copy in
+    # the OS image without asking the network, else from its own repository, its newest release checked against its
+    # release key before anything of it runs. In kiwi's timer mode: root's own timer keeps both up to date from then on,
+    # and nothing a user process starts makes root run kiwi. Never on a person's own computer
+    [ "$(id -u)" = 0 ] || { echo "as root: sudo $0 ks-install" >&2; exit 2; }
+    [ "$(cat "$st/kind" 2>/dev/null)" = managed ] || { echo "only on a managed computer: on your own, kiwi install kiwi-killswitch" >&2; exit 2; }
+    exec 8>/run/kiwi-client-ks-install.lock; flock -n 8 || exit 0
+    say() { logger -t kiwi-client-agent "$*"; }
+    out=$(mktemp) || exit 0; tmp=
+    trap 'rm -f "$out"; [ -z "$tmp" ] || rm -rf "$tmp"' EXIT
+    # the key kiwi-updater's and kiwi-killswitch's releases are signed with (.github/allowed_signers in both)
+    key='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOgQc/J6GUopStnNbqhY0QM/k5krVteKyWj4e6qyZX+r'
+    fail() {    # WORDS: what did not work, with the last line it said. Into its report (killswitch missing: WORDS) and its
+        # journal; ks_job tries again an hour later, or `soon` 10 minutes later: a new desktop whose network was not up yet
+        # has its Internet beside the VPN until then
+        local last again="an hour"
+        if [ -n "${soon:-}" ]; then again="10 minutes"; touch -d "50 minutes ago" "$st/ks.tried"; fi
+        last=$(grep -v '^[[:space:]]*$' "$out" 2>/dev/null | tail -n 1 | sed "s/^\(error\|warning\|fatal\): //; s/ '[^']*'//" | tr -cd ' -~' | cut -c1-100)
+        printf '%%s\n' "$1${last:+ ($last)}" > "$st/ks.why"
+        say "its kill switch waits: $(cat "$st/ks.why"). Tried again in $again"
+        exit 1
+    }
+    # (its timer's units are its installer's last files; kiwi.going: that one did not end)
+    if [ ! -x /usr/local/bin/kiwi ] || [ ! -e /etc/systemd/system/kiwi-updater-root.timer ] || [ -e "$st/kiwi.going" ]; then
+        going kiwi.going
+        if [ -f /usr/share/kiwi-updater/install.sh ]; then
+            bash /usr/share/kiwi-updater/install.sh install --with-system=timer --from-copy > "$out" 2>&1 < /dev/null \
+                || fail "kiwi did not install from the copy in the OS image"
+        else
+            for t in git ssh-keygen; do command -v "$t" >/dev/null 2>&1 || fail "this computer has no $t"; done
+            # (in the agent's own folder: root's, and nobody else writes there, as kiwi's installer asks of a copy)
+            tmp=$(mktemp -d "$st/kiwi-updater.XXXXXX") || fail "no folder for kiwi's copy"
+            GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c core.hooksPath=/dev/null -c transfer.fsckObjects=true \
+                clone -q https://github.com/derlocke-ng/kiwi-updater.git "$tmp/src" > "$out" 2>&1 || { soon=1; fail "kiwi could not be fetched"; }
+            : > "$out"
+            tag=$(git -C "$tmp/src" tag -l 2>/dev/null | grep -E '^v[0-9]+(\.[0-9]+){0,3}$' | sort -V | tail -n 1)
+            # (a signed tag counts only as the release its own header names, as kiwi checks it)
+            hdr=$(git -C "$tmp/src" cat-file tag "refs/tags/$tag" 2>/dev/null | sed -n '1,/^$/p')
+            printf 'kiwi-updater namespaces="git" %%s\n' "$key" > "$tmp/signers"
+            [ -n "$tag" ] && [ "$(printf '%%s\n' "$hdr" | sed -n 's/^tag //p')" = "$tag" ] && [ "$(printf '%%s\n' "$hdr" | sed -n 's/^type //p')" = commit ] \
+                && git -C "$tmp/src" -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$tmp/signers" verify-tag -- "$tag" >/dev/null 2>&1 \
+                || fail "kiwi's newest release ${tag:-(none)} is not signed with its release key"
+            git -C "$tmp/src" -c advice.detachedHead=false checkout -q "$tag" > "$out" 2>&1 || fail "kiwi $tag could not be checked out"
+            bash "$tmp/src/install.sh" install --with-system=timer --from-copy > "$out" 2>&1 < /dev/null || fail "kiwi $tag did not install"
+        fi
+        : > "$out"; [ -x /usr/local/bin/kiwi ] || fail "kiwi is not there after its install"
+        rm -f "$st/kiwi.going"
+        say "kiwi (kiwi-updater) is installed for root, with root's own update timer"
+    fi
+    # its release key pinned before the first install: root's kiwi then takes no release signed with another key, and none
+    # that is not signed (--signed-only). A key root pinned already is left as it is
+    if [ ! -s /etc/kiwi-updater/signers/kiwi-killswitch ]; then
+        mkdir -p -m 0755 /etc/kiwi-updater/signers
+        printf 'kiwi-killswitch namespaces="git" %%s\n' "$key" > /etc/kiwi-updater/signers/kiwi-killswitch.new \
+            && chmod 0644 /etc/kiwi-updater/signers/kiwi-killswitch.new \
+            && mv -f /etc/kiwi-updater/signers/kiwi-killswitch.new /etc/kiwi-updater/signers/kiwi-killswitch
+    fi
+    # (by root itself, never through `kiwi` as a person: without a terminal that takes pkexec, and fails)
+    # Always `install`: it updates one that is there, and `update` does nothing for one kiwi has no record of (an install that was cut)
+    ks_gui; going ks.going
+    /usr/local/bin/kiwi install --system --signed-only kiwi-killswitch > "$out" 2>&1 < /dev/null || fail "kiwi-killswitch did not install"
+    : > "$out"; [ -x /usr/local/sbin/kiwi-killswitchd ] || fail "kiwi-killswitch is not there after its install"
+    v=$(kiwi-killswitch status 2>/dev/null | sed -n 's/^version = //p' | head -n 1 | tr -cd '0-9.')
+    [ -n "$v" ] || fail "kiwi-killswitch does not answer after its install"
+    rm -f "$st/ks.going"                    # (its installer ended well, whatever its version)
+    ks_new "$v" || fail "its newest release, $v, is older than $(ks_needs)"
+    : > "$st/ks.ok"; rm -f "$st/ks.why"
+    say "kiwi-killswitch $v is on this computer, from its signed release"
+    exit 0
+fi
 if [ "${1:-}" = now ]; then             # report now, not with the next minute (the app's Refresh)
     exec systemctl start kiwi-client-agent.service
 fi
@@ -270,6 +364,8 @@ if [ "${1:-}" = leave ]; then
         ls "$f"/kiwi-*.pem >/dev/null 2>&1 || continue
         rm -f "$f"/kiwi-*.pem; grep -q '"[^"]*/policies/kiwi-[a-z0-9-]*\.pem"\]}' "$f/policies.json" 2>/dev/null && rm -f "$f/policies.json"
     done
+    ks_gui_off
+    if [ -f /etc/dconf/db/local.d/40-kiwi-killswitch ]; then rm -f /etc/dconf/db/local.d/40-kiwi-killswitch; dconf update 2>/dev/null; fi
     if [ -e "$st/tailscale.off" ] && systemctl unmask -q tailscaled.service 2>/dev/null; then echo "Tailscale is no longer masked (not started)"; fi
     rm -f /etc/default/grub.d/kiwi-clevis.cfg
     rm -rf "$d" "$st" /etc/systemd/system/kiwi-client-agent.service /etc/systemd/system/kiwi-client-agent.timer \
@@ -571,6 +667,33 @@ desktop() {     # PROFILE: a managed computer's GNOME settings, and the ones its
     [ "$(cat /etc/dconf/db/local.d/locks/50-kiwi 2>/dev/null)" = "$locks" ] || { printf '%%s\n' "$locks" > /etc/dconf/db/local.d/locks/50-kiwi; changed=1; }
     if [ -n "$changed" ]; then dconf update && say "its desktop settings are the network's now (dconf, locked: $(printf '%%s' "$locks" | grep -c .))"; fi
 }
+ks_shell() {    # no|yes: on a managed computer kiwi-killswitch's app and its switch in GNOME's Quick Settings are for everybody, one copy
+    # under /usr/local: its people run no scripts from their own folders. Root's installer puts it there, and again with each
+    # release, while the file gui-for-all is there (from kiwi-killswitch 0.5.0 on; ks_gui). Here the extension is turned
+    # on: GNOME's list as the system has it, with this one, in dconf's system database. Before 50-kiwi, so a list the
+    # network sets itself counts. A person with a list of their own (one switched on or off) keeps theirs
+    local f=/etc/dconf/db/local.d/40-kiwi-killswitch uuid=kiwi-killswitch@kiwi-network.eu have want
+    if [ "$1" = no ]; then
+        ks_gui_off; rm -f "$st/ks.shell"
+        [ ! -f "$f" ] || { rm -f "$f"; dconf update 2>/dev/null; }
+        return 0
+    fi
+    ks_gui
+    [ -d "/usr/local/share/gnome-shell/extensions/$uuid" ] && command -v dconf >/dev/null 2>&1 && command -v gsettings >/dev/null 2>&1 || return 0
+    # (once for each start: an update of the system may bring another list. Read without any database: not root's own)
+    [ "$(cat "$st/ks.shell" 2>/dev/null)" != "$(boot_now)" ] || [ ! -f "$f" ] || return 0
+    have=$(GSETTINGS_BACKEND=memory gsettings get org.gnome.shell enabled-extensions 2>/dev/null) || return 0
+    case $have in *"'$uuid'"*) want=$have ;; "["*"'"*"]") want="${have%%]}, '$uuid']" ;; "[]"|"@as []") want="['$uuid']" ;; *) return 0 ;; esac
+    want="# kiwi-server: the kill switch's switch in the Quick Settings
+[org/gnome/shell]
+enabled-extensions=$want"
+    if [ "$(cat "$f" 2>/dev/null)" != "$want" ]; then
+        mkdir -p /etc/dconf/profile /etc/dconf/db/local.d
+        grep -q '^system-db:local' /etc/dconf/profile/user 2>/dev/null || printf 'user-db:user\nsystem-db:local\n' > /etc/dconf/profile/user
+        printf '%%s\n' "$want" > "$f"; dconf update && say "the kill switch's switch is in the Quick Settings of everybody on this computer"
+    fi
+    boot_now > "$st/ks.shell"
+}
 tailscale() {   # no|yes: a managed computer runs no Tailscale. Bluefin brings tailscaled, which tries its servers and asks the router
     # for a port (NAT-PMP) from the LAN address every few seconds: it was what left the desktop whenever the firewall was
     # open (the full test of 22 Dec 2026; the owner wants none). Stopped and masked, once; a person's own computer is
@@ -633,7 +756,7 @@ wst=/run/kiwi-client-watch          # what the watch keeps between two looks: in
 # record could name the activation of another LAN (review of 18 Dec 2026)
 vrec=$wst/verified
 ks_status() { kiwi-killswitch status 2>/dev/null; }
-ks_seen() {     # STATUS: whether the kill switch here is one this agent works with: 0.4.5 or later (KS_NEEDS). Its status says
+ks_seen() {     # STATUS: whether the kill switch here is one this agent works with: 0.4.5 or later (ks_needs). Its status says
     # so (`version`, there from its start on, also before it has read the network's file; one without it is older). An older
     # one is told plainly, once here and in each report, and no LAN counts as checked with it
     local v e
@@ -651,11 +774,11 @@ ks_seen() {     # STATUS: whether the kill switch here is one this agent works w
             say "the kill switch is set aside on this computer (kiwi-killswitch panic): nothing protects it until the network sends changed settings"; }
     else rm -f "$st/ks.aside"; fi
     v=$(printf '%%s\n' "$1" | ks_key version | tr -cd '0-9.')
-    if [ -n "$v" ] && [ "$(printf '0.4.5\n%%s\n' "$v" | sort -V | head -n 1)" = 0.4.5 ]; then
+    if ks_new "$v"; then
         rm -f "$st/ks.old"; [ -e "$st/ks.ok" ] || : > "$st/ks.ok"
     else
         rm -f "$st/ks.ok"
-        [ -e "$st/ks.old" ] || { : > "$st/ks.old"; say "kiwi-killswitch here is too old for the network's policy: it needs 0.4.5 or later. Update it: kiwi update kiwi-killswitch"; }
+        [ -e "$st/ks.old" ] || { : > "$st/ks.old"; say "kiwi-killswitch here is too old for the network's policy: it needs $(ks_needs) or later. Update it: kiwi update kiwi-killswitch"; }
     fi
 }
 ks_now() {      # STAT: the kill switch's status (GetStatus, by its own command). The watch keeps what it read and reads again
@@ -1291,7 +1414,7 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
     unlocked "$(sed -n 's/^unlock //p' "$p" | base64 -d 2>/dev/null)"
     disk_network "$p"
     if [ "$(sed -n 's/^kind //p' "$p")" = managed ]; then echo managed > "$st/kind"; managed "$p"; software "$p"; desktop "$p"; roles "$p"; tailscale no
-    else rm -f "$st/kind"; roles; tailscale yes; fi
+    else rm -f "$st/kind"; roles; tailscale yes; ks_shell no; fi
     # its VPN, one at a time with Auto-connect's watch: both change the masters' connections (review of 18 Dec 2026)
     mkdir -m 0700 "$wst" 2>/dev/null
     ( flock -w 30 7 || say "its VPN waited 30 s for Auto-connect's watch, and is set up all the same"; vpn_part "$p" ) 7>"$wst/lock"
@@ -1646,6 +1769,20 @@ apps_job() {    # its apps, last and apart: a download keeps neither its VPN nor
     : > "$st/apps.tried"
     systemd-run --quiet --collect --unit=kiwi-client-apps "$0" apps >/dev/null 2>&1
 }
+ks_job() {      # a managed computer with the network's file and no kiwi-killswitch, or one too old: installed or updated apart from
+    # the report (ks-install). Once an hour while it does not work (10 minutes after it could not fetch kiwi), and its report says why (ks.why)
+    # Done is what answered (ks.ok: it stays while root stopped it, whose way out that is) with no installer that did not end well
+    # (ks.going, kiwi.going). After a restart in the middle of one at once, not an hour later
+    [ "$(cat "$st/kind" 2>/dev/null)" = managed ] && [ -s "$st/ks.json" ] || { rm -f "$st/ks.why" "$st/ks.tried" "$st/ks.going"; return 0; }
+    ks_shell yes
+    if [ -x /usr/local/sbin/kiwi-killswitchd ] && [ -e "$st/ks.ok" ] && [ ! -e "$st/ks.old" ] && [ ! -e "$st/ks.going" ] && [ ! -e "$st/kiwi.going" ]; then
+        rm -f "$st/ks.why"; return 0
+    fi
+    for g in ks.going kiwi.going; do [ ! -e "$st/$g" ] || [ -s "$st/ks.why" ] || [ "$(cat "$st/$g")" = "$(boot_now)" ] || rm -f "$st/ks.tried"; done
+    [ -z "$(find "$st/ks.tried" -mmin -60 2>/dev/null)" ] || return 0
+    : > "$st/ks.tried"
+    systemd-run --quiet --collect --unit=kiwi-client-killswitch "$0" ks-install >/dev/null 2>&1
+}
 wg_next
 # with Auto-connect its watch looks within seconds; this minute's look only when the watch does not run (Auto-connect off)
 systemctl is-active -q kiwi-client-watch.service 2>/dev/null || look
@@ -1677,6 +1814,7 @@ if [ "$out" = 200 ]; then
     fi
 fi
 apps_job
+ks_job
 '''
 SERVICE = ("[Unit]\nDescription=kiwi-server: tell the network's control node how this computer is\n"
            "After=network-online.target\n\n[Service]\nType=oneshot\nExecStart=%s\n" % SCRIPT_PATH)
@@ -1910,15 +2048,24 @@ def clock_words(row):
 
 def killswitch_words(row):
     """(words, level, info) when a desktop's kill switch needs a look, for its row on every surface; else None. `row`: one of
-    rows(). Its report says it (`killswitch`): none on a managed desktop, a network file it refused, one too old."""
+    rows(). Its report says it (`killswitch`): none on a managed desktop, a network file it refused, one too old; and, on
+    a managed desktop, why its machine agent could not install or update it."""
     said = str(((row or {}).get("facts") or {}).get("killswitch") or "")
-    if said == "missing":
-        return "Kill switch missing", "bad", "This managed desktop has no kiwi-killswitch: its Internet goes beside the VPN. Install it there."
+    what, _sep, why = said.partition(": ")
+    if what == "missing":
+        if why:
+            return ("Kill switch missing: %s" % why, "bad",
+                    "Its machine agent could not install kiwi-killswitch and tries again. Its Internet goes beside the VPN.")
+        return "Kill switch missing", "bad", "This managed desktop has no kiwi-killswitch: its Internet goes beside the VPN. Its machine agent installs it."
     if said.startswith("refused "):
         return ("Kill switch refused the network's file: %s" % said[len("refused "):], "bad",
                 "kiwi-killswitch keeps the last file it took, or none. Its reason names what it does not take.")
-    if said == "old":
-        return "Kill switch too old", "warn", "Its machine agent needs kiwi-killswitch %s or later for the network's policy." % KS_NEEDS
+    if what == "old":
+        info = "Its machine agent needs kiwi-killswitch %s or later for the network's policy." % (
+            KS_MANAGED if (row or {}).get("kind") == "managed" else KS_NEEDS)
+        if why:
+            return "Kill switch too old: %s" % why, "warn", info + " It could not update it and tries again."
+        return "Kill switch too old", "warn", info
     if said == "stopped":
         return ("Kill switch not running", "bad",
                 "Its service was stopped there. A managed desktop's machine agent starts it again while its firewall rules are loaded.")
@@ -1948,9 +2095,10 @@ def parse(text):
             out[k] = v
         elif k == "auto_connect" and v in ("on", "off"):      # Auto-connect (agent 32)
             out[k] = v
-        elif k == "killswitch" and (v in ("old", "missing", "stopped") or re.fullmatch(r"refused [ -~]{1,160}|aside( [0-9]{1,12})?", v)):
+        elif k == "killswitch" and (v in ("old", "missing", "stopped")
+                                    or re.fullmatch(r"(refused|missing:|old:) [ -~]{1,160}|aside( [0-9]{1,12})?", v)):
             # what is wrong with its kill switch (agent 39: old; 40: missing, refused with its reason; 44: stopped, set
-            # aside by root's panic and since when)
+            # aside by root's panic and since when; 45: why a managed desktop's agent could not install or update it)
             out[k] = v
         elif k == "exit_via" and re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3}){3}", v):     # and its address (agent 18)
             out[k] = v
@@ -2110,6 +2258,7 @@ def auto_connect(block):
 # a computer whose first file is refused is protected by nothing: the file is never written over them
 # (killswitch_masters), and the network is told (killswitch_problems). The one place for these numbers
 KS_NEEDS = "0.4.5"
+KS_MANAGED = "0.5.0"        # on a managed desktop, whose agent installs and updates it: one app for everybody, a person's choice
 KS_MASTERS, KS_RANGES, KS_RESOLVERS, KS_GATEWAYS, KS_MACS, KS_CHECKS = 8, 64, 8, 256, 16, 4
 KS_BYTES = 256 * 1024
 
@@ -2370,8 +2519,9 @@ def _disk_text(derived):
 
 def disk_aside(pins, keys):
     """Kept LUKS passwords (disk_kept) that no disk should need any more: under removed/ with the date, as they are typed."""
+    from . import config
     for k in keys:
-        pins["removed/%s/%s" % (time.strftime("%Y-%m-%d"), k)] = _disk_text(pins.pop(k))
+        config.pin_aside(pins, k, _disk_text(pins.pop(k)))
 
 
 def disk_kept(fleet, name):

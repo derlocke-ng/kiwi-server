@@ -174,10 +174,14 @@ def join_mac(code, *parts):
 
 
 FIRST_RESERVED = ("control", "recovery", "desktop")      # the store's own ways: no controller is called so
+OWN_USERS = ("admin", "control", "recovery", "scim", "starter", "?")     # who the audit log names that is no controller
 
 
 # the account that is logged in at a shared controller, as it says with a request (web.py, bearer): for that request only
 SAID_PERSON = contextvars.ContextVar("said_person", default="")
+# (user, person): what `user` does in this block is done for `person`, whoever that controller is now (an offboarding's
+# removals and jobs: they come from the control node's loop, hours after the person who began it asked)
+DONE_FOR = contextvars.ContextVar("done_for", default=None)
 PERSON = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 
 
@@ -501,6 +505,12 @@ class Control:
         self._accounts_kept = {}              # the Accounts page's reads: argv -> (until, answer); "down" -> (until, error)
         self._play_last = {}                  # the game page: (machine, container) -> when it was last clicked
         self._play_conf = (0, None)           # the accounts' OpenID configuration, as last asked: (until, conf)
+        self.offboard_lock = threading.RLock()  # an offboarding's record, read and written in one piece (offboard.py)
+        self.offboard_work = threading.Lock()   # its removals and jobs, one at a time: a machine's job may hold them up
+        self._barred = None                   # (controllers, accounts) of who is being offboarded: refused (barred)
+        self._ssh_seen = {}                   # machine -> the SSH logins its reports wrote in the last hour (ssh_logins)
+        self._ssh_said = {}                   # (machine, what) -> when "ssh logins left out" was written for it
+        self._ssh_here = None                 # this node's own addresses (sshlogins.local_addresses), looked up once
         self._audit_lock = threading.Lock()   # a line written, or the old ones dropped: one at a time
         self._audit_looked = -1e9             # when the audit log was last looked through for old lines
         self._held_out = {}                   # address -> until when it may not send the setup code (lock_out)
@@ -761,6 +771,7 @@ class Control:
             try:
                 data, _made = setupmod.make(answers, tmp)
                 setupmod.write(os.path.join(tmp, "fleet.yaml"), data)
+                setupmod.trust(os.path.join(tmp, "fleet.yaml"))
                 _first_ca(tmp, data)
                 if login:                       # the hoster's login is the network's now, sealed with its secrets
                     keep = os.path.join(tmp, providers.get(answers["master_where"]).token_file())
@@ -1505,7 +1516,8 @@ class Control:
 
     def change_password(self, old, new, user="admin"):
         """A new password for the page. The old one's key leaves the store: it opens nothing
-        any more, not even an older copy of the disk's files made after this."""
+        any more, not even an older copy of the disk's files made after this. The logins made with the old one
+        end, all of them: who changed it gets a new one (again_token)."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         if storemod.public_of(self._password_key(old)) != self._control_key():
@@ -1514,8 +1526,15 @@ class Control:
             self.set_password(new)
             self._identity = self._password_key(new)
             self._for_the_keys_now()
+        self._ended["admin"] = int(self.clock())        # whoever is logged in with the old one: no longer
         self.audit(user, "changed the control password")
         self.arm_auto()                     # the ring held the old password's key
+
+    def again_token(self):
+        """A login by the network password for who just changed it. A session token says who and when, nothing per
+        login: one made in the second of the change is the same as any other of that second, so none of them stays,
+        and this one counts from the second after."""
+        return self._token("admin", self._ended.get("admin", int(self.clock()) - 1) + 1)
 
     def reset_password(self, recovery, new, address="?"):
         """The recovery key in place of a forgotten password: it opens the store, and the page
@@ -1541,6 +1560,7 @@ class Control:
             self.set_password(new)
             self._identity = self._password_key(new)
             self._for_the_keys_now()
+        self._ended["admin"] = int(self.clock())        # (as change_password: the old password's logins end)
         self.audit("admin", "the recovery key set a new control password", address=address)
         self.arm_auto()
         return self.login(new, address)
@@ -1820,14 +1840,19 @@ class Control:
             self.audit(user, "deleted the secret store as it was before the rekey to hybrid keys")
         return gone
 
+    def rotation_state(self):
+        """What the rotations keep (rotate.py, secrets/rotation.json): what is under way and since when, when each was
+        last finished and when that one had begun. {} without one."""
+        try:
+            state = json.loads(util.read_text(os.path.join(self.fleet_dir, "secrets", "rotation.json")))
+        except (OSError, ValueError):
+            return {}
+        return state if isinstance(state, dict) else {}
+
     def rotation(self):
         """Machines still on the old SSH keys (pending) or the old seed (seed_pending), and when
         each was last replaced."""
-        path = os.path.join(self.fleet_dir, "secrets", "rotation.json")
-        try:
-            state = json.loads(util.read_text(path))
-        except (OSError, ValueError):
-            state = {}
+        state = self.rotation_state()
         names = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or []]
 
         def waits(what):
@@ -2406,7 +2431,8 @@ class Control:
         self._note_copy_login(password)
         self.audit(who, "login", address=address)
         threading.Thread(target=self.arm_auto, daemon=True).start()     # the ring, if one is named
-        return self._token("admin", int(now))
+        # (in the second the password changed: after it, or this login would have ended with the old one's)
+        return self._token("admin", max(int(now), self._ended.get("admin", -1) + 1))
 
     def open_store(self, password, who, address="?"):
         """The secret store opened with the page's password by a controller (Kiwi: POST /api/store/open), with the
@@ -2468,8 +2494,7 @@ class Control:
         SESSION_HOURS: the security scan of 20 Dec 2026). Every login ends with the process, so this needs no file."""
         who = "account:" + name
         self._ended[who] = int(self.clock())
-        for j in [j for j in self._joins.values() if j.get("by") == who]:       # nor may an invite it made let anyone in
-            self.withdraw_invite(j["id"], "control")
+        self.withdraw_invites_of(who, name)         # nor may an invite it made let anyone in
         if self._live.pop(who, None) is not None:
             self.audit("control", "ended the logins of %s%s" % (who, ": " + why if why else ""))
 
@@ -2586,7 +2611,8 @@ class Control:
         for name, w in self._watch_load().items():
             if isinstance(w, dict) and pysecrets.compare_digest(str(w.get("sum") or ""), want):
                 k = keys.get(name)
-                if k is not None and pysecrets.compare_digest(hashlib.sha256(str(k).encode()).hexdigest(), str(w.get("key") or "")):
+                if k is not None and name not in self.barred()[0] and \
+                        pysecrets.compare_digest(hashlib.sha256(str(k).encode()).hexdigest(), str(w.get("key") or "")):
                     return name
                 return None
         return None
@@ -2678,8 +2704,10 @@ class Control:
         code = "%s.%s" % (raw, fp)
         now = self.clock()
         self._joins = {h: j for h, j in self._joins.items() if j["expires"] >= now}
-        self._joins[hashlib.sha256(code.encode()).hexdigest()] = {"id": pysecrets.token_hex(6), "expires": now + 900,
-                                                                  "made": now, "by": user, "meta": dict(meta or {})}
+        self._joins[hashlib.sha256(code.encode()).hexdigest()] = {
+            "id": pysecrets.token_hex(6), "expires": now + 900, "made": now, "by": user, "meta": dict(meta or {}),
+            # whose it is, also when it was made at a shared controller (withdraw_invites_of)
+            "person": user[8:] if str(user).startswith("account:") else self.person_of(user)}
         self.audit(user, "made a controller invite" + (" for %s" % meta["as"] if (meta or {}).get("as") else ""))
         return "%s/#join=%s" % (base_url.rstrip("/"), code)
 
@@ -2709,6 +2737,21 @@ class Control:
             self._phone_code_put(place, until=self.clock())
         self.audit(user, "withdrew the controller invite%s" % (" for %s" % j["meta"]["as"] if (j.get("meta") or {}).get("as") else ""))
         return {"id": j["id"], "for": (j.get("meta") or {}).get("as") or ""}
+
+    def withdraw_invites_of(self, who, person=""):
+        """The invites this user or controller made that are still out, and the ones `person` made wherever: void."""
+        for j in [j for j in self._joins.values() if j.get("by") == who or (person and j.get("person") == person)]:
+            self.withdraw_invite(j["id"], "control")
+
+    def barred(self):
+        """(controllers, accounts) of the people who are being offboarded (offboard.py): refused from the moment it began.
+        A controller's key leaves the store only after the job that runs, and the accounts may not answer: neither may
+        keep them in meanwhile. Kept in memory (every request of a controller asks); offboard.py sets it with each write."""
+        if getattr(self, "_barred", None) is None:          # (getattr: a Control made without its files, as some tests do)
+            with getattr(self, "offboard_lock", None) or threading.RLock():
+                if getattr(self, "_barred", None) is None:
+                    self._barred = self.offboarding().barred()
+        return self._barred
 
     JOIN_BACKOFF = 900      # the longest a source of wrong codes waits before its next try is looked at
 
@@ -2750,27 +2793,53 @@ class Control:
         return got if isinstance(got, dict) else {}
 
     def person_of(self, controller):
-        """The account behind what a controller does now, or ""."""
+        """The account behind what a controller does now, or "". Never for the page's own users (the network password's
+        login is "admin": a controller of that name would lend it its person)."""
+        said = DONE_FOR.get()
+        if said and said[0] == controller:
+            return said[1]
+        if controller in OWN_USERS or str(controller).startswith("account:"):
+            return ""
         person = self.controller_persons().get(controller) or ""
         return SAID_PERSON.get() if person == self.SHARED else "" if person == self.NOBODY else person
+
+    @contextlib.contextmanager
+    def done_for(self, user, person):
+        """What `user` does in this block is done for `person` ("": nobody), in the audit log and in the jobs it starts."""
+        token = DONE_FOR.set((user, person or ""))
+        try:
+            yield
+        finally:
+            DONE_FOR.reset(token)
+
+    def offboarding(self):
+        """A person who managed the network leaves (offboard.py)."""
+        from . import offboard
+        return offboard.Offboarding(self)
 
     def set_person(self, controller, person, user="admin"):
         """Whose a controller is, from now on: what the audit log has of it before stays as it was."""
         person = str(person or "").strip().lower()
-        if controller not in dict(self.controllers()) or controller in ("control", "recovery"):
+        if controller not in dict(self.controllers()) or controller in OWN_USERS:
             raise util.NamedError("no-such-controller", "no such controller: %s" % controller)
         if person not in ("", self.SHARED, self.NOBODY) and not PERSON.fullmatch(person):
             raise KiwiError("a person is an account's name")
+        who = self.person_of(user)          # (before the write: whose the asking controller is now)
         with self.lock:
             persons = self.controller_persons()
             if persons.get(controller, "") == person:
                 return
+            # nobody says whose their own controller is: one that made itself somebody else's was no longer its
+            # person's when that person was offboarded, and the audit log named the other one (22 Dec 2026)
+            mine = persons.get(controller) or ""
+            if user == controller or (mine not in ("", self.SHARED, self.NOBODY) and mine in (who, str(user)[8:] if str(user).startswith("account:") else "")):
+                raise KiwiError("This is your own controller: another admin sets whose it is.")
             persons.pop(controller, None)
             if person:
                 persons[controller] = person
             util.write_text(self._persons_file(), json.dumps(persons, sort_keys=True) + "\n", 0o600)
         self.audit(user, "%s: %s" % (controller, {"": "person not set", self.SHARED: "shared, by the account logged in",
-                                                  self.NOBODY: "nobody's"}.get(person, "%s's" % person)))
+                                                  self.NOBODY: "nobody's"}.get(person, "%s's" % person)), person=who)
 
     def join(self, code, name, key, address="?", client=""):
         """A computer joins with an invite. The invite is the owner's yes: it was made on the
@@ -2819,7 +2888,7 @@ class Control:
             return self._join_wait({"invite": invite.get("id"), "expires": invite["expires"], "meta": meta}, h, name, key,
                                    address, client)
         base, n = name, 2
-        while name in taken:
+        while name in taken or name in OWN_USERS:      # (admin: the page's login in the audit log; it gets a number too)
             name, n = "%s-%d" % (base, n), n + 1
         self._joins.pop(hit, None)              # used
         self._join_tries.pop(address, None)
@@ -2840,7 +2909,7 @@ class Control:
         meta}, or the waiting request whose code this is again (`same`: all of those)."""
         if key in dict(self.controllers()).values() or any(w["key"] == key for w in self._waiting.values()):
             return None
-        taken = set(dict(self.controllers())) | set(self._waiting)
+        taken = set(dict(self.controllers())) | set(self._waiting) | set(OWN_USERS)
         base, n = name, 2
         while name in taken:
             name, n = "%s-%d" % (base, n), n + 1
@@ -2947,7 +3016,7 @@ class Control:
         """A token only that controller can read: encrypted to its key. None when there is no
         such controller."""
         key = dict(self.controllers()).get(name)
-        if not key:
+        if not key or name in self.barred()[0]:
             return None
         return storemod.encrypt_to(key, self._controller_token(name).encode())
 
@@ -2963,7 +3032,7 @@ class Control:
         try:
             body = base64.urlsafe_b64decode((token or "") + "=" * (-len(token or "") % 4)).decode().rsplit("|", 1)[0]
             name, expires, _nonce = body.split("|")
-            good = int(expires) >= self.clock() and name in dict(self.controllers())
+            good = int(expires) >= self.clock() and name in dict(self.controllers()) and name not in self.barred()[0]
         except ValueError:                  # (no token of ours; binascii.Error and UnicodeDecodeError are ValueErrors)
             return None
         return name if good and hmac.compare_digest(self._controller_token(name, body), token) else None
@@ -3083,7 +3152,7 @@ class Control:
         not here, a time to come or of more than 30 days ago, another `how`."""
         now = now if now is not None else time.time()
         machines = {h.get("name") for h in (self.fleet_info() or {}).get("hosts") or []}
-        have = {(e.get("user"), tuple(e.get("hosts") or []), e.get("what"), e.get("when")) for e in self.audit_tail(2000) if e.get("when")}
+        have = {(e.get("user"), tuple(e.get("hosts") or []), e.get("what"), e.get("when")) for e in self.audit_tail(2000, ssh=False) if e.get("when")}
         taken = ignored = 0
         for x in items[:self.UNLOCKS_MOST]:
             x = x if isinstance(x, dict) else {}
@@ -3172,20 +3241,44 @@ class Control:
         except (subprocess.TimeoutExpired, ValueError, IndexError, KeyError):
             return None
 
-    def audit_tail(self, n=50):
+    def audit_tail(self, n=50, ssh=True):
+        """The audit log's newest `n` lines, the newest first. `ssh`: what the machines told of who logged in there
+        (timeline.SSH_SAID), up to sshlogins.MOST_AN_HOUR lines an hour from each. True: lines as any other. "beside",
+        for a list people read: they are not counted, and those between the `n` lines come along (timeline.merge folds
+        them), so they push nothing else out: the newest of each machine up to a quarter of `n` or one hour's worth,
+        of all machines four times that. One line says where a machine's older ones are left out. False, for a look for
+        something else: without them."""
+        from . import sshlogins, timeline
+        share = max(n // 4, sshlogins.MOST_AN_HOUR)
+        beside, short = {}, set()           # {machine: how many of its SSH lines are in}, the machines with some left out
         path = os.path.join(self.dir, "audit.jsonl")
         if not os.path.isfile(path):
             return []
-        out = []
+        out, counted = [], 0
         with open(path, errors="replace") as fh:
-            for x in fh.readlines()[-n:]:
-                try:            # a line cut off by a power cut is left out, not the whole history
-                    d = json.loads(x)
-                except ValueError:
-                    continue
-                if isinstance(d, dict):
+            lines = fh.readlines()
+        for x in reversed(lines[-n:] if ssh is True else lines):
+            try:            # a line cut off by a power cut is left out, not the whole history
+                d = json.loads(x)
+            except ValueError:
+                continue
+            if not isinstance(d, dict):
+                continue
+            if ssh is not True and d.get("what") in timeline.SSH_SAID:
+                m = str((d.get("hosts") or [""])[0])
+                if ssh and beside.get(m, 0) < share and sum(beside.values()) < 4 * share:
+                    beside[m] = beside.get(m, 0) + 1
                     out.append(d)
-        return out[::-1]
+                elif ssh and m not in short:
+                    short.add(m)
+                    out.append(dict({k: d[k] for k in ("time", "when", "hosts") if k in d}, user="control",
+                                    what="ssh logins left out", part="older ones are only in the audit log's file"))
+                continue
+            if counted >= n:
+                break
+            counted += 1
+            out.append(d)
+        return out
 
     # ---- jobs -----------------------------------------------------------------------
     def argv(self, action, hosts=(), at="", module="", only=False, why="", job=""):
@@ -3315,6 +3408,12 @@ class Control:
             return list(self.kiwi) + ["rotate", self.fleet_path, "wireguard", module] + (["--" + at] if at else []) + auto
         if action in ("rotate", "rotate-seed"):
             argv = list(self.kiwi) + ["rotate", self.fleet_path, "ssh" if action == "rotate" else "seed"]
+            if action == "rotate-seed" and at == "again":       # (the secrets that kept their value, tried again: no new seed)
+                return argv + ["--again"]
+            if action == "rotate-seed":     # (pressed twice, or Skip as it ends: no second new seed after this one)
+                from . import config, rotate as rotatemod
+                asked = rotatemod.seed_asked(config.Fleet.load(self.fleet_path))
+                argv += ["--asked", asked] if asked else []
             for h in hosts:                 # left out: gone for good, or about to be installed anew
                 argv += ["--waive", h]
             return argv
@@ -3433,10 +3532,12 @@ class Control:
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
             return list(self.kiwi) + ["mtu", self.fleet_path, hosts[0], "--write"]
-        if action == "rotate-luks":
+        if action == "rotate-luks":         # at: the machines (a,b) whose waiting new one is from before (luks.renew, anew)
             if not hosts:
                 raise KiwiError("which machine?")
-            return list(self.kiwi) + ["rotate", self.fleet_path, "luks"] + list(hosts)
+            if at and not all(HOST.match(n) for n in at.split(",")):
+                raise KiwiError("rotate-luks: at is the machines whose waiting new LUKS password is replaced, a,b")
+            return list(self.kiwi) + ["rotate", self.fleet_path, "luks"] + list(hosts) + (["--anew", at] if at else [])
         if action == "nbde-tang":
             return list(self.kiwi) + ["unlock", self.fleet_path, "--tang"]
         if action in ("nbde-off", "nbde-on"):
@@ -4635,7 +4736,7 @@ class Control:
 
     # ---- the fleet's SSH CA: keys let in for a while (kiwi-server sshca) --------------------
     def sshca(self):
-        """Is there a CA, and its fingerprint (what `sshca` shows)."""
+        """The network's SSH CA, as `sshca` shows it: {made, fingerprint}. `made` is false while the store is closed."""
         pub = os.path.join(self.fleet_dir, "secrets", "ssh_ca.pub")
         if self.locked() or not os.path.isfile(pub):
             return {"made": False, "fingerprint": ""}
@@ -4651,11 +4752,6 @@ class Control:
         if r.returncode:
             raise util.failed(r.stderr, "not done")
         return (r.stdout + r.stderr).strip()
-
-    def sshca_init(self, user="admin"):
-        self.sshca_do("init", user=user)
-        self.save_fleet()
-        self.audit(user, "SSH CA created")
 
     def sshca_sign(self, pubkey, days=30, user="admin"):
         """A certificate (text) that lets this public key in on every machine for `days` days, as the
@@ -5037,7 +5133,7 @@ class Control:
         """{account name: "17 Dec 14:02"}: each admin's last login by account, from the audit log."""
         from . import timeline
         out = {}
-        for e in self.audit_tail(lines)[::-1]:
+        for e in self.audit_tail(lines, ssh=False)[::-1]:
             who = str(e.get("user") or "")
             if e.get("what") == "login" and who.startswith("account:"):
                 out[who[8:]] = timeline.said_at(e.get("time"), "%d %b %H:%M")
@@ -5072,6 +5168,9 @@ class Control:
         """A session for an admin who signed in with their account (its group checked by the accounts): the audit log
         names them, account:<name>. Only while the store is open."""
         if self.locked() or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", person or ""):
+            return None
+        if person in self.barred()[1]:          # being offboarded: not while the accounts have not disabled it either
+            self.audit("account:" + person, "login refused: being offboarded", address=address)
             return None
         who = "account:" + person
         if self._ended.get(who) == int(self.clock()):       # (put back within the second its logins ended)
@@ -5348,6 +5447,16 @@ class Control:
         if block is None or not clientagent.disk_by_network(block):
             return None
         return clientagent.disk_password_now(fleet, name, self._desk_facts(name))
+
+    def desks_behind(self, names):
+        """The desktops among `names` whose disk has not taken the LUKS password the network wants on it: a new one waits
+        for its agent, which gives it to the disk with its next report and says which one the disk takes
+        (clientagent.disk_renew). Not the ones whose person keeps it. One that never reported is behind."""
+        from . import clientagent, config
+        fleet = config.Fleet.load(self.fleet_path)
+        desks = clientagent.names(fleet)
+        return [n for n in names if n in desks and clientagent.disk_by_network(desks[n])
+                and self._desk_facts(n).get("disk") != clientagent.disk_sum(clientagent.disk_password(fleet, n))]
 
     def _desk_facts(self, name):
         """The facts of a desktop's last report ({} without one)."""
@@ -5671,7 +5780,7 @@ class Control:
         change brings a mistake, the file stays as it was and KiwiError says the first one.
         What was wrong before is not held against the change, or two machines with a mistake
         each could never be put right. Returns the paths that changed."""
-        from . import form
+        from . import config, form
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         with self.lock:
@@ -5689,8 +5798,17 @@ class Control:
             text = doc.dump()
             # the fleet file and the pins go together, or neither: a refused save forgot a kept password before
             # (the outside review of 20 Dec 2026, C3), and a password that did not reach the secret store stayed in the file
+            # (only this change's own pins go back: a rotation, a desktop's report or an enrolment write others meanwhile)
             pins_path = os.path.join(self.fleet_dir, "secrets", "pins.json")
-            pins_before = util.read_text(pins_path) if os.path.isfile(pins_path) else None
+            took, put, had = {}, {}, {}         # pins it took out; the ones `secrets keep` puts in, and what they were
+
+            def undo(pins):
+                for k, v in put.items():
+                    if str(pins.get(k)) == str(v):
+                        del pins[k]
+                        pins.update({k: had[k]} if k in had else {})
+                for k, v in took.items():
+                    pins.setdefault(k, v)
             secret = any("password" in k or "secret" in k or "token" in k or k.endswith("_key") for k in keys)
             done = False
             try:
@@ -5709,12 +5827,12 @@ class Control:
                         raise refused
                     util.write_text(path, text, 0o600)
                 if forget:
-                    for k in forget:
-                        kept["pins"].pop(k, None)
-                    util.write_text(pins_path, json.dumps(kept["pins"], indent=1, sort_keys=True) + "\n", 0o600)
+                    config.change_pins(pins_path, lambda pins: took.update({k: pins.pop(k) for k in forget if k in pins}))
                 if secret:
                     # a password typed into the form goes into the secret store, not the fleet file, which
                     # computers that join keep on their disks (`secrets keep`; the same value)
+                    put.update({self._pin_key(host, p, kept): v for p, v in changes.items() if v is not None and self._pin_key(host, p, kept)})
+                    config.change_pins(pins_path, lambda pins: had.update({k: pins[k] for k in put if k in pins}))
                     r = subprocess.run(list(self.kiwi) + ["secrets", "keep", self.fleet_path, "--quiet"], capture_output=True,
                                        text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=120)
                     if r.returncode != 0:
@@ -5724,10 +5842,8 @@ class Control:
             finally:
                 if not done:        # whatever went wrong: both files as they were
                     util.write_text(path, before, 0o600)
-                    if pins_before is not None:
-                        util.write_text(pins_path, pins_before, 0o600)
-                    elif os.path.isfile(pins_path):
-                        os.remove(pins_path)
+                    if took or put:
+                        config.change_pins(pins_path, undo)
             self.save_fleet()
         # which settings, never what they are now: a value may be a secret
         self.audit(user, "settings changed", hosts=[host] if host else [], keys=keys)
@@ -7657,6 +7773,13 @@ class Control:
         last = self._reported_at.get(name, 0)
         from . import pieces
         engine = pieces.said(body)
+        if b"kiwi-login " in body:
+            # before a report is left out as too soon: that one is answered as taken too, and the agent goes on in its
+            # journal after the logins it told. What quick reports write is bounded by sshlogins.MOST_AN_HOUR
+            try:
+                self.ssh_logins(name, body)
+            except (KiwiError, OSError, ValueError) as e:
+                util.warn("control: the SSH logins %s told: %s" % (name, e))
         # it reports every minute; more often is nothing to keep, unless it says other pieces than before:
         # a machine that just applied some says so at once (docs/design/engine.md)
         if self.clock() - last < 10 and engine == self._engine_said.get(name):
@@ -7770,6 +7893,96 @@ class Control:
             self._gen += 1
             self.fleet_info(fresh=True)
         return sorted(changed)
+
+    # ---- SSH logins by person (sshlogins.py; backlog 184, step 3) ---------------------------------------------------
+    def _ssh_keys(self):
+        """{fingerprint: its name} of the SSH keys the machines let in (admin.ssh_keys): "" for the network's own (and
+        the one before, while a rotation runs), else what its line calls it. Kept while the fleet's files stay."""
+        from . import config, rotate, sshlogins
+
+        def read():
+            fleet = config.Fleet.load(self.fleet_path)
+            keys = {}
+            for k in rotate.fleet_keys(fleet):
+                for pub in (k + ".pub", k + rotate.OLD + ".pub"):
+                    with contextlib.suppress(OSError):
+                        keys[sshlogins.fingerprint(util.read_text(fleet.resolve_path(pub)))] = ""
+            for k in rotate.other_keys(fleet):
+                with contextlib.suppress(OSError):
+                    line = k if config.is_ssh_key(k) else util.read_text(fleet.resolve_path(k))
+                    keys[sshlogins.fingerprint(line)] = " ".join(line.split()[2:])[:60] or os.path.basename(k)[:60]
+            keys.pop("", None)
+            return keys
+        return self._read_once("ssh-keys", read)
+
+    def ssh_logins(self, name, body):
+        """The SSH logins and the sudo runs a machine's report tells (sshlogins.py), into the audit log with who it was:
+        `ssh login` and `ssh sudo`, the machine in `hosts`, the program in `part`. Not the control node's own, not the
+        accounts of an app (another user than the machine's admin and root). The same one once in an hour, by when the
+        logins were (the machine's clock): one that could not report for days brings them all at once. A machine is the
+        only witness of its logins: its reports write sshlogins.MOST_AN_HOUR entries an hour, then one that says more
+        came. How many entries were written."""
+        from . import sshlogins
+        found = sshlogins.parse(body)
+        if not found:
+            return 0
+        hosts = {h.get("name"): h for h in (self.fleet_info() or {}).get("hosts") or []}
+        admin = str((hosts.get(name) or {}).get("admin_user") or "")
+        me = hosts.get(os.environ.get("KIWI_CONTROL_HOST") or "") or {}
+        if self._ssh_here is None:
+            self._ssh_here = sshlogins.local_addresses()
+        mine = {str(a) for a in [me.get("vpn_ip"), me.get("address")] + [p.get("address") for p in me.get("places") or []]
+                if a and a != "dhcp"} | self._ssh_here
+        try:
+            keys = self._ssh_keys()
+        except (KiwiError, OSError, ValueError):
+            keys = {}               # (the fleet file cannot be read just now: named by certificate and address alone)
+        controllers = {n for n, _k in self.controllers()} - {"control", "recovery"}
+        persons, devices = self.controller_persons(), {}
+        for d in self.device_rows():
+            for a in [d.get("address")] + [p.get("address") for p in d.get("places") or []]:
+                if a:
+                    devices[str(a)] = d["name"]
+        now, written = self.clock(), 0
+        # what this machine's reports wrote in the last hour: [(the login as the audit log has it, when it was, when written)]
+        wrote = [w for w in self._ssh_seen.get(name) or [] if now - w[2] < sshlogins.EVERY]
+        self._ssh_seen[name] = wrote
+        self._ssh_said = {k: t for k, t in self._ssh_said.items() if now - t < sshlogins.EVERY}
+
+        def left_out(what, why):        # once an hour for a machine
+            if (name, what) not in self._ssh_said:
+                self._ssh_said[(name, what)] = now
+                self.audit("control", "ssh logins left out", hosts=[name], part=why)
+        for x in found:
+            if x["kind"] == "lost":
+                left_out("lost", sshlogins.LOST)
+                continue
+            if (admin and x["user"] not in (admin, "root")) or sshlogins.own(x, mine, keys):
+                continue
+            user, person, how = sshlogins.who(x, controllers, persons, devices, keys, self.SHARED, self.NOBODY, OWN_USERS)
+            same = (x["kind"], x["program"], x["user"], user, person, x["address"], how, x["key"])
+            real = now - 30 * 86400 <= x["at"] <= now + 300     # (when it happened, by the machine's clock, if that can be)
+            at = x["at"] if real else now
+            if any(w[0] == same and abs(at - w[1]) < sshlogins.EVERY for w in wrote):
+                continue
+            if len(wrote) >= sshlogins.MOST_AN_HOUR:
+                left_out("more", "more than %d in an hour: the rest is in its journal" % sshlogins.MOST_AN_HOUR)
+                break
+            wrote.append((same, at, now))
+            more = {"hosts": [name], "address": x["address"], "person": person, "how": how, "as": x["user"]}
+            if real:
+                more["when"] = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(x["at"]))
+            if x["key"]:
+                more["key"] = x["key"]
+            if x["id"]:
+                more["id"] = x["id"]
+            if x["kind"] == "sudo":
+                more["part"] = x["program"]
+            elif x["user"] == "root":
+                more["part"] = "as root"
+            self.audit(user, "ssh sudo" if x["kind"] == "sudo" else "ssh login", **more)
+            written += 1
+        return written
 
     def _host_key_seen(self, name, body):
         """A report whose SSH host key is not the one its pieces' host certificate is for (a machine installed anew,
@@ -8317,7 +8530,7 @@ class Control:
         """[{key, text, at}], newest first: the last day's, 20 at most. Not what `who` did (the phone that asks knows)."""
         from . import timeline
         now = now if now is not None else time.time()
-        seen = [(timeline._ts(e.get("when") or e.get("time")), e) for e in reversed(self.audit_tail(1000))]
+        seen = [(timeline._ts(e.get("when") or e.get("time")), e) for e in reversed(self.audit_tail(1000, ssh=False))]
         seen = [(t, e) for t, e in seen if t and now - self.ODD_HOURS * 3600 <= t <= now + 300]
         out, wrong, restarts = [], [], []
         for t, e in seen:
@@ -8543,6 +8756,18 @@ class Control:
         if got is not None:
             self._seen = dict(getattr(self, "_seen", {}), **{name: (self.clock(), got)})
         return got
+
+    def device_cut(self, name):
+        """A device off every master's VPN server now (`kiwi-server device cut`): {master: done}, None when the masters
+        could not be asked. No file of the network changes, so no job is waited for: remove_device follows."""
+        if self.locked() or not HOST.match(name or "") or name not in self.devices():
+            return None
+        try:
+            r = subprocess.run(list(self.kiwi) + ["device", "cut", self.fleet_path, name, "--porcelain"], capture_output=True,
+                               text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=90)
+            return json.loads(r.stdout.strip().splitlines()[-1])["masters"] if r.stdout.strip() else None
+        except (subprocess.TimeoutExpired, ValueError, IndexError, KeyError, TypeError):
+            return None
 
     def device_info(self, name):
         """{name, config, split, sum} of a device, or None: what the Kiwi app carries as the phone's VPN and
@@ -9038,6 +9263,13 @@ class Control:
                     self.admins_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: who may still manage the network: %s" % e)
+                # who is being offboarded: their VPN devices off again, the next rotation (behind charge.holds() above: only
+                # the machine that is the control node now goes on with it)
+                try:
+                    self.offboarding().cut()                # (a VPN server that loaded its file anew has the key back)
+                    self.offboarding().tick(wait=False)     # (busy with a removal: its next look)
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: the offboarding under way: %s" % e)
                 try:                            # first-run's admin account, once the Accounts app is set up
                     self.first_admin_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

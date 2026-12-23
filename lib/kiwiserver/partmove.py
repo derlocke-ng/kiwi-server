@@ -278,18 +278,10 @@ def _pins(fleet):
         return {}
 
 
-def _write_pins(fleet, pins):
-    path = fleet.resolve_path(PINS)
-    # (util makes the folder, and refuses one of a closed store: no plain secrets/ on the disk)
-    util.write_text(path, json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)
-
-
 def pin_secrets(fleet, part, src, dst, keys):
     """The part's generated secrets as `src` has them, pinned under `dst`'s name. Returns how many."""
-    pins = _pins(fleet)
-    for key in keys:
-        pins["%s/%s/%s" % (dst.hostname, part, key)] = fleet.derive_secret(src.hostname, part, key)
-    _write_pins(fleet, pins)
+    fleet.change_pins(lambda pins: pins.update({"%s/%s/%s" % (dst.hostname, part, key): fleet.derive_secret(src.hostname, part, key)
+                                                for key in keys}))
     return len(keys)
 
 
@@ -319,14 +311,12 @@ def kept_words(kept):
 
 def carry_kept(fleet, part, src, dst, kept):
     """What kept_of found for the part on `src`, under `dst`'s name now. Returns how many."""
-    pins, n = _pins(fleet), 0
-    for key in kept:
-        value = pins.get("%s/%s/%s" % (src.hostname, part, key)) if key != SIGN_IN else None
-        if value not in (None, ""):
-            pins["%s/%s/%s" % (dst.hostname, part, key)] = value
-            n += 1
+    pins = _pins(fleet)
+    found = {"%s/%s/%s" % (dst.hostname, part, key): pins.get("%s/%s/%s" % (src.hostname, part, key)) for key in kept if key != SIGN_IN}
+    found = {k: v for k, v in found.items() if v not in (None, "")}
+    n = len(found)
     if n:
-        _write_pins(fleet, pins)
+        fleet.change_pins(lambda pins: pins.update(found))
     was = fleet.resolve_path(ACCOUNTS % (src.name, part))
     if SIGN_IN in kept and os.path.isfile(was):
         util.write_text(fleet.resolve_path(ACCOUNTS % (dst.name, part)), util.read_text(was), 0o600)

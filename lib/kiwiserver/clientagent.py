@@ -2630,8 +2630,9 @@ def _disk_text(derived):
 
 def disk_aside(pins, keys):
     """Kept LUKS passwords (disk_kept) that no disk should need any more: under removed/ with the date, as they are typed."""
+    from . import config
     for k in keys:
-        pins["removed/%s/%s" % (time.strftime("%Y-%m-%d"), k)] = _disk_text(pins.pop(k))
+        config.pin_aside(pins, k, _disk_text(pins.pop(k)))
 
 
 def disk_kept(fleet, name):
@@ -2693,6 +2694,17 @@ def disk_renew(fleet, name):
     """New LUKS password: the next one (disk_step + 1); its agent gives its disk that one, with the one it has."""
     kept, step = disk_kept(fleet, name), str(disk_step(fleet, name) + 1)
     fleet.change_pins(lambda pins: pins.update({k: v for k, v in kept.items() if k not in pins}, **{".luks/desktop/%s" % name: step}))
+
+
+HAD_DISK = ".had-disk/desktop/%s"        # in secrets/pins.json: its disk takes a LUKS password of the network's (note_disk)
+
+
+def note_disk(fleet, name):
+    """This desktop's disk takes a LUKS password of the network's: with its install media, or its report said so. The note stays
+    when its person keeps the password later: the one from before is not taken off the disk (rotate.left_behind)."""
+    pin = HAD_DISK % name
+    if pin not in fleet.pins():
+        fleet.change_pins(lambda pins: pins.update({pin: "1"}))
 
 
 def disk_by_network(block):

@@ -3144,9 +3144,10 @@ def _offboard_state(name, rec):
                 sub = "Still the old value: %s" % facts.listed(s["pins"], TEXT_LIMITS["sub"] - 21)
             elif rest and waits:
                 sub = "No report: %s" % facts.listed(waits, TEXT_LIMITS["sub"] - 11)
-        if s["state"] == "begun" and kindof == "luks":      # its job is over; a desktop's disk takes it with its next report
+        if s["state"] == "begun" and (kindof == "luks" or waits):   # its job is over; what has to follow says so in its next report
             sub = "Waits for a report of: %s" % facts.listed(waits, TEXT_LIMITS["sub"] - 23)
-            rest = "" if sub.endswith(": " + ", ".join(waits)) else info_of("Desktops that wait: %s" % ", ".join(waits))
+            rest = "" if sub.endswith(": " + ", ".join(waits)) else info_of("%s that wait: %s" % ("Desktops" if kindof == "luks" else "Machines",
+                                                                                             ", ".join(waits)))
         elif s["state"] == "begun":         # its job is over, the rotation is not: Rotate keys says who it waits for
             sub = "A rotation from before ends first, then a new one" if s.get("older") else "Done once every machine has the new one"
             buttons.append(button("Rotate keys", "lost", "flat"))
@@ -3156,7 +3157,7 @@ def _offboard_state(name, rec):
             buttons.append(button("Rotate", "offboard-retry:" + tag))
         if s.get("job") and s["state"] in ("running", "failed"):
             buttons.append(button("Job", "offboard-job:" + s["job"], "flat"))
-        if s["state"] in ("failed", "waiting", "begun") and kindof != "account" and (s.get("with") not in going or s.get("pins")):
+        if s["state"] in ("failed", "waiting", "begun") and kindof != "account" and (s.get("with") not in going or s.get("pins") or waits):
             menu.append({"label": "Skip", "line": "It stays as it is", "do": "offboard-skip:" + tag})
         return row(s["title"], sub, pills=[(said, kind)], buttons=buttons, menu=menu, info=rest)
 
@@ -3583,6 +3584,8 @@ def rotate_job(rest):
     what, arg = bits[0], bits[1:]
     if what in ("ssh", "seed"):
         action = "rotate" if what == "ssh" else "rotate-seed"
+        if what == "seed" and arg == ["again"]:     # those that kept their value: no new seed
+            return {"fields": {"action": action, "at": "again"}, "argv": ["seed", "--again"], "busy": "Rotating what is left…"}
         if arg[:1] == ["skip"] and len(arg) == 2:
             return {"fields": {"action": action, "host": arg[1]}, "argv": [what, "--waive", arg[1]],
                     "busy": "Skipping %s…" % arg[1]}
@@ -3672,7 +3675,13 @@ def rotate_keys(net, rot):
                                         "updated. Some apps restart for a moment.", "Rotate"],
         "It takes the new secrets at its next update.")]
         + ([row("Desktops", "Keys from before: %s" % facts.listed(rot["seed_desktops"], 36),
-                info="Each takes the new ones while it is on.")] if rot.get("seed_desktops") else []),
+                info="Each takes the new ones while it is on.")] if rot.get("seed_desktops") else [])
+        + ([row("Old secrets", facts.listed(rot["seed_left"], TEXT_LIMITS["sub"]), buttons=[button("Retry", "rotate:seed:again")],
+                info="They kept their value when the service secrets were rotated: an app did not answer, or its machine was off.")]
+           if rot.get("seed_left") else [])
+        + ([row("Not reached", facts.listed(rot["seed_off"], TEXT_LIMITS["sub"]),
+                info="Passwords from before. An app: switch it on, then press Retry here. A desktop: its person changes the LUKS password.")]
+           if rot.get("seed_off") else []),
         info="Inter-app passwords, Pi-hole and wg-easy admin passwords. Some apps restart. App admin and DB passwords unchanged."))
     rings = rot.get("rings") or []
     if rings:

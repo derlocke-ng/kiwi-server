@@ -5870,7 +5870,7 @@ class TestSetup(Base):
         # the secrets its data was made with stay, under the new machine's name
         keys = p["pins"] or ["some_key"]             # (the pastebin has none of its own: any key shows the pin)
         was = {k: fleet.derive_secret("quince.home", "paste", k) for k in keys}
-        self.assertEqual(partmove.pin_secrets(fleet, "paste", fleet.hosts["quince"], fleet.hosts["fig"], keys), len(keys))
+        self.assertEqual(partmove.pin_secrets(fleet, "paste", fleet.hosts["quince"], fleet.hosts["fig"], keys)[0], len(keys))
         again = config.Fleet.load(dest)
         self.assertEqual({k: again.derive_secret("fig.home", "paste", k) for k in keys}, was)
         self.assertEqual(os.stat(again.resolve_path("secrets/pins.json")).st_mode & 0o777, 0o600)
@@ -17152,14 +17152,17 @@ class TestControl(StoreBase):
         self.assertIsNone(c.login(self.PW, "1.1.1.1"))           # the old one opens nothing
         self.assertTrue(c.login("another long password", "1.1.1.2"))
         self.assertFalse(c.locked())
-        self.assertEqual(c.rotation(), {"pending": [], "last": None, "seed_pending": [], "seed_last": None, "seed_desktops": [], "rings": [],
-                                        "ca": None, "wireguard": []})
+        self.assertEqual(c.rotation(), {"pending": [], "last": None, "seed_pending": [], "seed_last": None, "seed_desktops": [],
+                                        "seed_left": [], "seed_off": [], "rings": [], "ca": None, "wireguard": []})
         write(os.path.join(self.tmp, "secrets", "rotation.json"),
               json.dumps({"ssh": {"done": ["a"]}, "seed": {"done": []}, "last": {"seed": "2026-11-13T10:00:00"}}))
         with mock.patch.object(c, "fleet_info", lambda **_k: {"hosts": [{"name": "a"}, {"name": "b"}]}):
-            self.assertEqual(c.rotation(), {"pending": ["b"], "last": None, "seed_pending": ["a", "b"],
+            rot = c.rotation()
+            self.assertEqual(rot.pop("seed_left"), [])           # (while one is under way, seed_pending is the list)
+            self.assertEqual(rot.pop("seed_off"), [])
+            self.assertEqual(rot, {"pending": ["b"], "last": None, "seed_pending": ["a", "b"],
                                             "seed_last": "2026-11-13T10:00:00", "seed_desktops": [], "rings": [], "ca": None, "wireguard": []})
-        self.assertEqual(c.argv("rotate-seed", ["b"])[-5:], ["rotate", self.f.path, "seed", "--waive", "b"])
+        self.assertEqual(c.argv("rotate-seed", ["b"])[-7:], ["rotate", self.f.path, "seed", "--asked", config.Fleet.load(self.f.path).seed_id(), "--waive", "b"])
         self.assertEqual(c.argv("rotate", ["b"])[-5:], ["rotate", self.f.path, "ssh", "--waive", "b"])   # the page's Leave out
         self.assertEqual(c.argv("rotate-ring", [], module="house")[-4:], ["rotate", self.f.path, "ring", "house"])
         self.assertEqual(c.argv("rotate-ring", ["b"], module="house")[-2:], ["--waive", "b"])
@@ -18890,6 +18893,8 @@ class TestWeb(WebBase):
                 break
             time.sleep(0.05)
         self.assertIn("ran rotate %s seed" % self.f.path, self.ask("/api" + where + "/log")[1])
+        with mock.patch.object(self.c, "start", side_effect=lambda action, hosts=(), **k: "%s-%s" % (action, k["at"])):    # Retry
+            self.assertEqual(self.ask("/run", {"action": "rotate-seed", "at": "again", "csrf": tok})[1], "/jobs/rotate-seed-again")
 
     def test_a_browser_logs_in_unlocks_runs_and_locks(self):
         self.assertIn('"locked":true', self.ask("/healthz")[1].replace(" ", ""))
@@ -19843,7 +19848,7 @@ class TestWeb(WebBase):
                 mock.patch.object(self.c, "controllers", lambda: list(ways)), \
                 mock.patch.object(self.c, "remove", lambda name, user="admin": removed.append((name, user)) or ways.remove(
                     next(w for w in ways if w[0] == name))):
-            rot = {"pending": ["fig"], "last": 1765000000, "seed_pending": [], "seed_last": None, "seed_desktops": [],
+            rot = {"pending": ["fig"], "last": 1765000000, "seed_pending": [], "seed_last": None, "seed_desktops": [], "seed_left": ["fig immich"],
                    "rings": [{"name": "infra", "pending": ["fig"], "under_way": True, "last": None}]}
             with mock.patch.object(self.c, "rotation", lambda: rot):
                 status, got = ask("GET", "/api/controllers", "tok")
@@ -22406,7 +22411,101 @@ class TestRotate(Base):
                 mock.patch.object(cli, "main", fake_main), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             real_main(["rotate", f.path, "seed", "--why", "a test"])
-        self.assertEqual(order, ["pull", "push", "apply sh3", "apply sh4", "push"])
+        self.assertEqual(order[:2], ["pull", "push"])                          # known there before anything changes
+        self.assertEqual([x for x in order if x.startswith("apply")], ["apply sh3", "apply sh4"])
+        self.assertEqual((order[order.index("apply sh3") + 1], order[-1]), ("push", "push"))       # and after each step
+
+    def kept_immich(self):
+        """A new seed was made while Immich's database on sh3 did not answer."""
+        write(os.path.join(self.tmp, "secrets", "seed"), "S" * 32)
+        node = {"modules": ["vpn-client", "immich"], "vpn_ip": "10.8.0.25", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"sh3": {"role": "node", "node": node}}})
+        rolesmod.resolve_settings(self.roles["node"], f.hosts["sh3"], self.ms)
+
+        def run(*_a, **_k):
+            raise KiwiError("the container is not running")
+        self.rotate.seed(f, self.ms, lambda n: 0, say=lambda _x: None,
+                         before=lambda n: self.rotate.in_place(f, f.hosts[n], "core@sh3", self.roles, self.ms, lambda _t: None, run))
+        return config.Fleet.load(f.path)
+
+    def said_left(self, f):
+        """What each place says kept its value: Rotate keys on a controller, the command's list, the control node."""
+        fleet, _roles, ms = cli.load(types.SimpleNamespace(fleet=f.path))
+        unknown = self.rotate.resolve(fleet, self.roles, ms)
+        c = controlmod.Control(f.path, kiwi_cmd=["true"], run_dir=os.path.join(self.tmp, "ram"))
+        with mock.patch.object(c, "locked", lambda: False), mock.patch.object(c, "fleet_info", lambda **_k: {"hosts": []}):
+            return (self.rotate.overview(fleet, ms, unknown)["seed_left"],
+                    [state for what, state, how in self.rotate.plan(fleet, (), ms, unknown) if how == "rotate seed --again"], c.rotation()["seed_left"])
+
+    def test_what_kept_its_value_is_said_where_a_rotation_is(self):
+        """--again was cut off, or never run: nothing but its own last line had said so."""
+        f = self.kept_immich()
+        self.assertEqual(self.said_left(f), (["sh3 immich"], ["sh3 immich"], ["sh3 immich"]))
+        write(os.path.join(self.tmp, "secrets", "pins.json"), "{}")            # changed in its database, cut off before the apply
+        state = self.rotate.load(f)
+        state["seed_again"] = ["sh3"]
+        self.rotate._save(f, state)
+        self.assertEqual(self.said_left(f), (["sh3 (not applied)"], ["sh3 (not applied)"], ["sh3 (not applied)"]))
+        state["seed_again"] = []
+        self.rotate._save(f, state)
+        self.assertEqual(self.said_left(f), ([], [], []))
+
+    def again(self, f, push=None):
+        """What `rotate NETWORK seed --again` did, in its order, on a controller that shares the network."""
+        order, real_main = [], cli.main
+
+        def share(_p, action):
+            order.append("%s %s" % (action, self.rotate.behind(config.Fleet.load(f.path))) if action == "push" else action)
+            if push and action == "push":
+                push(order)
+            return True
+
+        def fake_main(argv):
+            if argv[0] == "apply":
+                order.append("apply " + argv[2])
+                return 0
+            return real_main(argv)
+        with mock.patch.object(cli, "share", share), mock.patch.object(cli, "main", fake_main), \
+                mock.patch.object(cli.remote, "reach", lambda h, *_a: "core@" + h.name), \
+                mock.patch.object(cli.remote, "run", lambda tgt, script, data=None, **_k: order.append("database") or b""), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                order.append("ended %s" % real_main(["rotate", f.path, "seed", "--again"]))
+            except (KiwiError, SystemExit) as e:
+                order.append("ended 1 %s" % e)
+        return order
+
+    def test_the_control_node_knows_before_a_secret_is_tried_again(self):
+        """On a controller the note went to the control node at the end only: cut off before, nobody knew."""
+        f = self.kept_immich()
+        order = self.again(f)
+        self.assertEqual(order[0], "pull")
+        self.assertIn("push ['sh3']", order[:order.index("database")])
+        self.assertIn("push ['sh3']", order[order.index("database"):order.index("apply sh3")])     # its new password too, before the apply
+        self.assertEqual(order[-2:], ["push []", "ended 0"])
+        self.assertEqual(self.said_left(f)[0], [])
+
+    def test_nothing_is_tried_again_when_the_control_node_does_not_answer(self):
+        f = self.kept_immich()
+
+        def down(_order):
+            raise KiwiError("the control node does not answer")
+        order = self.again(f, down)
+        self.assertNotIn("database", order)
+        self.assertNotIn("apply sh3", order)
+        self.assertTrue(order[-1].startswith("ended 1"), order)
+        self.assertEqual(self.said_left(f)[0], ["sh3 immich", "sh3 (not applied)"])
+
+    def test_one_that_goes_away_in_the_middle_ends_nothing(self):
+        """The database has the new password by then: the machine's files follow, and the end says what failed."""
+        f = self.kept_immich()
+
+        def later(order):
+            if "database" in order:
+                raise KiwiError("the control node does not answer")
+        order = self.again(f, later)
+        self.assertLess(order.index("database"), order.index("apply sh3"))
+        self.assertEqual(self.said_left(f)[0], [])
 
     def test_a_fleet_without_keys_of_its_own_says_so(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}}})

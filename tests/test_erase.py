@@ -424,7 +424,14 @@ class TestErase(unittest.TestCase):
         data = h(name="lychee", modules=["cloud", "backup"], module_settings={})
         self.assertEqual(erasemod.backups([data, server], {"lychee"}), {"days": 56, "text": "up to 8 weeks"})
         server.module_settings["backup-server"].update(keep_monthly=12, offsite_url="sftp://box.example.org:23/kiwi")
-        self.assertEqual(erasemod.backups([data, server], {"lychee"})["text"], "up to 12 months, the offsite copy too")
+        self.assertEqual(erasemod.backups([data, server], {"lychee"})["text"], "up to 12 months, the offsite copy 30 days longer")
+        server.module_settings["backup-server"].update(keep_yearly=2)       # the longest one counts, whatever its unit
+        self.assertEqual(erasemod.backups([data, server], {"lychee"})["days"], 732)
+        server.module_settings["backup-server"].update(keep_monthly=1, keep_yearly=0, keep_daily=90, offsite_url="")
+        self.assertEqual(erasemod.backups([data, server], {"lychee"})["text"], "up to 90 days")
+        server.module_settings["backup-server"].update(prune_every="off")   # nothing prunes it: no end, and it says so
+        self.assertEqual(erasemod.backups([data, server], {"lychee"}), {"days": None, "text": "without an end, pruning is off on quince"})
+        server.module_settings["backup-server"].update(prune_every="week")
         data.modules = ["cloud"]                                            # that machine is not backed up
         self.assertEqual(erasemod.backups([data, server], {"lychee"})["days"], 0)
 

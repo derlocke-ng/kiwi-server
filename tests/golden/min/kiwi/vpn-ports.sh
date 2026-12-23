@@ -7,11 +7,12 @@
 # has none yet opens SSH only (nothing with mesh_ssh off). Either way this ends with an error, and so does the apply.
 set -euo pipefail
 last=${KIWI_VPN_PORTS_LAST:-/var/lib/kiwi-mesh/vpn-ports.nft}
-# (in /run: at boot this runs before the disk can be written)
-rules=$(mktemp /run/kiwi-vpn-ports.XXXXXX); trap 'rm -f "$rules"' EXIT
+# nftables gets its rules through a pipe, never from a file: at boot no disk can be written yet, and under SELinux (Fedora,
+# CoreOS, uCore) nft, started by a unit, may not read a file in /run
+load() { printf '%s\n' "$1" | nft -f -; }
 # Before the forwarding of a container's published port, as the LAN groups' rules (kiwi_lan): both look at the port that was
 # asked
-cat > "$rules" <<'N'
+rules=$(cat <<'N'
 table inet kiwi_vpn_ports
 delete table inet kiwi_vpn_ports
 table inet kiwi_vpn_ports {
@@ -33,16 +34,17 @@ table inet kiwi_vpn_ports {
     }
 }
 N
-if nft -f "$rules"; then
-    if ! cmp -s "$rules" "$last"; then
-        { mkdir -p "${last%/*}" && cat "$rules" > "$last.new" && sync "$last.new" && mv -f "$last.new" "$last"; } \
+)
+if load "$rules"; then
+    if [ "$rules" != "$(cat "$last" 2>/dev/null)" ]; then
+        { mkdir -p "${last%/*}" && printf '%s\n' "$rules" > "$last.new" && sync "$last.new" && mv -f "$last.new" "$last"; } \
             || echo "the ports open on the VPN: they are in force, and could not be kept as the last good ones" >&2
     fi
     exit 0
 fi
 if nft list table inet kiwi_vpn_ports >/dev/null 2>&1; then
     echo "the ports open on the VPN: the new rules do not load, those before stay" >&2
-elif [ -s "$last" ] && nft -f "$last"; then
+elif [ -s "$last" ] && load "$(cat "$last")"; then
     echo "the ports open on the VPN: the new rules do not load, the last good ones are back" >&2
 elif nft -f - <<'N'
 table inet kiwi_vpn_ports {

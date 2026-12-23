@@ -11,7 +11,7 @@ StartLimitIntervalSec=0
 Type=oneshot
 RemainAfterExit=yes
 # (at boot the stack's folder may lie on a disk that opens later, over the network: the rules loaded last are the same ones)
-ExecStart=/bin/bash -c 'if [ -r /home/user/docker/kiwi/vpn-ports.sh ]; then exec /bin/bash /home/user/docker/kiwi/vpn-ports.sh; fi; exec nft -f /var/lib/kiwi-mesh/vpn-ports.nft'
+ExecStart=/bin/bash -c 'if [ -r /home/user/docker/kiwi/vpn-ports.sh ]; then exec /bin/bash /home/user/docker/kiwi/vpn-ports.sh; fi; set -o pipefail; cat /var/lib/kiwi-mesh/vpn-ports.nft | nft -f -'
 # (its rules stay when it stops: a stopped stack is on the VPN as well)
 
 [Install]

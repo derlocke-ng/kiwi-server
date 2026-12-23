@@ -116,6 +116,7 @@ their own.
 - **Erase everywhere…** removes those too, in Nextcloud, Immich, Paperless, Forgejo and XMPP. The page first asks each of them what it keeps of
   the person, and shows you the list before anything is deleted. Some entries are not ticked, for example documents that the law may make you
   keep. Services marked *by hand*, Vaultwarden for one, are not asked: delete the person there yourself.
+- **Erase deleted user…**, behind the ⋮ of the page, does the same for an account that is gone already: you type the name it had.
 - **Backups** keep the data until old backups are pruned. The page says how long that can take with your settings.
 
 The apps know people by the id of their account, which never changes. A new person with the name of a deleted account therefore starts

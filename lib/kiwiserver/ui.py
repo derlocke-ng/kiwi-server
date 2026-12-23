@@ -1769,7 +1769,23 @@ def recovery(rep, error="", now=None):
                 inner.append(row(h["label"], h.get("line") or "", info=info_of(h.get("info")), buttons=[button(label, do)], lines=0))
         cases.append(row(k["title"], expand=inner, mark=("case", k["id"])))
     parts.append(group("Scenarios", cases, desc="What happens automatically, and what you do"))
+    if rep.get("ways"):
+        parts.append(group("Ways in", [row(w["title"], w["line"], info=w.get("info") or "") for w in rep["ways"]],
+                           desc="Each key and password, and what it opens", key="ways"))
     return {"key": "recovery", "title": "Recovery plan", "sub": "", "parts": parts}
+
+
+def recovery_try(error="", good=False):
+    """The Recovery plan's Try…: the recovery key typed in once, and whether it is this network's. Nothing typed comes back."""
+    back = {"to": "/recovery", "label": "Recovery plan"}
+    if good:
+        parts = [{"kind": "status", "icon": "emblem-ok-symbolic", "title": "This is your recovery key", "desc": "Nothing was changed. Put it back in its place."}]
+    else:
+        parts = ([{"kind": "banner", "title": error, "level": "bad"}] if error else []) + [
+            {"kind": "form", "title": "", "do": "recovery-try-go", "key": "try", "submit": button("Try", "recovery-try-go", "suggested"),
+             "info": "It is only compared: nothing is opened or changed. After five wrong tries, wait ten minutes.",
+             "fields": [{"name": "recovery", "label": "Recovery key", "kind": "password", "required": True, "autocomplete": "off"}]}]
+    return {"key": "recovery-try", "title": "Try recovery key", "sub": "", "back": back, "parts": parts}
 
 
 # ---- Disk unlock: the place. Network unlock (NBDE: Network-bound disk encryption, Clevis and Tang) is the automatic

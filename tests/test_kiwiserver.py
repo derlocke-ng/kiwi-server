@@ -27885,7 +27885,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("Give it the backup app and a backup server before the first apply.", body)
         self.assertNotIn("and has no backup", body)
         self.assertIn("One key opens the secret store besides the recovery key", body)
-        self.assertIn('<span class="dot "></span>Recovery key unverified', body)     # grey: cannot tell
+        self.assertIn('<span class="dot "></span>The recovery key was never tried', body)     # grey: cannot tell
         node, master = self.node(), next(n for n, h in self.data()["hosts"].items() if h["role"] == "master")
         for link in ("/backups/network.tar", "/devices", "/controllers"):
             self.assertIn('href="%s"' % link, body)
@@ -28864,7 +28864,9 @@ class TestRecovery(Base):
         self.assertIs(checks["data:papaya"]["ok"], True)            # set to back up every night
         self.assertNotIn("data:sorbet", checks)                     # tor's state is made anew; the VPN state the fleet keeps
         self.assertIs(checks["keys"]["ok"], False)                  # no store, no recovery key
-        self.assertIsNone(checks["recovery-key"]["ok"])
+        self.assertNotIn("recovery-key", checks)
+        self.assertEqual([w["id"] for w in rep["ways"]], ["luks", "logins"])     # (no store yet: nothing that opens one)
+        self.assertIn("Not on record: ", rep["ways"][0]["info"])
         self.assertTrue(all(set(c) == {"id", "ok", "title", "line", "info", "text", "fix", "do"} for c in rep["checks"]))
         self.assertTrue(all(c["title"] and c["line"] for c in rep["checks"]))
 
@@ -29339,7 +29341,7 @@ class TestRecovery(Base):
         rc, out, err = self.run_cli("recovery", f.path, "--porcelain")
         self.assertEqual(rc, 0, err)
         data = json.loads(out)
-        self.assertEqual(sorted(data), ["cases", "checks", "fleet", "looked"])
+        self.assertEqual(sorted(data), ["cases", "checks", "fleet", "looked", "ways"])
         rc, out, err = self.run_cli("recovery", f.path)
         self.assertEqual(rc, 0, err)
         self.assertTrue(out.startswith("Readiness\n  gap  "))

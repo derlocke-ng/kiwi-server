@@ -1260,6 +1260,8 @@ class Renderer:
         if o.media != o.dir:
             retire_rendered(o.media, host.name)
         script, bundle = self.script(host)
+        from . import rotate as rotatemod
+        rotatemod.note_given(self.fleet, self.ms, [host])
         util.write_text(o.script, script, 0o600)
         produced = [o.script]
         if bundle is not None:
@@ -1877,17 +1879,12 @@ def cmd_remove(args):
     # its kept secrets (pins: values of its services' databases and accounts): set aside, not deleted.
     # A machine added later under the same name would otherwise take them over; the machine removed
     # may still run with them (it is not wiped here), so they stay in the store under removed/
-    pins_path = fleet.resolve_path("secrets/pins.json")
+    from . import rotate
     day = time.strftime("%Y-%m-%d")
-    if os.path.isfile(pins_path):
-        pins = json.loads(util.read_text(pins_path))
-        mine = [k for k in pins if k.startswith(h.hostname + "/")]
-        if mine:
-            for k in mine:
-                pins["removed/%s/%s" % (day, k)] = pins.pop(k)
-            util.write_text(pins_path, json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)
-            util.say("%d kept secret(s) of %s set aside in the secret store (secrets/pins.json, removed/%s/…): a machine added "
-                     "later under its name does not get them" % (len(mine), name, day))
+    mine = rotate.set_aside(fleet, ms, h)
+    if mine:
+        util.say("%d kept secret(s) of %s set aside in the secret store (secrets/pins.json, removed/%s/…): a machine added "
+                 "later under its name does not get them" % (mine, name, day))
     # and its disk's keys, the same way (until 2.328.1 they stayed, and a new machine of that name took them)
     moved = luks.set_aside(fleet, name, day)
     if moved:
@@ -3376,6 +3373,7 @@ def cmd_pieces(args):
     hosts = fleet.select(args.hosts)
     r = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet))
     zonemod.keep(fleet, roles, ms, args.out, r)
+    from . import rotate as rotatemod
     failed = []
     for h in hosts:
         try:
@@ -3388,6 +3386,7 @@ def cmd_pieces(args):
             if made is None:        # a bare machine: nothing to fetch
                 continue
             own = hashlib.sha256(json.dumps(h.overrides, sort_keys=True, default=str).encode()).hexdigest()
+            rotatemod.note_given(fleet, ms, [h])        # (before the machine has them)
             sums = piecesmod.keep(args.out, h.name, made, machineagent.key(fleet, h), VERSION, time.time(),
                                   own=own, window=piecesmod.window_of(h.updates()), record=args.record)
             print("%s %s %s" % (h.name, sums["plain"], sums["secret"]))
@@ -4229,8 +4228,7 @@ def secrets_keep(path, st, here=False):
     if not mine and not notes:
         util.say("no module password is written for a machine in %s: nothing to move" % os.path.basename(path))
         return []
-    pins_path = fleet.resolve_path("secrets/pins.json")
-    pins = json.loads(util.read_text(pins_path)) if os.path.isfile(pins_path) else {}
+    pins = {}
     text = util.read_text(os.path.realpath(path))
     doc = formmod.Doc.parse(text)
     for h, m, key, value, _w in mine:
@@ -4239,7 +4237,7 @@ def secrets_keep(path, st, here=False):
     for channel, key, value in notes:       # the messages' mail password, ntfy's token
         pins["notify/%s/%s" % (channel, key)] = value
         doc.set(None, ("notify", channel, key), None)
-    util.write_text(pins_path, json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)
+    fleet.change_pins(lambda now: now.update(pins))
     st.sync()                   # in secrets.age before the file loses them
     util.write_text(os.path.realpath(path), doc.dump(), 0o600)
     for h, m, key, _v, _w in mine:
@@ -4290,12 +4288,9 @@ def secrets_forget(path, st, host, setting):
         raise util.Worded("the secret store is %s: kiwi-server secrets %s %s first" % (
             "closed" if st.exists() else "not set up", "open" if st.exists() else "init", path),
             util.STORE_CLOSED if st.exists() else util.NO_STORE)
-    pins_path = fleet.resolve_path("secrets/pins.json")
-    pins = json.loads(util.read_text(pins_path)) if os.path.isfile(pins_path) else {}
-    if key not in pins:
+    if key not in fleet.pins():
         raise KiwiError("%s %s is not kept in the secret store" % (host, setting))
-    del pins[key]
-    util.write_text(pins_path, json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)
+    fleet.change_pins(lambda pins: pins.pop(key, None))
     util.say("%s %s: out of the secret store; with the next apply the machine gets the one written in the fleet "
              "file, or a generated one" % (host, setting))
 
@@ -5361,6 +5356,8 @@ def cmd_apply(args):
         except KiwiError as e:
             failed.append(h.name)
             util.error(e, h.name + ": ")
+    from . import rotate as rotatemod
+    rotatemod.note_given(fleet, ms, [h for h in hosts if h.name in scripts])       # (before a machine has them)
     # a server whose Pi-hole answers from the zone gets it with its role (zone.PUT): a RAM master after a boot has none
     from . import zone as zonemod
     names = None
@@ -8829,8 +8826,9 @@ def cmd_rotate(args):
 
         def keep():             # on the disk at every step: a power cut never brings a value back that is no more in use
             return st.exists() and st.sync()
+        asked = args.asked or rotate.seed_asked(fleet)
         if not args.again:
-            rotate.seed_begin(fleet, ms, args.why or "")
+            rotate.seed_begin(fleet, ms, args.why or "", asked)
             keep()              # before the control node, a machine or a desktop hears of it
             if share(args.fleet, "push"):       # the others first, as with the keys
                 util.say("the other controllers and the control node know the new seed")
@@ -8840,11 +8838,15 @@ def cmd_rotate(args):
         def before(name):
             h = fleet.hosts[name]
             try:
+                why = rotate.seed_refused(fleet, remote.reach(h))
+                if why:                 # its apply would refuse: nothing is changed in its databases
+                    util.say("%s: %s" % (name, why))
+                    return False
                 rotate.in_place(fleet, h, remote.reach(h), roles, ms, keep=keep)
             except KiwiError:
                 pass                    # not reachable: the apply says so
         left = rotate.seed_again(fleet, ms, apply, before, args.hosts, keep=keep) if args.again else \
-            rotate.seed(fleet, ms, apply, args.hosts, args.waive or (), args.why or "", before=before, keep=keep)
+            rotate.seed(fleet, ms, apply, args.hosts, args.waive or (), args.why or "", before=before, keep=keep, asked=asked)
         if share(args.fleet, "push"):
             util.say("the other controllers and the control node have the result")
         if left:
@@ -12419,6 +12421,7 @@ def build_parser():
                    "wireguard MASTER: the master's WireGuard key, announced, then --switch, then --finish (vpn-key: the same). "
                    "luks MACHINE: a new LUKS password for its disk, the old one out")
     s.add_argument("hosts", nargs="*", metavar="machine", help="only these machines (default: all that still wait); for ring: the Tang server's name first")
+    s.add_argument("--asked", metavar="ID", help=argparse.SUPPRESS)      # seed: the one to be replaced, when it was asked for (rotate.seed_asked)
     s.add_argument("--skip", "--waive", dest="waive", action="append", metavar="MACHINE",
                    help="skip this machine (retired, or about to be reinstalled); --waive is its old name")
     s.add_argument("--why", help="a note for the audit log, e.g. laptop lost")

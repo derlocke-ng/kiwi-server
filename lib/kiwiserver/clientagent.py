@@ -2519,8 +2519,9 @@ def _disk_text(derived):
 
 def disk_aside(pins, keys):
     """Kept LUKS passwords (disk_kept) that no disk should need any more: under removed/ with the date, as they are typed."""
+    from . import config
     for k in keys:
-        pins["removed/%s/%s" % (time.strftime("%Y-%m-%d"), k)] = _disk_text(pins.pop(k))
+        config.pin_aside(pins, k, _disk_text(pins.pop(k)))
 
 
 def disk_kept(fleet, name):

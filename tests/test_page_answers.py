@@ -239,7 +239,8 @@ class TestAnswersForReal(unittest.TestCase):
     def test_nobody_else_gets_them(self):
         where = self.sent("/refresh", back="/machines")
         mine = self.net.control.session
-        with mock.patch.object(self.net.control, "session", side_effect=lambda c: "somebody" if mine(c) else None):
+        with mock.patch.object(self.net.control, "session", side_effect=lambda c: "somebody" if mine(c) else None), \
+                mock.patch.object(self.net.control, "role_of", return_value="admin"):       # (another admin's login)
             self.assertEqual(self.net.json(where)["said"], "")
         self.assertEqual(self.net.json(where)["said"], "Every machine is being checked.")
 

@@ -60,6 +60,18 @@ class TestTheTimer(Base):
         self.assertFalse(unlock.opened_unasked(m(opens="by-a-person")))     # (its own guard holds it: kiwi-key-only)
 
 
+    def test_the_control_nodes_own_machine_alone_on_site_waits_for_a_person(self):
+        """Boot SSH lets Kiwi unlock it, but nobody does it unasked: the one that would is this machine. No update and no
+        maintenance window restarts it, or the control node stays away until somebody unlocks it."""
+        from kiwiserver import careful
+        write(os.path.join(self.tmp, "secrets", "luks", "papaya.key"), "words of the disk\n")
+        for system in ({"target": "ucore"}, {"target": "coreos"}, {"target": "debian", "debian": {"encrypt": True}}):
+            h = self.fleet(rings=[], via={}, home=dict(system, unlock={"ssh": True})).hosts["papaya"]
+            self.assertTrue(unlock.ssh_only(h) and unlock.takes_password(h), system)
+            self.assertFalse(unlock.opened_unasked(h), system)
+            self.assertEqual(careful.kept_from_restart(h), careful.PERSON, system)
+
+
 class TestTheControlNodesWord(Base):
     @unittest.skipUnless(have("openssl"), "openssl not installed")
     def test_it_comes_while_the_tang_server_answers(self):
@@ -226,6 +238,25 @@ class TestTwoTangServersAtHome(Base):
         self.assertNotIn("tang", hosts[moving]["node"])
         self.assertNotIn("unlock", hosts["papaya"])
         self.assertEqual({n: hosts[n]["unlock"] for n in before}, before)
+
+    def test_the_first_machine_on_site_takes_its_password_over_the_network(self):
+        """Backlog 133: nothing unlocks it yet, so its boot system takes its LUKS password over SSH. A second machine's Tang
+        server unlocks it then, and Boot SSH stays. Not on a disk that is not encrypted, nor without an address of its own."""
+        def network():
+            path = self.fleet().path
+            raw = yaml.safe_load(util.read_text(path))
+            del raw["hosts"]["papaya"]
+            raw["hosts"]["sorbet"]["unlock"] = {"ssh": True}
+            write(path, yaml.safe_dump(raw))
+            return path
+        path = network()
+        first = setupmod.add_home_machine(path, "minimal", "192.168.2.30", "papaya", gateway="192.168.2.1")
+        self.assertEqual(self.hosts()[first]["unlock"], {"ssh": True})
+        self.assertTrue(unlock.takes_password(config.Fleet.load(path).hosts[first]))
+        plain = setupmod.add_home_machine(network(), "minimal", "192.168.2.30", "quince", as_is=True, gateway="192.168.2.1", accept_plain=True)
+        self.assertNotIn("unlock", self.hosts()[plain])
+        moving = setupmod.add_home_machine(network(), "minimal", "", "fig")
+        self.assertNotIn("unlock", self.hosts()[moving])
 
     def test_what_a_person_chose_stays(self):
         path = self.fleet(rings=["home"], via={"home": "http://203.0.113.9:7600"}).path

@@ -17860,6 +17860,70 @@ class TestControlSync(StoreBase):
         controlsync.pull(self.f, self.h, "t", keep="there")
         self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "the node's word")
 
+    def second_controller(self):
+        """Another computer's copy of the network as it is now, its store open in a folder of its own."""
+        key = util.read_text(os.path.join(self.keyring, "item")).strip()
+        d, there = os.path.dirname(self.f.path), os.path.join(self.tmp, "second")
+        home = store.Store._home_runtime
+        p = mock.patch.object(store.Store, "_home_runtime", lambda st: home(st) + ("-2" if os.path.basename(st.dir) == "second" else ""))
+        p.start()
+        self.addCleanup(p.stop)
+        os.makedirs(os.path.join(there, "control"))
+        for n in ("secrets.age", "secrets.recipients", os.path.basename(self.f.path), "control/salt", controlsync.STAMP, "control/base.age"):
+            shutil.copy2(os.path.join(d, n), os.path.join(there, n))
+        store.Store(there).unlock(key)
+        return config.Fleet.load(os.path.join(there, os.path.basename(self.f.path)))
+
+    def test_what_another_controller_pushed_over_ssh_is_merged(self):
+        """The control node's files are as that push left them, its stamp too: this copy agreed on others."""
+        self.init()
+        controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+        st = store.Store.for_fleet(self.f.path)
+        controlsync.push(self.f, self.h, "t")
+        st.add("old", store.keygen(st.pq())[1])
+        controlsync.push(self.f, self.h, "t")
+        second = self.second_controller()
+        theirs = os.path.join(os.path.dirname(second.path), "secrets")
+        # each pushes something of its own, one after the other
+        write(os.path.join(theirs, "second.conf"), "from the second")
+        controlsync.push(second, self.h, "t")
+        write(os.path.join(self.secrets, "first.conf"), "from the first")
+        controlsync.push(self.f, self.h, "t")
+        self.assertEqual(util.read_text(os.path.join(self.secrets, "second.conf")), "from the second")
+        controlsync.pull(second, self.h, "t")
+        self.assertEqual(util.read_text(os.path.join(theirs, "first.conf")), "from the first")
+        # a list that is older there, beside something new
+        kept = {n: util.read_bytes(os.path.join(self.node, n)) for n in ("secrets.age", "secrets.recipients", "fleet.yaml.age")}
+        st.remove("old")
+        controlsync.push(self.f, self.h, "t")
+        for n, data in kept.items():
+            util.write_bytes(os.path.join(self.node, n), data, 0o600)
+        controlsync.pull(second, self.h, "t")
+        write(os.path.join(theirs, "third.conf"), "from the second again")
+        controlsync.push(second, self.h, "t", force=True)
+        self.assertIn("old", dict(store.Store(self.node).ways()))
+        controlsync.pull(self.f, self.h, "t")
+        self.assertEqual(util.read_text(os.path.join(self.secrets, "third.conf")), "from the second again")
+        for d in (self.node, os.path.dirname(self.f.path)):
+            self.assertNotIn("old", dict(store.Store(d).ways()))
+        controlsync.pull(second, self.h, "t")
+        self.assertEqual(util.read_text(os.path.join(theirs, "third.conf")), "from the second again")
+        self.assertNotIn("old", dict(store.Store.for_fleet(second.path).ways()))
+
+    def test_a_control_node_reached_over_ssh_only_is_one(self):
+        """Known from the machine's modules as they are written: this copy never joined it."""
+        import yaml
+        self.init()
+        self.assertFalse(cli.has_control_node(self.f.path))
+        d = yaml.safe_load(util.read_text(self.f.path))
+        h = next(iter(d["hosts"].values()))
+        h.setdefault("role", "node")
+        h.setdefault(h["role"], {})["modules"] = ["control"]
+        util.write_text(self.f.path, yaml.safe_dump(d), 0o600)
+        self.assertTrue(cli.has_control_node(self.f.path))
+        util.write_text(self.f.path, "hosts: [\n", 0o600)
+        self.assertTrue(cli.has_control_node(self.f.path))
+
     def test_the_differences_are_shown_with_every_secret_hidden(self):
         from kiwiserver import merge
         self.init()

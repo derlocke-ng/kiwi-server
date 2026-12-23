@@ -854,7 +854,9 @@ of your own in `admin.ssh_keys` is yours to rotate
 
 Two controllers can share a network through a folder that Nextcloud, Syncthing
 or the like keeps the same on both. The network lies there encrypted: whoever
-runs the syncing can delete it or put back an older version, not read it.
+runs the syncing can delete it or put back an older version, not read it. When you
+remove a controller, take away its access to the folder too, where the folder is shared
+(in Nextcloud, for example).
 
 1. On the controller that has the network, in Kiwi Server: *Controllers*, **Without a
    control node: a synced folder** (`kiwi-server control push <fleet> --dir FOLDER`).
@@ -892,7 +894,9 @@ kiwi-server control push ~/kiwi/fleet.yaml    # after changing the fleet here
 
 Both merge the same way, also over `--ssh`: the fleet file key by key, the known hosts line by
 line, the secret store's JSON maps (MACs, pins) key by key with the later entry winning, a
-login token by its time. When a file is left that both sides changed, they name it and stop;
+login token by its time, the list of who opens the secret store key by key: who joined on either
+side is in, who was removed on either side is out. When both sides gave one name another key (two
+new network passwords, say), or a file is left that both sides changed, they name it and stop;
 then `push --keep here` keeps this controller's version of that file, `--keep there` the
 other's, and every other change of both sides is kept either way (in Kiwi Server:
 *Controllers*, *Compare with the other copy*). `pull --force` or `push --force` still takes

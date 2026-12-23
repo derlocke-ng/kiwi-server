@@ -4637,6 +4637,20 @@ def secrets_move_pq(args, st):
              "the old one only the network backups made before")
 
 
+def has_control_node(path):
+    """Whether this network has a control node: this copy belongs to one, is one's, or a machine has the module. A network file
+    that cannot be read is no answer: yes."""
+    from . import controlsync
+    if os.environ.get("KIWI_CONTROL_HOST") or controlsync.remote_of(os.path.dirname(os.path.abspath(path))):
+        return True
+    try:
+        # (as written: h.modules is empty until the settings are resolved)
+        return any("control" in [str(m) for m in (h.role_settings_raw or {}).get("modules") or []]
+                   for h in config.Fleet.load(path).hosts.values())
+    except (KiwiError, OSError):
+        return True
+
+
 def secrets_store(args):
     from . import controlsync
     if args.action == "autolock":     # this computer's, for every network on it
@@ -4786,9 +4800,17 @@ def secrets_store(args):
     elif args.action == "remove":
         if not args.host:
             raise KiwiError("kiwi-server secrets remove <network> <name>   (kiwi-server secrets status names them)")
+        if args.host == "recovery":
+            raise KiwiError("the recovery key cannot be removed: make a new one, which replaces it (kiwi-server secrets recovery %s)"
+                            % typed_path(args.fleet))
+        if args.host == "control" and has_control_node(args.fleet):
+            raise KiwiError("that is the network password's key, which opens the control node: a new password replaces it "
+                            "(control page, Controllers; or kiwi-server serve %s --set-password, then control push)" % typed_path(args.fleet))
         st.remove(args.host)
         util.say("%s can no longer open %s as it is now. A copy it kept still opens with its controller key: if that "
                  "controller is lost, treat the network's secrets as known" % (args.host, store.FILE))
+        if controlsync.folder_too(st.dir):
+            util.say(controlsync.folder_too(st.dir))
     else:
         names = [n for n, _k in st.ways()]
         if args.porcelain:
@@ -6301,6 +6323,8 @@ def cmd_control(args):
         if args.remove:
             util.say("%s is removed: it gets nothing new. If it was lost or stolen, it still knows the secrets it saw: "
                      "rotate them (kiwi-server rotate)" % args.remove)
+            if controlsync.folder_too(fleet_dir):
+                util.say(controlsync.folder_too(fleet_dir))
         for c in out:
             print("%-20s %s%s%s" % (c["name"], c.get("words") or "", {"": "", "-": "", "*": ", shared"}.get(
                 c.get("person") or "", ", %s's" % c.get("person")), "  (this controller)" if c.get("me") else ""))

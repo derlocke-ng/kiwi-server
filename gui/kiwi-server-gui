@@ -11171,6 +11171,9 @@ class Window(Adw.ApplicationWindow):
                 self._controllers = None
             self.toast("%s is removed: it gets nothing new. If it was lost or stolen, it still knows the secrets it saw: "
                        "Recovery plan, Controller lost" % name)
+            from kiwiserver import controlsync          # (loaded here only)
+            if controlsync.folder_too(os.path.dirname(path)):
+                self.toast(controlsync.folder_too(os.path.dirname(path)), "warn")
             self.sync(False)                # the secret store changed there
             if self.area_of(self.current_scope) == "controllers":
                 self.render_area("controllers")

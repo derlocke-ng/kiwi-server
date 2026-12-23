@@ -857,7 +857,9 @@ of your own in `admin.ssh_keys` is yours to rotate
 
 Two controllers can share a network through a folder that Nextcloud, Syncthing
 or the like keeps the same on both. The network lies there encrypted: whoever
-runs the syncing can delete it or put back an older version, not read it.
+runs the syncing can delete it or put back an older version, not read it. When you
+remove a controller, take away its access to the folder too, where the folder is shared
+(in Nextcloud, for example).
 
 1. On the controller that has the network, in Kiwi Server: *Controllers*, **Without a
    control node: a synced folder** (`kiwi-server control push <fleet> --dir FOLDER`).

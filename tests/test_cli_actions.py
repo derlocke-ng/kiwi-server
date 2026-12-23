@@ -17,7 +17,7 @@ SUBS = front._subs(PARSER)
 COMMON = {"-o", "--output-dir", "--cache", "--toolchain", "--image", "--porcelain", "--quiet", "-v", "--verbose",
           "-h", "--help"}
 # commands whose action word the parser takes as any word: the handler knows its actions
-FREE = {"accounts": cli.ACCOUNT_PAGE_OPS + cli.ACCOUNT_OPS + ("where", "erase", "export", "import", "connect"),
+FREE = {"accounts": cli.ACCOUNT_PAGE_OPS + cli.ACCOUNT_OPS + ("where", "erase", "export", "import", "connect", "access"),
         "sources": ("list", "add", "update", "remove", "new")}
 
 

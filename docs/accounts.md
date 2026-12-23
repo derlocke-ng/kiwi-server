@@ -20,7 +20,8 @@ which unlocks their passwords and never leaves their device.
 | **New account…** | You make the account and pass on a link. The person sets their password with it, within a day |
 | **They ask** | Any visitor of the sign-up page can request an account. The request waits under *Waiting for you* until you press **Accept** or **Deny** |
 
-The sign-up page is at `https://id.<machine>.<domain>/join`. It opens on the VPN only, unless you give the app a public name.
+The sign-up page is at `https://id.<machine>.<domain>/join`. It opens on the VPN only. For people who are not on your VPN there is an app of
+its own: [public accounts](#public-accounts).
 
 ### From a CSV file
 
@@ -72,6 +73,30 @@ network. The control node gets no public address for this.
 
 The API follows Microsoft's and Okta's published SCIM request examples, including Entra ID's older forms (`"op": "Replace"`,
 `"value": "False"`). It has been tested against those examples, not yet against a real Entra ID or Okta tenant.
+
+## Public accounts
+
+The app **Public accounts (Kanidm)** (`accounts-public`) holds accounts for people from outside: customers, members, guests. It is a second
+Kanidm with people, passwords, invite codes and a sign-up page of its own. The network's own accounts stay on the VPN.
+
+1. Tick **Public accounts (Kanidm)** in a machine's *Settings* and give it a public name, for example `id.example.org`, as
+   [public services](public-services.md) describes. Save, then apply.
+2. Open **Accounts** and press **Enable single sign-on** at Forgejo or Nextcloud in the row that says *public accounts*. Apply that machine.
+
+People sign up at `https://id.example.org/join`. Their requests wait under *Waiting for you*, marked *public*. The sections *Public accounts*
+and *Public invite codes* list the people and the codes.
+
+| | |
+|---|---|
+| **No rights** | A public account is never an admin, gets no VPN access and logs in to no desktop. A group of any name at the public Kanidm changes nothing in the services |
+| **Forgejo** | The login page shows a second button. Where a user of the same name exists already, Forgejo asks for that user's password instead of logging the person in |
+| **Nextcloud** | A public account is a user of its own, also when someone of the network has the same name |
+| **Other services** | Immich, Paperless, Vaultwarden and the control page take the network's own accounts only. They would mistake a public account for the network's account of that name |
+| **Deleting** | **Delete…** removes the account. Their files stay in the services. **Erase everywhere…** and the copy of a person's data work for the network's accounts only |
+
+**Disable…**, **Enable** and **Delete…** at a public account end and open its access in Forgejo and Nextcloud, as at the network's own.
+
+On the command line, `--public` means these accounts: `kiwi-server accounts ~/kiwi/fleet.yaml requests --public`.
 
 ## Help someone who cannot log in
 

@@ -322,6 +322,42 @@ class TestPeople(unittest.TestCase):
         n.accounts = ""
         self.assertIn("nobody's access is changed", kiwi("access")[1])
 
+    def test_a_public_account_ends_where_public_accounts_sign_in(self):
+        """People from outside (accounts-public) have a list of their own: neither list ends anybody of the other, and no
+        login at the control page ends with one of the same name."""
+        n = self.net
+        for h in n.hosts:
+            for app in ("git", "cloud"):
+                if app in h.module_settings:
+                    h.module_settings[app]["public_accounts_client"] = "y"
+        for name, app in (("mango", "git"), ("fig", "cloud"), ("fig", "vault")):
+            n.put(name, app, {ANNA: "on", CARLA: "on"})
+        kept, own, n.kept = {}, answer(person(ANNA, "anna")), {}
+
+        def change(f):
+            new = {"people": kept.get("people") or {}, "people_public": kept.get("people_public") or {}}
+            f(new)
+            kept.update(json.loads(json.dumps(new)))
+
+        def look(public):
+            return people.settle(change, lambda: copy.deepcopy(kept), n.hosts, n.hosts[0], run=n.run, reach=lambda h, _s: h.name, now=NOW,
+                                 public=public)
+        n.accounts = own
+        look(False)
+        n.accounts = answer(person(CARLA, "anna", off=True), person(DORA, "dora"))      # the same name, somebody else
+        look(True)
+        self.assertEqual([n.users(*x) for x in (("mango", "git"), ("fig", "cloud"), ("fig", "vault"))],
+                         [{ANNA: "on", CARLA: "off"}, {ANNA: "on", CARLA: "off"}, {ANNA: "on", CARLA: "on"}])
+        self.assertNotIn("anna", (kept["people"].get("ended") or {}))
+        n.accounts = answer()
+        self.assertTrue(look(True)["unknown"])
+        n.accounts = answer(person(CARLA, "anna"), person(DORA, "dora"))                 # a restored older copy
+        look(True)
+        self.assertEqual(people.everybody(kept)["again"][0]["public"], True)
+        n.accounts = own
+        look(False)
+        self.assertEqual(n.users("fig", "cloud"), {ANNA: "on", CARLA: "off"})
+
     def test_the_page_says_what_waits_what_is_open_and_offers_enable(self):
         from kiwiserver import ui
         v = {"available": True, "people": ui.account_people([person(ANNA, "anna", off=True), person(BEN, "ben")]), "access": {

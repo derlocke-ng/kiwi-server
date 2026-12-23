@@ -27,6 +27,9 @@ from . import remote, scim, util
 from .util import KiwiError
 
 ID = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+# whose accounts: the network's own, or those of people from outside (the module accounts-public). Where the network's state keeps
+# what is known, the script that lists them, and the setting of an app that signs them in
+KINDS = {False: ("people", "accounts", "accounts_client"), True: ("people_public", "accounts-public", "public_accounts_client")}
 NOT_APPS = ("control", "control-page")      # (their logins end here: Control.sessions_end)
 AGAIN = 86400                               # an app is asked anew this often although nothing changed: its data may be a restored copy
 TITLES = {"cloud": "Nextcloud", "git": "Forgejo", "immich": "Immich", "paperless": "Paperless", "vault": "Vaultwarden"}
@@ -126,10 +129,10 @@ def _sum(kept):
     return hashlib.sha256(json.dumps(orders(kept), sort_keys=True).encode()).hexdigest()[:16]
 
 
-def apps(hosts):
-    """[(machine, app)] that sign people in with the network's accounts."""
+def apps(hosts, public=False):
+    """[(machine, app)] that sign people in with the network's accounts, or with the public ones."""
     return [(h, m) for h in sorted(hosts, key=lambda h: h.name) for m in sorted(h.modules or [])
-            if m not in NOT_APPS and (h.module_settings.get(m) or {}).get("accounts_client")]
+            if m not in NOT_APPS and (h.module_settings.get(m) or {}).get(KINDS[public][2])]
 
 
 def due(kept, found, now):
@@ -254,28 +257,30 @@ def forget(kept, name, answer):
                 (a.get("open") or {}).pop(pid, None)
 
 
-def settle(change, state, hosts, accounts, ssh=None, run=None, reach=None, now=None, every=False, erased=None):
+def settle(change, state, hosts, accounts, ssh=None, run=None, reach=None, now=None, every=False, erased=None,
+           public=False):
     """One look: the accounts read, the apps asked that have to be. `change(mutate)` changes the network's state, `state()`
     reads it; `erased`: the name of who was just erased. What there is to say, as status() gives it."""
     run_, reach_, now = run or remote.run, reach or remote.reach, now or time.time()
-    found = apps(hosts)
-    cmd = ('S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1); sudo sh "$S" people')
+    key, script, _client = KINDS[public]
+    found = apps(hosts, public)
+    cmd = 'S=$(ls /home/*/docker/kiwi/%s.sh /var/home/*/docker/kiwi/%s.sh 2>/dev/null | head -1); sudo sh "$S" people' % (script, script)
     try:
         answer = run_(reach_(accounts, ssh), cmd, timeout=150).decode(errors="replace").strip().splitlines()
         answer, unknown = answer[-1] if answer else "", ""
-        change(lambda s: look(s.setdefault("people", {}), answer, now))
+        change(lambda s: look(s.setdefault(key, {}), answer, now))
         if erased:
-            change(lambda s: forget(s["people"], erased, answer))
+            change(lambda s: forget(s[key], erased, answer))
     except KiwiError as e:
         unknown = str(e).splitlines()[0] if str(e) else "The accounts app does not answer"
     # (what is known from before still goes to an app that did not have it)
-    kept = state().get("people") or {}
+    kept = state().get(key) or {}
     ask_now = found if every and any(orders(kept).values()) else due(kept, found, now)
     if ask_now:
         want = _sum(kept)
         got = ask_apps(ask_now, orders(kept), ssh, run, reach)
-        change(lambda s: took(s.setdefault("people", {}), found, want, got, now))
-        kept = state().get("people") or {}
+        change(lambda s: took(s.setdefault(key, {}), found, want, got, now))
+        kept = state().get(key) or {}
     return dict(status(kept, found), unknown=unknown)
 
 
@@ -299,6 +304,18 @@ def status(kept, found=None):
                 still.append(dict(about, name=name, id=pid, day=day, what=word, n=int(n) if n.isdigit() else 0))
     return {"waiting": waiting, "open": still, "again": [{"name": gone[p][0], "day": gone[p][1]} for p in kept.get("again") or [] if p in gone],
             "ended": len(gone)}
+
+
+def everybody(state):
+    """status() of the network's accounts and the public ones together, from the network's state."""
+    out = status(state.get("people") or {})
+    more = status(state.get("people_public") or {})
+    seen = {(w["machine"], w["app"]) for w in out["waiting"]}
+    out["waiting"] += [w for w in more["waiting"] if (w["machine"], w["app"]) not in seen]
+    out["open"] += more["open"]
+    out["again"] += [dict(a, public=True) for a in more["again"]]
+    out["ended"] += more["ended"]
+    return out
 
 
 def words(s):

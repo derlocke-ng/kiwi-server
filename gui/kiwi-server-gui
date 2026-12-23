@@ -3570,7 +3570,9 @@ class AccountsDialog(Area):
                 listed = json.loads(out) if rc == 0 else {}
             except ValueError:
                 listed = {}
-            got["hosts"], got["play"] = listed.get("hosts") or [], listed.get("play")
+            got["hosts"], got["play"], got["listed"] = listed.get("hosts") or [], listed.get("play"), listed
+            if "accounts-public" in (listed.get("accounts_at") or {}):
+                got["public"] = {k: ask(k, "--public") for k in ("list", "requests", "invites")}
             rc, out, _err = run_cli(self.win.cli, ["control", "offboard", path, "--porcelain"], timeout=60)
             try:                            # (the control node's work: without one, or with an older one, not offered)
                 got["offboarding"] = json.loads(out)["open"] if rc == 0 else None
@@ -3619,9 +3621,10 @@ class AccountsDialog(Area):
                 "jabber": None if jr is None and ji is None else {"waiting": [r for r in jr or [] if r.get("state") == "waiting"],
                                                                  "invites": ji or []},
                 "error": "The accounts could not be asked: %s" % (perr or "no answer") if people is None and has else "",
-                "id_host": uimod.accounts_host(hosts), "play": bool(self.play_group),
+                "id_host": uimod.accounts_host(got.get("listed")), "play": bool(self.play_group),
+                "public": self.public_view(got, titles, secrets_dir),
                 "offboards": got.get("offboarding") is not None, "offboarding": got.get("offboarding") or [],
-                "access": peoplemod.status(fleetstate.read(self.win.doc.dir).get("people") or {}),
+                "access": peoplemod.everybody(fleetstate.read(self.win.doc.dir)),
                 "connectable": [{"host": h["name"], "module": m, "label": label if m in ("control", "control-page") else titles.get(m) or label,
                                  "connected": os.path.isfile(os.path.join(secrets_dir, "%s-%s.json" % (h["name"], m)))}
                                 for h in hosts for m, label in self.CONNECTABLE
@@ -3631,10 +3634,9 @@ class AccountsDialog(Area):
         self.handlers = {
             "signup-accept": lambda rest: self.answer("accept", rest), "signup-deny": lambda rest: self.answer("deny", rest),
             "invite-revoke": lambda rest: self.answer("revoke", rest), "invite-make": self.make_invite,
-            "account-new": lambda _r, typed: self.create(typed.get("name", "")), "account-link": self.reset_link,
-            "account-delete": lambda name: self.act(["delete", name], "%s deleted" % name),
-            "account-disable": lambda name: self.act(["disable", name], "%s disabled" % name),
-            "account-enable": lambda name: self.act(["enable", name], "%s enabled" % name),
+            "account-new": lambda kind, typed: self.create(typed.get("name", ""), kind), "account-link": self.reset_link,
+            "account-delete": self.delete, "sso-public": lambda rest: self.single_sign_on(rest, ["--public"]),
+            "account-disable": lambda rest: self.switch("disable", rest), "account-enable": lambda rest: self.switch("enable", rest),
             "account-erase": lambda name, typed=None: self.erase(name or (typed or dict()).get("name", "")),
             "account-group": self.right, "sso": self.single_sign_on, "accounts": self.sub,
             "scim-make": lambda _r, *_t: self.scim("new"), "scim-drop": lambda _r, *_t: self.scim("withdraw"),
@@ -3664,11 +3666,26 @@ class AccountsDialog(Area):
         self.nav.add(Adw.NavigationPage(child=tb, title="Accounts"))
         self.set_child(self.nav)
 
+    def public_view(self, got, titles, secrets_dir):
+        """The accounts for people from outside, for uimod.accounts: None without the app accounts-public."""
+        pub = got.get("public")
+        if not pub:
+            return None
+        people, why = pub["list"]
+        return {"people": uimod.account_people(people or []), "invites": pub["invites"][0] or [],
+                "waiting": [r for r in pub["requests"][0] or [] if r.get("state") == "waiting"],
+                "id_host": uimod.accounts_host(got.get("listed"), "accounts-public"),
+                "error": "The public accounts could not be asked: %s" % (why or "no answer") if people is None else "",
+                "connectable": [{"host": h["name"], "module": m, "label": titles.get(m) or dict(self.CONNECTABLE)[m],
+                                 "connected": os.path.isfile(os.path.join(secrets_dir, "%s-%s-public.json" % (h["name"], m)))}
+                                for h in got.get("hosts") or [] for m in uimod.PUBLIC_SSO if m in (h.get("modules") or [])]}
+
     def sub(self, rest, *_):
         """One of Accounts' pages of its own (uimod.account_new_place, invite_place, account_erase_place), pushed."""
         if rest == "scim":                  # (the control node's: asked first)
             return self.scim()
-        make = {"new": uimod.account_new_place, "invite": uimod.invite_place, "invite-xmpp": lambda: uimod.invite_place(True),
+        make = {"new": uimod.account_new_place, "invite": uimod.invite_place, "invite-xmpp": lambda: uimod.invite_place("xmpp"),
+                "new-public": lambda: uimod.account_new_place("public"), "invite-public": lambda: uimod.invite_place("public"),
                 "erase": uimod.account_erase_place, "import": uimod.account_import_place}.get(rest)
         if make is None:
             return
@@ -3770,8 +3787,13 @@ class AccountsDialog(Area):
 
     # the ways of Accounts' buttons (kiwiserver.ui.accounts), as `kiwi-server accounts` takes them
     def answer(self, op, rest):
-        xmpp, _c, hint = rest.rpartition(":")
-        self.act([op, hint] + (["--jabber"] if xmpp else []), {"accept": "Accepted", "deny": "Denied", "revoke": "Code revoked"}[op])
+        kind, hint = uimod.account_kind(rest)
+        self.act([op, hint] + self.of(kind), {"accept": "Accepted", "deny": "Denied", "revoke": "Code revoked"}[op])
+
+    @staticmethod
+    def of(kind):
+        """The switch `kiwi-server accounts` takes for a kind beside the network's accounts (XMPP's, the public ones)."""
+        return [uimod.ACCOUNT_KINDS[kind]] if kind in uimod.ACCOUNT_KINDS else []
 
     def make_invite(self, rest, typed):
         def number(text, most, usual):
@@ -3779,11 +3801,11 @@ class AccountsDialog(Area):
                 return max(1, min(most, int(str(text).strip())))
             except ValueError:
                 return usual
-        extra = ["--jabber"] if rest == "xmpp" else []
+        extra = self.of(rest)
         uses, days = number(typed.get("uses", ""), 50, 1), number(typed.get("days", ""), 90, 14)
         self.act(["invite"] + extra + ["--uses", str(uses), "--days", str(days), "--note", typed.get("note", "").strip()[:80]],
                  "Invite code made", ("The invite code", "code", "Shown this once. It makes %d %s, for %d days." % (
-                     uses, "XMPP addresses" if extra else "accounts", days)))
+                     uses, {"xmpp": "XMPP addresses", "public": "public accounts"}.get(rest, "accounts"), days)))
 
     def import_csv(self, text):
         """Import CSV: the file as the control node's API takes it (`accounts import`), its reset links on a page of
@@ -3820,14 +3842,23 @@ class AccountsDialog(Area):
         self.push(Adw.NavigationPage(child=tb, title=place["title"]))
         self.load()
 
-    def create(self, name):
+    def create(self, name, kind=""):
         name = name.strip().lower()
         if name:
-            self.act(["create", name], "Account made", ("The account is made", "link", "Hand this reset link to its person: it sets "
+            self.act(["create", name] + self.of(kind), "Account made", ("The account is made", "link", "Hand this reset link to its person: it sets "
                                                         "the password or a passkey. It works for a day, once."))
 
-    def reset_link(self, name):
-        self.act(["link", name], "A reset link for %s" % name,
+    def delete(self, rest):
+        kind, name = uimod.account_kind(rest)
+        self.act(["delete", name] + self.of(kind), "%s deleted" % name)
+
+    def switch(self, what, rest):
+        kind, name = uimod.account_kind(rest)
+        self.act([what, name] + self.of(kind), "%s %sd" % (name, what))
+
+    def reset_link(self, rest):
+        kind, name = uimod.account_kind(rest)
+        self.act(["link", name] + self.of(kind), "A reset link for %s" % name,
                  ("Reset link for %s" % name, "link", "Hand it to its person. It works for a day, once."))
 
     def erase(self, name):
@@ -3849,9 +3880,9 @@ class AccountsDialog(Area):
             self.act(["member", "admins", name, state], "%s %s" % (name, "is an admin from the next login" if on else
                                                                    "is no admin from the next login (Immich keeps it: revoke it there)"))
 
-    def single_sign_on(self, rest):
+    def single_sign_on(self, rest, extra=()):
         module, _c, host = rest.partition(":")
-        self.act(["connect", host, module], "Single sign-on on %s, not applied yet on %s" % (host, host))
+        self.act(["connect", host, module] + list(extra), "Single sign-on on %s, not applied yet on %s" % (host, host))
 
     def build_classic(self, got):
         page = Adw.PreferencesPage()

@@ -34,6 +34,7 @@ ABOUT = {"cloud": "Your files, calendars and contacts, on every device", "vault"
          "immich": "Photos and videos from your phones", "paperless": "Letters and documents, scanned and searchable",
          "opencloud": "Your files, on every device", "git": "Code and its history", "xmpp": "Chat with anyone over XMPP",
          "paste": "Share a text for a while, encrypted in your browser", "accounts": "Your account for the services here",
+         "accounts-public": "An account for people from outside",
          "btcpay": "Payments in Bitcoin", "firefox-sync": "Your Firefox bookmarks and tabs, synced",
          "authenticator": "The codes of your two-factor logins", "hub": "The hub: apps and spaces",
          "nostr-relay": "A Nostr relay", "downloader": "Downloads"}
@@ -75,7 +76,7 @@ PAGES = {}
 
 
 def register(pages):
-    """{first part of a site's name: {label, about, module}} of the fleet's modules."""
+    """{first part of a site's name, or the whole name: {label, about, module}} of the fleet's modules."""
     for key, page in (pages or {}).items():
         if isinstance(page, dict):
             PAGES[str(key)] = {"label": str(page.get("label") or ""), "about": str(page.get("about") or ""),
@@ -84,7 +85,7 @@ def register(pages):
 
 def _said(site, what):
     first = site.split(".", 1)[0]
-    return (PAGES.get(first) or {}).get(what) or (built_in().get(first) or {}).get(what) or ""
+    return (PAGES.get(site) or PAGES.get(first) or {}).get(what) or (built_in().get(first) or {}).get(what) or ""
 
 
 def about(site):

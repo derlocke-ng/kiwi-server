@@ -967,6 +967,11 @@ class Renderer:
                 a = json.loads(util.read_text(path))
                 host.module_settings[module].update(accounts_client=a["client"], accounts_issuer=a["issuer"],
                                                     accounts_secret=a["secret"])
+            path = accounts_file(self.fleet, host.name, module, public=True)
+            if module in PUBLIC_CALLBACKS and module in host.modules and os.path.isfile(path):      # (accounts connect --public)
+                a = json.loads(util.read_text(path))
+                host.module_settings[module].update(public_accounts_client=a["client"], public_accounts_issuer=a["issuer"],
+                                                    public_accounts_secret=a["secret"])
         if "reverse-proxy" in host.modules and self._status_page:
             # the machine's own name (https://papaya.home) leads to its part of the network's status page
             host.module_settings["reverse-proxy"]["machine_page"] = "%s?machine=%s" % (self._status_page, host.name)
@@ -1982,6 +1987,17 @@ def cmd_list(args):
     pages = healthmod.sites_of(r.ms)       # what each site is called, from its module (and a source's modules)
     healthmod.register(pages)
     r.scan()                        # the fleet-wide facts the rows below read
+    accounts_at = {}                # the sign-up page of each accounts app, by its module
+    for h in fleet.hosts.values():
+        for m in ("accounts", "accounts-public"):
+            if m in (h.modules or []) and m not in accounts_at:
+                accounts_at[m] = ((h.module_settings or {}).get(m) or {}).get("accounts_hostname") or "id." + h.hostname
+        # (a site under a name of its own, id.example.org: known by the whole name, since its first word may be another app's)
+        for page in list(pages.values()):
+            name = ((h.module_settings or {}).get(page.get("module")) or {}).get(page["public"]) if page.get("public") else ""
+            if name and page["module"] in (h.modules or []):
+                pages[str(name)] = page
+    healthmod.register(pages)
     masters = masters_seen(fleet)   # two masters in use: each with its range (docs/design/two-masters.md)
     own_ip = {x["name"]: x["address"] for x in masters} if len(masters) > 1 else {}
     for h in fleet.hosts.values():
@@ -2088,7 +2104,7 @@ def cmd_list(args):
         if changed is None:
             changed, newer = since_apply(fleet, roles, r)
         print(json.dumps({"fleet": fleet.path, "judged": judged, "output_dir": out_dir, "domain": domain, "mesh": mesh,
-                          "default_group": default_group, "admin_groups": admin_groups, "play": play,
+                          "default_group": default_group, "admin_groups": admin_groups, "play": play, "accounts_at": accounts_at,
                           # machines with changes not applied yet (what the network says for them is another now),
                           # and the ones this release has only newer steps for (Update everything brings them)
                           "changed": changed, "newer_release": newer,
@@ -4010,14 +4026,15 @@ def cmd_notify(args):
         state["onion"] = {site: a for _h, _s, a, c, site in _hidden(fleet, roles, ms) if not c}
     except KiwiError:
         pass
-    state["join"] = ""
+    state["join"] = ""          # (the public accounts' sign-up page where there is one: this page's readers may be outside the VPN)
     for h in fleet.hosts.values():
         try:
             if h.role in roles and not h.validate(roles):
                 rolesmod.resolve_settings(roles[h.role], h, ms)
-                acc = h.module_settings.get("accounts") if "accounts" in (h.modules or []) else None
-                if acc is not None and acc.get("signup", True):
-                    state["join"] = "https://%s/join" % (acc.get("accounts_hostname") or "id." + h.hostname)
+                for kind in ("accounts", "accounts-public"):
+                    acc = h.module_settings.get(kind) if kind in (h.modules or []) else None
+                    if acc is not None and acc.get("signup", True) and (kind != "accounts" or not state["join"]):
+                        state["join"] = "https://%s/join" % (acc.get("accounts_hostname") or "id." + h.hostname)
         except KiwiError:
             continue
     after = cfg.get("after")
@@ -6604,8 +6621,14 @@ GROUPED = {"control": ("play_group", "games"), "control-page": ("admin_group", "
 SSO_MODULE = {"control-page": "control"}
 
 
-def accounts_file(fleet, host, module):
-    return fleet.resolve_path("secrets/accounts/%s-%s.json" % (host, module))
+# the accounts for people from outside (the module accounts-public, docs/design/two-accounts.md): what `--public` takes, and
+# the services that keep its people apart from the network's own, with where those come back to
+PUBLIC_OPS = ACCOUNT_PAGE_OPS + ("create", "link", "list", "delete", "disable", "enable", "connect", "access")
+PUBLIC_CALLBACKS = {"git": "/user/oauth2/public-accounts/callback", "cloud": "/apps/user_oidc/code"}
+
+
+def accounts_file(fleet, host, module, public=False):
+    return fleet.resolve_path("secrets/accounts/%s-%s%s.json" % (host, module, "-public" if public else ""))
 
 
 def cmd_accounts(args):
@@ -6614,23 +6637,31 @@ def cmd_accounts(args):
     JSON: the control page reads it."""
     fleet, roles, ms = load(args)
     found = []
-    module = "xmpp" if args.jabber else "accounts"
+    public = bool(args.public)
+    if public and args.jabber:
+        raise KiwiError("accounts: --public or --jabber, not both")
+    module = "xmpp" if args.jabber else "accounts-public" if public else "accounts"
     for h in fleet.hosts.values():
         if h.role in roles and not h.validate(roles):
             rolesmod.resolve_settings(roles[h.role], h, ms)
             if module not in (h.modules or []) or (args.to and h.name != args.to):
                 continue
             x = h.module_settings.get("xmpp") or {}
-            if module == "accounts" or x.get("invites") or x.get("requests"):
+            if module != "xmpp" or x.get("invites") or x.get("requests"):
                 found.append(h)
     if not found:
         raise KiwiError("no machine runs %s%s" % ("XMPP with invite codes or sign-up requests (xmpp: invites, requests)" if args.jabber
-                                                  else "the accounts app", " called %s" % args.to if args.to else ""))
+                                                  else "the public accounts app" if public else "the accounts app",
+                                                  " called %s" % args.to if args.to else ""))
     if len(found) > 1:
-        raise KiwiError("several machines run the accounts app (%s): say which with --to" % ", ".join(h.name for h in found))
+        raise KiwiError("several machines run the %saccounts app (%s): say which with --to" % (
+            "public " if public else "", ", ".join(h.name for h in found)))
     h = found[0]
     prefix = "km" if roles[h.role].node_type == "master" else "kn"
     what, rest = args.what, [a for a in (args.arg or [])]
+    if public and what not in PUBLIC_OPS:           # (no admins, desktops, groups or directory: these accounts give no rights)
+        raise KiwiError("accounts --public: %s" % ", ".join(PUBLIC_OPS))
+    script = "S=$(ls /home/*/docker/kiwi/%s.sh /var/home/*/docker/kiwi/%s.sh 2>/dev/null | head -1); " % (module, module)
     if getattr(args, "dry_run", False) and what in ACCOUNT_KNOWN and what not in ACCOUNT_READS + ("erase",):
         util.say("accounts %s would be done on %s. Nothing done" % (" ".join([what] + rest), h.name))
         return
@@ -6667,6 +6698,9 @@ def cmd_accounts(args):
             raise KiwiError("accounts connect MACHINE [MODULE]: which machine's app (%s)" % ", ".join(CONNECTABLE))
         target = fleet.hosts.get(rest[0])
         module = rest[1] if len(rest) > 1 else "git"
+        if public and module not in PUBLIC_CALLBACKS:
+            raise KiwiError("accounts --public connect: %s. Other services would take a public account for the network's own of "
+                            "that name" % " or ".join("%s (%s)" % (CONNECTABLE[m][0], m) for m in PUBLIC_CALLBACKS))
         declared = getattr(ms.get(module), "accounts", None) if module in ms.modules else None
         if not target or (module not in CONNECTABLE and not declared):
             raise KiwiError("accounts connect: a machine of the network and one of %s" % ", ".join(
@@ -6678,6 +6712,7 @@ def cmd_accounts(args):
         if module in CONNECTABLE:
             label, site, callbacks = CONNECTABLE[module]
             name = site(target.module_settings.get(real) or {}, target)
+            callbacks = PUBLIC_CALLBACKS[module] if public else callbacks
             pkce, group = module in PKCE, None
             if module in GROUPED:
                 key, default = GROUPED[module]
@@ -6696,29 +6731,27 @@ def cmd_accounts(args):
         words += ["--pkce"] if pkce else []
         if group:
             words += ["--group", group]
-        cmd = ("S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1); sudo sh \"$S\" oauth %s"
-               % " ".join(shlex.quote(x) for x in words))
+        cmd = script + 'sudo sh "$S" oauth %s' % " ".join(shlex.quote(x) for x in words)
         answer = json.loads(remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip().splitlines()[-1])
-        path = accounts_file(fleet, target.name, module)
+        path = accounts_file(fleet, target.name, module, public)
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         util.write_text(path, json.dumps(answer) + "\n", 0o600)
-        util.say("%s on %s logs people in with the network's accounts (single sign-on) after its next apply: kiwi-server apply %s %s"
-                 % (label, target.name, args.fleet, target.name))
+        util.say("%s on %s logs people in with the %s accounts (single sign-on) after its next apply: kiwi-server apply %s %s"
+                 % (label, target.name, "public" if public else "network's", args.fleet, target.name))
         print(json.dumps({"client": answer["client"], "issuer": answer["issuer"], "host": target.name, "module": module}))
         return
     if what in ACCOUNT_PAGE_OPS:
         extra = []
         if what == "invite":
             extra = ["--uses", str(args.uses), "--days", str(args.days), "--note", args.note or ""]
-        cmd = "sudo podman exec %s-signup kiwi-server signup %s --state /state" % (
-            prefix, " ".join(shlex.quote(x) for x in [what] + rest[:1] + extra))
+        cmd = "sudo podman exec %s-signup%s kiwi-server signup %s --state /state" % (
+            prefix, "-public" if public else "", " ".join(shlex.quote(x) for x in [what] + rest[:1] + extra))
     elif what in ACCOUNT_OPS:
         name = {"link": "reset"}.get(what, what)
         # (group GROUP add|remove takes up to a hundred names at once; create four words (--no-link, SCIM's); the others
         # three at most)
         most = 102 if what == "group" else 4 if what == "create" else 3
-        cmd = ("S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1); "
-               "sudo sh \"$S\" %s" % " ".join(shlex.quote(x) for x in [name] + rest[:most]))
+        cmd = script + 'sudo sh "$S" %s' % " ".join(shlex.quote(x) for x in [name] + rest[:most])
     else:
         raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "access")))
     out = remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip()
@@ -6727,16 +6760,16 @@ def cmd_accounts(args):
         off = rest[1:2] if what == "member" and rest[:1] == ["admins"] and rest[2:3] == ["off"] else \
             rest[2:] if what == "group" and rest[:2] == ["admins", "remove"] else []
         if off or what == "enable":
-            change_state(fleet, lambda s: peoplemod.ask(s.setdefault("people", {}), on=rest[:1] if what == "enable" else (), noadmin=off))
-        if off or what in ("disable", "delete"):    # (their logins at the control page end with this, whatever the apps do)
+            change_state(fleet, lambda s: peoplemod.ask(s.setdefault(peoplemod.KINDS[public][0], {}), on=rest[:1] if what == "enable" else (), noadmin=off))
+        if not public and (off or what in ("disable", "delete")):       # (their logins at the control page end with this, whatever the apps do)
             change_state(fleet, lambda s: peoplemod.over(s.setdefault("people", {}), off or rest[:1], time.time()))
             state_told(fleet)
         if not args.later:
             try:                    # (done already: what an app did not take is said, and is no failure of this)
                 accounts_access(args, fleet, roles, h)
             except KiwiError as e:
-                util.warn("the apps do not have it yet: %s. Again: kiwi-server accounts %s access" % (e, args.fleet))
-    if what == "create":
+                util.warn("the apps do not have it yet: %s. Again: kiwi-server accounts %s%s access" % (e, args.fleet, " --public" if public else ""))
+    if what == "create" and not public:         # (Nextcloud knows a public account by its id, not by its name)
         from . import ui
         made = json.loads(out.splitlines()[-1])
         made["used"] = used_before(fleet, made)
@@ -6859,11 +6892,12 @@ def accounts_access(args, fleet, roles, acc, every=False, erased=None):
     """What disabled and deleted accounts, and who left `admins`, may still do in the apps ends (people.py): said on
     stderr, returned as people.status gives it. `every`: every app is asked, not only the ones that have to be."""
     from . import people as peoplemod
+    public = bool(args.public)
     hosts = [x for x in fleet.hosts.values() if x.role in roles and not x.validate(roles)]
     if getattr(args, "dry_run", False):
-        return peoplemod.status(fleet_state(fleet).get("people") or {}, peoplemod.apps(hosts))
+        return peoplemod.status(fleet_state(fleet).get(peoplemod.KINDS[public][0]) or {}, peoplemod.apps(hosts, public))
     got = peoplemod.settle(lambda f: change_state(fleet, f), lambda: fleet_state(fleet), hosts, acc, ssh=args.ssh, every=every,
-                           erased=erased)
+                           erased=erased, public=public)
     for line in peoplemod.words(got):
         util.warn(line)
     return got
@@ -12340,6 +12374,8 @@ def build_parser():
     s = sub("accounts", cmd_accounts); s.add_argument("fleet", metavar="network"); s.add_argument("what"); s.add_argument("arg", nargs="*")
     s.add_argument("--to", metavar="MACHINE", help="the machine with the accounts app, when there are several")
     s.add_argument("--jabber", action="store_true", help="XMPP's sign-up page instead: its invite codes and sign-up requests")
+    s.add_argument("--public", action="store_true",
+                   help="the public accounts instead (the app accounts-public: people from outside)")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach it")
     s.add_argument("--uses", type=int, default=1, help="invite: how many accounts the invite code makes (Uses)")
     s.add_argument("--days", type=int, default=14, help="invite: how long the invite code is valid (days)")

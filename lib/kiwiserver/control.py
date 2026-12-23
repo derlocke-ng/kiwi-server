@@ -8116,13 +8116,77 @@ class Control:
         self._near_kept = (key, value)
         return value
 
+    def _near_desk_groups(self, fleet):
+        """The VPN groups a desktop's direct connection goes by: those of every master, and the older `isolated_subnet`, whose
+        devices reach no other peer. (A desktop has its address on each master: the narrowest one counts.)"""
+        from . import near
+        return near.desk_groups([((fleet.defaults.get("master") or {}).get("vpn-server") or {})]
+                                + [((getattr(m, "role_settings_raw", None) or {}).get("vpn-server") or {}) for m in fleet.masters()])
+
+    def _near_desks(self, fleet):
+        """{desktop: the place its last report came from} of the desktops that have direct connections at their site (near.py):
+        on a LAN they checked, with Auto-connect on, heard of within near.DESK_FRESH. None whose removal waits with the person
+        it belongs to (offboard.py): the masters cut its key then, and it has no other way in (device_cut)."""
+        from . import clientagent, near
+        leaves = set()
+        for rec in self.offboarding().under_way():
+            leaves |= {s["key"].partition(":")[2] for s in rec.get("steps") or [] if str(s.get("key")).startswith("device:")
+                       and s.get("state") != "skipped"}
+        out = {}
+        for name, block in clientagent.names(fleet).items():
+            if name in leaves or not clientagent.auto_connect(block):
+                continue
+            try:
+                age = self.clock() - os.path.getmtime(clientagent.report_path(self.reports_dir, name))
+            except OSError:
+                continue
+            place = near.desk_told(self._desk_facts(name)) if age <= near.DESK_FRESH else ""
+            me = near.desk_identity(fleet, name) if place else None
+            if me:
+                out[name] = place
+        return out
+
     def near_text(self, name):
         """The piece of `name`'s neighbours now (near.py): the machines that report from the same site, each with its
-        WireGuard public key, the pair's pre-shared key, its VPN address and where it listens in the LAN. "" without one."""
+        WireGuard public key, the pair's pre-shared key, its VPN address and where it listens in the LAN; and the desktops
+        there. "" without one."""
         from . import near
         fleet, groups, lan_groups = self._near_data()
         told = near.fresh(self.reports_dir, self.clock(), list(fleet.hosts))
-        return near.text(near.neighbours(fleet, told, name, groups, lan_groups))
+        lines = near.neighbours(fleet, told, name, groups, lan_groups)
+        try:
+            lines = lines + near.desks_of(fleet, told, name, self._near_desks(fleet), self._near_desk_groups(fleet), lan_groups)
+        except (KiwiError, OSError, ValueError, TypeError, AttributeError) as e:     # (a rule that cannot be read: no desktop)
+            util.warn("control: the desktops at the site of %s: %s" % (name, e))
+        return near.text(lines)
+
+    def _client_near(self, name):
+        """What a desktop is told of the nodes at its site (near.desk_lines), "" for none."""
+        from . import near
+        fleet, _groups, lan_groups = self._near_data()
+        try:
+            place = self._near_desks(fleet).get(name)
+            if not place:
+                return ""
+            told = near.fresh(self.reports_dir, self.clock(), list(fleet.hosts))
+            masters = fleet.masters()
+            phones = next((fleet.mesh_of(m) for m in masters[1:] if fleet.mesh_of(m) != fleet.mesh_default()), "")
+            return near.text(near.desk_lines(fleet, told, name, place, self._near_desk_groups(fleet), lan_groups, phones))
+        except (KiwiError, OSError, ValueError, TypeError, AttributeError) as e:
+            util.warn("control: the nodes at the site of %s: %s" % (name, e))
+            return ""
+
+    def client_near(self, name, when, held, sign):
+        """(what the answer to its report named with `near SUM`, its signature) for a desktop that asks with its own key; else
+        (None, why not). It holds pre-shared keys: given to this desktop alone."""
+        key, why = self._client_asks("near", name, when, held, sign)
+        if key is None:
+            return None, why
+        text = self.__dict__.get("_near_desk_told", {}).get(name)
+        text = self._client_near(name) if text is None else text
+        if not text:
+            return None, "no node at its site"
+        return self._signed_for(key, "near", name, text.encode())
 
     def near_line(self, name):
         """The line that names a machine its neighbours, `near SUM AT SIGNATURE`, signed with its key as the names line is
@@ -8491,12 +8555,15 @@ class Control:
             return why
         if os.path.exists(off):
             os.remove(off)
-        disk = clientagent.parse(body.decode("utf-8", "replace")).get("disk") or ""
+        says = clientagent.parse(body.decode("utf-8", "replace"))
+        disk = says.get("disk") or ""
         self._has_new("desktop", name, key, disk)
         if disk and disk != "unknown":
             self._had_disk(name)
-        # (not one that names another LUKS password than the last: its agent takes the one from before off the disk now)
-        if self.clock() - self._reported_at.get("client:" + name, 0) < 10 and disk == (self._desk_facts(name).get("disk") or ""):
+        # (not one that names another LUKS password than the last: its agent takes the one from before off the disk now; nor one from
+        # another LAN: it is named the nodes there with the answer)
+        had = self._desk_facts(name)
+        if self.clock() - self._reported_at.get("client:" + name, 0) < 10 and all((says.get(k) or "") == (had.get(k) or "") for k in ("disk", "place", "near")):
             return None
         self._reported_at["client:" + name] = self.clock()
         clientagent.keep(self.reports_dir, name, body)
@@ -8641,6 +8708,14 @@ class Control:
         except (KiwiError, OSError, ValueError) as e:
             util.warn("control: the profile of %s: %s" % (name, e))
             lines = []
+        if not self.locked():
+            from . import near
+            try:                        # (kept until it fetched it, as a machine's: near_line)
+                text = self._client_near(name)
+                self.__dict__.setdefault("_near_desk_told", {})[name] = text
+                lines.append("near %s" % near.total(text))
+            except (KiwiError, OSError, ValueError) as e:
+                util.warn("control: the nodes at the site of %s: %s" % (name, e))
         try:
             known = held in ((self._client_keys().get(name) or {}).get("answers") or [])
             return lines + (self._orders_out(name, body, client=True, key=held) if known else [])

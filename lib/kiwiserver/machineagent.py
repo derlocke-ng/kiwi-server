@@ -386,7 +386,11 @@ near_take() {
             if [ -e "$z/peers" ]; then rm -f "$z/peers"; logger -t kiwi-agent "no neighbour at its site any more"; fi
             return 0
         fi
-        [ -s "$z/peers" ] && [ "$(sha256sum < "$z/peers" | cut -d' ' -f1)" = "$sum" ] && return 0       # it has them
+        if [ -s "$z/peers" ] && [ "$(sha256sum < "$z/peers" | cut -d' ' -f1)" = "$sum" ]; then     # it has them. (the file's
+            # time says when they were last named: the mesh app drops the PCs in it after an hour without that)
+            [ -z "$(find "$z/peers" -mmin +10 2>/dev/null)" ] || touch "$z/peers"
+            return 0
+        fi
         mkdir -p "$eng" "$z" 2>/dev/null; chmod 0700 "$eng" "$z" 2>/dev/null
         if ! (umask 077; fetch near "$sum" "$z/peers.new"); then
             rm -f "$z"/peers.new*

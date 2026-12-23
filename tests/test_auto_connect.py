@@ -1638,7 +1638,9 @@ class TestTheAgent(Harness):
         self.at_home()
         self.w("curl-check", "")
         self.look(1000)
-        self.assertEqual((self.read("curl-check"), "verified" in self.policy()), ("", False))   # nothing to stand in for
+        # the LAN is checked for the nodes at this site (test_home_lan.py); the gateway stands in for nothing
+        self.assertEqual((self.read("curl-check").count("\n"), "verified" in self.policy(), self.read("state/exit"), self.nd()),
+                         (1, False, "", ("no", "yes")))
         self.w("silent", "10.10.0.1\n")                                         # and the exit moves as with one
         for now in (1002, 1004, 1006):
             self.look(now, quick=True)
@@ -2430,6 +2432,7 @@ class TestTheQuietWatchAtTheGateway(TestTheQuietWatch):
         self.w("ks-signal", "")
         self.wait_for(lambda: self.read("state/exit") == "gw\n")
         self.assertEqual(self.read("state/exit"), "gw\n")
+        self.w("run/kiwi-client-watch/near.said", self.read("run/kiwi-client-watch/verified"))      # (its report told of this LAN)
         self.quiet()
 
     def test_while_nothing_changes_it_starts_the_echo_and_one_stat_a_round(self):

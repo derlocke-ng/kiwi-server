@@ -1047,6 +1047,14 @@ first master carries the Internet and answers every name on every LAN, and no LA
 Everything else below stays the same. Machine agent 39 or later does it with one master as with
 two.
 
+On a LAN that the agent checked, the desktop also reaches the nodes of that site directly over the LAN,
+encrypted, at the same VPN addresses and names (machine agent 54 or later). This works with
+kiwi-killswitch in `full` and `network` and without it, on managed desktops and others. The desktop
+needs `wireguard-tools`, the nodes the mesh app 0.7.0. A node that does not answer over the LAN is
+reached through the master within seconds, and directly again when it answers. A desktop whose VPN
+group is not given all of a node reaches that node through the master only, which applies the rules.
+See [A PC at home](design/one-address.md#a-pc-at-home).
+
 The machine agent runs a second service, `kiwi-client-watch`, as root, with Auto-connect on or
 off. It looks at once when NetworkManager reports a change (another Wi-Fi, a cable, a resume from
 sleep) and when the kill switch reports one (another mode, a gateway it no longer trusts). Every

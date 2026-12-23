@@ -6825,6 +6825,17 @@ def make_app(control: Control):
             return JSONResponse({"error": sig}, status_code=503 if "locked" in sig else 403)
         return PlainTextResponse(body.decode(), headers={"X-Kiwi-Sign": sig, "Cache-Control": "no-store"})
 
+    @app.get("/api/client/near")
+    def client_near(request: Request):
+        """The nodes at the site a desktop is at (near.desk_lines), asked for with its own key, no login; signed with the key of
+        its answers. It holds pre-shared keys: for this desktop only."""
+        h = request.headers
+        body, sig = control.client_near(h.get("x-kiwi-client") or "", h.get("x-kiwi-time") or "", h.get("x-kiwi-answers") or "",
+                                        h.get("x-kiwi-sign") or "")
+        if body is None:
+            return JSONResponse({"error": sig}, status_code=503 if "locked" in sig else 404 if sig.startswith("no node") else 403)
+        return PlainTextResponse(body.decode(), headers={"X-Kiwi-Sign": sig, "Cache-Control": "no-store"})
+
     def desktop_rows():
         """The desktops with their last reports, each with `where` it stands as the Machines page lists it (a site, or
         "elsewhere"): GET /api/desktops, and what is left after DELETE /api/desktops/{name}."""

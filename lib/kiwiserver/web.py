@@ -7264,7 +7264,8 @@ def make_app(control: Control):
                 public["error"] = str(e)
         return {"available": available, "people": sorted(people, key=lambda p: p["name"]), "invites": invites,
                 "waiting": [r for r in requests if r.get("state") == "waiting"], "jabber": jabber, "public": public, "error": error,
-                "offboarding": control.offboarding().under_way(), "waits": waits, "access": control.people_access()}
+                "offboarding": control.offboarding().under_way(), "waits": waits, "access": control.people_access(),
+                "emergency_only": control.password_emergency()}
 
     def accounts_page(request, **kw):
         v = accounts_view()

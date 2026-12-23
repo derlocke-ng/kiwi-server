@@ -12,9 +12,10 @@ Three rules, so that a broken, a restored or a new accounts app locks nobody out
 - Nobody is taken for "no admin any more" but who was seen in `admins` before; an empty `admins` counts as not known,
   unless they were taken out of it here.
 
-What is kept (the network's state, "people"; no secret): `gone` {id: [name, day, disabled|deleted]}, `back` and `lost` {id:
-[name, day]} until every app has it, `admins` [ids], `asked` {on|noadmin: [names]}: a person's word not worked out yet,
-`ended` {name: when}: the logins at the control page and the game page that began before then are over (Control), `apps` {"MACHINE/APP": {sum, at, state, why, open}}. Written before any app is asked: a cut in between is made up for by
+What is kept (the network's state, "people"; no secret): `gone` {id: {name, day, why: disabled|deleted}}, `back` and `lost`
+{id: {name, day}} until every app has it (dicts: a list is sent to the control node item by item, and kept there sorted), `unread`
+{why, since}: the accounts did not answer the last look, `admins` [ids], `asked` {on|noadmin: [names]}: a person's word not worked out yet,
+`ended` {name: when}: the logins at the control page and the game page that began before then are over (Control), `apps` {"MACHINE/APP": {told: {sum: when}, state, why, open}}. Written before any app is asked: a cut in between is made up for by
 the next look. Erasing data is a step of its own (erase.py); nothing here deletes any."""
 import hashlib
 import json
@@ -31,6 +32,7 @@ ID = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 # what is known, the script that lists them, and the setting of an app that signs them in
 KINDS = {False: ("people", "accounts", "accounts_client"), True: ("people_public", "accounts-public", "public_accounts_client")}
 NOT_APPS = ("control", "control-page")      # (their logins end here: Control.sessions_end)
+BACK = 8                                    # days that "enabled" stays noted (took)
 AGAIN = 86400                               # an app is asked anew this often although nothing changed: its data may be a restored copy
 TITLES = {"cloud": "Nextcloud", "git": "Forgejo", "immich": "Immich", "paperless": "Paperless", "vault": "Vaultwarden"}
 
@@ -99,25 +101,28 @@ def look(kept, answer, now=None):
     for pid, (name, active, _admin) in people.items():
         if not active:
             back.pop(pid, None)
-            gone.setdefault(pid, [name, day, "disabled"])
+            gone.setdefault(pid, {"name": name, "day": day, "why": "disabled"})["name"] = name
         elif name in (asked.get("on") or []) and pid in gone:
-            back[pid] = [name, day]
+            back[pid] = {"name": name, "day": day}
             del gone[pid]
+        elif pid in gone:                   # (renamed since: said, and enabled, by the name it has now)
+            gone[pid]["name"] = name
     for pid, (name, until) in deleted.items():
         back.pop(pid, None)
-        gone[pid] = [name, (gone.get(pid) or [0, until])[1], "deleted"]
+        gone[pid] = {"name": name, "day": (gone.get(pid) or {"day": until})["day"], "why": "deleted"}
     admins = {pid for pid, p in people.items() if p[2]}
     was = set(kept.get("admins") or [])
     for pid, (name, _active, admin) in people.items():
         if admin:
             lost.pop(pid, None)
         elif name in (asked.get("noadmin") or []) or (pid in was and admins):
-            lost[pid] = [name, day]
+            lost[pid] = {"name": name, "day": day}
     # (without one admin, those before stay noted: the next answer that has some says who is missing)
     kept["admins"] = sorted(admins or {pid for pid in was if pid not in lost})
     kept["again"] = sorted(pid for pid in gone if pid in people and people[pid][1])
     kept["read"] = int(now)
-    over(kept, {x[0] for k in (gone, lost) for pid, x in k.items() if pid not in before}, now)
+    kept.pop("unread", None)
+    over(kept, {x["name"] for k in (gone, lost) for pid, x in k.items() if pid not in before}, now)
 
 
 def orders(kept):
@@ -135,12 +140,36 @@ def apps(hosts, public=False):
             if m not in NOT_APPS and (h.module_settings.get(m) or {}).get(KINDS[public][2])]
 
 
+def connected(fleet, hosts, public=False):
+    """`accounts connect` keeps what it was told in a file of its own (cli.accounts_file), which only an apply puts into the
+    settings: here the settings of `hosts` say at least that an app is connected."""
+    import os
+    for h in hosts:
+        for m in h.modules or []:
+            if os.path.isfile(fleet.resolve_path("secrets/accounts/%s-%s%s.json" % (h.name, m, "-public" if public else ""))):
+                s = h.module_settings.setdefault(m, {})
+                s[KINDS[public][2]] = s.get(KINDS[public][2]) or True
+
+
+def _told(a):
+    """What an app was told last: the sum, "" for nothing. By its time, not by who wrote it down last: a computer and the control
+    node each tell the apps, and hear of each other later."""
+    told = a.get("told") or {}
+    return max(told, key=lambda s: told[s]) if told else ""
+
+
+def _note(a, told, now):
+    """`a["told"]` with this sum as the newest. The others stay a month: one taken out here could be a later one elsewhere."""
+    old = {s: at for s, at in (a.get("told") or {}).items() if s != told and at > now - 30 * 86400}
+    return dict(old, **{told: max([int(now)] + [at + 1 for at in old.values()])})
+
+
 def due(kept, found, now):
     """The ones of `found` to ask now: never asked, another answer since, not done, or a day ago."""
     want, out = _sum(kept), []
     for h, app in found:
         a = (kept.get("apps") or {}).get("%s/%s" % (h.name, app)) or {}
-        if a.get("sum") != want or a.get("state") != "ok" or now - (a.get("at") or 0) > AGAIN:
+        if a.get("state") != "ok" or _told(a) != want or now - a["told"][want] > AGAIN:
             out.append((h, app))
     return out if any(orders(kept).values()) else []
 
@@ -183,7 +212,7 @@ done
 
 
 def answers(out):
-    """{app: {state: ok|waiting|none, why, open: {id: "links N"|"byhand"}, changed: [ids]}} of SCRIPT's output."""
+    """{app: {state: ok|waiting|none, why, open: {id: "links N"|"byhand"|"shared"}, changed: [ids]}} of SCRIPT's output."""
     got, a = {}, None
     for line in out.splitlines():
         word, _s, rest = line.partition(" ")
@@ -234,16 +263,19 @@ def took(kept, found, asked_sum, got, now):
     for name in [n for n in kept_apps if n not in {"%s/%s" % (h.name, a) for h, a in found}]:
         del kept_apps[name]
     for name, a in got.items():
-        kept_apps[name] = {"sum": asked_sum, "at": int(now), "state": a["state"], "why": a["why"], "open": a["open"],
+        kept_apps[name] = {"told": _note(kept_apps.get(name) or {}, asked_sum, now), "state": a["state"], "why": a["why"], "open": a["open"],
                            "since": (kept_apps.get(name) or {}).get("since") if (kept_apps.get(name) or {}).get("state") == "waiting"
                            and a["state"] == "waiting" else int(now)}
-    if asked_sum == _sum(kept) and all(kept_apps.get("%s/%s" % (h.name, a), {}).get("sum") == asked_sum and
+    if asked_sum == _sum(kept) and all(_told(kept_apps.get("%s/%s" % (h.name, a)) or {}) == asked_sum and
                                        kept_apps["%s/%s" % (h.name, a)]["state"] != "waiting" for h, a in found):
-        if kept.get("back") or kept.get("lost"):
-            kept["back"], kept["lost"] = {}, {}
+        # (`back` stays some days: a control node that did not hear of an Enable at once had ended the person again by then, and
+        # opens the apps as soon as it hears. An app opens only who was ended here, so asking again changes nothing)
+        stay = {p: x for p, x in (kept.get("back") or {}).items() if x["day"] > _day(now - BACK * 86400)}
+        if stay != (kept.get("back") or {}) or kept.get("lost"):
+            kept["back"], kept["lost"] = stay, {}
             new = _sum(kept)                        # (the same people are ended as before: no app is asked again for that)
             for h, a in found:
-                kept_apps["%s/%s" % (h.name, a)]["sum"] = new
+                kept_apps["%s/%s" % (h.name, a)]["told"] = _note(kept_apps["%s/%s" % (h.name, a)], new, now)
 
 
 def forget(kept, name, answer):
@@ -251,7 +283,7 @@ def forget(kept, name, answer):
     name whose data is kept stays."""
     people, deleted = read(answer)
     for key in ("gone", "back", "lost"):
-        for pid in [p for p, x in (kept.get(key) or {}).items() if x[0] == name and p not in people and p not in deleted]:
+        for pid in [p for p, x in (kept.get(key) or {}).items() if x["name"] == name and p not in people and p not in deleted]:
             del kept[key][pid]
             for a in (kept.get("apps") or {}).values():
                 (a.get("open") or {}).pop(pid, None)
@@ -266,14 +298,19 @@ def settle(change, state, hosts, accounts, ssh=None, run=None, reach=None, now=N
     found = apps(hosts, public)
     cmd = 'S=$(ls /home/*/docker/kiwi/%s.sh /var/home/*/docker/kiwi/%s.sh 2>/dev/null | head -1); sudo sh "$S" people' % (script, script)
     try:
-        answer = run_(reach_(accounts, ssh), cmd, timeout=150).decode(errors="replace").strip().splitlines()
+        answer = run_(reach_(accounts, ssh), cmd, timeout=300).decode(errors="replace").strip().splitlines()
         answer, unknown = answer[-1] if answer else "", ""
         change(lambda s: look(s.setdefault(key, {}), answer, now))
         if erased:
             change(lambda s: forget(s[key], erased, answer))
     except KiwiError as e:
-        unknown = str(e).splitlines()[0] if str(e) else "The accounts app does not answer"
+        unknown = str(e).splitlines()[0][:200] if str(e) else "The accounts app does not answer"
+        change(lambda s: s.setdefault(key, {}).update(unread={"why": unknown, "since": (
+            (s[key].get("unread") or {}).get("since") or int(now))}))
     # (what is known from before still goes to an app that did not have it)
+    names = {"%s/%s" % (h.name, a) for h, a in found}
+    if set((state().get(key) or {}).get("apps") or {}) - names:     # (an app that is no more is waited for no longer)
+        change(lambda s: [s[key]["apps"].pop(n) for n in list(s[key]["apps"]) if n not in names])
     kept = state().get(key) or {}
     ask_now = found if every and any(orders(kept).values()) else due(kept, found, now)
     if ask_now:
@@ -286,7 +323,7 @@ def settle(change, state, hosts, accounts, ssh=None, run=None, reach=None, now=N
 
 def status(kept, found=None):
     """For the page, the app and the command line: `waiting` [{machine, app, title, why, since}], the apps that do not have it
-    yet; `open` [{name, id, machine, app, title, what: links|byhand|none, n}], what a person has to look at; `again` [{name,
+    yet; `open` [{name, id, machine, app, title, what: links|byhand|shared|none, n}], what a person has to look at; `again` [{name,
     day}]: active in the accounts, ended in the apps."""
     gone, waiting, still = kept.get("gone") or {}, [], []
     names = {"%s/%s" % (h.name, a) for h, a in found} if found is not None else None
@@ -297,24 +334,26 @@ def status(kept, found=None):
         about = {"machine": machine, "app": app, "title": TITLES.get(app, app)}
         if a.get("state") == "waiting":
             waiting.append(dict(about, why=a.get("why") or "", since=a.get("since") or 0))
-        for pid, (name, day, _why) in sorted(gone.items(), key=lambda x: x[1][0]):
+        for pid, who in sorted(gone.items(), key=lambda x: x[1]["name"]):
             what = "none" if a.get("state") == "none" else (a.get("open") or {}).get(pid)
             if what:
                 word, _s, n = what.partition(" ")
-                still.append(dict(about, name=name, id=pid, day=day, what=word, n=int(n) if n.isdigit() else 0))
-    return {"waiting": waiting, "open": still, "again": [{"name": gone[p][0], "day": gone[p][1]} for p in kept.get("again") or [] if p in gone],
-            "ended": len(gone)}
+                still.append(dict(about, name=who["name"], id=pid, day=who["day"], what=word, n=int(n) if n.isdigit() else 0))
+    return {"waiting": waiting, "open": still, "again": [{"name": gone[p]["name"], "day": gone[p]["day"]} for p in kept.get("again") or [] if p in gone],
+            "ended": len(gone), "unread": kept.get("unread") or {}}
 
 
-def everybody(state):
-    """status() of the network's accounts and the public ones together, from the network's state."""
-    out = status(state.get("people") or {})
-    more = status(state.get("people_public") or {})
+def everybody(state, own=True, public=True):
+    """status() of the network's accounts and the public ones together, from the network's state. `own`, `public`: whether
+    the network has these accounts (what was noted of an accounts app that is no more waits for nothing)."""
+    out = status(own and state.get("people") or {})
+    more = status(public and state.get("people_public") or {})
     seen = {(w["machine"], w["app"]) for w in out["waiting"]}
     out["waiting"] += [w for w in more["waiting"] if (w["machine"], w["app"]) not in seen]
     out["open"] += more["open"]
     out["again"] += [dict(a, public=True) for a in more["again"]]
     out["ended"] += more["ended"]
+    out["unread"] = out["unread"] or (dict(more["unread"], public=True) if more["unread"] else {})
     return out
 
 
@@ -333,6 +372,8 @@ def still_open(x):
     where = "%s on %s" % (x["title"], x["machine"])
     if x["what"] == "links":
         return "%d public link%s still open in %s: end %s there" % (x["n"], "" if x["n"] == 1 else "s", where, "it" if x["n"] == 1 else "them")
+    if x["what"] == "shared":
+        return "another account signs in to %s as the same user: look who it belongs to" % where
     if x["app"] == "vault":
         return "the master password still logs in to %s: disable the user on its admin page" % where
     return "sessions in %s are not ended: remove the user's access there" % where

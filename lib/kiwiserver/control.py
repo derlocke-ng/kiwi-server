@@ -2588,7 +2588,7 @@ class Control:
                         break
             finally:
                 self.people_work.release()
-        return people.everybody(fleetstate.read(self.fleet_dir))
+        return people.everybody(fleetstate.read(self.fleet_dir), self.has_accounts(), self.has_public_accounts())
 
     def people_soon(self):
         def work():
@@ -2604,7 +2604,8 @@ class Control:
         directory's own tool changed there, an account whose last day has come)."""
         if self.locked() or not (self.has_accounts() or self.has_public_accounts()):
             return
-        wait = 300 if (self.people_access() or {}).get("waiting") else 3600
+        s = self.people_access() or {}
+        wait = 300 if s.get("waiting") or s.get("unread") else 3600
         if self.clock() - self._people_looked >= wait:
             self._people_looked = self.clock()
             self.people_soon()

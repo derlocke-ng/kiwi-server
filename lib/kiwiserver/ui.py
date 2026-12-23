@@ -3292,8 +3292,12 @@ def access_rows(a):
     open there, and an account that is active again although it was ended."""
     rows = [row("%s: %s" % (w["title"], w["machine"]), beside(w["why"] or "No answer")[0], pills=[("waiting", "warn")], lines=0,
                 info=beside(w["why"])[1] if w["why"] else "") for w in (a or {}).get("waiting") or []]
+    u = (a or {}).get("unread")
+    if u:
+        rows.insert(0, row("Public accounts" if u.get("public") else "Accounts", beside(u["why"])[0], pills=[("waiting", "warn")], lines=0, info=beside(u["why"])[1]))
     for x in (a or {}).get("open") or []:
-        said = {"links": "%d public link%s: end %s there" % (x["n"], "" if x["n"] == 1 else "s", "it" if x["n"] == 1 else "them")}.get(
+        said = {"links": "%d public link%s: end %s there" % (x["n"], "" if x["n"] == 1 else "s", "it" if x["n"] == 1 else "them"),
+                "shared": "another account signs in as the same user"}.get(
             x["what"], "Master password still works: disable the user there" if x["app"] == "vault" else "Not ended: remove the user there")
         rows.append(row(x["name"], "%s: %s" % (x["title"], said), pills=[("still open", "bad")], lines=0))
     rows += [row(x["name"], "Active in the accounts, ended in the apps on %s" % x["day"], pills=[("check", "warn")], lines=0,
@@ -3383,11 +3387,14 @@ def accounts(v, now=None):
     if left:
         parts.append(group("App access", left, info=OPEN_INFO))
     rows = []
+    ruling = [p["name"] for p in people if p["admin"] and not p.get("off")] if v.get("emergency_only") else []
     for p in people:
+        last = OFFBOARD_LAST + "." if ruling == [p["name"]] else ""      # (nobody else could log in at the page then)
         rights = [x for x, on in (("admin", p["admin"]), ("tech", p.get("tech")), ("desktop login", p["computers"]), ("game page", p.get("games"))) if on]
         inside = [row("Admin", "Forgejo, Nextcloud, Immich, desktops",
                       info="An admin of Forgejo, Nextcloud and Immich from the next login there; sudo on the managed desktops. Off: at once.",
-                      switch={"on": p["admin"], "do": "account-group:admins:%s:%s" % ("off" if p["admin"] else "on", p["name"])}),
+                      switch=dict({"on": p["admin"], "do": "account-group:admins:%s:%s" % ("off" if p["admin"] else "on", p["name"])},
+                                  **({"ask": ["Remove the last admin?", last, "Remove"]} if last else {}))),
                   row("Desktop login", "Logs in to the managed desktops with this account",
                       switch={"on": p["computers"], "do": "account-group:computers:%s:%s" % ("off" if p["computers"] else "on", p["name"])}),
                   row("Tech", "Terminal and KVM on managed desktops",
@@ -3402,14 +3409,14 @@ def accounts(v, now=None):
                                  button("Reset link", "account-link:" + p["name"])],
                         menu=([] if p.get("off") else [
                               {"label": "Disable…", "line": "No login, in the apps too. Enable undoes it", "do": "account-disable:" + p["name"],
-                               "ask": ["Disable the account %s?" % p["name"], "Its person is logged out everywhere. Their files stay. " + LOSES,
-                                       "Disable"]}]) + ([] if p["name"] in leaving or not v.get("offboards", True) else [
+                               "ask": ["Disable the account %s?" % p["name"], " ".join(filter(None, (
+                                   last, "Its person is logged out everywhere. Their files stay.", LOSES))), "Disable"]}]) + ([] if p["name"] in leaving or not v.get("offboards", True) else [
                               {"label": "Offboard…", "line": "Ends access, rotates what they knew", "do": "account-offboard:" + p["name"]}]) + [
                               {"label": "Erase everywhere…", "line": "All app data, then the account",
                                "do": "account-erase:" + p["name"], "apart": True},
                               {"label": "Delete…", "line": "The account only: their files stay in the apps", "do": "account-delete:" + p["name"], "apart": True,
-                               "ask": ["Delete the account %s?" % p["name"], "Its person can no longer log in anywhere. Their files in "
-                                       "Nextcloud or Forgejo stay. " + LOSES, "Delete"]}]))
+                               "ask": ["Delete the account %s?" % p["name"], " ".join(filter(None, (
+                                   last, "Its person can no longer log in anywhere. Their files in Nextcloud or Forgejo stay.", LOSES))), "Delete"]}]))
     if v.get("available") and not v.get("waits"):
         parts.append(group("Accounts", rows or [row("No accounts yet", "New account…, or an invite code for a person to sign up",
                                                     lines=0)],
@@ -3485,7 +3492,8 @@ def admins_group(a):
                             mark=("admin", p["name"]), gap=True,
                             buttons=[button("Set password", p["link"], "suggested")] if p.get("link") else [],
                             menu=[{"label": "Remove…", "line": "The account stays", "apart": True, "do": "account-group:admins:off:%s" % p["name"],
-                                   "ask": ["Remove %s from admins?" % p["name"], "The account stays.", "Remove"]}]))
+                                   "ask": ["Remove %s from admins?" % p["name"], "The account stays." + (
+                                       " %s." % OFFBOARD_LAST if a.get("emergency_only") and len(a["people"]) == 1 else ""), "Remove"]}]))
         if st == "on" and not a.get("people"):
             rows.append(row("No admins yet", "Add admin… makes one", lines=0))
     rows.append(row("Network password", "Emergency only" if a.get("emergency_only") else "Daily login", info=PASSWORD_INFO,

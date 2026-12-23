@@ -6811,6 +6811,8 @@ def cmd_accounts(args):
                 accounts_access(args, fleet, roles, h)
             except KiwiError as e:
                 util.warn("the apps do not have it yet: %s. Again: kiwi-server accounts %s%s access" % (e, args.fleet, " --public" if public else ""))
+            # (else the control node goes on with who is ended as it was before, and ends an enabled person once more)
+            state_told(fleet, quiet=what != "enable")
     if what == "create" and not public:         # (Nextcloud knows a public account by its id, not by its name)
         from . import ui
         made = json.loads(out.splitlines()[-1])
@@ -6915,7 +6917,7 @@ def import_answer(people, out):
     return list(got.values())
 
 
-def state_told(fleet):
+def state_told(fleet, quiet=False):
     """What was just noted, told to the control node at once: its next sync may be a while away. Without an answer it goes
     then."""
     if not statemod.kept_elsewhere(_state_dir(fleet)):
@@ -6926,8 +6928,8 @@ def state_told(fleet):
             told = controlsync.trade_state(_state_dir(fleet), controlsync.api_for(_state_dir(fleet), timeout=15))
     except KiwiError:
         told = False
-    if not told:
-        util.warn("the control node does not answer: a login at its page ends when it does, within ten minutes")
+    if not told and not quiet:
+        util.warn("the control node does not answer: it has this when it does, within ten minutes")
 
 
 def accounts_access(args, fleet, roles, acc, every=False, erased=None):
@@ -6936,8 +6938,11 @@ def accounts_access(args, fleet, roles, acc, every=False, erased=None):
     from . import people as peoplemod
     public = bool(args.public)
     hosts = [x for x in fleet.hosts.values() if x.role in roles and not x.validate(roles)]
+    peoplemod.connected(fleet, hosts, public)
     if getattr(args, "dry_run", False):
         return peoplemod.status(fleet_state(fleet).get(peoplemod.KINDS[public][0]) or {}, peoplemod.apps(hosts, public))
+    for x in sorted((x for x in fleet.hosts.values() if x not in hosts), key=lambda x: x.name):
+        util.warn("%s: its settings have a mistake, so its apps are not asked" % x.name)
     got = peoplemod.settle(lambda f: change_state(fleet, f), lambda: fleet_state(fleet), hosts, acc, ssh=args.ssh, every=every,
                            erased=erased, public=public)
     for line in peoplemod.words(got):

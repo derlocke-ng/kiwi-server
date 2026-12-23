@@ -32,7 +32,7 @@ def texts(node):
 
 
 # what stands in the code as a word from elsewhere: the command of `kiwi-server accounts`, an order's end, why a machine goes down
-FILLED = ((r"accounts: (XMPP )?xx$", [r"accounts: \1" + w for w in (
+FILLED = ((r"accounts: (XMPP |public )?xx$", [r"accounts: \1" + w for w in (
     "invite", "revoke", "accept", "deny", "create", "link", "delete", "jabber", "desktop", "connect", "member", "update", "disable", "enable", "group")]),
           (r"module source xx$", ["module source added", "module source updated", "module source removed"]),
           (r"(xx's (?:Kiwi Agent|machine agent): xx) xx$", [r"\1 done", r"\1 failed", r"\1 not taken: no answer"]),

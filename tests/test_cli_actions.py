@@ -71,7 +71,7 @@ class TestTheTable(unittest.TestCase):
         import inspect
         self.assertIn('if what not in ("list", "add", "update", "remove", "new"):', inspect.getsource(cli.cmd_sources))
         src = inspect.getsource(cli.cmd_accounts)
-        for word in ("where", "erase", "export", "import", "connect"):
+        for word in ("where", "erase", "export", "import", "connect", "access"):
             self.assertIn('"%s"' % word, src)
         self.assertIn("elif what in ACCOUNT_OPS:", src)
         self.assertIn("if what in ACCOUNT_PAGE_OPS:", src)

@@ -932,13 +932,20 @@ Accounts shows what is left under **App access**:
 
 - *waiting*: the app has not been told yet, because its machine or the app does not answer. The
   control node tries again every five minutes.
-- *still open*: public links, or an app where a person has to end the access.
+  The accounts app itself stands there when it could not be asked who is disabled or deleted.
+- *still open*: public links, an app where a person has to end the access, or a user of an app
+  that another account signs in as too.
 - *check*: the account is active again, but nobody enabled it. A restored older copy of the
   accounts app looks like that. The apps stay closed until somebody presses **Enable**.
 
 Whoever is taken out of `admins` loses the admin rights in Nextcloud, Forgejo and Immich at once,
 in open sessions too. When the accounts app does not answer, or has no accounts, nobody's access
-is changed. The control node looks at the accounts every hour, for changes made in Kanidm itself;
+is changed. The control node looks at the accounts every hour, for accounts disabled or taken out
+of `admins` in Kanidm itself. An account deleted in Kanidm itself is only missing there: the apps
+keep its access. Delete it in Accounts instead. After the restore of an app from an older backup run
+`kiwi-server accounts NETWORK access`: a person ended since then has access there for up to a day
+otherwise.
+
 `kiwi-server accounts NETWORK access` looks now and prints what is left. Without a control node,
 run it again for an app that did not answer.
 

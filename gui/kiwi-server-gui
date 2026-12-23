@@ -3578,6 +3578,11 @@ class AccountsDialog(Area):
                 got["offboarding"] = json.loads(out)["open"] if rc == 0 else None
             except (ValueError, KeyError):
                 got["offboarding"] = None
+            rc, out, _err = run_cli(self.win.cli, ["control", "admins", path, "--porcelain"], timeout=60)
+            try:
+                got["emergency_only"] = bool((json.loads(out).get("admins") or {}).get("emergency_only")) if rc == 0 else False
+            except (ValueError, AttributeError):
+                got["emergency_only"] = False
             GLib.idle_add(lambda: self.build(got) and False)
         threading.Thread(target=work, daemon=True).start()
 
@@ -3624,7 +3629,8 @@ class AccountsDialog(Area):
                 "id_host": uimod.accounts_host(got.get("listed")), "play": bool(self.play_group),
                 "public": self.public_view(got, titles, secrets_dir),
                 "offboards": got.get("offboarding") is not None, "offboarding": got.get("offboarding") or [],
-                "access": peoplemod.everybody(fleetstate.read(self.win.doc.dir)),
+                "access": peoplemod.everybody(fleetstate.read(self.win.doc.dir), has, "public" in got),
+                "emergency_only": got.get("emergency_only"),
                 "connectable": [{"host": h["name"], "module": m, "label": label if m in ("control", "control-page") else titles.get(m) or label,
                                  "connected": os.path.isfile(os.path.join(secrets_dir, "%s-%s.json" % (h["name"], m)))}
                                 for h in hosts for m, label in self.CONNECTABLE

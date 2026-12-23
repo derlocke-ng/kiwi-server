@@ -12701,7 +12701,8 @@ class TestManage(Base):
         calls = []
 
         def fake_run(tgt, script, data=None, runner=None, **kw):
-            if wakemod.LEARN in script or script in (unlock.BOUND_SCRIPT, unlock.UNBIND_SCRIPT) or "kiwi-asleep" in script:   # their own tests
+            if wakemod.LEARN in script or script in (unlock.BOUND_SCRIPT, unlock.UNBIND_SCRIPT) or "kiwi-asleep" in script \
+                    or "SSH_CONNECTION" in script:              # their own tests
                 return b""
             if script == luks.DISKS_SCRIPT:
                 return (disks + "\n").encode()
@@ -12992,7 +12993,8 @@ class TestManage(Base):
         calls = []
 
         def fake_run(tgt, script, data=None, runner=None, **kw):
-            if wakemod.LEARN in script or script in (unlock.BOUND_SCRIPT, unlock.UNBIND_SCRIPT) or "kiwi-asleep" in script:   # their own tests
+            if wakemod.LEARN in script or script in (unlock.BOUND_SCRIPT, unlock.UNBIND_SCRIPT) or "kiwi-asleep" in script \
+                    or "SSH_CONNECTION" in script:              # their own tests
                 return b""
             calls.append(("run", tgt, script, data))
             if "role.done" in script:

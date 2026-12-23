@@ -265,14 +265,14 @@ class TestSeedKept(Seeds):
         before = self.admin()
         self.has = "a-person-s-own"
         said = self.turn(before=before)[1]
-        self.assertTrue(any("a person set in the app stay: fig immich" in x for x in said), said)
+        self.assertTrue(any("none of the network's passwords signs in as admin, look in the app: fig immich" in x for x in said), said)
         self.assertEqual((self.has, rotate.stuck(self.now(), self.ms)), ("a-person-s-own", []))
         self.assertEqual(self.again(before)[0], [])
         # the generated one again, by the person: the next new seed looks once more
         self.has = self.now().derive_secret("fig.kiwi", "immich", "admin_password")
         said = self.turn(before=before)[1]
         self.assertEqual(self.has, self.now().derive_secret("fig.kiwi", "immich", "admin_password"))
-        self.assertFalse(any("a person set" in x for x in said), said)
+        self.assertFalse(any("signs in as admin" in x for x in said), said)
         self.assertFalse([k for k in self.now().pins() if k.startswith((".tried/", ".theirs/"))])
 
     def test_a_password_that_was_set_and_whose_answer_never_came(self):
@@ -286,6 +286,19 @@ class TestSeedKept(Seeds):
         self.turn(before=before)
         self.assertEqual((self.has, rotate.stuck(self.now(), self.ms)),
                          (self.now().derive_secret("fig.kiwi", "immich", "admin_password"), []))
+
+    def test_an_app_restored_from_a_backup_from_before_two_rotations(self):
+        """Its admin has the password it had then: the next new seed knows that one too."""
+        before = self.admin()
+        first = self.has
+        self.turn(before=before)
+        self.turn(before=before)
+        self.assertNotEqual(self.has, first)
+        self.has = first                    # kiwi-stack restore immich
+        said = self.turn(before=before)[1]
+        self.assertEqual((self.has, rotate.stuck(self.now(), self.ms)),
+                         (self.now().derive_secret("fig.kiwi", "immich", "admin_password"), []))
+        self.assertFalse(any("signs in as admin" in x for x in said), said)
 
     # ---- an app that was moved (partmove)
     def two(self):

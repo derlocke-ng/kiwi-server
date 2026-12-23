@@ -171,6 +171,7 @@ WAYS, SALT = "secrets.recipients", "control/salt"
 NEVER_OUT = ("control", "recovery")         # the network password's key and the recovery key: only their own commands replace them
 # what is made together with one of the two, and good for nothing beside another one: it comes from the side whose key counts
 COPY_LOGIN = "secrets/copy-login.json"
+ITS_OWN = (COPY_LOGIN, "secrets/controllers.json")      # what the control node writes itself: nothing a person added or misses
 WITH = {SALT: "control", COPY_LOGIN: "control", "secrets/" + storemod.COPY_KEY: "recovery"}
 
 
@@ -292,7 +293,7 @@ def one_sided(merged, *sides):
         if names:
             out.append("%s %s%s" % (one if len(names) == 1 else more, ", ".join(names[:most]),
                                     " and %d more" % (len(names) - most) if len(names) > most else ""))
-    files = [p for p in merged if p.startswith("secrets/") and not any(p in x for x in sides)]
+    files = [p for p in merged if p.startswith("secrets/") and p not in ITS_OWN and not any(p in x for x in sides)]
     if files:
         out.append("%d file%s in the secret store" % (len(files), "" if len(files) == 1 else "s"))
     return out

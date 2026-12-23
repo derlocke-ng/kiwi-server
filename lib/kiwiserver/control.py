@@ -4533,6 +4533,8 @@ class Control:
                 "ask": {k: v for k, v in (("at", at.strip()), ("module", module.strip()), ("only", bool(only))) if v}}
         if step:
             meta["step"] = True
+        if any(n == user for n, _k in self.controllers()):
+            meta["controller"] = True           # (gone from the list when the job's turn comes: _may_no_more)
         if action in ("netboot", "old-data"):   # reinstall (restart: now) or cancel; the part: what its state and History say
             meta["module"] = module.strip()
         self._write(meta)
@@ -4659,7 +4661,8 @@ class Control:
             return ""
         account, page = who[8:] if who.startswith("account:") else "", who == "admin" or who.startswith("account:")
         names, (controllers, accounts) = dict(self.controllers()), self.barred()
-        if (not page and (who in controllers or names and who not in names)) or {account, meta.get("person") or ""} & set(accounts):
+        gone = names and who not in names and (meta.get("controller") or self.roles_on())
+        if (not page and (who in controllers or gone)) or {account, meta.get("person") or ""} & set(accounts):
             return "%s may not do this any more: nothing was done" % (meta.get("person") or account or who)
         if not needs:
             return ""

@@ -128,6 +128,13 @@ class TestDocuments(Base):
                     "| example.org | Gets the network's notifications by mail"):
             self.assertIn(who, rec)
         self.assertNotIn("smtp.example.org", rec)                      # the registrable domain only
+        self.assertEqual(rec.count("| Runs the server "), 1)
+        data = copy.deepcopy(FLEET)                                     # a rented node: its hoster takes part too
+        data["hosts"]["lychee"]["vps"] = {"server": "v2202612"}
+        both = self.make("en", data)[compliance.FILES["en"]["processing"]]
+        for name in ("sorbet", "lychee"):
+            self.assertRegex(both, r"\| netcup \| Runs the server %s\. " % name)
+        self.assertIn("the hosting provider of lychee", both)
         for title in ("Files (Nextcloud)", "Documents (Paperless)", "Photos (Immich)", "Accounts (Kanidm)",
                       "VPN and name lookups", "Control node (kiwi-server)"):
             self.assertRegex(rec, r"### \d\. %s\n" % re.escape(title))
@@ -582,6 +589,34 @@ class TestEvidence(Base):
         got, _score = self.checks(self.fleet(near), looked())
         self.assertEqual(got["offsite"], ("partly", "Same site only: lychee, papaya"))
 
+    def rented(self, **lychee):
+        """lychee, the backup server, stands at a hosting provider, and no person wrote a site for it; no offsite copy."""
+        def change(hosts):
+            hosts["lychee"]["network"].pop("site")
+            hosts["lychee"].update(lychee)
+            for k in ("offsite_url", "offsite_user", "offsite_password"):
+                hosts["lychee"]["node"]["backup-server"].pop(k)
+        return change
+
+    def test_a_rented_backup_server_is_elsewhere(self):
+        """Backlog 305: only a master counted as rented, a node at a hoster as standing at its site."""
+        for vps in ({"provider": "netcup"}, {"server": "v2202612"}):
+            got, _score = self.checks(self.fleet(self.rented(vps=vps)), looked())
+            self.assertEqual(got["offsite"], ("partly", "Same site only: lychee"), vps)        # its own backups are on itself
+
+    def test_two_rented_machines_are_apart_at_two_providers_or_named_sites(self):
+        def both(a, b, sites=(None, None)):
+            def change(hosts):
+                self.rented(vps={"provider": b})(hosts)
+                hosts["papaya"]["vps"] = {"provider": a}
+                for n, site in zip(("papaya", "lychee"), sites):
+                    hosts[n]["network"].update({"site": site} if site else {})
+            fleet, roles, _ms = self.load(self.fleet(change))
+            return compliance.recovery._apart(fleet.hosts["papaya"], fleet.hosts["lychee"], roles)
+        self.assertEqual([both("netcup", "netcup"), both("netcup", "hetzner"), both("netcup", "netcup", ("vienna", "nuremberg")),
+                          both("netcup", "netcup", ("vienna", None)), both("netcup", "netcup", ("vienna", "vienna"))],
+                         [False, True, True, False, False])
+
     def alone(self, hosts):
         """One machine that keeps its backups only on itself, beside the master."""
         hosts.pop("papaya")
@@ -620,6 +655,11 @@ class TestEvidence(Base):
         self.assertEqual(got["rebuild:sorbet"][0], "Only if it is lost too: it stands elsewhere")
         self.assertEqual(got["rebuild:lychee"], ("Only if it was at the lost site", "It is at friend. Installed anew: data from its backups."))
         self.assertEqual(got["rebuild:papaya"], ("Only if it was at the lost site", "It is at home. Installed anew: data from its backups."))
+
+    def test_a_lost_site_leaves_a_rented_node_alone(self):
+        got = self.steps(self.rented(vps={"provider": "netcup"}), "home")
+        self.assertEqual(got["rebuild:lychee"], ("Only if it is lost too: it stands elsewhere", "Installed anew, it loses what it has now."))
+        self.assertEqual(got["rebuild:papaya"][0], "New install media, data from its backups")
 
     def test_no_data_is_promised_from_backups_that_are_lost_too(self):
         def near(hosts):            # one backup server on site, no offsite copy

@@ -420,12 +420,24 @@ def restore_checks(fleet, ms, hosts, applied, said, looked, now, alone=False):
 
 
 def _place(h, roles):
-    """Where a machine stands, for "elsewhere": a master at a hoster is not at home; else the site it
-    reports from, or its network.site (home by default; cli.site_of)."""
+    """Where a machine stands, for "elsewhere": a rented one (a master that is not at home, any machine at a hosting provider:
+    Host.provider) is "hoster", not at home; else the site it reports from, or its network.site (home by default;
+    cli.site_of)."""
     role = roles.get(h.role)
-    if role is not None and role.node_type == "master" and not (h.role_settings or {}).get("at_home"):
+    if not (h.role_settings or {}).get("at_home") and (h.provider() or role is not None and role.node_type == "master"):
         return "hoster"
     return unlockmod._site(h)
+
+
+def _apart(a, b, roles):
+    """Do two machines stand at different places, so that a copy on one is left when the other's place is lost? Two rented
+    ones do at two providers, or where a person named two sites for them; else nobody can tell, and it is one place."""
+    if _place(a, roles) != _place(b, roles):
+        return True
+    if _place(a, roles) != "hoster":
+        return False
+    sites = {unlockmod._site(a), unlockmod._site(b)}
+    return bool(a.provider() and b.provider() and a.provider() != b.provider()) or len(sites) > 1 and "home" not in sites
 
 
 def copies_seen(fleet, h, hosts, said, looked, now):
@@ -458,7 +470,7 @@ def survives(fleet, roles, hosts, h, site=False):
     servers = [_server_host(fleet, u) for u in _servers(m)] if m is not None and "backup" in m.modules else []
     if any(_offsite(hosts[x]) for x in servers if x in hosts):
         return True
-    return any(x != h.name and (not site or x not in fleet.hosts or _place(fleet.hosts[x], roles) != _place(h, roles)) for x in servers)
+    return any(x != h.name and (not site or x not in fleet.hosts or _apart(fleet.hosts[x], h, roles)) for x in servers)
 
 
 def copies_check(fleet, roles, ms, hosts, said=None, looked=None, now=None):
@@ -479,8 +491,7 @@ def copies_check(fleet, roles, ms, hosts, said=None, looked=None, now=None):
         kept += 1
         if len(servers if offsite else others) + (1 if offsite else 0) < 2:
             few.append(h.name)
-        mine = _place(h, roles)
-        if not offsite and all(o in fleet.hosts and _place(fleet.hosts[o], roles) == mine for o in others):
+        if not offsite and all(o in fleet.hosts and not _apart(fleet.hosts[o], h, roles) for o in others):
             home_only.append(h.name)
         seen = [(to or "offsite", ago) for to, ago in copies_seen(fleet, h, hosts, said, looked, now or time.time())]
         late += [(h.name, to) for to, ago in seen if ago is not None and not 0 <= ago <= DATA_LATE]
@@ -985,7 +996,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
     order = [h for h in rebuild_order(fleet, roles, hosts) if h.name not in new]
     out.append({"id": "home", "title": "Site lost", "auto": "Only what stands elsewhere keeps running",
                 "more": "Backups kept only at that site are lost with it.",
-                "by_itself": "Nothing at that site runs any more. A rented master keeps running. Backups and network "
+                "by_itself": "Nothing at that site runs any more. Rented machines keep running. Backups and network "
                              "backups kept on machines at that site are lost with them; the ones kept elsewhere are not.",
                 "you": "Go in this order. First the network itself: from a network backup kept elsewhere, with the "
                        "recovery key, on a new controller or control node. With a new connection, change the machines' "
@@ -1016,9 +1027,8 @@ def proof(fleet, roles, ms, hosts, status=None, now=None, new=()):
     tests = {c["id"].partition(":")[2]: c["ok"] for c in restore_checks(fleet, ms, there, applied, said, looked, now, alone=True)}
     copies, elsewhere = {}, []
     for n in data:
-        mine = _place(there[n], roles)
         away = [ago for to, ago in copies_seen(fleet, there[n], there, said, looked, now)
-                if not to or to != n and (to not in fleet.hosts or _place(fleet.hosts[to], roles) != mine)]
+                if not to or to != n and (to not in fleet.hosts or _apart(fleet.hosts[to], there[n], roles))]
         elsewhere += [n] if away else []
         copies[n] = (True if any(a is not None and 0 <= a <= DATA_LATE for a in away) else None if None in away else False) if away else False
     return {"looked": looked, "said": said or {}, "data": data, "tests": tests, "copies": copies, "away": elsewhere,

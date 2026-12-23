@@ -5,7 +5,7 @@
 #
 #   tests/drills/ram-renew-vm.sh WORKDIR
 #   VM=kiwi-ram-renew  NET=kiwi-ram-renew  ADDRESS=192.168.158.10  GATEWAY=192.168.158.1  MEM=2048 (MiB)  CPUS=2  PORT=8099
-#   IMAGE=localhost/kiwi-control:engine   STEPS="look update upload off attach on boot spoilt"
+#   IMAGE=localhost/kiwi-control:engine   REGISTRY=registry:2.8.3   STEPS="look update upload off attach on boot spoilt"
 #   tests/drills/ram-renew-vm.sh WORKDIR down      the VM and the network it made, away again (WORKDIR stays)
 #
 # The master starts from the release before the newest one of the stream, then:
@@ -16,13 +16,16 @@
 #             `watch --once`, as the control node runs it every minute, ends it
 #   boot      ...and the VM loses its power while it starts from the new image
 #   spoilt    a new image that does not start: back on the one before after 15 minutes, and said
-# Every start pulls the master's container images again (its RAM is empty). Fedora's two live ISOs (1 GB each) come from its own
-# server, checked by their signatures. WORKDIR takes about 7 GB, all steps about 90 minutes.
+# Every start pulls the master's container images again (its RAM is empty): from a store of the drill's on this host (WORKDIR/images,
+# a registry that asks Docker Hub once), so they cross the line to the Internet at the first start only. Fedora's two live ISOs
+# (1 GB each) come from its own server, checked by their signatures. WORKDIR takes about 8 GB, all steps about 90 minutes.
+# The VM host's own work goes first: no start with less than 6 GB free or a load of 16, and a load that stays there for a minute
+# ends the drill, the VM off.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 W=$(realpath -m "${1:?a folder on the VM host}")
 VM=${VM:-kiwi-ram-renew} NET=${NET:-kiwi-ram-renew} ADDRESS=${ADDRESS:-192.168.158.10} GATEWAY=${GATEWAY:-192.168.158.1}
-MEM=${MEM:-2048} CPUS=${CPUS:-2} PORT=${PORT:-8099} IMAGE=${IMAGE:-localhost/kiwi-control:engine}
+MEM=${MEM:-2048} CPUS=${CPUS:-2} PORT=${PORT:-8099} IMAGE=${IMAGE:-localhost/kiwi-control:engine} REGISTRY=${REGISTRY:-registry:2.8.3}
 STEPS=${STEPS:-look update upload off attach on boot spoilt}
 MAC=52:54:00:15:80:0a STREAM=stable FCOS=https://builds.coreos.fedoraproject.org
 S=$W/store          # the provider's
@@ -42,7 +45,20 @@ room() { # before each start: the VM host's own work goes first
     ((free >= 6 && load < 16)) || fail "the VM host is busy: $free GB free, load $load"
 }
 
-mkdir -p "$W"/{home,keys,cache,media,older} "$S/isos"
+watch_load() { # until the drill ends: a load that stays over 16 ends it, whatever it waits for
+    local over=0
+    while sleep 10; do
+        if (($(cut -d. -f1 /proc/loadavg) >= 16)); then over=$((over + 1)); else over=0; fi
+        ((over < 6)) && continue
+        say "the VM host is busy (load $(cut -d' ' -f1 /proc/loadavg)): the drill stops"
+        virsh destroy "$VM" >/dev/null 2>&1 || true
+        docker kill "$VM-ks" >/dev/null 2>&1 || true
+        kill -TERM $$
+        return
+    done
+}
+
+mkdir -p "$W"/{home,keys,cache,media,older,images} "$S/isos"
 chmod 755 "$W" "$S" "$S/isos"; chmod 700 "$W"/{home,keys,cache,media,older}
 echo "drill:x:$(id -u):$(id -g)::/w/home:/bin/sh" > "$W/passwd"          # (ssh asks who it runs as)
 
@@ -132,7 +148,17 @@ defaults:
   domain: home
   admin: { user: core, ssh_keys: [keys/admin.pub] }
   backup: { hosts: [] }
-  coreos: { stream: $STREAM }
+  coreos:
+    stream: $STREAM
+    files:          # (after the role's own file, whose mirrors are asked with TLS)
+      - path: /etc/containers/registries.conf.d/60-drill.conf
+        contents: |
+          [[registry]]
+          prefix = "docker.io"
+          location = "docker.io"
+          [[registry.mirror]]
+          location = "$GATEWAY:5000"
+          insecure = true
 hosts:
   trifle:
     role: master
@@ -181,17 +207,28 @@ if ! virsh dominfo "$VM" >/dev/null 2>&1; then
 fi
 [[ -f made-vm ]] || fail "there is a VM $VM that this drill did not make"
 
+docker run -d --rm --name "$VM-store" --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
+    -p "$GATEWAY:5000:5000" -v "$W/images":/var/lib/registry -e REGISTRY_PROXY_REMOTEURL=https://registry-1.docker.io \
+    -e OTEL_TRACES_EXPORTER=none "$REGISTRY" >/dev/null
 python3 "$ROOT/tests/drills/scp-standin.py" --vm "$VM" --address "$ADDRESS" --dir "$S" --port "$PORT" & STANDIN=$!
-end() { # nothing goes on running: the stand-in, a kiwi-server, the VM
-    kill $STANDIN 2>/dev/null || true
+watch_load & LOAD=$!
+end() { # nothing goes on running: the stand-in, a kiwi-server, the images' store, the VM
+    trap - EXIT TERM INT
+    kill $STANDIN $LOAD 2>/dev/null || true
     docker kill "$VM-ks" >/dev/null 2>&1 || true
+    docker kill "$VM-store" >/dev/null 2>&1 || true
     virsh destroy "$VM" >/dev/null 2>&1 || true
 }
 trap end EXIT
+trap 'end; exit 1' TERM INT
 
 # ---- the steps ----------------------------------------------------------------------------------------------------------
 say "the master starts from $OLD"
 start_older
+stored() { du -sm "$W/images" | cut -f1; }
+FIRST=$(stored)
+((FIRST > 20)) || fail "the VM did not fetch its images through the store on this host: every start would fetch them again"
+say "its container images: $FIRST MB, kept on this host"
 KEY=$(wg_key); [[ -n $KEY ]] || fail "it says no WireGuard key"
 check "$OLD"
 for step in $STEPS; do
@@ -227,4 +264,4 @@ for step in $STEPS; do
     esac
     say "$step: passed in $(($(date +%s) - began)) s"
 done
-say "passed: $STEPS ($W)"
+say "passed: $STEPS ($W); container images fetched after the first start: $(($(stored) - FIRST)) MB"

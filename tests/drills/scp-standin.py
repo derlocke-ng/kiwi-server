@@ -3,7 +3,8 @@
 token, images uploaded and deleted, one attached as the CD-ROM, power on and off). For drills in a lab (ram-renew-vm.sh); it
 listens on 127.0.0.1 only and touches no VM but the one it is given.
 
-  scp-standin.py --vm NAME --address IP --dir FOLDER [--port 8099] [--min-free-mb 6000] [--virsh "virsh -c qemu:///system"]
+  scp-standin.py --vm NAME --address IP --dir FOLDER [--port 8099] [--min-free-mb 6000] [--max-load 16]
+                  [--virsh "virsh -c qemu:///system"]
 
 FOLDER/isos/       the images "in the provider's storage", readable for libvirt
 FOLDER/attached    the name of the attached one
@@ -29,6 +30,7 @@ p.add_argument("--address", required=True)
 p.add_argument("--dir", required=True)
 p.add_argument("--port", type=int, default=8099)
 p.add_argument("--min-free-mb", type=int, default=6000)
+p.add_argument("--max-load", type=float, default=16)
 p.add_argument("--virsh", default="virsh -c qemu:///system")
 A = p.parse_args()
 ISOS = os.path.join(A.dir, "isos")
@@ -89,6 +91,8 @@ def power(on):
     if on and not running():
         if free_mb() < A.min_free_mb:
             raise RuntimeError("the VM host has only %d MB free" % free_mb())
+        if os.getloadavg()[0] >= A.max_load:        # (its own work goes first; who asked tries again later)
+            raise RuntimeError("the VM host is busy: load %.1f" % os.getloadavg()[0])
         virsh("start", A.vm)
     elif not on and running():
         virsh("destroy", A.vm)

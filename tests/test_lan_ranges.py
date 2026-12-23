@@ -71,12 +71,11 @@ class LanRangesTest(Base):
 
     def test_two_masters_each_with_its_ranges(self):
         f = self.net(more={"sorbet": {"role": "master", "target": "debian", "master": self.master(**{
-            "mesh_subnet": "10.9.0.0/16", "vpn-server": {"wg_host": "vpn2.example.org", "wg_password": "w",
-                                                         "wg_subnet": "10.9.0.0/24"}})}})
+            "mesh_subnet": "10.9.0.0/16", "vpn-server": {"wg_host": "vpn2.example.org", "wg_password": "w"}})}})
         got = {w: str(n) for w, n in f.ranges_in_use()}
-        self.assertEqual((got["gate's VPN subnet"], got["sorbet's VPN subnet"]), ("10.8.0.0/16", "10.9.0.0/16"))
-        self.assertEqual((got["gate's range of the VPN devices in no group"], got["sorbet's range of the VPN devices in no group"]),
-                         ("10.8.0.0/24", "10.9.0.0/24"))
+        self.assertEqual((got["the VPN subnet"], got["sorbet's range for phones"]), ("10.8.0.0/16", "10.9.0.0/16"))
+        self.assertEqual(got["the range of the VPN devices in no group"], "10.8.0.0/24")       # one for both, said once
+        self.assertNotIn("sorbet's range of the VPN devices in no group", got)
         self.assertEqual(got["the Docker subnet of gate, sorbet"], "172.64.0.0/24")
 
     def test_lan_problems_names_what_it_collides_with(self):

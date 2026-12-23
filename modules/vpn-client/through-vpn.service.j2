@@ -1,0 +1,15 @@
+[Unit]
+Description=Apps that reach the Internet through the VPN only ({{ hostname }})
+Documentation=https://github.com/derlocke-ng/kiwi-modules
+# before any container starts: until the VPN is up, these apps have no Internet
+Before={{ 'docker.service ' if runtime == 'docker' }}kiwi-stack.service
+
+[Service]
+ExecStartPre=/usr/bin/bash {{ docker_dir }}/kiwi/through-vpn.sh start
+ExecStart=/usr/bin/bash {{ docker_dir }}/kiwi/through-vpn.sh watch
+ExecStopPost=/usr/bin/bash {{ docker_dir }}/kiwi/through-vpn.sh stop
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

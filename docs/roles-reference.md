@@ -20,8 +20,8 @@ can run on the master if you want it there; none does by default.
 | role | what the machine becomes | modules |
 |---|---|---|
 | `bare` | the base system: admin user, SSH, updates | — |
-| `master` | the master: the VPN server (wg-easy), whose default route is the VPN client (gluetun to Mullvad or any VPN provider: multihop, two hops to the Internet), Pi-hole and Tor in the VPN server's network namespace, a subnet of isolated devices on the VPN; nginx for the admin services and for TLS passthrough of public names to the nodes. By default it keeps no data of yours | vpn-client, vpn-server, dns, tor |
-| `node` | a node: any set of apps behind the VPN client. `preset: gateway` makes a gateway node (Pi-hole with DHCP, policy routing through the VPN, nginx, Portainer; downloads and SFTP are the apps `downloader` and `sftp`, added where wanted); `preset: cloud` is Nextcloud and Vaultwarden behind nginx; `preset: minimal` is the VPN client and nginx to build on | per preset; `modules:` replaces the list |
+| `master` | the master: the VPN server (WireGuard), whose default route is the VPN client (gluetun to Mullvad or any VPN provider: multihop, two hops to the Internet), Pi-hole and Tor in the VPN server's network namespace, a subnet of isolated devices on the VPN; nginx for the admin services and for TLS passthrough of public names to the nodes. By default it keeps no data of yours | vpn-client, vpn-server, dns, tor |
+| `node` | a node: any set of apps on the VPN. `preset: gateway` makes a gateway node (Pi-hole with DHCP, policy routing through the VPN, nginx, Portainer; downloads and SFTP are the apps `downloader` and `sftp`, added where wanted); `preset: cloud` is Nextcloud and Vaultwarden behind nginx; `preset: minimal` is the `mesh` app (WireGuard) and nginx to build on | per preset; `modules:` replaces the list |
 | `node-gw`, `node-cloud` | the gateway and cloud presets as roles of their own, for fleet files that use them | as above |
 
 ## Modules
@@ -36,7 +36,7 @@ What spans machines comes from the network data:
 - every Pi-hole answers for every machine and app of the network, with its VPN address
 - every machine trusts the network's CA, and each reverse proxy gets its certificate from it (`kiwi-server ca fleet.yaml` shows it)
 - a machine's WireGuard config comes from the master's VPN server: `kiwi-server enroll <host>` fetches one into
-  `secrets/<hostname>.conf`, or point `vpn-client.wireguard_config` at another file
+  `secrets/<hostname>.conf`, or point `mesh.config_a` at another file
 
 [Modules](modules.md) is the module reference: the context a template sees,
 every module.yaml key, how to add one. `kiwi-server modules -v` lists what is
@@ -53,7 +53,7 @@ only, if your DNS provider proxies), and open the node's reverse proxy:
 hosts:
   medlar:
     node:
-      modules: [vpn-client, reverse-proxy, nostr-relay, hub]
+      modules: [mesh, reverse-proxy, nostr-relay, hub]
       reverse-proxy: { public: true }
       hub: { hub_domain: hub.example.org }
       nostr-relay: { relay_domain: relay.example.org, write_pubkeys: [<64 hex characters>] }
@@ -134,7 +134,7 @@ own and its game:
 hosts:
   medlar:
     node:
-      modules: [vpn-client, reverse-proxy, games]
+      modules: [mesh, reverse-proxy, games]
       games:
         eula: true                 # Minecraft's licence: https://aka.ms/MinecraftEULA
         servers:
@@ -304,9 +304,9 @@ settings. The pastes are in the machine's backup.
 ## Accounts
 
 Add `accounts` to a machine's apps: one account for the network's services,
-kept by [Kanidm](https://kanidm.github.io/kanidm/stable/) at `https://id.<machine>`,
-or at a public name (`accounts: { accounts_hostname: id.example.org }`) when
-strangers should sign up.
+kept by [Kanidm](https://kanidm.github.io/kanidm/stable/) at `https://id.<machine>`
+on the VPN. For strangers who should sign up from the Internet, add the app `accounts-public` with a public name
+(`accounts-public: { accounts_hostname: id.example.org }`): [public accounts](accounts.md#public-accounts).
 
 - **The sign-up page** is `https://<name>/join`. A person gets an account in one
   of two ways:
@@ -336,8 +336,8 @@ strangers should sign up.
 - **The network's admins**: *Admin* at an account on the control page (Kiwi Server:
   the *Admin* switch under Accounts; a terminal: `kiwi-server accounts <fleet>
   member admins NAME on`). From the person's next login, Forgejo and Nextcloud make
-  them an admin and Immich too. When the right is revoked, Forgejo and Nextcloud follow at
-  the next login; Immich keeps it until it is revoked in Immich. Paperless and Vaultwarden
+  them an admin and Immich too. When the right is revoked, all three follow at the next
+  login; an open session keeps it until then. Paperless and Vaultwarden
   keep their own admins. Kanidm's own `admin` and `idm_admin` are not for logging in:
   kiwi-server takes control of them afresh for each change and keeps no password of theirs.
 - **Over Tor** a person sets a password at the accounts' page; a passkey belongs to
@@ -351,7 +351,7 @@ strangers should sign up.
   and Forgejo stays. *Erase everywhere* takes that too
   ([control.md](control-reference.md#erase-a-person-everywhere)).
 - On the machine, `sudo sh ~/docker/kiwi/accounts.sh` makes accounts and their
-  reset links (`create`, `reset`, `list`, `delete`, `jabber NAME on|off`). The sign-up
+  reset links (`create`, `reset`, `list`, `delete`, `forget`, `jabber NAME on|off`). The sign-up
   page does it with a token of its own, which may make people and nothing else.
 - The terms on the sign-up page are `accounts: { terms: "…" }`, a paragraph a
   line.
@@ -459,7 +459,7 @@ reached from the machine's LAN and through the VPN only, never from the Internet
 desk:
   on_demand: true          # off unless someone starts it: no problem when it is off
   node:
-    modules: [vpn-client, reverse-proxy, ai]
+    modules: [mesh, reverse-proxy, ai]
     ai: { gpu: amd, listen: [lan, vpn] }
 ```
 
@@ -552,7 +552,7 @@ answers while the big machine is off.
 ```yaml
 lychee:
   node:
-    modules: [vpn-client, reverse-proxy, ai]
+    modules: [mesh, reverse-proxy, ai]
     ai:
       engine: llama
       gpu: vulkan

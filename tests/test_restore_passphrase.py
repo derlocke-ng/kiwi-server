@@ -571,11 +571,11 @@ class TestOlderKindThroughTheForm(OlderKindBase):
         try:
             slow.sendall(b"POST /setup/restore HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1000000\r\n"
                          b"Content-Type: multipart/form-data; boundary=x\r\n\r\n--x\r\n")
-            for _ in range(50):
-                status, body, _h, cookie = self.send(fields, copy)
-                if status == 429:
+            for _ in range(50):         # until it holds the one place: asked with a form without a network backup, which restores
+                if self.send(fields, {})[0] == 429:      # nothing (a whole one that got there first was taken, 23 Dec 2026)
                     break
                 time.sleep(0.1)
+            status, body, _h, cookie = self.send(fields, copy)
             self.assertEqual(status, 429)
             self.assertIn("Another network backup is being sent to this machine", body)
             self.assertEqual(cookie, "")

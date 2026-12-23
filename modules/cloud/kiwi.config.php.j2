@@ -3,3 +3,7 @@
 // proxy is in private address space, which the stack network is not. nginx sets X-Real-IP
 // on every request, and nothing but nginx reaches Nextcloud's web server.
 $CONFIG = ['forwarded_for_headers' => ['HTTP_X_REAL_IP']];
+{% if accounts_client or public_accounts_client %}
+// the network's accounts live at a private address: Nextcloud asks them only with this (cloud-accounts.sh)
+$CONFIG['allow_local_remote_servers'] = true;
+{% endif %}

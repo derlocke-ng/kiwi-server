@@ -41,7 +41,7 @@ STAYS = {
     "exports": "personal data for one download", "netboot": "install media, made again when asked for",
     "netboot-said.json": "about the install media here",
     "synced": "a controller's push to this machine", "synced-folder": "a controller's", "folder": "a controller's", "remote": "a controller's",
-    "base.age": "a controller's", "state-out.json": "a controller's", "state-handed": "a controller's",
+    "base.age": "a controller's", "base-folder.age": "a controller's", "state-out.json": "a controller's", "state-handed": "a controller's",
     "move-pending.json": "a controller's", "move-push.json": "a controller's",
 }
 SLOW = ("control/audit.jsonl", "control/kiwi-phones.json")      # they change all the time: every STATE_EVERY seconds, or with the rest

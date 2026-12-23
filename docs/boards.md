@@ -18,7 +18,7 @@ n2plus:
   armbian: { board: odroidn2 }    # its name at dl.armbian.com: odroidm1, odroidn2, ...
   network: { dhcp: true }
   node:
-    modules: [vpn-client, reverse-proxy]
+    modules: [mesh, reverse-proxy]
 ```
 
 ```bash

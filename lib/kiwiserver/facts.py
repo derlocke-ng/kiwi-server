@@ -199,6 +199,12 @@ if [ -f /etc/kiwi-server/stack.env ]; then
         [ -f "$c" ] || continue
         kv certificate "$(basename "$(dirname "$c")") $(date -d "$(openssl x509 -enddate -noout -in "$c" 2>/dev/null | cut -d= -f2)" +%s 2>/dev/null)"
     done
+    # the certificate its nginx shows a linked network's devices (linkinfo.py), as the container has it now
+    if [ -f "${STACK_DIR:-}/${STACK_PREFIX:-km}-nginx/alias-fullchain.pem" ]; then
+        ac=$(timeout 8 "$rt" exec "${STACK_PREFIX:-km}-nginx" cat /etc/nginx/alias-fullchain.pem </dev/null 2>/dev/null \
+            | openssl x509 -outform DER 2>/dev/null | sha256sum)
+        kv alias_cert "${ac%% *}"
+    fi
     # the local AI with Unsloth Studio: the models it has, and what its machine's load after a start did, as
     # kn-ai-model.service last asked it (the ai app; backlog 41, 18 Dec 2026). Names only, no key
     if [ -s /run/kiwi-server/ai/models.json ]; then kv ai_models "$(head -c 30000 /run/kiwi-server/ai/models.json | tr -d '\n')"; fi
@@ -217,6 +223,22 @@ if [ -f /etc/kiwi-server/stack.env ]; then
             kv partner_master "$pn $(timeout 8 "$rt" exec "${STACK_PREFIX:-km}-pihole" dig +short +time=2 +tries=1 @127.0.0.1 TXT \
                 "_kiwi-master.$pd" </dev/null 2>/dev/null | tr -d '"' | head -n 1)"
         done < "${STACK_DIR}/kiwi/federation-ask"
+    fi
+    # and what each linked network's master says over the link (its CA, certificates; vpn-server's fed-link, linkinfo.py):
+    # when it says something else than before, and every ten minutes. 300000 characters of it fit in a report
+    if [ -f "${STACK_DIR:-}/${STACK_PREFIX:-km}-vpn-server/fed-link/fed-link.json" ] && mkdir -p /run/kiwi-server/links 2>/dev/null; then
+        left=300000
+        timeout 15 "$rt" exec "${STACK_PREFIX:-km}-fed-link" python3 /app/fed-link.py ask </dev/null 2>/dev/null | while read -r pn said; do
+            case $pn in ""|.*|*[!A-Za-z0-9._-]*) continue ;; esac
+            had=/run/kiwi-server/links/$pn
+            if [ -z "$(find "$had" -mmin -10 2>/dev/null)" ] || [ "$(cat "$had" 2>/dev/null)" != "$said" ]; then
+                if [ "${#said}" -gt 300000 ]; then kv link_info "$pn -"; continue; fi
+                [ "${#said}" -le "$left" ] || continue      # (the next report has room for it)
+                left=$((left - ${#said}))
+                kv link_info "$pn $said"
+                printf '%s\n' "$said" > "$had"
+            fi
+        done
     fi
     "$rt" ps -a --format 'container={{.Names}}|{{.State}}|{{.Status}}|{{.Image}}' 2>/dev/null
     for s in ${STACK_SERVICES:-}; do
@@ -589,6 +611,8 @@ def parse(data, local_now=None):
             name, _, what = value.partition(" ")
             words = what.split()
             opened[name] = None if not words else [w for w in words if w != "-"]
+        elif key in ("link_info", "alias_cert"):
+            pass                    # (linkinfo: the control node takes them from the report)
         elif key == "partner_master":
             name, _, master = value.partition(" ")
             if master.strip():

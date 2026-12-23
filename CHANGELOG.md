@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **One address per machine and device:** a machine, a desktop and a phone have one VPN address on both masters, and every name has one answer everywhere. Machines at one site talk directly. A phone that moves between two masters keeps its connections and its name server. A machine that waits at boot has a name (`lime-boot`) instead of a port; the unlock kit and `GET /api/devices/NAME` say so (`boot` replaces `tunnels`). **A network is set up anew for it.**
+- **A new node is on the VPN by the mesh app;** the VPN client is there for the apps that need it. Plain WireGuard is the VPN server's default, `wg_easy: true` brings wg-easy.
+- **Every app can go through the VPN** (`through_vpn`): what it opens on the Internet leaves through the machine's VPN client, or not at all.
+- **Public accounts:** people from outside have accounts of their own (the new app *Public accounts*), with sections on the Accounts page and in Kiwi Server, and `kiwi-server accounts --public`. The network's own accounts stay on the VPN.
+- **Accounts by their id:** Nextcloud knows people by their account's id, so a renamed account keeps its files and a new account with an old name starts empty. *Erase everywhere* and the export go by the id in Nextcloud, Forgejo, Immich and Paperless. What cannot be told to be theirs is shown, not ticked and not exported.
+- **Accounts, a name that was in use before:** creating or importing an account says when a deleted one had its name. The sign-up page gives such a name to nobody, and *Erase everywhere* frees it.
+- **People change their own display name** at `https://<accounts name>/display-name`.
+- **Rotate the service secrets changes the apps' passwords too:** the admin's in Nextcloud, Immich and Paperless while it is the generated one, Talk's secrets and Firefox Sync's database. A password you gave an admin yourself stays.
+- **Keys of the secret store:** when both sides changed who opens it, a sync makes the two lists one, key by key. It asks only when both gave one name another key. `control push` and `control pull` over SSH keep what another controller pushed in between.
+- **A first sync loses nothing:** a controller's first sync with a control node or a folder keeps everything of both copies and names what only one had. An answer to *Which side counts?* counts for what differs only; devices and settings that only one side has stay. A network with a synced folder and a control node no longer loses a change that went to the folder first.
+- **A push that removes the last linked network** no longer stops the control node's jobs.
+- **`kiwi-server secrets remove`** no longer removes the recovery key, nor the network password's key while there is a control node.
+- **Linked networks, a rotated CA:** the control nodes of two linked networks tell each other over the link: the new CA, and the certificates each signed for the other's machines. Finishing the rotation waits for them; *Skip* leaves one out. No new link file.
+- **A master in RAM says how old its OS image is:** its page, Kiwi Server and `status` name the image and its age, and warn when a newer one has been out for two weeks. Compliance counts OS updates that wait that long.
+
+## 2.417.0 — Logins by person, a rotation that loses nothing, desktops that look after themselves
+
 - **SSH logins by person.** The audit log records who logged in to a machine by SSH and which programs they ran there with `sudo`. Every new network gets an SSH CA at its first run. kiwi-server logs in with a one-day certificate that names the controller, and `kiwi-server ssh <network> <machine>` opens a shell named the same way. The control node's own logins are left out.
 - **Rotate the service secrets no longer cuts off desktops:** a desktop has a signing key of its own, made when it is enrolled, and a new seed does not touch it. Each takes a new LUKS password while it is on, however long it was off, and the page shows the one that opens its disk at any moment. Data disks, game servers' passwords, onion addresses and the virtual IP's password keep their value. The page names the desktops that have not taken theirs.
 - **A new seed loses nothing:** a machine that was skipped in one rotation takes the next one; an app that is switched off, a data disk that is away and a desktop that is removed keep their passwords in the secret store; a password changed halfway is tried again; *Rotate* pressed twice makes one new seed. Every seed from before stays in the secret store, set aside with its date.

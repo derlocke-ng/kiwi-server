@@ -285,7 +285,7 @@ rotation brings an SSH key per controller.)
   last says which files belong together (a folder caught mid-sync is refused); a computer
   asks to join as controller by leaving its public key in `requests/`, and a controller that can
   open the secret store accepts or denies it (`control join --dir`, `control requests|accept|deny`;
-  Kiwi Server shows the request when it syncs).
+  Kiwi Server shows the request when it syncs). Each save there is signed ([signed-folder.md](signed-folder.md)).
 
 ## Rotation
 

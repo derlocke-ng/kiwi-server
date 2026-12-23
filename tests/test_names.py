@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 os.environ["KIWI_SERVER_HOME"] = ROOT
-from kiwiserver import backup, cli, control as controlmod, controlsync, form as formmod, remote, store, takeover, util  # noqa: E402
+from kiwiserver import backup, cli, control as controlmod, controlsync, form as formmod, merge, remote, store, takeover, util  # noqa: E402
 from kiwiserver.toolchain import Toolchain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
@@ -327,11 +327,10 @@ class TestNames(unittest.TestCase):
     def test_join_not_accepted(self):
         folder = os.path.join(self.tmp, "shared")
         os.makedirs(folder)
-        with mock.patch.object(controlsync, "folder_state", lambda f: {"fleet.yaml": "x"}), \
-                mock.patch.object(controlsync, "_folder_files", lambda f: {"secrets.recipients": b""}), \
+        with mock.patch.object(controlsync, "_in_folder", lambda f: ({}, {"secrets.recipients": b"", "secrets.age": b""}, "a revision")), \
                 mock.patch.object(store, "keyring_key", lambda *a: "AGE-SECRET-KEY-1X"), \
                 mock.patch.object(store.Store, "store_id", lambda self: "id"), \
-                mock.patch.object(controlsync, "_take", mock.Mock(side_effect=KiwiError("age: no identity matched"))):
+                mock.patch.object(merge, "store_tree", mock.Mock(side_effect=KiwiError("age: no identity matched"))):
             self.assertEqual(self.raised(controlsync._pull_dir, self.tmp, "fleet.yaml", folder), "join-not-accepted")
 
     def test_control_node_silent(self):

@@ -14,6 +14,7 @@ node's own control/ files.
 import base64
 import contextlib
 import hashlib
+import hmac
 import http.client
 import io
 import json
@@ -1138,8 +1139,8 @@ def other_copy(fleet_dir, fleet=None, host=None, tgt=None, key=None):
             raise KiwiError("the control node holds no network data, or refused (%s)" % _said(status, out))
         return {n: base64.b64decode(b) for n, b in out["files"].items() if n in ON_NODE}, back
     if folder:
-        there = folder_state(folder)
-        return _folder_files(folder), bool(then) and there != then and then not in _folder_known(folder)
+        manifest, got, there = _in_folder(folder)
+        return got, bool(then) and there != then and then not in _before(manifest)
     raise KiwiError("this network is not shared with a control node or a synced folder")
 
 
@@ -1182,6 +1183,9 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
         base = merge.from_before(base, there)
     alone = back or base is None        # (nothing says what was removed)
     merged, theirs, both = merge.merge(base or {}, here, there, keep=keep)
+    signs = storemod.folder_keys(merged.get(merge.FOLDER_KEYS), merged.get(merge.WAYS, b"").decode(errors="replace"))
+    if signs:                   # (somebody left the list on one of the two)
+        merged[merge.FOLDER_KEYS] = signs
     if both:
         raise util.NamedError("changed-both-sides", "%s: %s. Which counts for that? "
                               "kiwi-server control push --keep here keeps this controller's, --keep there %s; everything "
@@ -1961,9 +1965,14 @@ def _pull_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
 # secrets.age, never a secret; they can delete it or put back an older copy, not read it. A controller
 # that is removed loses its access to the folder too, where that is given (FOLDER_TOO).
 # A manifest, written last, says which files belong together: a folder caught in the middle of
-# syncing is refused, not half taken. A computer asks to join by leaving its public key in
-# requests/; a computer that can open the store accepts or denies it.
+# syncing is refused, not half taken. It is signed with the keys in secrets/folder-keys.json, and a controller
+# takes what a signature it can check stands for (_from_folder; docs/design/signed-folder.md). A computer asks to join by
+# leaving its public key in requests/; a computer that can open the store accepts or denies it.
 FOLDER = "control/folder"           # the synced folder this copy keeps in step with
+FOLDER_KNOWN = "control/folder-revisions"       # the revisions of it that this controller took, saved, or read in a signed manifest
+FOLDER_SAVING = "control/folder-saving"         # there while this controller saves into it (the manifest goes first and comes last): what its
+#                                                 manifest will say it had before
+SAVING_MOST = 3600                  # seconds: files without a manifest that are older are those of a save that was cut off
 FOLDER_STAMP = "control/synced-folder"
 MANIFEST = "kiwi-fleet.json"
 REQUESTS = "requests"
@@ -1988,31 +1997,138 @@ def _remember_folder(fleet_dir, folder):
     util.write_text(os.path.join(fleet_dir, FOLDER), os.path.abspath(folder) + "\n", 0o600)
 
 
-def folder_state(folder):
-    """The revision of the fleet in the folder ('' when it holds none). KiwiError when its
-    files do not match its manifest: still syncing, or tampered with."""
+def _in_folder(folder):
+    """(its manifest, {name: bytes}, their revision) of the folder, read once; ({}, {}, "") when it holds no network data. KiwiError
+    when its files do not match its manifest: still syncing, or changed by hand."""
     path = os.path.join(folder, MANIFEST)
     if not os.path.isfile(path):
-        return ""
+        return {}, {}, ""
     try:
         manifest = json.loads(util.read_text(path))
         files = dict(manifest["files"])
     except (ValueError, KeyError, TypeError):
         raise KiwiError("%s is not readable: is the folder still syncing?" % path)
-    for name, sha in files.items():
-        f = os.path.join(folder, name)
-        if name not in ON_NODE or not os.path.isfile(f) or util.sha256_file(f) != sha:
+    got = _folder_files(folder)
+    for name in list(files) + list(got):
+        if name not in got or files.get(name) != hashlib.sha256(got[name]).hexdigest():
             raise KiwiError("the folder %s is not complete yet (%s differs from its list): wait until it has "
                             "finished syncing, then try again" % (folder, name))
-    return str(manifest.get("revision") or "")
+    return manifest, got, blobs_digest(got)
 
 
-def _folder_known(folder):
-    """The revisions the folder had before this one, in its manifest: as KNOWN on a control node."""
-    try:
-        return [str(x) for x in json.loads(util.read_text(os.path.join(folder, MANIFEST))).get("before") or []]
-    except (OSError, ValueError, AttributeError, TypeError):
-        return []
+def folder_state(folder):
+    """The revision of the network data in the folder, "" when it holds none (_in_folder)."""
+    return _in_folder(folder)[2]
+
+
+def _folder_known(fleet_dir):
+    """The revisions of the folder that this controller knows (FOLDER_KNOWN), the newest last."""
+    p = os.path.join(fleet_dir, FOLDER_KNOWN)
+    return util.read_text(p).split() if os.path.isfile(p) else []
+
+
+def _note_folder(fleet_dir, revisions):
+    if revisions != _folder_known(fleet_dir):
+        os.makedirs(os.path.join(fleet_dir, "control"), mode=0o700, exist_ok=True)
+        util.write_text(os.path.join(fleet_dir, FOLDER_KNOWN), "".join(x + "\n" for x in revisions), 0o600)
+
+
+def _signature(key, manifest):
+    body = json.dumps({k: v for k, v in manifest.items() if k not in ("signed", "copy")}, sort_keys=True).encode()
+    return hmac.new(str(key).encode(), b"kiwi-server synced folder 1\0" + body, hashlib.sha256).hexdigest()
+
+
+def _signs(key, manifest, signature):
+    return bool(key) and hmac.compare_digest(_signature(key, manifest), str(signature or ""))
+
+
+def _keys_in(tree):
+    """({ID: key} that sign the folder, the key that signs network backups) of a store, given as {path: bytes}."""
+    from . import merge
+    copy = tree.get("secrets/" + storemod.COPY_KEY, b"")
+    return {n: x["key"] for n, x in storemod.folder_keys_in(tree.get(merge.FOLDER_KEYS)).items()}, copy.decode(errors="replace").strip()
+
+
+def _signing_keys(fleet_dir, st, key, first=False):
+    """_keys_in this controller's store; a closed one is opened in memory with `key`. `first`: to save with them, so one is made
+    when there is none, or when somebody left the list of keys since the newest."""
+    from . import merge
+    if st.is_open():
+        with st.alone():
+            if first:
+                st._folder_keys(st._tree(), util.read_text(st.recipients), first)
+            tree = merge.read_tree(st._tree())
+        st.sync()
+        return _keys_in({"secrets/" + n: d for n, d in tree.items()})
+    key = key or storemod.keyring_key(st.store_id())
+    if not key:
+        raise util.NamedError("store-locked", "the secret store is closed, and this controller's key is not in the keyring: %s" % util.do(
+            "Open it first", "kiwi-server secrets open first"))
+    tree = merge.store_tree(util.read_bytes(st.file), key)
+    new = first and storemod.folder_keys(tree.get(merge.FOLDER_KEYS), util.read_text(st.recipients), first)
+    if new:
+        tree[merge.FOLDER_KEYS] = new
+        merge.put_tree(fleet_dir, "", (), tree, st=st)
+    return _keys_in(tree)
+
+
+def _before(manifest):
+    """The revisions the folder had before this one, as its manifest says."""
+    return [str(x) for x in manifest["before"]] if isinstance(manifest.get("before"), list) else []
+
+
+def _signed_with(keys, manifest):
+    """The IDs of `keys` that signed it."""
+    signed = manifest["signed"] if isinstance(manifest.get("signed"), dict) else {}
+    return [n for n in keys if _signs(keys[n], manifest, signed.get(n))]
+
+
+def _not_signed(folder, page="Sync the controller that saved it last, then this one",
+                cli="sync the controller that saved it last, then this one; kiwi-server control push --force puts this one's there"):
+    return util.NamedError("folder-not-signed", "the network data in %s is not signed by this network, and nothing was taken: %s"
+                           % (folder, util.do(page, cli)))
+
+
+def _folder_now(fleet_dir, folder, force=False):
+    """_in_folder, and "" only for a folder this controller may begin: one with files and no manifest is being saved by another
+    controller, or still syncing (SAVING_MOST), unless this one's own save was cut off."""
+    manifest, got, there = _in_folder(folder)
+    mark = os.path.join(fleet_dir, FOLDER_SAVING)
+    if there:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(mark)
+    elif os.path.isfile(mark):
+        manifest = {"before": util.read_text(mark).split()}
+    elif not force:
+        times = [os.stat(p).st_mtime for p in (os.path.join(folder, n) for n in ON_NODE) if os.path.isfile(p)]
+        if times and abs(time.time() - max(times)) < SAVING_MOST:
+            raise KiwiError("the folder %s is not complete yet (%s is missing): another controller is saving there, or it is still "
+                            "syncing. Try again later" % (folder, MANIFEST))
+    return manifest, got, there
+
+
+def _from_folder(fleet_dir, st, folder, key=None, keep=None):
+    """({name: bytes}, revision, the revisions before it) of the folder, once this controller knows that a controller of the network
+    saved them: it knows this revision, or the newest of its signing keys signed the manifest. One signed with an older key only was
+    saved by a controller that does not know yet who was removed: a person says which side counts (`keep`; with "here" no
+    file comes back)."""
+    manifest, got, there = _folder_now(fleet_dir, folder)
+    knows, before = _folder_known(fleet_dir), _before(manifest)
+    if not there or there in knows + [_stamp(fleet_dir, FOLDER_STAMP)[1]]:
+        return got, there, [x for x in before if x in knows]
+    keys, copy = _signing_keys(fleet_dir, st, key)
+    right = _signed_with(keys, manifest)
+    if not right and not _signs(copy, manifest, manifest.get("copy")):
+        raise _not_signed(folder)
+    if not right or max(right) != max(keys):
+        if not keep:
+            raise util.NamedError("changed-both-sides", "changed on both sides since the last sync: who can open the secret store. The "
+                                  "folder was saved by a controller that does not know it yet. Which counts for that? kiwi-server control "
+                                  "push --keep here puts this controller's network data there, --keep there takes the folder's into it")
+        if keep == "here":
+            return {}, there, [x for x in before if x in knows]
+    _note_folder(fleet_dir, _with(knows, *before, there))
+    return got, there, before
 
 
 def _plain_store(fleet_dir):
@@ -2031,18 +2147,27 @@ def push_dir(fleet_dir, fleet_name, folder, force=False, keep=None, key=None):
 def _push_dir(fleet_dir, fleet_name, folder, force=False, keep=None, key=None):
     st = _plain_store(fleet_dir)
     folder = os.path.abspath(os.path.expanduser(folder))
-    there, before = folder_state(folder), _folder_known(folder)
     _here, then = _stamp(fleet_dir, FOLDER_STAMP)
-    if there and there != then and not force:       # another computer saved there: the two become one here
+    if force:
+        manifest, got, there = _folder_now(fleet_dir, folder, force)
+        before = [x for x in _before(manifest) if x in _folder_known(fleet_dir)]
+    else:
+        got, there, before = _from_folder(fleet_dir, st, folder, key, keep)
+    if got and there != then and not force:       # another computer saved there: the two become one here
         key = key or storemod.keyring_key(st.store_id())
         if not key:
             raise KiwiError("the folder's network data changed since this controller last synced, and the controller key "
                             "is not in the keyring: %s" % util.do("Join as controller…", "kiwi-server control pull first, or push --force"))
-        _reconcile(fleet_dir, fleet_name, st, _folder_files(folder), key, "the folder's network data", keep, FOLDER_STAMP,
+        _reconcile(fleet_dir, fleet_name, st, got, key, "the folder's network data", keep, FOLDER_STAMP,
                    back=bool(then) and then not in before)
+    keys, copy = _signing_keys(fleet_dir, st, key, first=True)
     blobs = _blobs(fleet_dir, fleet_name, st)
     os.makedirs(os.path.join(folder, "control"), exist_ok=True)
     manifest = os.path.join(folder, MANIFEST)
+    os.makedirs(os.path.join(fleet_dir, "control"), mode=0o700, exist_ok=True)
+    # (what a person did not want is not one of those before: the controller that saved it keeps what only it has)
+    was = _with(before, there if got else "", then)
+    util.write_text(os.path.join(fleet_dir, FOLDER_SAVING), "\n".join(was), 0o600)
     if os.path.exists(manifest):
         os.remove(manifest)                 # from here to the new manifest the folder is "not complete"
     for name in ON_NODE:
@@ -2052,9 +2177,12 @@ def _push_dir(fleet_dir, fleet_name, folder, force=False, keep=None, key=None):
         elif os.path.isfile(path):
             os.remove(path)
     revision = blobs_digest(blobs)
-    util.write_text(manifest, json.dumps({"revision": revision, "before": _with(before, there, then), "files": {
-        n: hashlib.sha256(b).hexdigest() for n, b in blobs.items()}}, indent=1) + "\n", 0o644)
+    says = {"revision": revision, "before": was, "files": {n: hashlib.sha256(b).hexdigest() for n, b in blobs.items()}}
+    signed = {"signed": {n: _signature(k, says) for n, k in keys.items()}, "copy": _signature(copy, says)}
+    util.write_text(manifest, json.dumps(dict(says, **signed), indent=1) + "\n", 0o644)
+    _note_folder(fleet_dir, _with(_folder_known(fleet_dir), *was, revision))
     _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), revision, FOLDER_STAMP)
+    os.remove(os.path.join(fleet_dir, FOLDER_SAVING))
     _remember_folder(fleet_dir, folder)
     _save_base(fleet_dir, fleet_name, st, key, FOLDER_STAMP)
     st.drop_before()                # a move to combined keys made here: the folder has it now
@@ -2078,7 +2206,12 @@ def _pull_dir(fleet_dir, fleet_name, folder, force=False, key=None, keep=None):
     if st.exists() and os.path.isfile(_local(fleet_dir, fleet_name, "fleet.yaml")):
         st.sync()
         changed_here = here_digest(fleet_dir, fleet_name) != here and not force     # (no last sync: nothing says it is not)
-    there = folder_state(folder)
+    had = st.exists()
+    if had:
+        got, there, before = _from_folder(fleet_dir, st, folder, key, "there" if force else keep)
+    else:
+        manifest, got, there = _folder_now(fleet_dir, folder)
+        before = _before(manifest)
     if not there:
         raise KiwiError("%s holds no network data yet: %s, on a controller that has it" % (folder, util.do("Sync now", "kiwi-server control push --dir")))
     if there == then and os.path.isfile(_local(fleet_dir, fleet_name, "fleet.yaml")):
@@ -2086,24 +2219,40 @@ def _pull_dir(fleet_dir, fleet_name, folder, force=False, key=None, keep=None):
             return None         # nothing new there, only here: the push sends it (None: this copy is newer)
         _remember_folder(fleet_dir, folder)
         return 0
-    got = _folder_files(folder)
-    if changed_here or not force and (then and then not in _folder_known(folder) or _older_list(st, got)):
+    if changed_here or not got or not force and (then and then not in before or _older_list(st, got)):
         return push_dir(fleet_dir, fleet_name, folder, keep=keep, key=key)      # both changed: it makes one copy of the two and saves it there
-    if not st.exists():                     # a new computer: the list of keys first, to find its own
+    if not had:                     # a new computer: the list of keys first, to find its own
         util.write_bytes(st.recipients, got["secrets.recipients"], 0o644)
     key = key or storemod.keyring_key(st.store_id())
     if not key:
         raise KiwiError("this computer has no controller key for the network in its keyring: %s" % util.do(
             "Join as controller…, with the synced folder", "--identity FILE, or join first (kiwi-server control join <network> --dir %s)" % folder))
     try:
+        if not had:
+            from . import merge
+            _first(fleet_dir, folder, manifest, merge.store_tree(got["secrets.age"], key), key, force)
         n = _take(fleet_dir, fleet_name, st, got, key, FOLDER_STAMP)
+    except util.NamedError:
+        raise
     except KiwiError:
         raise util.NamedError("join-not-accepted", "this computer's controller key does not open the network data in %s: it is not "
                               "accepted yet (on a controller: %s), or it was removed" % (folder, util.do("Controllers, Accept", "kiwi-server control accept")))
+    _note_folder(fleet_dir, _with(_folder_known(fleet_dir), *before, there))
     _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), there, FOLDER_STAMP)
     _remember_folder(fleet_dir, folder)
     _save_base(fleet_dir, fleet_name, st, key, FOLDER_STAMP)
     return n
+
+
+def _first(fleet_dir, folder, manifest, tree, key, force):
+    """The first time a computer takes the folder's network data, whose store (`tree`) its `key` opened: all of it was saved by one who
+    has that store too. A computer that did not ask to join here proves it with the recovery key, as for a network backup."""
+    keys, _copy = _keys_in(tree)
+    if not keys or max(keys) not in _signed_with(keys, manifest):
+        raise _not_signed(folder)
+    if not (force or folder_of(fleet_dir) == folder or _signs(storemod.copy_key_from(key), manifest, manifest.get("copy"))):
+        raise _not_signed(folder, "Join as controller…, with the synced folder", "a computer without the network checks it with the "
+                          "network's recovery key (--identity FILE), joins (kiwi-server control join), or takes it unchecked (--force)")
 
 
 def request_join(fleet_dir, folder, name, key_file=None):
@@ -2174,7 +2323,7 @@ def answer(fleet_dir, fleet_name, folder, name, accept):
     st = _plain_store(fleet_dir)
     if not st.is_open():
         raise util.NamedError("store-locked", "the secret store is closed: %s" % util.do("Open it first", "kiwi-server secrets open first"))
-    there = folder_state(folder)
+    there = _folder_now(fleet_dir, folder)[2]
     _here, then = _stamp(fleet_dir, FOLDER_STAMP)
     if there and there != then:
         raise KiwiError("the folder's network data is newer than this controller's: %s first" % util.do("Sync now", "kiwi-server control pull"))

@@ -30,6 +30,7 @@ today is in the [documentation](../README.md).
 | [A network without a master](no-master.md) | one machine at home first, a master later |
 | [Data disks](disks.md) | data disks picked from what a machine reports, no RAID, the apps' data on them. Decided; a machine shows its disks since 2.344.0, the rest not built |
 | [Controllers](controllers.md) | several controllers managing one network: join, sync, rotation |
+| [The synced folder is signed](signed-folder.md) | a network without a control node: what a controller takes from the synced folder, and who signed it. Built |
 | [Local first](local-first.md) | the LAN cache, network installs |
 | [A spare control node](control-twice.md) | a second machine with the control node's data, which a person makes the control node when the first one is lost. Built |
 | [A standby master](standby.md) | the same master on a second machine, which takes over when the first is gone |

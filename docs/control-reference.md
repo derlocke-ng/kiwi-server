@@ -907,6 +907,12 @@ remove a controller, take away its access to the folder too, where the folder is
 From then on both sync with that folder automatically, as with a control
 node. A folder caught in the middle of syncing is refused, not half taken.
 
+Each save is signed with a key from the secret store, and a controller takes only what is signed. The key is new
+whenever somebody is removed. When another controller saved before it knew of a removal, the sync asks which side
+counts: `--keep there` merges what it saved, `--keep here` puts this controller's data there, and the other one brings
+its changes with its next sync ([how it works](design/signed-folder.md)). A new computer that has only the recovery key
+fetches the network from the folder with `kiwi-server control pull <fleet> --dir FOLDER --identity FILE`.
+
 ## Staying in sync
 
 Kiwi Server does it automatically: it fetches when a network is opened and sends after

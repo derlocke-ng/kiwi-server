@@ -28,7 +28,8 @@ LISTS = ("secrets/known_hosts", "secrets/known_hosts.initramfs")    # lines; bot
 YAMLS = ("fleet.yaml", "federation.yaml")
 # The secret store's JSON maps, merged key by key as well (a machine's MAC on one side, a pin on
 # the other); of one key both changed, the entry with the later "seen" or "at" counts.
-JSONS = ("secrets/macs.json", "secrets/pins.json")
+FOLDER_KEYS = "secrets/" + storemod.FOLDER_KEYS
+JSONS = ("secrets/macs.json", "secrets/pins.json", FOLDER_KEYS)
 # Files of the store that hold nothing secret: what differs in them is shown as it is.
 OPEN = ("secrets/macs.json",)
 _MISSING, _CONFLICT = object(), object()
@@ -173,7 +174,7 @@ NEVER_OUT = ("control", "recovery")         # the network password's key and the
 # what is made together with one of the two, and good for nothing beside another one: it comes from the side whose key counts
 COPY_LOGIN = "secrets/copy-login.json"
 ANSWERS = "secrets/answers.age"         # the control node's alone (answers.py): no controller can open it, or has another one to say
-ITS_OWN = (COPY_LOGIN, "secrets/controllers.json", ANSWERS)      # what the control node writes itself: nothing a person added or misses
+ITS_OWN = (COPY_LOGIN, "secrets/controllers.json", ANSWERS, FOLDER_KEYS)     # what a control node or a sync writes itself: nothing a person added or misses
 WITH = {SALT: "control", COPY_LOGIN: "control", "secrets/" + storemod.COPY_KEY: "recovery"}
 
 

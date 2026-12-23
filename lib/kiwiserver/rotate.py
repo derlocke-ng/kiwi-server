@@ -1357,7 +1357,7 @@ def plan(fleet, control_ways=(), ms=None):
     waits = machinekey.pending(fleet, state)
     if waits or any(machinekey.tunnels(fleet, h) for h in fleet.hosts.values()):
         rows.append(("WireGuard keys of the machines", "under way: %s still on the old ones" % ", ".join(waits) if waits else
-                     "rotated %s" % last["machine-key"][:10] if last.get("machine-key") else "never rotated", "rotate machine-key"))
+                     "rotated %s" % timeline.said_at(last["machine-key"], "%Y-%m-%d") if last.get("machine-key") else "never rotated", "rotate machine-key"))
     wg = wireguard_under_way(fleet, state)
     for m in sorted(x.name for x in fleet.hosts.values()
                     if "vpn-server" in (x.modules or []) and not getattr(x, "standby_of", None)):

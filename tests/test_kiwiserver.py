@@ -25439,7 +25439,8 @@ class TestFirstRunPage(StoreBase):
         clientagent.keep(self.c.reports_dir, "pentest-1", body + b"agent %d\nkillswitch aside 1000\n" % clientagent.ENFORCES)
         for path in ("/desktops/pentest-1", "/devices"):
             self.assertIn("Enforce again", self.ask(path, cookie=cookie)[1], path)
-        self.assertIn("enforces the kill switch within a minute", self.ask("/desktops/pentest-1/enforce", {"csrf": csrf_m}, cookie=cookie)[1])
+        _s, where, _ = self.ask("/desktops/pentest-1/enforce", {"csrf": csrf_m}, cookie=cookie)
+        self.assertIn("enforces the kill switch within a minute", self.ask(where, cookie=cookie)[1])
         self.assertEqual(self.c.orders("pentest-1")[-1]["what"], "enforce")
         self.ask("/desktops/pentest-1/managed", {"csrf": csrf_m}, cookie=cookie)
         self.assertNotIn("Enforce again", self.ask("/desktops/pentest-1", cookie=cookie)[1])

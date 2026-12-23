@@ -13,3 +13,7 @@ RestartSec=10
 
 [Install]
 WantedBy=multi-user.target
+
+# an apply in which this unit does not start ends with an error (kiwi-stack): it connects the tunnels
+[X-Kiwi]
+Needed=yes

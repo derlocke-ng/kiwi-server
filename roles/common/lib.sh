@@ -3051,10 +3051,12 @@ ks_stack_verify() { # RESTARTED...   — the containers this apply restarted; "a
     return 0
 }
 # The host units a part cannot do without (`Needed=yes` in their [X-Kiwi] section, which systemd passes over) and that did
-# not start: what they do is missing, or as it was before this apply
+# not start: what they do is missing, or as it was before this apply. While restarts are held, only those that come before the
+# containers were started: a new one of the others waits for the window with them (ks_stack_units_after)
 ks_units_missing() {
     local unit dir=$KS_SYSTEMD_DIR
     for unit in "${KS_STACK_UNITS[@]}"; do
+        if (( ${KS_HELD:-0} )) && ! ks_unit_before "$unit"; then continue; fi
         if grep -qsx 'Needed=yes' "$dir/$unit" && ! ks_unit_fine "$unit"; then printf '%s ' "$unit"; fi
     done
     return 0

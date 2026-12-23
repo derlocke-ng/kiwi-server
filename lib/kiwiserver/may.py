@@ -94,7 +94,7 @@ JOBS = {
 }
 
 # ---- orders for a machine's agent and for Kiwi Agent (machineagent.ORDERS, clientagent.ORDERS) ------------------------
-ORDERS = {"restart": "jobs", "start": "jobs", "stop": "jobs", "again": "jobs", "profile": "jobs",
+ORDERS = {"restart": "jobs", "start": "jobs", "stop": "jobs", "again": "jobs", "profile": "jobs", "enforce": "jobs",
           "update": "updates", "held": "updates"}
 
 

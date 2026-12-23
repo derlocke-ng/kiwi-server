@@ -716,6 +716,7 @@ class Renderer:
                 _up, blocks = rr.nginx_blocks(spec, ordered, rr.base_context(spec, ordered))
                 self.aliases.update(b["alias"] for b in blocks if b.get("alias") and b["alias"] != b["server_name"])
                 self.aliases.update(str((h.module_settings.get("control") or {}).get(namesmod.FORMER) or "").split())     # (names of the page before)
+                self.aliases.update(b["server_name"] for b in blocks if b.get("same_as"))       # (the VPN's own name of a public app)
                 mesh_only += modmod.Renderer(self.ms).mesh_only_names(spec)
                 if role.node_type != "master":      # its public names (with a public proxy) and the ports its modules ask for
                     public, ports = modmod.Renderer(self.ms).exposure(spec)
@@ -9187,7 +9188,7 @@ def site_names(ms, host, role, with_usable=False):
     out, usable, owner = {}, set(), {}
     for s in servers:
         name = s["server_name"]
-        if "*" in name:
+        if "*" in name or s.get("same_as"):         # (the VPN's own name of a public app follows that app's rule)
             continue
         # a public name: what its module calls the site, else the name's first part (relay for relay.example.org)
         short = name[:-len(host.hostname) - 1] if name.endswith("." + host.hostname) else s.get("site") or name.split(".", 1)[0]

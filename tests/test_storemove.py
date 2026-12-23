@@ -756,6 +756,7 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
         self.c.accounts, self.c.set_unlock_key = (lambda *a, **k: None), (lambda *a, **k: None)
 
         def before():
+            self.c.set_person("desktop", "anna")            # (the roles count from here on: the one that syncs is an admin's)
             for way, (_secret, public) in keys.items():
                 self.c.store.add("pc-" + way, public)
                 self.c.set_person("pc-" + way, "carla-" + way)

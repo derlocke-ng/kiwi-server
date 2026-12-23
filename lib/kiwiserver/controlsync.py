@@ -1086,8 +1086,8 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None):
                               "kiwi-server control push --keep here keeps this controller's, --keep there %s; everything "
                               "else is merged either way" % (", ".join(both), other))
     with st.alone():
-        # who opens the store first, then the store, encrypted for them: the other way round a closed one stayed encrypted for
-        # the list from before (a new recovery key made at the control node opened nothing of the copy that was sent back)
+        # the merged list of keys first, then the store, encrypted for it: also when only the list changed, and in a store
+        # that is closed (put_tree encrypts all of that one)
         listed = merged.get("secrets.recipients")
         other_keys = listed is not None and listed != here.get("secrets.recipients")
         if other_keys:
@@ -1101,7 +1101,7 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None):
         if st.is_open():
             st.sync()               # (and what the note says)
         elif other_keys:
-            os.remove(st.changing)  # (put_tree encrypted all of a closed one for the new list)
+            os.remove(st.changing)
     return theirs
 
 

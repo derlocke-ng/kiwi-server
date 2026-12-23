@@ -1069,7 +1069,11 @@ class WhoHasWhichRoleTest(WebBase):
 
     def behind_a_job(self, user, then):
         """`user`'s rotation waits behind a job that runs, and `then` happens meanwhile: how the rotation ended."""
-        self.c.argv = lambda action, *a, **kw: [sys.executable, "-c", "import time; time.sleep(2)" if action == "check" else "print('ran')"]
+        go = os.path.join(self.tmp, "go-%d" % time.monotonic_ns())
+        self.c.argv = lambda action, *a, **kw: [sys.executable, "-c", "import os, time\nwhile not os.path.exists(%r): time.sleep(0.05)" % go
+                                                if action == "check" else "print('ran')"]
+        # (jobs of a machine: what waits to change the network's data goes before them, as for most jobs)
+        self.enterContext(mock.patch.object(self.c, "_machines_of", lambda _meta: {"m1"}))
         first = self.c.start("check", user="admin")
         for _ in range(100):
             if self.c.job(first)["state"] == "running":
@@ -1078,6 +1082,11 @@ class WhoHasWhichRoleTest(WebBase):
         jid = self.c.start("rotate", user=user)
         t = threading.Thread(target=then, daemon=True)
         t.start()
+        for _ in range(200):                # (it is done, or waits for the job that runs)
+            if not t.is_alive() or self.c.lock._asking:
+                break
+            time.sleep(0.05)
+        util.write_text(go, "")
         got = self.ended(jid)
         t.join(20)
         return got

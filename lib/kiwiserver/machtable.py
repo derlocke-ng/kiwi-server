@@ -75,7 +75,7 @@ def short(name, title=""):
 # name (restic: client and server), or where the program is not what people pick it for; by module name.
 SETTINGS_SHORT = {"vpn-client": "VPN client", "vpn-server": "VPN server", "onion": "Onion services", "gateway": "Gateway",
                   "control": "Control node", "ai": "Local AI", "hub": "Hub", "tang": "Tang server", "vip": "Virtual IP",
-                  "backup": "Backup client", "backup-server": "Backup server"}
+                  "backup": "Backup client", "backup-server": "Backup server", "accounts-public": "Public accounts"}
 
 
 def product_name(name, title=""):

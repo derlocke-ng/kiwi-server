@@ -51,6 +51,7 @@ What you and the people on your network open every day.
 | fail2ban | Locks out addresses that guess passwords | master, node | `fail2ban` |
 | Onion services (Tor) | Opens your apps over Tor, for people without the VPN | master, node | `onion` |
 | Passwords (Vaultwarden) | Passwords on all your devices | node | `vault` |
+| Public accounts (Kanidm) | Accounts for people from the Internet, apart from your own | master, node | `accounts-public` |
 | Tang server (NBDE) | Unlocks your other machines' disks at boot | master, node | `tang` |
 | Tor SOCKS proxy | A way to the Internet through Tor | master, node | `tor` |
 

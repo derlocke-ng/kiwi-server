@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.417.0 — Logins by person, a rotation that loses nothing, desktops that look after themselves
 
 - **SSH logins by person.** The audit log records who logged in to a machine by SSH and which programs they ran there with `sudo`. Every new network gets an SSH CA at its first run. kiwi-server logs in with a one-day certificate that names the controller, and `kiwi-server ssh <network> <machine>` opens a shell named the same way. The control node's own logins are left out.
 - **Rotate the service secrets no longer cuts off desktops:** a desktop has a signing key of its own, made when it is enrolled, and a new seed does not touch it. Each takes a new LUKS password while it is on, however long it was off, and the page shows the one that opens its disk at any moment. Data disks, game servers' passwords, onion addresses and the virtual IP's password keep their value. The page names the desktops that have not taken theirs.

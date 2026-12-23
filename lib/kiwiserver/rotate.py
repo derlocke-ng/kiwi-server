@@ -14,6 +14,7 @@ overlap (a new CA, cross-signed by the old one, both trusted until finish); the 
 three steps (announced to every machine and desktop, switched on the master, finished), so that
 the machines follow by themselves even when the control node is reachable only through the VPN.
 """
+import copy
 import datetime
 import json
 import os
@@ -36,13 +37,60 @@ def _state_path(fleet):
     return fleet.resolve_path(STATE)
 
 
+class _Notes(dict):
+    """secrets/rotation.json as one run has it; `was`: as it was when that run read or saved it last."""
+    was = {}
+
+
 def load(fleet):
     p = _state_path(fleet)
-    return json.loads(util.read_text(p)) if util.there(p) else {}
+    state = _Notes(json.loads(util.read_text(p)) if util.there(p) else {})
+    state.was = copy.deepcopy(dict(state))
+    return state
+
+
+def _lock(fleet):
+    return util.dir_lock(os.path.dirname(_state_path(fleet)))
 
 
 def _save(fleet, state):
-    util.write_text(_state_path(fleet), json.dumps(state, indent=1) + "\n", 0o600)
+    """What this run changed since it read or saved `state` last goes into the file as it is now, one writer at a time: another
+    rotation that runs at the same moment keeps its notes. `state` stays as this run has it (load says what is there)."""
+    with _lock(fleet):
+        util.write_text(_state_path(fleet), json.dumps(_onto(state.was, dict(state), dict(load(fleet))), indent=1) + "\n", 0o600)
+    state.was = copy.deepcopy(dict(state))
+
+
+_NONE = object()
+
+
+def _onto(was, mine, there):
+    """`mine`, changed by one run since `was`, put onto what is `there` by now: key by key, a list entry by entry. A rotation
+    that another run has ended stays ended, also when the next one has begun."""
+    if mine == was or mine == there:
+        return there
+    if there == was:
+        return mine
+    if _began(was) and _began(there) != _began(was):
+        return there
+    if isinstance(mine, dict) and isinstance(there, dict):
+        was = was if isinstance(was, dict) else {}
+        out = {k: _onto(was.get(k, _NONE), mine.get(k, _NONE), there.get(k, _NONE)) for k in list(there) + [k for k in mine if k not in there]}
+        return {k: v for k, v in out.items() if v is not _NONE}
+    if isinstance(mine, list) and isinstance(there, list):
+        was = was if isinstance(was, list) else []
+        return [x for x in there if x in mine or x not in was] + [x for x in mine if x not in there and x not in was]
+    return mine
+
+
+def _began(entry):
+    """When a rotation began, as its own note says it, or ""."""
+    return str(entry.get("started") or entry.get("begun") or "") if isinstance(entry, dict) else ""
+
+
+def _one(fleet, key):
+    """One run at a time for a step of `key` (as in marks) that is on its machine and in the notes: they fit together."""
+    return util.dir_lock(fleet.resolve_path("secrets/rotation.d/" + key.replace(":", "-")))
 
 
 def _finished(state, key, began):
@@ -63,7 +111,7 @@ def marks(state, key, ca_under_way=False):
            "ring": (state.get("rings") or {}).get(name), "wireguard": (state.get("wireguard") or {}).get(name)}.get(kind)
     under = done = None
     if now or (kind == "ca" and ca_under_way):
-        under = str((now or {}).get("started") or (now or {}).get("begun") or "?")
+        under = _began(now) or "?"
     if (state.get("last") or {}).get(key):
         done = [str((state.get("began") or {}).get(key) or ""), str(state["last"][key])]
     return under, done
@@ -123,6 +171,11 @@ def _put_back(path):
 
 def begin(fleet, why=""):
     """New keys beside the old ones (.old). Nothing when a rotation is under way already."""
+    with _lock(fleet):              # (two at the same time: the second one goes on with the first one's)
+        return _begin(fleet, why)
+
+
+def _begin(fleet, why):
     state = load(fleet)
     if state.get("ssh"):
         return state
@@ -228,7 +281,14 @@ def host(fleet, h, tgt, state, runner=subprocess.run):
 
 
 def finish(fleet, state):
-    """Every machine changed: the old keys go."""
+    """Every machine changed: the old keys go. Not when another run has ended this rotation: those that are there now are the
+    next one's, and open its machines."""
+    with _lock(fleet):
+        if _began(load(fleet).get("ssh")) == _began(state["ssh"]):
+            _finish(fleet, state)
+
+
+def _finish(fleet, state):
     for name in state["ssh"]["keys"]:
         for p in (fleet.resolve_path(name) + OLD, fleet.resolve_path(name) + OLD + ".pub"):
             if os.path.isfile(p):
@@ -276,6 +336,9 @@ def ssh(fleet, names=(), waive=(), why="", reach=None, say=util.say, runner=subp
         state["ssh"]["done"].append(n)
         _save(fleet, state)
         say("%s: takes the new SSH key%s" % (n, " and the new SSH CA" if state["ssh"].get("ca") else ""))
+    mine, state = _began(state["ssh"]), load(fleet)
+    if _began(state.get("ssh")) != mine:
+        return []                       # (another run brought it to its end)
     left = pending(fleet, state)
     if left:
         say("still on the old SSH keys: %s. Run this again when they are reachable; the old SSH keys work until then. "
@@ -330,7 +393,7 @@ def seed_pending(fleet, state=None):
 
 def _change(fleet, change):
     """secrets/rotation.json changed by `change(state)`, one writer at a time."""
-    with util.dir_lock(os.path.dirname(_state_path(fleet))):
+    with _lock(fleet):
         state = load(fleet)
         change(state)
         _save(fleet, state)
@@ -855,15 +918,16 @@ def ring(fleet, name, servers, rebind, names=(), waive=(), why="", say=util.say)
     if name not in servers or isinstance(servers[name][0], unlockmod.OperatorRing):
         raise KiwiError("no machine of the network runs the Tang server %s" % name)
     server = servers[name][0]
-    state = load(fleet)
-    rings = state.setdefault("rings", {})
     disks, control = ring_hosts(fleet, name)
-    if not rings.get(name):
-        unlockmod.rotate_ring(server, name)
-        rings[name] = {"pending": disks, "begun": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "why": why}
-        _save(fleet, state)
-        say("the Tang server %s on %s has new Tang keys; the old ones unlock what was bound to them until every machine has changed"
-            % (name, server.name))
+    with _one(fleet, "ring:" + name):
+        state = load(fleet)
+        rings = state.setdefault("rings", {})
+        if not rings.get(name):
+            unlockmod.rotate_ring(server, name)
+            rings[name] = {"pending": disks, "begun": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "why": why}
+            _save(fleet, state)
+            say("the Tang server %s on %s has new Tang keys; the old ones unlock what was bound to them until every machine has changed"
+                % (name, server.name))
     entry = rings[name]
     for n in waive:
         if n in entry["pending"]:
@@ -879,14 +943,19 @@ def ring(fleet, name, servers, rebind, names=(), waive=(), why="", say=util.say)
         _save(fleet, state)
         say("%s: bound to the new Tang keys of %s" % (n, name))
     _save(fleet, state)
-    if entry["pending"]:
-        say("still on the old Tang keys: %s. kiwi-server rotate <network> ring %s again when they are reachable"
-            % (", ".join(entry["pending"]), name))
-        return list(entry["pending"])
-    unlockmod.finish_ring(server, name)
-    _finished(state, "ring:" + name, entry.get("begun"))
-    rings[name] = None
-    _save(fleet, state)
+    with _one(fleet, "ring:" + name):
+        state = load(fleet)
+        now = (state.get("rings") or {}).get(name)
+        if _began(now) != _began(entry):
+            return []                   # (another run brought it to its end)
+        if now["pending"]:
+            say("still on the old Tang keys: %s. kiwi-server rotate <network> ring %s again when they are reachable"
+                % (", ".join(now["pending"]), name))
+            return list(now["pending"])
+        unlockmod.finish_ring(server, name)
+        _finished(state, "ring:" + name, now.get("begun"))
+        state["rings"][name] = None
+        _save(fleet, state)
     say("every machine of %s is on the new Tang keys: the old ones are gone" % name)
     if control:
         say("the control node (%s) binds its secret store to the new Tang keys with the next login on its page; until then "
@@ -945,19 +1014,25 @@ def ca(fleet, key_type=None, finish=False, undo=False, why="", say=util.say, wai
     again by it), finished (the old one goes), or undone (the old one signs again). What a machine,
     desktop or controller trusts follows with its next pieces, profile or sync. `waits`: who does not trust
     the new CA yet (ca_waits): a finish is refused while there is one."""
+    with util.dir_lock(ca_dir(fleet)):      # (the CA's files and the note fit together)
+        return _ca(fleet, key_type, finish, undo, why, say, waits)
+
+
+def _ca(fleet, key_type, finish, undo, why, say, waits):
     tls = fleet.defaults.get("tls") or {}
     d = ca_dir(fleet)
     state = load(fleet)
     if finish and waits and certs.under_way(d):
         raise KiwiError("not finished: it waits for %s. Finishing now would cut them off" % waits_words(waits))
     if undo:
-        labels = certs.undo_rotation(d)
-        state["ca"] = None
+        state["ca"] = None              # (first: the CA's files alone say that one is under way)
         _save(fleet, state)
+        labels = certs.undo_rotation(d)
         say("the old CA signs again and is the only one trusted; %d certificates of the machines issued again by it" % len(labels))
         return labels
     if finish:
-        certs.finish_rotation(d)
+        if certs.under_way(d) or not state.get("ca"):       # (else a finish was cut off before its note)
+            certs.finish_rotation(d)
         _finished(state, "ca", (state.get("ca") or {}).get("begun"))
         state["ca"] = None
         _save(fleet, state)
@@ -1119,8 +1194,7 @@ def _master_put(h, tgt, private, public, runner):
     from . import backup as backupmod, wgplain
     if wgplain.plain(h):            # plain WireGuard: the network's data, loaded there without a restart (wg syncconf)
         peers = wgplain.Peers(h.fleet, h)
-        if peers.state["server"]["publicKey"] != public:
-            peers.set_server_key(private)
+        peers.set_server_key(private)       # (also when the state names it: a cut can have left the conf behind)
         wgplain.push(h, tgt, runner)
         return peers.state
     st = backupmod.wireguard_state(h, tgt, runner)
@@ -1145,7 +1219,13 @@ def wireguard(fleet, master, reach=None, switch=False, finish=False, back=False,
     Announced, the control node switches it in the master's maintenance window (`window`, as a person reads it)
     once every machine and desktop with a tunnel to it has the new key; the switch is at once with `switch`.
     `waits`: who a finish waits for (wireguard_waits): refused while there is one."""
-    import json
+    if master not in fleet.hosts:
+        raise KiwiError("%s is not a master of this network with a VPN server" % master)
+    with _one(fleet, "wireguard:" + master):
+        return _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, runner, waits, window)
+
+
+def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, runner, waits, window):
     from . import wgeasy
     h = fleet.hosts.get(master)
     if h is None or getattr(h, "standby_of", None) or "vpn-server" not in (h.modules or []):
@@ -1215,8 +1295,9 @@ def wireguard(fleet, master, reach=None, switch=False, finish=False, back=False,
             say("%s has its new WireGuard key since %s" % (master, timeline.said_at(entry["switched"])))
             return plain_devices(fleet, entry["new"])
         copy = _wg_copy(fleet, master)
-        if os.path.isfile(copy):        # the old private key, for the way back (--back)
-            util.write_text(_wg_key(fleet, master, "old"), json.loads(util.read_text(copy))["server"]["privateKey"] + "\n", 0o600)
+        server = json.loads(util.read_text(copy))["server"] if os.path.isfile(copy) else {}
+        if server.get("publicKey") == entry["old"]:     # the old private key, for the way back (--back); a switch that was cut off has it
+            util.write_text(_wg_key(fleet, master, "old"), server["privateKey"] + "\n", 0o600)
         private = util.read_text(_wg_key(fleet, master, "next")).strip()
         st = _master_put(h, reach(h), private, entry["new"], runner)
         util.write_text(copy, json.dumps(st, indent=2) + "\n", 0o600)       # (a RAM master gets it back from here)

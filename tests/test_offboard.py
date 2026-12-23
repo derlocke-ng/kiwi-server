@@ -375,6 +375,8 @@ class OffboardTest(WebBase):
         self.assertEqual(self.get("/api/fleet", "annas-pixel"), 200)        # and who offboarded is still in
 
     def test_not_oneself_and_nobody_unknown(self):
+        self.assertEqual(self.call("office-pc", {"rotate": []}, logged_in="anna"), (403, {"error": "role", "needs": "admin"}))
+        self.c.set_roles(False)                             # (with the roles on a shared controller is an operator at most)
         self.assertIn("This is you", self.call("carlas-pc", {"rotate": []})[1]["error"])
         self.assertIn("This is you", self.call("office-pc", {"rotate": []}, logged_in="carla")[1]["error"])
         self.assertEqual(self.call("annas-pixel", {}, name="dora")[0], 404)
@@ -584,6 +586,7 @@ class OffboardTest(WebBase):
         step = next(s for s in o.under_way("carla")["steps"] if s["key"] == "luks")
         self.assertEqual(step["state"], "failed")
         self.assertRegex(step["error"], r"%d days: carlas-laptop\." % offboard.DESK_DAYS)
+        self.c.roles_read()                                 # (a week later: the accounts said meanwhile that anna is an admin)
         # Retry waits again: the new one is made already, and no machine gets a third
         self.assertEqual(self.call("annas-pixel", {"key": "luks", "what": "retry"})[0], 200)
         self.assertEqual((self.states()["luks"], len(self.jobs)), ("begun", 2))
@@ -615,6 +618,7 @@ class OffboardTest(WebBase):
         self.assertTrue(all(s["on"] for s in v["steps"]), v["steps"])
         self.assertIn("They held", v["steps"][0]["why"])
         # a shared computer: what the person logged in there did
+        self.c.set_roles(False)                             # (with the roles on a shared controller is an operator at most)
         self.people.append(person("dora"))
         self.assertFalse(any(s["on"] for s in offboard.Offboarding(self.c).view("dora")["steps"]))
         self.assertEqual(self.get("/api/fleet/revision", "office-pc", logged_in="dora"), 200)      # (no entry: nothing known)
@@ -667,17 +671,18 @@ class OffboardTest(WebBase):
         self.assertEqual(self.c.barred()[0], frozenset())           # (gone from the store: no name is held back)
 
     def test_4_their_logins_end_whatever_the_accounts_do(self):
-        tok = self.c.login_person("carla")
-        annas = self.c.login_person("anna")
+        self.c.set_roles(False)                             # (with the roles on a shared controller is an operator at most)
+        tok = self.c.login_person("carla", groups=["admins"])
+        annas = self.c.login_person("anna", groups=["admins"])
         self.assertEqual(self.c.session(tok), "account:carla")
         csrf = self.c.csrf(tok)
         self.dead = {"disable"}
         self.assertEqual(self.call("annas-pixel", {"rotate": ["ssh", "seed"]})[0], 200)
         self.assertEqual((self.states()["account"], self.states()["seed"]), ("failed", "waiting"))
         self.assertIsNone(self.c.session(tok))              # the account is not disabled; her login here is over all the same
-        self.assertIsNone(self.c.login_person("carla"))     # and no new one while she is being offboarded
+        self.assertIsNone(self.c.login_person("carla", groups=["admins"]))      # and no new one while she is being offboarded
         self.assertEqual(self.c.session(annas), "account:anna")
-        self.assertIsNotNone(self.c.login_person("anna"))
+        self.assertIsNotNone(self.c.login_person("anna", groups=["admins"]))
         admin, self.cookie = self.cookie, "kiwi_session=" + tok
         self.ask("/accounts/offboard/carla/skip", {"key": "seed", "csrf": csrf})
         self.cookie = admin
@@ -783,6 +788,7 @@ class OffboardTest(WebBase):
         self.assertEqual([j["action"] for j in self.jobs.values()], ["rotate-luks"])
 
     def test_7_the_audit_log_names_who_did_it(self):
+        self.c.set_roles(False)                             # (with the roles on a shared controller is an operator at most)
         # (a) whose a controller is, changed: said as who did it (and nobody changes their own: test_a3_…)
         self.c.set_person("office-pc", "carla", "annas-pixel")
         self.assertEqual((self.c.audit_tail(1)[0]["what"], self.c.audit_tail(1)[0]["person"]), ("office-pc: carla's", "anna"))
@@ -920,6 +926,7 @@ class OffboardTest(WebBase):
             self.c.argv("rotate-luks", ["a"], at="--yes")
 
     def test_a1_a_shared_controller_is_no_way_in_for_who_is_being_offboarded(self):
+        self.c.set_roles(False)                             # (with the roles on a shared controller is an operator at most)
         self.assertEqual(self.get("/api/fleet", "office-pc", logged_in="carla"), 200)
         self.assertEqual(self.call("annas-pixel", {"rotate": []})[0], 200)
         self.assertEqual(self.get("/api/fleet", "office-pc", logged_in="carla"), 401)
@@ -1019,6 +1026,13 @@ class OffboardTest(WebBase):
         with mock.patch.object(cli, "device_public_key", lambda f, n: "K" * 43 + "="), mock.patch.object(remote, "reach", lambda m: m.name):
             self.assertEqual(cli.device_cut(fleet, "carlas-pc", run=run), {"papaya": True, "sorbet": False})
         self.assertRegex(ran[0][1], r"wg set wg0 peer '?%s'? remove" % ("K" * 43 + "="))
+
+    def test_no_group_that_gives_a_role_is_left(self):
+        """An operator leaves: out of that group too, so that the account has no role should it be enabled again."""
+        self.people.append(person("olga", "operators"))
+        self.assertEqual(self.call("annas-pixel", {"rotate": []}, name="olga")[0], 200)
+        self.assertEqual(self.asked, [("disable", "olga"), ("member", "operators", "olga", "off")])
+        self.assertEqual(self.states("olga"), None)
 
     def test_c_two_who_offboard_each_other(self):
         self.assertEqual(self.call("annas-pixel", {"rotate": []})[0], 200)

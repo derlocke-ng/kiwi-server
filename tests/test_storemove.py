@@ -720,6 +720,11 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
         old, new = self.recovery, store.keygen(False)[0]
         rc, out, err = self.cli_in("", "control", "pull", self.pc_fleet, "--force")
         self.assertEqual(rc, 0, out + err)
+        with open(self.pc_fleet, "a") as f:
+            f.write("# a first change\n")
+        rc, out, err = self.cli_in("", "control", "push", self.pc_fleet)     # (what both have now is what they compare with next)
+        self.assertEqual(rc, 0, out + err)
+        self.assertTrue(self.c.login(PW))
         self.c.recovery_take(PW, store.public_of(new), store.copy_key_from(new))
         rc, out, err = self.cli_in("", "secrets", "lock", self.pc_fleet)
         self.assertEqual(rc, 0, out + err)

@@ -723,7 +723,9 @@ class WhoHasWhichRoleTest(WebBase):
         status, said = self.get("/api/controllers/pixel/person", {"Authorization": "Bearer " + self.c._controller_token("lime")}, "POST",
                                 {"person": "olga"})
         self.assertEqual((status, "on the control page" in said["error"]), (404, True))
-        self.c.set_person("lime", "anna", "lime", True)                         # its own first: it keeps its role
+        with self.assertRaisesRegex(util.KiwiError, "own controller"):
+            self.c.set_person("lime", "anna", "lime", True)
+        self.c.set_person("lime", "anna")                                       # on the page: it keeps its role
         self.c.set_person("pixel", "olga", "lime", True)
         self.assertEqual(self.c.controller_persons(), {"lime": "anna", "pixel": "olga"})
         # the page's form posted with a controller's token (Kiwi) is a controller's too
@@ -734,8 +736,6 @@ class WhoHasWhichRoleTest(WebBase):
         with urllib.request.urlopen(req, timeout=20) as r:
             self.assertIn("do this on the control page", r.read().decode())
         self.assertEqual(self.c.controller_persons(), {})
-        with self.assertRaises(util.NamedError):
-            self.c.set_person("lime", "olga", "lime", True)                     # (nor its own to one who is no admin)
         self.c.set_person("pixel", "olga", "admin")                             # the page's login may
         self.assertEqual(self.c.controller_persons(), {"pixel": "olga"})
 
@@ -817,7 +817,7 @@ class WhoHasWhichRoleTest(WebBase):
         self.c.set_person("pixel", "olga")
         self.assertEqual(switch("pixel", False), (403, {"error": "role", "needs": "admin"}))
         csrf = self.c.csrf(self.admin.partition("=")[2])
-        self.assertEqual(self.ask("/controllers/roles", {"on": "off", "csrf": csrf}), (303, "/controllers"))
+        self.assertEqual(self.ask("/controllers/roles", {"on": "off", "csrf": csrf})[1].partition("?")[0], "/controllers")
         self.assertEqual(self.c.audit_tail(1)[0]["what"], "controllers' roles off: every controller is an admin")
         self.assertEqual((self.roles_of("pixel", "fig"), self.c.controller_persons()["pixel"]), (["admin"] * 2, "olga"))
         # off stays off: another person does not turn them on again
@@ -955,8 +955,8 @@ class WhoHasWhichRoleTest(WebBase):
         self.c.store.add("admin", storemod.keygen(self.c.store.pq())[1])
         self.c.set_person("pixel", "olga")                                      # (persons are in use)
         self.assertEqual(self.me("admin")[1], {"role": "", "may": [], "name": "admin", "person": ""})
-        self.c.set_person("admin", "olga")
-        self.assertEqual(self.me("admin")[1]["role"], "operator")
+        with self.assertRaisesRegex(util.KiwiError, "no such controller"):       # (one of that name joined before: a new one gets a number)
+            self.c.set_person("admin", "olga")
         self.assertEqual(self.get("/api/fleet", {"Authorization": "Bearer " + self.c._controller_token("admin")}),
                          (403, {"error": "role", "needs": "admin"}))
         self.assertEqual(self.me(cookie=self.admin)[1], {"role": "admin", "may": may.may("admin"), "name": "admin", "person": ""})

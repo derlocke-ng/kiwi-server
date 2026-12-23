@@ -457,14 +457,15 @@ class TestNames(unittest.TestCase):
             SHARED="*", NOBODY="-", lock=contextlib.nullcontext(), controllers=lambda: [("lime", "age1lime"), ("pixel", "age1pixel")],
             has_accounts=lambda: True, roles_on=lambda whose=None: False, _roles_known=lambda: None, _whose=lambda: whose,
             controller_persons=lambda whose=None: {}, account_role={"anna": "admin", "olga": "operator"}.get,
-            _key_sums=lambda: {"lime": "1", "pixel": "2"}, _follow_now=lambda: None, _person_said=lambda *a: None)
+            _key_sums=lambda: {"lime": "1", "pixel": "2"}, _follow_now=lambda: None, _person_said=lambda *a: None, person_of=lambda user: "")
         node._stays_admin = types.MethodType(controlmod.Control._stays_admin, node)
-        for controller, person in (("pixel", "olga"), ("pixel", "anna"), ("lime", "olga"), ("lime", "*")):
+        for controller, person in (("pixel", "olga"), ("pixel", "anna"), ("pixel", "*")):
             self.assertEqual(self.raised(controlmod.Control.set_person, node, controller, person, "lime", True), "first-person")
         self.assertEqual(self.raised(controlmod.Control.set_roles, node, True, "lime", True), "first-person")
         put = []
         node._whose_put, node.audit = put.append, lambda *a, **kw: None
-        controlmod.Control.set_person(node, "lime", "anna", "lime", True)       # its own, an admin's: taken
+        self.assertEqual(self.raised(controlmod.Control.set_person, node, "lime", "anna", "lime", True), None)     # (its own: nobody's to say)
+        controlmod.Control.set_person(node, "lime", "anna", "admin")            # the page's login: taken
         self.assertEqual(len(put), 1)
 
     def test_no_such_machine(self):

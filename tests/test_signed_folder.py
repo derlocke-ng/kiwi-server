@@ -167,6 +167,16 @@ class TestSigned(Case):
         self.ok(self.laptop_does("join", "--dir", self.folder, "--name", "third"))
         self.assertEqual(self.listed(), ["desktop", "laptop", "recovery", "third"])
 
+    def test_the_first_save_of_a_closed_store_is_signed(self):
+        self.ok(self.run_cli("secrets", "lock", self.f.path))
+        self.ok(self.here("push", "--dir", self.folder))
+        self.assertFalse(self.st.is_open())
+        self.st.unlock(store.keyring_key(self.st.store_id()))
+        keys = store.folder_keys_in(util.read_bytes(os.path.join(self.secrets, store.FOLDER_KEYS)))
+        self.assertEqual((len(keys), list(self.manifest()["signed"])), (1, list(keys)))
+        self.assertEqual(util.read_bytes(self.st.file), util.read_bytes(os.path.join(self.folder, "secrets.age")))
+        self.ok(self.here("pull"))
+
     def test_a_closed_store_signs_and_checks_with_the_controllers_key(self):
         self.both_joined()
         self.ok(self.run_cli("secrets", "lock", self.f.path))

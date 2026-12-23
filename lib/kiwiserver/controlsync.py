@@ -2083,10 +2083,10 @@ def _signed_with(keys, manifest):
     return [n for n in keys if _signs(keys[n], manifest, signed.get(n))]
 
 
-def _not_signed(folder, page="Sync the controller that saved it last, then this one",
-                cli="sync the controller that saved it last, then this one; kiwi-server control push --force puts this one's there"):
-    return util.NamedError("folder-not-signed", "the network data in %s is not signed by this network, and nothing was taken: %s"
-                           % (folder, util.do(page, cli)))
+def _not_signed(folder):
+    return util.NamedError("folder-not-signed", "the network data in %s is not signed by this network, and nothing was taken: %s" % (folder, util.do(
+        "Sync the controller that saved it last, then this one",
+        "sync the controller that saved it last, then this one; kiwi-server control push --force puts this one's there")))
 
 
 def _folder_now(fleet_dir, folder, force=False):
@@ -2251,8 +2251,9 @@ def _first(fleet_dir, folder, manifest, tree, key, force):
     if not keys or max(keys) not in _signed_with(keys, manifest):
         raise _not_signed(folder)
     if not (force or folder_of(fleet_dir) == folder or _signs(storemod.copy_key_from(key), manifest, manifest.get("copy"))):
-        raise _not_signed(folder, "Join as controller…, with the synced folder", "a computer without the network checks it with the "
-                          "network's recovery key (--identity FILE), joins (kiwi-server control join), or takes it unchecked (--force)")
+        raise util.NamedError("folder-not-signed", "this computer cannot check who saved the network data in %s, and nothing was taken: %s" % (
+            folder, util.do("Join as controller…, with the synced folder", "--identity FILE with the network's recovery key checks it, "
+                            "kiwi-server control join asks to join, --force takes it unchecked")))
 
 
 def request_join(fleet_dir, folder, name, key_file=None):

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.420.1 — OS update of a master in RAM: Tang check and way back
+
+- **OS update of a master in RAM:** a master with a Tang server was taken for not well after its new image had started, and the update stopped there. The Tang server is asked behind its gate now, also after an ordinary reboot.
+- **Several Tang servers on one machine** are each asked after its reboot. With two or more, none was.
+- **The way back is checked first:** *Update network* looks whether the provider still has the image the master runs from, and says so when there is none. In a maintenance window the change is not started then.
+- An app that was not well before the change is not counted against the new image. A master whose VPN server or Pi-hole is not well gets no new image.
+
 ## 2.420.0 — Roles on the control page, signed answers for desktops, OS updates for a master in RAM
 
 - **Roles:** an account in the group `operators` starts jobs and updates on the control page and in Kiwi, and changes no settings and no accounts; one in `viewers` only reads. Neither sees secrets. The role is under the account's ⋮, and people are shown only what their role may do. `GET /api/me` says what one may do.

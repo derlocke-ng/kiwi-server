@@ -102,9 +102,9 @@ def traffic_split(traffic):
 
 
 def traffic_default(kind):
-    """What goes through a new device's VPN unless it is chosen: a desktop (with the network's agent, managed or
-    not) only the network, as it always was; a phone and a computer with only its VPN everything."""
-    return "network" if kind in ("desktop", "managed") else "everything"
+    """What goes through a new device's VPN unless it is chosen: a desktop with the network's agent only the network, as it
+    always was; a managed desktop, a phone and a computer with only its VPN everything."""
+    return "network" if kind == "desktop" else "everything"
 
 
 def groups(rows, names, default=""):

@@ -118,7 +118,7 @@ ACTIONS = {
         "activity": ("", "the audit log: jobs, and who did what", "--identity --porcelain"),
         "events": ("", "the control node's events as they come, a line each", "--identity"),
         "ack": ("<incident>", "acknowledge an incident the control node told", "--identity"),
-        "order": ("<machine> update|restart|start|stop [container]", "a job for a machine agent", "--identity"),
+        "order": ("<machine> update|held|again|restart|start|stop [container]", "a job for a machine agent", "--identity"),
         "orders": ("<machine>", "the jobs a machine agent has", "--identity --porcelain"),
         "ring": ("", "the control node's own Tang servers: where each answers, as JSON", "--to"),
         "requests": ("", "who asks to join as controller through the synced folder", "--dir --porcelain"),

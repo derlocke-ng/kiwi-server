@@ -1350,6 +1350,8 @@ reaches it.
 ```bash
 kiwi-server control order ~/kiwi/fleet.yaml quince restart kn-vault
 kiwi-server control order ~/kiwi/fleet.yaml quince update
+kiwi-server control order ~/kiwi/fleet.yaml quince held       # restart now what waits for its window
+kiwi-server control order ~/kiwi/fleet.yaml quince again      # try a failed change again
 kiwi-server control orders ~/kiwi/fleet.yaml
 ```
 

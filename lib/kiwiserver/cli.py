@@ -3665,7 +3665,13 @@ def finish_image(args, fleet, h, role, well, ready=lambda: None, whole=True):
                 _drop_made(media_dir_for(args, fleet), h.name)
         renewal = _renewal(fleet, h, _image_store(fleet, h), role, well, ready)
         if whole:
-            return renewal.through() or "over", renewal.why
+            try:
+                return renewal.through() or "over", renewal.why
+            except renewmod.Stuck as e:         # (its own update is what may mend it: its role, a newer image)
+                if not renewal.settle_for():
+                    raise
+                util.warn(str(e))
+                return renewal.outcome, renewal.why
         return ((renewal.outcome or "over") if renewal.step() else ""), renewal.why
 
 
@@ -8703,6 +8709,7 @@ def _render_or_build(args, build):
                 _make_join(fleet, roles, ms, h, getattr(args, "ssh", None))
             if build:
                 util.say("building %s (%s, %s) -> %s" % (h.name, h.target, h.role, out_dir))
+                _drop_made(media_dir_for(args, fleet), h.name)      # (these are a person's: they stay)
                 o = r.build(h, cache_dir_for(args))
                 util.say("%s: %s (%d MB)" % (h.name, o.iso, thin.size(thin.find(o.iso) or o.iso) >> 20))
                 if luks.uses_one_time_key(h):

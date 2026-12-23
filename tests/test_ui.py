@@ -564,7 +564,7 @@ class PlacesTest(unittest.TestCase):
         # (a lost controller is rare: its steps behind a controller's ⋮, a group of their own only while a rotation waits)
         groups = ["Controllers", "Controller invites", "Network data", "Spare control node", "This controller", "SSH CA"]
         for side in ("app", "page"):
-            ctl = ui.controllers(made_up_net(side=side, invites=madeup.open_invites()))
+            ctl = ui.controllers(made_up_net(side=side, invites=madeup.open_invites(), joined=True))
             drawn = [p for p in ui.for_side(ctl["parts"], side) if p["kind"] == "group"]
             self.assertEqual([p["title"] for p in drawn], groups, side)
             self.assertEqual([p["title"] for p in drawn if p.get("desc")], [], side)
@@ -573,6 +573,11 @@ class PlacesTest(unittest.TestCase):
             self.assertEqual([(r["title"], r.get("tag")) for r in first[:2]], [("desktop", "this controller"), ("office-laptop", "")])
             self.assertEqual(first[-1]["title"], "Controller keys")
             self.assertEqual([e["label"] for r in drawn[1]["rows"] for e in r["menu"]], ["Revoke…", "Revoke…"])
+            # a forgotten network password has its way on both sides (the login page names Kiwi Server's)
+            mine = next(p for p in drawn if p["title"] == "This controller")["rows"]
+            self.assertEqual([r["go"] for r in mine if r["title"] == "Network password"], [{"app": "network-password", "page": "/recover"}[side]])
+        alone = ui.controllers(made_up_net(side="app"))["parts"]       # no control node: no such password
+        self.assertNotIn("Network password", [r["title"] for p in alone if p.get("title") == "This controller" for r in p["rows"]])
         self.assertNotIn("Controller invites", [p.get("title") for p in ui.controllers(made_up_net(side="app"))["parts"]])
         laptop = next(r for r in ui.controllers(made_up_net(side="app"))["parts"][0]["rows"] if r["title"] == "office-laptop")
         self.assertEqual([e and e["label"] for e in ui.menu_lines(laptop["menu"])], ["Lost or stolen…", None, "Remove…"])

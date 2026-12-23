@@ -3750,6 +3750,9 @@ def spare_parts(s):
          "fields": [{"name": "machine", "label": "Machine", "kind": "choice", "options": [("", "None")] + options, "value": now}]}]
 
 
+FORGOTTEN = "Forgotten: a new one with the recovery key"
+
+
 def controllers(net):
     """The controllers and what to do about them, as the owner approved them (8 Dec 2026, PR 576): a group's heading has
     its title, its ⓘ and small flat buttons; every row is a name and what it is. The same groups in the same order on
@@ -3819,13 +3822,17 @@ def controllers(net):
                                                     else "Network password", buttons=[button("Log out", "logout")]),
                                                 # a new one on the page too (the research of 13 Dec 2026, D2: Kiwi Server only)
                                                 go_row("Recovery key", "Opens the store if all controllers are lost",
-                                                       "New…", "/controllers/recovery")],
+                                                       "New…", "/controllers/recovery"),
+                                                go_row("Network password", FORGOTTEN, "New…", "/recover")],
                            info="Its key opens the secret store. The control page has none of its own: there the network password does."
                            if me else
                                 "No controller key: the password opens the store; it closes when idle."))
     else:
+        # (a network password is a control node's: without one there is none to forget)
         parts.append(group("This controller", [go_row("Secret store", "Timeout, key password, recovery key",
-                                                      "Open…", "store-dialog")],
+                                                      "Open…", "store-dialog")] + (
+                                              [go_row("Network password", FORGOTTEN, "New…", "network-password")]
+                                              if net.get("joined") else []),
                            info="The secret store opens with this controller's key, in its keyring."))
     # a lost controller is rare: its steps are behind a controller's ⋮, under Recovery and in Find, not a group of their
     # own here (the owner, 9 Dec 2026: it "looks like it will crash by itself"); here only while a rotation waits

@@ -412,7 +412,15 @@ kiwi-server script ~/kiwi/fleet.yaml papaya --masked --compose
 
 ### The password is forgotten
 
-"I forgot the password" on the login page takes the recovery key and a new password.
+*Forgot the password?* on the login page takes the recovery key and a new password. So does Kiwi Server: *Controllers*, *This
+controller*, *Network password*, **New…**. In a terminal, on a controller:
+
+```bash
+kiwi-server control new-password ~/kiwi/fleet.yaml      # asks for the recovery key and the new password
+```
+
+It works with the secret store open or closed, and opens it. The old password's logins end. After five wrong recovery keys in ten
+minutes the control node takes no more for ten minutes.
 
 ### Restore a network from a network backup
 
@@ -699,6 +707,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/store/recovery` | `{password, recovery, copy_key}`: a new recovery key in place of the old one, made and kept at the controller: the control node gets its public half (`recovery`), the key that signs the network backups (`copy_key`) and the network password, never the recovery key. `{changed: true}`; 400 for a wrong password. The only way for a controller: `PUT /api/fleet` refuses a list of keys (`secrets.recipients`) with another recovery key or another key of the control node, or with a name twice |
 | `POST /api/store/lock` | *Close store*, as the *Activity* page's button: `{closed: true}`, after the running job, written in the audit log under the controller asking. No automatic check or job runs until the next login. `POST /api/store/close` is the same |
 | `POST /api/control/password` | `{old, new, again}` changes the network password as *Change password* on Controllers, with its checks and words: `again`, when given, must be `new`, the new one has 12 characters at least, `old` must be right (400 with the reason), 409 while the secret store is closed. `{changed: true}`; the audit log names the controller, and neither password goes into a log or an answer |
+| `POST /api/recover` | `{recovery, new, again}`: a forgotten network password, as the login page's *Forgot the password?* does it, asked by a controller, whatever its role: the recovery key counts. The secret store may be closed and is open after it. `{changed: true}`; 400 for a wrong recovery key, a short password or an `again` that is not `new`. After five wrong recovery keys no more is taken for ten minutes. Neither goes into a log or an answer |
 | `GET /api/sshca` | the network's SSH CA as Controllers shows it: `{made, fingerprint}`; `made` is false while the secret store is closed |
 | `POST /api/sshca/sign` | *Sign SSH key*: `{public_key, days}` (one line of a `.pub` file; `days` from 1 to 365, 30 when left out) gives `{certificate, days}`, the certificate that lets that SSH key in on every machine as the network's admin user, to be saved beside the key with `-cert.pub` at the end of its name. 400: not a public SSH key, or `days` out of range; 409: the secret store is closed |
 | `GET /api/hosts/{name}/firmware` | the firmware updates fwupd offers on the machine, as its page shows them: `firmware` is null when none is offered, else `list`, `count`, `only`, `restart`, `needs_restart`, `window`, `now`, `ask` and `ask_now` (the page's two questions). To install: `POST /api/jobs` with `action` `firmware` or `firmware-now`, `hosts: [name]` and `at` set to `only` |
@@ -951,8 +960,8 @@ The same happens when the other side is older than this controller's last sync (
 restored from a network backup, a folder put back to an older copy), and when the last sync was
 cut off half-way.
 
-The node takes a push while its secret store is open. A new
-password (`--set-password`, then push) closes the secret store until that password logs in.
+The node takes a push while its secret store is open. A push never changes the network password: *Controllers* on the control page
+does, or, when it is forgotten, [the recovery key](#the-password-is-forgotten).
 
 What the network remembers about its machines is kept by the control node alone: when
 each machine was applied and with what, what a machine holds back, which is powered off

@@ -3822,7 +3822,7 @@ class Control:
         """Its key leaves the store: it reads nothing newer. What it read before, it knows
         (design/controllers.md, Rotation)."""
         if name == "control":
-            raise KiwiError("that is the control node's own key in the secret store: a new password replaces it (serve --set-password, then push)")
+            raise KiwiError("that is the control node's own key in the secret store: a new password replaces it (Controllers)")
         if name == "recovery":          # (the page hides it and /api refused it; the form's address took it: scan of 20 Dec 2026)
             raise KiwiError("the recovery key cannot be removed: make a new one, which replaces it")
         if self.locked():

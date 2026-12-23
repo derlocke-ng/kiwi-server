@@ -5026,7 +5026,7 @@ def secrets_store(args):
                               % typed_path(args.fleet), "the recovery key cannot be removed: make a new one, which replaces it")
         if args.host == "control" and has_control_node(args.fleet):
             raise util.Worded("that is the network password's key, which opens the control node: a new password replaces it "
-                              "(control page, Controllers; or kiwi-server serve %s --set-password, then control push)" % typed_path(args.fleet),
+                              "(control page, Controllers; forgotten: kiwi-server control new-password %s)" % typed_path(args.fleet),
                               "that is the network password's key, which opens the control node: a new password replaces it "
                               "(control page, Controllers)")
         st.remove(args.host)
@@ -6381,6 +6381,25 @@ def control_take_over(args, fleet_dir, key):
     util.say("%s is the control node now. Its page: %s" % (h.name, said.get("url") or agentmod.url(fleet, ms)))
 
 
+def control_new_password(fleet_dir, key):
+    """control new-password NETWORK: the network password is forgotten. The recovery key and the new password, asked for, or
+    a line each on stdin (Kiwi Server): the control node checks the one and takes the other (POST /api/recover), with its
+    secret store open or closed. A push does not change that password (Control._push_checked)."""
+    from . import controlsync
+    if sys.stdin.isatty():
+        recovery, new, again = [getpass.getpass(q) for q in ("recovery key: ", "new network password (12 or more): ", "the same again: ")]
+    else:
+        recovery, new = [sys.stdin.readline().rstrip("\n") for _ in range(2)]
+        again = new
+    if new.strip() != again.strip():
+        raise KiwiError("the two new passwords are not the same")
+    api, _key = controlsync.api_for(fleet_dir, key, timeout=120)
+    status, out = api.call("POST", "/api/recover", {"recovery": recovery, "new": new})
+    if status != 200:
+        raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    util.say("the new network password is set: log in on the control page with it")
+
+
 def control_charge(args, fleet_dir):
     """control charge NETWORK register|look|hand|undo|finish|swap|forget: the steps of a takeover that reach a machine, or
     the fleet file. JSON for the process that asked."""
@@ -6556,6 +6575,9 @@ def cmd_control(args):
         return
     if args.action == "take-over":      # a person: the spare becomes the control node (takeover.py)
         control_take_over(args, fleet_dir, key)
+        return
+    if args.action == "new-password":   # the network password is forgotten: a new one, with the recovery key
+        control_new_password(fleet_dir, key)
         return
     if args.action == "charge":         # who is the control node (charge.py, takeover.py): run by the control node and its spare
         print(json.dumps(control_charge(args, fleet_dir)))
@@ -12894,7 +12916,7 @@ def build_parser():
     s = sub("control", cmd_control)
     s.add_argument("action", choices=["push", "pull", "diff", "join", "invite", "requests", "accept", "deny", "ring", "activity", "run",
                                       "events", "watch", "ack", "order", "orders", "add", "device", "invites", "controllers", "admins", "settings",
-                                      "scim", "spare", "former", "publish", "spare-send", "charge", "take-over", "offboard"],
+                                      "scim", "spare", "former", "publish", "spare-send", "charge", "take-over", "new-password", "offboard"],
                    help="events: the control node's events as they come (old name: watch); activity: the audit log; "
                         "ring: its Tang servers; order, orders: a job for a machine agent, and its jobs; add: a device or "
                         "desktop through the control node; device: its tunnel; invites: the controller invites that are out; controllers: the "
@@ -12903,6 +12925,7 @@ def build_parser():
                         "former: the control page's names from before that desktops still use; "
                         "publish: a network restored from a network backup reaches the machines (without --yes: only shown); "
                         "take-over: that machine becomes the control node now (asks for the network password); "
+                        "new-password: a new network password, with the recovery key; "
                         "offboard: an account's access ends and what it could know is rotated (without --yes: only listed)")
     s.add_argument("fleet", metavar="network")
     s.add_argument("link", nargs="?", help="join: the controller invite from the control page; accept, deny: the controller's name; "

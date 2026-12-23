@@ -589,7 +589,7 @@ TEMPLATES = {
 <div class="actions"><button{% if not folded %} class="primary"{% endif %}>{{ "Open and log in" if locked else "Log in" }}</button></div></form>
 {% if folded %}</details>{% endif %}
 <details><summary>Forgot the password?</summary><p><a href="/recover">Reset with the recovery key</a>.</p>
-<p class="muted">Or Kiwi Server on the first controller: <em>The control node</em>, new password.</p></details>{% endblock %}""",
+<p class="muted">Or in Kiwi Server: <em>Controllers</em>, <em>Network password</em>.</p></details>{% endblock %}""",
 
     "setup.html": """{% extends "base.html" %}{% set bar = {"title": "Start a new network"} %}{% block main %}
 {% macro field(q, name, value, err, preset="") %}{% if q.type == "choice" and q.options | length == 1 %}
@@ -9815,6 +9815,31 @@ def make_app(control: Control):
             await run_in_threadpool(control.change_password, body.get("old") or "", new, who)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
+        return {"changed": True}
+
+    @app.post("/api/recover")
+    async def api_recover(request: Request):
+        """{recovery, new, again?} -> {changed: true}: a forgotten network password, as /recover does it (its checks, its
+        words, its five tries), for a controller. The store may be closed: the recovery key opens it. Whose the controllers
+        are is in the store too, so no role is asked: the recovery key is what counts. Neither goes into a log or an answer."""
+        if not bearer(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None or not all(isinstance(body.get(k, ""), str) for k in ("recovery", "new", "again")):
+            return JSONResponse({"error": "a JSON object: {recovery, new}"}, status_code=400)
+        new = body.get("new") or ""
+        if "again" in body and body["again"].strip() != new.strip():
+            return JSONResponse({"error": "the two new passwords are not the same"}, status_code=400)
+        if len(new.strip()) < 12:           # (said before the key is tried: a short password costs no try)
+            return JSONResponse({"error": "the password needs 12 characters at least"}, status_code=400)
+        try:
+            token = await run_in_threadpool(control.reset_password, body.get("recovery") or "", new, address(request))
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        if not token:                       # (the login it gives is the page's: not handed on)
+            await run_in_threadpool(time.sleep, 1)
+            return JSONResponse({"error": "that is not this network's recovery key; after five wrong tries, wait ten minutes"}, status_code=400)
+        await run_in_threadpool(control.look)
         return {"changed": True}
 
     @app.get("/api/sshca")

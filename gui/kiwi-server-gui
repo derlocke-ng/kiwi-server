@@ -11182,6 +11182,7 @@ class Window(Adw.ApplicationWindow):
             "made": ca[1] == 0, "fingerprint": (ca[2].splitlines()[0].split()[-1] if ca[2] else "") if ca[1] == 0 else ""}
         return {"side": "app", "invites": inv, "old_store": bool(s.get("old")), "rekey_pending": bool(s.get("move_pending")),
                 "keys": ("hybrid" if s.get("keys") == "post-quantum" else "classic") if s.get("store") else None,
+                "joined": bool(self.doc.path) and os.path.isfile(os.path.join(self.doc.dir, "control", "remote")),      # (to a control node)
                 "kept_on": self.kept_on() if self.doc.path else "", "synced": self.synced_when() if self.doc.path else "",
                 "machines": ms, "info": self.fleet_info or {}, "store": store, "locked": self.locked(), "checked": self.checked,
                 "asking": self.fleet_info.get("asking") or [], "restored": self.fleet_info.get("restored") if self.doc.path else None,
@@ -11343,6 +11344,7 @@ class Window(Adw.ApplicationWindow):
             "spare-take": lambda typed: (self.spawn(["control", "take-over", path], "The spare control node takes over…",
                                                     secret=str((typed or {}).get("password") or "")),
                                          setattr(self, "_controllers_asked", False)),
+            "network-password": lambda: self.new_network_password(),
             "admins-login": lambda: self.spawn(["accounts", path, "connect", (getattr(self, "_admins", None) or ("", {}))[1].get("control_host") or "",
                                                 "control-page"], "Turning on account login…"),
             "desk-luks-new": lambda: self.spawn(["rotate", path, "luks", host], "Giving a new LUKS password to %s…" % host),
@@ -11438,6 +11440,42 @@ class Window(Adw.ApplicationWindow):
         if then is None or not ask or do in self.UI_ASKS_ITSELF or do.split(":")[0] in self.UI_ASKS_ITSELF:
             return then
         return lambda: self.ui_ask(ask, then)
+
+    def new_network_password(self):
+        """A forgotten network password (Controllers): the recovery key and a new one, for the control node (`control
+        new-password`); a wrong recovery key changes nothing there."""
+        dlg = Adw.AlertDialog(heading="New network password",
+                              body="For the control page and the store on the control node. 12 characters or more.")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        recovery, new, again = [Gtk.PasswordEntry(show_peek_icon=True, placeholder_text=t)
+                                for t in ("Recovery key", "New password", "New password again")]
+        for e in (recovery, new, again):
+            e.connect("changed", lambda *_: dlg.set_response_enabled("go", bool(recovery.get_text().strip()) and len(
+                new.get_text().strip()) >= 12 and new.get_text() == again.get_text()))
+            box.append(e)
+        dlg.set_extra_child(box)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", "Set password")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_response_enabled("go", False)
+        dlg.set_close_response("cancel")
+        path = self.doc.path
+
+        def answer(_d, r):
+            given = "%s\n%s\n" % (recovery.get_text().strip(), new.get_text())      # on stdin, never among the arguments
+            for e in (recovery, new, again):
+                e.set_text("")
+            if r != "go":
+                return
+
+            def work():
+                rc, out, err = run_cli(self.cli, ["control", "new-password", path], input=given, timeout=300)
+                said = ((err or out).strip().replace("error: ", "").replace(":: ", "").splitlines() or [""])[-1]
+                GLib.idle_add(lambda: (self.toast("The new network password is set") if rc == 0 else self.alert(
+                    "Password not changed", said[:1].upper() + said[1:]), self.poll(), False)[-1])
+            threading.Thread(target=work, daemon=True).start()
+        dlg.connect("response", answer)
+        dlg.present(self)
 
     def controller_roles(self, on):
         """The controllers' roles on or off (Controllers, Admins): asked first, the model's words; Cancel draws the switch as it is."""

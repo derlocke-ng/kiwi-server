@@ -148,6 +148,14 @@ class TestMergedList(unittest.TestCase):
                 if here is stale:
                     self.assertEqual(merged[LIST].decode(), there.text)
 
+    def test_the_key_a_login_made_is_nobodys_question(self):
+        """The same two keys on both sides, and no last sync to go by (it was cut off): the login's key made last counts."""
+        old, new = ({LIST: self.base.text.encode(), LOGIN: b'{"key": "%d", "at": %d}' % (n, n)} for n in (1, 2))
+        for here, there in ((old, new), (new, old)):
+            for base in ({}, {LOGIN: b'{"key": "0", "at": 0}'}):
+                merged, theirs, both = merge.merge(base, here, there)
+                self.assertEqual((merged[LOGIN], theirs, both), (new[LOGIN], [LOGIN] if there is new else [], []))
+
     def test_one_name_and_another_key_on_each_side(self):
         for name, words, change in (("control", "the network password", lambda c, x: c.password(x)),
                                     ("recovery", "the recovery key", lambda c, x: c.recovery(x)),

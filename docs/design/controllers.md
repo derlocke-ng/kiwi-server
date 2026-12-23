@@ -167,7 +167,12 @@ order without a rule, and for a rule without a route.
   keeps an operator from the accounts' machine: there are many ways to cut it off (its router, a master, its power),
   and an operator who may restart everything else is who mends it at night.
 - The last admin: the network password logs in as an admin whenever no admin account could (none in `admins`,
-  or the accounts do not answer), also with "emergency only" on.
+  or the accounts do not answer), also with "emergency only" on. The accounts are asked before it is refused.
+
+**A role that ends takes with it:** the controller invites of who is no admin any more (also when another role is
+left: what joins with one could do everything), the page's logins when none is left, and the jobs that still wait:
+a job asks for the role again when its turn comes. The controllers of a deleted account are nobody's from then on,
+so the next person of that name does not lend them a role; each deleted account counts once, wherever it was deleted.
 
 **For Kiwi and Kiwi Server** (agreed with Kiwi's session): `GET /api/me` answers `{"role", "may": [words]}`, all
 that this person can do; an app hides by `may` and keeps no table. A refusal is 403 `{"error": "role", "needs":
@@ -261,6 +266,12 @@ rotation brings an SSH key per controller.)
   A synced folder has a base of its own, `control/base-folder.age`. Without a base (a copy that
   never synced there) nothing counts as removed: both sides' content stays, and what only one
   side had is named.
+- A base counts only while the other side comes after it. The control node keeps the revisions
+  its controllers synced with (`control/revisions`, the newest 500), a synced folder keeps them in
+  its manifest (`before`). A side that does not know this controller's last sync was put back to an
+  older state: only what the base and that side have in common then counts as the base, and what
+  only one side has stays and is named. The sync after one that was cut off between the files and
+  the record (`.unfinished` beside the stamp) runs without a base.
 - The list of keys (`secrets.recipients`) is merged key by key. It keeps a line for each key that
   was removed (`# removed: HASH TAG`; ` back` at its end once the key joined again), so a copy that
   still has the key is told apart from one where it just joined. The salt goes with the network

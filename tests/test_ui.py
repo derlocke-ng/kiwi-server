@@ -12,7 +12,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "lib"), os.path.join(ROOT, "tests", "drills"), os.path.join(ROOT, "tests")]
 
-from kiwiserver import form, ui, uihtml  # noqa: E402
+from kiwiserver import form, ui, uihtml, util  # noqa: E402
 import madeup  # noqa: E402
 
 
@@ -315,6 +315,8 @@ def places():
     yield ui.conformity(madeup.compliance()), ("app", "page")
     net = made_up_net(invites=madeup.open_invites(), old_store=True, control="papaya.example")
     yield ui.home(net), ("app", "page")
+    for back in ({"at": 1765300000}, {"at": 1765300000, "made": 1765200000, "controllers": ["lime", "sold-pc"]}):
+        yield ui.home(dict(net, restored=back)), ("app",)
     for side in ("app", "page"):            # (a place made for one side: what is in it is that side's)
         yield ui.controllers(dict(net, side=side)), (side,)
         yield ui.controllers(made_up_net(locked=True, side=side)), (side,)
@@ -461,6 +463,16 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual([(r["title"], [b["do"] for b in r["buttons"]]) for r in g["rows"]], [(m["name"], ["apply:%s" % m["name"]])])
         self.assertTrue(any(p.get("key") == "waiting" for p in ui.for_side(place["parts"], "page")))
         self.assertFalse(any(p.get("key") == "waiting" for p in ui.for_side(place["parts"], "app")))
+
+    def test_home_names_the_controllers_of_a_restored_network_backup(self):
+        """Kiwi Server's Overview while a restored network waits for Publish network; the page has its banner."""
+        parts = ui.home(dict(made_up_net(), restored={"at": 1765300000, "made": 1765200000, "controllers": ["lime", "sold-pc"]}))["parts"]
+        g = next(p for p in ui.for_side(parts, "app") if p.get("key") == "restored")
+        self.assertEqual([(r["title"], r.get("sub"), r.get("go"), [b["do"] for b in r.get("buttons") or []]) for r in g["rows"]], [
+            ("Backup of " + util.at(1765200000, "%d %b %Y %H:%M"), "Machines keep what they run until you publish it", None, ["restored-publish"]),
+            ("Controllers", "lime, sold-pc", "/controllers", [])])
+        self.assertFalse([p for p in ui.for_side(parts, "page") if p.get("key") == "restored"])
+        self.assertFalse([p for p in ui.home(made_up_net())["parts"] if p.get("key") == "restored"])
 
     def test_home_says_what_kiwi_server_says(self):
         place = ui.home(made_up_net(checked=1))
@@ -1047,8 +1059,8 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(next(p for p in nobody["parts"] if p.get("title") == "Accounts")["buttons"][1]["style"], "suggested")
         anna = next(r for p in place["parts"] if p.get("title") == "Accounts" for r in p["rows"] if r["title"] == "anna")
         self.assertEqual([x["title"] for x in anna["expand"]], ["Admin", "Desktop login", "Tech", "Game page"])
-        self.assertEqual(anna["expand"][0]["switch"]["do"], "account-group:admins:on:anna")
-        self.assertEqual([e["label"] for e in anna["menu"]], ["Disable…", "Offboard…", "Erase everywhere…", "Delete…"])      # (destructive last)
+        self.assertEqual(anna["expand"][0]["switch"]["do"], "account-group:admins:off:anna")
+        self.assertEqual([e["label"] for e in anna["menu"]], ["Make operator…", "Make viewer…", "Take role away…", "Disable…", "Offboard…", "Erase everywhere…", "Delete…"])      # (destructive last)
         none = ui.accounts({"available": False})["parts"][0]
         self.assertEqual((none["kind"], none["buttons"][0]["do"]), ("status", "/machines"))
         shown = ui.accounts(made_up_accounts(shown={"title": "An invite code", "value": "kiwi-1", "text": "Give it", "note": "Once"}))

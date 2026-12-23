@@ -358,16 +358,26 @@ class TestPeople(unittest.TestCase):
         kiwi("member", "admins", "ben", "off")
         self.assertEqual(n.users("mango", "git"), {BEN: "on"})
         n.put("mango", "git", {BEN: "admin"})                       # another role than admin ends it in the apps as well
-        with mock.patch.object(cli, "accounts_role", lambda h, ssh, rest: {"name": rest[0], "role": rest[1], "groups": ["operators"]}):
+        was = [True]
+        with mock.patch.object(cli, "accounts_role", lambda h, ssh, rest: {"name": rest[0], "role": rest[1], "groups": ["operators"], "was_admin": was[0]}):
             fleetstate.change(n.tmp, lambda s: s["people"].pop("ended"))
             kiwi("role", "ben", "operator", "--later")              # from the control page: the login there goes on as an operator's
             self.assertNotIn("ben", fleetstate.read(n.tmp)["people"].get("ended") or {})
+            kiwi("access")                                          # (and the look that follows leaves it alone)
+            self.assertNotIn("ben", fleetstate.read(n.tmp)["people"].get("ended") or {})
+            self.assertEqual(n.users("mango", "git"), {BEN: "on"})
             kiwi("role", "ben", "none", "--later")
             self.assertIn("ben", fleetstate.read(n.tmp)["people"]["ended"])
             fleetstate.change(n.tmp, lambda s: s["people"].pop("ended"))
             self.assertEqual(json.loads(kiwi("role", "ben", "operator")[0])["role"], "operator")
             self.assertIn("ben", fleetstate.read(n.tmp)["people"]["ended"])     # from elsewhere: the page has not read the new role yet
         self.assertEqual(n.users("mango", "git"), {BEN: "on"})
+        was[0] = False                                              # a viewer who is the app's own admin: that stays
+        fleetstate.change(n.tmp, lambda s: s["people"].update(lost={}, admins=[]))
+        n.put("mango", "git", {BEN: "admin"})
+        with mock.patch.object(cli, "accounts_role", lambda h, ssh, rest: {"name": rest[0], "role": rest[1], "groups": ["operators"], "was_admin": was[0]}):
+            kiwi("role", "ben", "operator")
+        self.assertEqual(n.users("mango", "git"), {BEN: "admin"})
         n.accounts = ""
         self.assertIn("nobody's access is changed", kiwi("access")[1])
 
@@ -500,7 +510,7 @@ class TestPeople(unittest.TestCase):
         from kiwiserver import control
         c, runs = control.Control.__new__(control.Control), []
         c.now, c.clock, c._people_looked = 0, lambda: c.now, 0
-        c.people_soon, c.locked = lambda: runs.append(c.now), lambda: False
+        c.people_soon, c.locked, c._persons_gone = lambda: runs.append(c.now), lambda: False, lambda: None
         c.has_accounts = c.has_public_accounts = lambda: True
         self.net.accounts = KiwiError("the admin could not log in")
         self.net.settle()

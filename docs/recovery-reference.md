@@ -298,7 +298,7 @@ Then, on the new machine's page:
 
 1. **Publish network** (Overview's banner): the machines follow it only
    then. First check whether an app was moved or a machine added since that
-   network backup.
+   network backup, and untick the controllers that were removed since.
 2. **Set up**, on the card *This machine takes the place of …*: it gets the
    lost machine's name, its apps, and its data from the backups. The control page
    moves to its name on your VPN, as at the first set-up. The lost machine must

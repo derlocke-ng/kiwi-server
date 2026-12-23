@@ -25,6 +25,7 @@ from . import facts, fleettext, form as formmod, logins as loginsmod, onion as o
 from . import machineagent as agentmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
 from . import linkinfo
 from . import baseline as baselinemod, front as frontmod, masters as mastersmod, may, thin, timeline, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod, shape as shapemod
+from .areas import NOT_REMOVED
 from .config import TARGETS
 from .targets import armbian as armbian_t, armbian_build, coreos as coreos_t, debian as debian_t, ram as ram_t
 from .util import KiwiError
@@ -2109,12 +2110,13 @@ def cmd_list(args):
             c = (h.module_settings or {}).get("control") or {}
             if "control" in (h.modules or []) and c.get("play_page") and not play:
                 play = {"host": h.name, "site": c.get("play_hostname") or "play." + h.hostname, "group": c.get("play_group") or "games"}
-        changed, newer, judged, asking = None, None, "here", []
+        changed, newer, judged, asking, restored = None, None, "here", [], None
         from . import controlsync
         if not os.environ.get("KIWI_CONTROL_HOST") and controlsync.remote_of(fleet.dir):
             try:                # (a network with a control node: it applies, so it says what waits)
                 got = controlsync.waiting_api(fleet.dir)
                 changed, newer, judged, asking = got["changed"], got["newer_release"], "control", got["asking"]
+                restored = got.get("restored")
             except KiwiError as e:
                 util.warn("what waits, as the control node says: %s; as this computer judges it instead"
                           % str(e).splitlines()[-1][:160])
@@ -2127,6 +2129,8 @@ def cmd_list(args):
                           "changed": changed, "newer_release": newer,
                           # the machines its control node has no report of since it started: nothing is open of them yet
                           "asking": asking,
+                          # its control node was restored from a network backup, which waits to be published
+                          "restored": restored,
                           # what each site is called (its module's title, or its module's own `pages:`),
                           # and the modules that sign people in with the network's accounts beyond the
                           # built-in ones (module.yaml)
@@ -6058,6 +6062,33 @@ def control_former(args, fleet_dir, key):
         util.say("the control page has no former name")
 
 
+def control_publish(args, fleet_dir, key):
+    """control publish NETWORK [--remove NAME,NAME] [--yes]: the network that was restored on the control node from a network
+    backup reaches the machines, as Publish network on its page does."""
+    from . import controlsync
+    if not to_control_node(fleet_dir):
+        raise KiwiError("this network has no control node to ask")
+    waits = controlsync.restored_api(fleet_dir, key)
+    if args.porcelain and not args.yes:
+        print(json.dumps({"restored": waits}))
+        return
+    if not waits:
+        util.say("nothing waits: the control node was not restored from a network backup, or that network is published")
+        return
+    who = waits.get("controllers") or []
+    util.say("the control node was restored from a network backup%s. The machines keep what they run until it is published"
+             % (" of %s" % util.at(waits["made"], "%d %b %Y %H:%M") if waits.get("made") else ""))
+    if who:
+        util.say("these controllers open the secret store again: %s" % ", ".join(who))
+    if not args.yes:
+        util.say("publish it: kiwi-server control publish %s --yes%s" % (
+            typed_path(args.fleet), " (--remove NAME,NAME: who was removed since that network backup)" if who else ""))
+        return
+    gone = [n.strip() for n in (args.remove or "").split(",") if n.strip()]
+    controlsync.restored_api(fleet_dir, key, True, gone)
+    util.say("%sthe restored network goes to the machines now" % ("removed: %s; " % ", ".join(gone) if gone else ""))
+
+
 def control_take_over(args, fleet_dir, key):
     """control take-over NETWORK [--force]: asks the spare control node, with the control page's password. Works while the
     control node does not answer: the spare's address comes from the network data here."""
@@ -6198,18 +6229,18 @@ def cmd_control(args):
             newest = remote.run(tgt, "ls -1 %s 2>/dev/null | sort -n | tail -n 1" % shlex.quote(there)).decode().strip()
             if not re.fullmatch(r"\d+-[0-9a-f]+", newest):
                 raise KiwiError("%s keeps no changes that were never sent" % h.name)
-            got = controlsync._fetch(tgt, there + "/" + newest)
+            got, back = controlsync._fetch(tgt, there + "/" + newest), False
         elif args.ssh or not (controlsync.remote_of(fleet_dir) or folder):
             fleet, roles, ms = load(args)
             for x in fleet.hosts.values():
                 if x.role in roles:
                     rolesmod.resolve_settings(roles[x.role], x, ms)
             h = controlsync.control_host(fleet, args.to)
-            got = controlsync.other_copy(fleet_dir, host=h, tgt=remote.reach(h, args.ssh))
+            got, back = controlsync.other_copy(fleet_dir, host=h, tgt=remote.reach(h, args.ssh))
         else:
-            got = controlsync.other_copy(fleet_dir, key=k)
+            got, back = controlsync.other_copy(fleet_dir, key=k)
         from_folder = not (args.unsent or args.ssh or controlsync.remote_of(fleet_dir)) and folder
-        rows = controlsync.compare(fleet_dir, fleet_name, got, k, controlsync.FOLDER_STAMP if from_folder else controlsync.STAMP)
+        rows = controlsync.compare(fleet_dir, fleet_name, got, k, controlsync.FOLDER_STAMP if from_folder else controlsync.STAMP, back)
         if args.porcelain:
             print(json.dumps({"differences": rows}, indent=2))
             return
@@ -6261,6 +6292,9 @@ def cmd_control(args):
         return
     if args.action == "former":         # the control page's former names (names.former): listed; --remove NAME ends one
         control_former(args, fleet_dir, key)
+        return
+    if args.action == "publish":        # a network restored on the control node from a network backup: shown; --yes publishes it
+        control_publish(args, fleet_dir, key)
         return
     if args.action == "spare":          # the spare control node (spare.py): which machine, how old its data is; MACHINE or off
         control_spare(args, fleet_dir, key)
@@ -6875,18 +6909,20 @@ def cmd_accounts(args):
         cmd = script + 'sudo sh "$S" %s' % " ".join(shlex.quote(x) for x in [name] + rest[:most])
     else:
         raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "access")))
+    got = {}
     if what == "role":
-        out = json.dumps(accounts_role(h, args.ssh, rest))
+        got = accounts_role(h, args.ssh, rest)
+        out = json.dumps(got)
     else:
         out = remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip()
     if what in ACCOUNT_ACCESS:
         from . import people as peoplemod
         off = rest[1:2] if what == "member" and rest[:1] == ["admins"] and rest[2:3] == ["off"] else \
             rest[2:] if what == "group" and rest[:2] == ["admins", "remove"] else \
-            rest[:1] if what == "role" and rest[1:2] != ["admin"] else []       # (an admin until now or not: the apps are told what holds)
+            rest[:1] if got.get("was_admin") and rest[1:2] != ["admin"] else []         # (an app's own admin who was none here stays one)
         if off or what == "enable":
             change_state(fleet, lambda s: peoplemod.ask(s.setdefault(peoplemod.KINDS[public][0], {}), on=rest[:1] if what == "enable" else (), noadmin=off))
-        ends = rest[:1] if what in ("disable", "delete") else off
+        ends = rest[:1] if what in ("disable", "delete") or what == "role" and rest[1:2] != ["admin"] else off
         if what == "role" and args.later and rest[1:2] != ["none"]:     # (the control page set it: that login goes on with the new role)
             ends = []
         if not public and ends:         # (their logins at the control page end with this, whatever the apps do)
@@ -6911,15 +6947,17 @@ def cmd_accounts(args):
 
 def accounts_role(h, ssh, rest):
     """`accounts NETWORK role NAME admin|operator|viewer|none`: the account into that role's group (may.GROUPS), then out
-    of the others. In this order: cut off in the middle it has the higher role still, and the same again ends it."""
+    of the others. In this order: cut off in the middle it has the higher role still, and the same again ends it.
+    `was_admin`: it was in `admins` before."""
     want = rest[1] if len(rest) == 2 else ""
     if want not in may.ROLES + ("none",):
         raise KiwiError("accounts NETWORK role NAME admin|operator|viewer|none")
     groups = sorted(may.GROUPS, key=lambda g: (may.GROUPS[g] != want, g))
     script = ["S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1)"]
+    script += ['sudo sh "$S" members admins || exit 1']
     script += ['sudo sh "$S" member %s %s %s || exit 1' % (g, shlex.quote(rest[0]), "on" if may.GROUPS[g] == want else "off") for g in groups]
     out = remote.run(remote.reach(h, ssh), "\n".join(script)).decode(errors="replace")
-    has = set()
+    has, was_admin = set(), False
     for line in out.splitlines():
         try:
             got = json.loads(line)
@@ -6927,9 +6965,11 @@ def accounts_role(h, ssh, rest):
             continue
         if isinstance(got, dict) and got.get("member") == "on":
             has.add(got.get("group"))
+        if isinstance(got, dict) and got.get("group") == "admins" and rest[0] in (got.get("members") or []):
+            was_admin = True
     if has != {g for g in groups if may.GROUPS[g] == want}:
         raise KiwiError("%s is in %s now: the accounts did not take the change" % (rest[0], ", ".join(sorted(has)) or "none of the groups"))
-    return {"name": rest[0], "role": want, "groups": sorted(has)}
+    return {"name": rest[0], "role": want, "groups": sorted(has), "was_admin": was_admin}
 
 
 def used_before(fleet, made):
@@ -11596,7 +11636,12 @@ def restore_copy(args, name, data, into):
     fleet_name, files = backupmod.restore_copy(data, identity, into, getattr(args, "unsigned", False))
     fleet_path = os.path.join(into, fleet_name)
     util.say("restored %d files from %s into %s" % (len(files), name, into))
-    st = store.Store(into)
+    st, made = store.Store(into), backupmod.made_at(data)
+    again = [n for n, _k in st.ways() if n not in NOT_REMOVED]
+    if again:                               # (nothing here can tell who was removed since: a person does)
+        util.warn("these controllers of the network backup%s open the secret store again: %s. Remove who was removed since: %s"
+                  % (" of %s" % util.at(made, "%d %b %Y %H:%M") if made else "", ", ".join(again),
+                     util.do("Controllers, Remove", "kiwi-server secrets remove %s NAME" % typed_path(fleet_path))), "restored-controllers")
     if os.path.isdir(st.runtime()):         # one place in memory per store: opening this one would take the other's
         util.say("this network's secret store is open on this controller already, from another folder, so this one stays closed: "
                  "kiwi-server secrets close there, then kiwi-server secrets open %s" % fleet_path)
@@ -12508,13 +12553,14 @@ def build_parser():
     s = sub("control", cmd_control)
     s.add_argument("action", choices=["push", "pull", "diff", "join", "invite", "requests", "accept", "deny", "ring", "activity", "run",
                                       "events", "watch", "ack", "order", "orders", "add", "device", "invites", "controllers", "admins", "settings",
-                                      "scim", "spare", "former", "spare-send", "charge", "take-over", "offboard"],
+                                      "scim", "spare", "former", "publish", "spare-send", "charge", "take-over", "offboard"],
                    help="events: the control node's events as they come (old name: watch); activity: the audit log; "
                         "ring: its Tang servers; order, orders: a job for a machine agent, and its jobs; add: a device or "
                         "desktop through the control node; device: its tunnel; invites: the controller invites that are out; controllers: the "
                         "controllers the control node knows; settings: changed settings (JSON on stdin) saved there; "
                         "scim: the SCIM token for Entra ID and Okta; spare: the machine that can become the control node; "
                         "former: the control page's names from before that desktops still use; "
+                        "publish: a network restored from a network backup reaches the machines (without --yes: only shown); "
                         "take-over: that machine becomes the control node now (asks for the control page's password); "
                         "offboard: an account's access ends and what it could know is rotated (without --yes: only listed)")
     s.add_argument("fleet", metavar="network")
@@ -12531,9 +12577,9 @@ def build_parser():
     s.add_argument("--withdraw", metavar="ID", help="invites: void this controller invite (its id, as the list shows it)")
     s.add_argument("--emergency", choices=["on", "off"], help="admins: the network password for emergencies only (on), or the daily login (off)")
     s.add_argument("--roles", choices=["on", "off"], help="admins: a controller has its person's role (on), or every one is an admin (off)")
-    s.add_argument("--remove", metavar="NAME", help="former: end this name; controllers: remove this one (never the one asking, the "
-                                                    "control node's own key or the recovery key)")
-    s.add_argument("--yes", action="store_true", help="offboard: do it (without: only listed)")
+    s.add_argument("--remove", metavar="NAME", help="former: end this name; controllers: remove this one (not the one asking); "
+                                                    "publish: remove these first (NAME,NAME)")
+    s.add_argument("--yes", action="store_true", help="offboard, publish: do it (without: only listed)")
     s.add_argument("--dry-run", action="store_true", help="offboard: only listed, also with --yes")
     s.add_argument("--only", metavar="KEYS", help="offboard: rotate only these, as listed (ssh,seed,luks …); empty: none")
     s.add_argument("--mark", metavar="WHAT=KEY", help="offboard, under way: retry=KEY, skip=KEY or done=KEY of one line")

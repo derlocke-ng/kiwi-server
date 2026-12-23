@@ -412,6 +412,15 @@ def read_copy(data):
     return manifest, files
 
 
+def made_at(data):
+    """When a copy was made (seconds since the epoch), as its list says; None where it does not."""
+    import calendar
+    try:
+        return calendar.timegm(time.strptime(str(read_copy(data)[0].get("time")), "%Y-%m-%dT%H:%M:%SZ"))
+    except (KiwiError, ValueError):
+        return None
+
+
 def open_copy(data, identity, unsigned_ok=False):
     """(the fleet file's name, {name: plain bytes}, the store's two files) of a copy, opened
     with a key of its store. Nothing reaches a disk: what age reads is staged in memory. Its

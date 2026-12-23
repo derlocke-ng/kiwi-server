@@ -8,6 +8,8 @@ import os
 import re
 import shutil
 import sys
+import threading
+import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -1247,7 +1249,8 @@ class WhoHasWhichRoleTest(WebBase):
         self.c.admin_client = lambda: {"client": "x", "secret": "y", "issuer": "z"}
         self.c.admin_back = lambda: "https://control.papaya.example/login/back"
         with mock.patch.object(self.c, "accounts_answer", lambda: True):
-            self.assertIsNone(self.c.login(self.PW, "10.0.0.7"))                 # anna logs in with her account
+            with mock.patch.object(self.c, "accounts_read", lambda *a: people(anna=["admins"], olga=["operators"])):
+                self.assertIsNone(self.c.login(self.PW, "10.0.0.7"))             # anna logs in with her account
             self.c.accounts("member", "admins", "anna", "off", user="admin")    # the last admin's group taken away
             self.assertEqual(self.c.admin_accounts(), [])
             token = self.c.login(self.PW, "10.0.0.7")                            # the password is an admin's way in again
@@ -1256,6 +1259,115 @@ class WhoHasWhichRoleTest(WebBase):
         self.c.set_person("pixel", "olga")
         self.assertEqual([self.c.role_of("admin"), self.c.role_of("recovery", controller=True), self.c.role_of("control", controller=True)],
                          ["admin"] * 3)
+
+    def test_the_password_when_the_last_admin_went_at_the_accounts(self):
+        """Emergency only: the kept roles can be an hour old, so the accounts are asked before the password is refused."""
+        self.read(people(anna=["admins"]))
+        self.c.set_password_emergency(True)
+        with mock.patch.object(self.c, "accounts_answer", lambda: True):
+            for listed, way_in in ((people(anna=["admins"]), False), (people(anna=["operators"]), True), ([], True)):
+                self.read(people(anna=["admins"]))
+                with mock.patch.object(self.c, "accounts_read", lambda *a, now=listed: now):
+                    self.assertEqual(self.c.login(self.PW, "10.0.0.7") is not None, way_in, listed)
+            self.read(people(anna=["admins"]))
+            with mock.patch.object(self.c, "accounts_read", side_effect=util.KiwiError("no answer")):
+                self.assertIsNone(self.c.login(self.PW, "10.0.0.7"))             # as it was kept
+
+    def invites(self):
+        return sorted(j["by"] for j in self.c._joins.values())
+
+    def test_an_admins_invites_end_with_the_admin(self):
+        """What joins with one is a controller with everything: void as soon as who made it is no admin any more, also when
+        another role is left, and whichever way it was learned."""
+        ways = {"the page": lambda: self.c.accounts("member", "admins", "olga", "off", user="admin"),
+                "the role menu": lambda: self.c.accounts("role", "olga", "operator", user="admin"),
+                "a directory": lambda: self.c.accounts("group", "admins", "remove", "olga", user="scim"),
+                "read at the accounts": lambda: self.read(people(anna=["admins"], olga=["operators"]))}
+        silent, answers = self.c.kiwi, [sys.executable, "-c", """print('{"groups": ["operators"]}')"""]     # (as `accounts role`)
+        for way, change in ways.items():
+            self.c.kiwi = silent
+            self.read(people(anna=["admins"], olga=["admins", "operators"]))
+            self.c._joins.clear()
+            for who in ("olga", "anna"):
+                self.c.new_invite("http://x", user="account:" + who)
+            self.assertEqual(self.invites(), ["account:anna", "account:olga"], way)
+            self.c.kiwi = answers
+            change()
+            self.assertEqual(self.c.account_role("olga"), "operator", way)
+            self.assertEqual(self.invites(), ["account:anna"], way)
+
+    def test_a_deleted_persons_controllers_are_nobodys(self):
+        """The next person of that name does not lend their role to a phone of the one before."""
+        self.read(people(anna=["admins"], olga=["admins"]))
+        for name, person in (("pixel", "olga"), ("lime", "olga"), ("fig", "anna")):
+            self.c.set_person(name, person)
+        self.assertEqual(self.roles_of("pixel", "lime", "fig"), ["admin"] * 3)
+        self.c.accounts("disable", "olga", user="admin")
+        self.assertEqual(self.c.controller_persons()["pixel"], "olga")               # (disabled: it can come back)
+        self.c.accounts("delete", "olga", user="admin")
+        self.read(people(anna=["admins"], olga=["admins"]))                          # another olga
+        self.assertEqual(self.c.controller_persons(), {"pixel": "-", "lime": "-", "fig": "anna"})
+        self.assertEqual(self.roles_of("pixel", "lime", "fig"), ["", "", "admin"])
+
+    def test_an_account_deleted_elsewhere_too(self):
+        from kiwiserver import fleetstate
+        self.read(people(anna=["admins"], olga=["admins"]))
+        self.c.set_person("pixel", "olga")
+        gone = {"people": {"gone": {"id-1": {"name": "olga", "day": "2026-12-20", "why": "deleted"},
+                                    "id-2": {"name": "anna", "day": "2026-12-20", "why": "disabled"}}}}
+        with mock.patch.object(fleetstate, "read", lambda *a, **kw: gone):
+            self.c._persons_gone()
+            self.assertEqual(self.c.controller_persons(), {"pixel": "-"})
+            self.c.set_person("pixel", "olga")                                       # the next olga's now, said by an admin
+            self.c._persons_gone()
+            self.assertEqual(self.c.controller_persons(), {"pixel": "olga"})         # (each deleted account counts once)
+
+    def test_a_public_accounts_name_is_nobodys_here(self):
+        self.read(people(anna=["admins"]))
+        self.c.set_person("fig", "anna")
+        cookie = self.login("anna", ["admins"])
+        for what in ("disable", "delete"):
+            self.c.accounts(what, "anna", "--public", user="admin")
+        self.assertEqual(self.c.account_role("anna"), "admin")
+        self.assertEqual(self.c.controller_persons(), {"fig": "anna"})
+        self.assertEqual(self.me(cookie=cookie)[0], 200)
+
+    def test_a_job_that_waited_asks_for_the_role_again(self):
+        """Queued behind a long one, its person loses the role: it does not begin."""
+        self.read(people(anna=["admins"], olga=["admins"]))
+        self.c.set_person("pixel", "olga")
+        may_no_more = lambda who, action, person="", at="": self.c._may_no_more(        # noqa: E731
+            {"user": who, "person": person, "action": action, "ask": {"at": at} if at else {}})
+        mine = (("account:olga", "rotate"), ("pixel", "rotate"), ("account:olga", "status"), ("admin", "rotate"), ("control", "rotate"))
+        self.assertEqual([may_no_more(*m) for m in mine], [""] * 5)
+        self.read(people(anna=["admins"], olga=["operators"]))
+        self.assertEqual([bool(may_no_more(*m)) for m in mine], [True, True, False, False, False])
+        self.read(people(anna=["admins"]))
+        self.assertEqual([bool(may_no_more(*m)) for m in mine], [True, True, True, False, False])
+        self.assertIn("olga may not do this any more", may_no_more("account:olga", "status"))
+
+        held = threading.Event()
+        self.read(people(anna=["admins"], olga=["admins"]))
+        self.c.argv = lambda *a, **kw: [sys.executable, "-c", "print('ran')"]
+        run, first = self.c._may_no_more, []
+
+        def hold(meta):
+            if not first:
+                first.append(meta["id"])
+                held.wait(20)
+            return run(meta)
+        with mock.patch.object(self.c, "_may_no_more", hold):
+            a = self.c.start("check", user="account:anna")
+            t = threading.Thread(target=lambda: (time.sleep(0.5), self.read(people(anna=["admins"])), held.set()), daemon=True)
+            t.start()
+            b = self.c.start("check", user="account:olga")
+            for _ in range(200):
+                if self.c.job(b)["state"] not in ("waiting", "running"):
+                    break
+                time.sleep(0.1)
+        self.assertEqual(self.c.job(a)["state"], "ok")
+        self.assertEqual(self.c.job(b)["state"], "failed")
+        self.assertIn("may not do this any more", self.c.log(b)[0])
 
     def test_a_controller_is_not_taken_for_the_pages_login_by_its_name(self):
         """A joining computer names itself: one called admin is a controller like any other."""
@@ -1302,10 +1414,12 @@ class WhoHasWhichRoleTest(WebBase):
             def run(_target, script, **_kw):
                 words = [line.split()[-7:-3] for line in script.splitlines() if " member " in line]        # noqa: B023
                 ran.extend(tuple(w[1:]) for w in words)                                                    # noqa: B023
-                return "".join('{"name": "%s", "group": "%s", "member": "%s"}\n' % (n, g, o) for _m, g, n, o in words).encode()
+                self.assertLess(script.index(" members admins"), script.index(" member "))                 # (asked before it changes)
+                return ('{"group": "admins", "members": ["anna", "olga"]}\n' if want != "viewer" else "").encode() + "".join(   # noqa: B023
+                    '{"name": "%s", "group": "%s", "member": "%s"}\n' % (n, g, o) for _m, g, n, o in words).encode()
             with mock.patch.object(remote, "run", run), mock.patch.object(remote, "reach", lambda h, ssh: "x"):
                 got = cli.accounts_role(None, None, ["olga", want])
-            self.assertEqual((got["role"], got["groups"], len(ran)), (want, [on] if on else [], 3))
+            self.assertEqual((got["role"], got["groups"], got["was_admin"], len(ran)), (want, [on] if on else [], want != "viewer", 3))
             if on:
                 self.assertEqual(ran[0], (on, "olga", "on"))
             self.assertEqual([o for _g, _n, o in ran], (["on"] if on else ["off"]) + ["off", "off"])

@@ -40,8 +40,9 @@ STAYS = {
     "handed-over.json": "an update that waits for this machine's own restart", "own-update.said": "what happened to this machine's own update",
     "exports": "personal data for one download", "netboot": "install media, made again when asked for",
     "netboot-said.json": "about the install media here",
-    "synced": "a controller's push to this machine", "synced-folder": "a controller's", "folder": "a controller's", "remote": "a controller's",
-    "base.age": "a controller's", "base-folder.age": "a controller's", "state-out.json": "a controller's", "state-handed": "a controller's",
+    "synced": "a controller's", "synced-folder": "a controller's", "folder": "a controller's", "remote": "a controller's",
+    "base.age": "a controller's", "base-folder.age": "a controller's",
+    "synced.unfinished": "a controller's", "synced-folder.unfinished": "a controller's", "state-out.json": "a controller's", "state-handed": "a controller's",
     "move-pending.json": "a controller's", "move-push.json": "a controller's",
 }
 SLOW = ("control/audit.jsonl", "control/kiwi-phones.json")      # they change all the time: every STATE_EVERY seconds, or with the rest

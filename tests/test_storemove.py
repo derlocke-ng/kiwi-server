@@ -522,9 +522,10 @@ class TestStoreMove(Moves, StoreBase):
         changed = util.read_bytes(self.f.path) + b"# changed on another computer\n"    # saved there since
 
         def save_there(name, data):
+            had = controlsync.folder_state(folder)
             util.write_bytes(os.path.join(folder, name), data, 0o600)
             got = controlsync._folder_files(folder)
-            util.write_text(os.path.join(folder, controlsync.MANIFEST), json.dumps({"revision": controlsync.blobs_digest(got),
+            util.write_text(os.path.join(folder, controlsync.MANIFEST), json.dumps({"revision": controlsync.blobs_digest(got), "before": [had],
                             "files": {n: hashlib.sha256(b).hexdigest() for n, b in got.items()}}), 0o644)
         save_there("fleet.yaml.age", store.encrypt_bytes(st.recipients, changed))
         self.assertEqual(json.loads(self.run_cli("secrets", "move-pq", self.f.path, "--porcelain")[1])["sync"], "folder")
@@ -649,6 +650,7 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
         util.write_text(os.path.join(self.pc, controlsync.REMOTE), json.dumps(
             {"url": self.url, "name": "desktop", "store": self.sid}), 0o600)
         controlsync._set_stamp(self.pc, controlsync.here_digest(self.pc, "fleet.yaml"), controlsync.node_digest(self.tmp))
+        controlsync.note_known(self.tmp, controlsync.node_digest(self.tmp))     # (that sync, as the control node remembers it)
         self.pc_fleet = os.path.join(self.pc, "fleet.yaml")
         self.held = store.keyring_get(self.sid)
         # the node's move, held by the test (hold_node): begun, let go, ended; requests whose answer was lost

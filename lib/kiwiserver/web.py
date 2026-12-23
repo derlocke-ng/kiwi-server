@@ -2479,13 +2479,17 @@ def _cut(name, start, end, keep_start=True):
 # (the network's data came back without a record of whose the controllers are: backup.roles_restored)
 PERSONS_BANNER = ("{% if persons_gone %}<div class=\"banner warn\"><strong>No controller has a person.</strong> Roles are on, so no controller "
                   "may do anything until its person is set again. <a href=\"/controllers\">Controllers</a></div>{% endif %}")
-RESTORED_BANNER = ("{% if restored is not none %}<div class=\"banner warn\"><strong>Restored from a network backup.</strong> The machines keep "
+RESTORED_BANNER = ("{% if restored is not none %}<div class=\"banner warn\"><strong>Restored from a network backup{% if restored.made %} of "
+                   "{{ restored.made|day_time }}{% endif %}.</strong> The machines keep "
                    "what they run until the restored network is published: a network backup can be older than they are. "
                    "Check first whether an app was moved or a machine was added since that network backup."
                    "{% if roles_off %} <strong>Roles are off in it: every controller is an admin.</strong> They are turned on under Controllers.{% endif %}"
                    "<form method=\"post\" "
                    "action=\"/restored/publish\" onsubmit=\"return confirm('Publish the restored network? Every machine then "
-                   "follows it, as after a change.')\" style=\"margin-top:8px\">{{ tok }}<button class=\"primary\">Publish network</button>"
+                   "follows it, as after a change.')\" style=\"margin-top:8px\">{{ tok }}{% if restored.controllers %}<p>These controllers "
+                   "open the secret store again. Untick who was removed since that network backup.</p>{% for n in restored.controllers %}"
+                   "<label class=\"check\"><input type=\"hidden\" name=\"asked\" value=\"{{ n }}\"><input type=\"checkbox\" name=\"keep\" "
+                   "value=\"{{ n }}\" checked><span>{{ n }}</span></label>{% endfor %}{% endif %}<button class=\"primary\">Publish network</button>"
                    "</form></div>{% endif %}")
 TEMPLATES["notices.html"] = (PERSONS_BANNER + RESTORED_BANNER + "{% if looking or not looked %}" + _cut("index.html", "{% elif looking or not looked %}", "{% elif bad %}", False)
                              .replace('<div class="banner warn">Checking your machines… this takes a minute.</div>', "")
@@ -2975,6 +2979,7 @@ def make_app(control: Control):
     env.globals.update(ptitle=ptitle)
 
     env.filters["slug"] = machtable.slug
+    env.filters["day_time"] = lambda t: util.at(t, "%d %b %Y %H:%M")
     env.globals.update(toggled=machtable.toggled, stword=lambda k: machtable.WORDS.get(k, k), level=lambda k: machtable.LEVEL.get(k, "plain"),
                        deskword=lambda w: machtable.DESKTOP_WORDS.get(w, w))
     env.globals.update(brand_name=os.environ.get("KIWI_BRAND", ""), brand_accent=re.sub(r"[^#0-9a-fA-F]", "", os.environ.get("KIWI_ACCENT", ""))[:7],
@@ -6968,7 +6973,7 @@ def make_app(control: Control):
             return JSONResponse({"error": "log in"}, status_code=401)
         info = control.fleet_info()
         if info is None:
-            return {}
+            return {} if control.restored() is None else {"restored": restored_now()}
         out = {k: v for k, v in info.items() if k not in ("fleet", "output_dir")}
         # beside its written `site`: the site it is shown at (`where`) and whether it was carried there
         # (`moved`), as the Machines page works them out (machtable.where)
@@ -6989,8 +6994,8 @@ def make_app(control: Control):
         if not allowed(request, "secrets"):
             out["hosts"] = [without_secrets(h) for h in out["hosts"]]
             out.pop("module_sources", None)     # (an address there may carry a token)
-        # a network restored from a network backup that has not reached the machines yet: {at}, as Home's banner says
-        out["restored"] = control.restored()
+        # a network restored from a network backup that has not reached the machines yet: {at, made, controllers}, as Home's banner says
+        out["restored"] = restored_now()
         # what waits, as Home says it (without the machines that keep themselves current): the one judge a
         # computer that manages the network shows too (`list` there, Kiwi Server's foot)
         ms = machines()[0]
@@ -7036,14 +7041,28 @@ def make_app(control: Control):
                                 status_code=403)
         return {"open": True}
 
+    def restored_now():
+        """The network backup that waits to be published (Control.restored), with whose key opens the secret store again; or None."""
+        got = control.restored()
+        return None if got is None else dict(got, controllers=control.restored_who())
+
     @app.post("/api/restored/publish")
     @app.post("/api/v1/restored/publish")
-    def api_restored_publish(request: Request):
-        """The restored network reaches the machines (Home's banner's Publish): {published}, false when nothing waited."""
+    async def api_restored_publish(request: Request):
+        """{remove: [names]}: the restored network reaches the machines (Home's banner's Publish), after these controllers of the
+        network backup, which were removed since, went again: {published}, false when nothing waited."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
-        return {"published": control.publish_restored(who)}
+        remove = (await api_body(request) or {}).get("remove") or []
+        if not isinstance(remove, list):
+            return JSONResponse({"error": "remove: a list of controllers"}, status_code=400)
+        if who in remove:
+            return JSONResponse({"error": "that is the controller asking: remove it from another one"}, status_code=400)
+        try:
+            return {"published": await run_in_threadpool(control.publish_restored, who, [str(n) for n in remove])}
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
 
     LOOK_FIRST = "First look whether these are your machines as they were last, and publish the restored network."
     LOST_WORDS = "It gets the name, the apps and the data of %s, from the backups. The lost machine must stay switched off from now on."
@@ -9217,7 +9236,7 @@ def make_app(control: Control):
         narrow = picture(ms, len(devs), 1, (info or {}).get("linked"))
         common = dict(machines=ms, tok=tok, gone=control.gone(), leftover=control.leftover_places(), silent=silent, now=time.time(),
                       emergencies=[], changed=changed, looking=control.looking, looked=st.get("time"), alone=alone(),
-                      restored=control.restored(), persons_gone=control.persons_gone(),
+                      restored=restored_now(), persons_gone=control.persons_gone(),
                       roles_off=control.restored() is not None and control.has_accounts() and not control.roles_on())
         # (changes not applied yet: Home's own group now, for Kiwi too; not twice)
         slots = {"notices": lambda _p: markupsafe.Markup(env.get_template("notices.html").render(**dict(common, changed=[], shared_home=True))),
@@ -9646,12 +9665,19 @@ def make_app(control: Control):
         return controllers_page(request, removed=came(request).get("removed") or "")
 
     @app.post("/restored/publish")
-    def restored_publish(request: Request, csrf: str = Form("")):
-        """The restored network reaches the machines (Control.publish_restored): Home's banner's button."""
+    async def restored_publish(request: Request, csrf: str = Form("")):
+        """The restored network reaches the machines (Control.publish_restored): Home's banner's button, and the controllers that
+        were not ticked there go first."""
         u = posted(request, csrf)
         if not u:
             return login_page()
-        if not control.publish_restored(u):
+        form = await request.form()
+        gone = [str(n) for n in form.getlist("asked") if n not in form.getlist("keep")][:1000]
+        try:
+            published = await run_in_threadpool(control.publish_restored, u, gone)
+        except KiwiError as e:
+            return went(request, "/", error=str(e))
+        if not published:
             return went(request, "/", error="Nothing waits: the machines have this network already.")
         return went(request, "/", "The restored network goes to the machines now.")
 
@@ -10373,10 +10399,12 @@ def make_app(control: Control):
                                  headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
     @app.get("/api/fleet/revision")
-    def api_revision(request: Request):
+    def api_revision(request: Request, since: str = ""):
+        """{revision, known}: whether this node had the revision `since`, a controller's last sync (controlsync.KNOWN)."""
         if not bearer(request):
             return JSONResponse({"error": "who?"}, status_code=401)
-        return {"revision": control.revision()}
+        from . import controlsync
+        return {"revision": control.revision(), "known": bool(since) and since in controlsync.known(control.fleet_dir)}
 
     @app.get("/api/fleet")
     def api_fleet(request: Request):
@@ -10384,6 +10412,8 @@ def make_app(control: Control):
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
         revision, files = control.export()
+        from . import controlsync
+        controlsync.note_known(control.fleet_dir, revision)
         control.audit(who, "fetched the fleet", address=address(request))
         return {"revision": revision, "files": {n: base64.b64encode(b).decode() for n, b in files.items()}}
 
@@ -10412,7 +10442,7 @@ def make_app(control: Control):
         try:
             body = await request.json()
             files = {str(n): base64.b64decode(b) for n, b in (body.get("files") or {}).items()}
-            new = await run_in_threadpool(control.replace, str(body.get("base") or ""), files, who)
+            new = await run_in_threadpool(control.replace, str(body.get("base") or ""), files, who, str(body.get("since") or ""))
         except (ValueError, KiwiError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         if new is None:

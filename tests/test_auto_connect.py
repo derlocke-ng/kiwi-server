@@ -6,6 +6,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -255,6 +256,21 @@ class TestTheProfile(unittest.TestCase):
         self.assertEqual((named[:3], len(named)), (["g299", "g298", "g0"], 256))
         self.assertEqual(clientagent.own_first(f, gws[:5], place), gws[:5])      # (fewer than its limit: as given, wherever it is)
 
+    def test_a_setting_written_wrong_does_not_end_the_list(self):
+        """`list --porcelain` ended with a traceback for `vip: 10.0.0.5`, and the page and the app showed no machine."""
+        text = ("fleet: made-up\ndefaults:\n  domain: home\n  node: {preset: node}\nhosts:\n"
+                "  gate: {role: master, target: debian, address: 192.0.2.1, master: {mesh_subnet: 10.8.0.0/16, endpoint: vpn.example.org}}\n"
+                "  lime: {role: node, target: debian, address: 192.0.2.5%s}\nclients:\n  desk: {kind: managed}\n")
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for extra in ("", ", node: {vip: 10.0.0.5}", ", node: {vip: {address: [10.0.0.5]}}"):
+            d = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, d, True)
+            util.write_text(os.path.join(d, "fleet.yaml"), text % extra)
+            r = subprocess.run([sys.executable, "-m", "kiwiserver", "list", os.path.join(d, "fleet.yaml"), "--porcelain"], capture_output=True, text=True,
+                               env=dict(os.environ, PYTHONPATH=os.path.join(root, "lib")))
+            self.assertNotIn("Traceback", r.stderr, extra)
+            self.assertEqual(sorted(h["name"] for h in json.loads(r.stdout)["hosts"]), ["gate", "lime"], extra)
+
     def test_the_network_is_told_what_is_over_the_kill_switchs_limits(self):
         f = network_folder()
         self.assertEqual(clientagent.killswitch_problems(f), [])
@@ -274,14 +290,14 @@ class TestTheProfile(unittest.TestCase):
         from test_ui import made_up_net
         rows = clientagent.killswitch_over(f)
         self.assertEqual([(x["title"], x["line"]) for x in rows], [
-            ("Too many gateways", "258 gateways, the kill switch takes 256"),
-            ("Too many machines on 10.80.0.1", "17 machines, the kill switch takes 16")])
+            ("Gateways", "258 gateways, the kill switch takes 256"),
+            ("Machines on 10.80.0.1", "17 machines, the kill switch takes 16")])
         net = made_up_net()
         self.assertFalse([p for p in ui.home(net)["parts"] if p.get("key") == "limits"])
         self.assertEqual(ui.home_json(net)["limits"], [])
         net["info"] = dict(net["info"], limits=[{k: x[k] for k in ("title", "line", "info")} for x in rows])
         part = next(p for p in ui.home(net)["parts"] if p.get("key") == "limits")
-        self.assertEqual([(r["title"], r["dot"]) for r in part["rows"]], [("Too many gateways", "warn"), ("Too many machines on 10.80.0.1", "warn")])
+        self.assertEqual([(r["title"], r["dot"]) for r in part["rows"]], [("Gateways", "warn"), ("Machines on 10.80.0.1", "warn")])
         self.assertEqual(ui.home_json(net)["limits"][0]["text"], "258 gateways, the kill switch takes 256")
         # a desktop's own config: more ranges or DNS servers than the kill switch takes were cut without a word
         util.write_text(f.resolve_path("secrets/devices/desk.conf"), CONF_A.replace("0.0.0.0/0, ::/0", ", ".join(
@@ -289,7 +305,7 @@ class TestTheProfile(unittest.TestCase):
                 "DNS = 10.10.0.1", "DNS = " + ", ".join("10.10.0.%d" % n for n in range(1, 10))))
         rows += [x for x in clientagent.killswitch_over(f) if x not in rows]
         self.assertEqual([(x["title"], x["line"]) for x in rows[2:]], [
-            ("Too many linked subnets", "71 subnets, the kill switch takes 64"), ("Too many DNS servers", "9 DNS servers, the kill switch takes 8")])
+            ("Subnets", "71 subnets, the kill switch takes 64"), ("DNS servers", "9 DNS servers, the kill switch takes 8")])
         self.assertIn("the desktop desk has 71 subnets for one master", rows[2]["text"])
         for x in rows:
             self.assertTrue(len(x["title"]) <= 40 and len(x["line"]) <= 60 and len(x["info"]) <= 140, x)

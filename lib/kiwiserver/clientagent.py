@@ -2486,6 +2486,15 @@ def gateway_hosts(fleet):
 
 
 def killswitch_over(fleet):
+    """_over_limits. [] where a setting is written wrong (`vip: 10.0.0.5`): the network's check says that one, and the list
+    of its machines, which the page and the app read, goes on."""
+    try:
+        return _over_limits(fleet)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return []
+
+
+def _over_limits(fleet):
     """What the network has more of than kiwi-killswitch takes in a desktop's file: which list, how many, the limit, as
     [{title, line, info, text}]: a row of Overview on every surface (title, line, info), and `validate`'s sentence (text). The
     file is written all the same, with the first of each (killswitch_masters): never one it would refuse. [] for a network
@@ -2503,21 +2512,21 @@ def killswitch_over(fleet):
             moving.setdefault(vip, []).append(name)
     n = sum(1 for _n, apps, lan, _v in hosts if "gateway" in apps and lan) + len(moving)
     if n > KS_GATEWAYS:
-        over("Too many gateways", n, "gateways", KS_GATEWAYS,
+        over("Gateways", n, "gateways", KS_GATEWAYS,
              "A desktop knows its own site's gateways first. On the LAN of one left out, a master carries its Internet.",
              "the network has %d gateways (machines with the gateway app, and moving addresses), and kiwi-killswitch "
              "takes %d in a desktop's file: a desktop gets the gateway it stands behind and its site's first, then "
              "others up to %d, and takes no other for the network's own LAN" % (n, KS_GATEWAYS, KS_GATEWAYS))
     for vip, held in sorted(moving.items()):
         if len(held) > KS_MACS:
-            over("Too many machines on %s" % vip, len(held), "machines", KS_MACS,
+            over("Machines on %s" % vip, len(held), "machines", KS_MACS,
                  "They share this moving address. While one that is left out holds it, a master carries a desktop's Internet there.",
                  "the moving address %s is held by %d machines, and kiwi-killswitch takes %d MAC addresses at one "
                  "gateway: a desktop's file names %d of them, and takes the address for the network's own only "
                  "while one of those holds it" % (vip, len(held), KS_MACS, KS_MACS))
     masters = fleet.masters() if hasattr(fleet, "masters") else []
     if len(masters) > KS_MASTERS:
-        over("Too many masters in use", len(masters), "masters", KS_MASTERS, "A desktop uses the first ones only.",
+        over("Masters", len(masters), "masters", KS_MASTERS, "A desktop uses the first ones only.",
              "the network has more than %d masters in use, and kiwi-killswitch takes %d in a desktop's file"
              % (KS_MASTERS, KS_MASTERS))
     # what a desktop's own WireGuard config brings (its ranges: the VPN subnet and the linked networks'; its DNS servers): the
@@ -2538,9 +2547,9 @@ def killswitch_over(fleet):
             for key, got in (("ranges", len(mesh)), ("resolvers", len(set(dns)))):
                 most[key] = max(most[key], (got, name))
     for key, title, what, limit, info, left in (
-            ("ranges", "Too many linked subnets", "subnets", KS_RANGES, "The kill switch knows only the first ones in its WireGuard config.",
+            ("ranges", "Subnets", "subnets", KS_RANGES, "The kill switch knows only the first ones in its WireGuard config.",
              "it knows only the first ones"),
-            ("resolvers", "Too many DNS servers", "DNS servers", KS_RESOLVERS, "The kill switch knows only the first ones in its WireGuard config.",
+            ("resolvers", "DNS servers", "DNS servers", KS_RESOLVERS, "The kill switch knows only the first ones in its WireGuard config.",
              "it knows only the first ones")):
         n, name = most[key]
         if n > limit:

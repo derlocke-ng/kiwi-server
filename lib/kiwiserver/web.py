@@ -1859,7 +1859,7 @@ desktops follow by themselves within a few minutes. Finish, a day after they all
 <input type="password" name="again" placeholder="New password again" autocomplete="new-password" minlength="12" required>
 <button>Change password</button></form></div></details></div>
 <div class="li"><span><b>WireGuard keys of the machines</b><small>{% if rot.machine_pending %}Under way: {{ rot.machine_pending|join(", ") }} still on the old ones
-{%- elif rot.machine_last %}Last rotated {{ rot.machine_last[:10] }}{% else %}Never rotated{% endif %}</small></span>
+{%- elif rot.machine_last %}Last rotated {{ said_at(rot.machine_last, "%Y-%m-%d") }}{% else %}Never rotated{% endif %}</small></span>
 <form class="inline" method="post" action="/run" onsubmit="return confirm('Rotate the WireGuard keys? Each machine makes a new one and updates.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-machine-key"><button class="small">Rotate</button></form>
 {% for n in rot.machine_pending %}<form class="inline" method="post" action="/run" onsubmit="return confirm('Skip {{ n }}? Its master keeps accepting the key it has.')">{{ tok }}

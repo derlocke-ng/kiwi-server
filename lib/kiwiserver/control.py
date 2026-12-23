@@ -1535,7 +1535,8 @@ class Control:
             if os.path.islink(self._fleet_file(name)):
                 os.remove(self._fleet_file(name))
         self._saved, self._age = {}, {}
-        self.store.lock()
+        with self.answers.steady():         # (after a desktop's report: it would put the open pairs back into RAM)
+            self.store.lock()
         self._identity = None
 
     def locked(self):

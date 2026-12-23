@@ -254,7 +254,7 @@ READS = {
     "next": lambda g, d: "dry_run" in d or "yes" not in d,          # without --yes it asks before each step itself
     "ssh-config": lambda g, d: "write" not in d,    # prints; --write writes ~/.ssh/config.d
     "mtu": lambda g, d: "write" not in d,           # measures; --write changes the fleet file
-    "backups": lambda g, d: not d & {"now", "new", "restore", "from_offsite"},   # the snapshots' list
+    "backups": lambda g, d: not d & {"now", "new", "restore", "start_anyway", "from_offsite"},   # the snapshots' list
     "prune": lambda g, d: "dry_run" in d,           # says what would go
     "runbook": lambda g, d: "dry_run" in d,         # says what it would do
     # --dry-run only says, on every command that has it, also with --yes (cli.main)
@@ -284,11 +284,12 @@ READS = {
     "accounts": lambda g, d: "dry_run" in d or g[:1] in (["list"], ["requests"], ["where"]),
     "control": lambda g, d: (g[:1] in (["diff"], ["requests"], ["activity"], ["orders"], ["events"], ["watch"])
                              or (g[:1] == ["invites"] and "withdraw" not in d)
-                             or (g[:1] == ["controllers"] and "remove" not in d)),
+                             or (g[:1] == ["controllers"] and "remove" not in d)
+                             or (g[:1] == ["offboard"] and "mark" not in d and ("dry_run" in d or "yes" not in d))),
 }
 # every form of these changes something: a machine, the network's data, a key, this computer, a file of it
 ASKS = {"add", "build", "ca", "openwrt", "serve", "adopt", "take-in", "ram-watch", "connect",
-        "enroll", "backup", "wake", "ring", "notify", "bundle",
+        "enroll", "backup", "wake", "ring", "notify", "bundle", "ssh",
         "old-data"}         # (the control node's job: a moved app's old data off the machine it left)
 
 

@@ -11,6 +11,7 @@ clear; it opens all of it into RAM with its password (control.py). Not output/, 
 node's own control/ files.
 """
 import base64
+import contextlib
 import hashlib
 import http.client
 import io
@@ -584,6 +585,19 @@ def controllers_api(fleet_dir, remove=None, key=None, person=None):
     return out.get("controllers") or []
 
 
+def offboard_api(fleet_dir, name, body=None, key=None):
+    """Offboarding as the control node has it (POST /api/accounts/offboard/NAME): {} asks, {"rotate": [...]} begins it,
+    {"key", "what"} is a word on one line. Without a name: {"open": [...]}, who is being offboarded."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = (api.call("POST", "/api/accounts/offboard/%s" % urllib.parse.quote(str(name), safe=""), body or {}) if name
+                   else api.call("GET", "/api/accounts/offboard"))
+    if status in (404, 405) and "error" not in out:
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date first")
+    if status != 200:
+        raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    return out
+
+
 def admins_api(fleet_dir, emergency=None, key=None):
     """Controllers' Admins as the control node has them (GET /api/controllers, `admins`); with `emergency` ("on"/"off")
     the network password is set to emergencies only, or back to the daily login, first."""
@@ -877,7 +891,15 @@ def remember(fleet_dir, url, key=None):
         {"url": url, "name": name, "store": st.store_id()}) + "\n", 0o600)
 
 
+KEYS_NOTE = os.path.join("control", "keys-change")      # there while the network's files are not encrypted for the store's new keys
+
+
 def _blobs(fleet_dir, fleet_name, st):
+    with st.settled():          # (else the other side would get a list and a store that do not fit)
+        return _blobs_now(fleet_dir, fleet_name, st)
+
+
+def _blobs_now(fleet_dir, fleet_name, st):
     blobs = {}
     for name in PLAIN:
         path = _local(fleet_dir, fleet_name, name)
@@ -887,6 +909,23 @@ def _blobs(fleet_dir, fleet_name, st):
         if os.path.isfile(os.path.join(fleet_dir, name)):      # (control/salt: only a fleet with a control node)
             blobs[name] = util.read_bytes(os.path.join(fleet_dir, name))
     return blobs
+
+
+def seals(fleet_dir, fleet_name):
+    """Before the store's keys change: a note, when the network's files lie encrypted beside it (seal). A power cut before that,
+    and the control node's next opening does it (Control._open)."""
+    if any(os.path.isfile(_local(fleet_dir, fleet_name, name) + ".age") for name in PLAIN):
+        util.write_text(os.path.join(fleet_dir, KEYS_NOTE), "", 0o600)
+
+
+def seal(fleet_dir, fleet_name, st):
+    """The network's files that lie encrypted beside the store (on the control node), encrypted again for the store's keys of now."""
+    for name in PLAIN:
+        path = _local(fleet_dir, fleet_name, name)
+        if os.path.isfile(path) and os.path.isfile(path + ".age"):
+            util.write_bytes(path + ".age", storemod.encrypt_bytes(st.recipients, util.read_bytes(path)), 0o600)
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(os.path.join(fleet_dir, KEYS_NOTE))
 
 
 def _take(fleet_dir, fleet_name, st, got, key):
@@ -1337,6 +1376,28 @@ def client_invite_api(fleet_dir, name, key=None, hours=None, link=False, code=Fa
             raise KiwiError("the control node is too old to make enrolment codes: update it (its machine's page, Update)")
         return out["code"]
     return out.get("link") if link and out.get("link") else out["command"]
+
+
+def client_script_api(fleet_dir, name, key=None):
+    """The install script of a desktop that is enrolled from here (`kiwi-server desktop install`): an enrolment code of its own,
+    used at once. It carries that code's one-time key: it goes to `sh` on the desktop's stdin and lies on no disk."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("POST", "/api/client/invite", {"name": name})
+    code = str((out or {}).get("code") or "").rsplit("/", 1)[-1] if isinstance(out, dict) else ""
+    if status != 200 or not code:
+        raise KiwiError("the control node refused: %s" % ((out or {}).get("error") if isinstance(out, dict) and out.get("error") else status))
+    conn = api._connection()
+    try:
+        conn.request("GET", (api.u.path or "") + "/api/client/join/" + code, headers={"Host": api.u.netloc})
+        r = conn.getresponse()
+        script = r.read().decode("utf-8", "replace")
+    except (OSError, ssl.SSLError) as e:
+        raise util.NamedError("control-node-silent", "the control node at %s does not answer: %s" % (api.u.netloc, e))
+    finally:
+        conn.close()
+    if r.status != 200:
+        raise KiwiError("the control node refused: %s" % script.strip()[:200])
+    return script
 
 
 def clients_api(fleet_dir, key=None):

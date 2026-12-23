@@ -444,8 +444,22 @@ be older than they are, and an app moved since would start again on its old mach
 left there. Overview says so in a banner; once you have checked what changed since that network
 backup, **Publish network** lets the machines follow it, as after any change.
 
-A network backup from before the control page got another name brings the former name back, and desktops that moved to the new
-one do not find the page. Set the new name again (the control app's `control_hostname`) and apply the control node.
+The network backup also brings back every controller that could open the secret store that day. The
+banner gives the network backup's date and names each of them with a tick: untick the ones removed
+since, and **Publish network** removes them first. Kiwi Server's Overview has the same
+button and names the controllers; remove them under *Controllers*. On the command line:
+
+```bash
+kiwi-server control publish ~/kiwi/fleet.yaml                          # shows the date and the controllers
+kiwi-server control publish ~/kiwi/fleet.yaml --yes --remove old-pc    # removes old-pc, then publishes
+```
+
+A controller that synced after that network backup was made still has the newer network data. Its
+next sync puts both together and names what only one side had, so nothing of it is lost.
+
+A network backup from before the control page got another name brings the former name back. A desktop that moved to the new
+one asks at the former one when the new one is silent, every ten minutes, and stays with it. To keep the new name, set it
+again (the control app's `control_hostname`) and apply the control node.
 
 The control node makes a network backup automatically once a day (to `backup.hosts`, or to every
 machine that is set up), beside the one each Apply makes and **Back up the network now**.
@@ -640,7 +654,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 
 | Route | What it gives |
 |---|---|
-| `GET /api/fleet`, `PUT /api/fleet`, `GET /api/fleet/revision` | the encrypted network data, to fetch, to replace, its revision (in the audit log) |
+| `GET /api/fleet`, `PUT /api/fleet`, `GET /api/fleet/revision` | the encrypted network data, to fetch, to replace, its revision (in the audit log). `revision?since=REVISION` also gives `known`: whether this network data comes after that revision (`false` after a restore from an older network backup) |
 | `GET /api/status` | the last status check of the machines: `time`, `error`, and per machine `host`, `state` (ok, warn, bad, down), `problems` (each with `text`, `hint`), `notes`, and `opened`, who unlocked its disk at its last start: `at`, `how` (tang, tpm, password, console, full, unknown, or empty when its boot system keeps no logins), `by` (a list of names), with an SSH login `key` and `from`, `stranger: true` for a key not on record, and `full: true` when its SSH log was full |
 | `GET /api/machines` | what the fleet file says of the machines (`kiwi-server list --porcelain`), without the paths on the control node; `{}` while the secret store is closed. Beside the `site` in its settings, each machine has `where`, the site the Machines area shows it at, and `moved`, which is `true` when it reports from another site than its settings say. `reported` (`site`, `since`) is the site the control node has kept for it since that time, `null` when it stands where its settings say. `media` holds `state` and `size` of its install media; `netboot` (`state`, `until`, `node`, `why`, `job`) is there while a reinstall over the network is under way or ended a short while ago, as `GET /api/machines/{name}/netboot` says it. A master's `where` is the site in its settings; the page lists the masters in a group of their own. `waiting` names the machines with changes to apply (`changed`), those to update (`newer_release`) and those that have not reported since the control node started (`asking`): of these nothing is known to be open yet |
 | `GET /api/machine-table?q=TEXT` | the Machines table as the page shows it, filtered by `q` as the page's filter is (`state:down`, `site:NAME`, `part:NAME`, `role:node`, some letters of a name): `all`, `shown`, `filtered`, `q`, `counts` (each with `key`, `words`, `level`, `n`), `sites`, and `groups`. A group has `site`, `masters`, `level`, `fine`, `counts`, `machines` (each with `name`, `st`, `role`, `kind`, `standby_of`, `site`, `moved`) and `desktops` (each with `name`, `state`, `site`). Beside them, what the page's rows show: a machine's `tags` (its second line: gateway node, backup server, control node, moved here …) and `backup` (`text`, `level`), a desktop's `kind`, `words` (its state as the page says it) and `level`; `add` is `true`: the page offers *Add machine* (the action `add:machine`) |
@@ -689,7 +703,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/devices` | a new device, as the Devices area adds one: `{name, group, split}` gives `{name, config, qr, dns_search}`. `config` holds the device's private key and is shown this once; `dns_search` is the NetworkManager line's domains for a split tunnel |
 | `POST /api/devices` with `public_key` | a new device with the WireGuard key the phone made (`{name, public_key, group, split}`, the public key only, 44 letters and digits ending in `=`): every master in use takes that public key and keeps no private key of it. `config` has an empty `PrivateKey =` line for the phone to fill in, `qr` is empty. Without `group` it goes into one that opens the admin pages (`devices`). The masters take the public key on their running VPN servers, with no restart (docs/design/phone-vpn.md) |
 | `POST /api/store/open` | `{password}`: a controller opens the closed secret store with the control page's password (after the control node restarted), with the login's checks: five wrong ones from one address in ten minutes wait. `{open: true}`; 403 for a wrong password or while it waits. The audit log names the controller. `/api/status` and `/api/home` say `locked` |
-| `POST /api/restored/publish` | a network restored from a network backup reaches the machines (Overview's banner's **Publish network**): `{published}`, false when nothing waited. `GET /api/machines` carries `restored` (`{at}`, or null) while it waits |
+| `POST /api/restored/publish` | a network restored from a network backup reaches the machines (Overview's banner's **Publish network**): `{remove: [names]}` gives `{published}`, false when nothing waited. `remove`: controllers of that network backup that were removed since; they go first. `GET /api/machines` carries `restored` (`{at, made, controllers}`, or null) while it waits: when it was restored, when the network backup was made, and the controllers that can open the secret store again |
 | `GET /api/devices/{name}` | a device's WireGuard config: `{name, config, split, sum, vpn_next}`. `config` holds its private key; `sum` changes with the config, so Kiwi sees when to fetch it again. `vpn_next`: while a master's WireGuard key is being rotated and the config's peer names it, `[{address, old, new}]` (the master's VPN address and both public keys): when that master stays silent through the tunnel for 150 s, Kiwi takes the other key, as the agents do; `[]` otherwise |
 | `GET /api/devices/{name}/seen` | when the device last shook hands with each master's VPN server: `{name, seen, masters}`, seconds since the epoch, `0` not yet (`null` for a master that did not answer); asked again at most every 10 s. The last step of adding a smartphone shows it live |
 | `PUT /api/devices/{name}` | `{split}`: a split tunnel (only the network through the device's VPN) or a full tunnel (everything), as *Change* in the Devices area; `{group}`: its VPN group, as *VPN group…*, *Move* (an address in that group's subnet, the same key, the tunnel as it was). Both given: the group first. Gives the same as `GET`; a device that is not there gives 404, anything else wrong 400 |
@@ -907,6 +921,10 @@ A copy that never synced with this control node or folder (one restored from a n
 for example) does not know what was removed since. Its first `push` or `pull` keeps everything
 of both sides and names what only one of them had: machines, devices, linked networks and
 controllers by name, secret files by number. Remove again what was removed before.
+
+The same happens when the other side is older than this controller's last sync (a control node
+restored from a network backup, a folder put back to an older copy), and when the last sync was
+cut off half-way.
 
 The node takes a push while its secret store is open. A new
 password (`--set-password`, then push) closes the secret store until that password logs in.

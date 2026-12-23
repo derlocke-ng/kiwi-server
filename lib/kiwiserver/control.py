@@ -941,7 +941,8 @@ class Control:
             util.write_bytes(os.path.join(tmp, "fleet.yaml"), plain[fleet_name], 0o600)
             opened = True
             st.unlock(recovery)
-            self._keep_restored(tmp, st, password, {names[n]: plain[n] for n in names if n in plain}, plain.get(state_name))
+            self._keep_restored(tmp, st, password, {names[n]: plain[n] for n in names if n in plain}, plain.get(state_name),
+                                backupmod.made_at(archive))
         finally:
             if opened:                      # whatever went wrong: nothing of it stays open in RAM
                 shutil.rmtree(st.runtime(), ignore_errors=True)
@@ -1064,15 +1065,15 @@ class Control:
                 os.remove(os.path.join(self.dir, self.RESTORED))
         return True
 
-    def _keep_restored(self, tmp, st, password, plain, state=None):
+    def _keep_restored(self, tmp, st, password, plain, state=None, made=None):
         """What a restore opened in RAM (`tmp`: the store, open, and its fleet.yaml) onto this node's disk, encrypted:
         the page's new password as a way into the store, the keyring's way gone. `plain`: {"fleet.yaml": bytes, and
-        "federation.yaml" when there is one}; `state`: the fleet's .kiwi-state.json. Nothing reaches the machines until
+        "federation.yaml" when there is one}; `state`: the fleet's .kiwi-state.json; `made`: when the network backup was made. Nothing reaches the machines until
         a person publishes it (restored)."""
         marker = os.path.join(self.dir, self.RESTORED)
         staging = os.path.join(self.fleet_dir, self.STAGING)
         # first: should even the undoing below fail, what is left is paused (fails closed)
-        util.write_text(marker, json.dumps({"at": int(self.clock())}) + "\n", 0o600)
+        util.write_text(marker, json.dumps(dict({"at": int(self.clock())}, **({"made": made} if made else {}))) + "\n", 0o600)
         try:
             shutil.rmtree(staging, ignore_errors=True)      # (one a power cut left: encrypted files only)
             os.makedirs(staging, mode=0o700)
@@ -3135,9 +3136,10 @@ class Control:
             time.sleep(0.3)
         raise KiwiError("the network data is being written just now: ask again in a moment")
 
-    def replace(self, base, files, name):
+    def replace(self, base, files, name, since=""):
         """A controller's push: taken when it builds on what is here. Returns the new revision,
-        or None when this node's copy is another than `base` (pull first)."""
+        or None when this node's copy is another than `base` (pull first). `since`: its last sync before this one,
+        whose state is in what it sends (controlsync.KNOWN)."""
         from . import controlsync
         if set(files) - set(controlsync.ON_NODE) or not {"secrets.age", "secrets.recipients", "fleet.yaml.age"} <= set(files):
             raise KiwiError("not network data: %s" % ", ".join(sorted(files)))
@@ -3164,6 +3166,7 @@ class Control:
                     with contextlib.suppress(FileNotFoundError):        # (another command that ended here had finished it)
                         os.remove(note)
             new = controlsync.node_digest(self.fleet_dir)
+        controlsync.note_known(self.fleet_dir, since if re.fullmatch(r"[0-9a-f]{64}", since) else "", new)
         self.audit(name, "pushed the network data")
         self.reload_if_pushed()
         return new
@@ -6742,7 +6745,7 @@ class Control:
     RESTORED = "restored.json"      # a network restored from a network backup: nothing reaches the machines until published
 
     def restored(self):
-        """{at}: the network was restored here from a network backup, and nothing of it has reached the machines yet
+        """{at, made}: the network was restored here (`at`) from a network backup of `made`, and nothing of it has reached the machines yet
         (their pieces are not made, the control node takes no rotation step), or None. A network backup can be older
         than what the machines run: an app moved since would start again on its old machine, on the data left there
         (recovery audit, 9 Dec 2026). A person looks, then publishes."""
@@ -6755,10 +6758,23 @@ class Control:
             got = None
         return got if isinstance(got, dict) and got else {"at": None}
 
-    def publish_restored(self, user="admin"):
-        """The restored network reaches the machines: their pieces are made from it, as after any change."""
+    def restored_who(self):
+        """Whose key opens the secret store again: the controllers in the network backup. One that was removed since is among
+        them, and nothing here can tell: a person says who (publish_restored)."""
+        from . import areas
+        return [] if self.restored() is None else [n for n, _k in self.controllers() if n not in areas.NOT_REMOVED]
+
+    def publish_restored(self, user="admin", without=()):
+        """The restored network reaches the machines: their pieces are made from it, as after any change. `without`: controllers
+        of the network backup that were removed since; they go first."""
         if self.restored() is None:
             return False
+        who = self.restored_who()
+        for n in without:
+            if n not in who:
+                raise KiwiError("there is no controller called %s" % n)
+        for n in without:
+            self.remove(n, user)
         self._restored_counts()
         os.remove(os.path.join(self.dir, self.RESTORED))
         self.audit(user, "the restored network reaches the machines now (published)")

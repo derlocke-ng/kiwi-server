@@ -297,6 +297,36 @@ def one_sided(merged, *sides):
     return out
 
 
+def left_out(merged, side):
+    """Whose key this side has and the merge does not: removed on the other one."""
+    ways = [storemod.list_ways((x.get(WAYS) or b"").decode(errors="replace")) for x in (merged, side)]
+    return sorted({n for n, k in ways[1] if k not in {x for _n, x in ways[0]}} - set(NEVER_OUT))
+
+
+def _shared(b, t):
+    return {k: _shared(b[k], t[k]) if isinstance(b[k], dict) and isinstance(t[k], dict) else b[k]
+            for k in b if k in t and (b[k] == t[k] or isinstance(b[k], dict) and isinstance(t[k], dict))}
+
+
+def from_before(base, there):
+    """The base to merge with a copy from before the last sync: what the last sync and that copy have in common, the settings
+    and pins key by key. Of the rest nothing says which side changed it."""
+    import yaml
+    out = {}
+    for path in [p for p in base if p in there]:
+        if base[path] == there[path]:
+            out[path] = base[path]
+        elif path in YAMLS + JSONS:
+            load = json.loads if path in JSONS else yaml.safe_load
+            try:
+                b, t = load(base[path].decode()), load(there[path].decode())
+            except (ValueError, yaml.YAMLError):
+                continue
+            if isinstance(b, dict) and isinstance(t, dict):
+                out[path] = json.dumps(_shared(b, t)).encode()          # (which is YAML too)
+    return out
+
+
 def merge(base, here, there, keep=None):
     """({path: content} to hold from now on, paths taken from there, paths both changed).
     The three arguments are {path: bytes}; a path that is missing is a file that is not there.

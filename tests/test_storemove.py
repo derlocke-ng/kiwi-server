@@ -522,9 +522,10 @@ class TestStoreMove(Moves, StoreBase):
         changed = util.read_bytes(self.f.path) + b"# changed on another computer\n"    # saved there since
 
         def save_there(name, data):
+            had = controlsync.folder_state(folder)
             util.write_bytes(os.path.join(folder, name), data, 0o600)
             got = controlsync._folder_files(folder)
-            util.write_text(os.path.join(folder, controlsync.MANIFEST), json.dumps({"revision": controlsync.blobs_digest(got),
+            util.write_text(os.path.join(folder, controlsync.MANIFEST), json.dumps({"revision": controlsync.blobs_digest(got), "before": [had],
                             "files": {n: hashlib.sha256(b).hexdigest() for n, b in got.items()}}), 0o644)
         save_there("fleet.yaml.age", store.encrypt_bytes(st.recipients, changed))
         self.assertEqual(json.loads(self.run_cli("secrets", "move-pq", self.f.path, "--porcelain")[1])["sync"], "folder")

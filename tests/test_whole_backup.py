@@ -3,6 +3,8 @@
 import contextlib
 import io
 import os
+import socket
+import stat
 import sys
 import tarfile
 import threading
@@ -138,6 +140,91 @@ class TestNetworkBackup(Case):
         finally:
             stop.set()
             t.join(30)
+
+    LEFT = ["notes/dated", "notes/in", "notes/loop", "notes/out", "notes/pipe", "notes/socket"]
+
+    def odd(self):
+        """What is no file, in the folder of backup.extra, and what looks like it and is one."""
+        notes, other = os.path.join(self.dir, "notes"), os.path.join(self.tmp, "other")
+        write(os.path.join(other, "c.txt"), "c")
+        write(os.path.join(other, "deep", "d.txt"), "d")
+        os.mkfifo(os.path.join(notes, "pipe"))
+        os.symlink("nowhere", os.path.join(notes, "dated"))
+        os.symlink("loop", os.path.join(notes, "loop"))
+        os.symlink("pipe", os.path.join(notes, "in"))
+        os.symlink(os.path.join(other, "deep"), os.path.join(notes, "out"))
+        os.symlink("../notes", os.path.join(notes, "self"))         # (taken by its own name)
+        os.symlink(os.path.join(other, "c.txt"), os.path.join(notes, "c.txt"))
+        s = socket.socket(socket.AF_UNIX)
+        self.addCleanup(s.close)
+        here = os.getcwd()
+        os.chdir(notes)             # (a socket's path is short)
+        try:
+            s.bind("socket")
+        finally:
+            os.chdir(here)
+
+    def without(self, fleet, data):
+        said = [x for x in backup.shortfalls(fleet, data) if "not a file" in x]
+        self.assertEqual(len(said), 1)
+        self.assertTrue(said[0].startswith("it is without %s: " % ", ".join(self.LEFT)), said)
+
+    def test_what_is_no_file_is_left_out_and_named(self):
+        self.odd()
+        fleet = self.network()
+        self.assertEqual({n: d for n, d in plain(fleet).items() if n.startswith("notes/")}, {"notes/a.txt": b"a", "notes/b.txt": b"b", "notes/c.txt": b"c"})
+        self.without(fleet, b"")
+        # named itself
+        fleet.defaults["backup"]["extra"] = ["notes/pipe", "notes/dated"]
+        self.assertFalse([n for n in plain(fleet) if n.startswith("notes/")])
+        self.assertEqual((backup.missing(fleet), backup.left_out(fleet)), (["notes/dated"], ["notes/pipe"]))
+
+    def test_a_folder_below_that_cannot_be_read_is_left_out_and_named(self):
+        shut, access = os.path.join(self.dir, "notes", "lost+found"), os.access
+        write(os.path.join(shut, "x"), "x")
+        with mock.patch.object(os, "access", lambda p, *a, **k: p != shut and access(p, *a, **k)):      # (the tests run as root)
+            fleet = self.network()
+            self.assertEqual([n for n in plain(fleet) if n.startswith("notes/")], ["notes/a.txt", "notes/b.txt"])
+            self.assertEqual(backup.left_out(fleet), ["notes/lost+found"])
+
+    def test_a_file_that_becomes_a_pipe_while_it_is_read_holds_nothing_up(self):
+        path, real = os.path.join(self.dir, "notes", "b.txt"), os.open
+
+        def swapped(p, *a, **k):
+            if p == path and not stat.S_ISFIFO(os.stat(p).st_mode):
+                os.remove(p)
+                os.mkfifo(p)
+            return real(p, *a, **k)
+        fleet = self.network()
+        with mock.patch.object(os, "open", swapped):
+            self.assertEqual([n for n in plain(fleet) if n.startswith("notes/")], ["notes/a.txt"])
+
+    @unittest.skipUnless(have("openssl"), "openssl not installed")
+    def test_a_script_runs_after_the_restore_and_a_secret_is_the_users_alone(self):
+        notes, into = os.path.join(self.dir, "notes"), os.path.join(self.tmp, "back")
+        for path, mode in ((os.path.join(notes, "a.sh"), 0o4775), (os.path.join(notes, "b.txt"), 0o644), (os.path.join(self.dir, "secrets", "hook"), 0o755)):
+            write(path, "#!/bin/sh\n")
+            os.chmod(path, mode)
+            os.utime(path, (1700000000, 1700000000))
+        backup.restore(backup.create(self.network(), "pw"), "pw", into)
+
+        def now(name):
+            got = os.stat(os.path.join(into, name))
+            return oct(stat.S_IMODE(got.st_mode)), int(got.st_mtime)
+        self.assertEqual([now(n) for n in ("notes/a.sh", "notes/b.txt", "secrets/hook")],
+                         [("0o700", 1700000000), ("0o600", 1700000000), ("0o600", 1700000000)])
+        self.assertEqual(oct(stat.S_IMODE(os.stat(os.path.join(into, "notes")).st_mode)), "0o700")
+
+    @unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
+    def test_the_one_a_recovery_key_opens_without_what_is_no_file(self):
+        self.init()
+        self.odd()
+        fleet = self.network()
+        data = backup.create_copy(fleet)
+        manifest, files = backup.read_copy(data)
+        self.assertEqual(sorted(n for n in files if n.startswith("notes/")), ["notes/a.txt.age", "notes/b.txt.age", "notes/c.txt.age"])
+        self.assertEqual(manifest["without"], self.LEFT)
+        self.without(fleet, data)
 
     @unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
     def test_the_one_a_recovery_key_opens(self):

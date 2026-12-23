@@ -28,6 +28,7 @@ import shutil
 import hashlib
 import hmac
 import shlex
+import stat
 import subprocess
 import sys
 import tarfile
@@ -77,43 +78,99 @@ def decrypt(data, passphrase):
         raise util.NamedError("passphrase-wrong", "the backup passphrase does not open this network backup")
 
 
-def _walk(path):
-    if os.path.isfile(path):
-        yield path
+def _regular(path):
+    """Is it a file, or a link to one? A link that leads nowhere, a FIFO or a socket is not. A name that is gone meanwhile counts
+    as one: whoever reads it finds out (util.whole)."""
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except OSError:
+        return not os.path.islink(path)
+
+
+def _walk(path, files, left):
+    """The files at `path` go into `files`; into `left` what is there and is no file (_regular), and the folders below it that this
+    user cannot read."""
+    if not os.path.isdir(path):
+        (files if _regular(path) else left).append(path)
         return
-    for root, dirs, files in util.walk(path):
-        dirs[:] = [d for d in dirs if d not in EXCLUDE_DIRS]
-        for f in files:
-            if not f.endswith(EXCLUDE_SUFFIXES):
-                yield os.path.join(root, f)
+    dirs = []
+    for name in util.names(path):
+        p = os.path.join(path, name)
+        if os.path.isdir(p):
+            if name not in EXCLUDE_DIRS:
+                dirs.append(p)
+        elif not name.endswith(EXCLUDE_SUFFIXES):
+            (files if _regular(p) else left).append(p)
+    for p in dirs:
+        if os.path.islink(p) or not os.access(p, os.R_OK | os.X_OK) and os.path.isdir(p):
+            left.append(p)
+        else:
+            _walk(p, files, left)
+
+
+def _below(fleet, roots, skip):
+    """([(path, name in the network backup)] of the files at `roots`, each once, [the names of what is left out there (_walk)]).
+    `skip(name, real path)`: not that one."""
+    files, left, out, without, seen = [], [], [], [], set()
+    for root in roots:
+        if os.path.exists(root):
+            _walk(root, files, left)
+
+    def name(path):
+        rel = os.path.relpath(path, fleet.dir)
+        if rel.startswith(".."):        # outside the fleet directory: kept under outside/<path>
+            rel = os.path.join("outside", os.path.abspath(path).lstrip("/"))
+        return rel
+    for f in files:
+        real = os.path.realpath(f)
+        if real not in seen and not skip(name(f), real):
+            seen.add(real)
+            out.append((f, name(f)))
+    taken = tuple(os.path.realpath(r) + os.sep for r in roots)
+    for p in left:
+        there = os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))
+        folder = os.path.islink(p) and os.path.isdir(p) and (os.path.realpath(p) + os.sep).startswith(taken)     # (taken by its own name)
+        if not folder and name(p) not in without and not skip(name(p), there):
+            without.append(name(p))
+    return out, sorted(without)
+
+
+def _content(path):
+    """(bytes, mode, time) of a file. When something else is in its place meanwhile, the file is gone (util.whole): a FIFO would
+    hold the reader."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        now = os.fstat(fd)
+        if not stat.S_ISREG(now.st_mode):
+            raise FileNotFoundError("%s is no file any more" % path)
+        with open(fd, "rb", closefd=False) as f:
+            return f.read(), stat.S_IMODE(now.st_mode), int(now.st_mtime)
+    finally:
+        os.close(fd)
 
 
 def _read(fleet, listed):
-    """[(name, bytes)] of the files `listed(fleet)` names, every one, also while others put files in their place (util.whole)."""
-    return util.whole(fleet.dir, lambda _dir: [(name, util.read_bytes(path)) for path, name in listed(fleet)])
+    """([(name, bytes, mode, time)], [the names left out]) of what `listed(fleet)` says, every file, also while others put files in
+    their place (util.whole)."""
+    def read(_dir):
+        files, without = listed(fleet)
+        return [(name, *_content(path)) for path, name in files], without
+    return util.whole(fleet.dir, read)
+
+
+def _fleet_files(fleet):
+    cfg = fleet.defaults.get("backup") or {}
+    tls = fleet.defaults.get("tls") or {}
+    roots = [fleet.path, fleet.resolve_path("secrets"), fleet.resolve_path(tls.get("ca_dir") or "secrets/ca")]
+    roots += [fleet.resolve_path(str(x)) for x in (cfg.get("extra") or [])]
+    out, without = _below(fleet, roots, lambda _name, _real: False)
+    return sorted(out, key=lambda t: t[1]), without
 
 
 def fleet_files(fleet):
     """(path, name in the archive) for what the fleet needs: the fleet file,
     secrets/, the CA directory and backup.extra. Never output/ or an ISO."""
-    cfg = fleet.defaults.get("backup") or {}
-    tls = fleet.defaults.get("tls") or {}
-    roots = [fleet.path, fleet.resolve_path("secrets"), fleet.resolve_path(tls.get("ca_dir") or "secrets/ca")]
-    roots += [fleet.resolve_path(str(x)) for x in (cfg.get("extra") or [])]
-    out, seen = [], set()
-    for root in roots:
-        if not os.path.exists(root):
-            continue
-        for f in _walk(root):
-            real = os.path.realpath(f)
-            if real in seen:
-                continue
-            seen.add(real)
-            rel = os.path.relpath(f, fleet.dir)
-            if rel.startswith(".."):   # outside the fleet directory: kept under outside/<path>
-                rel = os.path.join("outside", os.path.abspath(f).lstrip("/"))
-            out.append((f, rel))
-    return sorted(out, key=lambda t: t[1])
+    return util.whole(fleet.dir, lambda _dir: _fleet_files(fleet))[0]
 
 
 def archive_name(fleet, when=None):
@@ -130,9 +187,9 @@ def is_name(name):
 def create(fleet, passphrase):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        for name, data in _read(fleet, fleet_files):
+        for name, data, mode, when in _read(fleet, _fleet_files)[0]:
             info = tarfile.TarInfo(name)
-            info.size, info.mode, info.mtime = len(data), 0o600, int(time.time())
+            info.size, info.mode, info.mtime = len(data), mode, when
             tar.addfile(info, io.BytesIO(data))
     return encrypt(buf.getvalue(), passphrase)
 
@@ -157,7 +214,7 @@ def _gunzip(raw, most, too_large):
 
 
 def restore(data, passphrase, into, most=None):
-    """Unpack an archive into a directory (created 0700); every file 0600. `most`: the bytes its
+    """Unpack an archive into a directory (created 0700); every file 0600, and 0700 a script from outside secrets/. `most`: the bytes its
     files may unpack to, and then MEMBERS_MOST files at most (a control node unpacks it in RAM):
     gunzipped with that limit first, then looked at member by member."""
     raw = decrypt(data, passphrase)
@@ -200,10 +257,12 @@ def restore(data, passphrase, into, most=None):
                 raise KiwiError("the network backup could not be unpacked (%s): %s" % (m.name[:80], getattr(e, "strerror", None) or e))
             if m.isfile():
                 names.append(m.name)
+    runs = {os.path.normpath(m.name) for m in members if m.isfile() and m.mode & 0o100}
     for root, dirs, files in os.walk(into):
         os.chmod(root, 0o700)
         for f in files:
-            os.chmod(os.path.join(root, f), 0o600)
+            name = os.path.relpath(os.path.join(root, f), into)
+            os.chmod(os.path.join(root, f), 0o700 if name in runs and name.split(os.sep)[0] != "secrets" else 0o600)
     return names
 
 
@@ -231,6 +290,7 @@ _KEY = re.compile(r"age1[0-9a-z]{20,200}|age1pq1[0-9a-z]{1952}")     # classic, 
 _STORE_ID = re.compile(r"# store: [0-9a-f]{16}")
 
 
+NAMED_MOST = 10              # names of what is left out, in one sentence
 COPY_MOST = 64 << 20         # bytes of a network backup that the control page and a machine's copy login take
 
 
@@ -241,9 +301,18 @@ def missing(fleet):
     return [str(x) for x in extra if not os.path.exists(fleet.resolve_path(str(x)))]
 
 
+def left_out(fleet):
+    """The names of what is there and does not go into the network backup, for it is no file, or cannot be read (_walk)."""
+    return util.whole(fleet.dir, lambda _dir: (_copy_files if has_store(fleet) else _fleet_files)(fleet))[1]
+
+
 def shortfalls(fleet, data):
     """What is short of whole in a network backup just made, a sentence each: said where it is made."""
     out = ["it is without %s: named in backup.extra, and not there" % x for x in missing(fleet)]
+    left = left_out(fleet)
+    if left:
+        out.append("it is without %s%s: not a file (a link that leads nowhere or to a folder, a socket), or a folder that cannot be read"
+                   % (", ".join(left[:NAMED_MOST]), " and %d more" % (len(left) - NAMED_MOST) if len(left) > NAMED_MOST else ""))
     if len(data) > COPY_MOST:
         out.append("it is %d MB, more than the %d MB the control page takes: restore it with Kiwi Server or kiwi-server restore"
                    % (len(data) >> 20, COPY_MOST >> 20))
@@ -254,13 +323,10 @@ def has_store(fleet):
     return storemod.Store.for_fleet(fleet.path).exists()
 
 
-def copy_files(fleet):
-    """(path, name in the copy) of the plain files a copy takes, each encrypted on the way:
-    the fleet file, federation.yaml, backup.extra, and a CA kept outside secrets/. What is in
-    secrets/ travels in the store."""
+def _copy_files(fleet):
     from . import federation
     st = storemod.Store.for_fleet(fleet.path)
-    inside = os.path.realpath(st.link) + os.sep
+    inside, own = os.path.realpath(st.link) + os.sep, {os.path.realpath(st.file), os.path.realpath(st.recipients)}
     cfg = fleet.defaults.get("backup") or {}
     tls = fleet.defaults.get("tls") or {}
     # (and the fleet's state: what was set up and applied, names and times; a control node restored from the copy
@@ -268,22 +334,15 @@ def copy_files(fleet):
     roots = [fleet.path, os.path.join(fleet.dir, federation.FILE), fleet.resolve_path(tls.get("ca_dir") or "secrets/ca"),
              os.path.join(fleet.dir, ".kiwi-state.json")]
     roots += [fleet.resolve_path(str(x)) for x in (cfg.get("extra") or [])]
-    out, seen = [], {os.path.realpath(st.file), os.path.realpath(st.recipients)}
-    for root in roots:
-        if not os.path.exists(root):
-            continue
-        for f in _walk(root):
-            real = os.path.realpath(f)
-            if real in seen or real.startswith(inside):
-                continue
-            seen.add(real)
-            rel = os.path.relpath(f, fleet.dir)
-            if rel.startswith(".."):   # outside the fleet directory: kept under outside/<path>
-                rel = os.path.join("outside", os.path.abspath(f).lstrip("/"))
-            if rel.split("/")[0] == "secrets":
-                continue                # (the store's place: nothing plain belongs there)
-            out.append((f, rel))
-    return out
+    # (secrets/ is the store's place: nothing plain belongs there)
+    return _below(fleet, roots, lambda name, real: real in own or real.startswith(inside) or name.split("/")[0] == "secrets")
+
+
+def copy_files(fleet):
+    """(path, name in the copy) of the plain files a copy takes, each encrypted on the way:
+    the fleet file, federation.yaml, backup.extra, and a CA kept outside secrets/. What is in
+    secrets/ travels in the store."""
+    return util.whole(fleet.dir, lambda _dir: _copy_files(fleet))[0]
 
 
 def _signature(key, manifest):
@@ -320,13 +379,14 @@ def create_copy(fleet, when=None):
     st.sync()                   # what changed in the open store, into secrets.age first
     with st.settled():          # (all of it for the same keys, else no recovery key opened the whole backup)
         files = {storemod.FILE: util.read_bytes(st.file), storemod.RECIPIENTS: util.read_bytes(st.recipients)}
-        for name, data in _read(fleet, copy_files):
+        read, left = _read(fleet, _copy_files)
+        for name, data, _mode, _time in read:
             files[name + ".age"] = storemod.encrypt_bytes(st.recipients, data)
         try:
             key = util.read_text(fleet.resolve_path("secrets/" + storemod.COPY_KEY)).strip()
         except OSError:
             key = ""            # a store made before 2.170.0: unsigned until `secrets copy-key`
-    return pack(os.path.basename(fleet.path), files, when, key or None, missing(fleet))
+    return pack(os.path.basename(fleet.path), files, when, key or None, missing(fleet) + left)
 
 
 UNSIGNED = ("this network backup has no signature. Network backups are signed since 2.170.0, once the secret store has "

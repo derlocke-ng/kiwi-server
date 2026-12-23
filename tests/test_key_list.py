@@ -264,6 +264,36 @@ class TestMergedList(unittest.TestCase):
         self.here.salt = "s1"
         self.is_(sorted(new), "s1")
 
+    def test_who_was_removed_and_is_in_again_is_named(self):
+        def named(keep=None):
+            """From either side, after the merge."""
+            out = []
+            for a, b, k in ((self.here, self.there, keep), (self.there, self.here, {"here": "there", "there": "here"}.get(keep))):
+                merged = merge.merge(self.base.tree(), a.tree(), b.tree(), keep=k)[0]
+                out.append(merge.back_in(self.base.tree(), merged, a.tree(), b.tree()))
+            self.assertEqual(out[0], out[1])
+            return out[0]
+        self.there.remove("laptop")
+        self.here.add("tablet")
+        self.assertEqual(named(), [])
+        self.here.remove("laptop").add("laptop", key("its new key"))
+        self.assertEqual(named(), ["laptop"])
+        # the keys were changed for hybrid ones on one side, and the other side's list is the one that counts
+        self.setUp()
+        self.here.remove("laptop").set([(n, key(n, True)) for n in ("desktop", "control", "recovery")])
+        self.there.add("tablet")
+        self.assertEqual((named("there"), named("here")), (["laptop"], []))
+        # it has a hybrid one, and was removed on the other side
+        self.setUp()
+        self.here.set([(n, key(n, True)) for n in self.FIRST])
+        self.there.remove("laptop")
+        self.assertEqual((named("here"), named("there")), (["laptop"], []))
+        # both have another recovery key and network password: nobody came back
+        self.setUp()
+        self.here.password("a").recovery("a")
+        self.there.password("b").recovery("b")
+        self.assertEqual(named("here"), [])
+
     def test_the_text_is_a_sides_own_where_nothing_was_merged(self):
         self.there.add("tablet")
         for a, b in ((self.here, self.there), (self.there, self.here)):

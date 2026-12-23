@@ -312,6 +312,8 @@ def answers():
                                         "health": "", "stack": True},
                                        {"name": "kn-game-doom", "state": "inactive", "running": False, "asleep": True, "status": "", "image": "",
                                         "health": "", "stack": True}]
+    # quince's disk was opened by lychee's Tang server at its last start, as the control node says it (Control.opened)
+    next(w for w in said if w["host"] == "quince")["opened"] = {"at": int(time.time()) - 5 * 60, "how": "tang", "by": ["lychee"]}
     # kumquat's fwupd offers a firmware update (firmware.py): Install firmware updates on its page and in the app
     for w in said:
         if w["host"] == "kumquat":
@@ -392,6 +394,10 @@ def answers():
                                                            "image": "", "health": "", "stack": True} for m in h["modules"]],
                          ai=ai_listing())
                 w.update(ok=True, state="ok", notes=[], facts=f)
+    # lychee keeps itself current and holds a restart for its maintenance window, as the control node says it in its last look
+    if os.environ.get("KIWI_SHOTS_HELD"):
+        next(w for w in said if w["host"] == "lychee")["engine"] = {
+            "state": "held", "held": ["reverse-proxy"], "window": "Sunday from 03:30", "whole": True}
     if WELL:
         well(hosts, said)
     if os.environ.get("KIWI_PREVIEW_MANY"):

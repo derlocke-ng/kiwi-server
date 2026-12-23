@@ -560,11 +560,11 @@ class MachineKeyTest(Case):
             self.rotate("deb")
 
     def test_not_while_the_masters_own_key_is_rotated_and_the_other_way_round(self):
-        state = {"wireguard": {"gate": {"old": "a", "new": "b", "begun": "2026-12-22", "address": "10.8.0.1"}}}
-        rotate._save(self.f, state)
+        under = {"gate": {"old": "a", "new": "b", "begun": "2026-12-22", "address": "10.8.0.1"}}
+        rotate._change(self.f, lambda s: s.update(wireguard=under))
         self.assertEqual(self.rotate("deb"), ["deb"])
         self.assertIn("the WireGuard key of the master gate is being rotated", " ".join(self.said))
-        rotate._save(self.f, {})
+        rotate._change(self.f, lambda s: s.clear())
         self.w.held = True
         self.rotate("deb")
         with self.assertRaisesRegex(KiwiError, "deb gets a new WireGuard key on gate: finish that first"):

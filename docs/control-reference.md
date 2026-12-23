@@ -662,7 +662,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | Route | What it gives |
 |---|---|
 | `GET /api/fleet`, `PUT /api/fleet`, `GET /api/fleet/revision` | the encrypted network data, to fetch, to replace, its revision (in the audit log). `revision?since=REVISION` also gives `known`: whether this network data comes after that revision (`false` after a restore from an older network backup) |
-| `GET /api/status` | the last status check of the machines: `time`, `error`, and per machine `host`, `state` (ok, warn, bad, down), `problems` (each with `text`, `hint`), `notes`, and `opened`, who unlocked its disk at its last start: `at`, `how` (tang, tpm, password, console, full, unknown, or empty when its boot system keeps no logins), `by` (a list of names), with an SSH login `key` and `from`, `stranger: true` for a key not on record, and `full: true` when its SSH log was full |
+| `GET /api/status` | the last status check of the machines: `time`, `error`, and per machine `host`, `state` (ok, warn, bad, down), `problems` (each with `text`, `hint`), `notes`, and `opened`, who unlocked its disk at its last start: `at`, `how` (tang, tpm, password, console, full, unknown, or empty when its boot system keeps no logins), `by` (a list of names), with an SSH login `key` and `from`, `stranger: true` for a key not on record, and `full: true` when its SSH log was full; and `engine`, how a machine that keeps itself current stands to its network's settings: `state` (current, follows, held, failed), `held` (the services whose restart waits) and `window` |
 | `GET /api/machines` | what the fleet file says of the machines (`kiwi-server list --porcelain`), without the paths on the control node; `{}` while the secret store is closed. Beside the `site` in its settings, each machine has `where`, the site the Machines area shows it at, and `moved`, which is `true` when it reports from another site than its settings say. `reported` (`site`, `since`) is the site the control node has kept for it since that time, `null` when it stands where its settings say. `media` holds `state` and `size` of its install media; `netboot` (`state`, `until`, `node`, `why`, `job`) is there while a reinstall over the network is under way or ended a short while ago, as `GET /api/machines/{name}/netboot` says it. A master's `where` is the site in its settings; the page lists the masters in a group of their own. `waiting` names the machines with changes to apply (`changed`), those to update (`newer_release`) and those that have not reported since the control node started (`asking`): of these nothing is known to be open yet |
 | `GET /api/machine-table?q=TEXT` | the Machines table as the page shows it, filtered by `q` as the page's filter is (`state:down`, `site:NAME`, `part:NAME`, `role:node`, some letters of a name): `all`, `shown`, `filtered`, `q`, `counts` (each with `key`, `words`, `level`, `n`), `sites`, and `groups`. A group has `site`, `masters`, `level`, `fine`, `counts`, `machines` (each with `name`, `st`, `role`, `kind`, `standby_of`, `site`, `moved`) and `desktops` (each with `name`, `state`, `site`). Beside them, what the page's rows show: a machine's `tags` (its second line: gateway node, backup server, control node, moved here …) and `backup` (`text`, `level`), a desktop's `kind`, `words` (its state as the page says it) and `level`; `add` is `true`: the page offers *Add machine* (the action `add:machine`) |
 | `POST /api/check` | the header bar's *Check now*: every machine checked in the background, as the page's; `{checking}` (`false` while the secret store is closed). Then read `/api/status` or `/api/home` again |
@@ -933,7 +933,8 @@ kiwi-server control push ~/kiwi/fleet.yaml    # after changing the fleet here
 Both merge the same way, also over `--ssh`: the fleet file key by key, the known hosts line by
 line, the secret store's JSON maps (MACs, pins) key by key with the later entry winning, a
 login token by its time, the secret store's list of keys name by name: who joined on either
-side is in, who was removed on either side is out. When both sides gave one name another key (two
+side is in, who was removed on either side is out, unless they have a new key since: then the sync
+names them. When both sides gave one name another key (two
 new network passwords, say), or a setting two values, they name the file and stop; then
 `push --keep here` takes this controller's value, `--keep there` the other's, and every other
 change of both sides is kept either way (in Kiwi Server: *Controllers*, *Compare network data*).
@@ -1331,7 +1332,7 @@ apply names the desktops, and one that was off until then needs a new enrolment 
 
 ```bash
 kiwi-server control former ~/kiwi/fleet.yaml                                  # the former names, and who uses them
-kiwi-server control former ~/kiwi/fleet.yaml --remove control.old.example     # ends one
+kiwi-server control former ~/kiwi/fleet.yaml --remove control.old.example     # ends one; asks when a desktop still uses it (--yes: no question)
 ```
 
 A computer with Kiwi Server and a phone with Kiwi keep the address they joined with. After the change they join again.
@@ -1350,6 +1351,8 @@ reaches it.
 ```bash
 kiwi-server control order ~/kiwi/fleet.yaml quince restart kn-vault
 kiwi-server control order ~/kiwi/fleet.yaml quince update
+kiwi-server control order ~/kiwi/fleet.yaml quince held       # restart now what waits for its window
+kiwi-server control order ~/kiwi/fleet.yaml quince again      # try a failed change again
 kiwi-server control orders ~/kiwi/fleet.yaml
 ```
 
@@ -1602,8 +1605,9 @@ for `after` minutes, at most `tries` times a day (3 if not set); then it leaves 
 A container that a person stopped (`kiwi-server service … stop`, the page's Stop) or that
 stopped cleanly (an idle game server) is not down. What it did is in the machine's journal (`journalctl -t kiwi-runbook`) and,
 for an hour, in its notes on the page and in `status`. `disk-full` with `do: prune-images, at: 90`:
-when the disk of its container images is 90 % full or more, container images that no container
-uses and that are a day old are removed, once an hour at most; still full after that, it is left
+when the disk of its container images is 90 % full or more, the old images of its apps are
+removed, once an hour at most ([which ones](https://github.com/derlocke-ng/kiwi-stack/blob/main/docs/usage.md#old-images));
+an image of anything else on the machine is never touched. Still full after that, it is left
 to a person. Old backups are not: a machine cannot delete its backups
 (`kiwi-server prune` does, from where the secret store is).
 
@@ -1640,9 +1644,9 @@ home; the control node only carries its connection to the machine's own address.
 machine's page does it by hand. A machine whose Tang servers are all at home opens
 when one of the machines that run them is back.
 
-Under *Details*, a machine's page says who unlocked its disk at the last start: the machine whose Tang server
-answered, its TPM, the person who sent the LUKS password over SSH, or its console. The audit log has a line for
-each start, with the address and the SSH key of a login. A login with a key that the network does not have on
+Under *Details*, a machine's page says who unlocked its disk at the last start, and when: the machine whose Tang server
+answered, its TPM, the person who sent the LUKS password over SSH, or its console. The notification that a machine is
+reachable again says the same. The audit log has a line for each start, with the address and the SSH key of a login. A login with a key that the network does not have on
 record is marked as such. Debian's and Armbian's boot system keeps its logins, and that Clevis opened the disk, in
 memory until the system has started, from the machine's next apply on; CoreOS and uCore have both in their journal.
 

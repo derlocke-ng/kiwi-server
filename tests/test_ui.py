@@ -1336,6 +1336,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual((line["title"], line["sub"], line.get("dot"), line["buttons"][0]["label"], line["buttons"][0]["do"], line["buttons"][0].get("style")),
                          ("Restart scheduled", "vpn-server, Sunday 03:30", None, "Restart now", "held-now:" + a, ""))
         self.assertEqual(line["buttons"][0]["ask"], ["Restart vpn-server now?", "It is away for a moment on %s." % a, "Restart now"])
+        self.assertIsNone(next(p for p in ui.machine_place(net, a)["parts"] if p.get("key") == "changes").get("where"))    # (Kiwi Server's too)
         failed = next(p for p in ui.machine_place(net, b)["parts"] if p.get("key") == "changes")["rows"][0]
         self.assertEqual((failed["title"], failed["dot"], failed["buttons"][0]["label"]), ("Change not applied", "bad", "Try again"))
         self.assertFalse([p for p in ui.machine_place(net, net["machines"][2]["name"])["parts"] if p.get("key") == "changes"])

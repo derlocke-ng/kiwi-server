@@ -174,8 +174,9 @@ class TestDesktop(StoreBase):
     def power_cut(self):
         """The control node's power goes: what it had in memory is gone, the open secret store and the reports with it."""
         link = self.c.store.link
-        shutil.rmtree(os.path.dirname(os.path.realpath(link)))      # (the store and what is open beside it)
-        os.remove(link)
+        with self.c.answers.steady():           # (its threads end with it: none is in the middle of writing, none writes after)
+            shutil.rmtree(os.path.dirname(os.path.realpath(link)))      # (the store and what is open beside it)
+            os.remove(link)
         self.start()
         self.assertTrue(self.c.locked())
         self.assertEqual(self.c.answers.held(), {})
@@ -481,6 +482,39 @@ class TestDesktop(StoreBase):
         self.opens()
         self.minute()
         self.settled()
+
+    def test_the_store_closes_while_a_report_is_on_its_way(self):
+        """A person locks the store while a desktop's report makes the pairs ready: no private half stays open in RAM, and no
+        folder stands where the store's link belongs."""
+        self.minute()
+        fleet, answers, link = self.fleet_now(), self.c.answers, self.c.store.link
+        put, there, on, closer = answers._put, threading.Event(), threading.Event(), None
+
+        def slowly(*a, **kw):
+            there.set()
+            on.wait(1)                      # (Lock is pressed here)
+            return put(*a, **kw)
+        state = answers._state()
+        answers._hold(dict(state, before=[os.path.join(self.dir, "control", "none")]))       # (so that ready has something to write)
+        report = threading.Thread(target=lambda: answers.ready(fleet), daemon=True)
+        with mock.patch.object(answers, "_put", slowly):
+            report.start()
+            self.assertTrue(there.wait(20))
+            closer = threading.Thread(target=self.c.lock_store, daemon=True)
+            closer.start()
+            closer.join(0.3)
+            on.set()
+            report.join(20)
+            closer.join(20)
+        self.assertTrue(self.c.locked())
+        self.assertEqual(answers.held(), {})
+        self.assertFalse(os.path.lexists(link))
+        with self.assertRaises(KiwiError):          # one that comes after it
+            answers.ready(fleet)
+        self.assertEqual(answers.held(), {})
+        self.assertFalse(os.path.lexists(link))
+        self.assertTrue(self.c.login(PW))
+        self.opens()
 
     # ---- one that is off ---------------------------------------------------------------------------------------
     def test_a_desktop_that_was_off_for_a_week_and_two_rotations(self):

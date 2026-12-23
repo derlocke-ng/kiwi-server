@@ -44,6 +44,8 @@ class WholeFlowTest(test_new_seed.TestDesktop):
         self.o.tick()
         self.assertEqual([j["action"] for j in self.jobs], ["rotate-seed"])
         self.rotate()                                       # what its job does
+        cloud = "%s/cloud/database_password" % self.fleet_now().hosts["papaya"].hostname
+        self.fleet_now().change_pins(lambda pins: pins.pop(cloud))      # (changed in its database: rotate.in_place, not run here)
         self.jobs[0]["state"] = "ok"
         self.o.tick()
         self.assertEqual((self.step("seed")["state"], self.step("luks")["state"]), ("ok", "running"))

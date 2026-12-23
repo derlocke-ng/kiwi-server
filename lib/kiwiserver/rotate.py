@@ -550,13 +550,13 @@ def stuck(fleet, ms):
             and not ((by_host[n].role_settings_raw or {}).get(m) or {}).get(s.key)]     # (written in the fleet file: not ours)
 
 
-def left_behind(fleet, ms, unknown=()):
+def left_behind(fleet, ms):
     """[name (why)]: what still opens with a value from before a new seed and that no rotation reaches now: the database of an
     app that is switched off (its password is changed while it runs), and the disk of a desktop whose person keeps the LUKS
-    password, when it had the network's. `unknown`: the machines whose apps are not worked out."""
+    password, when it had the network's. A machine whose settings are not worked out (roles.resolve_settings) is left out: its apps are not known."""
     from . import clientagent
     pins, out = fleet.pins(), []
-    for h in [h for h in fleet.hosts.values() if h.name not in unknown]:
+    for h in [h for h in fleet.hosts.values() if h.role_settings]:
         for host, module, key in [k.split("/") for k in sorted(pins) if k.count("/") == 2 and k.startswith(h.hostname + "/")]:
             if module in ms.modules and module not in h.modules \
                     and any(s.key == key and getattr(s, "rotate", "") == "exec" for s in ms.get(module).settings):

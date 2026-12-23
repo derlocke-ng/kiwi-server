@@ -310,15 +310,13 @@ class Offboarding:
         read just now. What no rotation reaches now is among them: an app that is switched off, a desktop's disk (rotate.left_behind)."""
         from . import cli, config, roles as rolesmod, rotate
         try:
-            fleet, unknown = config.Fleet.load(self.c.fleet_path), []
+            fleet = config.Fleet.load(self.c.fleet_path)
             ms, roles = cli.modset(fleet), rolesmod.discover()
             for h in fleet.hosts.values():
-                try:
+                with contextlib.suppress(KiwiError, KeyError):
                     rolesmod.resolve_settings(roles[h.role], h, ms)
-                except (KiwiError, KeyError):
-                    unknown.append(h.name)
             return list(dict.fromkeys(["%s %s" % (n, s.partition(".")[0]) for n, s in rotate.stuck(fleet, ms)]
-                                      + ["%s (not applied)" % n for n in rotate.behind(fleet)] + rotate.left_behind(fleet, ms, unknown)))
+                                      + ["%s (not applied)" % n for n in rotate.behind(fleet)] + rotate.left_behind(fleet, ms)))
         except (KiwiError, OSError, ValueError, KeyError):
             return None
 

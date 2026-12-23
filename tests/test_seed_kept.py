@@ -351,24 +351,25 @@ class TestDesktopKept(tn.TestDesktop):
             self.assertTrue(set(aside) & set(self.desk.keys()), rotated)
             util.write_text(path, was, 0o600)
 
-    def test_a_disk_that_had_the_networks_password_is_named(self):
-        """Its person keeps the LUKS password later on: the one from before is still on the disk, and offboarding says so."""
+    def still_opens(self, reports):
+        """What offboarding says of the desktop when its person keeps the LUKS password from now on."""
         from kiwiserver import offboard
+        for _ in range(reports):
+            self.minute()
         path = os.path.realpath(self.c.fleet_path)
-        own = lambda: util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {tn.NAME: {"install": {"disk_key": "own"}}}), 0o600)     # noqa: E731
-        was = util.read_text(path)
-        left = lambda: [x for x in offboard.Offboarding(self.c)._stuck() if tn.NAME in x]       # noqa: E731
-        own()
-        self.rotate()                                                   # (its disk never had one that anybody knows of)
-        self.assertEqual(left(), [])
-        util.write_text(path, was, 0o600)
-        self.minute()
-        self.minute()
-        own()
+        util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {tn.NAME: {"install": {"disk_key": "own"}}}), 0o600)
         self.rotate()
-        self.assertEqual(left(), ["%s (LUKS password)" % tn.NAME])
+        return [x for x in offboard.Offboarding(self.c)._stuck() if tn.NAME in x]
+
+    def test_a_disk_that_had_the_networks_password_is_named(self):
+        """The one from before is still on the disk, and nobody but its person takes it off."""
+        self.assertEqual(self.still_opens(3), ["%s (LUKS password)" % tn.NAME])
+        self.assertTrue(any("%s (LUKS password)" % tn.NAME in x for x in rotate.seed_kept_words(self.fleet_now(), cli.modset(self.fleet_now()))))
         self.fleet_now().name_is_free("desktop", tn.NAME)
-        self.assertEqual(left(), [])
+        self.assertEqual(rotate.left_behind(self.fleet_now(), cli.modset(self.fleet_now())), [])
+
+    def test_a_disk_that_never_had_one_is_not(self):
+        self.assertEqual(self.still_opens(0), [])
 
     def test_a_password_said_to_be_the_persons_meanwhile(self):
         """Its form says user-set during the rotation, and its disk has the network's password all the same."""

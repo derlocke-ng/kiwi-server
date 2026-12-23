@@ -34,7 +34,6 @@ ABOUT = {"cloud": "Your files, calendars and contacts, on every device", "vault"
          "immich": "Photos and videos from your phones", "paperless": "Letters and documents, scanned and searchable",
          "opencloud": "Your files, on every device", "git": "Code and its history", "xmpp": "Chat with anyone over XMPP",
          "paste": "Share a text for a while, encrypted in your browser", "accounts": "Your account for the services here",
-         "accounts-public": "An account for people from outside",
          "btcpay": "Payments in Bitcoin", "firefox-sync": "Your Firefox bookmarks and tabs, synced",
          "authenticator": "The codes of your two-factor logins", "hub": "The hub: apps and spaces",
          "nostr-relay": "A Nostr relay", "downloader": "Downloads"}

@@ -184,6 +184,9 @@ rotation brings an SSH key per controller.)
   `control/base.age`. With it a push or pull tells per file who changed it, takes each file
   from the side that did, keeps the SSH host keys of both, and stops only when one file changed
   on both sides. The merging is done by the controller; the control node never needs to.
+  A synced folder has a base of its own, `control/base-folder.age`. Without a base (a copy that
+  never synced there) nothing counts as removed: both sides' content stays, and what only one
+  side had is named.
 - The list of keys (`secrets.recipients`) is merged key by key. It keeps a line for each key that
   was removed (`# removed: HASH TAG`; ` back` at its end once the key joined again), so a copy that
   still has the key is told apart from one where it just joined. The salt goes with the network

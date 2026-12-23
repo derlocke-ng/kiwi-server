@@ -896,11 +896,19 @@ Both merge the same way, also over `--ssh`: the fleet file key by key, the known
 line, the secret store's JSON maps (MACs, pins) key by key with the later entry winning, a
 login token by its time, the secret store's list of keys name by name: who joined on either
 side is in, who was removed on either side is out. When both sides gave one name another key (two
-new network passwords, say), or a file is left that both sides changed, they name it and stop;
-then `push --keep here` keeps this controller's version of that file, `--keep there` the
-other's, and every other change of both sides is kept either way (in Kiwi Server:
-*Controllers*, *Compare with the other copy*). `pull --force` or `push --force` still takes
-one side's network data whole. The node takes a push while its secret store is open. A new
+new network passwords, say), or a setting two values, they name the file and stop; then
+`push --keep here` takes this controller's value, `--keep there` the other's, and every other
+change of both sides is kept either way (in Kiwi Server: *Controllers*, *Compare network data*).
+A file that is no list of settings, and a network file with comments between its lines, is taken
+whole from the side that counts; what that leaves out of the network file is named. `pull --force`
+or `push --force` still takes one side's network data whole.
+
+A copy that never synced with this control node or folder (one restored from a network backup,
+for example) does not know what was removed since. Its first `push` or `pull` keeps everything
+of both sides and names what only one of them had: machines, devices, linked networks and
+controllers by name, secret files by number. Remove again what was removed before.
+
+The node takes a push while its secret store is open. A new
 password (`--set-password`, then push) closes the secret store until that password logs in.
 
 What the network remembers about its machines is kept by the control node alone: when

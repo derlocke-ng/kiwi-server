@@ -1231,23 +1231,34 @@ class Control:
         return compliance.archive_name(lang), r.stdout
 
     def _open(self, identity):
-        """The store into RAM, then the fleet files beside it; fleet.yaml becomes a link there."""
+        """The store into RAM, then the fleet files beside it; fleet.yaml becomes a link there. Both or none: a change of the
+        password cut off between the two leaves files that this key does not open, and the recovery key opens both."""
+        was_locked = self.locked()
         self.store.unlock(identity)
         if os.path.isfile(self.disk_key_file) and not self.answers.held():
             self.answers.opened(util.read_text(self.disk_key_file).strip())     # (a controller changed the password: the one before)
-        ram = os.path.join(self.store.runtime(), "fleet")
-        os.makedirs(ram, mode=0o700, exist_ok=True)
-        for name in FLEET_FILES:
-            path = self._fleet_file(name)
-            if not os.path.isfile(path + ".age"):
-                continue
-            data = storemod.decrypt_file(identity, path + ".age")
-            util.write_bytes(os.path.join(ram, name), data, 0o600)
-            if os.path.islink(path) or os.path.exists(path):
-                os.remove(path)
-            os.symlink(os.path.join(ram, name), path)
-            self._saved[name] = hashlib.sha256(data).hexdigest()
-            self._age[name] = util.sha256_file(path + ".age")
+        try:
+            ram = os.path.join(self.store.runtime(), "fleet")
+            os.makedirs(ram, mode=0o700, exist_ok=True)
+            for name in FLEET_FILES:
+                path = self._fleet_file(name)
+                if not os.path.isfile(path + ".age"):
+                    continue
+                data = storemod.decrypt_file(identity, path + ".age")
+                util.write_bytes(os.path.join(ram, name), data, 0o600)
+                if os.path.islink(path) or os.path.exists(path):
+                    os.remove(path)
+                os.symlink(os.path.join(ram, name), path)
+                self._saved[name] = hashlib.sha256(data).hexdigest()
+                self._age[name] = util.sha256_file(path + ".age")
+        except KiwiError:
+            if was_locked:              # (open already: reload_if_pushed closes it)
+                for name in self._saved:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(self._fleet_file(name))
+                self._saved, self._age = {}, {}
+                self.store.lock()
+            raise
         self._note_files()
         if os.path.exists(self._keys_note):
             try:

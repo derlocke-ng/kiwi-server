@@ -1324,6 +1324,7 @@ class TestStoreMovePage(Cuts, Moves, WebBase):
                 works = new
                 self.assertTrue(self.c.reset_password(key, new), n)
             self.assertTrue(self.c.login(works), n)                             # open now: the same password counts
+            self.assertTrue(os.path.isfile(os.path.join(self.c.fleet_dir, "fleet.yaml")), n)     # ... and the network's settings with it
             now = works
             self.assertLess(n, 40)
         self.assertEqual(now, new)

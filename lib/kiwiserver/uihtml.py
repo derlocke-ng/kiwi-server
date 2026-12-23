@@ -563,6 +563,11 @@ def setting(r, ctx):
     if f["kind"] in ("entry", "password"):
         extra = ' type="password" autocomplete="new-password"' if f["kind"] == "password" else (
             ' inputmode="numeric"' if f["type"] == "int" else "")
+        extra += "".join(' %s="%s"' % (k, esc(v)) for k, v in (("pattern", f.get("pattern")), ("maxlength", f.get("most"))) if v) + (
+            " required" if f.get("required") else "")
+        if f.get("suggestions"):
+            extra += ' list="s-%s"' % esc(f["name"])
+            tail += '<datalist id="s-%s">%s</datalist>' % (esc(f["name"]), "".join('<option value="%s">' % esc(x) for x in f["suggestions"]))
         clear = ('<label class="adw-check"><input type="checkbox" name="clear:%s" value="1"> Remove it</label>' % esc(f["name"])
                  if f["kind"] == "password" and f.get("set") else "")
         # (empty and not being typed in: the title in the row and the inherited value as a dim hint at its end, as
@@ -588,8 +593,11 @@ def setting(r, ctx):
                     mark, esc(r["title"]), esc(said), error, tail, theme_icon("pan-end-symbolic", "ico sym adw-exparrow"),
                     esc(f["name"]), inner or '<div class="adw-row"><span class="adw-rt dim">No machine runs a Tang server yet (the tang app)</span></div>'))
     if f["kind"] == "choice":
-        opts = "".join('<option value="%s"%s>%s</option>' % (esc(o["value"]), " selected" if str(o["value"]) == str(f["value"]) else "",
-                                                            esc(o["label"])) for o in f["options"])
+        # (what a form's script goes by: the apps a preset ticks, whether a group opens the admin services)
+        data = lambda o: "".join(' data-%s="%s"' % (k, esc(v)) for k, v in (     # noqa: E731
+            ("apps", " ".join(o["apps"]) if "apps" in o else None), ("admin", int(o["admin"]) if "admin" in o else None)) if v is not None)
+        opts = "".join('<option value="%s"%s%s>%s</option>' % (esc(o["value"]), data(o), " selected" if str(o["value"]) == str(f["value"]) else "",
+                                                              esc(": ".join(x for x in (o["label"], o.get("sub")) if x))) for o in f["options"])
         return ('<label class="adw-row adw-set"%s><span class="adw-rt"><span class="title">%s</span>%s</span><span class="adw-rs">%s'
                 '<select class="adw-combo" name="%s">%s</select></span></label>' % (mark, esc(r["title"]), error, tail, esc(name), opts))
     hint = esc(f["hint"])                   # (a text: AdwExpanderRow with a text box inside, open where it is set)
@@ -602,11 +610,16 @@ def setting(r, ctx):
 
 
 def apps(p, ctx):
-    """Add or remove apps: a field that finds one, then every app on offer by what it is for, each a switch row."""
+    """Add or remove apps: a field that finds one, then every app on offer by what it is for, each a switch row. `fold`: a
+    new machine's (ui.add_machine_place), each category folded but the ones its preset ticks something in."""
     on = set(p["on"])
-    out = ['<section class="adw-group"><div class="adw-gh"><div class="adw-gl"><h2 class="heading">%s</h2><p class="adw-desc dim">%s</p>'
-           '</div></div><input type="hidden" name="shown:%s" value="1"><input class="adw-search" type="search" placeholder="Find an app: '
-           'files, photos, backup, vpn …" oninput="ksAppFind(this)"></section>' % (esc(p["title"]), esc(p["desc"]), esc(p["name"]))]
+    name = p.get("post") or "f:" + p["name"]
+    if p.get("fold"):
+        out = ['<input type="hidden" name="parts_shown" value="1">']
+    else:
+        out = ['<section class="adw-group"><div class="adw-gh"><div class="adw-gl"><h2 class="heading">%s</h2><p class="adw-desc dim">%s</p>'
+               '</div></div><input type="hidden" name="shown:%s" value="1"><input class="adw-search" type="search" placeholder="Find an app: '
+               'files, photos, backup, vpn …" oninput="ksAppFind(this)"></section>' % (esc(p["title"]), esc(p["desc"]), esc(p["name"]))]
     for c in p["categories"]:
         rows = []
         for o in c["apps"]:
@@ -614,13 +627,32 @@ def apps(p, ctx):
                 ["from the module source " + o["source"]] if o.get("source") else [])
             rows.append('<label class="adw-row adw-set" data-find="%s"><span class="adw-rt"><span class="title">%s</span>'
                         '<span class="subtitle">%s</span></span><span class="adw-rs"><span class="caption dim mono">%s</span>'
-                        '<input class="adw-sw" type="checkbox" role="switch" name="f:%s" value="%s"%s data-module="%s"></span></label>' % (
+                        '<input class="adw-sw" type="checkbox" role="switch" name="%s" value="%s"%s data-module="%s"></span></label>' % (
                             esc(" ".join((o["label"], o["value"], o.get("help") or "", c["title"])).lower()), esc(o["label"]),
-                            esc(" · ".join(b for b in bits if b)), esc(o["value"]), esc(p["name"]), esc(o["value"]),
+                            esc(" · ".join(b for b in bits if b)), esc(o["value"]), esc(name), esc(o["value"]),
                             " checked" if o["value"] in on else "", esc(o["value"])))
+        if p.get("fold"):
+            out.append('<details class="adw-exp"%s><summary><div class="adw-row activatable"><span class="adw-rt"><span class="title">%s</span>'
+                       '</span><span class="adw-rs">%s</span></div></summary><div class="adw-exp-in">%s</div></details>' % (
+                           " open" if any(o["value"] in on for o in c["apps"]) else "", esc(c["title"]),
+                           theme_icon("pan-end-symbolic", "ico sym adw-exparrow"), "".join(rows)))
+            continue
         out.append('<section class="adw-group adw-cat"><div class="adw-gh"><div class="adw-gl"><h2 class="heading">%s</h2></div></div>'
                    '<div class="boxed-list">%s</div></section>' % (esc(c["title"]), "".join(rows)))
+    if p.get("fold"):
+        return '<section class="adw-group"><div class="boxed-list">%s</div></section>%s' % ("".join(out[1:]), out[0]) + PRESET_JS
     return "".join(out)
+
+
+# another preset: its apps ticked, and the categories they are in open (Kiwi Server's Add machine does the same)
+PRESET_JS = """<script>(function(){var f=document.currentScript.closest('form'),p=f.elements.preset;if(!p)return;p.addEventListener('change',function(){
+var on=(p.selectedOptions[0].dataset.apps||'').split(' ');f.querySelectorAll('input[data-module]').forEach(function(x){x.checked=on.indexOf(x.value)>=0});
+f.querySelectorAll('details.adw-exp').forEach(function(d){if(d.querySelector('input[data-module]'))d.open=!!d.querySelector('input[data-module]:checked')})})})()</script>"""
+# a new device's form: Controller goes with a group that opens the admin services until it was set by hand ("auto"), and
+# only for a phone that is one the admin says whether its person may change the tunnel
+CONTROLLER_JS = """<script>(function(){var f=document.currentScript.closest('form'),e=f.elements,g=e.group,m=e.manage,t=e.tunnel_choice,by=false;if(!m)return;
+function show(){if(t)t.closest('.adw-row').hidden=!m.checked}m.addEventListener('change',function(){by=true;show()});
+if(g)g.addEventListener('change',function(){if(!by){m.checked=g.selectedOptions[0].dataset.admin==='1';show()}});show()})()</script>"""
 
 
 # (at a phone's width the sections are a list of their own: one opens its page, whose back button, or the browser's,
@@ -716,7 +748,7 @@ def form_of(p, ctx, inside, cls, here=False):
 
 def sheet(p, ctx):
     """Groups of setting rows saved together (Access rules, Linked networks): one form, Save at its foot."""
-    return form_of(p, ctx, lambda: str(draw(p["parts"], ctx)), "adw-sheet adw-col")
+    return form_of(p, ctx, lambda: str(draw(p["parts"], ctx)) + (CONTROLLER_JS if p.get("controller") else ""), "adw-sheet adw-col")
 
 
 TABLE_JS = """<script>function mtn(){var t=document.getElementById('mt');if(!t)return;var m=t.querySelectorAll('input[name=host]:checked').length,
@@ -749,6 +781,8 @@ def draw(parts, ctx):
                 theme_icon(p["icon"], "ico sym big"), esc(p["title"]), esc(p["desc"]), ('<div>%s</div>' % buttons) if buttons else ""))
         elif p["kind"] == "sheet":
             out.append(sheet(p, ctx))
+        elif p["kind"] == "apps":
+            out.append(apps(p, ctx))
         elif p["kind"] == "banner":          # AdwBanner: a machine's one state on top, with its one next step
             out.append('<div class="adw-banner" data-level="%s" role="status"><span>%s</span>%s</div>' % (
                 esc(p.get("level") or ""), esc(p["title"]), control(p["button"], ctx, "adw-btn") if p.get("button") else ""))

@@ -657,8 +657,9 @@ def accounts(*argv, user="admin"):
     if "--public" in argv and what == "list":
         return [{"name": [n], "displayname": [d], "memberof": []} for n, d in (("ida", "Ida Example"), ("jonas", "Jonas"))]
     if what == "list":
-        return [{"name": [n], "displayname": [d], "memberof": (["jabber@id.papaya.example"] if j else [])}
-                for n, d, j in (("anna", "Anna Berg", True), ("bert", "Bert", False), ("carla", "Carla from the club", False))]
+        return [{"name": [n], "displayname": [d], "memberof": (["jabber@id.papaya.example"] if j else []) + ([r + "@id.papaya.example"] if r else [])}
+                for n, d, j, r in (("anna", "Anna Berg", True, "admins"), ("bert", "Bert", False, "operators"),
+                                   ("carla", "Carla from the club", False, ""))]
     if what == "invites":
         return [{"hint": "9c21", "uses": 3, "used": 1, "until": now + 9 * 86400, "note": "the climbing club", "live": True},
                 {"hint": "b0d4", "uses": 1, "used": 1, "until": now + 2 * 86400, "note": "Dora", "live": False}]
@@ -747,6 +748,9 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
         rest = [x for x in sys.argv[4:] if not x.startswith("--")]
         group = sys.argv[sys.argv.index("--group") + 1] if "--group" in sys.argv else ""
         print(json.dumps(phone_code(rest[1] if len(rest) > 1 else "phone", group)))
+        sys.exit(0)
+    if what == "control" and sys.argv[2:3] == ["device"]:      # control device FLEET NAME [--traffic …] [--tunnel-choice on|off]
+        print("%s: changed" % (sys.argv[4] if len(sys.argv) > 4 else "phone"))
         sys.exit(0)
     if what == "control" and sys.argv[2:3] == ["invites"]:     # control invites FLEET [--withdraw ID] --porcelain
         out = open_invites()

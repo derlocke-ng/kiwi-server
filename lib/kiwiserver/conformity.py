@@ -184,8 +184,8 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False, new=(), proof
         [("NIS2", NIS2 % "10"), ("DSGVO", "Art. 32"), (CRC, "Nr. 10")], "Require 2FA, in the settings of Accounts: a passkey or TOTP for every login.", "/accounts")
     add("people", "Logins by person", ("ok" if acc and acc.get("second_factor") else "partly") if people else "open",
         "Admins by their account" if people else "The control page has one password",
-        [("NIS2", NIS2 % "10"), ("GoBD", "Rz. 111"), (CRC, "Nr. 9")],
-        "Accounts, Single sign-on, Control page (admins): each admin with an account.",
+         [("NIS2", NIS2 % "10"), ("GoBD", "Rz. 111"), (CRC, "Nr. 9")],
+         "Accounts, Single sign-on, Control page: each admin with an account.",
         "/accounts")
     days = privacy.days(fleet.defaults, "audit_days")
     kept = "%d days" % days if days else "for good"

@@ -122,7 +122,9 @@ def look(kept, answer, now=None):
     kept["again"] = sorted(pid for pid in gone if pid in people and people[pid][1])
     kept["read"] = int(now)
     kept.pop("unread", None)
-    over(kept, {x["name"] for k in (gone, lost) for pid, x in k.items() if pid not in before}, now)
+    # (who was taken out of `admins` here: the command ended the logins it meant to end, and one goes on with another role)
+    over(kept, {x["name"] for k in (gone, lost) for pid, x in k.items() if pid not in before
+                and not (k is lost and x["name"] in (asked.get("noadmin") or []))}, now)
 
 
 def orders(kept):

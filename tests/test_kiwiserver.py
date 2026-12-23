@@ -19092,9 +19092,9 @@ class TestWeb(WebBase):
         self.assertEqual((out["devices"], out["groups"], out["default_group"]), (["annas-phone", "laptop"], ["devices", "guests"], "devices"))
         self.assertEqual(out["rows"], [
             {"name": "annas-phone", "address": "10.8.3.2", "group": "devices", "master": "sorbet", "site": "hoster", "split": True,
-             "places": [], "internet": "", "own_key": True},
+             "places": [], "internet": "", "own_key": True, "tunnel_choice": None},
             {"name": "laptop", "address": "10.8.4.7", "group": "guests", "master": "sorbet", "site": "hoster", "split": False,
-             "places": [], "internet": "", "own_key": False}])
+             "places": [], "internet": "", "own_key": False, "tunnel_choice": None}])
         # the Machines table, as the page shows it: the masters, each site's machines with its desktops under them
         out = said["/api/machine-table"][1]
         self.assertEqual((out["all"], out["shown"], out["filtered"], out["q"]), (5, 5, False, ""))
@@ -26453,7 +26453,9 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("Phoenix Desktop, keyboard de, /dev/nvme0n1, 192.168.1.40/24, Wi-Fi Home", mine)
         luks = self.c.desk_password("pentest-1")                               # its LUKS password: short, the same on
         self.assertRegex(luks, r"^[a-km-np-x2-9]{16}$")                        # every keyboard layout
-        self.assertIn(luks, mine)
+        self.assertNotIn(luks, mine)                                           # on Show only, and then in the audit log
+        self.assertIn('href="/desktops/pentest-1?show=luks"', mine)
+        self.assertIn(luks, self.ask("/desktops/pentest-1?show=luks", cookie=cookie)[1])
         status, where, _c = self.ask("/desktops/pentest-1/media", {"csrf": csrf}, cookie=cookie)
         self.assertEqual(status, 303)
         self.assertTrue(where.startswith("/jobs/"), where)

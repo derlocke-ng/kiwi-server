@@ -20,6 +20,9 @@ master() {      # [NEXT PUBLIC]: the master's wg0.conf, as wgplain.server_conf w
       printf '\n# deb.lab (1)\n[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = 10.8.0.5/32\n' "$P1" "$p1"
       if [ -n "${1:-}" ]; then printf '\n# Next = %s %s 10.8.0.5/32\n[Peer]\nPublicKey = %s\nPresharedKey = %s\n' "$P1" "$1" "$1" "$p2"; fi
     } > /etc/wireguard/wg0.new; mv /etc/wireguard/wg0.new /etc/wireguard/wg0.conf; }
+serve() { (there bash "$L/run.sh" >> /srv/master.log 2>&1) & }
+starts_again() {        # the master, with the wg0.conf it has now: it has heard nobody yet
+    pkill -f "$L/run.sh"; sleep 1; there ip link delete wg0 2>/dev/null; rm -f /run/kiwi-next; serve; sleep 2; }
 config() {      # NAMED PRIVATE PSK
     echo "[Interface]"; [ -z "$1" ] || echo "# PublicKey = $1"
     printf 'PrivateKey = %s\nAddress = 10.8.0.5/24\nDNS = 10.8.0.1\n\n[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\nEndpoint = 192.0.2.1:51820\n' "$2" "$(wg pubkey <<< "$srv")" "$3"; }
@@ -31,7 +34,7 @@ bundle() { mkdir -p /srv/bundle/kiwi/mesh; config "$@" > /srv/bundle/kiwi/mesh/a
 look() { /usr/local/lib/kiwi-stack/wg-key.sh watch; }
 trial() { [ -s /etc/kiwi-server/wireguard/trial/mesh-a/dest ]; }
 
-master; (there bash "$L/run.sh" > /srv/master.log 2>&1) &
+master; serve
 sleep 2; bundle "" "$k1" "$p1"; arrives
 ok yes "the first key, from the network's data" gets_in 5
 # (kiwi-stack wg-key make)
@@ -48,8 +51,11 @@ ok yes "... silent: the machine has its first key again" key_is "$P1"
 ok yes "... and is in" gets_in 20
 look; ok no "... and stays with it" trial
 # now as it should be: the master has the pair first
-master "$P2"; sleep 11
+cp /etc/wireguard/wg0.conf /srv/before.conf; master "$P2"; sleep 11
 ok yes "both keys on the master: the first one works on" gets_in 3
+# the spare control node takes over: it has both keys (it got them before the machine did), and each master starts with that
+cp /etc/wireguard/wg0.conf /srv/both.conf
+starts_again; ok yes "a takeover before the machine is told: its first key works" gets_in 40
 arrives; systemctl stop kiwi-wg-key.timer
 ok yes "the config with the new key" key_is "$P2"
 ok yes "... is in" gets_in 10
@@ -57,6 +63,11 @@ sleep 3; ok yes "the master heard the new key" grep -q ' new$' /run/kiwi-next
 look; ok no "the machine keeps the new key" trial
 P1=$P2 p1=$p2; master; sleep 12
 ok yes "the old key is out, the new one in" gets_in 5
+cp /etc/wireguard/wg0.conf /srv/after.conf; cp /srv/both.conf /etc/wireguard/wg0.conf
+starts_again; ok yes "a takeover when the machine is done: the spare's both keys let it in" gets_in 40
+cp /srv/before.conf /etc/wireguard/wg0.conf; starts_again
+ok no "... with the network's data from before the job it would be out" gets_in 10
+cp /srv/after.conf /etc/wireguard/wg0.conf; starts_again; ok yes "... and in again with its own key" gets_in 40
 ok yes "the config here has its private half, the one from the network has none" bash -c "grep -Eq '^PrivateKey = .{44}$' $S/kiwi/mesh/a.conf && grep -Eq '^PrivateKey = $' /srv/bundle/kiwi/mesh/a.conf"
 # the machine starts again with what is on its disk
 ip link delete kiwi-mesh-a; systemctl restart systemd-networkd; ok yes "after a restart of the machine's network" gets_in 20

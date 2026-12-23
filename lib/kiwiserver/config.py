@@ -1207,7 +1207,7 @@ class Fleet:
             pins[".again/%s/%s" % (kind, name)] = secrets.token_hex(16)
             for k in [k for k in pins if k.startswith(".old-key/%s/%s/" % (kind, name))]:
                 del pins[k]
-            for k in (".signing-key/%s/%s" % (kind, name), ".enrol/%s/%s" % (kind, name)):
+            for k in (".signing-key/%s/%s" % (kind, name), ".enrol/%s/%s" % (kind, name), ".had-disk/%s/%s" % (kind, name)):
                 pins.pop(k, None)
             clientagent.disk_aside(pins, [k for k in pins if kind == "desktop" and k.startswith("%s/client-disk/" % name)])
         self.change_pins(free)

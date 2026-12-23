@@ -889,7 +889,9 @@ kiwi-server control push ~/kiwi/fleet.yaml    # after changing the fleet here
 
 Both merge the same way, also over `--ssh`: the fleet file key by key, the known hosts line by
 line, the secret store's JSON maps (MACs, pins) key by key with the later entry winning, a
-login token by its time. When a file is left that both sides changed, they name it and stop;
+login token by its time, the list of who opens the secret store key by key: who joined on either
+side is in, who was removed on either side is out. When both sides gave one name another key (two
+new network passwords, say), or a file is left that both sides changed, they name it and stop;
 then `push --keep here` keeps this controller's version of that file, `--keep there` the
 other's, and every other change of both sides is kept either way (in Kiwi Server:
 *Controllers*, *Compare with the other copy*). `pull --force` or `push --force` still takes

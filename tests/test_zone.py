@@ -335,11 +335,12 @@ class TestZone(Base):
             lines = next(e for e in env if e.startswith("FTLCONF_misc_dnsmasq_lines=")).split("=", 1)[1].split(";")
             self.assertIn("txt-record=_kiwi-master.kiwi,gate.kiwi", lines)
             self.assertIn("txt-record=10-10-0-0-16._kiwi-share.kiwi,cloud.sh3", lines)
-        # what changed is the stack's: its names files, the view, and the moving names' folder that is no longer there
+        # what changed is the stack's: its names files (and which app they are of), the view, and the moving names' folder
+        # that is no longer there
         changed = set(script.splitlines()) ^ set(before["gate"][0].splitlines())
         self.assertEqual({re.sub(r"^(KS_FILES\[[a-z]+/|KS_[A-Z_]+=).*", r"\1", x) for x in changed},
                          {"KS_FILES[stack/", "KS_FILES[quadlet/", "KS_STACK_NAMES_VIEW=", "KS_STACK_FILES=", "KS_STACK_DIRS=", "KS_STACK_LIVE=",
-                          "KS_STACK_NAMES_ASK=", "KS_STACK_HOSTS="})
+                          "KS_STACK_NAMES_ASK=", "KS_STACK_HOSTS=", "KS_STACK_APPS="})
         # the site's gateway: the LAN addresses of its site, the first master's range; its own other records stay
         script, b, sh = after["m1"]
         self.assertEqual(b.names_view, "gateway home 192.168.1.0/24 gate 10.8.0.1")
@@ -800,7 +801,7 @@ class TestAgentTakesTheZone(unittest.TestCase):
         views = self.read("views").splitlines()                         # (the order's report again, at once: twice)
         self.assertEqual(set(views), {"names " + took})
         self.assertIn("takes the network's names %s" % one, self.read("logged"))
-        self.assertIn("kiwi-engine agent 6", self.read("reported").splitlines())
+        self.assertIn("kiwi-engine agent 8", self.read("reported").splitlines())
         # the next report says which zone it holds; the same zone is not fetched again. Its view is asked for at every
         # report (a gateway answers in the range of a master that answers now: backlog 4, 18 Dec 2026)
         self.run_agent()

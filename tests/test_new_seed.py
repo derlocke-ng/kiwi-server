@@ -262,7 +262,7 @@ class TestDesktop(StoreBase):
         logged = self.desk.read("logged")
         self.assertIn("its disk has its new LUKS password", logged)
         self.assertNotIn(self.desk.read("agent/answers.pub"), logged)
-        self.assertEqual([v for k, v in self.fleet_now().pins().items() if k.startswith("removed/")], [password])     # set aside, not gone
+        self.assertEqual([v for k, v in self.fleet_now().pins().items() if k.startswith("removed/") and "/client-disk/" in k], [password])     # set aside, not gone
 
     def asks(self, pem, what="report", answers=None, body=b"os Test\n"):
         """(status, text) of a request signed with this private key (a path)."""

@@ -166,6 +166,31 @@ class Two(Net):
     def who(self):
         return {n: charge.read(d, spare=n == "quince") for n, d in (("papaya", self.old), ("quince", self.new))}
 
+    def round(self, c, why=None, real=()):
+        """What one round of the control node `c`'s loop did. `why`: what holds it ("": nothing), None: as its charge says.
+        `real`: what is not a stand-in."""
+        did = []
+
+        class Stop:                         # (one round: its wait at the end sets it)
+            over = False
+
+            def is_set(self):
+                return self.over
+
+            def wait(self, _seconds):
+                self.over = True
+        names = [n for n in dir(c) if n.endswith("_tick")]
+        names += [n for n in ("sweep_soon", "recover", "start", "riseup_due", "certificates_due", "backups_due", "offboarding",
+                              "refresh_status", "tell", "coming_back") if hasattr(c, n)]
+        with contextlib.ExitStack() as on:
+            for n in [n for n in names if n not in real]:
+                on.enter_context(mock.patch.object(c, n, lambda *a, _n=n, **k: did.append(_n) or mock.MagicMock()))
+            if why is not None:
+                on.enter_context(mock.patch.object(c.charge, "holds", lambda: why))
+            on.enter_context(mock.patch.object(c, "has_ram_masters", lambda: False))
+            c.loop(Stop())
+        return did
+
 
 class TestTakingOver(Two):
     def test_the_control_node_answers_and_hands_over(self):
@@ -448,7 +473,8 @@ class TestEveryFile(unittest.TestCase):
     GOES = {"audit.jsonl", "password.json", "scim.json", "controller-kinds.json", "controller-persons.json", "media-keys.json", "moved.json",
             "phone-codes.json", "rotation-steps.json", "agents-seen.json", "waiting.json", "acks.json", "join-group.json", "first-admin.json",
             "watch.json", "ca.pem", "kiwi-phones.json", "moves.json", "restored.json", "salt",
-            "pieces", "offboard.json", "roles.json"}
+             "pieces", "offboard.json", "roles.json", "keys-change",
+             "data-shape"}         # which release wrote the data: it says so of the data, wherever that lies
 
     @staticmethod
     def written():
@@ -496,33 +522,110 @@ class TestEveryFile(unittest.TestCase):
 class TestItWaits(Two):
     """A control node that does not know whether another one took over: one round of its timers looks and tells, no more."""
 
-    def round(self, why):
-        """What one round of the loop did."""
-        did, c = [], self.c
-
-        class Stop:                         # (one round: its wait at the end sets it)
-            over = False
-
-            def is_set(self):
-                return self.over
-
-            def wait(self, _seconds):
-                self.over = True
-        names = [n for n in dir(c) if n.endswith("_tick")]
-        names += [n for n in ("sweep_soon", "recover", "start", "riseup_due", "certificates_due", "backups_due", "offboarding",
-                              "refresh_status", "tell", "coming_back") if hasattr(c, n)]
-        with contextlib.ExitStack() as on:
-            for n in names:
-                on.enter_context(mock.patch.object(c, n, lambda *a, _n=n, **k: did.append(_n) or mock.MagicMock()))
-            on.enter_context(mock.patch.object(c.charge, "holds", lambda: why))
-            on.enter_context(mock.patch.object(c, "has_ram_masters", lambda: False))
-            c.loop(Stop())
-        return did
-
     def test_no_timer_starts_anything_before_it_is_confirmed(self):
-        self.assertEqual(sorted(set(self.round("quince may be the control node"))), ["refresh_status", "tell"])
-        did = self.round("")                # the same round once it is sure: they all run
-        self.assertTrue({"rotation_tick", "admins_tick", "copy_tick", "sweep_soon", "refresh_status"} <= set(did), did)
+        self.assertEqual(sorted(set(self.round(self.c, "quince may be the control node"))), ["refresh_status", "tell"])
+        did = self.round(self.c, "")        # the same round once it is sure: they all run
+        self.assertTrue({"rotation_tick", "offboarding", "admins_tick", "copy_tick", "sweep_soon", "refresh_status"} <= set(did), did)
+
+
+class TestAnOffboarding(Two):
+    """Carla, an admin with a controller, is being offboarded on papaya when quince takes over: only the machine that is the
+    control node now goes on with it (offboard.py)."""
+    PEOPLE = [{"name": [n], "displayname": [n.title()], "memberof": ["admins@id.gate.example"]} for n in ("anna", "carla")]
+
+    def accounts_of(self, c):
+        """The accounts app and the jobs of `c` as stand-ins: what was asked of it, [(action, state)] of its jobs."""
+        asked, jobs = [], {}
+
+        def start(action, hosts=(), user="admin", **_kw):
+            why = c.charge.holds() if user in c.AUTOMATIC or c.charge.over is not None else ""
+            if why:
+                raise util.NamedError("not-in-charge", why)
+            jid = "%s-%d" % (c.charge.me, len(jobs) + 1)
+            jobs[jid] = {"id": jid, "action": action, "state": "running", "user": user}
+            return jid
+        c.has_accounts, c.accounts_read = (lambda: True), (lambda *a: self.PEOPLE if a == ("list",) else [])
+        c.accounts = lambda *a, user="admin": asked.append(a)
+        c.start, c.job = start, jobs.get
+        c.device_cut = lambda name: asked.append(("cut", name)) or {"gate": True}
+        return asked, jobs
+
+    def begun(self):
+        """Begun on papaya: the access is over there, the first rotation's job runs."""
+        from kiwiserver import offboard
+        self.asked, self.jobs = self.accounts_of(self.c)
+        for name, whose in (("carlas-pc", "carla"), ("annas-pc", "anna")):
+            self.c.store.add(name, storemod.keygen(self.c.store.pq())[1])
+            self.c.note_kind(name, "computer")
+            self.c.set_person(name, whose)
+        o = offboard.Offboarding(self.c)
+        o.begin("carla", ["ssh", "seed"], "annas-pc")
+        self.assertEqual(len(o.tick()), 1)
+        states = self.states(self.c)
+        self.assertEqual((states["account"], states["controller:carlas-pc"], states["ssh"], states["seed"]), ("ok", "ok", "running", "waiting"))
+
+    @staticmethod
+    def states(c):
+        from kiwiserver import offboard
+        return {s["key"]: s["state"] for s in offboard.Offboarding(c).under_way("carla")["steps"]}
+
+    def test_the_spare_that_took_over_goes_on_with_it(self):
+        self.begun()
+        self.sent()
+        self.close_old()
+        self.assertEqual(self.take().error, "")
+        c = self.control("quince")
+        c._adopt_open()
+        c.charge.ask = lambda urls, at, ca, timeout=8: dict(charge.read(self.old), unsent=[])
+        c.charge.tick(None)                                 # (papaya handed over and says that it is the spare)
+        self.assertEqual(c.charge.holds(), "")
+        asked, jobs = self.accounts_of(c)
+        self.assertEqual(self.states(c)["ssh"], "running")
+        self.assertIn("carla", c.barred()[1])               # refused here too, from the first moment
+        self.round(c, real=("offboarding", "start"))
+        self.assertEqual([(j["action"], j["user"]) for j in jobs.values()], [("rotate", "annas-pc")])      # its job ended with papaya: once more
+        self.assertEqual((self.states(c)["ssh"], self.states(c)["seed"], asked), ("running", "waiting", []))
+
+    def test_the_spare_waits_until_it_is_the_one(self):
+        """papaya did not answer: it may still run, so quince does nothing by itself yet; a person's click there counts."""
+        self.begun()
+        self.sent()
+        self.close_old()
+        write(self.at("papaya", "off"), "")
+        self.assertEqual(self.take().error, "")
+        c = self.control("quince")
+        c._adopt_open()
+        asked, jobs = self.accounts_of(c)
+        self.assertNotEqual(c.charge.holds(), "")
+        before = self.states(c)
+        self.round(c, real=("offboarding", "start"))
+        c.offboarding().cut()
+        self.assertEqual((c.offboarding().tick(), self.states(c), jobs, asked), ([], before, {}, []))
+        c.offboarding().mark("carla", "seed", "skip", "admin")
+        c.offboarding().soon(60)
+        self.assertEqual([j["action"] for j in jobs.values()], ["rotate"])
+
+    def test_the_one_before_does_not(self):
+        """quince took over while papaya was off. papaya, back on, does nothing: not while it asks, not once it knows."""
+        self.begun()
+        self.sent()
+        self.c.offboarding()._step("carla", "ssh", state="waiting")     # (its next look would start it anew)
+        states, had = self.states(self.c), dict(self.jobs)
+        del self.asked[:]
+        charge.note_holder(self.old, "quince", ["https://control-spare.kiwi"], ["10.8.0.40"])
+        self.assertIn("does not answer", self.c.charge.holds())
+        self.round(self.c, real=("offboarding", "start"))
+        self.assertEqual((self.c.offboarding().tick(), self.states(self.c), self.jobs, self.asked), ([], states, had, []))
+        self.c.charge.over = (1, "quince")                  # it was told: nobody's click counts here any more
+        self.round(self.c, real=("offboarding", "start"))
+        o = self.c.offboarding()
+        o.soon(60)
+        o.cut(asked=True)
+        for call in (lambda: o.mark("carla", "seed", "skip", "admin"), lambda: o.begin("anna", [], "admin")):
+            with self.assertRaisesRegex(util.KiwiError, "quince is the control node now"):
+                call()
+        self.assertEqual((o.tick(), self.states(self.c), self.jobs, self.asked), ([], states, had, []))
+        self.assertEqual([r["name"] for r in o.under_way()], ["carla"])
 
 
 class TestCutOff(Two):

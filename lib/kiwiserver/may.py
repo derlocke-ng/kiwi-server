@@ -79,7 +79,8 @@ JOBS = {
     # what changes the network's data, or brings data back over what is there (a restore of the accounts app to a day
     # when one was an admin would make one again)
     "setup": "settings", "build": "settings", "remove": "settings", "restore": "settings", "start-new": "settings",
-    "backup-to": "settings", "prune": "settings", "mtu-write": "settings", "vps-revert": "settings",
+    "start-anyway": "settings", "backup-to": "settings", "prune": "settings", "mtu-write": "settings",
+    "vps-revert": "settings",
     "adopt": "settings", "adopt-debian": "settings", "router": "settings", "netboot": "settings", "ai-load": "settings",
     "move": "settings", "move-gone": "settings", "switch": "settings", "old-data": "settings",
     "desk-joined": "settings", "desk-build": "settings",
@@ -136,6 +137,7 @@ ROUTES.update(_routes(
     # which machine is the control node: its spare asks before anything acts there again (charge.py)
     "GET:/api/charge",
     # machines and desktops, signed with their own keys; a desktop's enrolment code
+    # (client/first-key: a desktop's first contact, signed with the one-time key its enrolment code brought)
     "POST:/api/report POST:/api/machines/report POST:/api/agent/first-key GET:/api/pieces/{kind} GET:/api/bundle/{kind}",
     "GET:/api/netboot/{mac} POST:/api/client/report POST:/api/desktops/report POST:/api/client-report",
     "GET:/api/client/join/{code} GET:/api/desktops/enrol/{code} GET:/api/client/code/{code_id} GET:/api/client/agent",
@@ -230,7 +232,10 @@ ROUTES.update(_routes(
     "DELETE:/api/controllers/{name} POST:/api/controllers/{name}/person POST:/api/control/password",
     # the spare control node chosen, and "this is the control node" said again after another one took over
     "POST:/controllers/spare POST:/api/spare POST:/controllers/act-again POST:/api/charge/again",
-    "POST:/api/invite GET:/api/invites DELETE:/api/invites/{invite_id} POST:/api/sshca",
+    "POST:/api/invite GET:/api/invites DELETE:/api/invites/{invite_id}",
+    # a person who managed the network leaves: their controllers end and the keys are rotated (offboard.py)
+    "GET:/accounts/offboard/{name} POST:/accounts/offboard/{name} POST:/accounts/offboard/{name}/{what}",
+    "GET:/api/accounts/offboard POST:/api/accounts/offboard/{name}",
     # the secret store
     "POST:/lock POST:/api/store/lock POST:/api/store/close GET:/api/store POST:/api/store/delete-old",
     "POST:/api/store/move GET:/api/store/move/{move_id} POST:/api/store/move/{move_id}/cancel POST:/api/store/rekey",

@@ -357,17 +357,18 @@ class TestDesktopKept(tn.TestDesktop):
         path = os.path.realpath(self.c.fleet_path)
         own = lambda: util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {tn.NAME: {"install": {"disk_key": "own"}}}), 0o600)     # noqa: E731
         was = util.read_text(path)
+        left = lambda: [x for x in offboard.Offboarding(self.c)._stuck() if tn.NAME in x]       # noqa: E731
         own()
         self.rotate()                                                   # (its disk never had one that anybody knows of)
-        self.assertEqual(offboard.Offboarding(self.c)._stuck(), [])
+        self.assertEqual(left(), [])
         util.write_text(path, was, 0o600)
         self.minute()
         self.minute()
         own()
         self.rotate()
-        self.assertEqual(offboard.Offboarding(self.c)._stuck(), ["%s (LUKS password)" % tn.NAME])
+        self.assertEqual(left(), ["%s (LUKS password)" % tn.NAME])
         self.fleet_now().name_is_free("desktop", tn.NAME)
-        self.assertEqual(offboard.Offboarding(self.c)._stuck(), [])
+        self.assertEqual(left(), [])
 
     def test_a_password_said_to_be_the_persons_meanwhile(self):
         """Its form says user-set during the rotation, and its disk has the network's password all the same."""

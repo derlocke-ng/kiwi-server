@@ -5,8 +5,8 @@ for the store's keys like everything else at rest). With it each file is told ap
 changed here, changed there, or on both sides. A file one side changed is taken from that
 side. A file both changed is merged when it is a list that only grows (the machines' host
 keys), or the fleet file, key by key, when the two sides changed different keys (one machine's
-setting on the page, another's in the app); it is named otherwise: then a person says which
-copy counts.
+setting on the page, another's in the app); so is the list of the store's keys (merge_ways). It is
+named otherwise: then a person says which copy counts.
 """
 import json
 import hashlib
@@ -138,13 +138,108 @@ def merge_yaml(b, h, t):
     return (("\n".join(head) + "\n") if head else "").encode() + text.encode()
 
 
+WAYS, SALT = "secrets.recipients", "control/salt"
+NEVER_OUT = ("control", "recovery")         # the network password's key and the recovery key: only their own commands replace them
+
+
+def _key_words(name):
+    return {"control": "the network password", "recovery": "the recovery key"}.get(name, "the controller key of %s" % name)
+
+
+def merge_ways(base, here, there, keep=None):
+    """The list of the store's keys, merged key by key, and the salt with the network password's key, which only the two
+    together make: ({path: content}, [what both sides gave another key, in words]). A key that was removed on either side stays
+    out, also when the copy of the last sync does not know it; one that joined again since is in."""
+    texts = [(x.get(WAYS) or b"").decode(errors="replace") for x in (base, here, there)]
+    b, h, t = [storemod.list_ways(x) for x in texts]
+    br, hr, tr = [storemod.list_removed(x) for x in texts]
+    summed = lambda ways: {storemod.key_sum(k) for _n, k in ways}       # noqa: E731
+    # the removals either side knows; over, once one says the key joined again. (A side that lists the key and lost the line
+    # both had: written by a release before, which keeps no such lines.)
+    removed = {}
+    for r in sorted(set(hr) | set(tr)):
+        removed[r] = hr.get(r, False) or tr.get(r, False) or \
+            r in br and any(r not in lines and r[0] in summed(ways) for lines, ways in ((hr, h), (tr, t)))
+    out_now = {k for (k, _tag), back in removed.items() if not back}
+
+    def text(ways, lost=()):
+        """The list; as the side has it which holds the same."""
+        lines = storemod.list_removals(list(ways) + list(lost), ways, removed)
+        for side, side_ways, its in ((here, h, hr), (there, t, tr)):
+            if sorted(ways) == sorted(side_ways) and lines == its:
+                return side[WAYS]
+        return storemod.Store._ways_text(ways, storemod.list_id(texts[1]), lines).encode()
+
+    def answer(ways, salt_of, lost=()):
+        salt = salt_of.get(SALT) or here.get(SALT) or there.get(SALT)
+        return dict({WAYS: text(ways, lost)}, **({} if salt is None else {SALT: salt}))
+
+    # a rekey on one side: age encrypts for one kind of key only, so the two lists cannot become one
+    kinds = [{storemod.is_pq(k) for _n, k in ways} for ways in (b, h, t)]
+    if kinds[1] != kinds[2]:
+        moved, other = ((here, h), (there, t)) if kinds[1] != kinds[0] else ((there, t), (here, h))
+        changed = [n for n, k in other[1] if (n, k) not in b and storemod.key_sum(k) not in out_now] + \
+            [n for n, k in b if k not in {x for _n, x in other[1]} and n in {x for x, _k in moved[1]}]
+        if not changed or keep:
+            side = moved if not changed else (here, h) if keep == "here" else (there, t)
+            return answer(side[1], side[0], h + t), []
+        return answer(h, here), ["the secret store's keys (hybrid on one side only, and the other side changed: %s)"
+                                 % ", ".join(sorted({_key_words(n) for n in changed}))]
+
+    names = [{k: n for n, k in ways} for ways in (b, h, t)]
+
+    def stays(k):
+        s = storemod.key_sum(k)
+        if s in out_now:
+            return False
+        if k in names[1] and k in names[2]:
+            return True
+        # on one side only: it joined there; or it was removed (by a release before, without a line) on the other. Known to
+        # both at the last sync, it joined again when the other still has the removal that is over here
+        lacks = tr if k in names[1] else hr
+        return k not in names[0] or any(r[0] == s and lacks.get(r) is False for r in removed)
+    ways = []
+    for k in list(names[1]) + [k for k in names[2] if k not in names[1]]:
+        if stays(k):
+            bn, hn, tn = [x.get(k) for x in names]
+            ways.append((tn if hn in (None, bn) and tn else hn, k))
+    both, lost = [], []
+    of = lambda ways, name: [k for n, k in ways if n == name]           # noqa: E731
+    for name in NEVER_OUT:
+        if not of(ways, name):
+            hk, tk, bk = of(h, name), of(t, name), of(b, name)
+            ways += [(name, k) for k in (tk if not hk or hk == bk and tk else hk)]
+    for name in sorted({n for n, _k in ways} - {"unnamed"}):
+        if len(of(h, name)) != 1 or len(of(t, name)) != 1 or len(of(ways, name)) != 2:
+            continue                        # (a name one side has twice names no one key: all of them stay)
+        if not keep:
+            both.append(_key_words(name))
+        drop = of(t, name)[0] if keep != "there" else of(h, name)[0]
+        ways.remove((name, drop))
+        lost.append((name, drop))
+    control = of(ways, "control")
+    return answer(ways, there if control and control == of(t, "control") != of(h, "control") or
+                  of(h, "control") == of(t, "control") and here.get(SALT) == base.get(SALT) else here, lost), both
+
+
+def ways_summary(here, there):
+    """Who can open the store on one side only, in words: names, never a key."""
+    h, t = [storemod.list_ways((x or b"").decode(errors="replace")) for x in (here, there)]
+    lines = ["- %s (only on the other side)" % n for n, k in t if k not in {x for _n, x in h}] + \
+        ["+ %s (only on this controller)" % n for n, k in h if k not in {x for _n, x in t}]
+    return lines or ["  The same controllers and keys."]
+
+
 def merge(base, here, there, keep=None):
     """({path: content} to hold from now on, paths taken from there, paths both changed).
     The three arguments are {path: bytes}; a path that is missing is a file that is not there.
     `keep` ("here" or "there"): a file both changed is taken from that side, everything else is
     merged as always (a person's answer to "which counts?", for what both changed only)."""
     merged, theirs, both = {}, [], []
-    for path in sorted(set(base) | set(here) | set(there)):
+    if here.get(WAYS) and there.get(WAYS) and here[WAYS] != there[WAYS]:
+        merged, both = merge_ways(base, here, there, keep)
+        theirs = [p for p in sorted(merged) if merged[p] != here.get(p)]
+    for path in sorted((set(base) | set(here) | set(there)) - set(merged)):
         b, h, t = base.get(path), here.get(path), there.get(path)
         if h == t or t == b:
             pick = h
@@ -267,8 +362,9 @@ def differences(base, here, there):
         # does the next sync make one of the two by itself? Then there is nothing to decide about it
         if base is not None:
             b = base.get(path)
-            one = lambda x: {} if x is None else {path: x}          # noqa: E731
-            row["auto"] = not merge(one(b), one(h), one(t))[2]
+            of = (WAYS, SALT) if path in (WAYS, SALT) else (path,)        # (the two go together)
+            some = lambda tree: {p: tree[p] for p in of if tree.get(p) is not None}         # noqa: E731
+            row["auto"] = not merge(some(base), some(here), some(there))[2]
         else:
             row["auto"] = False
         if path in ("fleet.yaml", "federation.yaml"):
@@ -282,6 +378,8 @@ def differences(base, here, there):
                             ["+ %s (only on this controller)" % " ".join(x.split()[:2]) for x in sorted(new - old)])
         elif path in OPEN:
             row["lines"] = open_summary(h, t)
+        elif path == WAYS:
+            row["lines"] = ways_summary(h, t)
         else:
             row["lines"] = secret_summary(h, t)
         out.append(row)

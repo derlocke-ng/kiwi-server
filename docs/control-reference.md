@@ -1643,9 +1643,9 @@ home; the control node only carries its connection to the machine's own address.
 machine's page does it by hand. A machine whose Tang servers are all at home opens
 when one of the machines that run them is back.
 
-Under *Details*, a machine's page says who unlocked its disk at the last start: the machine whose Tang server
-answered, its TPM, the person who sent the LUKS password over SSH, or its console. The audit log has a line for
-each start, with the address and the SSH key of a login. A login with a key that the network does not have on
+Under *Details*, a machine's page says who unlocked its disk at the last start, and when: the machine whose Tang server
+answered, its TPM, the person who sent the LUKS password over SSH, or its console. The notification that a machine is
+reachable again says the same. The audit log has a line for each start, with the address and the SSH key of a login. A login with a key that the network does not have on
 record is marked as such. Debian's and Armbian's boot system keeps its logins, and that Clevis opened the disk, in
 memory until the system has started, from the machine's next apply on; CoreOS and uCore have both in their journal.
 

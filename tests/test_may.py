@@ -851,8 +851,11 @@ class WhoHasWhichRoleTest(WebBase):
         self.assertEqual(switch("lime", "lime", True, "anna")[0], 409)
         req = urllib.request.Request(self.url + "/controllers/admin-here", data=urllib.parse.urlencode({"name": "lime", "on": "off"}).encode(),
                                      headers=dict(token("lime", "anna"), Accept="application/json"))
-        with urllib.request.urlopen(req, timeout=20) as r:
-            self.assertIn("not on lime itself", r.read().decode())
+        with self.assertRaises(urllib.error.HTTPError) as r:
+            urllib.request.urlopen(req, timeout=20)
+        with r.exception as e:
+            self.assertEqual(e.code, 400)
+            self.assertIn("not on lime itself", e.read().decode())
         self.assertEqual(self.c.admin_here(), {"lime"})
         # what is refused: one that is not shared, one that is none, the node's own keys, no yes or no
         self.assertEqual(switch("pixel", "fig", True)[0], 400)

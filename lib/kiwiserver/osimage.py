@@ -7,9 +7,11 @@ with a known hole while every surface called it up to date (23 Dec 2026).
 So the machine asks itself, as it asks fwupd (firmware.py): once a day, in a unit of its own, Fedora's stream file, for the
 stream's newest release and when it came out. The stream is told by the running release's own number (X.Y.Z.N: Z is 3 for
 stable, 2 for testing, 1 for next). What it found is kept in /run: "VERSION WHEN", or nothing while its image is the newest.
-Only that file is fetched; the image itself comes from the control node (its next install media)."""
+Only that file is fetched; the image itself comes in its maintenance window or with Update network (renew.py)."""
 import datetime
+import json
 import re
+import urllib.request
 
 from . import util
 
@@ -83,3 +85,25 @@ def of(raw, now):
 def line(image):
     """The image and its age, as a machine's page, the app and `status` say it."""
     return "%s, %s old" % (image["version"], util.count(image["days"], "day"))
+
+
+def number(version):
+    """A release as numbers, to compare: 45.20261201.3.0 -> (45, 20261201, 3, 0); () for anything else."""
+    return tuple(int(x) for x in str(version).split(".")) if made(version) else ()
+
+
+def newer(version, than):
+    """Is `version` a newer release than the other one? False when one of them is no release."""
+    return bool(number(version) and number(than)) and number(version) > number(than)
+
+
+def latest(stream, timeout=20):
+    """The stream's newest release for a PC or a rented server, asked now: Update network by hand takes a release of this
+    morning, which the machine's own daily look has not seen yet. "" when nobody answers."""
+    try:
+        with urllib.request.urlopen(STREAMS % stream, timeout=timeout) as r:
+            said = json.loads(r.read(4 << 20))
+        version = said["architectures"]["x86_64"]["artifacts"]["metal"]["release"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    return version if made(version) else ""

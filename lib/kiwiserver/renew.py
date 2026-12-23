@@ -32,7 +32,7 @@ FAILED = "os_image_failed"      # ...{machine: {version, before, at, why}}: the 
 BACK = 900                      # seconds a master gets to answer after its start (as careful.BACK)
 AWAY = 600                      # seconds the provider may not answer before this gives up for now
 TRIES = 3                       # how often its role is sent, and how often a start is asked for, before it goes back
-HOLD = 7 * 86400                # an image that did not work is not tried again unasked for so long; a newer one is
+HOLD = 8 * 86400                # an image that did not work is not tried again unasked for so long (a window comes every week)
 CLEAN_AGAIN = 1800              # seconds between two tries to delete an image at the provider
 STOCK_ROOM = 1300 << 20         # Fedora's live ISO (1.0 GB in December 2026)
 SPARE = 1 << 30                 # ...and what stays free on the disk
@@ -174,6 +174,7 @@ class Renewal:
         self._say = say
         self.outcome = ""           # "done", "back" once it is over
         self.why = ""
+        self.started = False        # ...did it start from the new image at all
 
     def say(self, text):
         self._say("%s: %s" % (self.host.name, text))
@@ -202,7 +203,7 @@ class Renewal:
         self.note(phase="upload", server=server, new=key, old=old or "", version=version, had=had, drop=[], tries=0, since=int(self.clock()))
         try:
             self.say("uploading its new OS image %s (%d MB); it runs meanwhile" % (version, thin.size(media) >> 20))
-            self.client.upload_iso(key, media)
+            self.client.upload_iso(key, media, say=self.say)
             self.keep()
         except (KiwiError, OSError, KeyboardInterrupt):
             if self.rec().get("new") == key:
@@ -294,21 +295,23 @@ class Renewal:
         return True
 
     def _over(self, rec, back):
-        name = self.host.name
+        name, self.started = self.host.name, bool(rec.get("started"))
 
         def do(state):
             marks = state.setdefault(FAILED, {})
-            if back:
+            if back and not self.started:       # (its provider did not take it: that is no fault of the image)
+                pass
+            elif back:
                 marks[name] = {"version": rec["version"], "before": rec.get("had") or "", "at": int(self.clock()),
                                "why": str(rec.get("why") or "")[:160]}
             else:
                 marks.pop(name, None)
             if not marks:
-                state.pop(FAILED)
+                state.pop(FAILED, None)
         self.change(do)
         self.outcome, self.why = ("back", str(rec.get("why") or "")) if back else ("done", "")
         # the other one's name on record before it is deleted: a run that ends between the two leaves it to the next
-        drop = [rec["new"] if back else rec.get("old")]
+        drop = list(rec.get("drop") or []) + [rec["new"] if back else rec.get("old")]
         self.note(phase="clean", drop=[k for k in drop if k])
         self.clean([], force=True)
         return True
@@ -317,7 +320,8 @@ class Renewal:
         if not rec.get("old"):
             raise Stuck("%s does not work on its new OS image (%s), and there is no earlier one at its provider: its console there "
                         "says more" % (self.host.name, why))
-        self.say("the new OS image %s does not work there (%s): back to the one before" % (rec["version"], why))
+        self.say("the new OS image %s %s there (%s): back to the one before"
+                 % (rec["version"], "does not work" if rec.get("started") else "could not be started", why))
         self.note(phase="back", why=why, tries=0, since=int(self.clock()))
         return False
 
@@ -341,13 +345,25 @@ class Renewal:
                 self.note(tries=tries + 1)
                 if phase == "switch" and tries + 1 >= TRIES and rec.get("old"):
                     return self._go_back(rec, str(e).splitlines()[-1][:160])
+                if phase == "back" and tries + 1 >= TRIES and self.client.state(rec["server"]) == "SHUTOFF":
+                    # the one before cannot be attached any more (deleted at the provider, a fault there): on again from
+                    # the new one, and it stays on it, well or not. Better than a master that is switched off
+                    self.say("the OS image before cannot be started (%s): on from the new one again" % str(e).splitlines()[-1][:120])
+                    self.note(phase="switch", stay=True, tries=0)
+                    return False
                 raise
-            self.note(phase="boot" if phase == "switch" else "return", tries=0, offs=0, since=int(self.clock()))
+            self.note(phase="boot" if phase == "switch" else "return", tries=0, offs=0, since=int(self.clock()),
+                      **({"started": True} if phase == "switch" else {}))
             return False
         version, state = self.look()
         if phase == "return":
             if state != "unreachable" and version != rec["version"]:
-                return self._over(rec, back=True)       # (its role is then what any start in RAM needs)
+                if state == "blank":            # (now, not with the control node's next look: there may be none)
+                    try:
+                        self.role()
+                    except (KiwiError, OSError) as e:
+                        self.say("its role failed: %s" % (str(e).splitlines() or ["?"])[-1][:160])
+                return self._over(rec, back=True)
         elif version == rec["version"] and state == "busy":
             return False
         elif version == rec["version"] and state != "unreachable":
@@ -355,6 +371,9 @@ class Renewal:
             if not bad:
                 return self._over(rec, back=False)
             if tries + 1 >= TRIES:
+                if rec.get("stay"):
+                    raise Stuck("%s is not well on its new OS image (%s), and the one before cannot be started at its provider"
+                                % (self.host.name, bad))
                 return self._go_back(rec, bad)
             self.note(tries=tries + 1)
             return False

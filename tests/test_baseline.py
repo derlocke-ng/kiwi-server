@@ -61,8 +61,8 @@ class TestWhatIsOpen(unittest.TestCase):
         self.assertEqual(self.ports("m1"), [("tcp 22", "ssh"), ("tcp 53", "dns"), ("udp 53", "dns"), ("udp 123", "dns"),
                                             ("udp 67", "dhcp-relay"), ("tcp 80", "reverse-proxy"),
                                             ("tcp 443", "reverse-proxy"), ("tcp 2224", "sftp")])
-        # a cloud node: the proxy and Nextcloud Talk's TURN port
-        self.assertEqual(self.ports("sh3"), [("tcp 22", "ssh"), ("tcp 80", "reverse-proxy"), ("tcp 443", "reverse-proxy"),
+        # a cloud node: the direct connections to the machines at its site, the proxy and Nextcloud Talk's TURN port
+        self.assertEqual(self.ports("sh3"), [("tcp 22", "ssh"), ("udp 51830", "mesh"), ("tcp 80", "reverse-proxy"), ("tcp 443", "reverse-proxy"),
                                              ("tcp 3478", "cloud"), ("udp 3478", "cloud")])
         # a bare machine: SSH, at its own port
         self.assertEqual(self.ports("plain"), [("tcp 22", "ssh")])
@@ -102,7 +102,7 @@ class TestWhatIsOpen(unittest.TestCase):
             self.assertNotIn("the sysctl baseline of a", s)
             self.assertTrue(s.endswith('ks_main "$@"\nks_update_window\nks_os_updates\nks_baseline\n'))
             self.assertEqual(subprocess.run(["bash", "-n"], input=s, capture_output=True, text=True).returncode, 0)
-        self.assertIn("KS_BASELINE_OPEN='tcp:80 tcp:443'", self.out["min"][0])
+        self.assertIn("KS_BASELINE_OPEN='udp:51830 tcp:80 tcp:443'", self.out["min"][0])
         ram = types.SimpleNamespace(target="coreos-ram", cfg={})
         self.assertTrue(baseline.firewall_on(ram))          # a master in RAM stands at a hosting provider
         self.assertEqual(baseline.sysctl_text(ram), "")

@@ -183,9 +183,9 @@ node is the backup server); `backup` on a machine (a backup client) sends it
 there with restic, encrypted, every night and on `sudo kiwi-stack backup`:
 
 ```yaml
-    lychee: { node: { modules: [vpn-client, reverse-proxy, backup-server],
+    lychee: { node: { modules: [mesh, reverse-proxy, backup-server],
                       backup-server: { clients: [papaya.home], data_dir: /mnt/backups } } }
-    papaya: { node: { modules: [vpn-client, cloud, backup],
+    papaya: { node: { modules: [mesh, cloud, backup],
                       backup: { servers: [https://backup.lychee.home] } } }
 ```
 
@@ -340,7 +340,7 @@ older one, turn it on in the machine's backup settings. On the control page and 
 Kiwi Server the setting is **Restore test**; where nobody set it, it is `off`:
 
 ```yaml
-    papaya: { node: { modules: [vpn-client, cloud, backup],
+    papaya: { node: { modules: [mesh, cloud, backup],
                       backup: { servers: [https://backup.lychee.home], restore_test: weekly } } }
 ```
 

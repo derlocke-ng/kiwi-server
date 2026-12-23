@@ -57,7 +57,7 @@ def kind(role, standby_of=""):
 
 
 # the parts nearly every machine has: they say least about what a machine is for
-EVERYWHERE = ("vpn-client", "reverse-proxy", "backup")
+EVERYWHERE = ("mesh", "vpn-client", "reverse-proxy", "backup")
 
 
 # A part in the Machines table's Parts column is its module's name: what runs, what `part:` filters
@@ -405,6 +405,25 @@ def parts_first(modules):
     list: in the order they are set up, every row began with "VPN connection, Web address"."""
     modules = list(modules or [])
     return [m for m in modules if m not in EVERYWHERE] + [m for m in modules if m in EVERYWHERE]
+
+
+def vpn_client_note(apps):
+    """The ⓘ at the VPN address of a machine that stays on the VPN client for some of its apps (kiwi-modules' vpn_client_for)."""
+    return "On the VPN client for %s: no direct connections to other machines, one master at a time." % ", ".join(apps) if apps else ""
+
+
+VPN_OPEN_INFO = "What the VPN reaches on this machine: the ports of its apps. More with the setting vpn_ports."
+
+
+def vpn_open_line(ways):
+    """The ports of a machine that answer on the VPN (kiwi-modules' vpn_open), app by app: "ssh 22/tcp · reverse-proxy 80, 443/tcp"."""
+    by = {}
+    for w in ways or []:
+        rows = by.setdefault(w["app"], [])
+        say = "%s/%s%s" % (", ".join(str(p).replace(":", "-") for p in w["ports"]), w["proto"], " from %s" % w["source"] if w.get("source") else "")
+        if say not in rows:
+            rows.append(say)
+    return " · ".join("%s %s" % (app, ", ".join(rows)) for app, rows in by.items())
 
 
 def is_master(m):

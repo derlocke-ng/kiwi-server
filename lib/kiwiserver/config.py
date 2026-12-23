@@ -760,12 +760,31 @@ class Host:
         return ["%s: %s" % (self.name, e) for e in errs]
 
 
-def control_on_one_words(on, others, name=""):
+def vpn_conf(host):
+    """Where a machine's WireGuard config lies, as its file says it (the mesh app's or the VPN client's), else where its
+    master puts it: secrets/<hostname>.conf."""
+    raw = getattr(host, "role_settings_raw", None) or {}
+    for app, key in (("mesh", "config_a"), ("vpn-client", "wireguard_config")):
+        block = raw.get(app)
+        if isinstance(block, dict) and block.get(key):
+            return str(block[key])
+    return "secrets/%s.conf" % host.hostname
+
+
+def needs_mesh(host):
+    """Why the mesh app does not help a machine that is on one master's VPN only, and what does: an app that keeps it on the
+    VPN client (kiwi-modules' vpn_client_for). "" where the mesh app does help."""
+    apps = getattr(host, "vpn_client_for", None) or []
+    return "%s runs in the VPN client's network, which reaches one master: move it to another machine" % " and ".join(apps) if apps else ""
+
+
+def control_on_one_words(on, others, name="", host=None):
     """(what, what to do) for a control node with a place on one master only (Fleet.control_on_one): the machine's
     warning says it without its name, the recovery report with it."""
     who = "%s, the control node," % name if name else "the control node"
     return ("%s is on the VPN of %s only: when %s is unreachable, desktops, devices and people's browsers lose the control page"
             % (who, on, on),
+            needs_mesh(host) or
             "give %s the `mesh` app instead of `vpn-client`, so it is on the VPN of %s too" % (name or "it", " and ".join(others)))
 
 

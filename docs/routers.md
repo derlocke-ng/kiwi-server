@@ -11,7 +11,7 @@ without WireGuard on each of its computers and phones, in one of two ways:
   through the master's exit.
 - **A static route to a gateway node.** The router has no tunnel; it sends the
   VPN subnet to a node on the LAN that runs the `gateway` app, which
-  forwards it through its VPN client.
+  forwards it through the VPN.
 
 Either way, one DNS rule replaces the manual per-machine
 overrides: the network's domain (`*.home`) is forwarded to the master's

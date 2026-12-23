@@ -1965,7 +1965,7 @@ def nbde(machines, said, error="", waiting=()):
                                      tip="Its Tang server runs for a while: reboot the machine now, and if it waits at boot "
                                          "it unlocks within seconds")]
             r["switch"] = {"on": bool(m.get("switch_on")), "do": "ring:%s:%s" % ("off" if m.get("switch_on") else "on", m["switch"]),
-                           "tip": "Network unlock: its Tang server %s on %s runs or is stopped" % (m["switch"], m.get("switch_server"))}
+                           "tip": "Network unlock: its Tang server %s runs or is stopped" % m["switch"]}
         elif m.get("rings") and not m.get("auto", True) and any(x.get("on") is False for x in m["rings"]) and "automated" not in m["way"]:
             pass                    # (it waits because its Tang server is off: the switch is there, above)
         elif m.get("rings"):        # its Tang servers unlock others too: its own Clevis binding goes or comes back

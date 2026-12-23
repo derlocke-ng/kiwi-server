@@ -84,7 +84,7 @@ By hand, the same steps:
 hosts:
   papaya:
     node:
-      modules: [vpn-client, reverse-proxy, control]
+      modules: [mesh, reverse-proxy, control]
 ```
 
 ```bash
@@ -1706,7 +1706,7 @@ node restarts, the page waits until an admin opens the secret store.
 
 - Never put the control node on a rented master: while its secret store is open, the
   machine holds every secret of the network in its memory.
-- Nodes accept SSH on their VPN address (`vpn-client: { mesh_ssh: false }`
+- Nodes accept SSH on their VPN address (`mesh: { mesh_ssh: false }`
   turns it off), with SSH keys only: that is how the control node reaches them from
   anywhere.
 - `control: { allow_from: 192.168.0.0/16 }` opens the page to one more

@@ -240,8 +240,8 @@ rule before theirs.
   Now it goes through a master. A device without the VPN reaches a machine through its site's gateway,
   which reaches a neighbour directly.
 - **A machine on the VPN client (gluetun) instead of the mesh app** has no direct connections. At one
-  site it goes through the master, also with a fixed address. The mesh app is the way; with one master
-  a new node still gets the VPN client.
+  site it goes through the master, also with a fixed address. The presets have the mesh app; the client
+  is there for the apps that need it (see Not built).
 - **More peers and packets.** Ten machines at one site are nine more peers on each, and each machine
   sends one full-size packet a second to every neighbour and a small one to every master.
 - **A machine that reaches only one of two masters** is answered there. A connection another machine
@@ -256,14 +256,10 @@ rule before theirs.
 
 ## Not built
 
-- The mesh app for every node of a network with one master. A preset with `mesh` in place of `vpn-client`
-  is not enough. What the VPN client does today and the mesh app does not:
-  - it moves to a standby master when the master is gone (`standby_endpoints`);
-  - it follows a master that is named, when the name gets another address (`kiwi-stack endpoint`);
-  - it waits for the clock at boot, before the first handshake;
-  - Tor (`onion`), `xmpp`, `downloader` and `btcpay` run in its network. Beside the mesh app it has the same
-    WireGuard key, and the master's peer moves back and forth between the two: these apps need a VPN client
-    with a key of its own, or their machine stays on the VPN client.
+- The mesh app for the five apps that run in the VPN client's network (`onion`, `tor`, `xmpp`, `downloader`,
+  `btcpay`) or leave through it (`through_vpn`). Beside the mesh app that client has the same WireGuard key, and the
+  master's peer moves back and forth between the two. Their machine stays on the VPN client, and its page says so. Every
+  other node has the mesh app from its preset, also in a network with one master.
 - Kiwi's own move of the VPN subnet between the masters (kiwi-app), and a kill switch file in which
   two masters share a range (kiwi-killswitch).
 - A machine that reaches one master only, told to the others.

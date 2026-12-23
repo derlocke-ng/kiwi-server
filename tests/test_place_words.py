@@ -203,7 +203,7 @@ class NetworksTest(unittest.TestCase):
             self.read(net, 20, ("papaya",))
             machines = next(p for p in net.json("/unlock")["place"]["parts"] if p.get("title") == "Each machine")
             self.assertEqual([(r["title"], r["sub"], bool(r.get("switch"))) for r in machines["rows"]],
-                             [("papaya", "Not installed yet", False), ("sorbet", "Manual: no machine runs its Tang server", True)])
+                             [("papaya", "Not installed yet", False), ("sorbet", "Manual until papaya is installed", True)])
 
     def test_a_machine_whose_install_media_wait(self):
         with networks.media_made() as net:

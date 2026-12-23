@@ -334,7 +334,7 @@ class TestRoles(Base):
         self.assertEqual(sorted(self.roles), ["bare", "master", "node", "node-cloud", "node-gw"])
         node = self.roles["node"]
         self.assertEqual(sorted(node.presets), ["cloud", "cloud-gateway", "gateway", "minimal"])
-        self.assertEqual(node.default_modules({"preset": "cloud"}), ["vpn-client", "reverse-proxy", "cloud", "vault", "portainer"])
+        self.assertEqual(node.default_modules({"preset": "cloud"}), ["mesh", "reverse-proxy", "cloud", "vault", "portainer"])
         self.assertEqual(node.default_modules({}), node.presets["gateway"]["modules"])   # the first preset
         self.assertEqual(node.defaults_for("dns", {"preset": "gateway"}), {"expose_web_ui": True})
         self.assertEqual(node.defaults_for("dns", {"preset": "cloud"}), {})
@@ -343,7 +343,7 @@ class TestRoles(Base):
         nc = self.roles["node-cloud"]
         self.assertTrue(nc.stack)
         self.assertIn("vpn_ip", [s.key for s in nc.settings])
-        self.assertEqual(self.ms.resolve(nc.modules), ["vpn-client", "reverse-proxy", "cloud", "vault", "portainer"])
+        self.assertEqual(self.ms.resolve(nc.modules), ["mesh", "reverse-proxy", "cloud", "vault", "portainer"])
         self.assertTrue(json.dumps(nc.as_dict(self.ms)))
 
     def test_script_has_settings_files_and_runs_main(self):
@@ -797,7 +797,7 @@ class TestStarter(Base):
                          ("198.18.0.0/24", "198.18.1.0/24"))
         self.assertEqual(mango["target"], "coreos")                           # the starter's system, as it is
         self.assertNotIn("disk", mango)
-        self.assertEqual(mango["node"]["modules"], ["vpn-client", "reverse-proxy", "cloud", "vault", "portainer", "accounts", "control", "tang"])
+        self.assertEqual(mango["node"]["modules"], ["mesh", "reverse-proxy", "cloud", "vault", "portainer", "accounts", "control", "tang"])
         # encrypted, as every machine: the first one serves the ring at home, the others open with it
         self.assertEqual(mango["node"]["tang"], {"rings": {"home": "7500"}})
         # Kiwi and Kiwi Server reach the control node from home by their token while the VPN is away (backlog 116)
@@ -4555,7 +4555,7 @@ class TestSetup(Base):
         rc, _o, err = self.run_cli("add", path, "standby", "gate-b", "--address", "203.0.113.8")
         self.assertIn(rc, (0, None), err)
         hosts = yaml.safe_load(util.read_text(path))["hosts"]
-        self.assertEqual(hosts["plum"]["node"]["modules"], ["vpn-client", "git", "backup"])     # its VPN connection with them
+        self.assertEqual(hosts["plum"]["node"]["modules"], ["mesh", "git", "backup"])     # its VPN connection with them
         self.assertEqual(hosts["lab"]["network"]["address"], "10.79.0.20/24")
         self.assertEqual((hosts["fig"]["target"], hosts["fig"]["armbian"]["board"]), ("armbian", "odroidm1"))
         self.assertNotIn("disk", hosts["fig"])                                    # an image on its card, nothing erased
@@ -4946,8 +4946,8 @@ class TestSetup(Base):
                          ({"encrypt": True}, {"ssh": True, "rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}}))
         for n in ("mango", "quince"):
             self.assertIs(hosts[n]["node"]["vpn"], True)
-            self.assertEqual(hosts[n]["node"]["vpn-client"], {"wireguard_config": "secrets/%s.home.conf" % n})
-        self.assertEqual(hosts["mango"]["node"]["modules"][:2], ["vpn-client", "dns"])
+            self.assertNotIn("vpn-client", hosts[n]["node"])           # the mesh app; its config at the usual place
+        self.assertEqual(hosts["mango"]["node"]["modules"][:2], ["mesh", "dns"])
         # quince's provider is not thrown away: the new master leaves through it, for everyone
         self.assertEqual(hosts["trifle"]["master"]["vpn-client"]["vpn_provider"], "mullvad")
         self.assertEqual(hosts["trifle"]["master"]["modules"][0], "vpn-client")
@@ -6137,7 +6137,7 @@ class TestSetup(Base):
         hosts = yaml.safe_load(text)["hosts"]
         node, master = hosts[setupmod.NODES[1]], hosts[setupmod.MASTERS[1]]
         self.assertEqual((node["role"], node["node"]["preset"]), ("node", "minimal"))
-        self.assertEqual(node["node"]["vpn-client"]["wireguard_config"], "secrets/%s.home.conf" % setupmod.NODES[1])
+        self.assertNotIn("vpn-client", node["node"])                     # the preset's mesh app, no choice written for it
         self.assertEqual((master["role"], master["target"]), ("master", "debian"))
         self.assertEqual(hosts["lab-pi"]["node"]["preset"], "gateway")
         self.assertEqual(setupmod.free_name("node", set(setupmod.NODES)), setupmod.NODES[0] + "2")
@@ -9603,7 +9603,7 @@ class TestForm(Base):
         self.assertEqual(self.field(found, "locale")["inherited"], "en_US.UTF-8")            # the built-in value
         self.assertEqual([o["value"] for o in self.field(found, "node.preset")["options"]], ["gateway", "cloud", "cloud-gateway", "minimal"])
         parts = self.field(found, "node.modules")
-        self.assertEqual([o["value"] for o in parts["options"] if o["on"]], ["cloud", "portainer", "reverse-proxy", "vault", "vpn-client"])
+        self.assertEqual([o["value"] for o in parts["options"] if o["on"]], ["cloud", "mesh", "portainer", "reverse-proxy", "vault"])
         self.assertNotIn("vpn-server", [o["value"] for o in parts["options"]])              # a master's part
         self.assertEqual(self.field(found, "role")["options"][0], {"value": "bare", "label": "bare"})
         # a module's default is the preset's where the preset has one
@@ -9673,7 +9673,7 @@ class TestForm(Base):
         # parts: one more is the preset's list and it; the preset's list again is no list of its own
         on = shown["node.modules"]
         got, _ = formmod.changes(found, {"node.modules": on + ["immich"]})
-        self.assertEqual(got, {("node", "modules"): ["vpn-client", "reverse-proxy", "cloud", "vault", "portainer", "immich"]})
+        self.assertEqual(got, {("node", "modules"): ["mesh", "reverse-proxy", "cloud", "vault", "portainer", "immich"]})
         doc = formmod.Doc(data)
         doc.apply("papaya", got)
         more = self.groups(doc, "papaya")
@@ -12259,7 +12259,9 @@ class TestManage(Base):
         self.assertEqual(rc, 0, err)
         self.assertIn(said, {h["name"]: h for h in json.loads(out)["hosts"]}["sh3"]["warnings"])
         self.assertEqual(warned(self.two_masters_gateway(["mesh", "gateway"])), [])
-        self.assertEqual(warned(self.two_masters_gateway(["vpn-client", "mesh", "gateway"])), [])
+        self.assertEqual(warned(self.two_masters_gateway(["mesh", "gateway"])), [])
+        # both named: one WireGuard key has one end, so it is the VPN client's machine
+        self.assertEqual(warned(self.two_masters_gateway(["vpn-client", "mesh", "gateway"])), ["sh3: " + said])
         g = self.two_masters_gateway(["vpn-client", "gateway"])
         h = g.hosts["sh3"]
         h.modules = ["vpn-client", "gateway"]
@@ -13026,14 +13028,14 @@ class TestManage(Base):
                         "hosts": {"n": {"role": "node", "node": {"preset": "minimal", "vpn_ip": "10.8.0.9"}}}})
         rc, out, err = self.run_cli("validate", f.path)
         self.assertEqual(rc, cli.EXIT_INVALID)
-        self.assertIn("needs wireguard_config", err)
+        self.assertIn("needs its WireGuard config", err)
         write(os.path.join(self.tmp, "secrets", "n.kiwi.conf"), "[Interface]\nPrivateKey = k\nAddress = 10.8.0.9/24\n")
         rc, out, err = self.run_cli("validate", f.path)
         self.assertEqual(rc, 0, err)
         host = f.hosts["n"]
         rolesmod.resolve_settings(self.roles["node"], host, self.ms)
-        self.assertEqual(host.module_settings["vpn-client"]["wireguard_config"], "n.kiwi.conf")   # a file setting keeps its basename
-        self.assertIn(b"Address = 10.8.0.9/24", host.module_files["vpn-client/wireguard_config"])
+        self.assertEqual(host.module_settings["mesh"]["config_a"], "n.kiwi.conf")   # a file setting keeps its basename
+        self.assertIn(b"Address = 10.8.0.9/24", host.module_files["mesh/config_a"])
         # the master's exit: a commercial provider needs its key and address
         g = self.fleet({"defaults": self.base_defaults(),
                         "hosts": {"gate": {"role": "master", "master": self.master(**{"vpn-client": {
@@ -20176,7 +20178,7 @@ class TestWeb(WebBase):
                 self.assertIn("added in this copy, not on the control node", err)
                 self.assertIn(argv[1], yaml.safe_load(util.read_text(path))["hosts"])
             self.assertEqual(len(sent), 1)
-            self.assertEqual(yaml.safe_load(util.read_text(path))["hosts"]["kiwi"]["node"]["modules"], ["vpn-client"])
+            self.assertEqual(yaml.safe_load(util.read_text(path))["hosts"]["kiwi"]["node"]["modules"], ["mesh"])
             alone = self.copy_with_a_control_node({"defaults": self.base_defaults(), "hosts": {"a": {"role": "node", "network": router}}},
                                                 where="copy2").path
             rc, out, err = self.run_cli("add", alone, "master", "--address", "203.0.113.7")
@@ -23216,7 +23218,7 @@ class TestFirstRunPage(StoreBase):
         hosts = yaml.safe_load(util.read_text(os.path.join(self.dir, "fleet.yaml")))["hosts"]
         self.assertEqual(hosts["trifle"]["master"]["vpn-server"]["wg_host"], "203.0.113.7")
         self.assertIs(hosts["mango"]["node"]["vpn"], True)
-        self.assertEqual(hosts["mango"]["node"]["modules"][0], "vpn-client")
+        self.assertEqual(hosts["mango"]["node"]["modules"][0], "mesh")
         self.assertEqual(self.c.audit_tail(1)[0]["what"], "master added")
         status, where, _c = self.ask("/machines/add-master", {"address": "203.0.113.8", "csrf": csrf}, cookie=cookie)
         self.assertIn("This network has a master already", self.ask(where, cookie=cookie)[1])
@@ -23733,7 +23735,7 @@ class TestFirstRunPage(StoreBase):
         node, page = self.node(), "/hosts/%s/settings" % self.node()
         body = self.ask(page, cookie=cookie)[1]
         on = [v for n, v in self.shown(body) if n == "f:node.modules"]
-        self.assertEqual(sorted(on), ["accounts", "cloud", "portainer", "reverse-proxy", "tang", "vault", "vpn-client"])    # the preset's, the ring, Accounts (187)
+        self.assertEqual(sorted(on), ["accounts", "cloud", "mesh", "portainer", "reverse-proxy", "tang", "vault"])    # the preset's, the ring, Accounts (187)
 
         self.assertRegex(body, r'name="f:node\.modules" value="immich" onchange="[^"]*">')    # offered, not ticked
         self.assertIn('data-module="immich" hidden', body)                                  # its settings wait, hidden
@@ -23743,7 +23745,7 @@ class TestFirstRunPage(StoreBase):
         self.assertNotIn("immich", self.data()["hosts"][node]["node"])      # not ticked: its settings are not written
         self.assertEqual(self.change(page, cookie, {"f:node.modules": on + ["immich"], "f:node.immich.library_dir": "/mnt/photos"})[:2],
                          (303, page + "?saved=1"))                            # ticked and set in one go
-        self.assertEqual(self.data()["hosts"][node]["node"]["modules"], ["vpn-client", "reverse-proxy", "cloud", "vault", "portainer", "accounts", "tang", "immich"])
+        self.assertEqual(self.data()["hosts"][node]["node"]["modules"], ["mesh", "reverse-proxy", "cloud", "vault", "portainer", "accounts", "tang", "immich"])
         body = self.ask(page, cookie=cookie)[1]
         self.assertRegex(body, r'name="f:node\.modules" value="immich" onchange="[^"]*" checked>')
         self.assertIn("<summary>Photos (Immich)</summary>", body)
@@ -23756,7 +23758,7 @@ class TestFirstRunPage(StoreBase):
         # the preset's parts again, and the ring at home it serves
         self.assertEqual(self.change(page, cookie, {"f:node.modules": on})[0], 303)
         self.assertEqual(sorted(self.data()["hosts"][node]["node"]["modules"]),
-                         ["accounts", "cloud", "portainer", "reverse-proxy", "tang", "vault", "vpn-client"])
+                         ["accounts", "cloud", "mesh", "portainer", "reverse-proxy", "tang", "vault"])
         self.at_rest()
 
     def test_a_value_that_cannot_be_is_refused_and_nothing_is_written(self):
@@ -26483,8 +26485,8 @@ class TestFirstRunPage(StoreBase):
         util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time(), "hosts": [
             {"host": node, "ok": True, "state": "ok", "notes": ["certificates good for 60 days"], "facts": {}, "problems": []}]}))
         body = self.ask("/hosts/%s" % node, cookie=cookie)[1]
-        self.assertRegex(body, r'<dt>Apps</dt><dd><span class="pcs"><span class="part" title="VPN client \(gluetun\)">vpn-client</span>')
-        self.assertNotIn("VPN client (gluetun) vpn-client", re.sub(r"<[^>]+>", "", body))
+        self.assertRegex(body, r'<dt>Apps</dt><dd><span class="pcs"><span class="part" title="WireGuard interfaces">mesh</span>')
+        self.assertNotIn("WireGuard interfaces mesh", re.sub(r"<[^>]+>", "", body))
 
     def test_a_problem_shows_what_to_do_as_buttons_and_links(self):
         cookie, _csrf = self.made()

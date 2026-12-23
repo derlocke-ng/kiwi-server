@@ -118,7 +118,7 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | exit | going out to the Internet through another master or a linked network | [Tailscale exit nodes](https://tailscale.com/kb/1103/exit-nodes) |
 | multihop | an exit through two hops | [Mullvad multihop](https://mullvad.net/en/help/multihop-wireguard) |
 | VPN server | the master's WireGuard server: plain WireGuard, or wg-easy where `wg_easy` is on | [wg-easy](https://github.com/wg-easy/wg-easy) |
-| VPN client | a node's tunnel to a VPN provider (gluetun) | [gluetun](https://github.com/qdm12/gluetun) |
+| VPN client | the container (gluetun) that is a master's tunnel to a VPN provider, or a node's to its master where an app needs it | [gluetun](https://github.com/qdm12/gluetun) |
 | VPN connection | a desktop's NetworkManager VPN profile | [NetworkManager](https://networkmanager.dev/docs/) |
 | linked network | another Kiwi network linked to this one | |
 | link file | the file two networks exchange to link | |

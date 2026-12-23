@@ -1187,9 +1187,10 @@ no admins on it. The next Apply profile brings it.</p></form>
 {% if m.facts.backup and m.facts.backup.age is not none %}<dt>Last backup</dt><dd>{{ age(m.facts.backup.age) }} ago</dd>{% endif %}
 {% if m.facts.reboot %}<dt>OS updates</dt><dd>installed, it reboots in its maintenance window</dd>{% endif %}
 {% if m.window %}<dt>Maintenance window{% if m.window_why %}{{ info(m.window_why) }}{% endif %}</dt><dd>{{ m.window }}</dd>{% endif %}
-{% if m.places %}<dt>VPN address{{ info("The same on every master in use. When one master is unreachable, the machine is reached through the other.") }}</dt>
+{% if m.places and not m.vpn_client_note %}<dt>VPN address{{ info("The same on every master in use. When one master is unreachable, the machine is reached through the other.") }}</dt>
 <dd>{% for a, on in places_by(m.places) %}{{ a or "none yet" }} <span class="muted">on {{ on|join(", ") }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>
-{% elif m.vpn_ip %}<dt>VPN address</dt><dd>{{ m.vpn_ip }}</dd>{% endif %}
+{% elif m.vpn_ip %}<dt>VPN address{% if m.vpn_client_note %}{{ info(m.vpn_client_note) }}{% endif %}</dt><dd>{{ m.vpn_ip }}</dd>{% endif %}
+{% if m.vpn_open %}<dt>Open on the VPN{{ info(VPN_OPEN_INFO) }}</dt><dd>{{ m.vpn_open }}</dd>{% endif %}
 {% if m.mesh %}<dt>Range for phones{{ info("For devices with the plain WireGuard app, which tell masters apart by range. This master translates it to the VPN subnet.") }}</dt><dd>{{ m.mesh }}</dd>{% endif %}
 <dt>Apps</dt><dd>{{ m.modules|parts }}</dd></dl>
 {% if m.notes %}<ul class="muted">{% for n in m.notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
@@ -2923,7 +2924,7 @@ def make_app(control: Control):
         (the owner, 7 Dec 2026: "a notice what it means, an info symbol")."""
         t = markupsafe.escape(text)
         return markupsafe.Markup('<span class="info" tabindex="0" role="note" aria-label="%s" data-tip="%s">i</span>' % (t, t))
-    env.globals.update(info=info, places_by=machtable.places_by)
+    env.globals.update(info=info, places_by=machtable.places_by, VPN_OPEN_INFO=machtable.VPN_OPEN_INFO)
     # the + in the corner: what to add, and where each entry leads (the flow that was there already)
     env.globals.update(controller_words=areasmod.controller_words)
     env.globals.update(main_menu=uimod.main_menu("page"), adw_look=lambda: os.environ.get("KIWI_UI") != "classic")
@@ -3468,6 +3469,8 @@ def make_app(control: Control):
                         "site": h.get("site") or "home", "reported": h.get("reported"), "modules": h.get("modules") or [],
                         "sites": h.get("sites") or [], "vpn_ip": h.get("vpn_ip") or "", "next": h.get("next") or "",
                         "places": (h.get("places") or []) if two else [],     # two masters: its address on each
+                        "vpn_client_note": machtable.vpn_client_note(h.get("vpn_client_for")),
+                        "vpn_open": machtable.vpn_open_line(h.get("vpn_open")),
                         "phase": h.get("phase") or "", "provider": h.get("provider") or "", "address": h.get("address") or "",
                         "here": bool(h.get("here")), "lost": bool(h.get("lost")), "moving": h["name"] in moving, "adopts": machtable.not_adopted(h) and h.get("phase") != "invalid",
                         "again": h["name"] in again and h.get("phase") in ("enroll", "build", "install"), "wol": bool(h.get("wol")),

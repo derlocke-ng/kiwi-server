@@ -126,7 +126,7 @@ DNS is one chain for the whole network:
   November 2026: about five seconds each, none while the exit restarted).
 - Names under the network's domain go to the master and never leave it.
 - Every machine carries the network's names in its hosts file plus a route into
-  the VPN through its VPN client.
+  the VPN.
 
 Every name of the network has one address: the machine's VPN address. Each
 master and each site's gateway answer it, at home, at another site and on the
@@ -273,6 +273,20 @@ next apply: the machine changes its own address, checks that the router is there
 that nobody else has the address, and takes back what it had when that fails. Where
 the address cannot be changed after the install (CoreOS, uCore, Debian), the apply
 says what the machine has and what the fleet file wants.
+
+## Mesh app and VPN client
+
+A node is on the VPN by its `mesh` app: the kernel's WireGuard, with a connection to
+each master in use and direct ones to the machines at its site. Every preset has it.
+
+The apps `onion`, `tor`, `xmpp`, `downloader` and `btcpay` run in the network of the
+`vpn-client` app (gluetun), and an app with `through_vpn` leaves through it. A machine
+with one of them runs `vpn-client` instead: one WireGuard key can have one end only. It
+has no direct connections to other machines and is on one master at a time. The machine's
+page says which app that is for, at *VPN address*.
+
+To keep a machine on `vpn-client`, name it in the machine's `modules:` instead of `mesh`.
+A `vpn-client` with a VPN provider's settings runs beside `mesh`: the exit of those apps.
 
 ## A machine at another site
 
@@ -528,7 +542,8 @@ next:
 2. Give every machine, desktop and device a place on its VPN, with the VPN address it has:
    `kiwi-server masters ~/kiwi/fleet.yaml crumble-b --places`. A machine gets a key of its
    own for the second master; a phone keeps its one key.
-3. Give the nodes the `mesh` app instead of `vpn-client`, and apply them.
+3. Apply the nodes. Their `mesh` app connects them to both masters. A node with `vpn-client`
+   reaches the first master only: see [Mesh app and VPN client](#mesh-app-and-vpn-client).
 4. Scan each phone's QR code again: its config names both masters.
 
 The control node does the same with `POST /api/masters` (`{name, in_use: true}`, then `{name, places: true}`). Going back from a second
@@ -677,7 +692,8 @@ own. A stranger's browser warns in both cases: it knows neither. This is for
 programs that insist on https.
 
 By default Tor never leaves through your connection at home. The Tor process of
-a node shares its VPN client's network namespace: what it sends goes to the master and
+a node shares its VPN client's network namespace (the machine runs `vpn-client` instead of
+`mesh` for it): what it sends goes to the master and
 leaves there, through the master's VPN exit or, when it has none, from the
 master's own public IP address. Your Internet provider at home sees the VPN to your master
 and nothing else. Without a master, a commercial VPN (Mullvad, Proton, …) can be

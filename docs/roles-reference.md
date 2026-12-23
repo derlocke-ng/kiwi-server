@@ -21,7 +21,7 @@ can run on the master if you want it there; none does by default.
 |---|---|---|
 | `bare` | the base system: admin user, SSH, updates | — |
 | `master` | the master: the VPN server (WireGuard), whose default route is the VPN client (gluetun to Mullvad or any VPN provider: multihop, two hops to the Internet), Pi-hole and Tor in the VPN server's network namespace, a subnet of isolated devices on the VPN; nginx for the admin services and for TLS passthrough of public names to the nodes. By default it keeps no data of yours | vpn-client, vpn-server, dns, tor |
-| `node` | a node: any set of apps behind the VPN client. `preset: gateway` makes a gateway node (Pi-hole with DHCP, policy routing through the VPN, nginx, Portainer; downloads and SFTP are the apps `downloader` and `sftp`, added where wanted); `preset: cloud` is Nextcloud and Vaultwarden behind nginx; `preset: minimal` is the VPN client and nginx to build on | per preset; `modules:` replaces the list |
+| `node` | a node: any set of apps on the VPN. `preset: gateway` makes a gateway node (Pi-hole with DHCP, policy routing through the VPN, nginx, Portainer; downloads and SFTP are the apps `downloader` and `sftp`, added where wanted); `preset: cloud` is Nextcloud and Vaultwarden behind nginx; `preset: minimal` is the `mesh` app (WireGuard) and nginx to build on | per preset; `modules:` replaces the list |
 | `node-gw`, `node-cloud` | the gateway and cloud presets as roles of their own, for fleet files that use them | as above |
 
 ## Modules
@@ -36,7 +36,7 @@ What spans machines comes from the network data:
 - every Pi-hole answers for every machine and app of the network, with its VPN address
 - every machine trusts the network's CA, and each reverse proxy gets its certificate from it (`kiwi-server ca fleet.yaml` shows it)
 - a machine's WireGuard config comes from the master's VPN server: `kiwi-server enroll <host>` fetches one into
-  `secrets/<hostname>.conf`, or point `vpn-client.wireguard_config` at another file
+  `secrets/<hostname>.conf`, or point `mesh.config_a` at another file
 
 [Modules](modules.md) is the module reference: the context a template sees,
 every module.yaml key, how to add one. `kiwi-server modules -v` lists what is
@@ -53,7 +53,7 @@ only, if your DNS provider proxies), and open the node's reverse proxy:
 hosts:
   medlar:
     node:
-      modules: [vpn-client, reverse-proxy, nostr-relay, hub]
+      modules: [mesh, reverse-proxy, nostr-relay, hub]
       reverse-proxy: { public: true }
       hub: { hub_domain: hub.example.org }
       nostr-relay: { relay_domain: relay.example.org, write_pubkeys: [<64 hex characters>] }
@@ -134,7 +134,7 @@ own and its game:
 hosts:
   medlar:
     node:
-      modules: [vpn-client, reverse-proxy, games]
+      modules: [mesh, reverse-proxy, games]
       games:
         eula: true                 # Minecraft's licence: https://aka.ms/MinecraftEULA
         servers:
@@ -459,7 +459,7 @@ reached from the machine's LAN and through the VPN only, never from the Internet
 desk:
   on_demand: true          # off unless someone starts it: no problem when it is off
   node:
-    modules: [vpn-client, reverse-proxy, ai]
+    modules: [mesh, reverse-proxy, ai]
     ai: { gpu: amd, listen: [lan, vpn] }
 ```
 
@@ -552,7 +552,7 @@ answers while the big machine is off.
 ```yaml
 lychee:
   node:
-    modules: [vpn-client, reverse-proxy, ai]
+    modules: [mesh, reverse-proxy, ai]
     ai:
       engine: llama
       gpu: vulkan

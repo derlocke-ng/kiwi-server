@@ -425,13 +425,14 @@ def give_places(fleet, args, master_name):
 
 def without_mesh(fleet):
     """The nodes on the VPN that reach the first master only: vpn-client without the mesh app, from their apps as
-    resolved (a preset adds some). Before resolve_settings ran, from what is written."""
+    resolved (a preset adds some). Before resolve_settings ran, from what is written. Not among them: one with an app that
+    keeps it on the VPN client (vpn_client_for), which the mesh app cannot help."""
     out = []
     for h in sorted(fleet.hosts.values(), key=lambda x: x.name):
         if not on_vpn(h):
             continue
         mods = h.modules or (h.role_settings_raw or {}).get("modules") or []
-        if "vpn-client" in mods and "mesh" not in mods:
+        if "vpn-client" in mods and "mesh" not in mods and not getattr(h, "vpn_client_for", None):
             out.append(h.name)
     return out
 

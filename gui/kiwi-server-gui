@@ -1405,7 +1405,19 @@ class Form:
             out.append(m)
         for m in wanted:
             visit(m, set())
-        return out
+        return self.on_vpn(role, wanted, v is not None) or out
+
+    def on_vpn(self, role, wanted, listed):
+        """What a node with the list `wanted` runs, the mesh app or the VPN client, as the control page works it out
+        (kiwiserver.form.runs); None for a master."""
+        if role["name"] != "node":
+            return None
+        from kiwiserver import form as formmod
+        schemas = self.win.module_schemas
+        here = None if self.scope == "defaults" else self.scope
+        said = lambda path: (self.doc.get(self.scope, path) if here else None) or self.doc.get("defaults", path)       # noqa: E731
+        client = formmod.client_says(lambda m: said((role["name"], m)), "%s.%s.conf" % (here, said(("domain",)) or "home"), schemas)
+        return formmod.runs(wanted, {m: list(s.get("requires") or []) for m, s in schemas.items()}, client, listed)
 
     def open_group(self, role, name, m, schema):
         """Open to: per web site of the module on a node, Tor (a hidden service of the machine's onion
@@ -1507,11 +1519,17 @@ class Form:
                 visit(m, set())
             return out
 
+        def both(names, listed):
+            return self.on_vpn(role, names, listed) or resolve(names)
+
         def toggled(row, _p, m):
             if self.loading:
                 return
-            new = [x for x in wanted if x != m] + ([m] if row.get_active() and m not in wanted else [])
-            same = set(resolve(new)) == set(resolve(self.preset_modules(role)))
+            new = [x for x in wanted if x != m]
+            if row.get_active():        # (the mesh app and the VPN client: one in the other's place)
+                new = [x for x in wanted if not (m == "mesh" and x == "vpn-client")]
+                new += [] if m in new else [m]
+            same = set(both(new, True)) == set(both(self.preset_modules(role), False))
             self.write({"path": (name, "modules")}, None if same else new)
         find = Gtk.SearchEntry(placeholder_text="Find an app: files, photos, backup, vpn …", hexpand=True, margin_top=6)
         head = Adw.PreferencesGroup(
@@ -12641,14 +12659,22 @@ class Window(Adw.ApplicationWindow):
         if live:
             g.add(info_row("Reached at", live["target"], copy=True))
         g.add(info_row("Name", st.get("hostname") or name, copy=True))
-        if st.get("places") and machtable.masters_in_use(self.fleet_info):    # two masters in use: the masters it is on
+        note = machtable.vpn_client_note(st.get("vpn_client_for"))      # it stays on the VPN client: what it does not have
+        if st.get("places") and not note and machtable.masters_in_use(self.fleet_info):    # two masters in use: the masters it is on
             row = info_row("VPN address", " · ".join("%s on %s" % (a or "none yet", ", ".join(on))
                                                       for a, on in machtable.places_by(st["places"])), copy=True)
             row.add_suffix(info_button("The same on every master in use. When one master is unreachable, the machine is reached "
                                        "through the other."))
             g.add(row)
         elif st.get("vpn_ip"):
-            g.add(info_row("VPN address", st["vpn_ip"], copy=True))
+            row = info_row("VPN address", st["vpn_ip"], copy=True)
+            if note:
+                row.add_suffix(info_button(note))
+            g.add(row)
+        if st.get("vpn_open"):
+            row = info_row("Open on the VPN", machtable.vpn_open_line(st["vpn_open"]))
+            row.add_suffix(info_button(machtable.VPN_OPEN_INFO))
+            g.add(row)
         mesh = machtable.mesh_of(machtable.masters_in_use(self.fleet_info)).get(name)
         if mesh:                    # a second master in use: its range for phones with the plain WireGuard app
             row = info_row("Range for phones", mesh, copy=True)
@@ -13315,7 +13341,6 @@ class Window(Adw.ApplicationWindow):
                 return
             # docs/design/no-master.md: a network without a master keeps its machines off the VPN
             alone = bool(self.doc.hosts()) and not any(self.doc.get(h, ("role",)) == "master" for h in self.doc.hosts())
-            domain = self.doc.get("defaults", ("domain",)) or "home"
             self.doc.add_host(name)
             kind = roles[role.get_selected()][0]
             self.doc.set(name, ("role",), kind)
@@ -13325,10 +13350,10 @@ class Window(Adw.ApplicationWindow):
                 for h in self.doc.hosts() if alone else []:     # its machines on site go onto its VPN
                     if self.doc.get(h, ("node", "vpn")) is False:
                         self.doc.set(h, ("node", "vpn"), True)
-                        self.doc.set(h, ("node", "vpn-client", "wireguard_config"), "secrets/%s.%s.conf" % (h, domain))
+                        self.doc.set(h, ("node", "vpn-client"), None)       # (a VPN provider's: the master has the exit now)
                         mods = self.doc.get(h, ("node", "modules"))
-                        if isinstance(mods, list) and "vpn-client" not in mods:
-                            self.doc.set(h, ("node", "modules"), ["vpn-client"] + list(mods))
+                        if isinstance(mods, list) and "mesh" not in mods:
+                            self.doc.set(h, ("node", "modules"), ["mesh"] + [x for x in mods if x != "vpn-client"])
                 if alone:
                     self.toast("Your machines on site go onto %s's VPN: set it up first, then each of them" % name)
             elif kind == "node" and alone:
@@ -13338,7 +13363,6 @@ class Window(Adw.ApplicationWindow):
                 self.toast("Without a master it answers at its LAN address: give it a static IP address (LAN)")
             elif kind == "node":
                 self.doc.set(name, ("node", "preset"), "minimal")
-                self.doc.set(name, ("node", "vpn-client", "wireguard_config"), "secrets/%s.%s.conf" % (name, domain))
             self.mark_dirty()
             self.rebuild_sidebar(name)
             self.host_stack.set_visible_child_name("settings")

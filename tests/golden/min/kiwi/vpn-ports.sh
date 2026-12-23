@@ -1,0 +1,61 @@
+#!/bin/bash
+# kiwi-server: the mesh app opens the same ports as the VPN client. What may be opened on this machine from the VPN: its web
+# server, SSH, what its apps name (`firewall:` with scope vpn-client in their module.yaml) and what a person added
+# (mesh.vpn_ports). Answers and ping come through, and what the machine and its containers open themselves is not looked at.
+# One nftables table for IPv4 and IPv6, replaced in one step, before the VPN's interfaces are up (kn-vpn-ports.service) and
+# with every apply. Rules that do not load change nothing: those before stay, also over a restart ($last). A machine that
+# has none yet opens SSH only. Either way this ends with an error, and so does the apply.
+set -euo pipefail
+last=${KIWI_VPN_PORTS_LAST:-/var/lib/kiwi-mesh/vpn-ports.nft}
+rules=$(mktemp); trap 'rm -f "$rules"' EXIT
+# Before the forwarding of a container's published port, as the LAN groups' rules (kiwi_lan): both look at the port that was
+# asked
+cat > "$rules" <<'N'
+table inet kiwi_vpn_ports
+delete table inet kiwi_vpn_ports
+table inet kiwi_vpn_ports {
+    chain pre {
+        type filter hook prerouting priority -158; policy accept;
+        iifname != { "kiwi-mesh-a", "kiwi-mesh-b", "kiwi-mesh-site" } accept
+        ct state established,related accept
+        fib daddr type local jump open
+        counter drop
+    }
+    chain open {
+        meta l4proto { icmp, ipv6-icmp } accept
+        tcp dport { 22 } accept comment "ssh"
+    }
+    chain to {
+        type nat hook prerouting priority -109; policy accept;
+        iifname != { "kiwi-mesh-a", "kiwi-mesh-b", "kiwi-mesh-site" } accept
+        fib daddr type != local accept
+    }
+}
+N
+if nft -f "$rules"; then
+    mkdir -p "${last%/*}"
+    if ! cmp -s "$rules" "$last"; then cat "$rules" > "$last.new"; sync "$last.new"; mv -f "$last.new" "$last"; fi
+    exit 0
+fi
+if nft list table inet kiwi_vpn_ports >/dev/null 2>&1; then
+    echo "the ports open on the VPN: the new rules do not load, those before stay" >&2
+elif [ -s "$last" ] && nft -f "$last"; then
+    echo "the ports open on the VPN: the new rules do not load, the last good ones are back" >&2
+elif nft -f - <<'N'
+table inet kiwi_vpn_ports {
+    chain pre {
+        type filter hook prerouting priority -158; policy accept;
+        iifname != { "kiwi-mesh-a", "kiwi-mesh-b", "kiwi-mesh-site" } accept
+        ct state established,related accept
+        meta l4proto { icmp, ipv6-icmp } accept
+        tcp dport { 22 } accept
+        counter drop
+    }
+}
+N
+then
+    echo "the ports open on the VPN: the rules do not load, only SSH is open" >&2
+else
+    echo "the ports open on the VPN: nftables takes no rules on this machine, nothing is closed" >&2
+fi
+exit 1

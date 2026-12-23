@@ -34,6 +34,7 @@ import json
 import socket
 
 from . import remote, unitsh, util
+from .config import vpn_conf
 from .util import KiwiError
 
 BASE, SPAN, MASTERS = 61000, 2048, 16       # 61000-65535 is SELinux's unreserved_port_t, above Linux's ephemeral ports
@@ -299,8 +300,7 @@ def named(host, lines, key):
 def _wg_public(host):
     """The machine's WireGuard public key (the same on every master), from its config's private key; "" without one."""
     from . import wgeasy
-    raw = getattr(host, "role_settings_raw", None) or {}
-    conf = (raw.get("vpn-client") or {}).get("wireguard_config") or "secrets/%s.conf" % host.hostname
+    conf = vpn_conf(host)
     try:
         return wgeasy.public_key(wgeasy.private_key(util.read_text(host.fleet.resolve_path(str(conf)))))
     except (OSError, KiwiError, ValueError, TypeError, AttributeError):

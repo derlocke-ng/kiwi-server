@@ -340,11 +340,21 @@ def to_enroll(host):
 def waits_for_master(role, host):
     """A node of which the fleet file says nothing of its WireGuard config, and none is there: its master issues it, as for
     one whose file is named and missing. It was two mistakes "mesh address" and "provider custom needs …" (17 Dec 2026)."""
+    if role.node_type != "master" and "mesh" in (host.modules or []) and "mesh/config_a" not in host.module_files:
+        return any(h.role == "master" for h in host.fleet.hosts.values())
     vc = host.module_settings.get("vpn-client") if "vpn-client" in (host.modules or []) else None
     return (role.node_type != "master" and vc is not None and (vc.get("vpn_provider") or "custom") == "custom"
             and (vc.get("vpn_type") or "wireguard") == "wireguard" and "vpn-client/wireguard_config" not in host.module_files
             and not any(vc.get(k) for k in ("wireguard_config", "wireguard_private_key", "wireguard_addresses", "wireguard_public_key"))
             and any(h.role == "master" for h in host.fleet.hosts.values()))
+
+
+def no_config_yet(role, host):
+    """A node on the VPN (not `vpn: false`) whose WireGuard config is not there, in a network with a master."""
+    raw = host.role_settings_raw if isinstance(host.role_settings_raw, dict) else {}
+    return (role.node_type != "master" and raw.get("vpn") is not False
+            and any(h.role == "master" for h in host.fleet.hosts.values())
+            and not os.path.isfile(host.secrets.resolve_path(config.vpn_conf(host))))
 
 
 def settings_errors(roles, ms, host):
@@ -357,6 +367,8 @@ def settings_errors(roles, ms, host):
     except KiwiError as e:
         if getattr(e, "name", None) == util.NOT_INSTALLED:
             return [to_enroll(host)]
+        if str(e).endswith(" is required") and no_config_yet(role, host):
+            return [to_enroll(host)]            # (one step after the other: the first run asks for no app's folders)
         return [str(e)]
     if waits_for_master(role, host):
         return [to_enroll(host)]
@@ -567,7 +579,7 @@ class Renderer:
         if role is None:        # as validate says it: `list` came here first and ended in a KeyError
             raise KiwiError("%s: %s" % (host.name, "role is missing" if not host.role else "unknown role %r (known: %s)"
                                         % (host.role, ", ".join(sorted(self.roles)))))
-        mesh_settings(self.fleet, host)
+        mesh_settings(self.fleet, host, role)
         with reachmod.own(host.name):       # a machine's own settings, resolved: its own reads
             rolesmod.resolve_settings(role, host, self.ms)
             master_range_settings(self.fleet, host)
@@ -814,7 +826,7 @@ class Renderer:
         near = [str(lan.ip) for lan, name, site in self._clocks if own and lan.ip in own.network and site == here and name != host.name]
         if near:
             return near[:2]
-        if self._master_clock and self._master_ip and "vpn-client" in (host.modules or []):
+        if self._master_clock and self._master_ip and {"vpn-client", "mesh"} & set(host.modules or []):
             return [self._master_ip]
         return []
 
@@ -1119,6 +1131,8 @@ class Renderer:
                 except KiwiError:
                     need = [part]
                 lacking = [n for n in need if n != part and n not in (host.modules or [])]
+                if self.ms.get(part).in_vpn_client and "vpn-client" not in (host.modules or []) + lacking:
+                    lacking.append("vpn-client")            # (the mesh app does not do for it)
                 if lacking:
                     util.warn("%s: no warm standby of %s of %s here: it needs %s, which %s does not run"
                               % (host.name, part, src_name, ", ".join(lacking), host.name))
@@ -1450,7 +1464,7 @@ def warn_control_on_one(h):
     x = h.fleet.control_on_one(h)
     if x is None:
         return
-    what, fix = config.control_on_one_words(x[0].name, [m.name for m in x[1]])
+    what, fix = config.control_on_one_words(x[0].name, [m.name for m in x[1]], host=h)
     msg = "%s. %s" % (what, fix[:1].upper() + fix[1:])
     if msg not in h.warnings:
         h.warnings.append(msg)
@@ -1462,8 +1476,9 @@ def warn_gateway_on_one(h):
     first = h.fleet.gateway_on_one(h)
     if first is None:
         return
-    msg = ("with two masters in use, a gateway runs with `mesh`: `vpn-client` reaches the first master (%s) only. "
-           "Give it `mesh` instead of `vpn-client`" % first.name)
+    fix = config.needs_mesh(h) or "give it `mesh` instead of `vpn-client`"
+    msg = ("with two masters in use, a gateway runs with `mesh`: `vpn-client` reaches the first master (%s) only. %s"
+           % (first.name, fix[:1].upper() + fix[1:]))
     if msg not in h.warnings:
         h.warnings.append(msg)
 
@@ -1951,6 +1966,21 @@ def disk_opens(fleet, h):
     return "not installed yet" if way == "not encrypted" and fresh and h.target in ("coreos", "ucore") and atrestmod.written(h) else way
 
 
+def vpn_open(ms, host, role, page=""):
+    """The ports of a node that answer on the VPN: [{app, proto, ports, source}] (kiwi-modules' vpn_open). `page`: the network's
+    status page, which each machine's proxy leads to at its own name."""
+    if role.node_type == "master" or not {"mesh", "vpn-client"} & set(host.modules or []):
+        return []
+    try:
+        spec = rolesmod.stack_spec(host, role)
+        if page and "reverse-proxy" in host.modules:
+            spec.module_config = dict(spec.module_config, **{"reverse-proxy": dict(spec.module_config["reverse-proxy"], machine_page=page)})
+        return modmod.Renderer(ms).vpn_open(spec)
+    except KiwiError as e:
+        util.warn("%s: what is open on the VPN: %s" % (host.name, e))
+        return []
+
+
 def cmd_list(args):
     fleet, roles, ms = load(args)
     out_dir = out_dir_for(args, fleet)
@@ -2000,6 +2030,10 @@ def cmd_list(args):
                      "control_url": agentmod.url(fleet, ms) if "control" in h.modules else "",
                      # two masters in use: its address on each (the configs each master issued); none with one master
                      "places": mesh_places(fleet, h, masters, mesh_ip),
+                     # the apps that keep it on the VPN client: no direct connections, one master at a time (the VPN row's ⓘ)
+                     "vpn_client_for": list(getattr(h, "vpn_client_for", None) or []),
+                     # what the VPN reaches on it: its apps' ports and those a person added (vpn_ports)
+                     "vpn_open": [] if errs else vpn_open(ms, h, roles[h.role], r._status_page),
                      # its sites, the public names too (those are not in the network's own DNS, 2.202.0)
                      "sites": [n for n in (r._names.get(h.hostname) or []) if mesh_ip and n != h.hostname and n not in r.aliases
                                and n not in r._waits.get(h.hostname, ())],
@@ -5787,8 +5821,7 @@ def cmd_adopt(args):
         if not password:
             raise KiwiError("--password-stdin: no password on stdin")
     h = hosts[0]
-    conf = (h.role_settings_raw.get("vpn-client") or {}).get("wireguard_config") if h.role == "node" else None
-    if conf and h.role_settings_raw.get("vpn") is not False and not os.path.isfile(h.fleet.resolve_path(conf)):
+    if fleet.masters() and any(waits_for_master(roles[h.role], h) or e == to_enroll(h) for e in settings_errors(roles, ms, h)):
         # a network with a master: its place on the VPN first, or its first apply has no VPN to set up; before the
         # check, which stopped at the place not there yet (the lab, 2 Dec 2026)
         util.say("%s: its VPN first" % h.name)
@@ -7168,12 +7201,13 @@ def cmd_status(args):
                 print("   - %s" % n)
 
 
-def mesh_settings(fleet, host):
+def mesh_settings(fleet, host, role):
     """The mesh part's settings from the fleet (docs/design/one-address.md): the network's VPN subnet, and with a second
     master in use the config it issued (secrets/<hostname>@<master>.conf: the same address), its own address in
     that subnet and its range for phones with the plain WireGuard app. What the fleet file says wins."""
     raw = host.role_settings_raw or {}
-    if "mesh" not in (raw.get("modules") or []):
+    apps = raw.get("modules") if raw.get("modules") is not None else role.default_modules(raw)      # (its preset's)
+    if role.node_type == "master" or raw.get("vpn") is False or "mesh" not in (apps or []):
         return
     every = fleet.masters()
     m = dict(raw.get("mesh") or {})
@@ -7719,8 +7753,7 @@ def cmd_enroll(args):
             except KiwiError as e:
                 util.warn("%s (standby master): the end of %s is not set there yet; its next apply sets it (%s)" % (s.name, name, e))
     if host:
-        util.say("%s's vpn-client picks it up by itself (wireguard_config falls back to secrets/<hostname>.conf) — "
-                 "kiwi-server render %s" % (host.name, typed_path(fleet.path)))
+        util.say("%s has it from its next apply on (secrets/<hostname>.conf) — kiwi-server render %s" % (host.name, typed_path(fleet.path)))
     if args.qr:
         print(qrmod.text_blocks(text))
 
@@ -9256,7 +9289,8 @@ def cmd_onion(args):
     if service not in sites:
         raise KiwiError("%s has no service called %s (it has: %s)" % (host.name, service, ", ".join(sites) or "none on the VPN yet"))
     at_home = role.node_type == "master" and bool((host.role_settings or {}).get("at_home"))
-    if (role.node_type != "master" or at_home) and "vpn-client" not in host.modules:
+    # (the mesh app: the machine gets the VPN client in its place with the onion app)
+    if (role.node_type != "master" or at_home) and not {"vpn-client", "mesh"} & set(host.modules):
         direct = bool(((host.role_settings_raw or {}).get("onion") or {}).get("without_vpn"))
         if not direct:
             raise KiwiError("%s has no VPN client, so its Tor would leave through its own connection, where your internet "

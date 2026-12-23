@@ -10098,14 +10098,17 @@ def make_app(control: Control):
         """{role, may, name, person}: who asks and what they can do. `role`: admin, operator, viewer or null (none: a
         controller that waits for its person, `may` is empty then); `may`: every word of may.MAY that role has, all that this person can do
         here (an app hides by it and keeps no table); `name`: the controller, or the page's login; `person`: the
-        account behind it, or "". 401 when nobody is logged in."""
+        account behind it, or "". `why`: "store-closed" when there is no role because whose the controllers are is in the
+        closed secret store and in no copy: POST /api/store/open first. 401 when nobody is logged in."""
         who = asking(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
         mine = role(request)
         name, controller = who[-1]
         person = control.person_of(name) if controller else name[8:] if name.startswith("account:") else ""
-        return JSONResponse({"role": mine or None, "may": maymod.may(mine), "name": name, "person": person},
+        closed = not mine and controller and control.locked() and control.whose_unknown()
+        return JSONResponse(dict({"role": mine or None, "may": maymod.may(mine), "name": name, "person": person},
+                                 **({"why": "store-closed"} if closed else {})),
                             headers={"Cache-Control": "no-store"})
 
     @app.get("/api/controllers/waiting")

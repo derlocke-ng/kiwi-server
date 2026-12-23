@@ -3343,6 +3343,10 @@ class Control:
         whose = whose or self._whose()
         return whose is None or whose.get("roles") is True
 
+    def whose_unknown(self):
+        """Can it not be said now whose the controllers are (_whose: the store is closed and has no copy of it)?"""
+        return self._whose() is None
+
     def persons_gone(self):
         """Do roles count while not one controller has a person? After a restore from a network backup without them
         (backup.roles_restored), or with a record that cannot be read: an admin sets them again on the page."""

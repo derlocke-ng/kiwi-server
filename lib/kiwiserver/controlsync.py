@@ -1220,9 +1220,13 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
                    else "this controller has no record of a last sync with %s" % other)
             util.warn("%s, so what only one side had is in both now. %s%sRemove again what was removed before" % (why, "".join(sides), left),
                       "one-sided-kept")
-    elif left:
-        util.warn("the network data is one again. %sAdd again what is still needed" % left, "one-sided-kept")
-    else:
+        return theirs
+    again = merge.back_in(base, merged, here, there)
+    says = ([left + "Add again what is still needed"] if left else []) + (
+        ["Removed on one side, and a controller again: %s. Remove again who should not be" % ", ".join(again)] if again else [])
+    if says:
+        util.warn("the network data is one again. %s" % ". ".join(says), "one-sided-kept")
+    if not left:
         _brought(fleet_dir, way, merged, here)
     return theirs
 

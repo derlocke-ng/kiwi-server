@@ -140,6 +140,8 @@ def merge_yaml(b, h, t):
 
 WAYS, SALT = "secrets.recipients", "control/salt"
 NEVER_OUT = ("control", "recovery")         # the network password's key and the recovery key: only their own commands replace them
+# what is made together with one of the two, and good for nothing beside another one: it comes from the side whose key counts
+WITH = {SALT: "control", "secrets/copy-login.json": "control", "secrets/" + storemod.COPY_KEY: "recovery"}
 
 
 def _key_words(name):
@@ -147,9 +149,9 @@ def _key_words(name):
 
 
 def merge_ways(base, here, there, keep=None):
-    """The list of the store's keys, merged key by key, and the salt with the network password's key, which only the two
-    together make: ({path: content}, [what both sides gave another key, in words]). A key that was removed on either side stays
-    out, also when the copy of the last sync does not know it; one that joined again since is in."""
+    """The list of the store's keys, merged key by key: (its content, {"control", "recovery": the copy whose key it is, where
+    the two differ}, [what both sides gave another key, in words]). A key that was removed on either side stays out, also when
+    the copy of the last sync does not know it; one that joined again since is in."""
     texts = [(x.get(WAYS) or b"").decode(errors="replace") for x in (base, here, there)]
     b, h, t = [storemod.list_ways(x) for x in texts]
     br, hr, tr = [storemod.list_removed(x) for x in texts]
@@ -170,9 +172,11 @@ def merge_ways(base, here, there, keep=None):
                 return side[WAYS]
         return storemod.Store._ways_text(ways, storemod.list_id(texts[1]), lines).encode()
 
-    def answer(ways, salt_of, lost=()):
-        salt = salt_of.get(SALT) or here.get(SALT) or there.get(SALT)
-        return dict({WAYS: text(ways, lost)}, **({} if salt is None else {SALT: salt}))
+    of = lambda ways, name: [k for n, k in ways if n == name]           # noqa: E731
+
+    def answer(ways, both, lost=()):
+        sides = {name: here if of(ways, name) == of(h, name) else there for name in NEVER_OUT if of(h, name) != of(t, name)}
+        return text(ways, lost), sides, both
 
     # a rekey on one side: age encrypts for one kind of key only, so the two lists cannot become one
     kinds = [{storemod.is_pq(k) for _n, k in ways} for ways in (b, h, t)]
@@ -181,10 +185,9 @@ def merge_ways(base, here, there, keep=None):
         changed = [n for n, k in other[1] if (n, k) not in b and storemod.key_sum(k) not in out_now] + \
             [n for n, k in b if k not in {x for _n, x in other[1]} and n in {x for x, _k in moved[1]}]
         if not changed or keep:
-            side = moved if not changed else (here, h) if keep == "here" else (there, t)
-            return answer(side[1], side[0], h + t), []
-        return answer(h, here), ["the secret store's keys (hybrid on one side only, and the other side changed: %s)"
-                                 % ", ".join(sorted({_key_words(n) for n in changed}))]
+            return answer(moved[1] if not changed else h if keep == "here" else t, [], h + t)
+        return answer(h, ["the secret store's keys (hybrid on one side only, and the other side changed: %s)"
+                          % ", ".join(sorted({_key_words(n) for n in changed}))])
 
     names = [{k: n for n, k in ways} for ways in (b, h, t)]
 
@@ -204,7 +207,6 @@ def merge_ways(base, here, there, keep=None):
             bn, hn, tn = [x.get(k) for x in names]
             ways.append((tn if hn in (None, bn) and tn else hn, k))
     both, lost = [], []
-    of = lambda ways, name: [k for n, k in ways if n == name]           # noqa: E731
     for name in NEVER_OUT:
         if not of(ways, name):
             hk, tk, bk = of(h, name), of(t, name), of(b, name)
@@ -217,9 +219,7 @@ def merge_ways(base, here, there, keep=None):
         drop = of(t, name)[0] if keep != "there" else of(h, name)[0]
         ways.remove((name, drop))
         lost.append((name, drop))
-    control = of(ways, "control")
-    return answer(ways, there if control and control == of(t, "control") != of(h, "control") or
-                  of(h, "control") == of(t, "control") and here.get(SALT) == base.get(SALT) else here, lost), both
+    return answer(ways, both, lost)
 
 
 def ways_summary(here, there):
@@ -235,13 +235,17 @@ def merge(base, here, there, keep=None):
     The three arguments are {path: bytes}; a path that is missing is a file that is not there.
     `keep` ("here" or "there"): a file both changed is taken from that side, everything else is
     merged as always (a person's answer to "which counts?", for what both changed only)."""
-    merged, theirs, both = {}, [], []
+    merged, theirs, both, sides = {}, [], [], {}
     if here.get(WAYS) and there.get(WAYS) and here[WAYS] != there[WAYS]:
-        merged, both = merge_ways(base, here, there, keep)
-        theirs = [p for p in sorted(merged) if merged[p] != here.get(p)]
+        merged[WAYS], sides, both = merge_ways(base, here, there, keep)
+        theirs = [WAYS] if merged[WAYS] != here[WAYS] else []
     for path in sorted((set(base) | set(here) | set(there)) - set(merged)):
         b, h, t = base.get(path), here.get(path), there.get(path)
-        if h == t or t == b:
+        if WITH.get(path) in sides:
+            pick = sides[WITH[path]].get(path)
+            if pick != h:
+                theirs.append(path)
+        elif h == t or t == b:
             pick = h
         elif h == b:
             pick = t
@@ -362,7 +366,7 @@ def differences(base, here, there):
         # does the next sync make one of the two by itself? Then there is nothing to decide about it
         if base is not None:
             b = base.get(path)
-            of = (WAYS, SALT) if path in (WAYS, SALT) else (path,)        # (the two go together)
+            of = (WAYS, *WITH) if path in (WAYS, *WITH) else (path,)      # (these go together)
             some = lambda tree: {p: tree[p] for p in of if tree.get(p) is not None}         # noqa: E731
             row["auto"] = not merge(some(base), some(here), some(there))[2]
         else:

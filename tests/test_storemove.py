@@ -1083,6 +1083,7 @@ class TestListOfKeys(TestMoveThroughTheNode):
 
     def opens_with(self, *passwords):
         self.c.lock_store()
+        self.c.failures.clear()             # (the tries before are no guesses)
         return [p for p in passwords if self.c.login(p)]
 
     def test_removed_after_a_sync_whose_answer_was_lost(self):
@@ -1160,7 +1161,7 @@ class TestListOfKeys(TestMoveThroughTheNode):
         gone = store.list_removed(util.read_text(self.c.store.recipients))
         self.assertIn(False, gone.values())
         self.cli_ok("control", "pull", self.pc_fleet)
-        _said, files = backup.read_copy(backup.create_copy(config.load(self.pc_fleet)))
+        _said, files = backup.read_copy(backup.create_copy(config.Fleet.load(self.pc_fleet)))
         self.assertEqual(store.list_removed(files["secrets.recipients"].decode()), gone)
         rec = store.keygen(True)[0]
         rc, out, err = self.move(rec)

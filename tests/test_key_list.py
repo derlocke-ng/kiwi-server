@@ -8,7 +8,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 from kiwiserver import backup, merge, store  # noqa: E402
 
-LIST, SALT = "secrets.recipients", "control/salt"
+LIST, SALT, LOGIN, SIGNS = "secrets.recipients", "control/salt", "secrets/copy-login.json", "secrets/" + store.COPY_KEY
 SID = "0123456789abcdef"
 
 
@@ -22,10 +22,12 @@ class Copy:
 
     def __init__(self, *names, text=None, salt="s0"):
         self.text = text or store.Store._ways_text([(n, key(n)) for n in names], SID)
-        self.salt = salt
+        self.salt, self.signs = salt, "k0"
 
     def again(self):
-        return Copy(text=self.text, salt=self.salt)
+        new = Copy(text=self.text, salt=self.salt)
+        new.signs = self.signs
+        return new
 
     def set(self, ways):
         was = self.text
@@ -42,13 +44,17 @@ class Copy:
         self.salt = "salt of " + which
         return self.remove("control").add("control", key(which))
 
+    def recovery(self, which):
+        self.signs = "signs for " + which
+        return self.remove("recovery").add("recovery", key(which))
+
     def before(self):
         """As a release before writes it: without the lines for what was removed."""
         self.text = store.Store._ways_text(store.list_ways(self.text), SID)
         return self
 
     def tree(self):
-        return {LIST: self.text.encode(), SALT: self.salt.encode()}
+        return {LIST: self.text.encode(), SALT: self.salt.encode(), LOGIN: b"login " + self.salt.encode(), SIGNS: self.signs.encode()}
 
 
 def both_ways(base, here, there, **kw):
@@ -126,9 +132,25 @@ class TestMergedList(unittest.TestCase):
         self.is_(want, "salt of new", keep="here")          # (nothing was asked: nothing to keep)
         self.is_(want, "salt of new", keep="there")
 
+    def test_a_password_there_and_a_recovery_key_here(self):
+        """Each with what is made with it, also when the last sync is older than what one side has."""
+        self.there.password("new")
+        self.here.recovery("new too")
+        stale = self.there.again()
+        for here, there in ((self.here, self.there), (stale, stale.again().password("newer")), (stale, stale.again().recovery("newer"))):
+            for a, b in ((here, there), (there, here)):
+                merged, _theirs, both = merge.merge(self.base.tree(), a.tree(), b.tree())
+                self.assertEqual(both, [])
+                ways, theirs, ours = dict(store.list_ways(merged[LIST].decode())), there.tree(), here.tree()
+                salt = theirs if ways["control"] == dict(store.list_ways(there.text))["control"] else ours
+                signs = theirs if ways["recovery"] == dict(store.list_ways(there.text))["recovery"] else ours
+                self.assertEqual((merged[SALT], merged[LOGIN], merged[SIGNS]), (salt[SALT], salt[LOGIN], signs[SIGNS]))
+                if here is stale:
+                    self.assertEqual(merged[LIST].decode(), there.text)
+
     def test_one_name_and_another_key_on_each_side(self):
         for name, words, change in (("control", "the network password", lambda c, x: c.password(x)),
-                                    ("recovery", "the recovery key", lambda c, x: c.remove("recovery").add("recovery", key(x))),
+                                    ("recovery", "the recovery key", lambda c, x: c.recovery(x)),
                                     ("tablet", "the controller key of tablet", lambda c, x: c.add("tablet", key(x)))):
             with self.subTest(name):
                 self.setUp()
@@ -142,7 +164,10 @@ class TestMergedList(unittest.TestCase):
                     want = sorted(self.names("only-here", without=("laptop", name)) + [(name, key("of " + keep))])
                     self.is_(want, "salt of of " + keep if name == "control" else "s0", keep=keep)
                     # who lost it does not come back with the next sync
-                    merged = merge.merge(self.base.tree(), self.here.tree(), self.there.tree(), keep=keep)[0][LIST].decode()
+                    whole = merge.merge(self.base.tree(), self.here.tree(), self.there.tree(), keep=keep)[0]
+                    kept = (self.here if keep == "here" else self.there).tree()
+                    self.assertEqual([whole[p] for p in (SALT, LOGIN, SIGNS)], [kept[p] for p in (SALT, LOGIN, SIGNS)])
+                    merged = whole[LIST].decode()
                     gone = Copy(text=merged)
                     self.assertIs(dict((k, b) for (k, _t), b in store.list_removed(merged).items())[
                         store.key_sum(key("of there" if keep == "here" else "of here"))], False)

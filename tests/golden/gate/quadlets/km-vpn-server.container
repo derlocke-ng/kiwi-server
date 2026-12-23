@@ -10,31 +10,23 @@ Network=knet-master.network
 IP=172.64.0.3
 PodmanArgs=--mac-address=02:42:ac:40:00:03
 AutoUpdate=registry
+Label=kiwi.update.go-back=true
 AddCapability=NET_ADMIN
 AddCapability=SYS_MODULE
 Sysctl=net.ipv4.ip_forward=1
 Sysctl=net.ipv4.conf.all.src_valid_mark=1
 Sysctl=net.ipv4.ip_nonlocal_bind=1
 PodmanArgs=--oom-score-adj=-500
-Environment=WG_HOST=vpn.example.org
-Environment=WG_PORT=51820
-Environment="WG_POST_UP=bash /etc/wireguard/start.sh"
-Environment=WG_POST_DOWN=true
-Environment=WG_PERSISTENT_KEEPALIVE=25
-Environment=UI_TRAFFIC_STATS=true
-Environment=WG_DEFAULT_DNS=10.8.0.1
-Environment=WG_DEFAULT_ADDRESS=10.8.0.x
-Environment=WG_MTU=1376
-EnvironmentFile=/home/user/docker/kiwi/env/km-vpn-server.env
+Environment=KIWI_WG=plain
 AddHost=gate.home:172.64.0.3
-AddHost=wg.gate.home:172.64.0.3
 AddHost=pihole.gate.home:172.64.0.3
 DNS=172.64.0.3
 DNS=1.1.1.1
 Volume=/home/user/docker/km-vpn-server:/etc/wireguard:z
 PublishPort=51820:51820/udp
-PublishPort=127.0.0.1:51821:51821/tcp
 PublishPort=127.0.0.1:8080:8081/tcp
+PodmanArgs=--entrypoint=/bin/bash
+Exec=/etc/wireguard/run.sh
 HealthCmd="wg show | grep -q interface"
 HealthInterval=60s
 HealthTimeout=10s

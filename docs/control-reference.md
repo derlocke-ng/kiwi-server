@@ -84,7 +84,7 @@ By hand, the same steps:
 hosts:
   papaya:
     node:
-      modules: [vpn-client, reverse-proxy, control]
+      modules: [mesh, reverse-proxy, control]
 ```
 
 ```bash
@@ -255,21 +255,22 @@ control node runs it there as a job.
 
 ### Two masters
 
-A network can have two masters in use, each with a VPN subnet of its own (see
-[the design](design/two-masters.md)). Then the page shows both where it matters. With one
+A network can have two masters in use. Every machine and device has the same VPN address on both
+(see [the design](design/one-address.md)). Then the page shows both where it matters. With one
 master none of this shows.
 
-- **Overview**: a card *Masters*, each master with its VPN subnet and whether it is reachable now,
+- **Overview**: a card *Masters*, each master with its VPN address and whether it is reachable now,
   as the last status check saw it. When one is unreachable, the card says who carries the
   network: "gate-b is unreachable: gate carries the network until it is back."
-- **Machines**: each master's VPN subnet beside its name.
-- **A machine's page**: under Details, its VPN address on each master (*VPN addresses*); a
-  master's page shows its VPN subnet.
-- **Devices**: each device's VPN address on each master, and, beside *Full tunnel*, the master
+- **Machines**: beside the second master's name, its range for phones: the range it translates to
+  the VPN subnet for devices with the plain WireGuard app.
+- **A machine's page**: under Details, its VPN address and the masters it is on; the second
+  master's page shows its *Range for phones*.
+- **Devices**: each device's VPN address, the masters it is on, and, beside *Full tunnel*, the master
   that carries its Internet traffic: the first master in its WireGuard config.
 - **A desktop**: on its Overview and under *Desktops*, the master that carries its Internet
   traffic now, as its machine agent (the background service that reports to the control node)
-  says. The machine agent (version 17 and later) moves the Internet traffic to the second
+  says. The machine agent moves the Internet traffic to the second
   master while the first is unreachable.
 
 Kiwi Server shows the same.
@@ -690,7 +691,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/devices` with `public_key` | a new device with the WireGuard key the phone made (`{name, public_key, group, split}`, the public key only, 44 letters and digits ending in `=`): every master in use takes that public key and keeps no private key of it. `config` has an empty `PrivateKey =` line for the phone to fill in, `qr` is empty. Without `group` it goes into one that opens the admin pages (`devices`). The masters take the public key on their running VPN servers, with no restart (docs/design/phone-vpn.md) |
 | `POST /api/store/open` | `{password}`: a controller opens the closed secret store with the control page's password (after the control node restarted), with the login's checks: five wrong ones from one address in ten minutes wait. `{open: true}`; 403 for a wrong password or while it waits. The audit log names the controller. `/api/status` and `/api/home` say `locked` |
 | `POST /api/restored/publish` | a network restored from a network backup reaches the machines (Overview's banner's **Publish network**): `{published}`, false when nothing waited. `GET /api/machines` carries `restored` (`{at}`, or null) while it waits |
-| `GET /api/devices/{name}` | a device's WireGuard config: `{name, config, split, sum, vpn_next}`. `config` holds its private key; `sum` changes with the config, so Kiwi sees when to fetch it again. `vpn_next`: while a master's WireGuard key is being rotated and the config's peer names it, `[{address, old, new}]` (the master's VPN address and both public keys): when that master stays silent through the tunnel for 150 s, Kiwi takes the other key, as the agents do; `[]` otherwise |
+| `GET /api/devices/{name}` | a device's WireGuard config: `{name, config, split, sum, vpn_next, address, vpn_subnet, masters, vpn_dns}`. `config` holds its private key; `sum` changes with the config, so Kiwi sees when to fetch it again. `address`: the device's one VPN address, the same on every master; `vpn_subnet`: the network's. `masters`: the config's peers in its order (the first carries the Internet when the device sends everything), each `{name, public_key, endpoint, address, dns, range, translated}`: the master's own VPN address, where the device asks it for names, and what the config sends to it. `range` is the VPN subnet for the first master; for a second one its own range, which it translates to the VPN subnet (`translated`). Every master takes the device at its one address, so an app may give the VPN subnet and the Internet to the peer that answers ([design](design/one-address.md)). `vpn_dns`: an address in the VPN subnet at which every master answers names itself (10.8.254.53), so an app that moves between the masters keeps its name server; null when a master has no DNS server on its VPN, or the VPN subnet is smaller than a /19. `vpn_next`: while a master's WireGuard key is being rotated and the config's peer names it, `[{address, old, new}]` (where the config reaches that master, as its `dns` in `masters`, and both public keys): when that master stays silent through the tunnel for 150 s, Kiwi takes the other key, as the agents do; `[]` otherwise |
 | `GET /api/devices/{name}/seen` | when the device last shook hands with each master's VPN server: `{name, seen, masters}`, seconds since the epoch, `0` not yet (`null` for a master that did not answer); asked again at most every 10 s. The last step of adding a smartphone shows it live |
 | `PUT /api/devices/{name}` | `{split}`: a split tunnel (only the network through the device's VPN) or a full tunnel (everything), as *Change* in the Devices area; `{group}`: its VPN group, as *VPN group…*, *Move* (an address in that group's subnet, the same key, the tunnel as it was). Both given: the group first. Gives the same as `GET`; a device that is not there gives 404, anything else wrong 400 |
 | `DELETE /api/devices/{name}` | takes a device off the VPN (a lost phone); the master forgets its public key at once |
@@ -731,7 +732,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET` any place of the page, with `Accept: application/json` (or `?format=json`) | the place the page draws there, as data (`kiwiserver.ui`'s schema): `{place, said, here}`, with what is Kiwi Server's alone left out. Every area: `/`, `/machines`, `/services`, `/devices`, `/accounts`, `/access`, `/federation`, `/backups`, `/recovery`, `/unlock`, `/controllers`, `/controllers/lost`, `/activity`, `/settings`, `/hosts/{name}` (`?tab=`), `/hosts/{name}/settings`, `/modules`, `/help`, with their queries. A `slot` part names in `data` the API with what the page fills it from. 406 for a page that is no place, 401 without a login |
 | `POST /api/act` | `{do, here}`: what a button's `do` does, as the page does it: `{href}` (a place to get), `{post, fields, confirm}` (a form to post there with the token: its 303 `Location` is a job or the place to show next), `{copy}` or `{get}`; 404 when the page has no way for it. The page's forms take a controller's token instead of a session |
 | `GET /api/unlock` | each machine's unlock path after a restart (`machines`, as the Disk unlock area), and for a controller `kit`: `{sum, key, ready, waits}`, how its unlock kit stands ([design](design/unlock-kit.md)) |
-| `GET /api/unlock/kit` | the unlock kit for the controller that asks: `{kit, sum}`, `kit` an age file for its key (base64); inside, per machine that takes its LUKS password over SSH: `name`, `addresses`, `port`, `host_key`, `password`, `ready`. Each fetch is in the audit log |
+| `GET /api/unlock/kit` | the unlock kit for the controller that asks: `{kit, sum}`, `kit` an age file for its key (base64); inside, per machine that takes its LUKS password over SSH: `name`, `addresses`, `port`, `host_key`, `password`, `ready`, `dropbear`, `pq` and `boot`. `addresses` and `port` are its boot system on its own LAN, which needs no master. `boot` is `{name, address, port}`: its boot name (`lime-boot.home`), where the same boot system with the same host key answers through a master on the VPN while it waits, whichever master the VPN goes through; `null` for a machine no master carries a tunnel for. Each fetch is in the audit log |
 | `POST /api/unlock/key` | `{public}`: the controller's own SSH key (`ssh-ed25519 …`) for the boot systems, which let it run `unlock` only; `{job}` writes it there at once. `{public: null}` takes it away |
 | `POST /api/hosts/{name}/quiet` | `{key}`: the warning a problem's *Mute* leaves out on this machine from now on, as the page's *Mute*: written into its setting `quiet`, gone from the pages at once, kept as a note; the audit log names the controller. Gives `{quiet: [...]}`, the machine's list. 400: not a warning that can be left out (what is broken never goes quiet); 404: no such machine |
 | `POST /api/hosts/{name}/keep-ready` | `{part, to}` gives `{job}`, as the Move page's button for a warm standby: `to` holds the app's warm standby (`keep_ready` in the fleet file), then both machines are applied; the audit log names the controller. 400: not one of the machine's apps, or `to` not a machine of its kind |
@@ -1765,7 +1766,7 @@ node restarts, the page waits until an admin opens the secret store.
 
 - Never put the control node on a rented master: while its secret store is open, the
   machine holds every secret of the network in its memory.
-- Nodes accept SSH on their VPN address (`vpn-client: { mesh_ssh: false }`
+- Nodes accept SSH on their VPN address (`mesh: { mesh_ssh: false }`
   turns it off), with SSH keys only: that is how the control node reaches them from
   anywhere.
 - `control: { allow_from: 192.168.0.0/16 }` opens the page to one more

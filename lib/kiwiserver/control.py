@@ -4866,7 +4866,7 @@ class Control:
     # ---- two masters in use (docs/design/two-masters.md) ------------------------------------------------------------
     def master_in_use(self, name, vpn_subnet="", user="admin"):
         """The standby master `name` made a second master in use (`kiwi-server masters NAME --in-use`, masters.in_use,
-        backlog 60): its own VPN subnet (`vpn_subnet`, else the next free /16), its own VPN server keys at its next apply.
+        backlog 60): its own range for phones (`vpn_subnet`, else the next free /16), its own VPN server keys at its next apply.
         What the command says: {name, first, subnet, address, wg_host, places, mesh, warnings, ...}."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
@@ -5206,8 +5206,8 @@ class Control:
                 "waits": [m["name"] for m in kit["machines"] if not m["ready"]],
                 # boot systems whose dropbear offers no hybrid post-quantum key exchange (Kiwi does not connect then)
                 "no_pq": [m["name"] for m in kit["machines"] if m.get("pq") is False],
-                # boot systems reached from outside their LAN too, through a master on the VPN (backlog 209, 18 Dec 2026)
-                "away": [m["name"] for m in kit["machines"] if m.get("tunnels")]}
+                # boot systems reached from outside their LAN too, at their boot name through a master (backlog 209, 240)
+                "away": [m["name"] for m in kit["machines"] if m.get("boot")]}
 
     def secrets_keep(self, user="admin"):
         """`secrets keep` here: the module passwords written in the fleet data into the secret store, out of the data
@@ -9248,14 +9248,24 @@ class Control:
             return None
 
     def device_info(self, name):
-        """{name, config, split, sum} of a device, or None: what the Kiwi app carries as the phone's VPN and
-        looks at again to follow a change (`sum`)."""
+        """{name, config, split, sum, address, vpn_subnet, masters, vpn_dns} of a device, or None: what the Kiwi app carries
+        as the phone's VPN and looks at again to follow a change (`sum`). `address`, `vpn_subnet`, `masters`: what the
+        config is, in plain fields (wgeasy.described): one address, a peer per master in use. `vpn_dns`: where every
+        master answers names (bootrelay.names_address), None where they do not."""
+        from . import wgeasy
         config = self.device_config(name)
         if config is None:
             return None
         allowed = re.search(r"^\s*AllowedIPs\s*=\s*(.*)$", config, re.M)
-        return {"name": name, "config": config, "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1),
-                "sum": hashlib.sha256(config.encode()).hexdigest()[:16], "vpn_next": self.device_vpn_next(config)}
+        try:
+            info = self.fleet_info() or {}
+        except (KiwiError, OSError, ValueError):
+            info = {}
+        masters = [x for x in info.get("masters") or [] if isinstance(x, dict) and x.get("name")]
+        plain = wgeasy.described(config, masters, (masters[0].get("mesh") if masters else "") or info.get("mesh") or "")
+        return dict({"name": name, "config": config, "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1),
+                     "sum": hashlib.sha256(config.encode()).hexdigest()[:16], "vpn_next": self.device_vpn_next(config),
+                     "vpn_dns": info.get("vpn_dns") or None}, **plain)
 
     PHONES = "kiwi-phones.json"     # the devices Kiwi carries: when each last fetched its config, the new keys it was told
     PHONE_DAYS = 30                 # a phone not seen for longer no longer holds a switch back (Kiwi gone from it)
@@ -9299,13 +9309,21 @@ class Control:
         """[{address, old, new}]: a master whose WireGuard key is being rotated (docs/design/rotate-ca-vpn.md) and
         that this config's peer names, by either key: the Kiwi app follows as the agents do, taking the other key
         when that master stays silent through its tunnel for 150 s. Public keys only; [] when none."""
-        from . import config as configmod, rotate
+        from . import cli, config as configmod, rotate
         try:
-            under_way = rotate.wireguard_under_way(configmod.Fleet.load(self.fleet_path)).values()
+            fleet = configmod.Fleet.load(self.fleet_path)
+            under_way = rotate.wireguard_under_way(fleet)
         except (KiwiError, OSError, ValueError):
             return []
         keys = set(re.findall(r"(?m)^\s*PublicKey\s*=\s*(\S+)\s*$", config))
-        return [{"address": e["address"], "old": e["old"], "new": e["new"]} for e in sorted(under_way, key=lambda e: e["address"])
+
+        def at(master, e):      # where the device's config reaches that master: a second master in its own range
+            try:
+                return cli.master_asked(fleet, fleet.hosts[master]) or e["address"]
+            except (KiwiError, KeyError, AttributeError, TypeError, ValueError):
+                return e["address"]
+        return [{"address": at(m, e), "old": e["old"], "new": e["new"]}
+                for m, e in sorted(under_way.items(), key=lambda me: me[1]["address"])
                 if e.get("old") in keys or e.get("new") in keys]
 
     def set_device_split(self, name, split, user="admin"):

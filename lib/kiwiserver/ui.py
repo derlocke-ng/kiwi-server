@@ -458,11 +458,10 @@ def home(net):
     parts += [dict(summary(net, n), key="summary"), {"kind": "tiles", "tiles": tiles, "most": len(tiles)}]
     two, carries = machtable.masters_now(machtable.masters_in_use(net.get("info") or {}), [] if locked else ms)
     if two:
-        parts.append(group("Masters", [row(x["name"], x.get("mesh") or "", pills=[(x["words"], x["level"] if x["level"] in ("ok", "warn", "bad") else "dim")],
+        parts.append(group("Masters", [row(x["name"], x.get("address") or x.get("mesh") or "", pills=[(x["words"], x["level"] if x["level"] in ("ok", "warn", "bad") else "dim")],
                                            go="/hosts/%s" % x["name"]) for x in two],
                            desc=(carries + ".") if carries else "", key="masters",
-                           info="Every machine and device has a VPN address on both masters. When one is unreachable, the other "
-                                "carries the network."))
+                           info="Every machine and device has the same VPN address on both masters. When one is unreachable, the other carries the network."))
     if (net.get("store") or {}).get("kind") == "plain":
         parts.append(group("Protect the secret store", [row(
             "Plain files on this controller", "Protect encrypts it and gives you a recovery key",
@@ -1971,7 +1970,7 @@ def nbde(machines, said, error="", waiting=()):
                                      tip="Its Tang server runs for a while: reboot the machine now, and if it waits at boot "
                                          "it unlocks within seconds")]
             r["switch"] = {"on": bool(m.get("switch_on")), "do": "ring:%s:%s" % ("off" if m.get("switch_on") else "on", m["switch"]),
-                           "tip": "Network unlock: its Tang server %s on %s runs or is stopped" % (m["switch"], m.get("switch_server"))}
+                           "tip": "Network unlock: its Tang server %s runs or is stopped" % m["switch"]}
         elif m.get("rings") and not m.get("auto", True) and any(x.get("on") is False for x in m["rings"]) and "automated" not in m["way"]:
             pass                    # (it waits because its Tang server is off: the switch is there, above)
         elif m.get("rings"):        # its Tang servers unlock others too: its own Clevis binding goes or comes back
@@ -2041,10 +2040,10 @@ def vpn_group_place(name, d, choices):
 
 
 def device_row(d, groups=False):
-    """A device's row of the Devices table (machtable.device_rows): its group, its VPN address on each master, its traffic;
+    """A device's row of the Devices table (machtable.device_rows): its group, its VPN address and the masters it is on, its traffic;
     under ⋮ its QR code again, the other traffic, its VPN group (`groups`: the network has VPN groups), and Remove."""
     places = d.get("places") or []
-    address = ", ".join("%s %s" % (p.get("address") or "–", p.get("master") or "") for p in places) if places else d.get("address")
+    address = ", ".join("%s %s" % (a or "–", " ".join(on)) for a, on in machtable.places_by(places)) if places else d.get("address")
     change = "full" if d.get("split") else "split"
     again = "" if d.get("own_key") else " It needs its new QR code or WireGuard config afterwards."
     return {"name": d["name"], "sub": "", "tags": [], "go": None, "mark": ("device", d["name"]),

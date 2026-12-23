@@ -35,6 +35,9 @@ endpoints() {   # "IP PORT" of each master's WireGuard endpoint this machine kno
         sed -n 's/^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*//p' /home/user/docker/kn-vpn-client/wg0*.conf 2>/dev/null
     } | sed -n 's/^\([0-9]\{1,3\}\(\.[0-9]\{1,3\}\)\{3\}\):\([0-9]\{1,5\}\)$/\1 \3/p' | sort -u
 }
+endpoints_there() {     # what the rules below have, as `endpoints` says it
+    ip rule show pref "$ENDPOINT_PREF" 2>/dev/null | sed -n 's/.* to \([0-9.]*\)\(\/32\)\{0,1\} .*dport \([0-9]*\) .*/\1 \3/p' | sort -u
+}
 endpoints_del() {
     while ip rule del pref "$ENDPOINT_PREF" 2>/dev/null; do :; done
     local r
@@ -128,8 +131,8 @@ case "${1:-start}" in
             if ! iptables -C FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP 2>/dev/null; then
                 iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP && echo "[kiwi-gw] the rule that keeps LAN clients inside the VPN was gone: put back"
                 endpoints_del; endpoints_add                # (in front of it again)
-            elif [[ -n $(endpoints) ]] && ! ip rule show pref "$ENDPOINT_PREF" | grep -q .; then
-                endpoints_del; endpoints_add                # (a new endpoint, a rule the network manager dropped)
+            elif want=$(endpoints); [[ -n $want && $want != "$(endpoints_there)" ]]; then
+                endpoints_del; endpoints_add                # (a master at another address, a rule the network manager dropped)
             fi
         done
         exit 0 ;;

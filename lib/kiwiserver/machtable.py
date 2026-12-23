@@ -57,7 +57,7 @@ def kind(role, standby_of=""):
 
 
 # the parts nearly every machine has: they say least about what a machine is for
-EVERYWHERE = ("vpn-client", "reverse-proxy", "backup")
+EVERYWHERE = ("mesh", "vpn-client", "reverse-proxy", "backup")
 
 
 # A part in the Machines table's Parts column is its module's name: what runs, what `part:` filters
@@ -407,6 +407,25 @@ def parts_first(modules):
     return [m for m in modules if m not in EVERYWHERE] + [m for m in modules if m in EVERYWHERE]
 
 
+def vpn_client_note(apps):
+    """The ⓘ at the VPN address of a machine that stays on the VPN client for some of its apps (kiwi-modules' vpn_client_for)."""
+    return "On the VPN client for %s: no direct connections to other machines, one master at a time." % ", ".join(apps) if apps else ""
+
+
+VPN_OPEN_INFO = "What the VPN reaches on this machine: the ports of its apps. More with the setting vpn_ports."
+
+
+def vpn_open_line(ways):
+    """The ports of a machine that answer on the VPN (kiwi-modules' vpn_open), app by app: "ssh 22/tcp · reverse-proxy 80, 443/tcp"."""
+    by = {}
+    for w in ways or []:
+        rows = by.setdefault(w["app"], [])
+        say = "%s/%s%s" % (", ".join(str(p).replace(":", "-") for p in w["ports"]), w["proto"], " from %s" % w["source"] if w.get("source") else "")
+        if say not in rows:
+            rows.append(say)
+    return " · ".join("%s %s" % (app, ", ".join(rows)) for app, rows in by.items())
+
+
 def is_master(m):
     return m.get("role") == "master" or bool(m.get("standby_of"))
 
@@ -604,7 +623,7 @@ def device_rows(folder, names, info):
                     configs[x["name"]] = util.read_text(os.path.join(folder, "%s@%s.conf" % (n, x["name"])))
                 except OSError:
                     pass
-            row.update(places=device_places(list(configs.values()), two),
+            row.update(places=device_places(configs, two),
                        internet=internet_of(configs, two, groups, (info or {}).get("exits")))
         out.append(row)
     return out
@@ -633,7 +652,7 @@ def device_table(rows, q=""):
             return False
         if sites and slug(d.get("site") or "") not in sites:
             return False
-        mine = [d.get("address") or ""] + [x.get("address") or "" for x in d.get("places") or []]     # (each master's)
+        mine = [d.get("address") or ""] + [x.get("address") or "" for x in d.get("places") or []]     # (a place it has not yet is empty)
         return all(w in d["name"].lower() or any(a.startswith(w) for a in mine if a) for w in words)
     shown = sorted((d for d in rows if ok(d)), key=lambda d: ((d.get("group") or "~"), d["name"]))
     names = sorted({d.get("group") or "" for d in rows})
@@ -649,7 +668,7 @@ def device_table(rows, q=""):
 # ---- two masters in use (docs/design/two-masters.md): what the page and the app show of them. With one
 # master every function here gives nothing, and nothing changes anywhere ---------------------------------
 def masters_in_use(listing):
-    """[{name, mesh, address, wg_host}] of the network's masters in use, from `list --porcelain`, the first
+    """[{name, mesh, address, dns, wg_host}] of the network's masters in use, from `list --porcelain`, the first
     master first; [] when the network has one."""
     ms = [x for x in (listing or {}).get("masters") or [] if isinstance(x, dict) and x.get("name")]
     return ms if len(ms) > 1 else []
@@ -683,8 +702,11 @@ def masters_now(masters, machines):
 
 
 def mesh_of(masters):
-    """{master: its range} of the masters in use, for the Machines table's masters ("" for any other)."""
-    return {x["name"]: x.get("mesh") or "" for x in masters or []}
+    """{master: its own range} of the masters in use, for the Machines table's masters and a master's page: a second
+    master's range for phones with the plain WireGuard app (docs/design/one-address.md). "" for the network's first
+    master, whose range is the network's VPN subnet, and for any other machine."""
+    first = str((masters[0].get("mesh") if masters else "") or "")
+    return {x["name"]: (x.get("mesh") or "") if (x.get("mesh") or "") != first else "" for x in masters or []}
 
 
 def _addresses(text):
@@ -702,31 +724,86 @@ def _in(addr, mesh):
         return False
 
 
-def device_places(texts, masters):
-    """A device's address on each master in use, from its WireGuard configs (NAME.conf, and NAME@MASTER.conf
-    where a master issued one of its own): [{master, address}] in the masters' order, "" where it has none."""
-    found = [a for t in texts or [] for a in _addresses(t)]
-    return [{"master": x["name"], "address": next((a for a in found if _in(a, x.get("mesh"))), "")} for x in masters or []]
+def _peers(text):
+    """[(the Endpoint's host, [its AllowedIPs])] of a config's peers, in its order."""
+    out = []
+    for m in re.finditer(r"(?ims)^\s*\[Peer\]\s*$(.*?)(?=^\s*\[|\Z)", text or ""):
+        end = re.search(r"(?im)^\s*Endpoint\s*=\s*(\S+)", m.group(1))
+        allowed = re.search(r"(?im)^\s*AllowedIPs\s*=\s*(.*)$", m.group(1))
+        out.append((end.group(1).rsplit(":", 1)[0].strip("[]") if end else "",
+                    [a.strip() for a in (allowed.group(1) if allowed else "").split(",") if a.strip()]))
+    return out
 
 
-def internet_master(text, masters):
+def _same_net(a, b):
+    import ipaddress
+    try:
+        return ipaddress.ip_network(str(a), strict=False) == ipaddress.ip_network(str(b), strict=False)
+    except ValueError:
+        return False
+
+
+def peer_masters(text, masters):
+    """Which master each peer of a config is: [name, or ""], in the config's order. A device has one address on every
+    master (docs/design/one-address.md), so the address says nothing: a peer is known by its Endpoint (the master's
+    wg_host), else by the master's own range among what it carries (the VPN subnet for the first, its range for phones
+    for a second one), else it is the one master that is left."""
+    peers, masters = _peers(text), list(masters or [])
+    names = []
+    for host, _allowed in peers:
+        named = [x["name"] for x in masters if host and x.get("wg_host") == host]
+        names.append(named[0] if len(named) == 1 else "")
+    for i, (_host, allowed) in enumerate(peers):
+        if not names[i]:
+            mine = [x["name"] for x in masters if x["name"] not in names and any(_same_net(a, x.get("mesh")) for a in allowed)]
+            names[i] = mine[0] if len(mine) == 1 else ""
+    left = [x["name"] for x in masters if x["name"] not in names]
+    if names.count("") == 1 and len(left) == 1:
+        names[names.index("")] = left[0]
+    return names
+
+
+def device_places(configs, masters):
+    """A device's place on each master in use, from its WireGuard configs ({master: text}: NAME.conf under the first
+    master's name, NAME@MASTER.conf where a master issued one of its own): [{master, address}] in the masters' order.
+    Its address is the same on every master it has a place on: one it has a config of, or a peer for in its one
+    config; "" for a master it has no place on."""
+    masters, configs = list(masters or []), dict(configs or {})
+    if not masters:
+        return []
+    joined = configs.get(masters[0]["name"], "")
+    own = (_addresses(joined) or [""])[0]
+    in_one = peer_masters(joined, masters) if len(_peers(joined)) > 1 else [masters[0]["name"]] if joined else []
+    out = []
+    for x in masters:
+        text = configs.get(x["name"], "") if x is not masters[0] else ""
+        out.append({"master": x["name"], "address": (_addresses(text) or [""])[0] if text else own if x["name"] in in_one else ""})
+    return out
+
+
+def places_by(places):
+    """A machine's or a device's places on the masters by address, for a row that says a thing once: [(address,
+    [master, ...])] in the masters' order. One VPN address on every master is one entry; a master it has no place on yet
+    is an entry of its own, with "" for the address."""
+    out = []
+    for p in places or []:
+        a = p.get("address") or ""
+        entry = next((e for e in out if e[0] == a), None)
+        if entry is None:
+            entry = (a, [])
+            out.append(entry)
+        entry[1].append(p.get("master") or "")
+    return out
+
+
+def internet_master(text, masters, owner=""):
     """The master that carries a device's Internet: its config's first peer, when that peer takes everything
-    (AllowedIPs 0.0.0.0/0); "" for a device that sends only the network through the VPN. The peer is known by its
-    Endpoint (the master's wg_host), else by the first address (a config lists the exit's master first)."""
-    m = re.search(r"(?ims)^\s*\[Peer\]\s*$(.*?)(?=^\s*\[|\Z)", text or "")
-    if not m or not masters:
+    (AllowedIPs 0.0.0.0/0); "" for a device that sends only the network through the VPN. Which master the peer is:
+    peer_masters; a config with one peer that names none is `owner`'s (the master that issued it)."""
+    peers = _peers(text)
+    if not peers or not masters or "0.0.0.0/0" not in peers[0][1]:
         return ""
-    peer = m.group(1)
-    allowed = re.search(r"(?im)^\s*AllowedIPs\s*=\s*(.*)$", peer)
-    if not allowed or "0.0.0.0/0" not in allowed.group(1):
-        return ""
-    end = re.search(r"(?im)^\s*Endpoint\s*=\s*(\S+)", peer)
-    host = end.group(1).rsplit(":", 1)[0].strip("[]") if end else ""
-    named = [x["name"] for x in masters if host and x.get("wg_host") == host]
-    if len(named) == 1:
-        return named[0]
-    first = (_addresses(text) or [""])[0]
-    return next((x["name"] for x in masters if _in(first, x.get("mesh"))), "")
+    return peer_masters(text, masters)[0] or (owner if len(peers) == 1 else "")
 
 
 def internet_of(configs, masters, groups=None, exits=None):
@@ -742,19 +819,20 @@ def internet_of(configs, masters, groups=None, exits=None):
     addr = (_addresses(first) or [""])[0]
     group = next((g for g, net in (groups or {}).items() if _in(addr, net)), "")
     way = (exits or {}).get(group) or masters[0]["name"]
-    return internet_master(configs.get(way) or first, masters)
+    if not configs.get(way):
+        way = masters[0]["name"]
+    return internet_master(configs[way], masters, way)
 
 
 def desk_exit(facts, masters):
-    """The master that carries a desktop's Internet now, as its agent reports it: the master's address
-    (`exit_via`, agent 18), else `exit a` or `exit b` (agent 17: a was the network's first master, before a group
-    could name its exit); the network's gateway on a LAN its agent checked (`exit_gateway`, agent 32: Auto-connect); "" when
+    """The master that carries a desktop's Internet now, as its agent reports it: where that connection asks its master
+    (`exit_via`: the master's `dns`), else `exit a` or `exit b` in the network's order; the network's gateway on a LAN its agent checked (`exit_gateway`, agent 32: Auto-connect); "" when
     it does not say (one master, or not everything through the VPN)."""
     facts = facts or {}
     if facts.get("exit_gateway") and masters:
         return str(facts["exit_gateway"])
     via = str(facts.get("exit_via") or "")
     if via:
-        return next((x["name"] for x in masters or [] if _in(via, x.get("mesh"))), "")
+        return next((x["name"] for x in masters or [] if via in (x.get("dns"), x.get("address"))), "")
     i = {"a": 0, "b": 1}.get(str(facts.get("exit") or ""))
     return masters[i]["name"] if i is not None and i < len(masters or []) else ""

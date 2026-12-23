@@ -294,7 +294,8 @@ def _mesh_address(host):
         return str(raw["vpn_ip"])
     if "vpn-server" in raw or "vpn-server" in (raw.get("modules") or []) or not getattr(host, "fleet", None):
         return None         # a master's own client config is another network's (multi-hop)
-    conf = (raw.get("vpn-client") or {}).get("wireguard_config") or "secrets/%s.conf" % host.hostname
+    from .config import vpn_conf
+    conf = vpn_conf(host)
     try:
         with open(host.fleet.resolve_path(conf), encoding="utf-8") as fh:
             for line in fh:

@@ -48,6 +48,7 @@ ACTIONS = {
     "check": ("check", False), "watch": ("watch", True), "backup": ("backup", False),
     "save": ("backups", True), "update": ("apply", False), "rotate": ("rotate", False),
     "rotate-seed": ("rotate", False), "setup": ("next", True), "build": ("build", True),
+    "rotate-machine-key": ("rotate", False),   # the machines' own WireGuard keys (machinekey.py); at: skip leaves the named ones out
     "rotate-ring": ("rotate", False),   # new keys for an unlock ring (module: its name), every disk bound again
     "rotate-luks": ("rotate", True),    # a new LUKS password for a machine's disk, the old one out (luks.renew)
     "rotate-ca": ("rotate", False),     # the network's CA (docs/design/rotate-ca-vpn.md); at: "" begin, finish, undo
@@ -108,7 +109,7 @@ AGAIN = {"apply", "update", "self-update", "setup", "remove", "status", "plan", 
          "mtu", "mtu-write", "prune", "doctor", "firmware", "firmware-now", "service", "build", "tell-test", "vps-snapshot"}
 AGAIN_BARE = {"apply", "update", "status", "plan", "check", "backup", "save", "unlock", "wake", "reboot", "mtu", "prune", "doctor",
               "tell-test"}        # ...of these also a job from before it was kept what else was asked: there is nothing else
-CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-ring", "rotate-luks", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "desk-joined", "restore", "unlock", "window",
+CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-machine-key", "rotate-ring", "rotate-luks", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "desk-joined", "restore", "unlock", "window",
            "ring-off", "ring-on", "ring-window", "nbde-off", "nbde-on", "nbde-tang", "remove",
            "start-new", "start-anyway", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
            "old-data",
@@ -507,6 +508,7 @@ class Control:
         self._hoster = {}                     # the first run: a sign-in at a hoster, by its handle (hoster_start)
         self._spare = {}                      # the spare control node as it answered last (spare_tick)
         self._spare_net = None, 0             # the network data as it was last read for it, encrypted, and when that was the newest
+        self._spare_had = None                # the network data the spare said last that it has (_spare_files)
         self._spare_jobs = 0                  # the jobs that hold the lock now (_as_it_begins)
         self._spare_book = threading.Lock()   # for the number
         self._spare_turn = threading.Lock()   # one word to the spare at a time: its loop's, an offboarding's, a job's
@@ -1957,6 +1959,8 @@ class Control:
                                                  if not e.get("new") or e["new"] not in phones.get(d, [])]},
                                     **((steps.get("wireguard") or {}).get(m) or {})))
         return {"pending": waits("ssh"), "last": last.get("ssh"), "seed_pending": waits("seed"), "seed_last": last.get("seed"),
+                "machine_pending": [n for n in names if n in ((state.get("machine_key") or {}).get("pending") or {})],
+                "machine_last": last.get("machine-key"),
                 "seed_desktops": self._seed_desktops(), "seed_left": self._seed_left_or_none(), "seed_off": self._seed_off(),
                 "rings": rings, "ca": ca, "wireguard": masters}
 
@@ -2432,14 +2436,15 @@ class Control:
             state = json.loads(util.read_text(os.path.join(self.fleet_dir, "secrets", "rotation.json")))
         except (OSError, ValueError):
             state = {}
+        started = self._machine_keys_tick(state, self.clock() if now is None else now)
         ca_on = os.path.isfile(os.path.join(self.fleet_dir, "secrets", "ca", "kiwiCA.cross.pem"))
         if not ca_on and not any((state.get("wireguard") or {}).values()):
             if os.path.isfile(os.path.join(self.dir, "rotation-steps.json")):
                 os.remove(os.path.join(self.dir, "rotation-steps.json"))
-            return []
+            return started
         now = self.clock() if now is None else now
         steps = self.rotation_steps(state, now, note=True)
-        mem, started = self._rotation_memory(), []
+        mem, first = self._rotation_memory(), list(started)
 
         def due(key):
             m = mem.setdefault(key, {})
@@ -2468,9 +2473,28 @@ class Control:
                 started.append(self.start("rotate-wireguard", [], user="control", at="finish", module=master,
                                           why="finished by the control node: every machine and desktop had answered through "
                                               "the new key for %s" % _hours(self.finish_after)))
-        if started:
+        if started != first:
             util.write_text(os.path.join(self.dir, "rotation-steps.json"), json.dumps(mem) + "\n", 0o600)
         return started
+
+    def _machine_keys_tick(self, state, now):
+        """The machines whose agents say that their next WireGuard key works (a restart that waited for the maintenance
+        window came): their rotation goes on, one job for all of them, at most every half hour."""
+        if not (state.get("machine_key") or {}).get("pending") or now - getattr(self, "_machine_keys_tried", -1e12) < 1800:
+            return []
+        from . import config, machinekey, rotate as rotatemod
+        try:
+            fleet = config.Fleet.load(self.fleet_path)
+        except (KiwiError, OSError, ValueError):
+            return []
+        machines, _desktops = rotatemod.agent_reports(fleet, self.reports_dir)
+        names = machinekey.answered(fleet, state, machines)
+        if not names:
+            return []
+        self._machine_keys_tried = now
+        self.audit("control", "the rotation of the WireGuard keys of %s goes on by itself: their masters heard the next ones"
+                   % ", ".join(names))
+        return [self.start("rotate-machine-key", names, user="control", why="continued by the control node")]
 
     def _plain_devices(self, key, data):
         """The devices whose WireGuard config names this master's key and that no agent looks after (no desktop):
@@ -3985,6 +4009,11 @@ class Control:
                 if waits:
                     raise KiwiError("Finish waits for %s" % ", ".join("%s (%s)" % (w["name"], w["why"]) for w in waits))
             return list(self.kiwi) + ["rotate", self.fleet_path, "wireguard", module] + (["--" + at] if at else []) + auto
+        if action == "rotate-machine-key":  # hosts: these (none: all that wait, else all); at "skip": they stay as they are
+            if at not in ("", "skip") or at and not hosts:
+                raise KiwiError("which machine?")
+            return list(self.kiwi) + ["rotate", self.fleet_path, "machine-key"] + (
+                [x for h in hosts for x in ("--waive", h)] if at else list(hosts)) + (["--why", why] if why else [])
         if action in ("rotate", "rotate-seed"):
             argv = list(self.kiwi) + ["rotate", self.fleet_path, "ssh" if action == "rotate" else "seed"]
             if action == "rotate-seed" and at == "again":       # (the secrets that kept their value, tried again: no new seed)
@@ -4508,7 +4537,7 @@ class Control:
             # a log that cannot be written (the RAM disk full, the research of 13 Dec 2026): the job ends as failed and
             # says so, never "running" for ever with its thread gone
             try:
-                with open(os.open(log, os.O_WRONLY | os.O_CREAT, 0o600), "w") as fh:
+                with open(os.open(log, os.O_WRONLY | os.O_CREAT, 0o600), "w") as fh, self._spare_asked(meta, env):
                     try:
                         if refuse or meta["id"] in self._stopped:      # (also stopped in the moment it got its turn)
                             fh.write((refuse or "stopped by %s before it began" % self._stopped[meta["id"]]) + "\n")
@@ -5098,6 +5127,43 @@ class Control:
             return files, int(self.clock())
         return (files, at) if self._spare_jobs else (None, 0)
 
+    SPARE_ASKS = ("rotate-machine-key",)    # the jobs that ask for it themselves, machine after machine (machinekey.spare_knows)
+
+    @contextlib.contextmanager
+    def _spare_asked(self, meta, env):
+        """While such a job runs: when it asks, the spare gets what is on the disk by then, not what was there when the job
+        began. The job has the node to itself and waits for the answer, so all of it is of one moment."""
+        if meta["action"] not in self.SPARE_ASKS or not self.charge.asks():
+            yield
+            return
+        from . import machinekey
+        folder, done = tempfile.mkdtemp(prefix="spare-ask-", dir=self.run), threading.Event()
+
+        def answer():
+            last = ""
+            while not done.wait(0.2):
+                try:
+                    ask = util.read_text(os.path.join(folder, "ask"))
+                    if ask == last:
+                        continue
+                    last, files = ask, spare.net_files(self.fleet_dir)
+                    self._spare_net = files, int(self.clock())
+                    self.spare_first()
+                    why = "" if self._spare_had is files or not self.spare_name() else self._spare.get("why") or "it does not answer"
+                    util.write_text(os.path.join(folder, "said"), "%s\n%s" % (ask, why), 0o600)
+                except FileNotFoundError:
+                    pass
+                except Exception as e:      # noqa: BLE001 -- said; the job goes on without an answer
+                    util.warn("control: the spare control node: %s" % e)
+        env[machinekey.SPARE_ASK] = folder
+        t = threading.Thread(target=answer, daemon=True)
+        t.start()
+        try:
+            yield
+        finally:
+            done.set()
+            shutil.rmtree(folder, ignore_errors=True)
+
     SPARE_FIRST = 60        # seconds something waits at most until the spare knows of it
 
     def spare_first(self):
@@ -5146,7 +5212,7 @@ class Control:
         before = self._spare if self._spare.get("machine") == name else {}
         now = {"machine": name, "did": got.get("did") or "", "why": str(got.get("why") or ""), "sent": before.get("sent") or 0}
         if got.get("did") in ("kept", "sent"):
-            now["sent"] = at
+            now["sent"], self._spare_had = at, files
             has, path = spare.net_digest(os.path.join(work, "out")), os.path.join(self.dir, "spare-has")
             if not os.path.isfile(path) or util.read_text(path).strip() != has:
                 util.write_text(path, has + "\n", 0o600)
@@ -6071,13 +6137,14 @@ class Control:
         return h.hexdigest()
 
     def media_state(self, name, sha=False, building=None):
-        """A machine's or desktop's install media as the API gives them: {state, size, kind, file, sha256}. `state`:
+        """A machine's or desktop's install media as the API gives them: {state, size, kind, file, sha256, outdated}. `state`:
         none, building (a job makes them; a file there may be half written) or ready. `sha256`: with `sha`, else
-        only when it was taken already (None then). `building`: building(), when asked for many at once."""
+        only when it was taken already (None then). `outdated`: made before keys they carry were rotated. `building`:
+        building(), when asked for many at once."""
         busy = name in (self.building() if building is None else building)
         m = self.media(name)
         if m is None or busy:
-            return {"state": "building" if busy else "none", "size": 0, "kind": None, "file": None, "sha256": None}
+            return {"state": "building" if busy else "none", "size": 0, "kind": None, "file": None, "sha256": None, "outdated": False}
         path, size = m
         file = thin.name_of(path)
         kind = next(k for end, k in self.MEDIA_KINDS if file.endswith(end))
@@ -6091,8 +6158,19 @@ class Control:
             else:
                 digest = None
         except OSError:                 # dropped this moment
-            return {"state": "none", "size": 0, "kind": None, "file": None, "sha256": None}
-        return {"state": "ready", "size": size, "kind": kind, "file": file, "sha256": digest}
+            return {"state": "none", "size": 0, "kind": None, "file": None, "sha256": None, "outdated": False}
+        return {"state": "ready", "size": size, "kind": kind, "file": file, "sha256": digest,
+                "outdated": self.media_outdated(name)}
+
+    def media_outdated(self, name):
+        """Has it install media that were made before a key they carry was rotated (rotate.media_outdated)?"""
+        from . import rotate as rotatemod
+        m = self.media(name)
+        try:
+            state = json.loads(util.read_text(os.path.join(self.fleet_dir, "secrets", "rotation.json"))) if m else {}
+            return bool(m) and rotatemod.media_outdated(state or {}, name, os.path.getmtime(m[0]))
+        except (OSError, ValueError):       # (never rotated, the secret store closed, or dropped this moment)
+            return False
 
     def desk_media(self, name, user="admin"):
         """Install media for a person's computer, made here: a job; its id. Fedora's installer (fetched once,

@@ -90,7 +90,7 @@ JOBS = {
     "window": "settings", "nbde-off": "settings", "nbde-on": "settings", "nbde-tang": "settings",
     "ring-off": "settings", "ring-on": "settings", "ring-window": "settings",
     "erase": "accounts", "export": "accounts",
-    "rotate": "controllers", "rotate-seed": "controllers", "rotate-ring": "controllers", "rotate-luks": "controllers",
+    "rotate": "controllers", "rotate-seed": "controllers", "rotate-machine-key": "controllers", "rotate-ring": "controllers", "rotate-luks": "controllers",
     "rotate-ca": "controllers", "rotate-wireguard": "controllers", "boot-keys": "controllers", "boot-key-accept": "controllers",
     "vps-rescue": "secrets",            # its provider's rescue system: a root password of its own comes with it
 }

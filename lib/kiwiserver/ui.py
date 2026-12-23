@@ -1795,7 +1795,7 @@ def submenu(key):
 
 def media_place(name, media, disk="", target="", job=""):
     """A machine's install media (its ⋮, Install media): made on the control node, kept in its memory, fetched from
-    here. `media`: control.media_state ({state: none, building or ready, size, file}); `disk`, `target`: its
+    here. `media`: control.media_state ({state: none, building or ready, size, file, outdated}); `disk`, `target`: its
     settings' (without a disk no installer can be made, a board's or a RAM machine's needs none); `job`: the build
     that makes them now. Kiwi Server makes them on the computer and opens their folder instead."""
     title, _line, words = submenu("media")
@@ -1805,7 +1805,9 @@ def media_place(name, media, disk="", target="", job=""):
     if state == "building":
         rows.append(row("Being made", "A few minutes", go="/jobs/%s" % job if job else None))      # (to its job, as the audit log)
     elif state == "ready":
-        rows.append(row(media.get("file") or name, "%d MB · it holds its secrets" % max(1, (media.get("size") or 0) >> 20),
+        rows.append(row(media.get("file") or name, "Outdated: made before its keys were rotated" if media.get("outdated") else
+                        "%d MB · it holds its secrets" % max(1, (media.get("size") or 0) >> 20),
+                        icon=["dialog-warning-symbolic", "warn", "Make it again"] if media.get("outdated") else None,
                         buttons=[button("Fetch", "media-file:%s" % name, "suggested"), button("Remove", "media-drop:%s" % name, "flat")]))
     if state != "building":
         wipes = target not in ("armbian", "coreos-ram")
@@ -2309,8 +2311,10 @@ def desktop_overview(v, said, now):
     f = (rep or {}).get("facts") or {}
     parts = []
     if v.get("media"):
+        old = v.get("media_old")
         parts.append(group("Install media", [
-            row("Its install media, %d MB" % round(v["media"] / 1048576), "For a USB stick to start %s from" % name, lines=0,
+            row("Its install media, %d MB" % round(v["media"] / 1048576), "Outdated: made before its keys were rotated" if old else
+                "For a USB stick to start %s from" % name, lines=0, icon=["dialog-warning-symbolic", "warn", "Make it again"] if old else None,
                 info="It installs its OS on an encrypted disk and is enrolled at its first start, within 14 days.",
                 buttons=[button("Download", "/desktops/%s/media" % name, "suggested"),
                          button("Delete", "desk-media-drop:" + name, ask=["Delete its install media here?", "Make install media… makes "
@@ -3733,6 +3737,12 @@ def rotate_job(rest):
                     "busy": "Skipping %s…" % arg[1]}
         return {"fields": {"action": action}, "argv": [what],
                 "busy": "Rotating SSH keys…" if what == "ssh" else "Rotating service secrets…"} if not arg else None
+    if what == "machine-key":
+        if arg[:1] == ["skip"] and len(arg) == 2:
+            return {"fields": {"action": "rotate-machine-key", "host": arg[1], "at": "skip"},
+                    "argv": ["machine-key", "--waive", arg[1]], "busy": "Skipping %s…" % arg[1]}
+        return {"fields": {"action": "rotate-machine-key"}, "argv": ["machine-key"],
+                "busy": "Rotating WireGuard keys…"} if not arg else None
     if what == "ring" and arg:
         if arg[1:2] == ["skip"] and len(arg) == 3:
             return {"fields": {"action": "rotate-ring", "module": arg[0], "host": arg[2]},
@@ -3828,6 +3838,13 @@ def rotate_keys(net, rot):
                 info="Passwords from before. An app: switch it on, then press Retry here. A desktop: its person changes the LUKS password.")]
            if rot.get("seed_off") else []),
         info="Inter-app passwords, Pi-hole and wg-easy admin passwords. Some apps restart. A password you gave an app admin stays."))
+    parts.append(group("Machine WireGuard keys", [_rotation_row(
+        "WireGuard keys", "rotate:machine-key", rot.get("machine_pending") or [], rot.get("machine_last"),
+        "Each machine makes a new one",
+        ["Rotate the WireGuard keys?", "Each machine makes a new key and updates. Its VPN client restarts, in its maintenance "
+                                       "window if it has one.", "Rotate"],
+        "Its master keeps accepting the key it has.")],
+        info="Private keys stay on the machines. Both keys work until the master hears the new one; then the old one goes."))
     rings = rot.get("rings") or []
     if rings:
         parts.append(group("Tang keys", [_rotation_row(

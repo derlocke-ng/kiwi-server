@@ -542,8 +542,8 @@ from your computer afterwards.</span></p>
 <form class="inline" method="post" action="/hosts/{{ m.name }}/media/drop">{{ tok }}<button>Remove install media</button></form></div>
 <p><strong>2.</strong> Start the machine from {{ "them" if m.role == "master" else "the USB stick" }}. It erases its disk, installs itself and
 {{ ("powers itself off: take the " ~ ("ISO or USB stick" if m.role == "master" else "USB stick") ~ " out and power it on again") if m.on_done != "reboot" else "reboots" }}.</p>
-<p>{% if m.over_vpn %}<strong>3.</strong> {{ (over_vpn_key if m.luks_kept else over_vpn_words)[3:] }}{% else %}<strong>3.</strong> When it is on again:{% endif %}</p>{% else %}<p>Its install media are not here any more (they are kept in memory
-only). When the machine is installed and on:</p>{% endif %}
+<p>{% if m.over_vpn %}<strong>3.</strong> {{ (over_vpn_key if m.luks_kept else over_vpn_words)[3:] }}{% else %}<strong>3.</strong> When it is on again:{% endif %}</p>{% else %}<p>{% if m.media_old %}{{ media_old_words }}{% else %}Its install media are not here any more (they are kept in memory
+only).{% endif %} When the machine is installed and on:</p>{% endif %}
 <div class="actions">{% if m.media and m.over_vpn and m.luks_kept %}<a class="btn" href="/hosts/{{ m.name }}">Show LUKS password</a> {% endif %}<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup">
 <input type="hidden" name="only" value="1"><input type="hidden" name="host" value="{{ m.name }}">{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %}
 <label for="at-{{ m.name }}">IP address{{ info("Its DHCP lease: the address your router gave it.") }}</label><p class="muted" style="margin:0 0 4px">The
@@ -1105,7 +1105,9 @@ without your VPN. <a href="/access#tor">Onion services and client authorization<
 <p class="lead"><span class="badge {{ d.level if d.level != 'dim' }}">{{ deskword(d.state) }}</span><span>{{ d.kind }}{% if f.os %} · {{ f.os }}{% endif %} · at {{ d.site }}{% if d.line %} · {{ d.line }}{% endif %}</span></p>
 {% if said %}<p class="banner ok">{{ said }}</p>{% endif %}{% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 {% if join %}{{ join_card(d.name, join) }}{% endif %}{% if invite %}{{ invite_card(d.name, invite) }}{% endif %}
-{% if media %}<div class="card"><p><b>Its install media</b> ({{ (media / 1048576)|round|int }} MB): write them to a USB stick (balenaEtcher,
+{% if media_old %}<div class="card"><p>{{ media_old_words }}</p>
+<div class="actions"><form class="inline" method="post" action="/desktops/{{ d.name }}/media-drop">{{ tok }}<button>Remove install media</button></form></div></div>
+{% elif media %}<div class="card"><p><b>Its install media</b> ({{ (media / 1048576)|round|int }} MB): write them to a USB stick (balenaEtcher,
 Rufus, GNOME Disks) and start {{ d.name }} from it. It installs its operating system on an encrypted disk (its LUKS password is asked at the install)
 and is enrolled at its first start, once, within 14 days.</p>
 <div class="actions"><a class="btn primary" href="/desktops/{{ d.name }}/media">Fetch install media</a>
@@ -1904,8 +1906,15 @@ desktops follow by themselves within a few minutes. Finish, a day after they all
 <input type="password" name="new" placeholder="New password (12 characters or more)" autocomplete="new-password" minlength="12" required>
 <input type="password" name="again" placeholder="New password again" autocomplete="new-password" minlength="12" required>
 <button>Change password</button></form></div></details></div>
-<p class="muted small">Not rotated yet by the control page: the WireGuard keys of the machines, and the admin passwords of a few
-apps. <code>kiwi-server rotate NETWORK</code> lists what stays.</p>
+<div class="li"><span><b>WireGuard keys of the machines</b><small>{% if rot.machine_pending %}Under way: {{ rot.machine_pending|join(", ") }} still on the old ones
+{%- elif rot.machine_last %}Last rotated {{ said_at(rot.machine_last, "%Y-%m-%d") }}{% else %}Never rotated{% endif %}</small></span>
+<form class="inline" method="post" action="/run" onsubmit="return confirm('Rotate the WireGuard keys? Each machine makes a new one and updates.')">{{ tok }}
+<input type="hidden" name="action" value="rotate-machine-key"><button class="small">Rotate</button></form>
+{% for n in rot.machine_pending %}<form class="inline" method="post" action="/run" onsubmit="return confirm('Skip {{ n }}? Its master keeps accepting the key it has.')">{{ tok }}
+<input type="hidden" name="action" value="rotate-machine-key"><input type="hidden" name="at" value="skip"><input type="hidden" name="host" value="{{ n }}">
+<button class="small">Skip {{ n }}</button></form>{% endfor %}</div>
+<p class="muted small">Not rotated by the control page: the admin passwords of a few apps.
+<code>kiwi-server rotate NETWORK</code> lists what stays.</p>
 <details><summary>Removing a controller</summary><p class="muted">It can no longer open the secret store or get
 anything new. It still knows what it saw before; if that controller was lost or stolen, rotate the keys above.</p></details>
 <div class="gh" id="ssh"><h2>SSH CA</h2><span>{{ info("With the network's SSH certificate authority (SSH CA), each machine shows a certificate for its SSH host key, and an SSH key you sign here opens every machine for as long as you said, then no more. Someone who helps you for a week gets a certificate for a week.") }}</span></div>
@@ -3505,7 +3514,8 @@ def make_app(control: Control):
                         "stops": h.get("stops") or "", "stops_line": h.get("stops_line") or "", "parts_table": h.get("parts_table") or [],
                         "runbook": h.get("runbook") or [],
                         "story": (s or {}).get("story") or "", "seen": (s or {}).get("answered") or 0,       # its last answer
-                        "media": (control.media(h["name"]) or (None, 0))[1], "on_done": h.get("on_done") or "poweroff",
+                        "media": 0 if control.media_outdated(h["name"]) else (control.media(h["name"]) or (None, 0))[1],
+                        "media_old": control.media_outdated(h["name"]), "on_done": h.get("on_done") or "poweroff",
                         "known": bool(s), "state": (s or {}).get("state") or "unknown",
                         "problems": (s or {}).get("problems") or [], "notes": (s or {}).get("notes") or [], "details": (s or {}).get("details") or [],
                         "facts": (s or {}).get("facts") or {}, "output": (s or {}).get("output") or "",
@@ -5508,6 +5518,7 @@ def make_app(control: Control):
         agent = str(f.get("agent") or "0")
         from . import clientiso
         kw.setdefault("media", (control.media(name) or (None, 0))[1])
+        kw.setdefault("media_old", control.media_outdated(name))
         inst = control.desk_install_now(name)
         sysname = dict(clientiso.LABELS).get(inst["system"], inst["system"])
         inst_words = "%s, keyboard %s, %s, %s%s" % (
@@ -5520,7 +5531,7 @@ def make_app(control: Control):
                  "links": links, "added": machtable.added_mode(conf), "install": inst,
                  "exit": machtable.desk_exit(f, machtable.masters_in_use(_info)), "locked": control.locked(),
                  "masters": len(machtable.masters_in_use(_info)),
-                 "orders": orders if tab == "history" else [], "media": kw.get("media") or 0}
+                 "orders": orders if tab == "history" else [], "media": kw.get("media") or 0, "media_old": kw["media_old"]}
             luks = control.desk_luks(name) if tab == "overview" and allowed(request, "secrets") else None
             v.update(luks=luks[0] if luks else None, luks_waits=bool(luks) and not luks[1])
             if tab == "settings" and v["on_vpn"]:     # its VPN group, and the ones it may be moved to (vpn_group_form)
@@ -6352,7 +6363,7 @@ def make_app(control: Control):
             return went(request, from_page, error="more than %d machines in one job" % HOSTS_MOST)
         try:
             jid = control.start(action, hosts, user=u,
-                                at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "rotate-seed", "rotate-ca",
+                                at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "rotate-seed", "rotate-machine-key", "rotate-ca",
                                                     "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "ai-load") else "",
                                 module=module if action in ("restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "switch",
                                                             "ring-on", "ring-off", "ring-window") else "",
@@ -6488,10 +6499,10 @@ def make_app(control: Control):
         if j["action"] == "erase":
             say["ok"] = "Done. The lines below say what was erased and what was kept."
             say["failed"] = "Not erased everywhere, so the account stays. The lines below say where; erase again when it answers."
-        if j["action"] in ("rotate", "rotate-seed", "rotate-ring"):      # a machine that is off is no failure: it waits
+        if j["action"] in ("rotate", "rotate-seed", "rotate-ring", "rotate-machine-key"):      # a machine that is off is no failure: it waits
             say["failed"] = ("Not every machine could be changed. The ones that wait are listed under Controllers, Rotate keys; "
                              "the lines below say why.")
-        back = ("/" if j["action"] == "remove" else "/backups" if j["action"] in ("save", "backup", "restore", "start-new", "start-anyway", "prune", "backup-to") else "/controllers" if j["action"] in ("rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard")
+        back = ("/" if j["action"] == "remove" else "/backups" if j["action"] in ("save", "backup", "restore", "start-new", "start-anyway", "prune", "backup-to") else "/controllers" if j["action"] in ("rotate", "rotate-seed", "rotate-ring", "rotate-machine-key", "rotate-ca", "rotate-wireguard")
                 else "/help" if j["action"] == "doctor"
                 else "/accounts" if j["action"] == "erase"
                 else "/desktops/" + j["hosts"][0] if j["action"] == "desk-build" and j["hosts"]
@@ -6585,7 +6596,7 @@ def make_app(control: Control):
                 return {"job": await run_in_threadpool(control.desk_media, hosts[0], who)}
             jid = control.start(action, hosts, user=who,
                                 at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "adopt", "netboot",
-                                                    "rotate-seed", "rotate-ca", "rotate-wireguard", "ai-load") else "",
+                                                    "rotate-seed", "rotate-machine-key", "rotate-ca", "rotate-wireguard", "ai-load") else "",
                                 module=module if action in ("restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone",
                                                             "switch", "ring-on", "ring-off", "ring-window", "netboot") else "",
                                 only=bool(body.get("only")) and action == "setup")      # {"only": true}: set up, never install
@@ -6992,6 +7003,7 @@ def make_app(control: Control):
     LOOK_FIRST = "First look whether these are your machines as they were last, and publish the restored network."
     LOST_WORDS = "It gets the name, the apps and the data of %s, from the backups. The lost machine must stay switched off from now on."
     LOST_ASK = "Set up this machine as %s now? The lost one must not come back onto the network. The control page moves to %s, on your VPN."
+    MEDIA_OLD = "Its install media are outdated: they were made before its keys were rotated."
     OVER_VPN = "3. At its first start it comes onto the VPN by itself. A few minutes later:"
     # (Debian: installed with a one-time password. Fedora CoreOS and uCore get theirs with the first apply)
     OVER_VPN_KEY = ("3. At its first start its disk asks for a LUKS password: somebody types it at the machine. Then it comes onto the VPN by "
@@ -7020,7 +7032,7 @@ def make_app(control: Control):
                                                           "name": m["name"]})
 
     env.globals.update(adopt_href=adopt_href, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, moving_words=moving_words,
-                       over_vpn_words=OVER_VPN, over_vpn_key=OVER_VPN_KEY, not_taken_in=NOT_TAKEN_IN, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
+                       media_old_words=MEDIA_OLD, over_vpn_words=OVER_VPN, over_vpn_key=OVER_VPN_KEY, not_taken_in=NOT_TAKEN_IN, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
 
     def step_json(m, busy=None):
         """A machine's card under "Still to set up" (the STEP macro) as JSON, branch by branch as the macro
@@ -7106,7 +7118,7 @@ def make_app(control: Control):
                     {"label": "Remove install media", "href": "/hosts/%s" % name}] + (
                 [{"label": "Show LUKS password", "href": "/hosts/%s" % name}] if m.get("over_vpn") and m.get("luks_kept") else []) + [setup]
         elif ph == "install":
-            title = "Its install media are not here any more (they are kept in memory only)."
+            title = MEDIA_OLD if m.get("media_old") else "Its install media are not here any more (they are kept in memory only)."
             text = "When the machine is installed and on:"
             acts = [setup, {"label": "Make install media", "job": job("build")}]     # /hosts/NAME/media/make: a build
         else:
@@ -7918,6 +7930,7 @@ def make_app(control: Control):
         return {"controllers": controller_rows(who), "admins": admins,
                 "rotation": {"pending": list(rot.get("pending") or []), "last": rot.get("last"),
                              "seed_pending": list(rot.get("seed_pending") or []), "seed_last": rot.get("seed_last"),
+                             "machine_pending": list(rot.get("machine_pending") or []), "machine_last": rot.get("machine_last"),
                              "seed_desktops": list(rot.get("seed_desktops") or []), "seed_left": list(rot.get("seed_left") or []),
                              "seed_off": list(rot.get("seed_off") or []),
                              "rings": [{"name": r.get("name"), "pending": list(r.get("pending") or []),
@@ -8821,7 +8834,8 @@ def make_app(control: Control):
             net["invites"] = control.invites_out()
             net["old_store"] = bool(control.store.old_files())
             rot = control.rotation()        # (the machines a rotation still waits for: Controllers shows it only then)
-            net["rotation_waits"] = sorted(set(rot["pending"]) | set(rot["seed_pending"]) | {x.split()[0] for x in rot.get("seed_left") or []}
+            net["rotation_waits"] = sorted(set(rot["pending"]) | set(rot["seed_pending"]) | set(rot.get("machine_pending") or [])
+                                           | {x.split()[0] for x in rot.get("seed_left") or []}
                                            | {n for r in rot["rings"] for n in r["pending"]})
             net["rotation_under_way"] = rotatemod.under_way_words(control.fleet_dir)
             net["admins"] = control.admins()

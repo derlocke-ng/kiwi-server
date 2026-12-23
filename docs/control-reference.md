@@ -183,7 +183,7 @@ the rarer actions, each asking first as before: *Reboot…*, *Power off…*, *Me
 
 | Entry | What it has |
 |---|---|
-| Install media | *Make install media…* (a job on the control node; asks first, the media wipe the disk they are told to), then the file to *Fetch* and *Remove* from here. Kept in the control node's memory, gone after its restart |
+| Install media | *Make install media…* (a job on the control node; asks first, the media wipe the disk they are told to), then the file to *Fetch* and *Remove* from here. *Outdated*: made before the machine's WireGuard key or the service secrets were rotated, so make them again. Kept in the control node's memory, gone after its restart |
 | Inspect | *Full status*: the machine's last answer as the control node knows it, as `kiwi-server status` prints it, and its facts. *Compose file* and *Role script*: rendered now from its settings, every secret shown as `••••` and the name of its setting |
 
 A machine whose name does not
@@ -671,7 +671,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/hosters/{provider}/login` | starts a login at the hosting provider (`netcup`) on the control node, as the page's *Log in at netcup and pick it*: `{handle, url, user_code, state, error}`. Kiwi opens `url` |
 | `GET /api/hosters/{provider}/login/{handle}` | how the login goes: `state` (starting, signing-in, listed, failed), `url`, `user_code`, `error` and `servers: [{id, name, address}]` once listed. To use a server: `POST /api/machines/add` with `kind: rented`, `way: netcup`, `hoster` (the handle) and `provider_server` (its `id`). The new master's `next` holds *Install at netcup*: a `setup` job, and a `confirm` that says everything on that server is erased |
 | `GET /api/machines/{name}/media` | the machine's install media (an ISO, or a board's disk image), for a controller only: `Content-Length`, `X-Content-SHA256` (the file's SHA-256), `Cache-Control: no-store`, and `Range` to go on with a download that broke off. Each download is written in the audit log. `?info=1`, also for the page's login: `{state, size, kind, file, sha256, url}`, with `state` none, building (a job makes them) or ready and `kind` iso, img or img.xz. 404 without install media, 409 while a job makes them |
-| `POST /api/machines/{name}/media` | `{what: make}` makes its install media by a `build` job, `{what: drop}` removes them from the control node; gives `{job, media}` |
+| `POST /api/machines/{name}/media` | `{what: make}` makes its install media by a `build` job, `{what: drop}` removes them from the control node; gives `{job, media}`. `outdated` in `media`: made before keys they carry were rotated |
 | `GET /api/machines/{name}/netboot` | the machine's reinstall over the network ([machines.md](machines-reference.md#reinstall-over-the-network)): `state` is `none`, `waiting` (a job makes its installer, `job`, or it waits on the control node for the netboot node), `held` (the netboot node holds it: the machine's disk is wiped at its next network boot), `fetched` (the machine fetched it and installs itself; for an hour) or `failed` (`why`: the netboot node could not take it or no longer holds it, a restart of the control node lost it, or the job failed, `job`). `node` is the netboot node, `mac` the machine's MAC address, `until` how long it waits and `at` since when (seconds since 1970). `can` says whether a reinstall can be asked for as things are; when not, `cant_why` gives `kiwi-server netboot`'s reason: no netboot node at its site, a netboot node whose disk is not encrypted and bound to Tang servers (as its last report says), no MAC address known, the machine is the netboot node itself or runs the control node. Only reads |
 | `POST /api/machines/{name}/netboot` | `{restart, hours}` reinstalls it over the network as `kiwi-server netboot NETWORK NAME --yes` does with a control node: gives `{job}`, the job that makes its installer here. `restart: true` restarts the machine once the netboot node holds the installer; `hours`, more than 0 and at most 24 (24 when left out), is how long it waits. For a controller's token only; the audit log names the controller. 400: a wrong value; 409 with the reason when it cannot be done (`cant_why`), or while its installer is being made already; 503 while the secret store is closed |
 | `DELETE /api/machines/{name}/netboot` | it waits for no reinstall any more (`--cancel`): gives `{job}`, the job that tells the netboot node to drop the installer and takes a one-time network boot back. 409 when nothing waits. `/api/hosts/{name}/netboot` is the same |
@@ -852,6 +852,12 @@ rotation is under way.
    at once. It finishes a day after they all answer through the new key, as the
    CA does. Devices with only a WireGuard app need their new WireGuard config;
    the page names them.
+6. **The WireGuard keys of the machines** (to try out). Each machine makes a new
+   key; its private half never leaves the machine. Its masters accept the old key
+   and the new one until they heard the new one. The machine's VPN client restarts,
+   in its maintenance window if it has one; the control node finishes after that.
+   A machine that is off waits: **Continue…** when it is on. Make a network backup
+   afterwards: one from before names the old keys.
 
 ```bash
 kiwi-server rotate ~/kiwi/fleet.yaml          # what can be replaced, and when it last was
@@ -859,13 +865,15 @@ kiwi-server rotate ~/kiwi/fleet.yaml ssh      # new SSH keys on every machine
 kiwi-server rotate ~/kiwi/fleet.yaml seed     # a new seed, every machine applied
 kiwi-server rotate ~/kiwi/fleet.yaml ca --key-type ecdsa-p384   # a new CA beside the old one
 kiwi-server rotate ~/kiwi/fleet.yaml ca --finish                # only the new one from now on
+kiwi-server rotate ~/kiwi/fleet.yaml machine-key                # new WireGuard keys, made on each machine
+kiwi-server rotate ~/kiwi/fleet.yaml machine-key papaya         # on this machine only
 kiwi-server rotate ~/kiwi/fleet.yaml wireguard sorbet           # announce sorbet's new WireGuard key
 kiwi-server rotate ~/kiwi/fleet.yaml wireguard sorbet --switch  # sorbet takes it now, not in its window
 ```
 
-How the CA and the WireGuard keys are rotated: [design/rotate-ca-vpn.md](design/rotate-ca-vpn.md).
-Not built yet: new WireGuard
-keys for the machines themselves, new LUKS keys for the data disks, the passwords
+How the CA and the masters' WireGuard keys are rotated: [design/rotate-ca-vpn.md](design/rotate-ca-vpn.md);
+the machines' own: [design/rotate-machine-keys.md](design/rotate-machine-keys.md).
+Not built yet: new LUKS keys for the data disks, the passwords
 of the machines' backups and the key of the copy at another place (a lost
 controller or a stolen backup server can still read those backups). An SSH key
 of your own in `admin.ssh_keys` is yours to rotate

@@ -786,7 +786,9 @@ your CA instead: `federate` signs the names your devices use for its machines, a
 machines show that certificate on them. Apply its machines afterwards. Between two
 admins (2.227.0) the link files carry the requests: `--accept` of the other network's link
 file writes `<you>.signed-for-<partner>.yaml` beside it; send it back, and the other admin
-takes it with `kiwi-server federate THEIR-FLEET --accept` that file. On the control page,
+takes it with `kiwi-server federate THEIR-FLEET --accept` that file. When both networks have a
+control node, the certificates also go over the link without a file, are signed again before they
+run out, and follow a [rotation of the CA](design/rotate-ca-vpn.md). On the control page,
 *Link network* shows that file once, under *Send this back to* the other network, to download
 or copy; the other admin takes it as their link file, on their page or in Kiwi Server. Its own CA is not
 offered: it could sign your names. Networks linked before 2.222.0 bring their CA when they

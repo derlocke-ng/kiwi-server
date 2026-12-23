@@ -136,6 +136,8 @@ WORDS = (
     (r"gave (.+) a new onion address", "New onion address", "For {0}"),
     (r"showed the client authorization key of (.+) for (.+)", "Authorization key shown", "Of {0}, for {1}"),
     (r"linked with another network .*", "Network linked", ""), (r"linked networks changed", "Linked networks changed", ""),
+    (r"linked network: (.+)", "Linked network", "The CA or certificates changed", "{0}."),
+    (r"linked network, not taken: (.+)", "Linked network refused", "Its CA or a certificate was not taken", "{0}."),
     (r"an SSH key signed for (\d+) days", "SSH key signed", "For {0} days"),
     (r"added the device (.+?)( with the WireGuard key made on it)?", "Device {0} added", ""),
     (r"removed the device (.+)", "Device {0} removed", ""),

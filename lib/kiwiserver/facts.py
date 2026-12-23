@@ -9,7 +9,7 @@ what is wrong; the app shows that and decides nothing of its own.
 import json
 import re
 import time
-from . import atrest, bootopen, firmware, util
+from . import atrest, bootopen, firmware, osimage, util
 
 MARK = "--- kiwi-facts ---"
 
@@ -125,7 +125,7 @@ fi
 kv failed "$(systemctl --failed --no-legend --plain 2>/dev/null | awk '!/\[systemd-run\] .*podman .*healthcheck run/ {print $1}' | tr '\n' ' ')"
 # bootupd holds the bootloader back when Secure Boot's db lacks Microsoft's 2023 UEFI CA (23 Nov 2026)
 kv secureboot_ca "$(systemctl is-failed -q bootloader-update.service 2>/dev/null && journalctl -b -u bootloader-update.service -o cat 2>/dev/null | grep -q 'UEFI CA 2023' && echo missing)"
-""" + firmware.PROBE + r"""kv kiwi_units "$(systemctl list-units --all --no-legend --plain --type=service 'kiwi-*' 2>/dev/null | awk '{print $1":"$3":"$4}' | tr '\n' ' ')"
+""" + firmware.PROBE + osimage.PROBE + r"""kv kiwi_units "$(systemctl list-units --all --no-legend --plain --type=service 'kiwi-*' 2>/dev/null | awk '{print $1":"$3":"$4}' | tr '\n' ' ')"
 """ + DISK + bootopen.PROBE + r"""# the data disks kiwi-server mounts (fleet.yaml mounts) that are not in LUKS
 kv plaindata "$(sed -n '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/p' /etc/fstab 2>/dev/null | grep -v '^#' | grep -vc '^/dev/mapper/kiwi-data')"
 # its machine agent could not bind its disk to the Tang servers its pieces name (machineagent: rings)
@@ -199,6 +199,12 @@ if [ -f /etc/kiwi-server/stack.env ]; then
         [ -f "$c" ] || continue
         kv certificate "$(basename "$(dirname "$c")") $(date -d "$(openssl x509 -enddate -noout -in "$c" 2>/dev/null | cut -d= -f2)" +%s 2>/dev/null)"
     done
+    # the certificate its nginx shows a linked network's devices (linkinfo.py), as the container has it now
+    if [ -f "${STACK_DIR:-}/${STACK_PREFIX:-km}-nginx/alias-fullchain.pem" ]; then
+        ac=$(timeout 8 "$rt" exec "${STACK_PREFIX:-km}-nginx" cat /etc/nginx/alias-fullchain.pem </dev/null 2>/dev/null \
+            | openssl x509 -outform DER 2>/dev/null | sha256sum)
+        kv alias_cert "${ac%% *}"
+    fi
     # the local AI with Unsloth Studio: the models it has, and what its machine's load after a start did, as
     # kn-ai-model.service last asked it (the ai app; backlog 41, 18 Dec 2026). Names only, no key
     if [ -s /run/kiwi-server/ai/models.json ]; then kv ai_models "$(head -c 30000 /run/kiwi-server/ai/models.json | tr -d '\n')"; fi
@@ -217,6 +223,22 @@ if [ -f /etc/kiwi-server/stack.env ]; then
             kv partner_master "$pn $(timeout 8 "$rt" exec "${STACK_PREFIX:-km}-pihole" dig +short +time=2 +tries=1 @127.0.0.1 TXT \
                 "_kiwi-master.$pd" </dev/null 2>/dev/null | tr -d '"' | head -n 1)"
         done < "${STACK_DIR}/kiwi/federation-ask"
+    fi
+    # and what each linked network's master says over the link (its CA, certificates; vpn-server's fed-link, linkinfo.py):
+    # when it says something else than before, and every ten minutes. 300000 characters of it fit in a report
+    if [ -f "${STACK_DIR:-}/${STACK_PREFIX:-km}-vpn-server/fed-link/fed-link.json" ] && mkdir -p /run/kiwi-server/links 2>/dev/null; then
+        left=300000
+        timeout 15 "$rt" exec "${STACK_PREFIX:-km}-fed-link" python3 /app/fed-link.py ask </dev/null 2>/dev/null | while read -r pn said; do
+            case $pn in ""|.*|*[!A-Za-z0-9._-]*) continue ;; esac
+            had=/run/kiwi-server/links/$pn
+            if [ -z "$(find "$had" -mmin -10 2>/dev/null)" ] || [ "$(cat "$had" 2>/dev/null)" != "$said" ]; then
+                if [ "${#said}" -gt 300000 ]; then kv link_info "$pn -"; continue; fi
+                [ "${#said}" -le "$left" ] || continue      # (the next report has room for it)
+                left=$((left - ${#said}))
+                kv link_info "$pn $said"
+                printf '%s\n' "$said" > "$had"
+            fi
+        done
     fi
     "$rt" ps -a --format 'container={{.Names}}|{{.State}}|{{.Status}}|{{.Image}}' 2>/dev/null
     for s in ${STACK_SERVICES:-}; do
@@ -589,6 +611,8 @@ def parse(data, local_now=None):
             name, _, what = value.partition(" ")
             words = what.split()
             opened[name] = None if not words else [w for w in words if w != "-"]
+        elif key in ("link_info", "alias_cert"):
+            pass                    # (linkinfo: the control node takes them from the report)
         elif key == "partner_master":
             name, _, master = value.partition(" ")
             if master.strip():
@@ -685,7 +709,7 @@ def parse(data, local_now=None):
         # kiwi's own units on the machine (the update, the runbook, the role): name, active, sub
         "kiwi_units": [{"name": u.split(":")[0][:-len(".service")], "active": u.split(":")[1], "sub": u.split(":")[2]}
                        for u in raw.get("kiwi_units", "").split() if u.count(":") == 2 and u.split(":")[0].endswith(".service")
-                       and u.split(":")[0] != "kiwi-firmware-look.service"],     # (the look at fwupd, for a moment)
+                       and u.split(":")[0] not in ("kiwi-firmware-look.service", "kiwi-image-look.service")],     # (looks, for a moment)
         "runtime": raw.get("runtime", ""),
         # a master: what each linked network opens to this one ({name: [names]}; None: it does not say)
         "opened": opened,
@@ -732,6 +756,9 @@ def parse(data, local_now=None):
     if held[0].isdigit():               # its window's restart was held back (targets.window_restart_sh): when, by whom
         out["restart_held"] = {"age": remote_now - int(held[0]) if remote_now else None,
                                "who": (held[1] if len(held) > 1 else "").strip()[:120]}
+    image = osimage.of(raw, local_now if local_now is not None else time.time())
+    if image:                           # it runs from RAM: its OS image, how old it is, a newer one (osimage.py)
+        out["image"] = image
     if raw.get("fwupd") == "yes":       # fwupd is there: the firmware updates it offers (firmware.py), maybe none
         out["fwupd"] = True
         out["firmware"] = firmware_found
@@ -795,6 +822,7 @@ HINTS = {
     "os-held": "Apps that ran before the update did not run in the new OS image: its runbook went back by itself (its Log says which). "
                "It takes OS updates again on that day.",
     "reboot-waits": "Its maintenance window did not reboot it. Reboot it when it suits; its Details say what held it.",
+    "image-waits": "It starts from the same OS image every time. Make its install media again and start it from them.",
     "failed-units": "Their log and a restart are with the machine's systemd units.",
     "update-missed": "Its containers keep running on the images they have. The machine tries again by itself; "
                      "Update network does it now.",
@@ -898,7 +926,7 @@ QUIETABLE = {"disk-plain": "Disk not encrypted", "data-disk-plain": "A data disk
              "clock": "The clock", "memory": "Little free memory", "failed-units": "Failed systemd units",
              "update-missed": "Apps not updated", "crash-loop": "A container that does not stay up",
              "unhealthy": "A container reports unhealthy", "not-applied": "No role applied yet",
-             "reboot-waits": "An update waits for a reboot"}
+             "reboot-waits": "An update waits for a reboot", "image-waits": "A newer OS image is out"}
 
 
 CRASH_LOOP = 3       # restarts in ten minutes that make a crash loop
@@ -934,6 +962,7 @@ WORDS = {
     "restart-held-backup": ("Reboot postponed", ""),
     "os-held": ("OS update failed", ""),
     "reboot-waits": ("Reboot overdue", ""),
+    "image-waits": ("Update overdue", ""),
     "restore-broke": ("{who} stays down", "Its restore broke off"),
     "backups-held": ("Backups on hold", "Restore, or back up without restoring"),
     "backup-none": ("No backup yet", "None has succeeded so far"),
@@ -948,6 +977,13 @@ WORDS = {
     "rings-bind": ("Tang binding waits", "Bound to its former Tang servers"),
     "rebuilt": ("Being installed", ""),             # (lifecycle.story's own words)
 }
+
+
+def update_waits(f):
+    """How long an OS update has been there without being in use (seconds): it waits for a reboot, or a newer OS image is out
+    than the one the machine starts from (in RAM). 0: none waits."""
+    image = f.get("image") or {}
+    return max(f.get("reboot_age") or 0 if f.get("reboot") else 0, image.get("waits") or 0 if image.get("newer") else 0)
 
 
 def problem(level, text, key, line=None, who="", title=None, **more):
@@ -1140,6 +1176,15 @@ def assess(f, quiet=(), now=None):
                              "An update has waited %d days" % (f["reboot_age"] // 86400)))
     elif f.get("reboot"):
         notes.append(Note("an update is waiting for a reboot", "Reboot pending", "An update waits for it"))
+    image = f.get("image")          # a master in RAM: no reboot brings it a newer image, so it said nothing (backlog 332)
+    if image and image["newer"] and image["waits"] >= REBOOT_WAITS:
+        problems.append(warn("an update has waited %d days: its OS image is %s old, %s is out" % (
+            image["waits"] // 86400, util.count(image["days"], "day"), image["newer"]), "image-waits",
+            "An update has waited %d days" % (image["waits"] // 86400)))
+    elif image and image["newer"]:
+        notes.append(Note("a newer OS image is out (%s)" % image["newer"], "Update pending", "%s is out" % image["newer"]))
+    if image:
+        notes.append(Note("OS image %s" % osimage.line(image), "OS image", osimage.line(image)))
     if f.get("firmware"):
         notes.append(Note("%s: %s" % (util.count(len(f["firmware"]), "firmware update"), firmware.listed(f["firmware"])),
                           "Firmware updates", listed(u["name"] for u in f["firmware"])))

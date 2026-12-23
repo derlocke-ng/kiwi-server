@@ -23,6 +23,7 @@ import urllib.parse
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy, wgplain
 from . import machineagent as agentmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
+from . import linkinfo
 from . import baseline as baselinemod, front as frontmod, masters as mastersmod, thin, timeline, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod, shape as shapemod
 from .config import TARGETS
 from .targets import armbian as armbian_t, armbian_build, coreos as coreos_t, debian as debian_t, ram as ram_t
@@ -1017,6 +1018,9 @@ class Renderer:
             self.fill_ai(host)      # who reaches the local AI: its LAN, the VPN (docs/design/ai.md)
         if "netboot" in host.modules:
             self.fill_netboot(host)     # its LAN address and its certificate (the installers fetch over HTTPS)
+        if "vpn-server" in host.modules and self._partners:
+            # what its linked networks are told over the link: this network's CA, the certificates signed for them
+            host.module_settings["vpn-server"]["link_info"] = linkinfo.told(self.fleet)
         if "backup-server" in host.modules:
             fill_backup_clients(host)
         if "backup" in host.modules:
@@ -1314,7 +1318,7 @@ class Renderer:
                 # encrypted as every machine is: no ring yet, so the TPM until the first apply leaves the
                 # key for its screen instead (docs/design/encryption.md)
                 host.unlock_standin = True
-            # coreos-ram: the live system's Ignition, without the role (apply puts it on the state partition)
+            # coreos-ram: the live system's Ignition, without the role (watch or apply sends it after every boot)
             util.write_text(o.bu, ram_t.render(host) if host.target == "coreos-ram" else coreos_t.render(host, script), 0o600)
             produced.append(o.bu)
             how, why = self.tc.how("butane")
@@ -4517,12 +4521,12 @@ def move_here(path, st, control_pw, key_pw, recovery, old_key, key_file=None, ke
         stay["control"] = store.password_identity(control_pw.strip(), salt, pq=True)
         writes[os.path.join(fleet_dir, "control", "salt")] = (salt + "\n").encode()
     also = {}
-    base = os.path.join(fleet_dir, merge.BASE)         # the last sync's, encrypted for the store's keys too
-    if old_key and os.path.isfile(base):
-        try:
-            also[base] = store.decrypt_file(old_key, base)
-        except KiwiError:
-            pass                                       # one this key does not open: no use to anyone here
+    for base in (os.path.join(fleet_dir, x) for x in (merge.BASE, merge.FOLDER_BASE)):      # the last syncs', encrypted for the store's keys too
+        if old_key and os.path.isfile(base):
+            try:
+                also[base] = store.decrypt_file(old_key, base)
+            except KiwiError:
+                pass                                   # one this key does not open: no use to anyone here
     got = st.move_pq(stay, recovery=recovery, also=also, writes=writes, keyring=keyring, keyfile=keyfile,
                      keep_before=keep_before)
     if secret and store.is_wrapped(held):
@@ -4648,6 +4652,20 @@ def secrets_move_pq(args, st):
         util.say("these can no longer open the secret store and join again with a controller invite: %s" % ", ".join(got["dropped"]))
     util.say("the secret store's keys are hybrid now (classical and post-quantum combined): the new recovery key opens it, "
              "the old one only the network backups made before")
+
+
+def has_control_node(path):
+    """Whether this network has a control node: this copy belongs to one, is one's, or a machine has the module. A network file
+    that cannot be read is no answer: yes."""
+    from . import controlsync
+    if os.environ.get("KIWI_CONTROL_HOST") or controlsync.remote_of(os.path.dirname(os.path.abspath(path))):
+        return True
+    try:
+        # (as written: h.modules is empty until the settings are resolved)
+        return any("control" in [str(m) for m in (h.role_settings_raw or {}).get("modules") or []]
+                   for h in config.Fleet.load(path).hosts.values())
+    except (KiwiError, OSError):
+        return True
 
 
 def secrets_store(args):
@@ -4799,9 +4817,19 @@ def secrets_store(args):
     elif args.action == "remove":
         if not args.host:
             raise KiwiError("kiwi-server secrets remove <network> <name>   (kiwi-server secrets status names them)")
+        if args.host == "recovery":
+            raise util.Worded("the recovery key cannot be removed: make a new one, which replaces it (kiwi-server secrets recovery %s)"
+                              % typed_path(args.fleet), "the recovery key cannot be removed: make a new one, which replaces it")
+        if args.host == "control" and has_control_node(args.fleet):
+            raise util.Worded("that is the network password's key, which opens the control node: a new password replaces it "
+                              "(control page, Controllers; or kiwi-server serve %s --set-password, then control push)" % typed_path(args.fleet),
+                              "that is the network password's key, which opens the control node: a new password replaces it "
+                              "(control page, Controllers)")
         st.remove(args.host)
         util.say("%s can no longer open %s as it is now. A copy it kept still opens with its controller key: if that "
                  "controller is lost, treat the network's secrets as known" % (args.host, store.FILE))
+        if controlsync.folder_too(st.dir):
+            util.say(controlsync.folder_too(st.dir))
     else:
         names = [n for n, _k in st.ways()]
         if args.porcelain:
@@ -6150,7 +6178,8 @@ def cmd_control(args):
             got = controlsync.other_copy(fleet_dir, host=h, tgt=remote.reach(h, args.ssh))
         else:
             got = controlsync.other_copy(fleet_dir, key=k)
-        rows = controlsync.compare(fleet_dir, fleet_name, got, k)
+        from_folder = not (args.unsent or args.ssh or controlsync.remote_of(fleet_dir)) and folder
+        rows = controlsync.compare(fleet_dir, fleet_name, got, k, controlsync.FOLDER_STAMP if from_folder else controlsync.STAMP)
         if args.porcelain:
             print(json.dumps({"differences": rows}, indent=2))
             return
@@ -6313,6 +6342,8 @@ def cmd_control(args):
         if args.remove:
             util.say("%s is removed: it gets nothing new. If it was lost or stolen, it still knows the secrets it saw: "
                      "rotate them (kiwi-server rotate)" % args.remove)
+            if controlsync.folder_too(fleet_dir):
+                util.say(controlsync.folder_too(fleet_dir))
         for c in out:
             print("%-20s %s%s%s" % (c["name"], c.get("words") or "", {"": "", "-": "", "*": ", shared"}.get(
                 c.get("person") or "", ", %s's" % c.get("person")), "  (this controller)" if c.get("me") else ""))
@@ -7239,11 +7270,11 @@ def cmd_status(args):
         if o["ok"]:
             for p in o["problems"]:
                 print("   ! %s" % p["text"])
+            for n in o["notes"]:
+                print("   - %s" % n)
         elif o.get("story"):
             print("   ! %s" % o["story"])
             print("     %s" % facts.HINTS["rebuilt"])
-            for n in o["notes"]:
-                print("   - %s" % n)
 
 
 def mesh_settings(fleet, host, role):
@@ -8751,7 +8782,8 @@ def _rotation_waits(args, fleet, what, master=None):
         # (the apps each machine's containers are of: the pieces' sums beside the reports, in the control node's memory)
         parts = {n: (piecesmod.read_sums(os.path.join(os.path.dirname(reports), "pieces"), n) or {}).get("parts") or {}
                  for n in machines}
-        got = (rotate.ca_waits(fleet, machines, desktops, parts=parts) if what == "ca" else
+        got = (rotate.ca_waits(fleet, machines, desktops, parts=parts)
+               + linkinfo.waits(fleet, os.path.join(os.path.dirname(reports), "links")) if what == "ca" else
                rotate.wireguard_waits(fleet, master, machines, desktops, step="finish"))
     elif controlsync.remote_of(fleet_dir):
         rot = controlsync.rotation_api(fleet_dir)
@@ -8871,7 +8903,10 @@ def cmd_rotate(args):
         if sum(bool(x) for x in (args.finish, args.undo)) > 1:
             raise KiwiError("--finish or --undo, not both")
         waits = _rotation_waits(args, fleet, "ca") if args.finish else []
-        rotate.ca(fleet, key_type=args.key_type, finish=args.finish, undo=args.undo, why=args.why or "", waits=waits)
+        if args.waive and not args.finish and not args.undo:        # linked networks its finish does not wait for
+            rotate.ca_skip(fleet, args.waive)
+        else:
+            rotate.ca(fleet, key_type=args.key_type, finish=args.finish, undo=args.undo, why=args.why or "", waits=waits)
         if args.finish and args.tell:
             _rotation_tell(fleet, "the rotation of the CA is finished", (args.why or "") + ". From now on only the new CA "
                            "is trusted; a phone or computer where kiwiCA.pem was imported by hand needs the new one.")
@@ -9894,18 +9929,6 @@ def _fleet_ca(fleet, make=False):
     return ca
 
 
-def _alias_requests(fleet):
-    """{machine: certificate request} for each machine of this network that has a certificate:
-    on its card, for a partner with this network's domain to sign the names it gives them."""
-    ca, domain, out = _fleet_ca(fleet), str(fleet.defaults.get("domain") or "home"), {}
-    for h in fleet.hosts.values():
-        short = h.hostname[:-len(domain) - 1] if h.hostname.endswith("." + domain) else ""
-        key = os.path.join(ca, "hosts", h.hostname, "privkey.pem")
-        if not h.standby_of and fedmod.LABEL.match(short) and os.path.isfile(key):
-            out[short] = certs.request_for(key, short)
-    return out
-
-
 def _sign_requests(fleet, name, them, alias, requests, folder):
     """A partner's card asked (requests) for the names this network gives its machines: this
     network's CA signs <machine>.<alias> and *.<machine>.<alias> for each request's key, into a
@@ -9937,25 +9960,15 @@ def _take_signed(fleet, name, raw, path):
     partner_ca = found[by].get("ca")
     if not partner_ca:
         raise KiwiError("%s: %s's CA is not known here (its link file is from before 2.222.0): take its link file again" % (path, by))
-    ca, domain = _fleet_ca(fleet), str(fleet.defaults.get("domain") or "home")
-    alias = "%s.%s" % (name, domain)            # how a partner with this domain calls it (federation.our_alias)
+    alias = "%s.%s" % (name, str(fleet.defaults.get("domain") or "home"))       # how a partner with this domain calls it
     took, refused = [], []
     for short, pem in sorted((str(k), str(v)) for k, v in signed.items()):
-        d = os.path.join(ca, "hosts", "%s.%s" % (short, domain))
-        key = os.path.join(d, "privkey.pem")
-        if not fedmod.LABEL.fullmatch(short) or not os.path.isfile(key):
-            why = "no machine of that name with a certificate here"
-        elif not certs.signed_by(pem, partner_ca):
-            why = "not signed by %s's CA" % by
-        elif certs.public_key(pem) != certs.public_key(key, private=True):
-            why = "for another key: it has a new one since the link file; send a new link file"
-        elif not {"%s.%s" % (short, alias), "*.%s.%s" % (short, alias)} <= set(certs.cert_names(pem)):
-            why = "for other names than %s.%s" % (short, alias)
-        else:
-            util.write_text(os.path.join(d, "alias-%s.pem" % by), pem, 0o644)
-            took.append(short)
+        why = linkinfo.why_not(fleet, by, alias, short, pem, partner_ca)
+        if why:
+            refused.append("%s (%s)" % (short, why))
             continue
-        refused.append("%s (%s)" % (short, why))
+        util.write_text(linkinfo.alias_path(fleet, by, short), pem, 0o644)
+        took.append(short)
     if took:
         util.say("%s's names for %s are trusted by its devices once %s are applied" % (by, ", ".join(took), ", ".join(took)))
     if refused:
@@ -10081,7 +10094,7 @@ def cmd_federate(args):
                 _sign_requests(fleet, name, them, seen["domain"], requests, os.path.dirname(os.path.abspath(args.accept)))
         out = args.invite or os.path.join(os.path.dirname(os.path.abspath(args.accept)), "%s.card.yaml" % name)
         if args.invite or not os.path.isfile(out):
-            util.write_text(out, fedmod.card_text(name, entry, _alias_requests(fleet)), 0o644)
+            util.write_text(out, fedmod.card_text(name, entry, linkinfo.requests(fleet)), 0o644)
             util.say("%s's link file: %s. The other network's admin takes it with: kiwi-server link THEIR-NETWORK --accept %s"
                      % (name, out, os.path.basename(out)))
         return

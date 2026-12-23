@@ -248,6 +248,9 @@ the control page, change that too.
 kiwi-server secrets remove ~/kiwi/fleet.yaml laptop
 ```
 
+If the network is shared through a synced folder, take away the controller's access to that
+folder as well.
+
 ```bash
 kiwi-server rotate ~/kiwi/fleet.yaml ssh
 ```

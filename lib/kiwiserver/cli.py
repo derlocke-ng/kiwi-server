@@ -4636,7 +4636,9 @@ def has_control_node(path):
     if os.environ.get("KIWI_CONTROL_HOST") or controlsync.remote_of(os.path.dirname(os.path.abspath(path))):
         return True
     try:
-        return any("control" in (h.modules or []) for h in config.Fleet.load(path).hosts.values())
+        # (as written: h.modules is empty until the settings are resolved)
+        return any("control" in [str(m) for m in (h.role_settings_raw or {}).get("modules") or []]
+                   for h in config.Fleet.load(path).hosts.values())
     except (KiwiError, OSError):
         return True
 

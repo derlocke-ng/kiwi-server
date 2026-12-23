@@ -9,10 +9,12 @@ import tempfile
 import unittest
 from unittest import mock
 
+import yaml
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_kiwiserver import Base, write  # noqa: E402
 
-from kiwiserver import access, cli, clientagent, control, controlsync, federation, machineagent as agent, names, pieces, util, zone  # noqa: E402
+from kiwiserver import access, cli, clientagent, control, controlsync, federation, fleetstate, machineagent as agent, names, pieces, util, zone  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 
@@ -309,6 +311,34 @@ class TestTheNodesSide(Net):
             c._note_runs("papaya", {"runs": ("p", "s"), "agent": 9})
         self.assertEqual(moves(), "")
         self.assertEqual(cli.fleet_state(f)["rendered"]["papaya"], "P")
+
+    def test_a_desktop_keeps_its_way_in_when_the_control_node_takes_the_new_name_itself(self):
+        """23 Dec 2026: the machine's report noted the new address and forgot the one before, so the next pieces no longer
+        served it, and every desktop that had not moved by then was cut off."""
+        f = self.net()
+        f.raw["clients"] = {"desk": {"kind": "managed"}}
+        write(f.path, yaml.safe_dump(f.raw, sort_keys=False))
+        write(f.resolve_path("secrets/pins.json"), json.dumps({clientagent.SIGNING % "desk": "x"}))
+        cli.record_control_url(f, self.ms, "papaya")
+        fleetstate.change(f.dir, lambda st: st.update(desktop_at={"desk": "control.kiwi"}))
+        clients, f = f.raw["clients"], self.net({"control": {"control_hostname": "page.kiwi"}})
+        f.raw["clients"] = clients
+        write(f.path, yaml.safe_dump(f.raw, sort_keys=False))
+        c, _now = self.node_of(f)
+        sums = {"plain": "p", "secret": "s", "print": "P", "system": "S", "data": "D"}
+        with mock.patch.object(pieces, "read_sums", lambda *a: sums), mock.patch.object(c, "_modules", lambda: self.ms):
+            c._note_runs("papaya", {"runs": ("p", "s"), "agent": 9})
+            state = fleetstate.read(f.dir)
+            self.assertEqual((state["control_url"], state["control_names"]), ("https://page.kiwi", ["control.kiwi"]))
+            self.assertEqual(names.former(f, "page.kiwi"), ["control.kiwi"])
+            # the name given away once no desktop needs it: a late report there does not take it back
+            fleetstate.change(f.dir, lambda st: st.update(desktop_at={"desk": "page.kiwi"}))
+            with mock.patch.object(names, "taken", lambda _f, _ms, name: name == "control.kiwi"):
+                c._desk_at.clear()
+                c.client_at("desk", "control.kiwi")
+            self.assertEqual(fleetstate.read(f.dir)["desktop_at"], {"desk": "page.kiwi"})
+            c.client_at("desk", "control.kiwi")
+            self.assertEqual(fleetstate.read(f.dir)["desktop_at"], {"desk": "control.kiwi"})
 
 
 class TestControllers(Net):

@@ -50,7 +50,8 @@ LIMIT = 64 * 1024
 # tunnel in force and whether its person may change it (kiwi-killswitch's network_mode, network_choice)
 # 47: a managed desktop takes "enforce": its kill switch, set aside by root's panic or stopped, runs and applies the network's
 # settings again
-VERSION = 47        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 49: its profile names the control page's address: a new one is asked first and counts once it took a report
+VERSION = 49        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -322,7 +323,7 @@ if [ "${1:-}" = ks-install ]; then
             bash "$tmp/src/install.sh" install --with-system=timer --from-copy > "$out" 2>&1 < /dev/null || fail "kiwi $tag did not install"
         fi
         : > "$out"; [ -x /usr/local/bin/kiwi ] || fail "kiwi is not there after its install"
-        rm -f "$st/kiwi.going"
+        sync; rm -f "$st/kiwi.going"            # (what it installed is on the disk before its mark goes)
         say "kiwi (kiwi-updater) is installed for root, with root's own update timer"
     fi
     # its release key pinned before the first install: root's kiwi then takes no release signed with another key, and none
@@ -340,7 +341,7 @@ if [ "${1:-}" = ks-install ]; then
     : > "$out"; [ -x /usr/local/sbin/kiwi-killswitchd ] || fail "kiwi-killswitch is not there after its install"
     v=$(kiwi-killswitch status 2>/dev/null | sed -n 's/^version = //p' | head -n 1 | tr -cd '0-9.')
     [ -n "$v" ] || fail "kiwi-killswitch does not answer after its install"
-    rm -f "$st/ks.going"                    # (its installer ended well, whatever its version)
+    sync; rm -f "$st/ks.going"              # (its installer ended well, whatever its version, and is on the disk)
     ks_new "$v" || fail "its newest release, $v, is older than $(ks_needs)"
     : > "$st/ks.ok"; rm -f "$st/ks.why"
     say "kiwi-killswitch $v is on this computer, from its signed release"
@@ -729,7 +730,7 @@ ks_put() {      # POLICY [quiet]: written whole, by a rename, and only when the 
     # changed, made writable for others or replaced by a link is written again with this agent's next run (the kill
     # switch's drills, 22 Dec 2026: another valid file, and a link, stayed). It is never taken away while the network has
     # a policy: the kill switch forgets its person's mode with the file
-    local want=$1 f=/etc/kiwi-killswitch/network.json sum was
+    local want=$1 f=/etc/kiwi-killswitch/network.json sum was own=
     if [ -z "$want" ]; then
         if [ -f "$st/killswitch.sum" ]; then rm -f "$f" "$st/killswitch.sum"; say "the kill switch's network policy is gone"; fi
         return 0
@@ -742,14 +743,23 @@ ks_put() {      # POLICY [quiet]: written whole, by a rename, and only when the 
     # while the network's part of it is the same: the network's changed settings end it, not a look
     if [ -s "$st/ks.aside" ] && [ -f "$f" ] && [ ! -L "$f" ] && [ "$(sha256sum < "$st/ks.json" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$st/ks.aside")" ] \
         && [ "$(printf '%%s' "$(cat "$f")" | sha256sum | cut -d' ' -f1)" = "$was" ]; then return 0; fi
+    # (ks_afresh's: the same text with one more line end, nothing to tell)
+    [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c '%%u %%a' "$f" 2>/dev/null)" = "$(id -u) 644" ] \
+        && [ "$(printf '%%s' "$(cat "$f")" | sha256sum | cut -d' ' -f1)" = "$was" ] && own=yes
     mkdir -p -m 0755 /etc/kiwi-killswitch
     # (never written through a link, nor into a folder of that name)
     if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then rm -rf "$f"; fi
     rm -f "$f.new"
     printf '%%s\n' "$want" > "$f.new" && chmod 0644 "$f.new" && mv -fT "$f.new" "$f"
     echo "$sum" > "$st/killswitch.sum"
-    if [ "$sum" = "$was" ]; then say "the kill switch's network file was not as this agent wrote it: written again"
+    if [ "$sum" = "$was" ] && [ -z "$own" ]; then say "the kill switch's network file was not as this agent wrote it: written again"
     elif [ -z "${2:-}" ]; then say "the kill switch's network policy is in place$([ -x /usr/local/sbin/kiwi-killswitchd ] || echo ' (kiwi-killswitch is not installed: kiwi install kiwi-killswitch)')"; fi
+}
+ks_afresh() {   # the network's file again, one line end longer: the kill switch takes other bytes as new settings, and a set-aside
+    # ends (never `kiwi-killswitch mode`: that keeps the network's default as its person's pick, and a default the network
+    # changes later would not count here). ks_put leaves the longer file while it is set aside, and writes its own after that
+    ( flock -w 10 6; ks_put "$(ks_text)" quiet; f=/etc/kiwi-killswitch/network.json
+      rm -f "$f.new"; { cat "$f" && echo; } > "$f.new" && chmod 0644 "$f.new" && mv -fT "$f.new" "$f" ) 6>/run/kiwi-client-ks.lock
 }
 # ---- Its VPN and the kill switch (backlog 196, 18 Dec 2026; with one master as with two since agent 39). The masters'
 # connections are this agent's: up when the kill switch is set to full or network, the Internet through the first master that
@@ -1075,8 +1085,10 @@ gw_answers() {  # DEVICE CHECKS: a machine of the network answers at one of thes
     # exactly these until the LAN is checked. 0: one does. 2: none does, and one answered otherwise: with a certificate
     # that is not of the network's CA or not for that name, or with no TLS (curl's 35, 51, 60, 83). 1: none does, and
     # nothing answered at any (no connection, none in time)
+    # (the address from its settings: the watch runs on while a report moves it to the control page's new one)
     local host a name rc other=
-    host=${URL#https://}; host=${host%%%%/*}; host=${host%%%%:*}
+    host=$(sed -n 's/^URL=//p' "$d/conf" 2>/dev/null | head -n 1); host=${host:-$URL}
+    host=${host#https://}; host=${host%%%%/*}; host=${host%%%%:*}
     for a in $(printf '%%s' "$2" | tr ',' ' '); do
         name=$host; case $a in *=*) name=${a#*=}; a=${a%%%%=*} ;; esac
         case $name in ""|*[!A-Za-z0-9.-]*) continue ;; esac
@@ -1574,6 +1586,35 @@ renew() {       # VERSION: a newer agent from the control node, signed for this 
     else say "its new agent did not install: $(tail -n 2 "$err" | tr '\n' ' ' | cut -c1-160)"; fi
     rm -f "$p" "$h"
 }
+page_ok() {     # URL ADDRESSES: an https address of a name, and IP addresses: they go into $d/conf, which this script reads as shell
+    case $1 in https://*[!A-Za-z0-9.:-]*|https://) return 1 ;; https://*) ;; *) return 1 ;; esac
+    case $2 in *[!0-9a-fA-F.:\ ]*) return 1 ;; esac
+}
+page_said() {   # PROFILE: where it says the control page is now, when that is not what this agent has: tried with each report (report)
+    local to at
+    read -r to at <<< "$(sed -n 's/^control //p' "$1" | head -n 1)"
+    if [ -z "$to" ] || [ "$to $at" = "$URL ${AT:-}" ] || ! page_ok "$to" "$at"; then rm -f "$st/control.next"; return 0; fi
+    printf '%%s\n' "$to $at" > "$st/control.next.new" && put "$st/control.next"
+}
+page_at() {     # URL ADDRESSES: ask there from now on in this run
+    URL=$1 AT=$2
+    case " $AT " in *" ${at:-none} "*) ;; *) at= ;; esac
+    way "$at"
+}
+report() {      # its report, into $out. The control page has another address (its name changed): asked there first, with the same CA
+    # and the same signatures. The one before counts until the new one took a report; the control node serves it until then
+    local to ats url=$URL was=${AT:-}
+    if [ -s "$st/control.next" ] && read -r to ats < "$st/control.next" && page_ok "$to" "$ats"; then
+        page_at "$to" "$ats"; by send
+        if [ "$out" = 200 ]; then
+            (umask 077; printf 'URL=%%s\nNAME=%%s\nAT="%%s"\n' "$URL" "$NAME" "$AT" > "$d/conf.new") && put "$d/conf" && rm -f "$st/control.next"
+            [ "$URL" = "$url" ] || say "the control page is at $URL now (it was at $url)"
+            return 0
+        fi
+        page_at "$url" "$was"
+    fi
+    by send
+}
 profile() {     # the profile from the control node, signed for this computer; applied when it is new
     local p h code got sum hdr ak
     p=$(mktemp); h=$(mktemp); asks profile
@@ -1585,6 +1626,7 @@ profile() {     # the profile from the control node, signed for this computer; a
         # the service secrets were rotated: another key for the control node's answers, from the next run on, and that at once
         ak=$(sed -n 's/^answers_key //p' "$p" | head -n 1 | tr -cd 'A-Za-z0-9')
         if [ -n "$ak" ] && [ "$ak" != "$held" ]; then (umask 077; printf '%%s' "$ak" > "$d/key.new") && put "$d/key" && AGAIN=1; fi
+        page_said "$p"
         NETWORK=$(sed -n 's/^network //p' "$p" | tr -cd 'a-z0-9-'); NETWORK=${NETWORK:-kiwi}
         if apply "$p" && [ -z "${DISK_WAITS:-}" ]; then echo "$sum" > "$st/profile.sum"; say "its profile is applied (${sum:0:12})"; fi
         av=$(sed -n 's/^agent_version //p' "$p" | tr -cd '0-9')
@@ -1645,9 +1687,8 @@ orders() {      # the control node's answer: lines "order ID WHAT - AT SIGNATURE
                     said=$(shutdown -r +1 2>&1); rc=$?; [ $rc = 0 ] && said="restarts in a minute: nobody is logged in"
                 fi ;;
             enforce)        # a managed desktop's only: on a person's own the kill switch is theirs. Its kill switch was set aside by
-                # root's panic: the network's mode picked again ends that (kiwi-killswitch's docs/recovery.md), and no file
-                # changes. A service that is stopped is started first, also without its firewall table, which the report alone
-                # leaves stopped. Not set aside: no mode is picked, so that what its person picked stays
+                # root's panic: the network's file written afresh ends that (ks_afresh), and what its person picked stays. A
+                # service that is stopped is started first, also without its firewall table, which the report alone leaves stopped
                 if [ "$(cat "$st/kind" 2>/dev/null)" != managed ]; then said="only on a managed desktop"; rc=2
                 elif [ ! -x /usr/local/sbin/kiwi-killswitchd ]; then said="no kiwi-killswitch here"; rc=2
                 else
@@ -1659,9 +1700,10 @@ orders() {      # the control node's answer: lines "order ID WHAT - AT SIGNATURE
                         rm -f "$st/ks.stopped"; rc=0; said="the kill switch runs and applies the network's settings ($(printf '%%s\n' "$now" | ks_key network_mode))"
                     else
                         rm -f "$st/ks.stopped"
-                        said=$(kiwi-killswitch mode "$mode" 2>&1 | tail -n 1); ks_seen "$(ks_status)"
-                        if [ -e "$st/ks.aside" ]; then rc=1; said="still set aside: $said"
-                        else rc=0; said="the kill switch applies the network's settings again ($mode)"; fi
+                        ks_afresh
+                        for _ in 1 2 3 4 5 6 7 8 9 10; do now=$(ks_status); ks_seen "$now"; [ -e "$st/ks.aside" ] || break; sleep 1; done
+                        if [ -e "$st/ks.aside" ]; then rc=1; said="still set aside: the kill switch did not take the network's settings"
+                        else rc=0; ks_again; said="the kill switch applies the network's settings again ($(printf '%%s\n' "$now" | ks_key network_mode))"; fi
                     fi
                 fi ;;
             *) echo "kiwi-done $id 2 not an order this agent takes: $what" >> "$st/told"; continue ;;
@@ -1735,7 +1777,7 @@ enrolled() {    # does it have a signing key the control node knows? An enrolmen
     [ -s "$d/sign.pem" ]
 }
 out=
-if enrolled; then by send
+if enrolled; then report
 elif [ -z "$out" ]; then out="no signing key: this computer needs an enrolment code (the control page, its page, Enrolment code)"; fi
 # refused: the control node's reason with it (a clock that is off, a key that is not this client's, a code used up);
 # not reached: curl's own (no name, no route, a certificate it does not trust)
@@ -1868,11 +1910,14 @@ if [ -n "$key" ]; then
     rm -f %(dir)s/sign.next         # (a pair made for an earlier code: every code makes a new one)
     printf '%%s' "${key%%%% *}" > %(dir)s/first.new && mv %(dir)s/first.new %(dir)s/first
 fi
-cat > %(dir)s/conf <<'KIWI_EOF'
+if [ -n "$key" ] || ! grep -q '^URL=https://.' %(dir)s/conf 2>/dev/null; then       # (a newer agent keeps the address that took its reports)
+    cat > %(dir)s/conf <<'KIWI_EOF'
 URL=%(url)s
 NAME=%(name)s
 AT="%(at)s"
 KIWI_EOF
+    rm -f /var/lib/kiwi-client/control.next
+fi
 cat > %(dir)s/salt <<'KIWI_EOF'
 %(salt)s
 KIWI_EOF
@@ -2374,6 +2419,19 @@ KS_MASTERS, KS_RANGES, KS_RESOLVERS, KS_GATEWAYS, KS_MACS, KS_CHECKS = 8, 64, 8,
 KS_BYTES = 256 * 1024
 
 
+def _conf_lists(text):
+    """(ranges, DNS servers) a WireGuard config names, IPv4 only, without the ones for everything (/0)."""
+    mesh, dns = [], []
+    for line in text.splitlines():
+        key, _eq, value = line.partition("=")
+        key = key.strip().lower()
+        if key == "allowedips":
+            mesh += [v.strip() for v in value.split(",") if v.strip() and ":" not in v and not v.strip().endswith("/0")]
+        elif key == "dns":
+            dns += [v.strip() for v in value.split(",") if v.strip() and ":" not in v]
+    return mesh, dns
+
+
 def killswitch_masters(network, block, masters, gateways, checks=None):
     """kiwi-killswitch's /etc/kiwi-killswitch/network.json, version 2 (its docs/network-masters.md), for a desktop with a
     place on the VPN: the modes it may use and its default, its masters, the network's gateways. `masters`: [(name,
@@ -2408,14 +2466,7 @@ def killswitch_masters(network, block, masters, gateways, checks=None):
     for (name, conn, text, _subnet), mine in zip(masters, own):
         if mine is None:
             continue
-        mesh, dns = [], []
-        for line in text.splitlines():
-            key, _eq, value = line.partition("=")
-            key = key.strip().lower()
-            if key == "allowedips":
-                mesh += [v.strip() for v in value.split(",") if v.strip() and ":" not in v and not v.strip().endswith("/0")]
-            elif key == "dns":
-                dns += [v.strip() for v in value.split(",") if v.strip() and ":" not in v]
+        mesh, dns = _conf_lists(text)
         nets = [mine]
         for m in mesh:
             try:
@@ -2470,31 +2521,82 @@ def gateway_hosts(fleet):
     return out
 
 
-def killswitch_problems(fleet):
-    """What the network has more of than kiwi-killswitch takes in a desktop's file, in words: which list, how many, the
-    limit. The file is written all the same, with the first of each (killswitch_masters): never one it would refuse.
-    [] for a network without desktops."""
-    if not names(fleet):
+def killswitch_over(fleet):
+    """_over_limits. [] where a setting is written wrong (`vip: 10.0.0.5`): the network's check says that one, and the list
+    of its machines, which the page and the app read, goes on."""
+    try:
+        return _over_limits(fleet)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return []
+
+
+def _over_limits(fleet):
+    """What the network has more of than kiwi-killswitch takes in a desktop's file: which list, how many, the limit, as
+    [{title, line, info, text}]: a row of Overview on every surface (title, line, info), and `validate`'s sentence (text). The
+    file is written all the same, with the first of each (killswitch_masters): never one it would refuse. [] for a network
+    without desktops."""
+    desks = names(fleet)
+    if not desks:
         return []
     hosts, out = gateway_hosts(fleet), []
+
+    def over(title, n, what, most, info, text):
+        out.append({"title": title, "line": "%d %s, the kill switch takes %d" % (n, what, most), "info": info, "text": text})
     moving = {}
     for name, apps, _lan, vip in hosts:
         if "vip" in apps and vip:
             moving.setdefault(vip, []).append(name)
     n = sum(1 for _n, apps, lan, _v in hosts if "gateway" in apps and lan) + len(moving)
     if n > KS_GATEWAYS:
-        out.append("the network has %d gateways (machines with the gateway app, and moving addresses), and kiwi-killswitch "
-                   "takes %d in a desktop's file: a desktop gets the gateway it stands behind and its site's first, then "
-                   "others up to %d, and takes no other for the network's own LAN" % (n, KS_GATEWAYS, KS_GATEWAYS))
+        over("Gateways", n, "gateways", KS_GATEWAYS,
+             "A desktop knows its own site's gateways first. On the LAN of one left out, a master carries its Internet.",
+             "the network has %d gateways (machines with the gateway app, and moving addresses), and kiwi-killswitch "
+             "takes %d in a desktop's file: a desktop gets the gateway it stands behind and its site's first, then "
+             "others up to %d, and takes no other for the network's own LAN" % (n, KS_GATEWAYS, KS_GATEWAYS))
     for vip, held in sorted(moving.items()):
         if len(held) > KS_MACS:
-            out.append("the moving address %s is held by %d machines, and kiwi-killswitch takes %d MAC addresses at one "
-                       "gateway: a desktop's file names %d of them, and takes the address for the network's own only "
-                       "while one of those holds it" % (vip, len(held), KS_MACS, KS_MACS))
-    if len(fleet.masters() if hasattr(fleet, "masters") else []) > KS_MASTERS:
-        out.append("the network has more than %d masters in use, and kiwi-killswitch takes %d in a desktop's file"
-                   % (KS_MASTERS, KS_MASTERS))
+            over("Machines on %s" % vip, len(held), "machines", KS_MACS,
+                 "They share this moving address. While one that is left out holds it, a master carries a desktop's Internet there.",
+                 "the moving address %s is held by %d machines, and kiwi-killswitch takes %d MAC addresses at one "
+                 "gateway: a desktop's file names %d of them, and takes the address for the network's own only "
+                 "while one of those holds it" % (vip, len(held), KS_MACS, KS_MACS))
+    masters = fleet.masters() if hasattr(fleet, "masters") else []
+    if len(masters) > KS_MASTERS:
+        over("Masters", len(masters), "masters", KS_MASTERS, "A desktop uses the first ones only.",
+             "the network has more than %d masters in use, and kiwi-killswitch takes %d in a desktop's file"
+             % (KS_MASTERS, KS_MASTERS))
+    # what a desktop's own WireGuard config brings (its ranges: the VPN subnet and the linked networks'; its DNS servers): the
+    # desktop with the most of each. No config here (no place on the VPN, the store closed): nothing is known of it
+    most = {"ranges": (0, ""), "resolvers": (0, "")}
+    for name in sorted(desks):
+        path = vpn_conf_path(fleet, name)
+        for i, m in enumerate(masters[:2] or [None]):
+            at = path if not i else "%s@%s.conf" % (path[:-len(".conf")], m.name)
+            try:
+                mesh, dns = _conf_lists(util.read_text(at))
+            except (OSError, ValueError):
+                continue
+            try:
+                mesh = set(mesh) | ({str(fleet.mesh_of(m))} if m is not None else set())
+            except (AttributeError, KeyError, TypeError, ValueError):
+                mesh = set(mesh)
+            for key, got in (("ranges", len(mesh)), ("resolvers", len(set(dns)))):
+                most[key] = max(most[key], (got, name))
+    for key, title, what, limit, info, left in (
+            ("ranges", "Subnets", "subnets", KS_RANGES, "The kill switch knows only the first ones in its WireGuard config.",
+             "it knows only the first ones"),
+            ("resolvers", "DNS servers", "DNS servers", KS_RESOLVERS, "The kill switch knows only the first ones in its WireGuard config.",
+             "it knows only the first ones")):
+        n, name = most[key]
+        if n > limit:
+            over(title, n, what, limit, info, "the desktop %s has %d %s for one master in its WireGuard config, and kiwi-killswitch takes %d: "
+                 "%s" % (name, n, what, limit, left))
     return out
+
+
+def killswitch_problems(fleet):
+    """killswitch_over's sentences, for `validate`."""
+    return [x["text"] for x in killswitch_over(fleet)]
 
 
 def gateway_checks(fleet, gateways):
@@ -2769,7 +2871,7 @@ def own_first(fleet, gateways, place):
     return behind + near + [g for g in gateways if g not in behind and g not in near]
 
 
-def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agent=None, place=None):
+def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agent=None, place=None, page=None):
     """The client's profile, as the agent reads it: one fact a line. The network's CA; its VPN (a
     WireGuard config, as NetworkManager imports it) when it has a place on the VPN, with how much
     goes through it: `split` only the network, `full` everything (the config's own AllowedIPs say
@@ -2781,6 +2883,8 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agen
     lines = ["profile 1", "network %s" % re.sub(r"[^a-z0-9-]", "", domain.split(".")[0].lower()),
              "connection %s" % connectmod.connection_name(domain), "agent_version %d" % VERSION,
              "answers_key " + answers_key(fleet, name)]
+    if page and page[0]:        # (where the control page is now, with its addresses: agent 49 goes there once it answered)
+        lines.append("control " + " ".join([page[0]] + list(page[1])))
     if os.path.isfile(ca_path):
         lines.append("ca " + base64.b64encode(util.read_bytes(ca_path)).decode())
     conf = vpn_conf_path(fleet, name)

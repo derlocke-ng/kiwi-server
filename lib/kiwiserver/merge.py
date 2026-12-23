@@ -308,6 +308,13 @@ def left_out(merged, side):
     return sorted({n for n, k in ways[1] if k not in {x for _n, x in ways[0]}} - set(NEVER_OUT))
 
 
+def back_in(base, merged, here, there):
+    """Who could open the store at the last sync, was removed on one side since, and is in the merged list: with another key, or
+    by the answer which list counts. By name: a rekey gives everyone another key."""
+    b, m, h, t = [{n for n, _k in storemod.list_ways((x.get(WAYS) or b"").decode(errors="replace"))} for x in (base, merged, here, there)]
+    return sorted((m & b) - (h & t) - set(NEVER_OUT) - {"unnamed"})
+
+
 def _shared(b, t):
     return {k: _shared(b[k], t[k]) if isinstance(b[k], dict) and isinstance(t[k], dict) else b[k]
             for k in b if k in t and (b[k] == t[k] or isinstance(b[k], dict) and isinstance(t[k], dict))}

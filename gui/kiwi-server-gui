@@ -11531,6 +11531,9 @@ class Window(Adw.ApplicationWindow):
             "controller-person": lambda: self.controller_person(rest),
             "sshca-trust": lambda: sshca(["trust"], "Trusting the SSH certificate authority…"),
             "update-all": self.update_all, "settings-save": self.save,
+            # a machine that keeps itself current: what waits for its maintenance window now, what failed once more
+            "held-now": lambda: self.spawn(["control", "order", path, host, "held"], "Restarting what waits on %s…" % host),
+            "again": lambda: self.spawn(["control", "order", path, host, "again"], "Trying again on %s…" % host),
             "settings-apply": lambda: self.save_and_apply(host),
             "add": lambda: {"machine": self.add_machine_flow, "device": self.add_one_flow,
                                                            "desktop": lambda: self.add_one_flow("desktop")}[rest](),
@@ -11571,7 +11574,7 @@ class Window(Adw.ApplicationWindow):
             "controller-roles": lambda: self.controller_roles(rest),
             "spare-set": lambda typed: (self.spawn(["control", "spare", path, str((typed or {}).get("machine") or "") or "off"],
                                                    "Setting the spare control node…"), setattr(self, "_controllers_asked", False)),
-            "former-end": lambda: (self.spawn(["control", "former", path, "--remove", rest], "Ending the former address…"),
+            "former-end": lambda: (self.spawn(["control", "former", path, "--remove", rest, "--yes"], "Ending the former address…"),
                                    setattr(self, "_controllers_asked", False)),
             "restored-publish": lambda: self.spawn(["control", "publish", path, "--yes"], "Publishing the restored network…"),
             "spare-gone": lambda: (self.spawn(["control", "spare", path, "--gone"], "Starting automatic jobs…"),

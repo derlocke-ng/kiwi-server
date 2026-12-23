@@ -26225,6 +26225,21 @@ class TestFirstRunPage(StoreBase):
         tick()
         self.assertEqual(reported()["runs"], (third["plain"], third["secret"]))
 
+        # an effect of a change elsewhere that does not apply: the way back holds its restarts for the window too, with the
+        # stack alone (another window) and with the whole role (another time zone)
+        for change, whole_role in ((lambda: window(3 * 3600, 7), False), (lambda: default("timezone", "Europe/Rome"), True)):
+            back = "-".join(util.read_text(os.path.join(eng, "current")).split())
+            util.write_text(os.path.join(m, "hold"), "")
+            was = len(whole())
+            change()
+            write(os.path.join(m, "rc"), "76")
+            tick()
+            self.assertEqual((applied()[-1], os.path.join(eng, back) in whole()[was:]), (os.path.join(eng, back), whole_role))
+            self.assertEqual(set(util.read_text(os.path.join(m, "hold")).split()), {"1"})
+            os.remove(os.path.join(m, "rc"))
+            tick()
+            self.assertNotIn("failed", {k: v for k, v in reported().items() if v})
+
         # a disk that is not encrypted gets no secrets bundle (atrest.py), unless a person accepted that
         util.write_text(path, fleettext.put(util.read_text(path), ["hosts", name, "master", "dns", "upstream_dns"], "9.9.9.12"), 0o600)
         self.c.publish(wait=True)

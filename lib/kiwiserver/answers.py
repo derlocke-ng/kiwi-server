@@ -73,7 +73,7 @@ class Answers:
 
     @staticmethod
     def steady():
-        """Held while who can open the store changes: a desktop's report in that moment (ready) waits."""
+        """Held while who can open the store changes, and while it closes: a desktop's report in that moment (ready) waits."""
         return _LOCK
 
     def _keep_before(self, *which):
@@ -186,6 +186,8 @@ class Answers:
         seed is new; the desktops that are enrolled are noted with the one they have. One that no desktop has any more goes.
         Which pair is the one of now says this node's own file: another one in the network's data is put right (`foreign`)."""
         with _LOCK:
+            if self.store.locked():         # (closed since the caller looked: nothing is open here, and nothing is made or put back)
+                raise KiwiError("the secret store is closed: log in")
             pins, state, to = fleet.pins(), self._state(), self._to()
             keys, listed = dict(state.get("keys") or {}), clientagent.names(fleet)
             enrolled = [n for n in listed if pins.get(clientagent.SIGNING % n)]

@@ -23,7 +23,7 @@ import urllib.parse
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy, wgplain
 from . import machineagent as agentmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
-from . import linkinfo
+from . import careful as carefulmod, linkinfo
 from . import baseline as baselinemod, front as frontmod, masters as mastersmod, may, thin, timeline, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod, shape as shapemod
 from . import osimage as osimagemod, renew as renewmod
 from .areas import NOT_REMOVED
@@ -3622,7 +3622,6 @@ def _image_store(fleet, h):
 
 def _others_carry(h, in_use, state):
     """For a master in use, right before it goes down: NotNow when the other one does not carry the network now."""
-    from . import careful as carefulmod
     gone = carefulmod.other_masters_gone(h, in_use, state, lambda m: carefulmod.look(m, remote.run, remote.reach))
     if gone:
         raise renewmod.NotNow("%s is the only master left (%s)" % (h.name, ", ".join("%s %s" % x for x in sorted(gone.items()))))
@@ -4140,6 +4139,7 @@ def cmd_recover(args):
 
 
 ACKS = "acks.json"      # beside the look's state: {key: {by, at}} (health.update)
+OPENED = "opened.json"  # there too: {machine: who opened its disk at its last start} (Control.opened)
 
 
 def cmd_notify(args):
@@ -4236,8 +4236,12 @@ def cmd_notify(args):
         acks = json.loads(util.read_text(os.path.join(os.path.dirname(path), ACKS)))
     except (OSError, ValueError):
         acks = {}
+    try:            # who opened each machine's disk at its last start: the control node's, beside it too (Control.opened)
+        opened = json.loads(util.read_text(os.path.join(os.path.dirname(path), OPENED)))
+    except (OSError, ValueError):
+        opened = {}
     events = health.update(state, machines, services, happened, time.time(), after=60 * (10 if after is None else int(after)),
-                           acks=acks if isinstance(acks, dict) else {})
+                           acks=acks if isinstance(acks, dict) else {}, opened=opened if isinstance(opened, dict) else {})
     sent = []
     if events and not args.no_send:
         title, text, level = health.message(events, network, agentmod.url(fleet, ms) or "")
@@ -5372,20 +5376,20 @@ def cmd_plan(args):
             print("   %s%s%s" % (c["path"], " (new)" if c["new"] else "", " (read again while running)" if c.get("live") else ""))
 
 
-CHECK_SCRIPT = r"""
-p=$(podman ps --format '{{.Names}}' | grep -E '^k[mn]-pihole$' | head -1)
-[ -n "$p" ] || { echo "skip no Pi-hole here"; exit 0; }
+CHECK_SCRIPT = carefulmod.RUNTIME + r"""
+p=$("$rt" ps --format '{{.Names}}' | grep -E '^k[mn]-pihole$' | head -1)
+[ -n "$p" ] || { echo "skip no Pi-hole runs"; exit 0; }
 for n in $NAMES; do
-    code=$(podman exec "$p" curl -sk -o /dev/null -w '%{http_code}' --max-time 8 "https://$n/" 2>/dev/null)
+    code=$("$rt" exec "$p" curl -sk -o /dev/null -w '%{http_code}' --max-time 8 "https://$n/" 2>/dev/null)
     echo "https $n ${code:-000}"
 done
 for n in $LOOKUP; do
-    a=$(podman exec "$p" dig +short +time=3 +tries=1 "$n" @127.0.0.1 2>/dev/null | grep -E '^[0-9.]+$' | tail -1)
+    a=$("$rt" exec "$p" dig +short +time=3 +tries=1 "$n" @127.0.0.1 2>/dev/null | grep -E '^[0-9.]+$' | tail -1)
     echo "dns $n ${a:-none}"
 done
-v=$(podman ps --format '{{.Names}}' | grep -E '^k[mn]-vpn-client$' | head -1)
+v=$("$rt" ps --format '{{.Names}}' | grep -E '^k[mn]-vpn-client$' | head -1)
 if [ -n "$v" ]; then
-    ip=$(podman exec "$v" wget -qO- -T 10 https://api.ipify.org 2>/dev/null)
+    ip=$("$rt" exec "$v" wget -qO- -T 10 https://api.ipify.org 2>/dev/null)
     echo "exit $v ${ip:-none}"
 fi
 """
@@ -5467,6 +5471,11 @@ def cmd_check(args):
         for line in out.splitlines():
             kind, _sp, rest = line.partition(" ")
             name, _sp, value = rest.rpartition(" ")
+            if kind == "skip":                      # (nothing was asked: "all 0 checks pass" until 23 Dec 2026)
+                print("FAILED %-7s %s: the names were not asked" % (h.name, rest))
+                checked += 1
+                failed.append("%s: %s" % (h.name, rest))
+                continue
             if kind == "https":
                 ok = value[:1] in "234"            # a redirect, a login or a refusal: nginx and the service answered
             elif kind in ("dns", "exit"):
@@ -5477,7 +5486,6 @@ def cmd_check(args):
             checked += 1
             if not ok:
                 failed.append("%s %s" % (kind, name))
-    from . import careful as carefulmod
     for h, mine in apart:
         said = carefulmod.answers(h, remote.reach(h, args.ssh), mine, run=remote.run, wait=0)
         away = [b for b in said if b.startswith(h.name + " (")]      # the machine itself did not answer
@@ -5910,7 +5918,6 @@ def cmd_apply(args):
     if getattr(args, "careful", False) and not args.ssh and not args.no_run:
         # one machine after the other, the least important first, each asked before the next; the first
         # that fails stops it (careful.py)
-        from . import careful as carefulmod
         todo = carefulmod.order(fleet, roles, [h for h in hosts if h.name in scripts], r, me=os.environ.get("KIWI_CONTROL_HOST"))
         util.say("one after the other, each asked before the next: %s" % ", ".join(h.name for h in todo))
         # two masters in use: one after the other, the second only when the first is back, never both away (careful.py)
@@ -5991,12 +5998,19 @@ def cmd_apply(args):
             if not bad and master:
                 # its VPN server may have restarted: the network's sites answer through it again first
                 asked = [n for n in every if n not in silent]
-                gone = carefulmod.answers(h, remote.reach(h), asked, script=carefulmod.MESH_SCRIPT)
+                gone = carefulmod.answers(h, remote.reach(h), asked, script=carefulmod.MESH_SCRIPT) if asked else []
+                if carefulmod.NO_DNS in gone:
+                    raise KiwiError("%s is applied, and its Pi-hole does not run: the network's services cannot be asked through "
+                                    "it. Stopped here. Not touched: %s" % (h.name, left))
                 if gone:
                     raise KiwiError("%s is applied, and from it these services of the network do not answer: %s. Stopped "
                                     "here. Not touched: %s" % (h.name, ", ".join(gone), left))
-                through = "; the network's %d services answer through it%s" % (
-                    len(asked), " (not %s, silent before its apply too)" % ", ".join(silent) if silent else "")
+                if asked:
+                    through = "; the network's %s through it%s" % (
+                        util.count(len(asked), "service answers", "services answer"),
+                        " (not %s, silent before its apply too)" % ", ".join(silent) if silent else "")
+                elif every:
+                    through = "; none of the network's services answered through it before its apply: not asked"
             if bad:
                 sick = [b.rsplit(":", 1)[0] for b in bad if b.endswith(":unhealthy")]
                 sites = [b for b in bad if not b.endswith(":unhealthy")]
@@ -6270,15 +6284,20 @@ def control_spare(args, fleet_dir, key):
 
 
 def control_former(args, fleet_dir, key):
-    """control former NETWORK [--remove NAME]: the names the control page is still served at for desktops that know no other."""
+    """control former NETWORK [--remove NAME [--yes]]: the names the control page is still served at for desktops that know no
+    other. One that a desktop still uses ends only after a yes, as on the page."""
     from . import controlsync
     if not to_control_node(fleet_dir):
         raise KiwiError("this network has no control node to ask")
     rows = controlsync.former_api(fleet_dir, None, key)
     if args.remove:
         out = next((x["desktops"] for x in rows if x["name"] == args.remove), [])
-        if out and not args.porcelain:
-            util.say("%s still use%s %s: each needs a new enrolment code then" % (", ".join(out), "" if len(out) > 1 else "s", args.remove))
+        if out and not args.yes:
+            uses = "%s still use%s %s" % (", ".join(out), "" if len(out) > 1 else "s", args.remove)
+            if not sys.stdin.isatty():
+                raise KiwiError("%s: each needs a new enrolment code once it ends. End it anyway: --yes" % uses)
+            if input("%s: each needs a new enrolment code once it ends. End it? [y/N] " % uses).strip().lower() not in ("y", "yes"):
+                raise KiwiError("not confirmed, nothing changed")
         rows = controlsync.former_api(fleet_dir, args.remove, key)
     if args.porcelain:
         print(json.dumps({"former": rows}))
@@ -6780,7 +6799,7 @@ def cmd_control(args):
             return
         what = (args.more or [""])[0]
         if not args.link or not what:
-            raise KiwiError("kiwi-server control order NETWORK MACHINE restart|start|stop CONTAINER, or MACHINE update; for a desktop update, profile, restart or enforce")
+            raise KiwiError("kiwi-server control order NETWORK MACHINE restart|start|stop CONTAINER, or MACHINE update|held|again; for a desktop update, profile, restart or enforce")
         o = controlsync.order_api(fleet_dir, args.link, what, (args.more + [""])[1], key)
         util.say("%s's machine agent takes it with its next report, within a minute (job %s)" % (args.link, o["id"]))
         for _ in range(36):                 # its report comes every minute; what came of it, the one after
@@ -7515,7 +7534,6 @@ def _watch_once(args):
         a.hosts, a.no_run = [h.name], False
         rec = renewmod.record(fleet_state(fleet), h.name)
         if rec:             # a change of its OS image that broke off (this node restarted meanwhile): one step on
-            from . import careful as carefulmod
             in_use = fleet.masters() if len(fleet.masters()) > 1 else []
             try:
                 ended, _why = finish_image(args, fleet, h, lambda a=a: cmd_apply(a), lambda h=h: carefulmod.unwell(h, remote.reach(h), []),
@@ -11482,7 +11500,7 @@ def cmd_netboot(args):
 
 def reboot_several(args, fleet, roles, ms, hosts):
     """Several machines rebooted one after the other (careful.reboot): on the control node, where the network has one."""
-    from . import careful as carefulmod, power as powermod
+    from . import power as powermod
     if args.action != "restart":
         raise KiwiError("power off takes one machine at a time")
     if args.ssh:
@@ -11538,7 +11556,6 @@ def cmd_power(args):
             return
         # the master its turn waited for reported again: its VPN server and its Pi-hole first (its report can come
         # before them where it reaches the control node without its own VPN server)
-        from . import careful as carefulmod
         for name in [n for n in os.environ.get("KIWI_WAITED_FOR", "").split() if n in in_use and n != host.name]:
             other = fleet.hosts[name]
             util.say("%s reported again: asking its VPN server and its Pi-hole before %s goes" % (name, host.name))
@@ -12878,7 +12895,7 @@ def build_parser():
     s.add_argument("--roles", choices=["on", "off"], help="admins: a controller has its person's role (on), or every one is an admin (off)")
     s.add_argument("--remove", metavar="NAME", help="former: end this name; controllers: remove this one (not the one asking); "
                                                     "publish: remove these first (NAME,NAME)")
-    s.add_argument("--yes", action="store_true", help="offboard, publish: do it (without: only listed)")
+    s.add_argument("--yes", action="store_true", help="offboard, publish: do it (without: only listed); former: do not ask")
     s.add_argument("--dry-run", action="store_true", help="offboard: only listed, also with --yes")
     s.add_argument("--only", metavar="KEYS", help="offboard: rotate only these, as listed (ssh,seed,luks …); empty: none")
     s.add_argument("--mark", metavar="WHAT=KEY", help="offboard, under way: retry=KEY, skip=KEY or done=KEY of one line")

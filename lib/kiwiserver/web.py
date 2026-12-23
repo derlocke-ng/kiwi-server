@@ -6950,14 +6950,18 @@ def make_app(control: Control):
         """The last look at the machines: for the page's login and for a controller (the Android app).
         Only reads, and is asked at every refresh: no line in the activity. With the emergencies nobody has yet (the
         app shows them with Acknowledge) and the services that do not answer on machines that do (`silent`: [{host,
-        site, label, since}], Home's Services down). `down`: the machines down on purpose (control.down)."""
+        site, label, since}], Home's Services down). `down`: the machines down on purpose (control.down). A machine's
+        `engine`: how one that keeps itself current stands to what the network says for it (control.engine)."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
         st = control.status() or {}
         up = {h.get("host") for h in st.get("hosts") or [] if h.get("state") in ("ok", "warn", "bad")}
         silent = [{k: x.get(k) for k in ("host", "site", "label", "since")} for x in control.health().get("services") or []
                   if not x.get("ok") and x.get("host") in up]
-        return dict(st, emergencies=control.emergencies(), silent=silent, locked=control.locked(), down=control.down())
+        asking = set(control.asking())
+        engine = {n: e for n, e in control.engine().items() if n not in asking}
+        hosts = [dict(h, engine=engine[h["host"]]) if h.get("host") in engine else h for h in st.get("hosts") or []]
+        return dict(st, hosts=hosts, emergencies=control.emergencies(), silent=silent, locked=control.locked(), down=control.down())
 
     def without_secrets(row):
         """A machine as `list --porcelain` has it, without what only who may see secrets gets: its game servers'

@@ -1264,6 +1264,24 @@ class TestListOfKeys(TestMoveThroughTheNode):
                 self.c.remove("new")
                 self.cli_ok("control", "pull", self.pc_fleet)
 
+    def test_one_removed_there_that_has_a_new_key_here_is_named(self):
+        for way in ("lock", "open"):
+            with self.subTest(way):
+                self.join("tablet")
+                self.cli_ok("control", "pull", self.pc_fleet)
+                self.c.remove("tablet")
+                self.cli_ok("secrets", "open", self.pc_fleet)
+                self.pc_store.replace("tablet", store.keygen(False)[1])
+                self.cli_ok("secrets", way, self.pc_fleet)
+                rc, out, err = self.cli_in("", "control", "push", self.pc_fleet)
+                self.assertEqual(rc, 0, out + err)
+                self.assertIn("Removed on one side, and a controller again: tablet. Remove again who should not be", out + err)
+                self.c.reload_if_pushed()
+                self.assertEqual(self.listed(), ["control", "desktop", "laptop", "recovery", "tablet"])
+                self.c.remove("tablet")
+                rc, out, err = self.cli_in("", "control", "pull", self.pc_fleet)
+                self.assertEqual((rc, "again" in out + err), (0, False), out + err)
+
     def test_a_new_password_there_and_a_controller_here(self):
         now = PW
         for keep in ((), ("--keep", "here"), ("--keep", "there")):

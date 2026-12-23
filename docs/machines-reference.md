@@ -158,7 +158,7 @@ machines).
 | coreos whose disk opens through Tang servers | `rpm-ostreed-automatic.timer` stages them; Zincati is off | as ucore: in the maintenance window, and only while its Tang servers answer |
 | ucore | `rpm-ostreed-automatic.timer` stages them (the OS image's default) | `kiwi-staged-reboot.timer` reboots into a staged deployment in the maintenance window |
 | debian | unattended-upgrades, daily | `kiwi-reboot-if-required.timer` reboots in the maintenance window when `/var/run/reboot-required` exists |
-| coreos-ram | **Update network** makes a new OS image and puts it into the hosting provider's storage ([below](#a-newer-os-image)) | the same job restarts the master from it and applies its role again; containers update in the maintenance window as everywhere |
+| coreos-ram | the control node makes a new OS image and puts it into the hosting provider's storage ([below](#a-newer-os-image)) | the same job restarts the master from it in the maintenance window and applies its role again; **Update network** does it at once |
 
 `updates.days: []` means any day; `updates.enabled: false` turns all of it
 off. Every apply brings a changed window to the machine: its reboot timer (or
@@ -324,9 +324,10 @@ Compliance counts both under *Update windows*.
 
 ### A newer OS image
 
-**Update network**, or **Update** on the master's page, brings it one. Update
-network takes the master like every other machine: its role first, then, when a
-newer release is out, the OS image:
+The control node brings it one in the master's maintenance window, when a newer
+release is out (`updates.enabled`, on by default). Outside of it, **Update
+network** or **Update** on the master's page does it at once. The master gets its
+role first, then the OS image:
 
 1. The control node downloads Fedora's live ISO, checks its signature and adds
    the master's live Ignition. Its disk needs 2.4 GB free for that; with less,
@@ -342,12 +343,15 @@ newer release is out, the OS image:
 
 If the master does not answer within 15 minutes, or its containers, its VPN
 server or its Pi-hole do not come up on the new image, it reboots from the
-image before, the new one is deleted, and the job ends there. Its page then says *OS update failed*. The control node's own
-updates leave that release alone for 7 days; an update that you start tries it
-at once.
+image before, the new one is deleted, and the job ends there. Its page then
+says *OS update failed*. The control node leaves that release alone for 7 days;
+an update that you start tries it at once.
 
-Of two masters the second has its turn when the first is back. While
-the other one is away, a master does not go down.
+Of two masters the second has its turn when the first is back. While the other
+one is away, a master does not go down. When the maintenance window ends before
+the new image is ready, the master stays up until the next window: on a slow
+line, make the window longer (`updates.length_minutes`) or start the update
+yourself.
 
 If the job breaks off (the control node restarts, a power cut), the control
 node goes on with it within a minute or two. Without a control node, `watch`

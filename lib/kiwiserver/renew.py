@@ -60,6 +60,21 @@ def failed(state, name):
     return dict(rec) if isinstance(rec, dict) else {}
 
 
+def can(fleet, host):
+    """Can Update bring this machine a newer image: through its provider's API, with the network's token?"""
+    return host.target == "coreos-ram" and host.provider() in ("", "netcup") \
+        and os.path.isfile(fleet.resolve_path("secrets/netcup.token"))
+
+
+def in_time(now=None):
+    """For a change the control node began in the machine's maintenance window (KIWI_UNTIL: when that ends): NotNow when the
+    window is over before the machine went down."""
+    until = os.environ.get("KIWI_UNTIL") or ""
+    if until.isdigit() and int(until) <= (time.time() if now is None else now):
+        raise NotNow("its maintenance window ended before its new OS image was ready: it waits for the next one. "
+                     "Update on its page does it at once")
+
+
 def held(state, name, version, now=None):
     """Until when this release is not tried again unasked (a time), or 0."""
     was = failed(state, name)

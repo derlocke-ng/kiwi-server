@@ -5828,6 +5828,7 @@ def cmd_apply(args):
         alone_asked = len(todo) == 1 and os.environ.get("KIWI_CONTROL_OWN") != "1"
 
         def others_carry(h):
+            renewmod.in_time()
             if not alone_asked:
                 _others_carry(h, in_use, state)
         for i, h in enumerate(todo):
@@ -7445,8 +7446,8 @@ def cmd_status(args):
                 measured.pop("gwmac", None)
         state, problems, notes = facts.assess(measured, quiet=h.cfg.get("quiet") or [])
         if measured.get("image"):       # it runs from RAM: whether Update brings it a newer image, or one did not work there
-            can = h.provider() in ("", "netcup") and os.path.isfile(fleet.resolve_path("secrets/netcup.token"))
-            if renewmod.told(measured["image"], renewmod.failed(fleet_state(fleet), h.name), problems, notes, h.cfg.get("quiet") or [], can):
+            if renewmod.told(measured["image"], renewmod.failed(fleet_state(fleet), h.name), problems, notes, h.cfg.get("quiet") or [],
+                             renewmod.can(fleet, h)):
                 state = "bad" if state == "bad" else "warn"
         if "backup-server" in (h.modules or []):
             level, text = backupmod.prune_note(fleet, h.name)

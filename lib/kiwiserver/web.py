@@ -802,12 +802,17 @@ the secret store after every reboot of this machine.</p>
 })();
 </script>{% endblock %}""",
     "recovery.html": """{% extends "base.html" %}{% set bar = {"title": "Your network is restored" if restored else "Your network is made"} %}{% block main %}
+{% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 <div class="card"><p><strong>{{ "New r" if restored else "R" }}ecovery key. Write it down now</strong>, on paper or in a password manager.
 It is shown once. If you forget the control page password, it is the only way back into the secret store.</p>
+<p>Keep it outside the machines it opens: a password manager that runs on one of them is lost with it.</p>
 {% if restored %}<p>The network backup had no secret store: this machine made one. From now on this key opens your network
 backups, not the backup passphrase.</p>{% endif %}
 <pre style="font-size:1.05rem">{{ recovery }}</pre>
-<div class="actions"><a class="btn primary" href="/">I have written it down</a></div></div>
+{% if csrf %}<form method="post" action="/recovery-kept" autocomplete="off"><input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="restored" value="{{ 1 if restored }}"><input type="hidden" name="alone" value="{{ 1 if alone }}">
+<label for="rk-typed">Its last 8 characters</label><input id="rk-typed" name="typed" required minlength="8" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false">
+<div class="actions"><button class="primary">Continue</button></div></form>{% else %}<div class="actions"><a class="btn primary" href="/">Continue</a></div>{% endif %}</div>
 {% if restored %}<p class="muted">Next, on the page that follows: are these your machines?</p>{% else %}
 <p class="muted">Next, on the page that follows: the machines, one after the other{% if not alone %}. The master first, then the
 nodes, then your phone{% endif %}.</p>{% endif %}{% endblock %}""",
@@ -4344,7 +4349,9 @@ def make_app(control: Control):
                                                       str(form.get("hoster") or ""))
         except KiwiError as e:
             return await run_in_threadpool(setup_page, shown, {}, str(e), request.headers.get("host", ""))
-        r = page("recovery.html", recovery=recovery, alone=answers.get("master_where") == "none")
+        mine = control.csrf(token) if token else ""
+        control.recovery_shown(recovery, mine)
+        r = page("recovery.html", recovery=recovery, alone=answers.get("master_where") == "none", csrf=mine)
         secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
         r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
         return r
@@ -4499,8 +4506,27 @@ def make_app(control: Control):
         if not token and not recovery:
             return login_page()
         # an older network backup had no secret store: this machine made one, and its recovery key is shown once
-        r = page("recovery.html", recovery=recovery, restored=True) if recovery else RedirectResponse("/", status_code=303)
+        if recovery:
+            mine = control.csrf(token) if token else ""
+            control.recovery_shown(recovery, mine)
+            r = page("recovery.html", recovery=recovery, restored=True, csrf=mine)
+        else:
+            r = RedirectResponse("/", status_code=303)
         return network_is_back(request, r, token) if token else r
+
+    @app.post("/recovery-kept")
+    def recovery_kept(request: Request, typed: str = Form(""), restored: str = Form(""), alone: str = Form(""), csrf: str = Form("")):
+        """The new network's recovery key, its last characters typed back once before the way on (backlog 224)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        if control.recovery_kept(typed, csrf, u, address(request)):
+            return went(request, "/", "The recovery key is kept: your network starts here.")
+        key = control.recovery_again(csrf)
+        if not key:         # shown more than a quarter of an hour ago: if it was not kept, a new one takes its place
+            return recovery_page(request, error="The recovery key is no longer shown. Not kept? Make a new one here.")
+        return page("recovery.html", recovery=key, restored=restored == "1", alone=alone == "1", csrf=csrf,
+                    error="Those are not its last 8 characters. Compare what you wrote down.")
 
     @app.get("/login")
     def login_form():

@@ -17,7 +17,7 @@ and every device opens a WireGuard tunnel to the master, and together they are y
 | A USB stick | 4 GB or more | one is enough, one machine after the other |
 | A place for backups | any SFTP account (a storage box) or WebDAV folder (a Nextcloud) | it only ever sees encrypted files |
 | Your router's page | its address, and your local network, like `192.168.1.1` and `192.168.1.0/24` | it is often printed on the router |
-| Paper or a password manager | for the recovery key | it is shown once |
+| Paper or a password manager | for the recovery key | it is shown once; not a password manager on one of these machines |
 
 Sizes for other uses: [What the machines need](getting-started.md#what-the-machines-need).
 
@@ -61,8 +61,10 @@ until you tell your router so, at the end of this guide.
 Once that machine is set up, Controllers → Admins shows it with **Set password**; from then on you log in to the control
 page with it and its second factor. The network password stays for emergencies.
 
-At the end the **recovery key** is shown once. Write it down. It is the only way back when every device that manages
-the network is lost.
+At the end the **recovery key** is shown once. Write it down; the control page and Kiwi Server then ask for its last 8
+characters. It is the only way back when every device that manages the network is lost, so keep it on paper, or in a
+password manager that runs on none of the network's machines. The same goes for a **network backup** (*Backups →
+Download network backup*): the recovery key opens it, and the two together are the whole network.
 
 ## Build the machines
 

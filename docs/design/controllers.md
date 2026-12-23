@@ -265,12 +265,17 @@ The owner, 18 December 2026: remove an admin's account and controllers, and rota
   skipped before they are.
 - **A new seed is one half.** A secret in an app's database that could not be changed there still is the one they
   knew: the step fails and names the machine and the app (`rotate.stuck`), or the machine whose apply is missing
-  (`rotate.behind`). Retry is `rotate seed --again`, no second new seed. LUKS passwords go on meanwhile.
+  (`rotate.behind`; both: `rotate.lacking`). Retry is `rotate seed --again`, no second new seed. A machine that was skipped
+  has all of its secrets from before: its report key from before is kept until it reports with the new one
+  (`Control.seed_waits`). The step waits an hour for that report, then fails with the names; Retry applies these machines.
+  LUKS passwords go on meanwhile.
 - The state is `offboard.json` there: a step whose job the control node's own restart cut is started again,
   three times at most; a job a person stopped is not. A step that fails holds up no other. An account that was
   deleted meanwhile is done.
 - **Only the machine that is the control node goes on with it** (`charge.holds()`,
-  [control-twice.md](control-twice.md)). `offboard.json` goes to the spare, which goes on after it took over: a rotation
+  [control-twice.md](control-twice.md)). `offboard.json` goes to the spare, and in this order: their access ends, the spare
+  has that, then a rotation begins (`Control.spare_first`; a spare that does not answer holds nothing up). It goes on after it
+  took over: a rotation
   whose job ended with the machine before is started once more. The one that was replaced does nothing more with its
   record, and refuses a person's word on it. While nobody confirms a control node, only a person's click there counts.
 - **Not oneself**, neither by login nor from one's own controller, for the beginning and for every word on a line;

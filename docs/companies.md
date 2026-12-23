@@ -8,8 +8,9 @@ working technology and the papers about it. A person checks and signs them.
 
 ## See where you stand
 
-Open **Compliance** on the [control page](control.md). For each set of rules it shows how many of the technical measures your network meets right
-now. Press a number, and you see what is in place and what is left to do.
+Open **Compliance** on the [control page](control.md). For each set of rules it counts the technical measures your network meets, as the last
+status check saw them. A backup, an offsite copy or a restore test that is only set up, and that nothing has seen yet, is listed under *No
+evidence yet* and does not count. Press a number, and you see what is in place and what is left to do.
 
 It covers the GDPR (DSGVO), GoBD, NIS2, the BSI's IT-Grundschutz and TR-02102, the Cyber Resilience Act, and DIN SPEC 27076.
 
@@ -25,9 +26,9 @@ twelve technical ones:
 | 10 | a second factor | switch on *second factor* in Accounts |
 | 11 | backups at least every week | every night, once you have chosen where they go |
 | 12 | nobody else can read the backups | yes: encrypted before they leave the machine |
-| 13 | it is written down how backups are made | yes: the network writes the document |
-| 14 | backups are kept elsewhere and tested | tested every week; elsewhere with an [offsite copy](backups.md#a-copy-at-another-place) |
-| 15 | updates are installed at once | yes: automatically, every day |
+| 13 | it is written down how backups are made | the network writes a draft, a person checks it |
+| 14 | backups are kept elsewhere and tested | each machine tests one app a week once *Restore test* is on; elsewhere with an [offsite copy](backups.md#a-copy-at-another-place) |
+| 15 | updates are installed at once | automatically, in each machine's maintenance window |
 | 21, 22 | a firewall that lets through only what is needed | yes: only the rented server is open to the Internet, and [access rules](network.md#access-control) decide what each group reaches |
 | 24 | the way in from outside is encrypted | yes: only over the VPN |
 | 26 | remote maintenance is encrypted | yes |
@@ -55,4 +56,8 @@ reports to the authorities ask for.
 
 - Kiwi is made by one developer and was not audited independently.
 - The network keeps logs with people's names only as long as you say: [How long logs are kept](security-reference.md#how-long-logs-are-kept).
-- When someone leaves, [their data can be erased](accounts.md#when-someone-leaves) in every service at once.
+- When someone leaves, [their data can be erased](accounts.md#when-someone-leaves) in Nextcloud, Immich, Paperless, Forgejo and XMPP in one
+  step. In the other services, Vaultwarden for one, a person does it. The page lists them.
+- Backups keep what was erased until they are pruned. The page says how long that is with your settings.
+- A [copy of a person's data](control-reference.md#download-a-persons-data) says in its README what is not in it: passwords in Vaultwarden, chat
+  history, and comments in other people's repositories.

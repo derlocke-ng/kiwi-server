@@ -517,6 +517,7 @@ if [ -e T/served ]; then
   case $c in 200) ;; 60) printf 000; echo "curl: (60) SSL certificate problem" >&2; exit 60 ;; "") printf 000; exit 6 ;; *) printf '%s' "$c"; exit 0 ;; esac
 fi
 case $u in */api/client/profile) cp T/profile "$o"; printf "HTTP/2 200\r\nX-Kiwi-Sign: %s\r\n" "$(cat T/profile.sign)" > "$h"; printf 200 ;;
+  */api/client/ca) if [ -e T/other-app ]; then echo "<html>"; else echo "-----BEGIN CERTIFICATE-----"; fi > "$o"; printf 200 ;;
   *) cp T/answer "$o" 2>/dev/null || : > "$o"; printf 200 ;; esac
 ''',
     # NetworkManager: its connections, which are up, and what each one's never-default, autoconnect and IPv6 part are

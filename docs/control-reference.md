@@ -1015,7 +1015,8 @@ what is left to do by hand; nothing happens before **Offboard…** at its end.
    in there again, and the control node refuses its controllers from that moment, also
    while a job runs and also at a shared controller where the person is still logged in.
    The controller invites the person made are void, and the VPN devices of their
-   controllers are taken off the masters' VPN servers. Then the account is disabled, in
+   controllers are taken off the masters' VPN servers, which do not load their keys again.
+   **Skip** at a VPN device puts it back: it stays on the VPN. Then the account is disabled, in
    the apps too ([Disable an account](#disable-an-account)), and no longer an admin, and the controllers and their VPN devices are removed from the
    network's data. That removal waits for the job that runs; until then the row says
    *waiting*. A controller counts as theirs when it was set under Controllers, *Person…*.

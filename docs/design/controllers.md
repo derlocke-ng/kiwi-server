@@ -379,8 +379,13 @@ The owner, 18 December 2026: remove an admin's account and controllers, and rota
 - **At a shared controller** the person is what the request says (`X-Kiwi-Person`): one who is being offboarded
   is refused there (`bearer`), and the invites they made there are void (an invite keeps its person).
 - **A VPN device** of their controllers is taken off the masters' VPN servers before anything waits
-  (`kiwi-server device cut`: only what runs there, no file changes, so no job is waited for). Its removal from
-  the network's data, the controllers' keys and the rotations wait for the job that runs.
+  (`kiwi-server device cut`: only what is on the masters, no file of the network changes, so no job is waited
+  for). Its removal from the network's data, the controllers' keys and the rotations wait for the job that runs.
+  `wg0.conf` names it until then, so `cut-keys` beside it lists what the VPN server never loads, at a start or with
+  a change: a line `ID KEY`, with the ID the peer has in the network's data. The same key added again has another
+  ID and works. The standby masters get the same list. A master that did not answer, or was set up anew, gets it with
+  the next look of the control node's loop. **Skip** puts the device back (`device cut --undo`), and the offboarding is
+  over once every master has it again.
 - **Who did it**: the removals and jobs carry the person who began it (`Control.done_for`), also from the control
   node's loop. The page's own users (`admin`, `account:…`) have no person, and no controller is called `admin`.
 - API: `POST /api/accounts/offboard/NAME` with `{}` (what it would do, or how far it is), `{"rotate": [keys]}`

@@ -85,7 +85,7 @@ ACTIONS = {
                    "--master --ssh --this-computer"),
         "list": ("", "the devices on the VPN: VPN group, VPN address, split or full tunnel", "--porcelain --output-dir"),
         "seen": ("<name>", "when it last shook hands with each master's VPN server", "--porcelain"),
-        "cut": ("<name>", "off the masters' VPN servers now, before remove takes it out of the network's data", "--porcelain"),
+        "cut": ("<name>", "off the masters' VPN servers now, before remove takes it out of the network's data", "--undo --porcelain"),
         "qr": ("<file>", "a WireGuard config as a QR code, for the Kiwi app or the WireGuard app (old name: qr)",
                "--png --svg"),
     },

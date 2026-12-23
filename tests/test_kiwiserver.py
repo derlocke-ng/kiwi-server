@@ -20653,7 +20653,7 @@ class TestWeb(WebBase):
             if tgt == "admin@crumble":
                 raise KiwiError("no answer")
             return b"1796000000\n"
-        with mock.patch.object(cli, "device_public_key", lambda f, n: "pub+key/="), \
+        with mock.patch.object(cli, "device_public_key", lambda f, n, m=None: "pub+key/="), \
                 mock.patch.object(cli.remote, "reach", lambda h: "admin@" + h.name):
             self.assertEqual(cli.device_seen(fleet, "annas-phone", run=run), {"sorbet": 1796000000, "crumble": None})
         self.assertIn("latest-handshakes", asked[0][1])

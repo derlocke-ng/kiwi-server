@@ -139,9 +139,10 @@ def push(fleet, host, tgt, force=False, identity=None, keep=None):
     rdir = remote_dir(host)
     st = _store(fleet_dir)
     there, stamp = remote_state(tgt, rdir)
-    if there and there != stamp and not force:
-        # an apply or an enroll there, or only its own save of the same content (it encrypts
-        # anew): the two copies become one here, file by file, and that one goes there
+    _here, then = _stamp(fleet_dir)
+    if there and (there != stamp or then and there != then) and not force:
+        # another controller's push since this copy's last sync, an apply or an enroll there, or only its own save of the
+        # same content (it encrypts anew): the two copies become one here, file by file, and that one goes there
         key = identity or storemod.keyring_key(st.store_id())
         if not key:
             raise KiwiError("the control node's network data changed since the last sync (an apply or a new device there): %s"

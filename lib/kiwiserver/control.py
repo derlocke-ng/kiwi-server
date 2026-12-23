@@ -2527,7 +2527,13 @@ class Control:
         return people.status(fleetstate.read(self.fleet_dir).get("people") or {})
 
     def people_soon(self):
-        threading.Thread(target=self.people_access, args=(True,), daemon=True).start()
+        def work():
+            try:
+                self.people_access(True)
+            except (KiwiError, OSError, subprocess.SubprocessError) as e:       # (the next tick tries again)
+                self._people_looked = 0
+                util.warn("control: what people may do in the apps: %s" % e)
+        threading.Thread(target=work, daemon=True).start()
 
     def people_tick(self):
         """An app that did not have it is asked again every five minutes; the accounts are read once an hour (what a

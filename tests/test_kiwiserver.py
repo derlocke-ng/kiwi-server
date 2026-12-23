@@ -25334,6 +25334,59 @@ class TestFirstRunPage(StoreBase):
                         found[os.path.relpath(path, folder)] = fh.read()
         return found
 
+    def test_a_phone_brings_the_network_back_and_is_its_controller(self):
+        """POST /api/setup/restore: what the page's form takes, answered as POST /api/setup; the phone is a controller then."""
+        body = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))[1]
+        recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]+", body).group(0)
+        pq = self.c.store.pq()
+        old, phone, other = store.keygen(pq)[1], store.keygen(pq)[1], store.keygen(not pq)[1] if store.makes_pq() else None
+        self.c.store.add("pixel", old)
+        data = self.c.network_copy()[1]
+        machines = sorted(config.Fleet.load(os.path.join(self.dir, "fleet.yaml")).hosts)
+        self.c.lock_store()
+        c2, folder, self.url = self.another_machine()
+        new, copy = "the new machine's password", {"copy": ("fleet-fleet.tar", data)}
+        form = {"recovery": recovery, "code": c2.setup_code(), "password": new, "again": new, "controller_name": "phone", "controller_key": phone}
+        manifest, files = backup.read_copy(data)
+        unsigned = {"copy": ("old.tar", backup.pack(manifest["fleet"], files))}
+        for wrong, sent, reason in ((dict(form, code="0000-0000"), copy, "code"), (form, {}, "copy"), (dict(form, again="another, long too"), copy, "password"),
+                                    (dict(form, recovery=store.keygen(pq)[0]), copy, "copy-key-wrong"), (form, unsigned, "unsigned-copy"),
+                                    (dict(form, controller_name="pixel"), copy, "controller-name"),           # another phone has it
+                                    (dict(form, controller_name="recovery"), copy, "controller"), (dict(form, controller_key="x"), copy, "controller"),
+                                    (dict(form, controller_name="", controller_key=""), copy, "controller"),
+                                    *([(dict(form, controller_key=other), copy, "controller-key")] if other else [])):
+            status, body, cookie = self.send("/api/setup/restore", wrong, sent)
+            got = json.loads(body)
+            self.assertEqual((status, got["reason"], cookie), (400, reason, ""), got)
+            self.assertTrue(got["error"])
+            self.assertNotIn(recovery, body)
+            self.assertTrue(c2.fresh(), reason)
+            self.assertEqual(sorted(n for n in self.disk_of(folder) if n != "control/audit.jsonl"), ["control/data-shape"], reason)
+        status, body, cookie = self.send("/api/setup/restore", form, copy)
+        got = json.loads(body)
+        self.assertEqual((status, got["controller"], got["role"], got["recovery_key"], got["error"], cookie), (200, "phone", "", None, "", ""), got)
+        # (this network has accounts, so roles count, and no restore makes an admin: the network password does)
+        self.assertTrue(c2.roles_on(c2._whose()))
+        self.assertEqual(c2.controller(got["token"]), "phone")
+        self.assertEqual(set(got["network"]), {"domain", "control_url", "ca"})
+        self.assertEqual([n for n, _k in c2.store.ways()], ["recovery", "pixel", "control", "phone"])
+        self.assertEqual(sorted(config.Fleet.load(os.path.join(folder, "fleet.yaml")).hosts), machines)
+        self.assertTrue(c2.restored())                                              # (paused until somebody publishes it)
+        self.assertEqual(self.send("/api/setup/restore", form, copy)[0], 409)       # it has a network now
+
+    def test_a_phone_the_network_knows_restores_it_and_stays_who_it_was(self):
+        body = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))[1]
+        recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]+", body).group(0)
+        key = store.keygen(self.c.store.pq())[1]
+        self.c.store.add("pixel", key)
+        data = self.c.network_copy()[1]
+        self.c.lock_store()
+        c2, _folder, self.url = self.another_machine()
+        form = {"recovery": recovery, "code": c2.setup_code(), "password": self.PW, "again": self.PW, "controller_name": "phone", "controller_key": key}
+        status, body, _c = self.send("/api/setup/restore", form, {"copy": ("fleet-fleet.tar", data)})
+        self.assertEqual((status, json.loads(body)["controller"]), (200, "pixel"), body)
+        self.assertEqual([n for n, _k in c2.store.ways()], ["recovery", "pixel", "control"])
+
     def test_a_copy_is_fetched_and_brings_the_network_back_on_a_new_machine(self):
         from kiwiserver import web
         _s, body, cookie = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))

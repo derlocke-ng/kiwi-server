@@ -2979,7 +2979,7 @@ def make_app(control: Control):
 
     from . import bodylimit, machineagent
     # what a request may carry, where it is not bodylimit.DEFAULT (1 MiB)
-    BODY_LIMITS = [("/setup/restore", None),                    # counts for itself (upload)
+    BODY_LIMITS = [("/setup/restore", None), ("/api/setup/restore", None),                    # counts for itself (upload)
                    ("/api/report", machineagent.LIMIT), ("/api/machines/report", machineagent.LIMIT),
                    ("/api/client-report", clientagentmod.LIMIT), ("/api/desktops/report", clientagentmod.LIMIT),
                    ("/api/client/report", clientagentmod.LIMIT), ("/api/client/first-key", 1024),
@@ -4306,30 +4306,80 @@ def make_app(control: Control):
         if not control.fresh():
             return login_page()
         host = request.headers.get("host", "")
-        wrong_code = "That is not the setup code. After five wrong tries, wait ten minutes."
 
-        async def again(why, code="", status=200):
+        async def again(why, code="", status=200, _reason=""):
             r = await run_in_threadpool(setup_page, None, None, None, host, why, code)
             r.status_code = status
             return r
+
+        async def done(recovery, token, _key):
+            if not token and not recovery:
+                return login_page()
+            # an older network backup had no secret store: this machine made one, and its recovery key is shown once
+            if recovery:
+                mine = control.csrf(token) if token else ""
+                control.recovery_shown(recovery, mine)
+                r = page("recovery.html", recovery=recovery, restored=True, csrf=mine)
+            else:
+                r = RedirectResponse("/", status_code=303)
+            return network_is_back(request, r, token) if token else r
+        return await restore_asked(request, again, done)
+
+    @app.post("/api/setup/restore")
+    async def api_setup_restore(request: Request):
+        """The same for the Kiwi app: the form's fields (multipart: code, copy, recovery, password, again, unsigned) and
+        `controller_name`, `controller_key` of the phone -> {recovery_key, token, network, controller, role, error}, as
+        POST /api/setup answers. `recovery_key` only where this machine made a new one; `role` "": the network counts roles
+        and does not know whose this phone is, which an admin sets with the network password. Refused: {error, reason}."""
+        closed = first_run_closed()
+        if closed:
+            return closed
+
+        async def again(why, _code="", status=200, reason=""):
+            until = control.setup_code_locked(address(request)) if reason == "code" else None
+            if until:
+                return code_waits(until, wrong=True)
+            return JSONResponse({"error": why, "reason": reason}, status_code=400 if status == 200 else status,
+                                headers={"Cache-Control": "no-store"})
+
+        async def done(recovery, _token, key):
+            control.look()
+            network = token = name = None
+            role = ""
+            try:            # (whatever fails from here on: the network is back, and a new recovery key is shown this once)
+                network = await run_in_threadpool(control.first_network)
+                name = next(n for n, k in control.controllers() if k == key)
+                token, role = control.controller_token(name), control.role_of(name, controller=True)
+                control.note_kind(name, "phone")
+            except Exception as e:      # noqa: BLE001
+                util.warn("restore: the network is back, but not all of the answer for the phone: %s" % e)
+            error = "" if network is not None and token is not None else "The network is back. Log in on the control page with the password."
+            return JSONResponse({"recovery_key": recovery, "token": token, "network": network, "controller": name, "role": role,
+                                 "error": error}, headers={"Cache-Control": "no-store"})
+        return await restore_asked(request, again, done, phone=True)
+
+    async def restore_asked(request, again, done, phone=False):
+        """What both take: `again(why, code, status, reason)` answers that it was refused, `done(recovery key, session, the
+        phone's key)` that the network is back. `phone`: the phone that sends it becomes a controller."""
+        wrong_code = "That is not the setup code. After five wrong tries, wait ten minutes."
         large = "That file is too large to be a network backup (%d MB at most)." % (COPY_MAX >> 20)
         if control.setup_code_locked(address(request)) is not None:     # five wrong tries: nothing of it is kept
             await drained(request)
-            return await again(wrong_code, status=429)
+            return await again(wrong_code, "", 429, "code")
         try:
             declared = int(request.headers.get("content-length") or 0)
         except ValueError:
             declared = 0
         if declared > COPY_MAX + 65536:     # said before a byte of it: refused without taking the one place for uploads
             await drained(request)
-            return await again(large, status=413)
+            return await again(large, "", 413, "large")
         if restoring.locked():
             await drained(request)
-            return await again("Another network backup is being sent to this machine. Send yours again in a minute.", status=429)
+            return await again("Another network backup is being sent to this machine. Send yours again in a minute.", "", 429, "busy")
         async with restoring:
-            return await restore_sent(request, again, wrong_code, large)
+            return await restore_sent(request, again, done, wrong_code, large, phone)
 
-    async def restore_sent(request, again, wrong_code, large):
+    async def restore_sent(request, again, done, wrong_code, large, phone):
         started = time.monotonic()
         try:
             got = await asyncio.wait_for(upload(request, COPY_MAX + 65536), RESTORE_SEND_MAX)   # (the other fields, the form's lines)
@@ -4342,42 +4392,34 @@ def make_app(control: Control):
         elif got == "broken":
             control.wrong_try(address(request))
         if got == "slow":
-            return await again("The network backup took too long to arrive. Send it again.", status=408)
+            return await again("The network backup took too long to arrive. Send it again.", "", 408, "slow")
         if got == "large":
-            return await again(large, status=413)
+            return await again(large, "", 413, "large")
         if got == "broken":
-            return await again("The form did not arrive whole. Choose the network backup and send it again.")
+            return await again("The form did not arrive whole. Choose the network backup and send it again.", "", 200, "broken")
         fields, files = got
         code, pw = fields.get("code", "").strip(), fields.get("password", "").strip()
         if not control.setup_code_ok(code, address(request)):           # first: the file goes at once
             files.clear()
             await asyncio.sleep(1)
-            return await again(wrong_code, code)
+            return await again(wrong_code, code, 200, "code")
         if not files.get("copy"):
-            return await again("Choose the network backup: a file named fleet-….tar or fleet-….tar.enc.", code)
+            return await again("Choose the network backup: a file named fleet-….tar or fleet-….tar.enc.", code, 200, "copy")
         if len(files["copy"]) > COPY_MAX:
-            return await again(large, code, 413)
+            return await again(large, code, 413, "large")
         if len(pw) < 12:
-            return await again("The password needs 12 characters at least.", code)
+            return await again("The password needs 12 characters at least.", code, 200, "password")
         if pw != fields.get("again", "").strip():
-            return await again("The two passwords are not the same.", code)
+            return await again("The two passwords are not the same.", code, 200, "password")
+        who = (fields.get("controller_name", "").strip(), fields.get("controller_key", "").strip()) if phone else None
         try:            # (the field takes the recovery key, or an older network backup's backup passphrase)
             recovery, token = await run_in_threadpool(control.restore_run, code, pw, files["copy"], fields.get("recovery", ""),
-                                                      address(request), fields.get("unsigned") == "1")
+                                                      address(request), fields.get("unsigned") == "1", who)
         except KiwiError as e:
             await asyncio.sleep(1)
             said = str(e)
-            return await again(said[:1].upper() + said[1:] + ("" if said.endswith(".") else "."), code)
-        if not token and not recovery:
-            return login_page()
-        # an older network backup had no secret store: this machine made one, and its recovery key is shown once
-        if recovery:
-            mine = control.csrf(token) if token else ""
-            control.recovery_shown(recovery, mine)
-            r = page("recovery.html", recovery=recovery, restored=True, csrf=mine)
-        else:
-            r = RedirectResponse("/", status_code=303)
-        return network_is_back(request, r, token) if token else r
+            return await again(said[:1].upper() + said[1:] + ("" if said.endswith(".") else "."), code, 200, getattr(e, "name", ""))
+        return await done(recovery, token, who[1] if who else "")
 
     @app.post("/recovery-kept")
     def recovery_kept(request: Request, typed: str = Form(""), restored: str = Form(""), alone: str = Form(""), csrf: str = Form("")):

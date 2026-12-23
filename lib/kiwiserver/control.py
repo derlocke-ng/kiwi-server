@@ -866,13 +866,14 @@ class Control:
     UNPACKED_MAX = 32 << 20
     FLEET_FILE_MAX = 1 << 20
 
-    def restore_run(self, code, password, archive, key, address="?", unsigned=False):
+    def restore_run(self, code, password, archive, key, address="?", unsigned=False, controller=None):
         """A network from its copy, with a new password for this page. Returns (recovery key, session token).
         `key` opens the copy: the recovery key, or for the older kind (backup.kind "passphrase") its backup
         passphrase. That kind has no secret store: this node makes one from its secrets/, as a first run does,
         and the recovery key returned is the new store's, shown once; None for a copy that has its store.
         `unsigned`: a copy without a signature is opened too (an older copy of one's own, on purpose); a wrong
-        signature never is."""
+        signature never is. `controller`: (name, its controller key) of the phone that restores: a controller of the
+        network from then on (_restoring_controller)."""
         from . import backup as backupmod
         with self.lock:
             self._staging_left()                # (a restore before this one that a power cut stopped)
@@ -890,9 +891,9 @@ class Control:
                 raise KiwiError("that file is not a network backup")
             try:
                 if kind == "passphrase":
-                    recovery, left = self._restore_older(archive, key or "", password, address)
+                    recovery, left = self._restore_older(archive, key or "", password, address, controller)
                 else:
-                    recovery, left = None, self._restore_copy(archive, key, password, address, unsigned)
+                    recovery, left = None, self._restore_copy(archive, key, password, address, unsigned, controller)
             except (OSError, ValueError) as e:      # a full RAM folder or disk, say: said on the page, not a wrong try
                 raise KiwiError("the network backup was not restored: %s" % (getattr(e, "strerror", None) or e))
             self.store = storemod.Store(self.fleet_dir)
@@ -925,7 +926,7 @@ class Control:
             raise
         return self.restore_run(code, password, archive, key, address)
 
-    def _restore_copy(self, archive, recovery, password, address, unsigned):
+    def _restore_copy(self, archive, recovery, password, address, unsigned, controller=None):
         """restore_run for a copy with its secret store, opened with the recovery key. The names left out."""
         from . import backup as backupmod
         recovery = "".join((recovery or "").split()).upper()
@@ -959,7 +960,7 @@ class Control:
             st.unlock(recovery)
             twice = st.one_key_each(recovery=storemod.public_of(recovery))
             self._keep_restored(tmp, st, password, {names[n]: plain[n] for n in names if n in plain}, plain.get(state_name),
-                                backupmod.made_at(archive))
+                                backupmod.made_at(archive), controller)
             for n in twice:
                 self.audit("admin", "the network backup had two keys for %s: one is left" % n)
         finally:
@@ -968,7 +969,7 @@ class Control:
             shutil.rmtree(tmp, ignore_errors=True)
         return left
 
-    def _restore_older(self, archive, passphrase, password, address):
+    def _restore_older(self, archive, passphrase, password, address, controller=None):
         """restore_run for a network backup of the older kind: a gzipped tar of the fleet file and secrets/ in the clear,
         encrypted with a backup passphrase (backup.create). Unpacked in RAM; its secrets/ becomes a new secret store
         (Store.init, as in first_run), the rest goes as from a copy. (The new recovery key, the names left out.)"""
@@ -1011,7 +1012,7 @@ class Control:
             util.write_bytes(os.path.join(tmp, "fleet.yaml"), plain["fleet.yaml"], 0o600)
             made = True
             recovery, _saved = st.init(combined=setupmod.store_keys_default() == "combined")
-            self._keep_restored(tmp, st, password, plain)
+            self._keep_restored(tmp, st, password, plain, controller=controller)
         finally:
             if made:                            # whatever went wrong: nothing of it stays open in RAM
                 try:
@@ -1084,7 +1085,20 @@ class Control:
                 os.remove(os.path.join(self.dir, self.RESTORED))
         return True
 
-    def _keep_restored(self, tmp, st, password, plain, state=None, made=None):
+    def _restoring_controller(self, restored, st, controller):
+        """The phone that restores a network, into its open store `st`. One that is a controller of it already (its key is
+        there) stays as it is. A name that the network has for another one is refused: it would take over whose that one is."""
+        name, key = (str(x or "").strip() for x in controller)
+        known = restored.controllers()
+        if any(k == key for _n, k in known):
+            return
+        for why in first_controller_problems((name, key), st.pq()).values():
+            raise util.NamedError("controller-key" if storemod.is_public(key) and storemod.is_pq(key) != st.pq() else "controller", why)
+        if name in {n for n, _k in known} | set(((restored._whose() or {}).get("controllers") or {})):
+            raise util.NamedError("controller-name", "the network has a controller named %s already: take another name" % name)
+        st.add(name, key)
+
+    def _keep_restored(self, tmp, st, password, plain, state=None, made=None, controller=None):
         """What a restore opened in RAM (`tmp`: the store, open, and its fleet.yaml) onto this node's disk, encrypted:
         the page's new password as a way into the store, the keyring's way gone. `plain`: {"fleet.yaml": bytes, and
         "federation.yaml" when there is one}; `state`: the fleet's .kiwi-state.json; `made`: when the network backup was made. Nothing reaches the machines until
@@ -1102,6 +1116,8 @@ class Control:
             roles = backupmod.roles_restored(os.path.join(tmp, "fleet.yaml"), st)
             if any(name == "desktop" for name, _key in st.ways()):
                 st.remove("desktop")        # a keyring's way: there is no keyring on a node
+            if controller is not None:      # (before the files are encrypted: it opens them too)
+                self._restoring_controller(made, st, controller)
             st.lock()
             # everything into the staging folder, on the disk it goes to; then each moved into its place (a rename on
             # one filesystem: whole or not at all), the store last

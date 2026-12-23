@@ -169,7 +169,7 @@ class TestErase(unittest.TestCase):
         self.earlier = []
         self.signup = {"kn-signup": [{"name": "dora", "why": "made-up words of a made-up person", "state": "accepted"},
                                      {"name": "emil", "why": "someone else", "state": "waiting"}],
-                       "kn-xmpp-join": [{"name": "dora", "why": "a Jabber address please", "state": "waiting"}]}
+                       "kn-xmpp-join": [{"name": "dora", "why": "a Jabber address please", "state": "accepted"}]}
         self.reached = []
         self.save()
 
@@ -230,7 +230,7 @@ class TestErase(unittest.TestCase):
         rows = {r["key"]: r for r in got["parts"]}
         self.assertEqual(got["parts"][0]["key"], "accounts@lychee")                 # the account first
         self.assertEqual((rows["accounts@lychee"]["found"], rows["accounts@lychee"]["tick"]), (True, True))
-        self.assertEqual((rows["signup@lychee"]["tick"], rows["signup@lychee"]["ref"]), (True, {"signup": 1}))
+        self.assertEqual((rows["signup@lychee"]["tick"], rows["signup@lychee"]["ref"]), (True, {"signup": "accepted"}))
         self.assertEqual((rows["cloud:7c9e6679@lychee"]["tick"], rows["cloud:7c9e6679@lychee"]["what"]),
                          (True, "their user, files, calendars and contacts (3.0 GB)"))
         # Paperless keeps documents under a duty to keep them: kept unless ticked
@@ -241,7 +241,7 @@ class TestErase(unittest.TestCase):
         self.assertEqual((rows["git:7c9e6679@lychee"]["tick"], rows["git:7c9e6679@lychee"]["ref"]), (True, {"id": 5, "login": "dora"}))
         # Jabber keeps its own addresses: one row per name, none ticked
         self.assertEqual((rows["xmpp:jabber.lychee.kiwi@lychee"]["tick"], rows["xmpp:jabber.lychee.kiwi@lychee"]["why"]), (False, "own"))
-        self.assertEqual(rows["xmpp:jabber.lychee.kiwi@lychee"]["label"], "XMPP (jabber.lychee.kiwi)")
+        self.assertEqual(rows["xmpp:jabber.lychee.kiwi@lychee"]["label"], "XMPP (jabber.lychee.kiwi), owner not known")
         self.assertEqual((rows["xmpp-join@lychee"]["tick"], rows["xmpp-join@lychee"]["why"]), (False, "own"))
         self.assertEqual((rows["vault@lychee"]["found"], rows["vault@lychee"]["why"]), (None, "by hand"))
         self.assertEqual(got["backups"], {"days": 186, "text": "up to 6 months"})
@@ -269,7 +269,7 @@ class TestErase(unittest.TestCase):
         self.assertEqual(self.requests("kn-signup"), ["emil"])
         self.assertEqual(self.requests("kn-xmpp-join"), ["dora"])
         self.assertIn("Documents (Paperless) on lychee: kept (retention duty)", said)
-        self.assertIn("XMPP (jabber.lychee.kiwi) on lychee: kept (a user of its own with the same name)", said)
+        self.assertIn("XMPP (jabber.lychee.kiwi), owner not known on lychee: kept (a user of its own with the same name)", said)
         self.assertNotIn("made-up words", json.dumps(got) + " ".join(said))          # nothing of the person but the name
 
     def test_a_part_ticked_by_hand_is_erased_and_one_left_out_is_kept(self):
@@ -357,7 +357,7 @@ class TestErase(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "deleted")))             # the account waits for it
         ms, _acc = self.machines()                                                       # and forgetting on a stopped page fails
         with self.assertRaisesRegex(KiwiError, "the sign-up page does not run"):
-            self.run_here("lychee", erasemod.erase_script("signup", ms[0], "dora", {"signup": 1}))
+            self.run_here("lychee", erasemod.erase_script("signup", ms[0], "dora", {"signup": "accepted"}))
         self.parts["stopped"] = []                                                       # no sign-up page at all: no row
         self.save()
         self.assertNotIn("signup@lychee", self.rows())
@@ -533,6 +533,81 @@ class TestErase(unittest.TestCase):
         row = self.rows()["signup@lychee"]
         self.assertEqual((row["found"], row["tick"], row["why"]), (True, False, "shared"))
 
+    def test_what_has_no_id_says_that_its_owner_is_not_known(self):
+        """Whatever else the row says: a duty to keep Paperless's documents made a stranger's row read like the person's own."""
+        self.users(dora="")
+        self.save()
+        rows = {r["part"]: r for r in self.where(cloud={"company": True})["parts"] if r["found"]}
+        self.assertEqual((rows["paperless"]["why"], rows["cloud"]["why"]), ("retention", "retention"))
+        for part in self.APPS + ("xmpp", "xmpp-join"):
+            self.assertTrue(rows[part]["label"].endswith(", owner not known"), rows[part])
+        self.assertNotIn("not known", rows["accounts"]["label"] + rows["signup"]["label"])
+
+    def test_a_request_that_waits_is_nobodys(self):
+        """Dora is deleted, somebody new asks for the name: only a person at the Accounts page answers that."""
+        self.people, self.earlier = [{"name": ["emil"]}], [{"until": "2026-11-02", "id": DORA}]
+        for state in ("waiting", "denied"):
+            self.signup["kn-signup"] = [{"name": "dora", "why": "the newcomer's own words", "state": state}]
+            self.save()
+            row = next(r for k, r in self.rows().items() if k.startswith("signup"))
+            self.assertEqual((row["key"], row["tick"]), ("signup:%s@lychee" % state, False))
+            self.assertIn("owner not known", row["label"])
+            self.erase()
+            self.erase(only=["signup@lychee"])
+            self.assertEqual(self.requests("kn-signup"), ["dora"], state)
+        self.assertEqual(self.erase(only=["signup:denied@lychee"])["erased"], ["signup:denied@lychee"])          # ticked by a person
+        self.assertEqual(self.requests("kn-signup"), [])
+        # one that was accepted goes, and the one that waits beside it stays
+        self.signup["kn-signup"] = [{"name": "dora", "why": w, "state": w} for w in ("accepted", "waiting", "denied")]
+        self.save()
+        self.assertIn("signup@lychee", self.erase()["erased"])
+        self.assertEqual([r["state"] for r in json.loads(self.text("kn-signup-signup.json"))["requests"]], ["waiting", "denied"])
+
+    def test_requests_wait_while_the_ids_are_not_known(self):
+        self.people = []
+        self.save()
+        row = self.rows()["signup@lychee"]
+        self.assertEqual((row["found"], row["blocks"]), (None, True))
+        got = self.erase(only=["signup@lychee"])
+        self.assertIn("signup@lychee", got["failed"])
+        self.assertEqual(self.requests("kn-signup"), ["dora", "emil"])
+
+    def test_one_deleted_account_goes_in_one_run(self):
+        """Nothing "stays" of an account that is gone, and its name is free after the first run."""
+        self.people, self.earlier = [{"name": ["emil"]}], [{"until": "2026-11-02", "id": DORA}]
+        self.save()
+        said = []
+        got = self.erase(only=["%s:%s@lychee" % (a, DORA[:8]) for a in self.APPS], said=said)
+        self.assertFalse(got["failed"])
+        self.assertFalse([x for x in said if "stays" in x], said)
+        self.assertTrue(os.path.exists(os.path.join(self.tmp, "forgotten")))
+
+    def test_the_rows_kind_decides_not_the_look_of_its_key(self):
+        """Forgejo's user of an LDAP login source: its id there is no id of ours, and may hold anything."""
+        for other in ("dora", "uid=dora,ou=People,dc=example,dc=org", "Dora@Example.org", self.MIRA):
+            for f in ("done.log", "deleted"):
+                if os.path.exists(os.path.join(self.tmp, f)):
+                    os.remove(os.path.join(self.tmp, f))
+            self.users(dora=DORA)
+            self.parts["git"] = [forgejo(5, "dora", other)]
+            self.save()
+            row = next(r for r in self.where()["parts"] if r["part"] == "git")
+            self.assertEqual((row["why"], row["tick"]), ("other", False))
+            self.assertRegex(row["key"], erasemod.KEY)
+            self.assertEqual(self.erase(only=[row["key"]])["erased"], [row["key"]])
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, "deleted")), other)          # today's account stays
+
+    def test_a_paperless_user_with_two_sign_ins_is_theirs_only_when_both_are(self):
+        self.parts["paperless"] = [{"id": 9, "name": "mira-k", "uids": [DORA, self.MIRA], "documents": 40}]
+        self.save()
+        row = next(r for r in self.where()["parts"] if r["part"] == "paperless")
+        self.assertEqual((row["kind"], row["tick"]), ("other", False))
+        self.erase(only=["paperless@lychee"])
+        self.assertNotIn("paperless", [x[0] for x in self.done()])
+        out = 'KIWI [{"id": 9, "uids": ["%s", "%s"], "documents": 40}]' % (DORA, self.MIRA)
+        m = {"ids": [{"id": DORA, "until": ""}], "names": {DORA: "dora", self.MIRA: "mira-k"}}
+        self.assertEqual(erasemod.theirs("paperless", out, "dora", m), (None, "not taken: another account's"))
+
     def test_nextcloud_is_asked_by_the_accounts_id(self):
         """An earlier dora's files are hers alone: shown apart, not ticked while somebody has the name now, and found by the id
         after her account was deleted too."""
@@ -544,7 +619,7 @@ class TestErase(unittest.TestCase):
         before = "Files (Nextcloud), account until 2026-11-02"
         self.assertEqual(rows, {"cloud:7c9e6679@lychee": (DORA, True, "", "Files (Nextcloud)"),
                                 "cloud:9b2c1f04@lychee": (BEFORE, False, "earlier", before),
-                                "cloud:own-%s@lychee" % erasemod._mark("dora"): ("dora", False, "own", "Files (Nextcloud)")})
+                                "cloud:own-%s@lychee" % erasemod._mark("dora"): ("dora", False, "own", "Files (Nextcloud), owner not known")})
         got = self.erase()
         self.assertIn("cloud:9b2c1f04@lychee", got["kept"])
         self.assertEqual([d[2] for d in self.done() if d[0] == "cloud"], [DORA])
@@ -583,7 +658,9 @@ class TestErase(unittest.TestCase):
         self.assertEqual((rows["accounts@lychee"]["found"], rows["signup@lychee"]["found"]), (False, True))
         said = []
         got = self.erase(said=said)
-        self.assertIn("signup@lychee", got["erased"])
+        self.assertEqual((rows["signup@lychee"]["tick"], rows["signup@lychee"]["why"]), (False, "own"))        # no account to say whose it is
+        self.assertNotIn("signup@lychee", got["erased"])
+        self.assertEqual(self.erase(only=["signup@lychee"])["erased"], ["signup@lychee"])
         self.assertNotIn("accounts@lychee", got["erased"])
         self.assertIn("Accounts (Kanidm) on lychee: no account dora (deleted before)", said)
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "deleted")))     # no account to delete

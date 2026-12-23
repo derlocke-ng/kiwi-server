@@ -40,15 +40,16 @@ PARTS = ("cloud", "paperless", "immich", "git", "xmpp", "vault")       # the par
 OWN = ("xmpp", "xmpp-join")             # kept apart from the accounts: one not asked keeps no account back
 KEEP = {"daily": 7, "weekly": 4, "monthly": 6}                         # backup-server's defaults (backup.KEEP)
 IDS = ("cloud", "git", "immich", "paperless")       # the apps that know people by the account's id
+BY_ID = IDS + ("signup",)       # and with the sign-up page, whose requests wait while the ids are not known
 UID = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 WHY = {"retention": "retention duty", "own": "a user of its own with the same name", "earlier": "an earlier account of that name",
-       "other": "another account's", "shared": "several accounts had that name",
+       "other": "another account's", "shared": "several accounts had that name", "denied": "denied, so no account came of it",
        "orgs": "owns organisations alone: hand them over in Forgejo, or tick it to purge them too"}
 
 # the sign-up pages (kiwi-server signup) keep each request with its name and the person's words:
-# found, and with "forget" taken out. The page reads its file at every step, so it keeps no old copy.
-# "show": the requests as JSON for their data (export.py), without the link that sets their password
-# and the digest of their code
+# found, and with "forget STATE" those of that state taken out. The page reads its file at every step, so it keeps no old copy.
+# "show": those an account came of as JSON for their data (export.py), without the link that sets their password
+# and the digest of their code. One that waits is nobody's: whoever asked has only written a name
 SIGNUP_PY = r'''
 import json, os, sys, time
 p, name = "/state/signup.json", os.environ["KIWI_NAME"]
@@ -57,20 +58,22 @@ try:
 except (OSError, ValueError):
     st = {}
 mine = [r for r in st.get("requests") or [] if r.get("name") == name]
+came = [r for r in mine if r.get("state") == "accepted"]
 if sys.argv[1:] == ["show"]:
     shown = [dict({k: r[k] for k in ("name", "why", "state", "page") if r.get(k) not in (None, "")},
                   **{k: time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(r[k])) for k in ("at", "answered")
-                     if isinstance(r.get(k), (int, float)) and r[k]}) for r in mine]
+                     if isinstance(r.get(k), (int, float)) and r[k]}) for r in came]
     print("KIWI-REQUESTS " + json.dumps(shown))
-if mine and sys.argv[1:] == ["forget"]:
-    st["requests"] = [r for r in st["requests"] if r.get("name") != name]
+if mine and sys.argv[1:2] == ["forget"] and sys.argv[2:] in (["accepted"], ["denied"]):
+    st["requests"] = [r for r in st["requests"] if r.get("name") != name or r.get("state") != sys.argv[2]]
     tmp = p + ".new"
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
         json.dump(st, fh, indent=1)
         fh.flush()
         os.fsync(fh.fileno())           # on the disk before it takes the list's place (a power cut)
     os.replace(tmp, p)
-print("KIWI-SIGNUP %d" % len(mine))
+for state in ("accepted", "denied", "waiting"):
+    print("KIWI-SIGNUP %s %d" % (state, len([r for r in mine if r.get("state") == state])))
 '''
 
 # Paperless: the users whose sign-in (django-allauth's social account) has one of the ids, and those with the name or the
@@ -236,9 +239,12 @@ def with_ids(machines, accounts, name, run, reach, ssh=None):
 #             it (two deleted ones: nobody can say which is meant, so none is)
 #   earlier   a deleted account's that had this name, and is not meant
 #   other     another account's, which has only the name or the address: a colleague who was renamed, say
-#   own       a user of the app's own, without an id: it may be somebody else
+#   own       without an id, so whose it is, is not known: an app's own user, an XMPP address. Its label says so, whatever
+#             else the row says (a duty to keep it, say)
 # Theirs alone is ticked by itself (but for a duty to keep it) and exported. The rest is shown, and erased only when
 # somebody ticks that very row: its key names the user, never "the one with that name".
+# A request at a sign-up page has no id either. One that waits is nobody's, and is answered on the page and not erased by a
+# name; one that was accepted is theirs while only one account ever had the name.
 def meant(m):
     """The id of the account that is meant, "" when none is or nobody can say which."""
     now = [x["id"] for x in m["ids"] if not x["until"]]
@@ -246,18 +252,22 @@ def meant(m):
 
 
 def whose(part, user, m):
-    """One user an app keeps ({ref, id}: `id` of their sign-in, "" for a user of the app's own) by the rule above: {theirs, why,
-    sub, label}. `sub` tells the rows of an app apart, and is made of the id."""
+    """One user an app keeps ({ref, id}: `id` of their sign-in, "" for a user of the app's own) by the rule above: {kind,
+    theirs, why, sub, label}. `sub` tells the rows of an app apart, and is made of the id."""
     x = next((x for x in m["ids"] if x["id"] == user["id"]), None)
     if not user["id"]:
-        return {"theirs": False, "why": "own", "sub": "own-" + _mark(user["ref"]), "label": label(part)}
-    got = {"theirs": user["id"] == meant(m), "why": "", "sub": user["id"][:8], "label": label(part)}
+        return {"kind": "own", "theirs": False, "why": "own", "sub": "own-" + _mark(user["ref"]), "label": unknown(part)}
+    # (Forgejo's user of another login source has an id of another kind there, an LDAP name: as it is it makes no key)
+    got = {"theirs": user["id"] == meant(m), "why": "", "sub": user["id"][:8] if UID.match(user["id"]) else "id-" + _mark(user["id"]),
+           "label": label(part)}
     if x is None:
         who = m.get("names", {}).get(user["id"])
         got.update(why="other", label="%s, %s" % (label(part), "account " + who if who else "another account"))
     elif x["until"]:
         got.update(why="" if got["theirs"] else "earlier", label="%s, account until %s" % (label(part), x["until"]))
-    return got
+    if user.get("several"):         # (two sign-ins: this one user is also somebody else's)
+        got["sub"] += "-" + _mark(user["ref"])
+    return dict(got, kind="theirs" if got["theirs"] else got["why"])
 
 
 def users(part, out, name, m):
@@ -287,8 +297,9 @@ def users(part, out, name, m):
     if got is None:
         raise KiwiError("%s did not answer" % label(part))
     if part == "paperless":
-        return [{"ref": str(int(u["id"])), "id": next((x for x in u["uids"] if x in mine), (u["uids"] or [""])[0]),
-                 "documents": int(u.get("documents") or 0)} for u in got]
+        # (one user may have several sign-ins, connected by hand in the profile: theirs only when all of them are)
+        return [{"ref": str(int(u["id"])), "id": next((x for x in u["uids"] if x != meant(m)), (u["uids"] or [""])[0]),
+                 "several": len(set(u["uids"])) > 1, "documents": int(u.get("documents") or 0)} for u in got]
     return [{"ref": str(u["id"]), "id": str(u.get("oauth") or ""), "assets": int(u.get("assets") or 0), "gone": bool(u.get("gone"))} for u in got]
 
 
@@ -308,6 +319,14 @@ def _mark(what):
     return hashlib.sha256(str(what).encode()).hexdigest()[:8]
 
 
+def _kind(key, who):
+    """What a row's key alone says of whose it is (`who`: the id that is meant), None for a key that names no user."""
+    part, _, sub = key.split("@")[0].partition(":")
+    if part not in IDS or not sub:
+        return None
+    return "own" if sub.startswith("own-") else "theirs" if who and re.match(re.escape(who[:8]) + r"(\.|\Z)", sub) else "other"
+
+
 def _plural(n, word):
     return "%d %s%s" % (n, word, "" if n == 1 else "s")
 
@@ -318,7 +337,7 @@ SIGNUP_OF = {"signup": "$p-signup", "xmpp-join": "$p-xmpp-join"}
 # ---- each part: the script that asks it, what its answer says, the script that erases ------------
 def find_script(part, m, name):
     h = _head(m, name)
-    if part in IDS and m.get("ids_error"):
+    if part in BY_ID and m.get("ids_error"):
         raise KiwiError(m["ids_error"])
     every = " ".join(x["id"] for x in m.get("ids") or [])
     if part == "accounts":
@@ -384,6 +403,11 @@ def label(part):
     return PAGES.get(part) or titles.title(part)
 
 
+def unknown(part, what=""):
+    """...and what has no id of an account there: a name alone does not say whose it is."""
+    return "%s, owner not known" % (what or label(part))
+
+
 def read_answer(part, out, name, m):
     """The rows a part's answer to find_script makes: [{sub, label, found, what, ref, theirs, why,
     error, blocks}]; `sub` tells apart the rows of one part (a Jabber name), none: one row."""
@@ -407,11 +431,22 @@ def read_answer(part, out, name, m):
         return [{"found": has, "what": "their account, its account groups and login keys" if has else "",
                  "ref": {"account": has}, "theirs": True}]
     if part in SIGNUP_OF:
-        n = sum(int(x.split()[1]) for x in lines if re.fullmatch(r"KIWI-SIGNUP \d+", x.strip()))
-        what = ("their request for an account, with the words they gave" if part == "signup"
-                else "a request for an XMPP address, with the words given")
-        return [{"found": n > 0, "what": what if n else "", "ref": {"signup": n},
-                 "theirs": part == "signup" and len(m["ids"]) < 2, "why": "shared" if part == "signup" and len(m["ids"]) > 1 else ""}]
+        n = {x.split()[1]: int(x.split()[2]) for x in lines if re.fullmatch(r"KIWI-SIGNUP [a-z]+ \d+", x.strip())}
+        if set(n) != {"accepted", "denied", "waiting"}:
+            raise KiwiError("the sign-up page did not answer")
+        what = "a request for an account" if part == "signup" else "a request for an XMPP address"
+        one = part == "signup" and len(m["ids"]) == 1
+        rows = [{"found": n["accepted"] > 0, "ref": {"signup": "accepted"}, "theirs": one, "why": "" if one else "shared" if part == "signup" and m["ids"] else "own",
+                 "label": label(part) if one or not n["accepted"] else unknown(part),
+                 "what": ("their request for an account, with the words they gave" if one else what + ", with the words given")
+                 if n["accepted"] else ""}]
+        if n["denied"]:
+            rows.append({"sub": "denied", "found": True, "ref": {"signup": "denied"}, "theirs": False, "why": "denied",
+                         "label": unknown(part), "what": what + " that was denied, with the words given"})
+        if n["waiting"]:
+            rows.append({"sub": "waiting", "found": None, "by_hand": True, "label": unknown(part),
+                         "what": what + " waits: accept or deny it on the Accounts page"})
+        return rows if rows[0]["found"] or len(rows) == 1 else rows[1:]
     if part in IDS:
         rows = []
         for u in users(part, out, name, m):
@@ -443,7 +478,7 @@ def read_answer(part, out, name, m):
             w = x.split()
             if x.startswith("KIWI-AT ") and len(w) == 3 and re.fullmatch(r"[a-z0-9-]+", w[1]) and re.fullmatch(r"[a-z0-9.-]+", w[2]):
                 # Jabber addresses are kept apart from the accounts: one of the same name may be someone else
-                rows.append({"sub": w[2], "label": "XMPP (%s)" % w[2], "found": True, "theirs": False,
+                rows.append({"sub": w[2], "label": unknown(part, "XMPP (%s)" % w[2]), "found": True, "theirs": False,
                              "what": "the address %s@%s with its contacts and stored messages" % (name, w[2]),
                              "ref": {"container": w[1], "domain": w[2]}})
             elif x.startswith("KIWI-STOPPED ") and len(w) == 2 and re.fullmatch(r"[a-z0-9-]+", w[1]):
@@ -465,9 +500,12 @@ def erase_script(part, m, name, ref):
             return h
         return _accounts_sh(m, name, "delete")
     if part in SIGNUP_OF:
+        if ref.get("signup") not in ("accepted", "denied"):
+            raise KiwiError("not a request that is answered: %r" % ref)
         # stopped: its file is not to be touched behind it, and the request is not gone
         return h + ('c="%s"\nup "$c" || { echo "the sign-up page does not run: the request is not forgotten" >&2; exit 1; }\n'
-                    '$rt exec -e KIWI_NAME="$name" "$c" python3 -c %s forget\n' % (SIGNUP_OF[part], shlex.quote(SIGNUP_PY)))
+                    '$rt exec -e KIWI_NAME="$name" "$c" python3 -c %s forget %s\n' % (
+                        SIGNUP_OF[part], shlex.quote(SIGNUP_PY), ref["signup"]))
     if part == "cloud":
         if not re.fullmatch(r"[A-Za-z0-9_.@-]{1,64}", ref) or ref.startswith("-"):
             raise KiwiError("not a Nextcloud user: %r" % ref)
@@ -561,7 +599,12 @@ def _row(part, m, got):
         # not asked: the account waits for it, but for Jabber, whose addresses are its own anyway
         row.update(found=None, error=str(got["error"])[:300], tick=False, blocks=part not in OWN)
         return row
+    if got.get("by_hand"):
+        row.update(found=None, what=got["what"], tick=False, why="by hand")
+        return row
     row.update(found=got["found"], what=got.get("what") or "", ref=got.get("ref"))
+    if got.get("kind") and got["found"]:
+        row["kind"] = got["kind"]
     if got.get("orgs"):
         row["orgs"] = got["orgs"]
     if not got["found"]:
@@ -580,7 +623,7 @@ def _row(part, m, got):
 
 
 def _ask(m, parts, name, run, reach, ssh):
-    rows, asked = [], [p for p in parts if p != "vault" and not (p in IDS and m.get("ids_error"))]
+    rows, asked = [], [p for p in parts if p != "vault" and not (p in BY_ID and m.get("ids_error"))]
     answers, down = {}, None
     if asked:
         try:
@@ -595,7 +638,7 @@ def _ask(m, parts, name, run, reach, ssh):
                          "found": None, "what": "its admin page shows their user and deletes it", "tick": False, "why": "by hand"})
             continue
         try:
-            if down or part in IDS and m.get("ids_error"):
+            if down or part in BY_ID and m.get("ids_error"):
                 raise KiwiError(down or m["ids_error"])
             rc, out, err = answers.get(part) or (None, "", "")
             if rc != 0:
@@ -668,13 +711,14 @@ def erase(machines, accounts, name, only=None, run=None, reach=None, ssh=None, s
     found = where(machines, accounts, name, run=run, reach=reach, ssh=ssh)
     by_name = {m["name"]: m for m in machines}
     who = meant(machines[0]) if machines else ""
-    here = any(x["id"] == who and not x["until"] for x in (machines[0]["ids"] if machines else []))
-    chosen = {r["key"] for r in found["parts"] if r.get("tick")} if only is None else {
-        "%s:%s@%s" % (k.split("@")[0], who[:8], k.split("@")[1]) if who and k.split("@")[0] in IDS else k for k in only}
+    chosen = {r["key"] for r in found["parts"] if r.get("tick")} if only is None else set(only) | {
+        r["key"] for r in found["parts"] if r.get("kind") == "theirs" and not r.get("orgs") and "%s@%s" % (r["part"], r["machine"]) in only}
     done, kept, failed, by_hand = [], [], [], []
     # nothing chosen but what other accounts left, deleted ones or not: whoever has the name now keeps their account
-    ids_chosen = {x[1] for x in (re.match(r"(?:%s):([0-9a-f]{8})[.@]" % "|".join(IDS), k) for k in chosen) if x}
-    others = bool(ids_chosen) and not (here and who[:8] in ids_chosen)
+    # (a chosen row that is not there any more: its key says whether it was theirs)
+    listed = {r["key"]: r.get("kind") for r in found["parts"]}
+    kinds = {listed.get(k) or _kind(k, who) for k in chosen} - {None}
+    others = bool(kinds) and kinds <= {"earlier", "other"}
     account = None
     for r in found["parts"]:
         where_ = "%s on %s" % (r["label"], r["machine"])
@@ -711,7 +755,7 @@ def erase(machines, accounts, name, only=None, run=None, reach=None, ssh=None, s
     free = not failed and not any(re.split("[:@]", k)[0] in IDS for k in kept)
     if account is None:
         pass                    # no accounts part asked: nothing to delete there
-    elif others:
+    elif others and account.get("found"):
         free = False
         say("the account %s stays: only data of other accounts was chosen" % name)
     elif not account.get("found"):

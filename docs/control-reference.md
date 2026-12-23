@@ -980,9 +980,12 @@ asks to be erased (GDPR Art. 17).
      the name or the address, for example a colleague who was renamed.
    - **kept: name used before**: a request at the sign-up page, when several accounts had
      the name. A request has no id.
+   - **kept: denied**: a request at the sign-up page that was denied. A request that still
+     waits is not erased here: accept or deny it on the Accounts page.
    - **kept: its own user**: an XMPP address or request, or a user that an app made
-     itself. It has the same name, but it
-     may be someone else. Tick it if it is them.
+     itself. It has the same name, but no id of an account, so whose it is, is not known.
+     Tick it if it is them. The app's name in such a row ends with "owner not known",
+     also where a duty to keep comes first.
    - **kept: owns organisations**: a Forgejo user who is the only owner of
      organisations. Erasing the user deletes those organisations with all their
      repositories. The row names them. Hand them over to someone else in Forgejo
@@ -1046,7 +1049,9 @@ password sees only the app folders and the date.
 
 It takes only what has the id of their account. What has only the name or the address stays out, and
 the README says so. A request at the sign-up page and the lines of the audit log have no id: when an
-earlier account had the name, the request stays out and the audit log starts after that account. An
+earlier account had the name, the request stays out and the audit log starts after that account. A
+request that still waits stays out too, and with `accounts.self_rename` on the whole audit log does,
+because people may have given each other's names up. An
 XMPP address is taken only when you choose it, with `--only xmpp@papaya`.
 
 So far it takes their account and its groups, their request at the sign-up page,

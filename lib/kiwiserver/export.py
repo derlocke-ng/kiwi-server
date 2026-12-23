@@ -578,7 +578,7 @@ def read_part(part, out, name, m):
             asked = json.loads(line)
         except ValueError:
             raise KiwiError("the sign-up page's answer could not be read")
-        if not asked or len(m["ids"]) > 1:      # (a request has no id: of a name that several accounts had, it is nobody's)
+        if not asked or len(m["ids"]) != 1:     # (a request has no id: of a name that several accounts had, or none, it is nobody's)
             return {"found": False, "files": [], "what": "", "left": "not taken: %s" % erasemod.WHY["shared"] if asked else ""}
         return {"found": True, "files": [("requests.json", _json(asked))], "what": erasemod._plural(len(asked), "request")}
     raise KiwiError("%s is not exported here" % part)
@@ -654,6 +654,11 @@ def collect(machines, accounts, name, only=None, audit=None, run=None, reach=Non
             who = accounts or {"ids": []}
             if who.get("ids_error") or who["ids"] and not erasemod.meant(who):
                 row["left"] = "not taken: %s" % (who.get("ids_error") or erasemod.WHY["shared"])
+                say("%s: %s" % (where, row["left"]))
+                continue
+            if accounts and ((getattr(accounts["host"], "module_settings", None) or {}).get("accounts") or {}).get("self_rename"):
+                # (the log knows people by their name: who had this one before and gave it up leaves no note)
+                row["left"] = "not taken: people may change their user name themselves, so its lines may be about somebody else"
                 say("%s: %s" % (where, row["left"]))
                 continue
             lines = audit_lines(audit[1], name, max([x["until"] for x in who["ids"]] if len(who["ids"]) > 1 else [""]))

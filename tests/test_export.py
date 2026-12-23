@@ -311,6 +311,24 @@ class TestWhose(ExportBase):
         self.assertEqual(rows["audit@kiwi2"]["what"], "1 line")                     # hers only: after the earlier one's last day
         self.assertTrue(rows["accounts@lychee"]["found"])
 
+    def test_a_request_that_waits_is_handed_to_nobody(self):
+        """Dora is deleted, a newcomer asks for the name: their own words are not hers."""
+        self.people = [p for p in self.people if p["name"] != ["dora"]]
+        with open(os.path.join(self.state, "earlier.json"), "w") as fh:
+            json.dump([{"until": "2026-12-01", "id": DORA}], fh)
+        self.signup["kn-signup"][0]["state"] = "waiting"
+        self.save()
+        row = {p["key"]: p for p in self.collect()["parts"]}["signup@lychee"]
+        self.assertEqual((row["found"], row["files"]), (False, []))
+
+    def test_the_log_is_left_out_where_people_change_their_user_names(self):
+        ms, acc = self.machines()
+        acc["host"].module_settings["accounts"]["self_rename"] = True
+        with mock.patch.object(self, "machines", lambda: (ms, acc)):
+            row = {p["key"]: p for p in self.collect()["parts"]}["audit@kiwi2"]
+        self.assertEqual((row["found"], row["files"]), (False, []))
+        self.assertIn("may change their user name", row["left"])
+
     def test_the_log_begins_with_the_making_of_the_account(self):
         with open(self.audit, "a") as fh:
             fh.write("\n" + json.dumps({"time": "2026-12-05T10:00:00+0000", "user": "admin", "what": "accounts: create", "name": "dora Dora"}) + "\n")

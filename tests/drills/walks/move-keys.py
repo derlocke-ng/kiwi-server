@@ -1,6 +1,6 @@
 # Lab walk: Controllers, Rekey to hybrid, as a person does it (engine-lab.sh walk FILE): the plan, the new
 # recovery key (written to /tmp/new-recovery.key in the control node's container, 0600, never printed), its last
-# 8 characters and the page's password typed back, then what the page says.
+# 8 characters and the network password typed back, then what the page says.
 import html, os
 tok = csrf("/controllers/move")
 st, h, body = ask("/controllers/move", None, cookie)

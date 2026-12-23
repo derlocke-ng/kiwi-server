@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.421.0 — One way to add a machine, a recovery key that is asked back, rotations side by side
+
+- **Add machine and Add device are the same steps** on the control page, in Kiwi Server and for the phone app, with the same fields and words.
+- **A new recovery key is asked for once,** right after it was shown: its last 8 characters, on the control page, in Kiwi Server and in `kiwi-server init`.
+- **The network password** has one name on the control page, in Kiwi Server, on the command line and in the docs. Shorter texts in Backups, Recovery plan, Disk unlock and Activity.
+- **Rotations of different keys can run at the same time:** each keeps its own notes, and one that was cut off goes on with the same command.
+- **Two masters in use:** a machine that gets no answer from one of them says which one, and Overview names it beside that master. A careful update asks each master for the sites it can reach; the other master's own are no longer named as silent.
+- **After a failed change** a machine that goes back to its settings before it keeps waiting restarts for its maintenance window. Kiwi Server shows such a restart on the machine's page, with *Restart now*.
+- **The mesh app or the gateway not starting is an error of the apply** (mesh 0.6.2). An apply that is held back for the window no longer fails for a service that waits for it (kiwi-stack 0.9.90).
+- **A machine's page and the notification after a restart** say who unlocked its disk and when. *Disk unlock* says that the provider of a rented Tang server could unlock the disks too.
+- **A careful update and `check`** ask a master with Docker too, and say when no name could be asked. *Errors only* leaves out lines of success. The job list is there after a restart of the control service.
+- **Recovery plan and Compliance** count a rented node as standing at its hosting provider, not at your site.
+- **Removing a machine** sets the keys of its onion services aside with its other secrets.
+- **A full disk:** the runbook removes the old images of the machine's apps only, never an image of something else on it.
+- **Sync** names a controller that was removed on one side and is a controller again after the merge.
+- **`control former --remove`** asks before it ends a name that a desktop still uses (`--yes`: no question).
+- **Lock** on the control page waits for a desktop's report that is on its way; no signing key stays open in memory.
+
 ## 2.420.1 — OS update of a master in RAM: Tang check and way back
 
 - **OS update of a master in RAM:** a master with a Tang server was taken for not well after its new image had started, and the update stopped there. The Tang server is asked behind its gate now, also after an ordinary reboot.

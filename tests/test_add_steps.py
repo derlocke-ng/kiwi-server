@@ -1,0 +1,97 @@
+"""Add machine and Add device: one place per step (kiwiserver.ui.add_machine_place, add_device_place) that the control page,
+Kiwi Server and Kiwi draw, and the command Kiwi Server runs for each form (addflow.command)."""
+import os
+import re
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+
+from kiwiserver import addflow, addone, cli, ui  # noqa: E402
+
+CATALOGUE = [{"name": "git", "title": "Forgejo", "category": "productivity", "summary": "Git server"},
+             {"name": "dns", "title": "Pi-hole", "category": "network", "summary": "DNS and blocklists"}]
+PRESETS = [("minimal", "VPN only", []), ("cloud", "Cloud", ["git"])]
+FILLED = {"name": "fig", "address": "192.168.1.31", "code": "abcd-1234", "login": "odroid", "password": "pw once", "board": "odroidm1",
+          "preset": "cloud", "modules": ["git", "dns"], "target": "ucore", "gateway": "192.168.1.1", "plain": "yes", "full": "yes"}
+
+
+def fields_of(place):
+    return {r["field"]["name"]: r for p in place["parts"][0]["parts"] for r in p.get("rows") or [] if r.get("field")}
+
+
+class StepsTest(unittest.TestCase):
+    def test_each_step_leads_to_the_next(self):
+        first = ui.add_machine_place()
+        self.assertEqual([r["go"] for r in first["parts"][0]["rows"]], ["/machines/add?kind=" + k for k, _t, _x in addflow.KINDS])
+        second = ui.add_machine_place("home")
+        self.assertEqual((second["back"]["to"], second["parts"][0]["title"]), ("/machines/add", addflow.ASK["way"]))
+        self.assertEqual(second["parts"][0]["rows"][1]["go"], "/machines/add?kind=home&way=media")
+        w = addflow.way("home", "media")
+        form = ui.add_machine_place("home", w, fields=addflow.fields("media", "", PRESETS), catalogue=CATALOGUE)
+        self.assertEqual((form["back"]["to"], form["parts"][0]["do"]), ("/machines/add?kind=home", "add-machine:media:home:media"))
+        self.assertEqual([r["go"] for r in ui.add_device_place()["parts"][0]["rows"]], ["/add?kind=phone", "/add?kind=pc"])
+        self.assertEqual([r["go"] for r in ui.add_device_place("pc")["parts"][0]["rows"]], ["/add?kind=pc&way=" + k for k, _t, _x in addone.PC_WAYS])
+
+    def test_a_form_has_every_field_once_with_the_preset_ticked(self):
+        for kind, _t, _x in addflow.KINDS:
+            for alone in (True, False):
+                for w in [w for w in addflow.ways(kind, alone, "sorbet") if w["form"] != "desktop"]:
+                    flds = addflow.fields(w["form"], "", PRESETS, provider=("netcup", "netcup") if w["key"] == "netcup" else None)
+                    place = ui.add_machine_place(kind, w, alone, "sorbet", flds, CATALOGUE, {"name": "fig"})
+                    got = fields_of(place)
+                    self.assertEqual(sorted(got), sorted(f["name"] for f in flds if f["type"] not in ("apps", "sign-in", "server")), w["key"])
+                    self.assertEqual(got["name"]["field"]["value"], "fig")
+                    self.assertEqual({f["name"] for f in flds if f["required"]}, {n for n, r in got.items() if r["field"].get("required")})
+                    apps = [p for p in place["parts"][0]["parts"] if p["kind"] == "apps"]
+                    self.assertEqual([p["on"] for p in apps], [["git"]] if "preset" in got else [], w["key"])
+        # a network whose presets do not have the one suggested: the first
+        place = ui.add_machine_place("home", addflow.way("home", "media"), fields=addflow.fields("media", "", PRESETS[:1]), catalogue=CATALOGUE)
+        self.assertEqual(fields_of(place)["preset"]["field"]["value"], "minimal")
+
+    def test_every_forms_command_is_one_kiwi_server_takes(self):
+        for form, kind, has in (("stick", "home", "take-in 192.168.1.31 --code abcd-1234"), ("media", "home", "--home --address 192.168.1.31"),
+                                ("debian", "home", "--take-over odroid@192.168.1.31 --password-stdin --accept-plain-disk"),
+                                ("debian", "board", "--arch arm64"), ("board", "board", "--target armbian --board odroidm1 --accept-plain-disk"),
+                                ("bare", "home", "bare --target ucore"), ("master", "rented", "master --address 192.168.1.31"),
+                                ("standby", "rented", "standby --address 192.168.1.31"), ("router", "router", "openwrt --apply root@192.168.1.31 --full")):
+            args, says = addflow.command(form, FILLED, kind)
+            for word in has.split():
+                self.assertIn(word, args, form)
+            self.assertIn("{fleet}", args)
+            self.assertNotIn("pw once", " ".join(args) + says)
+            if form in ("stick", "media", "debian", "board"):
+                self.assertEqual(args[args.index("--modules") + 1], "git,dns")
+                self.assertIn("--gateway", args)
+            cli.build_parser().parse_args(args)          # (an argument it does not know ends the test)
+        self.assertNotIn("--accept-plain-disk", addflow.command("debian", dict(FILLED, plain=None))[0])
+        self.assertNotIn("--full", addflow.command("router", dict(FILLED, full="no"))[0])
+
+    def test_a_device_is_asked_only_what_its_way_needs(self):
+        groups = [{"name": "admins", "says": "everything", "admin": True}, {"name": "family", "says": "every app", "admin": False}]
+        names = lambda *a, **kw: list(fields_of(ui.add_device_place(*a, groups=groups, pick="family", **kw)))  # noqa: E731
+        self.assertEqual(names("phone"), ["name", "group", "manage", "traffic", "tunnel_choice"])
+        self.assertEqual(names("pc", "vpn"), ["name", "group", "manage", "traffic"])
+        self.assertEqual(names("pc", "desktop"), ["name", "vpn", "group", "manage", "traffic"])
+        self.assertEqual(names("pc", "managed"), ["name", "vpn", "group", "traffic"])
+        phone = fields_of(ui.add_device_place("phone", groups=groups, pick="admins"))
+        self.assertTrue(phone["manage"]["field"]["value"])               # (its group opens the admin services)
+        self.assertEqual(phone["traffic"]["field"]["value"], "everything")
+        # (who may change it: the admin's to say, off; both sides show it while Controller is on)
+        self.assertIs(phone["tunnel_choice"]["field"]["value"], False)
+        self.assertEqual((phone["tunnel_choice"]["title"], phone["tunnel_choice"]["sub"]), ("User choice", "The person may change it"))
+        self.assertEqual(phone["traffic"]["field"]["help"], addone.TUNNEL_INFO_PHONE)
+        self.assertEqual(fields_of(ui.add_device_place("pc", "desktop"))["traffic"]["field"]["value"], "network")
+        lacks = ui.add_device_place("pc", "managed", missing=addone.NO_ACCOUNTS)["parts"][0]["parts"][0]["rows"][0]
+        self.assertEqual((lacks["title"], lacks["go"]), ("No Accounts app yet", "/machines"))
+
+    def test_no_info_is_longer_than_a_phone_shows(self):
+        flds = [f for form in addflow.ROUTES for f in addflow.fields(form, "", PRESETS, provider=("netcup", "netcup"))]
+        flds += [f for form in ("stick", "media") for f in addflow.fields(form, "", PRESETS)]
+        flds += [f for way in addone.ROUTES for f in addone.fields(way)]
+        self.assertEqual([(f["name"], x) for f in flds for x in (f.get("help"), f.get("info")) if len(x or "") > 140 or re.search(r"\s\s", x or "")], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

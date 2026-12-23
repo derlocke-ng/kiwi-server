@@ -153,7 +153,7 @@ path:
    account's servers from `GET /api/setup/hoster/{handle}`.
 4. **Make the network.** Kiwi makes its own controller key first (an age key pair, classic,
    or hybrid when the person chose hybrid keys) and sends the public half with the
-   answers, the setup code and the control page's password to `POST /api/setup`. The machine
+   answers, the setup code and the network password to `POST /api/setup`. The machine
    makes the network as the page does, with the phone's controller key as the secret store's
    first, and the network's CA certificate made at once. The answer gives the recovery key
    to write down, a token for the phone's next requests, and the network's domain, its

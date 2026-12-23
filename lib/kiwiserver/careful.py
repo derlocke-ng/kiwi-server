@@ -380,6 +380,21 @@ def network_names(renderer):
     return sorted({n for _ip, n in renderer.dns_records() if n.count(".") >= 2})
 
 
+def names_through(renderer, fleet, host):
+    """The network's sites that can be asked through this master (MESH_SCRIPT): with two masters in use, without the ones that
+    are at the other one's own address. The masters have no tunnel to each other, so those answer through the other one only,
+    and are asked there (kiwi2, 23 Dec 2026: each update named them as silent; backlog 363)."""
+    from . import cli
+    every, masters = network_names(renderer), fleet.masters()
+    away = {cli.master_address(fleet, m) for m in masters if m.name != host.name} - {""}
+    if len(masters) < 2 or not away:
+        return every
+    at = {}
+    for ip, n in renderer.dns_records():
+        at.setdefault(n, set()).add(ip)
+    return [n for n in every if not at.get(n) or not at[n] <= away]
+
+
 def silent(host, tgt, every, run=remote.run):
     """The network's sites that do not answer through a master now, asked once: before its apply,
     so that a machine that is off (lemonaide, 28 Nov 2026) does not stop the apply after it. All of them while no
@@ -564,7 +579,7 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.
             continue
         # what was not well before it does not stop the ones after it
         asked, master = to_ask(renderer, roles, h)
-        every = network_names(renderer) if master else []
+        every = names_through(renderer, fleet, h) if master else []
         before = {which(b) for b in unwell(h, tgt, asked, every, wait=0, **how)}
         asked, every = [n for n in asked if n not in before], [n for n in every if n not in before]
         boot, in_use = needs_restart(h, tgt, run=run)[1], h.name in [m.name for m in masters]

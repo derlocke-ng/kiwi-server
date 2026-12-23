@@ -195,7 +195,7 @@ class TestUpdateTakesThemInTurn(Base):
         self.f = self.fleet({"defaults": self.base_defaults(), "hosts": {
             "gate": {"role": "master", "master": self.master()},
             "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}}})
-        self.away, self.events, self.back = set(), [], {}
+        self.away, self.events, self.back, self.agent = set(), [], {}, None
 
     def run_cli(self, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -207,7 +207,10 @@ class TestUpdateTakesThemInTurn(Base):
             return b""
 
         def role(tgt, script, prefix="", **k):
-            self.events.append("role " + tgt.split("@")[-1].split(".")[0])
+            name = tgt.split("@")[-1].split(".")[0]
+            self.events.append("role " + name)
+            if self.agent:
+                self.agent(name)
             return 0
 
         def back(h, tgt, before, wait=careful.WAIT, **k):
@@ -257,6 +260,54 @@ class TestUpdateTakesThemInTurn(Base):
         self.assertEqual(rc, 1)
         self.assertIn("gate is applied, and it has not reported to the control node since. Stopped here. Not touched: gate-b", err)
         self.assertNotIn("role gate-b", self.events)
+
+    def test_the_control_pages_name_changes_with_the_control_node_applied_last(self):
+        """22 Dec 2026: every report was lost from the first machine on, and the update stopped at the first master.
+        The machines' agents run for real against a stand-in of curl: the control node serves the name it was applied with."""
+        from kiwiserver import config, machineagent
+        node = {"vpn_ip": "10.8.0.30", "vpn-client": {"wireguard_config": "secrets/wg.conf"}, "modules": ["vpn-client", "reverse-proxy", "control"]}
+        hosts = lambda **more: {      # noqa: E731
+            "gate": {"role": "master", "master": self.master()}, "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")},
+            "papaya": {"role": "node", "node": dict(node, **more)}}
+        os.makedirs(os.path.join(self.tmp, "secrets"), exist_ok=True)
+        util.write_text(os.path.join(self.tmp, "secrets", "wg.conf"), "[Interface]\nPrivateKey = x\nAddress = 10.8.0.30/32\n[Peer]\nPublicKey = y\n")
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": hosts()})
+        reports, served = os.path.join(self.tmp, "reports"), {}
+        os.makedirs(reports)
+        url = lambda: machineagent.url(config.Fleet.load(f.path), self.ms)      # noqa: E731
+
+        def agent(name):                # what its apply leaves there: the page's address in its conf, and one report
+            t = os.path.join(self.tmp, "at-" + name)
+            for d in ("agent", "bin", "run"):
+                os.makedirs(os.path.join(t, d), exist_ok=True)
+            curl = ("#!/bin/bash\nfor a in \"$@\"; do case $a in https://%s/api/report) date > %s/%s.txt; printf 200; exit 0 ;; esac; done\n"
+                    "printf 000; exit 60\n" % (served["name"], reports, name))
+            for path, text in (("agent/key", "k"), ("agent/ca.pem", ""), ("agent/facts.sh", ""), ("bin/curl", curl), ("bin/logger", "#!/bin/sh\n"), ("bin/flock", "#!/bin/sh\n"),
+                               ("agent/conf", "URL=%s\nNAME=%s\nAT=\n" % (url(), name)), ("bin/kiwi-agent", machineagent.SCRIPT)):
+                util.write_text(os.path.join(t, path), text)
+                os.chmod(os.path.join(t, path), 0o755)
+            r = subprocess.run([os.path.join(t, "bin/kiwi-agent")], capture_output=True, text=True, timeout=60, env=dict(
+                os.environ, PATH=t + "/bin:" + os.environ["PATH"], KIWI_AGENT_DIR=t + "/agent", KIWI_AGENT_STATE=t + "/state",
+                KIWI_AGENT_RUN=t + "/run", KIWI_ENGINE_DIR=t + "/engine", KIWI_STACK_BIN=t + "/none"))
+            self.assertEqual(r.returncode, 0, r.stderr)
+        self.agent = agent
+        real = careful.reported_since
+        with mock.patch.dict(os.environ, {"KIWI_AGENT_REPORTS": reports, "KIWI_CONTROL_HOST": "papaya"}), \
+                mock.patch.object(careful, "reported_since", lambda folder, name, since: real(folder, name, int(since), wait=0)):
+            before = url()
+            served["name"] = before[8:]
+            for n in ("gate", "gate-b"):
+                agent(n)
+            cli.change_state(f, lambda st: st.update(control_url=before))
+            self.fleet({"defaults": self.base_defaults(), "hosts": hosts(control={"control_hostname": "page.home"})})
+            self.assertEqual(url(), "https://page.home")
+            for n in ("gate", "gate-b"):                                        # their last reports: long before this apply
+                os.utime(os.path.join(reports, n + ".txt"), (1000, 1000))
+            rc, out, err = self.run_cli("apply", f.path, "--careful", "gate", "gate-b")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([e for e in self.events if e.startswith("role")], ["role gate", "role gate-b"])
+        self.assertIn("the control page's address changes from %s to https://page.home: the machines report to the one before until papaya "
+                      "is applied, which this run does not do" % before, out)
 
     def test_a_master_that_is_away_leaves_the_other_one_alone(self):
         """The machine that does not come back: nothing is changed on the master that carries everyone."""

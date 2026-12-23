@@ -5896,6 +5896,22 @@ class Control:
             return []
 
     # ---- two masters in use (docs/design/two-masters.md) ------------------------------------------------------------
+    def master_preview(self, name):
+        """What master_in_use would change for the standby master `name`, and what comes after it (`--in-use --dry-run`).
+        Nothing is changed. KiwiError: why it cannot be."""
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        if not HOST.match(name or ""):
+            raise KiwiError("which standby master?")
+        r = subprocess.run(list(self.kiwi) + ["masters", self.fleet_path, name, "--in-use", "--dry-run", "--porcelain"], capture_output=True,
+                           text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=120)
+        if r.returncode:
+            raise util.failed(r.stderr or r.stdout, "no answer")
+        try:
+            return json.loads(r.stdout)
+        except ValueError:
+            raise KiwiError("no answer")
+
     def master_in_use(self, name, vpn_subnet="", user="admin"):
         """The standby master `name` made a second master in use (`kiwi-server masters NAME --in-use`, masters.in_use,
         backlog 60): its own range for phones (`vpn_subnet`, else the next free /16), its own VPN server keys at its next apply.

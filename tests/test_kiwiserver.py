@@ -805,7 +805,8 @@ class TestStarter(Base):
         self.assertNotIn("control", quince["node"])
         # that first one opens with the key for its screen: a master holds no key to the home unless its
         # owner asks for that (the owner, 19 Nov and 2 Dec 2026; the first run gave every master the ring away)
-        self.assertNotIn("unlock", mango)
+        # it takes that password over the network at boot (Boot SSH): alone at home, after a power cut Kiwi sends it
+        self.assertEqual(mango["unlock"], {"ssh": True})
         masters = [h for h in data["hosts"].values() if h["role"] == "master"]
         self.assertTrue(all("tang" not in m["master"] and "tang" not in m["master"]["modules"] for m in masters))
         self.assertTrue(all(m["debian"] == {"encrypt": True} for m in masters))
@@ -10371,6 +10372,8 @@ class TestUnlock(Base):
         self.assertEqual(unlock.locked_advice(h, "fleet.yaml", app=True), "Unlock disk opens it")
         h.cfg["unlock"].update(rings=[], via={})                 # no Tang server: its password only
         self.assertEqual(unlock.locked_advice(h, "fleet.yaml", app=True), "Type its LUKS password at its screen")
+        h.cfg["unlock"]["ssh"] = True                            # its boot system takes it over SSH: CoreOS' too
+        self.assertEqual(unlock.locked_advice(h, "fleet.yaml", app=True), "Unlock disk sends its LUKS password")
 
     def test_ignition_binds_a_coreos_disk_to_the_ring(self):
         bu = coreos_t.build_butane(self.coreos_host(), "#!/bin/sh\n")

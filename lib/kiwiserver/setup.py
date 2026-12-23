@@ -149,6 +149,8 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
         more += ["    debian: { encrypt: true }", "    unlock: { ssh: true%s }" % (", rings: [%s]" % ring if ring else "")]
     elif ring and not (as_is and target == "debian"):      # (a Debian taken over as it is has no disk of ours to bind)
         more.append("    unlock: { rings: [%s] }" % ring)
+    elif net and (target or "ucore") in ("ucore", "coreos") and not accept_plain:
+        more.append("    unlock: { ssh: true }")        # alone on site: its LUKS password over the network, as below
     if arch and target == "debian" and as_is:      # a board's Debian or Armbian, taken over: arm64
         if arch not in ("amd64", "arm64"):
             raise KiwiError("its processor is amd64 or arm64")
@@ -1277,6 +1279,11 @@ def make(answers, fleet_dir):
         # Tang server's own machine does it while the control node is away (the owner, 16 Dec 2026: "tang should be normal").
         # It is set up before that Tang server runs: the control node binds it as soon as it answers (Control.bind_tick)
         hosts[m]["unlock"].update(master_unlock([r for r in AT_HOME if r in served]))
+    alone_there = hosts.get(ring_host) or {}
+    if alone_there.get("target") in ("ucore", "coreos") and not (alone_there.get("unlock") or {}).get("rings"):
+        # no Tang server for it: after a power cut Kiwi sends its LUKS password to its boot system, so nobody has to stand
+        # at its screen (backlog 133). Debian has Boot SSH above
+        alone_there["unlock"] = dict(alone_there.get("unlock") or {}, ssh=True)
     if ring_host and master_ring:   # the ring `away` the first machine on site opens with (docs/design/encryption.md)
         master["modules"] = (master.get("modules") or ["vpn-client", "vpn-server", "dns", "tor", "reverse-proxy", "fail2ban"]) + ["tang"]
         master["tang"] = {"rings": {"away": "7501"}}

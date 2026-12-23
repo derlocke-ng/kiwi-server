@@ -8255,6 +8255,52 @@ def make_app(control: Control):
                                              "text": "root@ its address, in its provider's rescue system", "code": pw}]},
                             headers={"Cache-Control": "no-store"})
 
+    @app.get("/hosts/{name}/master")
+    def master_page(request: Request, name: str):
+        """A standby master's Use as master…: what changes and what comes after (kiwiserver.ui.master_place). Changes nothing."""
+        if not user(request):
+            return login_page()
+        if not HOST.fullmatch(name):
+            return RedirectResponse("/machines", status_code=303)
+        try:
+            rep = control.master_preview(name)
+        except (KiwiError, OSError, subprocess.TimeoutExpired) as e:
+            rep = {"error": "It took too long to answer." if isinstance(e, subprocess.TimeoutExpired) else str(e)}
+        return shared_place(request, "/machines", uimod.master_place(name, rep, uimod.first_away(page_net()[0], name)))
+
+    @app.post("/hosts/{name}/master")
+    def master_use_do(request: Request, name: str, csrf: str = Form("")):
+        """The standby master put in use beside its first master (control.master_in_use). Applies nothing. Not while the
+        first master is away (ui.first_away)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        away = uimod.first_away(page_net()[0], name)
+        if away:
+            return went(request, "/hosts/" + name, error=uimod.away_words(away, name)[1])
+        try:
+            done = control.master_in_use(name, user=u)
+        except (KiwiError, OSError) as e:
+            return went(request, "/hosts/%s" % name if HOST.fullmatch(name) else "/machines", error=e)
+        return went(request, "/hosts/" + name, "%s is a master beside %s now: apply it next" % (name, done.get("first") or "the first one"))
+
+    @app.post("/hosts/{name}/master/places")
+    def master_places_do(request: Request, name: str, csrf: str = Form("")):
+        """Every machine, desktop and device without a VPN address on this master in use gets it (control.master_places)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            got = control.master_places(name, u)
+        except (KiwiError, OSError, subprocess.TimeoutExpired) as e:
+            return went(request, "/hosts/%s" % name if HOST.fullmatch(name) else "/machines",
+                        error="It took too long: try again." if isinstance(e, subprocess.TimeoutExpired) else e)
+        failed = got.get("failed") or []
+        if failed:
+            return went(request, "/hosts/" + name, error="No address on %s yet: %s (%s)" % (
+                name, facts.listed([x["name"] for x in failed], 60), failed[0].get("error") or ""))
+        return went(request, "/hosts/" + name, "%d have a VPN address on %s now: apply the nodes next" % (len(got.get("done") or []), name))
+
     @app.get("/hosts/{name}/boot-key")
     def boot_key_page(request: Request, name: str):
         """A boot system that shows a key not on record (kiwiserver.ui.boot_key_place): its fingerprint, Accept…"""
@@ -8501,6 +8547,9 @@ def make_app(control: Control):
         if body.get("in_use") is not True:
             return JSONResponse({"error": "in_use: true makes a standby master a second master in use; places: true gives "
                                           "everything a place on a master in use; nothing else is built"}, status_code=400)
+        away = await run_in_threadpool(lambda: uimod.first_away(page_net()[0], body["name"].strip().lower()))
+        if away:            # (as on the page: its standby master carries the VPN with that one's keys)
+            return JSONResponse({"error": uimod.away_words(away, body["name"].strip().lower())[1]}, status_code=409)
         try:
             return await run_in_threadpool(control.master_in_use, body["name"].strip().lower(),
                                            str(body.get("vpn_subnet") or "").strip(), who)
@@ -8920,6 +8969,7 @@ def make_app(control: Control):
             listed = {k: m.get(k) for k in ("role", "standby_of", "hostname", "modules", "phase", "site", "reported", "vpn_ip", "applied",
                                             "wol", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "provider", "ai", "offsite", "unbacked")}
             listed["netboot"] = reinstalls.get(m["name"])
+            listed["places"] = m.get("places")          # (two masters in use: its VPN address on each)
             x = uimod.machine(m["name"], listed, said.get(m["name"]), changed=changed, last_seen=m.get("seen") or 0, locked=locked)
             x["firmware"], x["page"], x["waiting"], x["moving"] = m.get("firmware"), m, bool(m.get("waiting")), m.get("moving")
             x["sites"] = {site: healthmod.label(site) for site in m.get("sites") or []}
@@ -9014,6 +9064,8 @@ def make_app(control: Control):
                     return {"href": "/hosts/%s#%s" % (host, key)}
                 if key == "boot-key":       # a boot key not on record: its fingerprint, Accept… (a place of its own)
                     return {"href": "/hosts/%s/boot-key" % host}
+                if key == "in-use":         # a standby master put in use: what changes first (a place of its own)
+                    return {"href": "/hosts/%s/master" % host}
                 if key == "vps-server":     # its server snapshots and rescue system: a place of their own
                     return {"href": "/hosts/%s/server" % host}
                 if key == "luks":           # shown on its page once, in the audit log
@@ -9124,6 +9176,7 @@ def make_app(control: Control):
                 else {"post": "/devices/computer-join", "fields": {"name": host}},
                 "desk-remove": {"post": "/desktops/%s/remove" % host}, "move-gone": {"href": "/hosts/%s?tab=backups#move" % host},
                 "desk-luks-new": run("rotate-luks"),
+                "master-use": {"post": "/hosts/%s/master" % host}, "master-places": {"post": "/hosts/%s/master/places" % host},
                 "add-admin": {"href": "/controllers/admins"},
                 "admins-login": {"post": "/accounts/connect", "fields": {"name": os.environ.get("KIWI_CONTROL_HOST") or "", "note": "control-page"}},
                 "controller-roles": {"post": "/controllers/roles", "fields": {"on": rest}},

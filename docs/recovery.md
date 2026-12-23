@@ -6,7 +6,7 @@ Something is lost: an app's data, a machine, a phone, a whole site. For each cas
 
 Open **Recovery plan** on the control page. It tells you whether you could bring everything back today, and what is missing. You need three things:
 
-- your **recovery key**, on paper
+- your **recovery key**, on paper or in a password manager that runs on none of your machines
 - a **network backup** away from your machines ([Backups](backups.md#the-file-you-keep-yourself))
 - **backups** of every machine with data, best with a copy at another place
 

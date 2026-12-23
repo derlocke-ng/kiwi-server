@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 import unittest
@@ -354,6 +355,112 @@ class TestSomebodyLeft(Case):
             for d in (there, self.secrets):
                 self.assertEqual([x for x in ("laptop-%d.conf" % n, "own-%d.conf" % n) if not os.path.isfile(os.path.join(d, x))], [])
         self.cuts(before, lambda: controlsync.push_dir(self.dir, self.name, self.folder), after, 10)
+
+
+@unittest.skipUnless(AGE, "age not installed")
+class TestNobodyIsLockedOut(Case):
+    """A key that signs is lost, a folder was never signed, a controller is put back to an older copy: each ends with one network on
+    both controllers, after one answer at most, and both go on without another."""
+
+    def setUp(self):
+        super().setUp()
+        self.both_joined()
+        self.there = os.path.dirname(self.laptop)
+        self.keys = [os.path.join(self.secrets, store.FOLDER_KEYS), os.path.join(self.there, "secrets", store.FOLDER_KEYS)]
+
+    def open_there(self):
+        r = subprocess.run([sys.executable, "-m", "kiwiserver", "secrets", "open", self.laptop], capture_output=True, text=True, env=self.env,
+                           stdin=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def goes_on(self):
+        """Both save something, one after the other, and each has the other's."""
+        for n in range(2):
+            with open(self.f.path, "a") as f:
+                f.write("# desktop %d\n" % n)
+            self.ok(self.here("push"))
+            self.ok(self.laptop_does("pull"))
+            tk.write(os.path.join(self.there, "secrets", "laptop-%d.conf" % n), "x")
+            self.ok(self.laptop_does("push"))
+            self.ok(self.here("pull"))
+            self.assertTrue(os.path.isfile(os.path.join(self.secrets, "laptop-%d.conf" % n)))
+            self.assertEqual(util.read_text(self.f.path), util.read_text(self.laptop))
+        self.assertEqual(self.listed(), ["desktop", "laptop", "recovery"])
+        self.assertEqual(len({util.read_bytes(k) for k in self.keys}), 1)
+
+    def test_the_key_is_lost_or_damaged_on_one_controller(self):
+        for n, damage in enumerate((os.remove, lambda p: tk.write(p, "{"), lambda p: tk.write(p, "{}"))):
+            for keep in ("here", "there"):
+                with self.subTest(n=n, keep=keep):
+                    damage(self.keys[0])
+                    self.ok(self.here("push"))
+                    with open(self.laptop, "a") as f:
+                        f.write("# laptop %d %s\n" % (n, keep))
+                    rc, out = self.laptop_does("push")
+                    if rc:
+                        self.assertIn("changed on both sides", out)
+                        self.ok(self.laptop_does("push", "--keep", keep))
+                    rc, _out, err = self.here("pull")
+                    if rc:
+                        self.assertIn("changed on both sides", err)
+                        self.ok(self.here("pull", "--keep", "there"))
+                    self.assertIn("# laptop %d %s" % (n, keep), util.read_text(self.f.path))
+                    self.goes_on()
+
+    def never_signed(self):
+        """Both had the folder before it was signed."""
+        for key in self.keys:
+            os.remove(key)
+        self.st.sync()
+        for d in (self.dir, self.there):
+            os.remove(os.path.join(d, "control", "folder-revisions"))
+        self.write_there({"secrets.age": util.read_bytes(self.st.file)}, signed={}, copy=None)
+
+    def test_a_folder_that_was_never_signed(self):
+        self.never_signed()
+        self.assertIn(REFUSED, self.here("push")[2])
+        rc, out = self.laptop_does("pull")
+        self.assertEqual((rc, REFUSED in out), (1, True), out)
+        self.ok(self.here("push", "--force"))
+        rc, out = self.laptop_does("push")
+        if rc:
+            self.assertIn(ASKED, out)
+            self.ok(self.laptop_does("push", "--keep", "there"))
+        self.goes_on()
+
+    def test_a_folder_that_was_never_signed_goes_on_with_who_saved_it_last(self):
+        self.never_signed()
+        util.write_text(os.path.join(self.dir, "control", "synced-folder"), "%s %s\n" % (
+            controlsync.here_digest(self.dir, self.name), self.manifest()["revision"]))
+        with open(self.f.path, "a") as f:
+            f.write("# next\n")
+        self.ok(self.here("push"))
+        self.assertEqual(len(self.manifest()["signed"]), 1)
+
+    def test_a_controller_put_back_to_an_older_copy(self):
+        kept = os.path.join(self.tmp, "kept")
+        for notes in (True, False):
+            with self.subTest(notes=notes):
+                shutil.rmtree(kept, ignore_errors=True)
+                self.st.add("old", self.key())
+                self.ok(self.here("push"))
+                self.ok(self.laptop_does("pull"))
+                shutil.copytree(self.there, kept, symlinks=True, ignore=None if notes else shutil.ignore_patterns("control"))
+                for _ in range(2):              # two keys on, and more than one save
+                    self.st.replace("old", self.key())
+                    self.ok(self.here("push"))
+                self.st.remove("old")
+                self.ok(self.here("push"))
+                self.ok(self.laptop_does("pull"))
+                shutil.rmtree(self.there)
+                shutil.copytree(kept, self.there, symlinks=True)
+                shutil.rmtree(self.env["XDG_RUNTIME_DIR"])      # (that computer was off: nothing of it is open)
+                os.makedirs(self.env["XDG_RUNTIME_DIR"], mode=0o700)
+                if os.path.islink(os.path.join(self.there, "secrets")):
+                    os.remove(os.path.join(self.there, "secrets"))
+                self.ok(self.laptop_does("pull", *([] if notes else ["--dir", self.folder])))
+                self.open_there()
+                self.goes_on()
 
 
 @unittest.skipUnless(AGE, "age not installed")

@@ -8484,6 +8484,8 @@ class Window(Adw.ApplicationWindow):
                 return False
             if rc != 0 and told(text, text, "changed-both-sides", "changed on both sides"):
                 self.both_changed(path, text)
+            elif rc != 0 and told(text, text, "folder-not-signed"):
+                self.not_signed(path)
             elif rc != 0 and told(text, text, "unknown-controller", "does not know a controller"):
                 self.control_lost_copy(path)
             elif rc != 0 and told(text, text, ("store-locked", "key-has-password"), "is locked", "has a password"):
@@ -8561,6 +8563,25 @@ class Window(Adw.ApplicationWindow):
                     self.open_path(path, sync=False)
                     self.merged(err, "In sync: merged")
             run_cli_then(self.cli, ["control", "push", path, "--keep", "here" if r == "mine" else "there"], done, timeout=180)
+        dlg.connect("response", answer)
+        dlg.present(self)
+
+    def not_signed(self, path):
+        """No controller of this network saved what is in the synced folder: a person may put this one's there."""
+        dlg = Adw.AlertDialog(heading="Folder not signed",
+                              body="No controller of this network saved the data in the synced folder, so nothing was taken. "
+                                   "Sync the controller that saved it last, or put this controller's data there.")
+        dlg.add_response("later", "Decide later")
+        dlg.add_response("mine", "This controller's")
+        dlg.set_default_response("later")
+
+        def answer(_d, r):
+            if r != "mine":
+                return
+
+            def done(rc, out, err):
+                self.toast("In sync" if rc == 0 else "Out of sync: %s" % ((err or out).strip().splitlines() or ["?"])[-1][:160])
+            run_cli_then(self.cli, ["control", "push", path, "--force"], done, timeout=180)
         dlg.connect("response", answer)
         dlg.present(self)
 

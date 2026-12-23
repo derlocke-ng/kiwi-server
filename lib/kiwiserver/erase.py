@@ -37,8 +37,15 @@ KEY = re.compile(r"^[a-z][a-z0-9-]{0,40}(:[a-z0-9][a-z0-9.-]{0,252})?@[a-z0-9][a
 # a part is named by its module's title (module.yaml, titles.py); these two are a part's sign-up pages
 PAGES = {"signup": "Sign-up page", "xmpp-join": "XMPP's sign-up page"}
 PARTS = ("cloud", "paperless", "immich", "git", "xmpp", "vault")       # the parts that keep a person's data
+# the apps that may keep something of a person and are not asked here: what a person does there (docs/companies.md: nothing says
+# "everywhere" that is not). Vaultwarden's users only its admin page lists, with its admin token
+BY_HAND = {"vault": "its admin page shows their user and deletes it",
+           "opencloud": "not asked: its admin settings show their user and delete it"}
+BY_HAND.update({p: "not asked: look in the app whether it keeps something of them" for p in (
+    "firefox-sync", "authenticator", "paste", "nostr-relay", "btcpay")})
+ASKED = tuple(p for p in PARTS if p not in BY_HAND)
 OWN = ("xmpp", "xmpp-join")             # kept apart from the accounts: one not asked keeps no account back
-KEEP = {"daily": 7, "weekly": 4, "monthly": 6}                         # backup-server's defaults (backup.KEEP)
+KEEP = {"daily": 7, "weekly": 4, "monthly": 6, "yearly": 0}            # backup-server's defaults (backup.KEEP)
 IDS = ("cloud", "git", "immich", "paperless")       # the apps that know people by the account's id
 BY_ID = IDS + ("signup",)       # and with the sign-up page, whose requests wait while the ids are not known
 UID = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
@@ -621,7 +628,7 @@ def _row(part, m, got):
 
 
 def _ask(m, parts, name, run, reach, ssh):
-    rows, asked = [], [p for p in parts if p != "vault" and not (p in BY_ID and m.get("ids_error"))]
+    rows, asked = [], [p for p in parts if p not in BY_HAND and not (p in BY_ID and m.get("ids_error"))]
     answers, down = {}, None
     if asked:
         try:
@@ -630,10 +637,9 @@ def _ask(m, parts, name, run, reach, ssh):
         except KiwiError as e:
             down = str(e)
     for part in parts:
-        if part == "vault":
-            # its users only its admin page lists (with its admin token): asked there, by a person
-            rows.append({"part": part, "label": label(part), "machine": m["name"], "key": "vault@%s" % m["name"],
-                         "found": None, "what": "its admin page shows their user and deletes it", "tick": False, "why": "by hand"})
+        if part in BY_HAND:
+            rows.append({"part": part, "label": label(part), "machine": m["name"], "key": "%s@%s" % (part, m["name"]),
+                         "found": None, "what": BY_HAND[part], "tick": False, "why": "by hand"})
             continue
         try:
             if down or part in BY_ID and m.get("ids_error"):
@@ -648,26 +654,32 @@ def _ask(m, parts, name, run, reach, ssh):
     return rows
 
 
+def longest(keep):
+    """(days, number, unit) of the longest these keep_* hold a deleted file once pruned: ({"weekly": 8}) -> (56, 8, "week")."""
+    return max([(int(keep.get(k) or 0) * days, int(keep.get(k) or 0), unit) for k, days, unit in (
+        ("daily", 1, "day"), ("weekly", 7, "week"), ("monthly", 31, "month"), ("yearly", 366, "year"))], key=lambda x: x[0])
+
+
 def backups(hosts, found_on):
-    """How long the backups keep what the parts held: the longest keep_* of the backup servers, when
-    a machine with the person's data is backed up. {days, text}"""
+    """How long the backups keep what the parts held: the longest keep_* of the backup servers, when a machine with the
+    person's data is backed up. {days, text}; `days` None where nothing prunes one of them: there is no end then."""
     if not any("backup" in (h.modules or []) for h in hosts if h.name in found_on):
         return {"days": 0, "text": ""}
-    best, offsite = (0, ""), False
+    best, offsite, endless = (0, ""), False, []
     for h in hosts:
         if "backup-server" not in (h.modules or []):
             continue
         cfg = h.module_settings.get("backup-server") or {}
-        keep = {k: int(cfg.get("keep_" + k, KEEP[k]) or 0) for k in KEEP}
-        days = max(keep["daily"], keep["weekly"] * 7, keep["monthly"] * 31)
-        n, unit = ((keep["monthly"], "month") if keep["monthly"] else (keep["weekly"], "week") if keep["weekly"]
-                   else (keep["daily"], "day"))
-        if days > best[0]:
-            best = (days, _plural(n, unit))
+        days, n, unit = longest({k: cfg.get("keep_" + k, KEEP[k]) for k in KEEP})
+        best = max(best, (days, _plural(n, unit)), key=lambda x: x[0])
         offsite = offsite or bool(cfg.get("offsite_url"))
+        if cfg.get("prune_every") == "off":
+            endless.append(h.name)
+    if endless:
+        return {"days": None, "text": "without an end, pruning is off on %s" % ", ".join(sorted(endless))}
     if not best[0]:
         return {"days": 0, "text": ""}
-    return {"days": best[0], "text": "up to %s%s" % (best[1], ", the offsite copy too" if offsite else "")}
+    return {"days": best[0], "text": "up to %s%s" % (best[1], ", the offsite copy 30 days longer" if offsite else "")}
 
 
 def where(machines, accounts, name, run=None, reach=None, ssh=None):
@@ -681,7 +693,7 @@ def where(machines, accounts, name, run=None, reach=None, ssh=None):
     for m in with_ids(machines, accounts, name, run, reach, ssh):
         mods = m["host"].modules or []
         parts = (["accounts", "signup"] if accounts is not None and m["name"] == accounts["name"] else []) + [
-            p for p in PARTS if p in mods] + (["xmpp-join"] if "xmpp" in mods else [])
+            p for p in PARTS + tuple(x for x in BY_HAND if x not in PARTS) if p in mods] + (["xmpp-join"] if "xmpp" in mods else [])
         if parts:
             asked.append((m, parts))
     rows = {}

@@ -14,6 +14,10 @@ A module says how it is named with `named_by: {setting, word, url}` (kiwi-module
 setting that holds its name, its own word, and whether the setting holds a URL. A name set by
 hand in that setting always counts.
 """
+import os
+import socket
+import struct
+
 from . import spare
 from .util import KiwiError
 
@@ -144,6 +148,33 @@ def assign(fleet, ms):
             if isinstance(raw, dict):
                 raw["control_hostname"] = page
     return given
+
+
+def asked(server, name, timeout=1.5, port=53):
+    """The IPv4 addresses the DNS server at `server` gives for `name`; None when it does not answer. For the one question
+    this machine's own resolver cannot answer: its hosts file keeps the control node's name (zone.kept)."""
+    mark = os.urandom(2)
+    ask = mark + b"\x01\0\0\x01\0\0\0\0\0\0" + b"".join(bytes([len(x)]) + x for x in name.encode().split(b".")) + b"\0\0\x01\0\x01"
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(timeout)
+            sock.connect((server, port))        # (an answer from elsewhere is none)
+            sock.send(ask)
+            said = sock.recv(1500)
+        if said[:2] != mark or not said[2] & 0x80:
+            return None
+        out, at = [], len(ask)
+        for _ in range(struct.unpack(">H", said[6:8])[0]):
+            while said[at] and said[at] < 192:  # the record's name: its parts, or where it stands
+                at += said[at] + 1
+            at += 2 if said[at] else 1
+            kind, _class, _ttl, size = struct.unpack(">HHIH", said[at:at + 10])
+            if kind == 1 and size == 4:
+                out.append(socket.inet_ntoa(said[at + 10:at + 14]))
+            at += 10 + size
+        return out
+    except (OSError, IndexError, ValueError, struct.error):
+        return None
 
 
 def control_page(fleet, ms, given=None):

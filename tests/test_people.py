@@ -224,6 +224,19 @@ class TestPeople(unittest.TestCase):
         self.assertEqual(self.everywhere(ANNA), ["off", "on", "on"])
         self.assertEqual(self.everywhere(BEN), ["on"] * 3)
 
+    def test_an_app_that_moved_does_not_open_again_whom_its_admin_disabled_since(self):
+        n = self.net
+        n.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben"))
+        n.settle()
+        os.unlink(os.path.join(n.dir("mango"), "git.ended"))        # moved here with its data: what Kiwi ended is not known
+        n.accounts = answer(person(ANNA, "anna"), person(BEN, "ben"))
+        people.ask(n.kept, on=["anna"])
+        n.settle()
+        self.assertEqual(self.everywhere(ANNA), ["on"] * 3)
+        n.put("mango", "git", {ANNA: "off", BEN: "on"})
+        n.settle(now=NOW + people.AGAIN + 60)                       # "enabled" is said again for days
+        self.assertEqual(self.everywhere(ANNA), ["off", "on", "on"])
+
     def test_only_who_was_an_admin_is_no_admin_any_more(self):
         n = self.net
         for app in ("cloud", "vault"):

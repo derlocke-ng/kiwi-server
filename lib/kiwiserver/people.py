@@ -195,7 +195,7 @@ one() { # APP
         cat "$t/out"
         [ $rc = 0 ] && [ "$(tail -n 1 "$t/out")" = done ] || return 1
         case $op in
-        begin) [ -z "$old" ] || { grep -vxFf "$t/ids" "$e" || :; } | keep || return 1 ;;
+        begin) { [ -z "$old" ] || grep -vxFf "$t/ids" "$e" || :; } | keep || return 1 ;;       # (made here too: "enabled" is said for days)
         end) sed -n 's/^already //p' "$t/out" | grep -xFf "$t/fresh" > "$t/not" && { grep -vxFf "$t/not" "$e" || :; } | keep ;;
         esac
     done

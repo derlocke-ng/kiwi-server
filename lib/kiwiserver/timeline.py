@@ -186,6 +186,12 @@ def _logged(e):
         what += " · %s" % e["name"]
     # told later than it happened (an unlock while the control node itself was down): in its place by when it happened
     at = e.get("when") or e.get("time")
+    if a == "disk unlocked" and e.get("how"):       # (as the machine kept it: bootopen.py)
+        what += {"tang": " · Tang server", "tpm": " · TPM", "console": " · at the console"}.get(e["how"], "")
+        what += " · SSH key not on record" if e.get("stranger") else ""
+        what += " · its SSH log was full" if e.get("full") else ""
+        if e.get("user") == "control":              # (no controller's own key: who or what it was, or from where)
+            who = str(e.get("by") or e.get("address") or "")
     if e.get("way"):
         what += " · %s" % ("over the LAN" if e["way"] == "lan" else "through %s" % e["way"])
     return {"time": at or "", "ts": _ts(at), "what": what, "who": who, "part": e.get("part") or "",

@@ -1,6 +1,7 @@
 """One definition of a place (lib/kiwiserver/ui.py), drawn by Kiwi Server and by the control page (uihtml.py): the
 places from the made-up network say what Kiwi Server says, every `do` has a way on each side or is the other side's,
 and the page draws them (KIWI_UI=shared) with the same groups, rows and buttons."""
+import datetime
 import json
 import os
 import re
@@ -348,6 +349,32 @@ class PlacesTest(unittest.TestCase):
         m["luks_kept"] = False
         self.assertNotIn("machine:luks:%s" % m["name"], [e["do"] for e in ui.machine_place(net, m["name"])["menu"]])
 
+    def test_a_machine_that_is_not_installed_has_nothing_to_reboot(self):
+        """Its ⋮ offered Reboot, Power off, Apply again and Update, and each ended in a failed job (a review, 22 Dec 2026)."""
+        net = made_up_net(checked=1)
+        runs = ["reboot", "poweroff", "apply", "update", "mtu"]
+        installed = net["machines"][1]
+        for m, has in ((installed, True), (dict(installed, new=True, state="new", ok=False, answered=False, phase="install", pending=""), False)):
+            m["role"] = "node"
+            place = ui.machine_place(dict(net, machines=[m]), m["name"])
+            keys = [e["do"].split(":")[1] for e in place["menu"]]
+            self.assertEqual([k for k in runs if k in keys], runs if has else [])
+            for k in ("media", "inspect", "netboot", "rebuild", "remove"):
+                self.assertIn(k, keys)
+            rows = [r for p in place["parts"] if p.get("title") == "Actions" for r in p["rows"]]
+            why = [r["sub"] for r in rows if r["title"].startswith("Reboot")]
+            self.assertEqual(why, [] if has else ["Not installed yet: its Next step comes first"])
+            note = next(p["text"] for p in place["parts"] if p["kind"] == "note")
+            self.assertEqual(note.startswith("Reboot, Power off and more"), has, note)
+
+    def test_never_installed_is_one_that_never_answered(self):
+        """A look it did not answer is no answer; a machine that waits for its LUKS password is installed."""
+        for said, seen, applied, new in ((None, 0, 0, True), ({"ok": False, "state": "down"}, 0, 0, True), ({"ok": True}, 0, 0, False),
+                                         ({"ok": False}, 5, 0, False), ({"ok": False}, 0, 5, False), ({"ok": False, "locked": True}, 0, 0, False),
+                                         ({"ok": False, "stage": "waits"}, 0, 0, False)):
+            self.assertEqual(ui.not_installed("install", said, seen, applied), new, (said, seen, applied))
+        self.assertFalse(ui.not_installed("applied", None, 0, 0))
+
     def test_power_on_apply_over_ip_and_reboot_now_are_shared_rows(self):
         """The research of 13 Dec 2026 (D7): Power on, Apply over IP address and Install and reboot now were the page's
         own HTML; Kiwi had none of them. Shared rows now; Apply over IP address a form with its `at` on the page's side."""
@@ -623,21 +650,21 @@ class PlacesTest(unittest.TestCase):
         place = ui.backups(made_up_net())
         groups = [p["title"] for p in place["parts"] if p["kind"] == "group"]
         self.assertEqual(groups[0], "Network backup")
-        # every machine in one list with its ⓘ once (the UX review of 8 Dec 2026): Back up now beside it, Restore… under ⋮
+        # every machine in one list with its ⓘ once (the UX review of 8 Dec 2026): Back up now beside it, and
+        # Restore… (the owner, 22 Dec 2026: "give Restore its own button"; it was behind ⋮)
         self.assertEqual(groups, ["Network backup", "Machines", "Backup servers"])
         rows = next(p for p in place["parts"] if p.get("title") == "Machines")["rows"]
         quince = next(r for r in rows if r["title"] == "quince")
-        self.assertEqual([b["label"] for b in quince["buttons"]], ["Back up now"])
-        self.assertEqual(quince["menu"][0]["label"], "Restore…")
+        self.assertEqual([(b["label"], b["do"]) for b in quince["buttons"]], [("Back up now", "backup-now:quince"), ("Restore…", "snapshots:quince")])
         # then where else it could back up to (backlog 114), each with its question; four at most
-        more = quince["menu"][1:]
+        more = quince["menu"]
         self.assertTrue(1 <= len(more) <= 4, more)
         self.assertTrue(all(e["label"].startswith("Back up to ") and e["do"].endswith(":quince") and e["ask"] for e in more), more)
         self.assertEqual(sum(1 for p in place["parts"] if p.get("info")), 3)
         # where they are kept is a list of its own: whose backups, the space left, and the way to the offsite copy
         kept = next(p for p in place["parts"] if p.get("title") == "Backup servers")["rows"]
         self.assertEqual([r["title"] for r in kept], ["papaya", "Offsite copy of papaya", "lychee", "Offsite copy of lychee"])
-        self.assertEqual(kept[0]["sub"], "For lychee, kumquat\n590.0 GiB free")
+        self.assertEqual(kept[0]["sub"], "Backups of lychee, kumquat\n590.0 GiB free")
         self.assertEqual([(b["label"], b["do"]) for r in kept for b in r["buttons"]], [
             ("Prune now", "prune:papaya"), ("Change…", "/hosts/papaya?tab=settings&section=mod:backup-server"),
             ("Prune now", "prune:lychee"), ("Set up…", "/hosts/lychee?tab=settings&section=mod:backup-server")])
@@ -1037,7 +1064,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(stored[-1]["sub"], "Nightly at 05:30 to dav.offsite.example")
         none = both("lychee")[1]["rows"][-1]
         self.assertEqual((none["sub"], none["buttons"][0]["label"], none["buttons"][0]["do"]),
-                         ("None yet: a WebDAV or SFTP account", "Set up…", "/hosts/lychee?tab=settings&section=mod:backup-server"))
+                         ("None yet: it takes a WebDAV or SFTP account", "Set up…", "/hosts/lychee?tab=settings&section=mod:backup-server"))
         # one that stores nobody's: its own only, and nothing of a standby where none is kept ready
         self.assertEqual([p.get("title") for p in ui.machine_backups(next(m for m in net["machines"] if m["name"] == "quince"), net)
                           if p["kind"] == "group"], ["Backups of quince", "Move app"])
@@ -1073,6 +1100,12 @@ class PlacesTest(unittest.TestCase):
             walk(place, place.get("key"))
         self.assertEqual(found, [])
 
+    def test_the_time_of_a_backup_has_its_year_when_that_is_another(self):
+        now = datetime.datetime(2026, 12, 22, 12).timestamp()
+        self.assertEqual(ui.local_time("2026-11-10T19:01:07.123456789", now), "Tue 10 Nov 19:01")
+        self.assertEqual(ui.local_time("2025-11-10T19:01:07", now), "Mon 10 Nov 2025 19:01")
+        self.assertEqual(ui.local_time("no time at all, no", now), "no time at all, ")
+
     def test_an_age_has_no_zero_and_a_backup_says_where_it_went(self):
         """The owner, 22 Dec 2026: "Backup 5 h 0 min ago" and "lychee 5 h 0 min ago" under it."""
         self.assertEqual([ui.duration(s) for s in (40, 300, 5 * 3600, 5 * 3600 + 720, 3 * 86400, 3 * 86400 + 3600)],
@@ -1084,6 +1117,16 @@ class PlacesTest(unittest.TestCase):
         m = next(x for x in made_up_net()["machines"] if x["name"] == "papaya")
         self.assertEqual([(r["title"], r["sub"]) for r in ui.backup_rows(m)], [("Backup 5 h ago", "To lychee")])
         self.assertEqual(ui.backup_rows(m, listed=True)[0]["sub"], "Backup 5 h ago to lychee")
+        # Restore… where there is something to restore; no ⋮ where nothing is in it, and its place stays empty
+        never = dict(m, facts=dict(m["facts"], backup={"last": None, "age": None, "copies": [], "held": ""}))
+        rebuilt = dict(m, facts=dict(m["facts"], backup={"last": None, "age": None, "copies": [], "held": "papaya was rebuilt"}))
+        for machine, has in ((m, ["Back up now", "Restore…"]), (never, ["Back up now"]), (rebuilt, ["Back up now", "Restore…"])):
+            r = ui.backup_rows(machine, listed=True)[0]
+            self.assertEqual(([b["label"] for b in r["buttons"]], r["menu"], r["gap"]), (has, [], True))
+        # a late one says so in words, not only with its red dot; none yet is no "Backup never"
+        for age, last, says in ((3 * 86400 + 3600, 1, "Late: last backup 3 d 1 h ago"), (None, None, "No backup yet")):
+            old = dict(m, facts=dict(m["facts"], backup=dict(m["facts"]["backup"], age=age, last=last, copies=[])))
+            self.assertEqual((ui.backup_rows(old, listed=True)[0]["sub"], ui.backup_rows(old, listed=True)[0]["dot"]), (says, "bad"))
 
     def test_an_apps_settings_keep_their_own_headings(self):
         """A backup server's offsite fields stood in one row of thirteen, after the rare ones (the owner, 19 Dec 2026): what
@@ -1166,7 +1209,7 @@ class PlacesTest(unittest.TestCase):
         self.assertTrue(all(r.get("off") for r in never["parts"][1]["rows"]))       # (no report: nothing to order yet)
         sheet = ui.desktop_place(made_up_desktop(), "settings")["parts"][1]
         self.assertEqual(sheet["kind"], "sheet")
-        self.assertEqual([g["title"] for g in sheet["parts"]], ["This desktop", "Kill switch", "Disk", "Installation"])
+        self.assertEqual([g["title"] for g in sheet["parts"]], ["This desktop", "Tunnel", "Disk", "Installation"])
         # the form sent back as the page draws it: nothing changed; then one switch and the disk
         page = str(uihtml.draw([sheet], SheetCtx()))
         typed = {k: v[0] for k, v in sent_by(page).items()}
@@ -1179,10 +1222,16 @@ class PlacesTest(unittest.TestCase):
         # a managed one has its apps too: ticked, or by their ids
         block = {"kind": "managed", "apps": ["org.gimp.GIMP", "org.inkscape.Inkscape"]}
         sheet = ui.desktop_place(dict(made_up_desktop(), block=block), "settings")["parts"][1]
-        self.assertEqual([g["title"] for g in sheet["parts"]], ["This desktop", "Kill switch", "Apps", "Disk", "Installation"])
+        self.assertEqual([g["title"] for g in sheet["parts"]], ["This desktop", "Tunnel", "Apps", "Disk", "Installation"])
         typed = {k: v[0] for k, v in sent_by(str(uihtml.draw([sheet], SheetCtx()))).items()}
         self.assertEqual(typed["apps_more"], "org.inkscape.Inkscape")
         self.assertEqual(ui.desktop_changes(block, v["install"], typed, v["rings"]), ({}, {}))
+        # its tunnel, and whether its person may change it (the owner, 22 Dec 2026)
+        self.assertEqual((typed["tunnel"], "tunnel_choice" in typed), ("full", False))
+        self.assertEqual(ui.desktop_changes(block, v["install"], dict(typed, tunnel="split", tunnel_choice="yes"), v["rings"]),
+                         ({"tunnel": "split", "choice": True}, {}))
+        may = dict(block, tunnel="split", tunnel_choice=True)
+        self.assertEqual(ui.desktop_changes(may, v["install"], typed, v["rings"]), ({"tunnel": "full", "choice": False}, {}))
         typed.pop("app.org.gimp.GIMP")
         typed.update({"app.org.mozilla.firefox": "yes"})
         self.assertEqual(ui.desktop_changes(block, v["install"], typed, v["rings"]),
@@ -1326,6 +1375,18 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(ui.rotate_job("machine-key"), {"fields": {"action": "rotate-machine-key"}, "argv": ["machine-key"],
                                                         "busy": "Rotating WireGuard keys…"})
         self.assertEqual(ui.rotate_job("machine-key:skip:lime")["fields"], {"action": "rotate-machine-key", "host": "lime", "at": "skip"})
+        # what kept its value at the last rotation: said, and tried again without a new seed
+        self.assertNotIn("Old secrets", json.dumps(idle))
+        left = ui.rotate_keys(made_up_net(side="page"), dict(made_up_rotation(), seed_left=["fig immich", "lime (not applied)"],
+                                                                            seed_off=["fig paperless (switched off)"]))
+        shown = next(r for p in left["parts"] if p["kind"] == "group" for r in p["rows"] if r["title"] == "Old secrets")
+        self.assertEqual((shown["sub"], [(b["label"], b["do"]) for b in shown["buttons"]]),
+                         ("fig immich, lime (not applied)", [("Retry", "rotate:seed:again")]))
+        off = next(r for p in left["parts"] if p["kind"] == "group" for r in p["rows"] if r["title"] == "Not reached")
+        self.assertEqual((off["sub"], off.get("buttons") or []), ("fig paperless (switched off)", []))     # (no Retry could help it)
+        again = ui.rotate_job("seed:again")
+        self.assertEqual((again["fields"], again["argv"]), ({"action": "rotate-seed", "at": "again"}, ["seed", "--again"]))
+        self.assertIsNone(ui.rotate_job("ssh:again"))
         self.assertEqual(ui.rotate_job("ring:lime-tang:skip:fig")["argv"], ["ring", "lime-tang", "--waive", "fig"])
         self.assertEqual(ui.rotate_job("ca:ecdsa-p384")["argv"], ["ca", "--key-type", "ecdsa-p384"])
         self.assertEqual(ui.rotate_job("ca:undo")["fields"], {"action": "rotate-ca", "at": "undo"})
@@ -1370,6 +1431,44 @@ class PlacesTest(unittest.TestCase):
                     self.assertTrue(verb in ("run", "machine") or '"%s"' % verb in page,
                                     "the page has no way for %r" % do)
         self.assertGreater(len(seen), 10)
+
+    def test_what_a_side_draws_by_hand_is_all_of_it(self):
+        """A way for a `do` is no button for it: Kiwi Server knew ticked:update and drew a bar of its own without it
+        (22 Dec 2026). It draws the Machines table by hand (a table without widths, build_machines_page), so each field of
+        the table that has actions is read from the model there, or its actions are on it under these window actions."""
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
+            app = fh.read()
+        by_hand = app[app.index("    def build_machines_page(self"):app.index("    def render_machines_classic(self")]
+        own = {"update-all": '"win.update-all"', "add:machine": '"win.add-host"', "render-all": '"win.render-all"', "build-all": '"win.build-all"',
+               "/settings": ""}                 # (Defaults is a place of its sidebar)
+        tables = [p for place, sides in places() if "app" in sides for p in every(place["parts"]) if p["kind"] == "table" and not p.get("widths")]
+        self.assertTrue(tables)
+        for t in tables:
+            for field, holds in t.items():
+                todo = dos({"parts": [dict({"kind": "table"}, **{field: holds})]}) if field not in ("kind", "rows") else []
+                if not todo or 't["%s"]' % field in by_hand or (field == "bar" and "uimod.ticked_bar()" in by_hand):
+                    continue
+                for do in todo:
+                    self.assertIn(do, own, "Kiwi Server's Machines does not draw %r of the table's %s" % (do, field))
+                    self.assertIn(own[do], by_hand, "Kiwi Server's Machines has no button for %r" % do)
+
+    def test_the_bar_for_the_ticked_ones(self):
+        """Each button of it does something on each side, and asks the model's question on the page too (Update and a
+        desktop's Restart ran at once there)."""
+        from kiwiserver import control
+        bar = ui.ticked_bar()
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
+            app = re.search(r'"ticked": lambda: \{.*?\}\[rest\]', fh.read(), re.S).group(0)
+        with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py")) as fh:
+            page = fh.read()
+        page = page[page.index("    async def run_many("):page.index('    @app.get("/jobs/{jid}")')]
+        html = str(uihtml.draw(ui.machines(made_up_net())["parts"], SheetCtx()))
+        for b in bar["machines"] + bar["desktops"]:
+            what = b["do"].split(":", 1)[1]
+            self.assertIn('"%s":' % what, app)
+            self.assertTrue(what in control.MANY or '"%s"' % what in page, what)
+            drawn = re.search(r'<button[^>]*name="action" value="%s"[^>]*>' % what, html).group(0)
+            self.assertEqual("data-ask=" in drawn, bool(b.get("ask")), drawn)
 
     def test_find_ranks_as_kiwi_server_did(self):
         net = made_up_net()

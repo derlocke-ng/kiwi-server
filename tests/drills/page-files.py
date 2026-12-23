@@ -8,7 +8,7 @@ order given, for pictures taken without a network (tests/drills/add-shots.sh). N
     tests/drills/add-shots.sh OUT OUT
 
 OUT gets 01-status.html, 02-federation.html, … Nothing real is asked or changed: the stand-in for
-kiwi-server answers `list`, `status` and `access` from madeup.py, and the page listens on 127.0.0.1.
+kiwi-server answers `list`, `status`, `access`, `recovery` and `backups` from madeup.py, and the page listens on 127.0.0.1.
 The pages in the page's own look (KIWI_UI=shared, as a control node serves them); -e KIWI_UI=classic for its
 former templates (the tests' default, which drew a machine's problems without their buttons: #761, 14 Dec 2026).
 -e KIWI_SHOTS_NET=first_run (or media_made): the pages of a network just made, nothing installed (tests/networks.py).
@@ -32,6 +32,11 @@ import madeup
 what = sys.argv[1] if len(sys.argv) > 1 else ""
 if what == "access" and "--porcelain" in sys.argv:
     print(json.dumps(madeup.access(json.loads(%(listed)r))))
+elif what == "recovery":
+    sys.path.insert(0, %(lib)r)
+    print(json.dumps(madeup.recovery(sys.argv[sys.argv.index("--status") + 1])))
+elif what == "backups" and "--porcelain" in sys.argv:
+    print(json.dumps(madeup.snapshots(sys.argv[3])))
 elif what in ("roles", "targets") and "--porcelain" in sys.argv:
     # what the program itself knows (roles, modules, their settings): the real CLI's answer, no network, no fleet,
     # so Add machine shows its presets and apps (a preview without them showed an empty Preset, 12 Dec 2026)
@@ -80,9 +85,13 @@ def main():
         return
     from kiwiserver import control as controlmod
     controlmod.Control.settings = made_up_settings
+    controlmod.Control.compliance_checks = lambda self: madeup.compliance()       # (as page-preview.py has them)
     case = t.TestWeb("test_the_page_changes_its_password_and_replaces_the_keys")
     case.setUp()
     listed, status = madeup.answers()
+    if os.environ.get("KIWI_SHOTS_ASKING"):                 # (a control node that just started: these have not reported yet)
+        asking = os.environ["KIWI_SHOTS_ASKING"].split(",")
+        listed["changed"], case.c.asking = asking, lambda: asking
     stand_in = os.path.join(case.tmp, "stand-in.py")
     with open(stand_in, "w") as fh:
         fh.write(STAND_IN % {"here": HERE, "listed": json.dumps(listed), "status": json.dumps(status),

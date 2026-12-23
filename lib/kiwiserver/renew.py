@@ -213,15 +213,23 @@ class Renewal:
             raise KiwiError("an OS image of %s from before is still in the provider's storage, with its SSH host key, and cannot be "
                             "deleted now: no new one is uploaded. Nothing was changed" % self.host.name)
         old = self.client.attached_iso(server)
+        # (netcup, 23 Dec 2026: the image a server ran from for ten days was attached, and no longer in the storage: 404)
+        if old and old not in self.client.stored_isos():
+            self.say("the OS image it runs from is not in the provider's storage any more")
+            old = None
         own = os.environ.get("KIWI_CONTROL_OWN") == "1"
         if not old and own:                 # (at night nobody reads that, and nobody is there when it does not start)
-            raise KiwiError("no image is attached at its provider now, so there is no way back if the new one does not start: not by "
-                            "itself. Update on its page does it")
+            raise KiwiError("its provider does not have the image it runs from, so there is no way back if the new one does not start: "
+                            "not by itself. Update on its page does it")
         if not old:
-            self.say("no image is attached at the provider now: if the new one does not start, there is no way back to an earlier one")
+            self.say("the provider does not have the image it runs from: if the new one does not start, there is no way back to an earlier one")
+        before = self.well()                # (no fault of the new image: nothing goes back for it)
+        if before:
+            self.say("not well before the new OS image, and not counted against it: %s" % ", ".join(before))
         # noted before the first byte goes out: a run that ends here leaves the next one the name to delete
         until = os.environ.get("KIWI_UNTIL") or ""      # (kept with it: also for whoever goes on with it later)
         self.note(phase="upload", server=server, new=key, old=old or "", version=version, had=had, drop=[], tries=0, since=int(self.clock()),
+                  before=before,
                   **({"until": int(until)} if own and until.isdigit() else {}))
         try:
             self.say("uploading its new OS image %s (%d MB); it runs meanwhile" % (version, thin.size(media) >> 20))
@@ -295,7 +303,8 @@ class Renewal:
         try:
             if state == "blank":
                 self.role()
-            return ", ".join(self.well())
+            before = self.rec().get("before") or []
+            return ", ".join(x for x in self.well() if x not in before)
         except (KiwiError, OSError) as e:
             return (str(e).splitlines() or ["its role failed"])[-1][:160]
 

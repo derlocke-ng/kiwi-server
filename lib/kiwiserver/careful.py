@@ -81,13 +81,6 @@ NEEDS_SCRIPT = ("{ [ -e /run/reboot-required ] || [ -e /run/ostree/staged-deploy
 # detached: the session that asks for it goes with it
 REBOOT_SCRIPT = "systemd-run --quiet --collect --on-active=3 --unit=kiwi-careful-reboot systemctl reboot"
 BACK = 900          # seconds a machine gets to come back from a restart: its firmware, its disk opened by the rings
-# stdin: nothing. PORTS: the rings it serves. Each answers with its advertisement before the next machine goes:
-# the others' disks open by them at their own restart
-RINGS_SCRIPT = r'''
-bad=
-for p in $PORTS; do curl -sf -o /dev/null --max-time 5 "http://127.0.0.1:$p/adv" || bad="$bad ring:$p"; done
-echo "bad$bad"
-'''
 DOWN = 300          # seconds a machine gets to go down, until its Tang servers answer no more
 # stdin: nothing. URLS: Tang servers of machines that go down. Prints the ones that still answer this machine
 STILL_SCRIPT = r'''
@@ -107,6 +100,18 @@ for r in podman docker; do
     if "$r" ps --format '{{.Names}}' 2>/dev/null | grep -qE '^k[mn]-(vpn-server|pihole)$'; then rt=$r; break; fi
 done
 """
+# stdin: nothing. PORTS: the rings it serves. Each answers with its advertisement before the next machine goes:
+# the others' disks open by them at their own restart. A master's lie in its VPN server's container, behind a gate that lets in
+# the addresses of enrolled machines only, never the master's own: asked inside, where there is no gate (kiwi2, 23 Dec 2026: a
+# new OS image that worked was taken for one that did not)
+RINGS_SCRIPT = RUNTIME + r'''
+bad=
+for p in $PORTS; do
+    "$rt" exec km-vpn-server wget -q -T 5 -O /dev/null "http://127.0.0.1:$p/adv" </dev/null >/dev/null 2>&1 ||
+        curl -sf -o /dev/null --max-time 5 "http://127.0.0.1:$p/adv" || bad="$bad ring:$p"
+done
+echo "bad$bad"
+'''
 # stdin: nothing. Asked on a master before its apply: when its VPN server was started, and the public keys that shook hands
 # with it in the last three minutes (as kiwi-stack's ks_leave_heard counts who is connected)
 HEARD_SCRIPT = RUNTIME + r"""

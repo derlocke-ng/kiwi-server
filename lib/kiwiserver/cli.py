@@ -6006,11 +6006,16 @@ def cmd_apply(args):
                                                             if asked else "it has no service to ask", through))
             if getattr(args, "reboot", False) and h.target == "coreos-ram":
                 # nothing is ever staged on a system in RAM: a newer image, and a start from it (renew.py)
+                looks = []                  # what is not well there, look by look: the first one is from before the new image
+
+                def well(h=h, own=own, looks=looks):
+                    looks.append(carefulmod.unwell(h, remote.reach(h), own))
+                    return looks[-1]
                 try:
-                    if renew_image(args, fleet, roles, ms, r, h, send, lambda h=h: carefulmod.unwell(h, remote.reach(h), own),
-                                   lambda h=h: others_carry(h)):
+                    if renew_image(args, fleet, roles, ms, r, h, send, well, lambda h=h: others_carry(h)):
                         began = time.time()
-                        bad = carefulmod.unwell(h, remote.reach(h), own, [n for n in every if n not in silent] if master else [])
+                        bad = [x for x in carefulmod.unwell(h, remote.reach(h), own, [n for n in every if n not in silent] if master else [])
+                               if x not in looks[0]]
                         if bad:
                             raise KiwiError("%s is back from its reboot, and not well: %s. Stopped here. Not touched: %s"
                                             % (h.name, ", ".join(bad), left))

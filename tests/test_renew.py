@@ -80,6 +80,10 @@ class World:
         self._there()
         return self.attached
 
+    def stored_isos(self):
+        self._there()
+        return list(self.store)
+
     def attach_iso(self, _sid, key):
         self._there()
         assert not self.power_on, "attached while it runs"
@@ -135,7 +139,7 @@ class World:
 
     def renewal(self):
         client = types.SimpleNamespace(upload_iso=self.upload_iso, delete_iso=self.delete_iso, attached_iso=self.attached_iso,
-                                       attach_iso=self.attach_iso, state=self.client_state, power=self.power)
+                                       stored_isos=self.stored_isos, attach_iso=self.attach_iso, state=self.client_state, power=self.power)
         said = []
         r = renew.Renewal(self.fleet, self.host, client, lambda: self.state, self.change, self.send, lambda: list(self.sick),
                           lambda: self.kept.append(self.role), self.ready, say=said.append, run=self.run,
@@ -198,8 +202,8 @@ class TestTheChange(Base):
 
     def test_an_image_on_which_it_is_not_well(self):
         w = self.w
-        w.sick = ["its VPN server is not up"]
         r = w.begin()
+        w.sick = ["its VPN server is not up"]
         self.assertEqual(r.through(), "back")
         self.assertEqual(r.why, "its VPN server is not up")
         self.assertEqual(w.done().count("role"), 2)     # (once on each: its role ran, it is only asked again whether it is well)
@@ -226,9 +230,10 @@ class TestTheChange(Base):
 
     def test_not_well_on_the_new_one_and_the_one_before_is_gone(self):
         w = self.w
+        r = w.begin()
         w.refused, w.sick = {"old.iso"}, ["its VPN server is not up"]
         with self.assertRaises(renew.Stuck) as e:
-            w.begin().through()
+            r.through()
         self.assertIn("does not work on its new OS image (its VPN server is not up), and the one before cannot be started", str(e.exception))
         self.assertEqual((w.power_on, w.runs, w.role), (True, NEW, True))
         n = len(w.done())
@@ -261,9 +266,10 @@ class TestTheChange(Base):
 
     def test_one_look_that_does_not_reach_it_restarts_nothing(self):
         w = self.w
+        r = w.begin()
         w.refused, w.sick = {"old.iso"}, ["its VPN server is not up"]
         with self.assertRaises(renew.Stuck):
-            w.begin().through()
+            r.through()
         n, w.now, w.up_at = len(w.done()), w.now + 7200, w.now + 7260
         for _ in range(5):
             with self.assertRaises(renew.Stuck):
@@ -323,6 +329,37 @@ class TestTheChange(Base):
         self.assertIn("could not be started there", " ".join(r.said))
         self.settled(w, OLD)                # (with its role)
         self.assertEqual(w.state, {})       # no mark: tried again at the next window
+
+    def test_an_image_that_is_attached_and_no_longer_stored_is_no_way_back(self):
+        """netcup, 23 Dec 2026: 404 for the image a master had run from for ten days. It went off and on for nothing."""
+        w = self.w
+        w.store = {}
+        w.sick = []
+        r = w.begin()
+        self.assertIn("not in the provider's storage any more", r.said[0])
+        self.assertIn("no way back", r.said[1])
+        self.assertEqual(r.rec()["old"], "")
+        w.sick = ["dns:down"]
+        self.assertRaisesRegex(renew.Stuck, "no earlier one at its provider", r.through)
+        self.assertEqual((w.power_on, w.runs, w.done().count("on")), (True, NEW, 1))
+        w = World(self.tmp)
+        w.store = {}
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_OWN": "1"}):
+            self.assertRaisesRegex(KiwiError, "not by itself", w.begin)
+        self.assertEqual((w.done(), w.state), ([], {}))
+
+    def test_what_was_not_well_before_is_no_fault_of_the_image(self):
+        w = self.w
+        w.sick = ["ring:7501"]
+        r = w.begin()
+        self.assertIn("not counted against it: ring:7501", " ".join(r.said))
+        self.assertEqual(r.through(), "done")
+        self.settled(w, NEW)
+        w = World(self.tmp)                 # (and one more thing is its fault)
+        w.sick = ["ring:7501"]
+        r = w.begin()
+        w.sick = ["ring:7501", "dns:down"]
+        self.assertEqual((r.through(), r.why), ("back", "dns:down"))
 
     def test_no_image_before_no_way_back(self):
         w = self.w
@@ -597,6 +634,7 @@ class TestUpdateNetwork(tk.Base):
             return self.w["gate-b" if "gate-b" in key else "gate"]
         return types.SimpleNamespace(
             upload_iso=lambda key, media, say=None: owner(key).upload_iso(key, media), delete_iso=lambda key: owner(key).delete_iso(key),
+            stored_isos=lambda: [k for w in self.w.values() for k in w.store],
             attached_iso=lambda sid: on(sid, "attached_iso", sid), attach_iso=lambda sid, key: on(sid, "attach_iso", sid, key),
             state=lambda sid: on(sid, "client_state", sid), power=lambda sid, up: on(sid, "power", sid, up), find=lambda ref: {"id": int(ref)})
 

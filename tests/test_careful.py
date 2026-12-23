@@ -1,6 +1,8 @@
 """kiwi-server apply --careful (lib/kiwiserver/careful.py): the order, and asking a machine's sites."""
 import os
+import shutil
 import sys
+import tempfile
 import types
 import unittest
 
@@ -156,6 +158,26 @@ class TestRestartInSteps(unittest.TestCase):
                                      sleep=lambda s: now.__setitem__(0, now[0] + s), clock=lambda: now[0])
         # its rings answer with their advertisements before the next machine goes
         self.assertIn('curl -sf -o /dev/null --max-time 5 "http://127.0.0.1:$p/adv"', careful.RINGS_SCRIPT)
+
+    @unittest.skipUnless(os.path.exists("/bin/bash"), "no bash here")
+    def test_a_masters_tang_server_is_asked_behind_its_gate(self):
+        """kiwi2, 23 Dec 2026: the gate of a master's Tang port lets in enrolled machines only, so asked at the master's own
+        address it never answered, and a master that was well was "not well: ring:7501" after each reboot."""
+        import subprocess
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+
+        def tool(name, text):
+            with open(os.path.join(d, name), "w") as f:
+                f.write("#!/bin/bash\n" + text)
+            os.chmod(os.path.join(d, name), 0o755)
+        # (the container answers on 7501 only; from outside only 7500 does: a node's, without a gate)
+        tool("podman", 'case "$1 $*" in ps*) echo km-vpn-server ;; exec*km-vpn-server*wget*:7501/adv) exit 0 ;; *) exit 1 ;; esac\n')
+        tool("curl", 'case "$*" in *:7500/adv) exit 0 ;; *) exit 28 ;; esac\n')
+        for ports, bad in (("7501", "bad"), ("7500 7501", "bad"), ("7502 7501", "bad ring:7502")):
+            out = subprocess.run(["/bin/bash"], input="PORTS='%s'\n%s" % (ports, careful.RINGS_SCRIPT), capture_output=True, text=True,
+                                 env={"PATH": d + ":" + os.environ.get("PATH", "/usr/bin:/bin")})
+            self.assertEqual(out.stdout.strip(), bad, out.stderr)
 
 
 class StandbyTest(unittest.TestCase):

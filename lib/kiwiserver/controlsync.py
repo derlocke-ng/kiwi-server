@@ -1236,7 +1236,9 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
         return []
     last = (base or {}).get(merge.WAYS, b"") if folder else None
     late, alone = merge.late(here, there), back or base is None        # (alone: nothing says what was removed)
-    if folder and late[1] and keep == "there":
+    # what was answered then is who can open the store (_from_folder), and no more: an older save that was put back names the files
+    unaware = bool(folder) and late[1] and blobs_digest(got) not in _folder_known(fleet_dir)
+    if unaware and keep == "there":
         base = merge.base_of_late(kept or {}, here, there)
     elif back and base is not None:
         base = merge.from_before(base, there)
@@ -1277,12 +1279,12 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
         out = [n for n in merge.left_out(merged, there) if n not in said]
         if out:
             sides.append("Removed there again: %s. " % ", ".join(out))
-        ours = [p for p in there if folder and late[1] and p.startswith("secrets/") and p not in merge.ITS_OWN and here.get(p, there[p]) != there[p]
+        ours = [p for p in there if unaware and p.startswith("secrets/") and p not in merge.ITS_OWN and here.get(p, there[p]) != there[p]
                 and merged.get(p) == here[p]]
         if ours:
             sides.append("Another content there, and this controller's stays: %d file%s in the secret store. " % (len(ours), "s" * (len(ours) != 1)))
         if sides or left:
-            why = ("%s was saved by a controller that did not know who was removed here" % other if back and late[1]
+            why = ("%s was saved by a controller that did not know who was removed here" % other if unaware
                    else "%s is from before this controller's last sync (restored from a backup, say)" % other if back
                    else "the last sync with %s was cut off" % other if cut
                    else "this controller has no record of a last sync with %s" % other)

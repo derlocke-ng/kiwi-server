@@ -399,7 +399,7 @@ class TestSomebodyLeft(Case):
                 self.ok(self.here("pull", "--force"))
                 self.assertIn("# from there %d" % known, util.read_text(self.f.path))
                 self.assertNotIn("old", dict(self.st.ways()))
-                self.assertEqual(self.own_conf()[0], "new")
+                self.assertEqual(self.own_conf()[0], "older" if known else "new")          # (a known one is a copy that was put back)
                 self.ok(self.laptop_does("pull"))
                 self.assertEqual(self.listed(), ["desktop", "laptop", "recovery"])
 

@@ -10756,9 +10756,14 @@ def _move_part(args, part, src_name, dst_name, held=None):
     # or when this copy belongs to one (the move goes there)
     on_control = os.environ.get(partmove.JOB_ENV) == "1"
     old_days = partmove.old_data_days(fleet) if on_control or to_control_node(fleet.dir) else None
-    p = partmove.plan(fleet, roles, ms, part, src_name, dst_name, applied=fleet_state(fleet).get("applied") or {},
-                      render=lambda f, h: Renderer(f, roles, out_dir, None, ms).script(h), gone=gone, old_days=old_days)
+    quiet, util.QUIET = util.QUIET, util.QUIET or bool(args.porcelain)      # (a line said on the way, a certificate made, is no JSON)
+    try:
+        p = partmove.plan(fleet, roles, ms, part, src_name, dst_name, applied=fleet_state(fleet).get("applied") or {},
+                          render=lambda f, h: Renderer(f, roles, out_dir, None, ms).script(h), gone=gone, old_days=old_days)
+    finally:
+        util.QUIET = quiet
     reports = os.environ.get("KIWI_AGENT_REPORTS") or ""
+    last = util.do('"Use last backup"', "--gone")       # the switch of the apps' Move app
     if gone and not p["stops"] and reports:
         # one SSH try that fails is no proof (a cut between here and there): its agent's last report says more
         try:
@@ -10767,17 +10772,24 @@ def _move_part(args, part, src_name, dst_name, held=None):
             ago = None
         if ago is not None and ago < GONE_QUIET:
             p["stops"].append("%s's machine agent reported to the control node %d minutes ago: it is not gone. A move "
-                              "without --gone stops %s there and makes one last backup" % (src_name, ago // 60, part))
+                              "without %s stops %s there and makes one last backup" % (src_name, ago // 60, last, part))
+    if gone and p["carry"] and not p["stops"]:
+        # (known before anything is applied: its backups were lost with it)
+        whole = config.Fleet(fleet.path, copy.deepcopy(fleet.raw))
+        left = recoverymod._resolved(whole, roles, ms).get(src_name)
+        servers = {recoverymod._server_host(whole, u) for u in recoverymod._servers(left)} if left is not None else set()
+        if servers == {src_name}:
+            p["stops"].append("%s's backups are only on %s itself: there is nothing to take %s from" % (src_name, src_name, part))
     if not p["stops"] and src_name in fleet.hosts:
         try:
             remote.run(remote.reach(fleet.hosts[src_name], None), "true")
             if gone:
-                p["stops"].append("%s answers: a move without --gone stops %s there and makes one last backup, "
-                                  "so nothing is lost" % (src_name, part))
+                p["stops"].append("%s answers: a move without %s stops %s there and makes one last backup, "
+                                  "so nothing is lost" % (src_name, last, part))
         except KiwiError as e:
             if not gone:
-                p["stops"].append("%s is unreachable (%s): if it is lost, --gone takes %s from its newest backup"
-                                  % (src_name, str(e).splitlines()[-1][:80], part))
+                p["stops"].append("%s is unreachable (%s): if it is lost, %s takes %s from its newest backup"
+                                  % (src_name, str(e).splitlines()[-1][:80], last, part))
     if args.porcelain:
         print(json.dumps({k: v for k, v in p.items() if k != "data"}, indent=1))
         if p["stops"]:

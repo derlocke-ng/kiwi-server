@@ -1370,7 +1370,7 @@ disk: it is mounted before the containers start and never erased.</p>
 {% endfor %}</tbody></table></div>{% elif not error %}<p class="muted">It said nothing about its disks.</p>{% endif %}
 {% endblock %}""",
 
-    "move.html": """{% extends "base.html" %}{% set bar = {"title": "Move " ~ ptitle(plan.part), "back": "/hosts/" ~ src ~ "?tab=services#move", "to": src} %}{% block main %}
+    "move.html": """{% extends "base.html" %}{% set bar = {"title": "Move " ~ ptitle(plan.part), "back": "/hosts/" ~ src ~ ("?tab=backups#move" if adw_look() else "?tab=services#move"), "to": src} %}{% block main %}
 <p class="muted">From {{ src }}{% if gone %} (lost: from its last backup){% endif %} to {{ dst }}{% if plan.name %}. It stays <b>{{ plan.name }}</b>{% endif %}.</p>
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 {% if plan.stops %}<div class="banner warn">Move blocked</div>

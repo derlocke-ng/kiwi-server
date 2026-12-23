@@ -1632,6 +1632,12 @@ STANDBY_DESC = "Replica every minute, manual switchover, no automatic failover."
 MOVE_DESC = "To another machine, with its data, passwords and address."
 
 
+def lost(m):
+    """Does this machine look lost: set up once, and the last look got no answer? Not one that waits for unlock, is switched
+    off or restarts, and not one nobody looked at yet."""
+    return bool(not m["new"] and m["answered"] and not m["ok"] and m["state"] == "down" and not m["locked"])
+
+
 def machine_backups(m, net):
     """A machine's Backups tab, the same on every side. Each group says what it does and for which machine (the owner, 19
     Dec 2026: he took Move app's two lists for backup targets, could not tell whose backups the page is about, and found
@@ -1646,19 +1652,25 @@ def machine_backups(m, net):
     if m["facts"].get("backup_store") or m.get("offsite") is not None:
         parts.append(group("Stored on %s" % name, stored_rows(m, net), desc="Backups it keeps, by machine",
                            info=STORED_INFO, link="modules/backup-server/module.yaml", key="stored"))
-    if m["ok"] and m["phase"] not in machtable.FRESH:
-        parts.append(group("Move app", [row("App and destination", "Preview first, then the move", buttons=[button("Move…", "move:" + name, "flat")])],
-                           desc=MOVE_DESC, key="move", where="app"))
+    if not m["new"] and m["phase"] not in machtable.FRESH:
+        # one that does not answer too: lost, its apps go to another machine from their last backup (the plan asks the
+        # machine itself, and refuses that while it answers)
+        gone = lost(m)
+        said = "%s is unreachable: from its last backup" % name if gone else MOVE_DESC
+        parts.append(group("Move app", [row("App and destination", "Preview first, then the move",
+                                            buttons=[button("Move…", ("move-gone:" if gone else "move:") + name, "flat")])],
+                           desc=said, key="move", where="app"))
         targets = (net.get("move_to") or {}).get(name)
         if targets:
             titles = net.get("titles") or {}
-            parts.append({"kind": "form", "title": "Move app", "desc": MOVE_DESC, "key": "move", "do": "move-plan:" + name, "where": "page",
+            parts.append({"kind": "form", "title": "Move app", "desc": said, "key": "move", "do": "move-plan:" + name, "where": "page",
                           "submit": button("Preview move", "move-plan"),
                           "fields": [{"name": "part", "label": "App", "kind": "choice",
                                       "options": [(x, titles.get(x) or x) for x in m["modules"]]},
                                      {"name": "to", "label": "Destination", "kind": "choice", "options": [(x, x) for x in targets]},
-                                     {"name": "gone", "label": "Use last backup", "kind": "check",
+                                     {"name": "gone", "label": "Use last backup", "kind": "check", "value": "1" if gone else "",
                                       "hint": "Only if %s is lost: later changes are gone" % name}]})
+    if m["ok"] and m["phase"] not in machtable.FRESH:
         rows = []
         for x in (net.get("standby") or {}).get(name) or []:
             age = x.get("age")
@@ -4141,6 +4153,8 @@ def find_index(net, settings=()):
             out.append(("action", "Logins of %s…" % h, "user names and passwords", "logins:" + h))
         if not m["new"]:
             out.append(("action", "Apply %s" % h, "asks first", "apply:" + h))
+            if lost(m) and m["phase"] not in machtable.FRESH:
+                out.append(("action", "Move app from %s…" % h, "from its last backup", "move-gone:" + h))
             if m["ok"]:
                 out.append(("action", "Move app from %s…" % h, "to another machine", "move:" + h))
                 out.append(("action", "Reboot %s" % h, "asks first", "machine:reboot:" + h))

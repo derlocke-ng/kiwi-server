@@ -28192,6 +28192,41 @@ class TestRecovery(Base):
         self.assertNotIn("vault", after["papaya"]["node"]["modules"])
         self.assertIn("Should papaya be reachable again, apply it", buf.getvalue())
 
+    def test_a_lost_machine_whose_backups_were_on_itself_gives_nothing(self):
+        """The plan says so before anything is applied, and one that was never set up is refused."""
+        raw = self.network().raw["hosts"]
+        papaya, quince = raw["papaya"], raw["quince"]
+        taker = dict(quince, node=dict(quince["node"], modules=["vpn-client", "reverse-proxy", "backup"],
+                                       backup={"servers": ["https://backup.lychee.kiwi"]}))
+
+        def away(tgt, script, data=None):
+            raise KiwiError("ssh: connect to host papaya port 22: No route to host")
+
+        def said(f, *more):
+            out = io.StringIO()
+            with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@%s" % h.name), mock.patch.object(remote, "run", away), \
+                    contextlib.redirect_stdout(out), contextlib.suppress(SystemExit):
+                args = cli.build_parser().parse_args(["move", f.path, "vault", "papaya", "quince", "--porcelain"] + list(more))
+                args.fn(args)
+            return json.loads(out.getvalue())       # (nothing beside it: a certificate made on the way was said there too)
+        self.assertEqual(said(self.network(quince=taker), "--gone")["stops"], [])
+        for servers, stops in ((["https://backup.papaya.kiwi"], True), (["https://backup.papaya.kiwi", "https://backup.lychee.kiwi"], False)):
+            own = dict(papaya, node=dict(papaya["node"], modules=papaya["node"]["modules"] + ["backup-server"],
+                                         **{"backup": {"servers": servers}, "backup-server": {"clients": ["papaya.kiwi"]}}))
+            f = self.network(quince=taker, papaya=own)
+            before = util.read_text(f.path)
+            self.assertEqual(said(f, "--gone")["stops"],
+                             ["papaya's backups are only on papaya itself: there is nothing to take vault from"] if stops else [])
+            self.assertEqual(util.read_text(f.path), before)
+        f = self.network(installed=False, quince=taker)
+        cli.record_applied(f, "quince")
+        self.assertEqual(said(f, "--gone")["stops"], ["papaya is not set up yet"])
+        # in the apps the switch has its name, and no command is typed
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "lychee"}):
+            f = self.network(quince=taker)
+            self.assertIn('if it is lost, "Use last backup" takes vault from its newest backup', said(f)["stops"][0])
+            self.assertNotIn("kiwi-server", " ".join(said(f, "--gone")["notes"]))
+
     def test_a_moved_part_keeps_what_the_store_keeps_for_it_by_hand(self):
         """A password set by hand and kept in the secret store (Vaultwarden's admin token) and the
         part's sign-in with the network's accounts are kept under the machine's name. They go with

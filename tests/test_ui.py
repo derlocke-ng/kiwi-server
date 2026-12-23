@@ -1167,6 +1167,40 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual([p.get("title") for p in ui.machine_backups(next(m for m in net["machines"] if m["name"] == "quince"), net)
                           if p["kind"] == "group"], ["Backups of quince", "Move app"])
 
+    def test_the_apps_of_a_machine_that_does_not_answer_move_from_its_last_backup(self):
+        """The Recovery plan leads to Move app of a lost machine, and the form was there only for one that answers."""
+        net = made_up_net()
+        up = next(m for m in net["machines"] if m["name"] == "papaya")
+        self.assertTrue(up["ok"])
+        silent = dict(up, ok=False, state="down")
+
+        def move(m, side="page"):
+            tabs = made_up_tabs(dict(net, machines=[m]), m["name"])
+            return next((p for p in ui.for_side(ui.machine_backups(m, tabs), side) if p.get("key") == "move"), None)
+
+        def last_backup(m):
+            return bool(next(f for f in move(m)["fields"] if f["name"] == "gone")["value"])
+        self.assertTrue(last_backup(silent))
+        self.assertEqual(move(silent)["desc"], "papaya is unreachable: from its last backup")
+        self.assertIn(' name="gone" value="1" checked', uihtml.draw([move(silent)], SheetCtx()))
+        self.assertEqual(move(silent, "app")["rows"][0]["buttons"][0]["do"], "move-gone:papaya")
+        self.assertEqual(move(up, "app")["rows"][0]["buttons"][0]["do"], "move:papaya")
+        self.assertFalse(last_backup(up))
+        # not lost: it waits for unlock, a person switched it off, or nobody looked at it yet. The form, without the last backup
+        for more in ({"state": "unlock", "locked": True}, {"state": "down", "locked": True}, {"state": "off"}, {"state": "restarting"},
+                     {"state": "unknown", "answered": False}):
+            self.assertFalse(last_backup(dict(silent, **more)), more)
+        # never set up: nothing of it can move, whatever its phase says
+        for more in ({"new": True, "state": "new"}, {"phase": "install"}, {"phase": "enroll", "new": True}):
+            self.assertIsNone(move(dict(silent, **more)), more)
+            self.assertIsNone(move(dict(silent, **more), "app"), more)
+        # a warm standby is a switchover's, which asks the machine: only while it answers
+        self.assertNotIn("Warm standby", [p.get("title") for p in ui.machine_backups(silent, made_up_tabs(net, "papaya"))])
+        finds = lambda m: [e[3] for e in ui.find_index(dict(net, machines=[m]), []) if e[0] == "action"]     # noqa: E731
+        self.assertIn("move-gone:papaya", finds(silent))
+        self.assertNotIn("move:papaya", finds(silent))
+        self.assertNotIn("move-gone:papaya", finds(up))
+
     def test_the_list_says_where_an_offsite_copy_goes_and_never_its_account(self):
         import types
         from kiwiserver import cli

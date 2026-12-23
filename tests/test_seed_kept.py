@@ -1,0 +1,312 @@
+"""What a new seed (`rotate seed`) must not lose: a disk, an app's database, a desktop's LUKS password or a machine that was
+away (docs/design/rotate-seed.md; the review of 22 Dec 2026). Machines, disks and containers are stand-ins."""
+import os
+import re
+import subprocess
+import threading
+import unittest
+from unittest import mock
+
+import yaml
+
+import test_kiwiserver as tk
+import test_new_seed as tn
+from kiwiserver import cli, clientagent, config, fleettext, roles as rolesmod, rotate, util
+from kiwiserver.util import KiwiError
+
+LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "roles", "common", "lib.sh")
+
+
+class Seeds(tk.TestRotate):
+    """TestRotate's network, its machines' settings resolved as `rotate` has them."""
+
+    def now(self):
+        g = config.Fleet.load(self.f.path)
+        for h in g.hosts.values():
+            self.assertEqual(h.validate(self.roles), [])
+            rolesmod.resolve_settings(self.roles[h.role], h, self.ms)
+        return g
+
+    def one(self, mods, **more):
+        tk.write(os.path.join(self.tmp, "secrets", "seed"), "S" * 32)
+        node = {"modules": ["vpn-client"] + mods, "vpn_ip": "10.8.0.25", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}
+        self.f = self.fleet({"defaults": self.base_defaults(), "hosts": {"fig": dict({"role": "node", "node": node}, **more)}})
+
+    def edit(self, change):
+        d = yaml.safe_load(util.read_text(self.f.path))
+        change(d["hosts"]["fig"])
+        util.write_text(self.f.path, yaml.safe_dump(d), 0o600)
+
+    run_cli = tk.TestManage.run_cli
+
+    def fetches(self):
+        """The control node makes this machine's pieces, which its agent takes."""
+        rc, out, err = self.run_cli("pieces", self.f.path, "fig", "--out", os.path.join(self.tmp, "pieces"))
+        self.assertEqual(rc, 0, out + err)
+
+    def turn(self, apply=lambda n: 0, **kw):
+        said = []
+        kw.setdefault("say", said.append)
+        return rotate.seed(self.now(), self.ms, apply, **kw), said
+
+    def password(self):
+        return self.now().hosts["fig"].module_settings["immich"]["db_password"]
+
+
+class TestSeedKept(Seeds):
+    def test_a_data_disk_that_is_out_of_the_fleet_file_keeps_its_key(self):
+        self.one([], mounts=["LABEL=data /srv/data xfs"])
+        key = lambda: self.now().derive_secret("fig.kiwi", "disk", "/srv/data")     # noqa: E731
+        old, was = key(), []
+        self.fetches()
+        self.edit(lambda h: was.append(h.pop("mounts")))                    # (the disk is away for repair)
+        for _ in range(2):
+            self.assertEqual(self.turn()[0], [])
+        self.edit(lambda h: h.update(mounts=was[0]))
+        self.assertEqual(key(), old)
+
+    def test_an_app_that_is_switched_off_comes_back_to_its_database(self):
+        self.one(["immich"])
+        old = self.password()
+        self.fetches()
+        self.edit(lambda h: h["node"]["modules"].remove("immich"))
+        self.assertEqual(self.turn()[0], [])
+        self.edit(lambda h: h["node"]["modules"].append("immich"))
+        self.assertEqual(self.password(), old)
+        # and once its database has a new password, the one from before is not brought back by a later seed
+        h = self.now().hosts["fig"]
+        rotate.in_place(self.now(), h, "core@fig", self.roles, self.ms, lambda _x: None, lambda *_a: None)
+        new = self.password()
+        self.assertNotEqual(new, old)
+        self.fetches()
+        self.edit(lambda h: h["node"]["modules"].remove("immich"))
+        self.turn()
+        self.edit(lambda h: h["node"]["modules"].append("immich"))
+        self.assertEqual(self.password(), new)
+
+    def test_every_seed_stays_in_the_store(self):
+        self.one([])
+        seeds = [util.read_bytes(os.path.join(self.tmp, "secrets", "seed"))]
+        for _ in range(2):
+            self.turn()
+            seeds.append(util.read_bytes(os.path.join(self.tmp, "secrets", "seed")))
+        kept = {k.rpartition("/")[2]: v for k, v in self.now().pins().items() if re.match(r"removed/\d{4}-\d\d-\d\d/seed/", k)}
+        from kiwimodules.machine import seed_id
+        self.assertEqual(kept, {seed_id(s): s.hex() for s in seeds[:2]})
+        self.assertEqual(set(self.now().seed_from().split()), set(kept))
+
+    def takes(self, has):
+        """An apply of a machine whose stack is of the seed `has`: the real lib.sh."""
+        env = os.path.join(self.tmp, "stack.env")
+        util.write_text(env, "STACK_SEED_ID=%s\n" % has)
+        g = self.now()
+        return subprocess.run(["bash", "-c", '. "$1"; KS_STACK_ENV=$2 KS_SEED_ID=$3 KS_SEED_FROM=$4 KS_STACK_DIR=/nonexistent/x KS_STACK_USER=root '
+                               'KS_STACK_RUNTIME=podman; ks_stack_preflight() { exit 0; }; ks_retire_docker() { :; }; ks_stack_unpack',
+                               "x", LIB, env, g.seed_id(), g.seed_from()], capture_output=True, text=True).returncode
+
+    def test_a_machine_that_was_skipped_comes_back_during_the_next_rotation(self):
+        self.one(["immich"])
+        first, db = self.now().seed_id(), [self.password()]
+        self.turn(waive=["fig"])
+
+        def before(_n):
+            g = self.now()
+            rotate.in_place(g, g.hosts["fig"], "core@fig", self.roles, self.ms, lambda _x: None,
+                            lambda _t, _s, data: db.__setitem__(0, data.decode().split()[0]))
+        self.assertEqual(self.turn(lambda _n: self.takes(first), before=before)[0], [])
+        self.assertEqual(self.password(), db[0])
+
+    def test_nothing_is_changed_on_a_machine_that_would_refuse_the_apply(self):
+        self.one(["immich"])
+        tk.write(os.path.join(self.tmp, "secrets", "known_hosts"), "")
+        ran, applied, has = [], [], ["0123456789ab"]
+
+        def run(_t, script, data=None, **_kw):
+            if "STACK_SEED_ID" in script:
+                return (has[0] + "\n").encode()
+            ran.append(script)
+            return b""
+        real = cli.main
+
+        def main(argv):
+            if argv[0] == "apply":
+                applied.append(argv[2])
+                return 0
+            return real(argv)
+        first = self.now().seed_id()
+        with mock.patch.object(rotate.remote, "run", run), mock.patch.object(rotate.remote, "reach", lambda h, *a: "core@fig"), \
+                mock.patch.object(cli, "main", main), mock.patch.object(cli, "share", lambda *_a: False):
+            rc, out, err = self.run_cli("rotate", self.f.path, "seed")
+            self.assertEqual((rc, ran, applied), (1, [], []), out + err)
+            self.assertIn("of a seed this network does not know (0123456789ab)", out + err)
+            has[0] = first
+            rc, out, err = self.run_cli("rotate", self.f.path, "seed")
+        self.assertEqual((rc, len(ran), applied), (0, 1, ["fig"]), out + err)
+
+    def test_a_password_changed_halfway_is_tried_again(self):
+        self.f = self.seed_fleet()
+        broken, ran = [True], []
+
+        def run(tgt, script, _d):
+            if tgt != "sh3":
+                return
+            ran.append(script.split(" sh -c ")[0].split()[-1])
+            if ran[-1].endswith("-database") and broken[0]:
+                raise KiwiError("exit 255: connection closed")
+
+        def before(n):
+            g = self.now()
+            rotate.in_place(g, g.hosts[n], n, self.roles, self.ms, lambda _x: None, run)
+        left, said = self.turn(before=before)
+        self.assertEqual(left, ["sh3"])
+        self.assertIn("sh3: waits: cloud.database_password", said)
+        self.assertEqual(rotate.seed_pending(self.now()), ["sh3"])
+        broken[0] = False
+        self.assertEqual(self.turn(before=before)[0], [])
+        self.assertEqual(len([x for x in ran if x.endswith("-database")]), 3)        # (twice while it does not work)
+        self.assertNotIn("sh3.kiwi/cloud/database_password", self.now().pins())
+
+    def test_two_at_the_same_time_make_one_new_seed(self):
+        self.one([], mounts=["LABEL=data /srv/data xfs"])
+        save, others, seen = rotate._save, [], []
+
+        def saved(fleet, state):
+            if not others:
+                t = threading.Thread(target=lambda: seen.append(rotate.seed_begin(self.now(), self.ms) and self.now().seed_id()))
+                others.append(t)
+                t.start()
+                t.join(1)               # (it waits for this one)
+            return save(fleet, state)
+        with mock.patch.object(rotate, "_save", saved):
+            rotate.seed_begin(self.now(), self.ms)
+            others[0].join(30)
+        self.assertEqual(seen, [self.now().seed_id()])
+
+    def test_a_second_press_begins_no_second_rotation(self):
+        """Its job waits behind the first one, which ends the rotation."""
+        self.one([])
+        for begun in (False, True):
+            if begun:
+                rotate.seed_begin(self.now(), self.ms)
+            asked = rotate.seed_asked(self.now())
+            self.assertEqual(self.turn(asked=asked)[0], [])
+            was = self.now().seed_id()
+            left, said = self.turn(asked=asked)
+            self.assertEqual((left, self.now().seed_id()), ([], was))
+            self.assertIn("no second new seed", said[0])
+        self.assertEqual(self.turn(asked=rotate.seed_asked(self.now()))[0], [])       # asked for anew
+        self.assertNotEqual(self.now().seed_id(), was)
+
+    def test_a_machine_that_leaves_keeps_its_keys_set_aside(self):
+        self.one(["immich"], mounts=["LABEL=data /srv/data xfs"])
+        d = yaml.safe_load(util.read_text(self.f.path))
+        d["hosts"]["plum"] = {"role": "bare"}
+        util.write_text(self.f.path, yaml.safe_dump(d), 0o600)
+        disk, db = self.now().derive_secret("fig.kiwi", "disk", "/srv/data"), self.password()
+        rc, out, err = self.run_cli("remove", self.f.path, "fig", "--yes")
+        self.assertEqual(rc, 0, out + err)
+        pins = config.Fleet.load(self.f.path).pins()
+        aside = {k.split("/", 2)[2]: v for k, v in pins.items() if k.startswith("removed/")}
+        self.assertEqual((aside["fig.kiwi/disk//srv/data"], aside["fig.kiwi/immich/db_password"]), (disk, db))
+        self.assertEqual([k for k in pins if k.startswith(("fig.kiwi/", ".given/"))], [])
+
+    def test_set_aside_twice_on_one_day(self):
+        pins = {}
+        for v in ("a", "a", "b", "c"):
+            config.pin_aside(pins, "fig/disk//srv", v)
+        self.assertEqual(sorted(pins.values()), ["a", "b", "c"])
+
+
+class TestDesktopKept(tn.TestDesktop):
+    def refused(self, meanwhile):
+        """A person's *Save* that is refused; `meanwhile` happens while it is checked."""
+        calls = []
+
+        def problems():
+            calls.append(1)
+            if len(calls) == 1:
+                meanwhile()
+                return ["hosts: a mistake"]
+            return []
+        with mock.patch.object(self.c, "_problems", problems), self.assertRaises(KiwiError):
+            self.c.save_settings(None, {("timezone",): "Europe/Paris"})
+
+    def opens(self):
+        self.assertIn(self.c.desk_password(tn.NAME), self.desk.keys())
+
+    def test_a_refused_save_leaves_an_enrolment(self):
+        self.minute()
+
+        def enrols():
+            self.desk.installed(self.script())
+            self.minute()
+        self.refused(enrols)
+        self.assertEqual(self.public_kept(), self.desk.public())
+        self.minute()
+        self.assertEqual(self.desk.answer()[:3], "200")
+
+    def test_a_refused_save_leaves_a_rotation(self):
+        self.minute()
+        self.minute()
+        self.refused(self.rotate)
+        self.opens()
+        for _ in range(3):
+            self.minute()
+        self.assertEqual(self.desk.answer()[:3], "200")
+        self.opens()
+
+    def test_a_refused_save_puts_its_own_pins_back(self):
+        fleet = self.fleet_now()
+        fleet.change_pins(lambda p: p.update({"notify/mail/password": "one", "x": "1"}))
+        calls = []
+
+        def run(argv, **kw):
+            calls.append(argv)
+            fleet.change_pins(lambda p: p.update({"notify/mail/password": "two", "x": "2"}))
+            return subprocess.CompletedProcess(argv, 1, "", "error: no room")
+        with mock.patch.object(self.c, "_problems", lambda: []), mock.patch("kiwiserver.control.subprocess.run", run), self.assertRaises(KiwiError):
+            self.c.save_settings(None, {("notify", "mail", "password"): "two"})
+        self.assertEqual(len(calls), 1)
+        self.assertEqual({k: self.fleet_now().pins()[k] for k in ("notify/mail/password", "x")}, {"notify/mail/password": "one", "x": "2"})
+
+    def test_remove_sets_aside_the_password_the_disk_has(self):
+        for _ in range(3):
+            self.minute()
+        for rotated in (False, True):
+            if rotated:
+                self.rotate()
+                self.minute()
+                self.minute()
+            path = self.fleet_now().resolve_path("secrets/pins.json")
+            was = util.read_text(path) if os.path.isfile(path) else "{}"
+            self.fleet_now().name_is_free("desktop", tn.NAME)
+            aside = [v for k, v in self.fleet_now().pins().items() if k.startswith("removed/") and "/client-disk/" in k]
+            self.assertTrue(set(aside) & set(self.desk.keys()), rotated)
+            util.write_text(path, was, 0o600)
+
+    def test_a_password_said_to_be_the_persons_meanwhile(self):
+        """Its form says user-set during the rotation, and its disk has the network's password all the same."""
+        self.minute()
+        self.minute()
+        path = os.path.realpath(self.c.fleet_path)
+        was = util.read_text(path)
+        util.write_text(path, fleettext.put(was, ["clients"], {tn.NAME: {"install": {"disk_key": "own"}}}), 0o600)
+        self.rotate()
+        self.assertEqual(rotate.seed_desktops({k: v for k, v in self.fleet_now().pins().items() if not k.startswith(".old-key/")},
+                                              clientagent.names(self.fleet_now())), [])         # (nobody waits for it)
+        util.write_text(path, was, 0o600)
+        self.opens()
+        for _ in range(3):
+            self.minute()
+        self.opens()
+
+
+for c in (Seeds, TestSeedKept, TestDesktopKept):          # (the tests of the classes they stand on run in their own files)
+    for n in dir(c):
+        if n.startswith("test_") and n not in vars(c):
+            setattr(c, n, None)
+del c, n
+
+
+if __name__ == "__main__":
+    unittest.main()

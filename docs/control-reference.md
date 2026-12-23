@@ -22,7 +22,7 @@ Tang server …); a service is one web address of an app. The control page has t
 | **Services** | every service in one table: its state and its availability over the last 90 days, its response time, its *Exposure* (VPN, Internet, Tor: the badge copies the address), and under its name **Settings** (what kiwi-server sets for it) and **Admin page** (the app's own admin page, for what is inside it) |
 | **A machine** | what it is, how busy and how full it is, what runs on it; Check now, Preview, Apply, each with what it does |
 | **Devices** | the devices on the VPN (phones, tablets, laptops and routers with a WireGuard config only), with *Change* (*VPN traffic*: *Full tunnel*, or *Split tunnel* for only the network, see [Joining the VPN](network-reference.md#joining-the-vpn)) and *Remove*; the desktops that report; *Add smartphone or PC* ([below](#add-smartphone-or-pc)). A phone with Kiwi gets its VPN through Kiwi: Kiwi makes the phone's WireGuard key and fetches its config from the control node. A device without Kiwi gets a QR code for the WireGuard app and the config to download |
-| **Accounts** | with the accounts app: sign-up requests to accept or deny, invite codes, the accounts and their reset links, which services use them for single sign-on; XMPP's sign-up page too; [erase a person everywhere](#erase-a-person-everywhere) |
+| **Accounts** | with the accounts app: sign-up requests to accept or deny, invite codes, the accounts and their reset links, which services use them for single sign-on; XMPP's sign-up page too; [offboard a person](#offboard-a-person); [erase a person everywhere](#erase-a-person-everywhere) |
 | **Access rules** | each VPN group, LAN group and linked network with its current access, opening to a switch per machine and service; the onion services; a new group; one *Save* for all of it |
 | **Linked networks** | how to link one (this network's link file, theirs pasted or opened from its file; *Link network* then says what happened, with the master's *Apply* when it waits for one), then each linked network (another Kiwi network linked to this one): its access here, its Allowed IPs, exit both ways and its CA certificate; one *Save*, which then names the machines that take the change with their next apply, each with its *Apply* (the master, and the machines something is shared of, when they wait for one). A linked network whose link file brought no CA says so beside *CA certificate*, with *Their link file…*: taking their link file again brings it. Linking another network of yours from its fleet file is Kiwi Server's: that file holds the other network's secrets, which have no place on this control node |
 | **Backups** | when each machine was last backed up and to which repository; *Restore* an app of a machine from a backup; *Download network backup*, or *Back up the network now* to the machines. The backup servers: whose backups each keeps, *Prune now*, and its *Offsite copy* (*Set up…*). A machine's *Backups* tab has its own backups, what a backup server stores for the others, *Move app* and *Warm standby* |
@@ -618,6 +618,19 @@ home, which the fleet file knows.
 it reads nothing newer. What it read before, it knows: see the next section. Neither removes
 the controller asking, the control node's own key or the recovery key.
 
+**Whose a controller is.** With the accounts app, each controller has a person: ⋮,
+**Person…**, or **Set person…** in its row until it is set. Choose an account, *Shared*
+(a computer several people use: it names the account that is logged in there) or *Nobody*.
+Nobody sets whose their own controller is: another admin does it, from another controller
+or from the control page.
+The audit log, jobs and planned restarts then name the person, and the controller is
+behind the ⓘ. Entries from before keep the controller's name. On the command line:
+`kiwi-server control controllers <fleet> --person NAME=ACCOUNT` (or `shared`, `nobody`).
+
+**SSH logins.** The audit log also records who logged in to a machine by SSH and which
+programs they ran there with `sudo` (*Logged in by SSH*, *Ran with sudo*), named the same
+way: see [SSH logins in the audit log](security-reference.md#ssh-logins-in-the-audit-log).
+
 **What a controller asks the control node.** A controller logs in with its controller
 key (`POST /api/controller/hello`: the control node sends a challenge only that key
 opens, and the answer is a token) and then sends `Authorization: Bearer <token>`:
@@ -657,11 +670,10 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/store` | the secret store's keys as *Controller keys* shows them: `keys` (classic or combined), `old` (the files from before a rekey that this machine still keeps), and what *Rekey to hybrid* would do: `can`, `why` (when it cannot), `join_again` (the controllers that join again after it; the controller asking is not among them, it keeps its access with its new key through `POST /api/store/move`) |
 | `POST /api/store/lock` | *Close store*, as the *Activity* page's button: `{closed: true}`, after the running job, written in the audit log under the controller asking. No automatic check or job runs until the next login. `POST /api/store/close` is the same |
 | `POST /api/control/password` | `{old, new, again}` changes the control page's password as *Change password* on Controllers, with its checks and words: `again`, when given, must be `new`, the new one has 12 characters at least, `old` must be right (400 with the reason), 409 while the secret store is closed. `{changed: true}`; the audit log names the controller, and neither password goes into a log or an answer |
-| `GET /api/sshca` | the network's SSH CA as Controllers shows it: `{made, fingerprint}` |
-| `POST /api/sshca` | *Create…* under *SSH CA*: gives `{made, fingerprint}`; each machine takes it at its next apply. 409: there is one already, or the secret store is closed |
-| `POST /api/sshca/sign` | *Sign SSH key*: `{public_key, days}` (one line of a `.pub` file; `days` from 1 to 365, 30 when left out) gives `{certificate, days}`, the certificate that lets that SSH key in on every machine as the network's admin user, to be saved beside the key with `-cert.pub` at the end of its name. 400: not a public SSH key, or `days` out of range; 409: no SSH CA yet |
+| `GET /api/sshca` | the network's SSH CA as Controllers shows it: `{made, fingerprint}`; `made` is false while the secret store is closed |
+| `POST /api/sshca/sign` | *Sign SSH key*: `{public_key, days}` (one line of a `.pub` file; `days` from 1 to 365, 30 when left out) gives `{certificate, days}`, the certificate that lets that SSH key in on every machine as the network's admin user, to be saved beside the key with `-cert.pub` at the end of its name. 400: not a public SSH key, or `days` out of range; 409: the secret store is closed |
 | `GET /api/hosts/{name}/firmware` | the firmware updates fwupd offers on the machine, as its page shows them: `firmware` is null when none is offered, else `list`, `count`, `only`, `restart`, `needs_restart`, `window`, `now`, `ask` and `ask_now` (the page's two questions). To install: `POST /api/jobs` with `action` `firmware` or `firmware-now`, `hosts: [name]` and `at` set to `only` |
-| `GET /api/activity` | the newest jobs and who did what (the audit log). A job has `id`, `action`, `hosts`, `user`, `state`, `started`, `ended`, `rc` and `module`: what the job is about where its action needs one (a reinstall over the network: `cancel` when it cancels one), else `null`. `GET /api/jobs` and `GET /api/jobs/{job}` give the same fields |
+| `GET /api/activity` | the newest jobs and who did what (the audit log; SSH logins of one person from one address at one machine in one hour are one entry with `count` and `parts`). A job has `id`, `action`, `hosts`, `user`, `state`, `started`, `ended`, `rc` and `module`: what the job is about where its action needs one (a reinstall over the network: `cancel` when it cancels one), else `null`. `GET /api/jobs` and `GET /api/jobs/{job}` give the same fields |
 | `GET /api/timeline?show=KEY` | the *Activity* page (the audit log) as it shows it: `show` (the filter used), `filters` (`[key, label]` pairs: all, changes, backups, problems; another key shows all), and `days`, newest first, each with `day` (Today, Yesterday, then the weekday and the date) and `items`, at most 150 a day. An item has `what`, `detail`, `job` (the job's id, or empty), `state` (ok, failed, running, waiting, or empty), `badge` (the page's word for how it ended, empty when it went well), `clock` (HH:MM on the control node), `who`, `hosts` and `time` |
 | `GET /api/machines/{name}/history?show=KEY` | a machine's *History* tab: the same as `/api/timeline`, for that machine, with what the machine remembers itself of the last 30 days, and `own_answered`: `false` when the machine did not answer and that part is missing (the page says so). It asks the machine, so it takes a moment; 409 while the secret store is closed. `/api/hosts/{name}/history` is the same |
 | `GET /api/v1/events` | changes as they happen (server-sent events): `change` with `{"mark": …}` at once and whenever the last status check, a job, the audit log, the network data or a waiting apply changed; then ask for what you show. A comment every 20 seconds keeps the stream open through proxies; `gone` when the login ended |
@@ -888,6 +900,77 @@ A controller reads the control node's with every sync and sends what it did itse
 from this controller, `power off`) with the next one. So Kiwi Server shows a machine as
 *Not applied yet* only when it really is behind, whoever applied it last. Only one
 sync of a fleet folder runs at a time; a second one waits for it.
+
+## Offboard a person
+
+For somebody who managed the network and leaves. In Accounts, at the person: ⋮,
+**Offboard…** (Kiwi Server has the same page). It lists what ends, what is rotated and
+what is left to do by hand; nothing happens before **Offboard…** at its end.
+
+1. **Access** ends at once: the account's logins at the control page end and it cannot log
+   in there again, and the control node refuses its controllers from that moment, also
+   while a job runs and also at a shared controller where the person is still logged in.
+   The controller invites the person made are void, and the VPN devices of their
+   controllers are taken off the masters' VPN servers. Then the account is disabled and no
+   longer an admin, and the controllers and their VPN devices are removed from the
+   network's data. That removal waits for the job that runs; until then the row says
+   *waiting*. A controller counts as theirs when it was set under Controllers, *Person…*.
+   The page lists the controllers without a person, and the ones the audit log names the
+   person at that are somebody else's now, so that you can set whose they are first. It
+   also says when the person is the last admin while the network password is for
+   emergencies only: then no login at the control page is left. The person's files stay:
+   see [Erase a person everywhere](#erase-a-person-everywhere).
+2. **Rotate** renews what they could know, as jobs of the control node, one after the
+   other. A restart of the control node does not stop them. What is switched on beforehand:
+   - They had a controller, worked at a shared one, or downloaded a network backup:
+     everything. That is the SSH keys, the service secrets, the Tang keys, the LUKS
+     passwords, the CA certificate and the masters' WireGuard keys.
+   - They had only a login at the control page: what the audit log says was shown to them,
+     such as the LUKS password of one machine.
+
+   A rotation counts when it is finished and the control node had not seen it in any
+   form when the offboarding began. One that was under way then is finished first, and
+   then done again: its keys were made while the person could still read them. What the
+   network's data says about earlier rotations is not believed, because the person could
+   write it. The same holds for a machine's new LUKS password that was waiting from an
+   earlier run. The CA certificate and a master's
+   WireGuard key take a day or longer, because every machine has to take the new one
+   first. Their rows say *under way* until then, with **Rotate keys** for who they wait
+   for.
+
+   A desktop's disk takes its new LUKS password when its agent reports the next time, so
+   *LUKS passwords* is *under way* until every desktop reported that its disk has the new
+   one. Until then the old one still opens that disk. A desktop that does not report for
+   7 days makes the step fail, with its name; **Retry** waits for it again.
+
+   A desktop's LUKS password is made from the network's seed. For somebody who held the
+   network's data, *Service secrets* (a new seed) therefore goes with *LUKS passwords*
+   whenever a desktop is among them: it is switched on with them, cannot be switched off
+   while they are on, and is rotated first. The command line and the API do the same and
+   say so in their answer.
+
+   Some service secrets live in an app's database and are changed there. Where that did not work,
+   because the app did not run, *Service secrets* fails and names the machine and the app. **Retry**
+   changes only these, without another new seed (`kiwi-server rotate <fleet> seed --again`).
+3. **By hand** lists what the control node cannot change: SSH keys added to the settings,
+   the network password, the apps' own admin logins, VPN devices the person added (with
+   **Remove…**), desktops they added, install media and a rescue password they fetched, a login that was shown
+   to them, the hosting provider's API token, and shared controllers, which keep their
+   data. **Done** ticks one off.
+
+While it is under way, Accounts has a row for it with how much is done. A rotation that
+failed, or whose job you stopped, has **Retry** and **Job**. The audit log records the
+beginning, each step and the end, and names the person who began it for every step.
+Nobody offboards themselves, and nobody changes a line of their own offboarding.
+
+`kiwi-server control offboard <fleet> NAME` lists the same; `--yes` starts it, with
+`--only ssh,luks` for some of the rotations.
+
+An app may keep somebody logged in until its own session ends. Remove their sessions in
+the app if it has to be at once.
+
+Changing the network password (Controllers, *Change password*) ends every login that
+was made with the old one. Whoever changed it gets a new login with the answer.
 
 ## A spare control node
 

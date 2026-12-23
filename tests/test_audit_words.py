@@ -36,6 +36,7 @@ FILLED = ((r"accounts: (XMPP )?xx$", [r"accounts: \1" + w for w in (
     "invite", "revoke", "accept", "deny", "create", "link", "delete", "jabber", "desktop", "connect", "member", "update", "disable", "enable", "group")]),
           (r"module source xx$", ["module source added", "module source updated", "module source removed"]),
           (r"(xx's (?:Kiwi Agent|machine agent): xx) xx$", [r"\1 done", r"\1 failed", r"\1 not taken: no answer"]),
+          (r"offboarding: xx xx$", ["offboarding: %s Tang keys: papaya" % w for w in ("retry", "skip", "done")]),
           (r"xx goes down: xx( \(xx\))?$", [r"xx goes down: it restarts\1", r"xx goes down: it switches off\1", r"xx goes down: it stops\1"]),
           (r"xx: xx$", ["lime: person not set", "lime: shared, by the account logged in", "lime: nobody's", "lime: anna's"]))
 
@@ -43,7 +44,7 @@ FILLED = ((r"accounts: (XMPP )?xx$", [r"accounts: \1" + w for w in (
 def sentences():
     """[(file:line, sentence)] of every audit(user, "…") in the code whose sentence stands there."""
     out = []
-    for name in ("control.py", "web.py"):
+    for name in sorted(n for n in os.listdir(LIB) if n.endswith(".py")):
         with open(os.path.join(LIB, name)) as fh:
             tree = ast.parse(fh.read())
         for n in ast.walk(tree):

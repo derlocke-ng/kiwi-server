@@ -11,7 +11,7 @@ who uses an onion address. This page lists each of them with what happens to it.
 | What | Where it lives | At a new seed |
 |---|---|---|
 | Service secrets with `rotate: restart` | in the machine's files | new with the machine's apply |
-| Service secrets with a command (`rotate: {in, run}`) | in the app's database too | changed there first, then in the files. The command ends well only when the new value works in the app. One that does not work runs a second time, then keeps its value |
+| Service secrets with a command (`rotate: {in, run}`) | in the app's database too | changed there first, then in the files. The command ends well only when the new value works in the app. One that does not work runs a second time, then keeps its value until [`--again`](#the-ones-that-kept-their-value). One that has several steps, of which only the first ones worked, keeps the machine waiting: the next call tries it again |
 | The generated password of an app's admin, with such a command | in the app | changed there while the admin still has it. With a password a person gave the admin, or an admin with another name or address, nothing changes, and the rotation says so |
 | Service secrets without either | in the app | keep their value; `kiwi-server rotate NETWORK` lists them |
 | Keys that encrypt an app's data or the backups | in the app's settings | keep their value: a new one could not read what is there |
@@ -34,8 +34,24 @@ the machines' LUKS passwords and the unlock kit, the WireGuard configs of phones
 devices, API tokens, the SSH keys, the CA.
 
 What keeps its value is written to `secrets/pins.json` in the secret store before the seed
-changes. So is what desktops and machines still have from before. An enrolment code that a desktop
+changes. So is what desktops and machines still have from before. The old seed itself stays there too, under
+`removed/` with the date, and is never deleted: what nobody thought of still opens with it. An enrolment code that a desktop
 has used but not finished with starts anew: make another one.
+
+## What is not in the fleet file on that day
+
+An app can be switched off, a data disk's `mounts` entry can be out while the disk is away, a
+desktop's form can say that its person keeps the LUKS password while the disk still has the
+network's. Their database and their disks still have the old values.
+
+Each time a machine is given its files (an apply, its pieces, install media), kiwi-server notes in
+`secrets/pins.json`, under `.given/`, what the machine keeps when its files change. A new seed pins
+all of it, in the fleet file or not. So the app comes back to its database and the disk to its key.
+*Remove…* of a machine or desktop sets its passwords aside under `removed/` with the date.
+
+A machine that was off or skipped has an older seed. It takes an apply from any seed that the
+network had before (`KS_SEED_FROM`). A machine whose seed the network does not know refuses the
+apply; kiwi-server asks for the seed first and changes nothing in its databases then.
 
 ## The order of steps, and a power cut between them
 
@@ -47,7 +63,7 @@ has used but not finished with starts anew: make another one.
 | 4. Every desktop's next LUKS password, all in one step with the new seed's id | the next call goes on with step 5 |
 | 5. The secret store is written to the disk, then the other controllers get it | the machines are applied by the next call |
 | 6. Per machine: passwords changed where they live, the store written, the apply, the store written | the next call goes on with the machines that are left. Cut between a changed password and the store: the app has the new password and its files the old one, so a database refuses its app, and the page shows the admin's old password, until the next call sets the same value again and applies |
-| 7. After the last machine the old seed is deleted | done |
+| 7. After the last machine `seed.old` is deleted | done |
 
 Steps 1 to 4 happen in the open store, in memory. A power cut before step 5 brings back the store
 as it was before the rotation. No desktop has anything of the new seed then: the control node writes
@@ -55,6 +71,20 @@ the store to the disk before it gives out a profile.
 
 "The next call" is *Rotate* again, on the page, in Kiwi Server or on the command line. *Rotate
 keys* names the machines that wait until then.
+
+Two calls at the same time make one new seed: the second one goes on with the first one's. A call
+says which seed it is to replace (`--asked`, set by the page when the button is pressed). One that
+waited behind another finds that seed replaced and ends, so *Rotate* pressed twice rotates once.
+
+## The ones that kept their value
+
+A database password is changed in the database, so its app has to run. Where it did not, the
+password keeps its value and the rotation ends without it. `kiwi-server rotate NETWORK seed --again`
+changes only these, without another new seed: per machine, the machine is noted (`seed_again` in
+`secrets/rotation.json`), the passwords are changed where they live, the machine is applied, and the
+note goes. After a power cut between the change and the apply, or an apply that failed, the next
+`--again` applies that machine. Offboarding does not count the service secrets as done before no
+machine is left ([controllers.md](controllers.md)); its **Retry** is this command.
 
 ## A desktop
 

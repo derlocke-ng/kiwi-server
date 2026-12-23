@@ -456,6 +456,11 @@ class TestNames(unittest.TestCase):
         self.assertEqual(self.raised(controlmod.Control.phone_code, node, "https://control.papaya.home", "annas-phone"),
                          "computer-exists")
 
+    def test_no_such_account(self):
+        from kiwiserver import offboard
+        control = mock.Mock(accounts_read=lambda *_a: [{"name": ["anna"], "memberof": []}])
+        self.assertEqual(self.raised(offboard.Offboarding(control)._person, "carla"), "no-such-account")
+
     def test_no_such_device(self):
         node = types.SimpleNamespace(locked=lambda: False, devices=lambda: [])
         self.assertEqual(self.raised(controlmod.Control.set_device_split, node, "annas-phone", True), "no-such-device")

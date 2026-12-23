@@ -307,7 +307,8 @@ class TestApiForms(WebBase):
         everything = self.caught()
         self.log_in()
         self.enterContext(mock.patch.object(self.c, "kiwi", [sys.executable, "-m", "kiwiserver"]))
-        self.enterContext(mock.patch.dict(os.environ, KIWI_UI="shared"))
+        lib = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")
+        self.enterContext(mock.patch.dict(os.environ, KIWI_UI="shared", PYTHONPATH=lib))     # (this tree's, not one that is installed)
         said = lambda: next(c for c in self.c.recovery()["checks"] if c["id"] == "recovery-key")    # noqa: E731
         self.assertEqual((said()["ok"], said()["line"], [d["do"] for d in said()["do"]]), (None, "Never tried", ["recovery-try"]))
         self.assertIn("/recovery/try", self.ask("/recovery")[1])

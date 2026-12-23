@@ -23,7 +23,7 @@ BOTH = {
     "accounts": ["accounts", F, "erase", "anna"], "switchover": ["switchover", F, "vault"],
     "move": ["move", F, "vault", "papaya", "fig"], "netboot": ["netboot", F, "papaya"],
     "power": ["power", F, "papaya", "off"], "firmware": ["firmware", F, "papaya"], "prune": ["prune", F],
-    "control": ["control", "offboard", F, "carla"],
+    "control": ["control", "offboard", F, "carla"], "masters": ["masters", F, "gate-b", "--in-use"],
 }
 
 

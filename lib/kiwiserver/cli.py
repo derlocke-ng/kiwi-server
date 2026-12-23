@@ -13220,7 +13220,8 @@ def build_parser():
     s.add_argument("--in-use", action="store_true",
                    help="the standby master becomes a second master in use: its own VPN server keys, a range for phones")
     s.add_argument("--vpn-subnet", metavar="SUBNET", help="with --in-use: its range for phones (default: the next free /16)")
-    s.add_argument("--dry-run", action="store_true", help="with --in-use: what it changes and what comes after; nothing is changed")
+    s.add_argument("--dry-run", action="store_true", help="with --in-use: what it changes and what comes after; nothing is changed, also with --yes")
+    s.add_argument("--yes", action="store_true", help="with --in-use: do not ask")
     s.add_argument("--places", action="store_true",
                    help="every machine, desktop and device gets a place on this master in use, with the key it has")
     for name in ("move", "renumber"):

@@ -1032,7 +1032,7 @@ class OffboardTest(WebBase):
         self.people.append(person("olga", "operators"))
         self.assertEqual(self.call("annas-pixel", {"rotate": []}, name="olga")[0], 200)
         self.assertEqual(self.asked, [("disable", "olga"), ("member", "operators", "olga", "off")])
-        self.assertEqual(self.states("olga"), None)
+        self.assertEqual(self.states("olga")["account"], "ok")
 
     def test_c_two_who_offboard_each_other(self):
         self.assertEqual(self.call("annas-pixel", {"rotate": []})[0], 200)

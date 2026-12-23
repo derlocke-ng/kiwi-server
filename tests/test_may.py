@@ -733,8 +733,10 @@ class WhoHasWhichRoleTest(WebBase):
         token = self.c._controller_token("lime")
         req = urllib.request.Request(self.url + "/controllers/person", data=urllib.parse.urlencode({"name": "pixel", "person": "olga"}).encode(),
                                      headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=20) as r:
-            self.assertIn("do this on the control page", r.read().decode())
+        with self.assertRaises(urllib.error.HTTPError) as refused, urllib.request.urlopen(req, timeout=20):
+            pass
+        with refused.exception as r:
+            self.assertEqual((r.code, "do this on the control page" in r.read().decode()), (400, True))
         self.assertEqual(self.c.controller_persons(), {})
         self.c.set_person("pixel", "olga", "admin")                             # the page's login may
         self.assertEqual(self.c.controller_persons(), {"pixel": "olga"})

@@ -107,6 +107,12 @@ def check_subnet(fleet, subnet):
     return str(net)
 
 
+def on_vpn(host):
+    """Whether a machine has a place on the masters' VPN: every one but a master, a standby and a bare machine (the roles
+    node-gw and node-cloud too), unless it is off the VPN (vpn: false)."""
+    return host.role not in ("master", "bare", "") and not host.standby_of and (host.role_settings_raw or {}).get("vpn") is not False
+
+
 def addresses(fleet):
     """{VPN address: [who has it]} of the machines, desktops and devices, from the network's data (vpn_ip, the WireGuard
     configs the masters issued). The masters' own are not among them."""
@@ -118,7 +124,7 @@ def addresses(fleet):
             out[str(address)].append(who)
     every = fleet.masters()
     for h in fleet.hosts.values():
-        if h.role != "node" or h.standby_of or (h.role_settings_raw or {}).get("vpn") is False:
+        if not on_vpn(h):
             continue
         add(h.name, remote._mesh_address(h))
         for m in every[1:]:
@@ -368,7 +374,7 @@ def places_wanted(fleet, master):
     from . import cli, clientagent
     out = {"machines": [], "desktops": [], "devices": []}
     for h in sorted(fleet.hosts.values(), key=lambda x: x.name):
-        if h.role != "node" or h.standby_of or (h.role_settings_raw or {}).get("vpn") is False:
+        if not on_vpn(h):
             continue
         if not os.path.isfile(fleet.resolve_path("secrets/%s.conf" % cli.conf_stem(fleet, master, h.hostname))):
             out["machines"].append(h.name)
@@ -422,7 +428,7 @@ def without_mesh(fleet):
     resolved (a preset adds some). Before resolve_settings ran, from what is written."""
     out = []
     for h in sorted(fleet.hosts.values(), key=lambda x: x.name):
-        if h.role != "node" or h.standby_of or (h.role_settings_raw or {}).get("vpn") is False:
+        if not on_vpn(h):
             continue
         mods = h.modules or (h.role_settings_raw or {}).get("modules") or []
         if "vpn-client" in mods and "mesh" not in mods:
@@ -443,7 +449,7 @@ def report(fleet, roles, ms, done):
     out["address"] = next((x["address"] for x in cli.masters_seen(fleet) if x["name"] == m.name), "")
     out["places"] = places_wanted(fleet, m)
     for h in fleet.hosts.values():
-        if h.role == "node" and not h.standby_of:
+        if h.role not in ("master", "bare", "") and not h.standby_of:
             cli.settings_errors(roles, ms, h)       # its apps as resolved: the warnings and the list below read them
     out["mesh"] = without_mesh(fleet)
     warnings = []

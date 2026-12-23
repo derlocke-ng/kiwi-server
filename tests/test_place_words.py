@@ -249,7 +249,6 @@ class NetworksTest(unittest.TestCase):
             net.control.fleet_info(fresh=True)
             for path, fields, says, codes in (
                     ("/controllers/invite", {}, "invite", 1),
-                    ("/controllers/sshca-init", {}, "SSH CA", 0),
                     ("/controllers/remove", {"name": "nobody"}, "", 0),
                     ("/controllers/password", {"old": "x", "new": "a", "again": "b"}, "", 0),
                     ("/devices/computer-add", {"name": "anna-laptop"}, "", 0),          # (no control page address yet)

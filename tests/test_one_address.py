@@ -102,6 +102,19 @@ class TestNobodyElseHasIt(OneAddress):
         f.hosts["gate-b"].overrides["master"]["vpn-server"]["server_ip"] = "10.8.0.1"
         self.assertIn("gate-b and gate have the same VPN address, 10.8.0.1", f._address_problems()[0])
 
+    def test_a_gateway_or_cloud_node_counts_as_any_machine(self):
+        for role, counts in (("node-gw", True), ("node-cloud", True), ("bare", False)):
+            f = self.network()
+            fig = f.hosts["fig"]
+            fig.role = role
+            for conf in ("secrets/fig.kiwi.conf", "secrets/fig.kiwi@gate-b.conf"):
+                write(f.resolve_path(conf), "[Interface]\nPrivateKey = k\nAddress = 10.8.0.2/24\n")
+            fig.role_settings_raw = {}
+            said = f._address_problems()
+            self.assertEqual(len(said), 1 if counts else 0, role)
+            if counts:
+                self.assertIn("gate-b and fig have the same VPN address, 10.8.0.2", said[0])
+
     def test_an_address_given_by_hand(self):
         f = self.network(groups=self.FAMILY, wg_easy=False)
         self.enroll(f, "tablet", "--address", "10.8.5.9")

@@ -133,13 +133,26 @@ class TestTheProfile(unittest.TestCase):
         split = CONF_A.replace("0.0.0.0/0, ::/0", "10.10.0.0/16")
         one = [("crumble", "kiwi-home", split, "10.10.0.0/16")]
         self.assertEqual(clientagent.killswitch_masters("home", {}, one, [])["default"], "network")     # added without --full
-        m = clientagent.killswitch_masters("home", {"kind": "managed", "killswitch_mode": "network"}, one, [])
-        self.assertEqual((m["modes"], m["default"], m["locked"]), (["network"], "network", True))
-        with self.assertRaisesRegex(KiwiError, "killswitch_mode"):
-            clientagent.killswitch_masters("home", {"kind": "managed", "killswitch_mode": "split"}, one, [])
-        # a person's own computer is never restricted (killswitch_modes, read until 2 Dec 2026, is not)
-        got = clientagent.killswitch_masters("home", {"killswitch_modes": ["off"], "killswitch_mode": "off"}, one, [])
-        self.assertEqual((got["modes"], got["locked"]), (["full", "network", "off"], False))
+        # a managed one (the owner, 22 Dec 2026): full or split as an admin set it, locked; with the choice its person picks
+        # between the two and nothing else (`choice`: kiwi-killswitch 0.5.0). The gateways stay in every case
+        for block, modes, default, choice in (({}, ["full"], "full", None), ({"tunnel": "split"}, ["network"], "network", None),
+                                              ({"tunnel": "off"}, ["off"], "off", None), ({"tunnel": False}, ["off"], "off", None),
+                                              ({"tunnel_choice": True}, ["full", "network"], "full", True),
+                                              ({"tunnel": "split", "tunnel_choice": True}, ["full", "network"], "network", True),
+                                              ({"tunnel": "off", "tunnel_choice": True}, ["off"], "off", None)):
+            m = clientagent.killswitch_masters("home", dict(block, kind="managed"), one, [MANGO])
+            self.assertEqual((m["modes"], m["default"], m["locked"], m.get("choice")), (modes, default, True, choice), block)
+            self.assertEqual([g["name"] for g in m["gateways"]], ["mango"])
+        for bad in ({"tunnel": "network"}, {"tunnel_choice": "maybe"}):
+            with self.assertRaisesRegex(KiwiError, "tunnel"):
+                clientagent.killswitch_masters("home", dict(bad, kind="managed"), one, [])
+        # a person's own computer is never restricted
+        got = clientagent.killswitch_masters("home", {"tunnel": "off", "tunnel_choice": True}, one, [])
+        self.assertEqual((got["modes"], got["locked"], "choice" in got), (["full", "network", "off"], False, False))
+        # without a kill switch there yet, its agent goes by the profile: the network's setting, not how its config was made
+        for block, mode in (({}, "full"), ({"tunnel": "split"}, "split"), ({"tunnel": "off"}, "off")):
+            f = network_folder(clients={"desk": dict(block, kind="managed")})
+            self.assertEqual(lines_of(clientagent.profile(f, "desk", gateways=[MANGO]), "vpn_mode"), [mode])
 
     def test_the_file_keeps_to_kiwi_killswitchs_rules(self):
         """docs/network-masters.md there: no range, connection, name or domain twice; resolvers inside their master's
@@ -367,6 +380,43 @@ class TestTheSetting(unittest.TestCase):
         self.assertIn("lambda r, _p: change(auto=r.get_active())", gui)
         self.assertIn("info_button(uimod.AUTO_CONNECT_INFO)", gui)
 
+    def test_the_tunnel_in_force_shows_on_the_desktops_page(self):
+        """What the kill switch's status says (network_mode, network_choice), beside what the network set."""
+        got = clientagent.parse("network_mode network\nnetwork_choice true\n")
+        self.assertEqual((got["network_mode"], got["network_choice"]), ("network", True))
+        self.assertEqual(clientagent.parse("network_mode loud\nnetwork_choice yes\n"), {"vpn": []})
+        may = {"kind": "managed", "tunnel_choice": True}
+        for facts, block, words in (
+                ({}, may, None), ({"network_mode": "full"}, {}, "Full tunnel, set by its person"),
+                ({"network_mode": "full", "network_choice": False}, {"kind": "managed"}, "Full tunnel, set by the network"),
+                ({"network_mode": "network", "network_choice": True}, may, "Split tunnel, its person may change it"),
+                ({"network_mode": "off", "killswitch": "aside 1000"}, {"kind": "managed"}, "Off on the computer itself, the network set full tunnel"),
+                ({"network_mode": "off", "killswitch": "aside 1000"}, may, "Off on the computer itself, the network set full tunnel"),
+                ({"network_mode": "full"}, {"kind": "managed", "tunnel": "split"}, "Full tunnel, the network set split tunnel"),
+                ({"network_mode": "off"}, {"kind": "managed", "tunnel": "off"}, "Off, set by the network"),
+                ({"network_mode": "full"}, {"kind": "managed", "tunnel": "loud"}, "Full tunnel, set by the network"),
+                ({"network_mode": "full", "network_choice": False}, may, "Full tunnel, its person may change it once its profile is applied"),
+                ({"network_mode": "full"}, may, "Full tunnel, its person may change it after the desktop's next kill switch update")):
+            v = {"name": "desk", "block": block, "report": {"facts": facts, "seen": 0}, "row": {}}
+            rows = [r for g in ui.desktop_overview(v, {"takes": True, "disk": "", "updates": "", "agent": ""}, 0)
+                    if g.get("title") == "Status" for r in g["rows"]]
+            self.assertEqual([r.get("subtitle") or r.get("sub") or r.get("value") for r in rows if r.get("title") == "Tunnel"],
+                             [words] if words else [])
+
+    def test_a_tunnel_nobody_knows_is_refused_and_can_be_repaired(self):
+        """Written by hand: `validate` names it, the profile is not made with it, and the desktop's Settings still open and
+        replace it (they could not be drawn; the review of 22 Dec 2026)."""
+        self.assertEqual(clientagent.tunnel_problems({"a": {"kind": "managed", "tunnel": "network"}, "b": {"kind": "managed", "tunnel_choice": "on"},
+                                                      "c": {"kind": "managed", "tunnel": "split"}, "d": None, "e": {"tunnel": "loud"}}),
+                         ["clients.a.tunnel: one of full, split, off", "clients.b.tunnel_choice: true or false"])
+        self.assertEqual(clientagent.tunnel_problems(["a"]), [])
+        for bad in ({"tunnel": "network"}, {"tunnel_choice": "on"}):
+            block = dict(bad, kind="managed")
+            parts = ui.desktop_place({"name": "desk", "block": block, "row": {}, "install": {}}, "settings")["parts"]
+            self.assertIn("Tunnel", [g.get("title") for p in parts for g in p.get("parts") or []])
+            got, _install = ui.desktop_changes(block, {}, {"managed": "yes", "tunnel": "full"})
+            self.assertEqual(machtable.desk_settings(block, **got), {"kind": "managed"})
+
     def test_a_kill_switch_that_is_too_old_shows_on_the_desktops_page(self):
         v = {"name": "desk", "block": {}, "report": {"facts": {"killswitch": "old"}, "seen": 0}, "row": {}}
         said = {"takes": True, "disk": "", "updates": "", "agent": ""}
@@ -487,6 +537,20 @@ esac
 ''',
     "logger": 'shift 2; echo "$*" >> T/logged\n',
     "lsblk": 'exit 0\n',
+    # what starts a job apart from the report: only written down
+    "systemd-run": 'echo "systemd-run $*" >> T/systemd-run\n',
+    # kiwi-updater's repository: its tags, one of them signed (unless T/unsigned), and its installer, which puts root's kiwi
+    # there (T/kiwi-install.sh, T/kiwi-root: the tests write them); T/no-network: nothing to fetch from
+    "git": r'''echo "git $*" >> T/git
+case " $* " in
+  *" clone "*) [ -e T/no-network ] && { echo "fatal: unable to access 'https://github.com/derlocke-ng/kiwi-updater.git/': Could not resolve host: github.com" >&2; exit 128; }
+      mkdir -p "${*: -1}" && cp T/kiwi-install.sh "${*: -1}/install.sh" ;;
+  *" tag -l "*) printf '%s\n' v3.2.2 v3.10.0 v3.3.0 wip-test ;;
+  *" cat-file tag "*) t=${*: -1}; printf 'object 0\ntype commit\ntag %s\ntagger x\n\nmessage\n' "$(cat T/tag-says 2>/dev/null || echo "${t##*/}")" ;;
+  *" verify-tag "*) [ ! -e T/unsigned ] ;;
+esac
+''',
+    "ssh-keygen": 'exit 0\n',
     "update-ca-trust": 'exit 0\n',
 }
 FULL = ("version = 0.4.5\nnetwork = home\nnetwork_mode = full\nnetwork_version = 2\nnetwork_master_states = []\n"
@@ -535,6 +599,10 @@ class Harness(unittest.TestCase):
                        .replace("/var/lib/flatpak", self.t + "/sys/flatpak")
                        .replace("/etc/firefox", self.t + "/sys/firefox")
                        .replace("/usr/local/sbin/kiwi-killswitchd", self.t + "/bin/kiwi-killswitchd")
+                       .replace("/usr/local/bin/kiwi", self.t + "/root-bin/kiwi")
+                       .replace("/usr/local/share/gnome-shell", self.t + "/gnome-shell")
+                       .replace("/usr/share/kiwi-updater", self.t + "/share/kiwi-updater")
+                       .replace("/etc/kiwi-updater", self.t + "/sys/kiwi-updater")
                        .replace("/run/kiwi-client", self.t + "/run/kiwi-client")
                        .replace("/etc/NetworkManager", self.t + "/sys/NetworkManager")
                        .replace("/sys/class/net", self.t + "/sys/net")
@@ -686,7 +754,8 @@ class TestTheAgent(Harness):
         else: a status without it is an older one's. An older one gets the same file and no other. The agent says so once,
         and in each report, and takes no LAN as checked."""
         old = "it needs %s or later" % clientagent.KS_NEEDS
-        self.assertIn("kiwi-killswitch here is too old for the network's policy: %s." % old, clientagent.SCRIPT)
+        self.assertIn("KS_NEEDS=%s " % clientagent.KS_NEEDS, clientagent.SCRIPT)   # (the one place in the script that names it)
+        self.assertIn("kiwi-killswitch here is too old for the network's policy: it needs $(ks_needs) or later.", clientagent.SCRIPT)
         self.assertNotIn("kiwi.manifest", clientagent.SCRIPT)                   # (not read where kiwi installed it any more)
         self.w("ks-status", FULL.replace("version = 0.4.5\n", ""))              # before 0.4.5: no `version`
         self.apply()
@@ -1818,6 +1887,58 @@ class TestTheAgent(Harness):
         self.apply()
         self.assertIsNone(said())
 
+    def test_the_tunnel_in_force_is_in_its_report(self):
+        def said():
+            facts = (clientagent.FACTS % {"version": clientagent.VERSION}).replace("/var/lib/kiwi-client", self.t + "/state") \
+                .replace("/usr/local/sbin/kiwi-killswitchd", self.t + "/bin/kiwi-killswitchd")
+            r = subprocess.run(["bash", "-c", facts], env=dict(self.env(), d=self.t + "/agent"), capture_output=True, text=True, timeout=30)
+            got = clientagent.parse(r.stdout)
+            return got.get("network_mode"), got.get("network_choice")
+        self.apply()
+        self.assertEqual(said(), ("full", None))                                # (before 0.5.0: no word of a choice)
+        os.remove(os.path.join(self.t, "ks-status.sh")) if self.there("ks-status.sh") else None
+        self.w("ks-status", FULL.replace("= full", "= network") + "network_choice = True\n")
+        self.look(1000)
+        self.assertEqual(said(), ("network", True))
+        self.assertEqual(self.nd(), ("yes", "yes"))                             # its person's pick is followed: split tunnel
+        self.w("state/ks.stopped", "")                                          # (not of one that does not run)
+        self.assertEqual(said(), (None, None))
+        os.remove(os.path.join(self.t, "state", "ks.stopped"))
+        os.remove(os.path.join(self.t, "bin", "kiwi-killswitchd"))
+        self.look(1015)
+        self.assertEqual(said(), (None, None))
+        self.assertNotEqual(self.read("active"), "")
+        self.w("state/vpn.mode", "off\n")                                       # set to off, no kill switch there yet: no VPN either
+        self.look(1030)
+        self.assertEqual(self.read("active"), "")
+
+    def test_the_choice_taken_back_and_allowed_again(self):
+        """The kill switch keeps a person's pick (a stand-in for 0.5.0's rule: the pick counts while the file has the choice and
+        lists it, else the default). The file for each state, the VPN that follows, and the mode in force in the report."""
+        self.w("ks-status.sh", ("#!/bin/bash\necho 'version = 0.5.0'; echo 'network = home'; echo 'network_version = 2'; echo 'vpn = '\n"
+                                "f=T/sys/kiwi-killswitch/network.json; d=$(sed 's/.*\"default\": \"\\([a-z]*\\)\".*/\\1/' $f); c=False\n"
+                                "grep -q '\"choice\": true' $f && { c=True; [ -s T/pick ] && d=$(cat T/pick); }\n"
+                                "echo \"network_mode = $d\"; echo \"network_choice = $c\"\n").replace("T/", self.t + "/"), 0o755)
+        facts = (clientagent.FACTS % {"version": clientagent.VERSION}).replace("/var/lib/kiwi-client", self.t + "/state") \
+            .replace("/usr/local/sbin/kiwi-killswitchd", self.t + "/bin/kiwi-killswitchd")
+        both = ["full", "network"]
+        for n, (block, pick, file, mode, nd) in enumerate((
+                ({"tunnel_choice": True}, "", (both, "full", True), ("full", True), ("no", "yes")),
+                ({"tunnel_choice": True}, "network", (both, "full", True), ("network", True), ("yes", "yes")),     # the person picks split
+                ({}, "network", (["full"], "full", None), ("full", False), ("no", "yes")),                # taken back: the admin's, at once
+                ({"tunnel_choice": True}, "network", (both, "full", True), ("network", True), ("yes", "yes")))):   # allowed again: the pick
+            self.w("pick", pick)
+            self.give(clientagent.profile(network_folder(clients={"desk": dict(block, kind="managed")}), "desk", gateways=[MANGO]))
+            self.apply(fresh=True)
+            self.look(1000 + 15 * n)
+            p = self.policy()
+            self.assertEqual((p["modes"], p["default"], p.get("choice"), p["locked"]), file + (True,), n)
+            self.assertEqual([g["name"] for g in p["gateways"]], ["mango"])
+            r = subprocess.run(["bash", "-c", facts], env=dict(self.env(), d=self.t + "/agent"), capture_output=True, text=True, timeout=30)
+            got = clientagent.parse(r.stdout)
+            self.assertEqual((got.get("network_mode"), got.get("network_choice")), mode, n)
+            self.assertEqual(self.nd(), nd, n)
+
     def test_a_kill_switch_set_aside_is_said_and_not_undone_by_a_look(self):
         """`kiwi-killswitch panic` is root's way out of a file that locks a computer out: no protection until the network
         sends other settings (its status: network_aside). The agent does not end it: any other file would, also one that
@@ -1855,13 +1976,90 @@ class TestTheAgent(Harness):
         # the network sends changed settings: written, which ends it on the kill switch's side
         self.w("sys/kiwi-killswitch/network.json", before)
         self.w("state/killswitch.sum", hashlib.sha256(before.rstrip("\n").encode()).hexdigest() + "\n")
-        f = network_folder(clients={"desk": {"kind": "managed", "killswitch_mode": "network"}})
+        f = network_folder(clients={"desk": {"kind": "managed", "tunnel": "split"}})
         self.give(clientagent.profile(f, "desk", gateways=[MANGO]))
         self.apply()
         self.assertEqual(self.policy()["default"], "network")
         self.w("ks-status", FULL)                                               # it applies again: nothing more is said of it
         self.look(1060)
         self.assertFalse(self.there("state/ks.aside"))
+
+    def test_enforce_again_ends_a_set_aside_on_a_managed_desktop(self):
+        """The control page's Enforce again: an order that picks the network's mode in the kill switch, which ends its
+        set-aside. Signed like every order, only on a managed desktop, and its answer says what came of it."""
+        import time
+        self.w("bin/kiwi-killswitch", ('''#!/bin/bash
+echo "$*" >> T/ks-ran
+if [ "$1" = mode ]; then [ -e T/ks-stays ] && { echo "error: set by your network"; exit 1; }; cp T/ks-back T/ks-status; exit 0; fi
+cat T/ks-status
+''').replace("T/", self.t + "/"), 0o755)
+        back = FULL + "network_default = full\n"
+        self.w("ks-back", back)
+        aside = back.replace("network_mode = full", "network_mode = off") + "network_aside = True\n"
+
+        def order(oid):
+            at = int(self.read("now") or time.time())
+            self.w("answer", "profile %s\norder %s enforce - %d %s\n" % (hashlib.sha256(self.body).hexdigest(), oid, at,
+                                                                     clientagent.order_signature(KEY, "desk", oid, "enforce", "-", at)))
+            self.w("ks-ran", "")
+            self.w("logged", "")
+            self.run_agent()
+            return self.read("logged")
+        self.apply()
+        self.w("now", "%d\n" % time.time())
+        self.w("ks-status", aside)
+        self.look(int(time.time()))
+        self.assertTrue(self.there("state/ks.aside"))
+        self.assertIn("enforce: exit 2", order("e1"))                           # a person's own: theirs
+        self.assertNotIn("mode ", self.read("ks-ran"))
+        self.w("state/kind", "managed\n")
+        self.w("ks-stays", "")
+        self.assertIn("enforce: exit 1", order("e2"))                           # it did not take it: said, and still set aside
+        self.assertTrue(self.there("state/ks.aside"))
+        os.remove(os.path.join(self.t, "ks-stays"))
+        before = self.read("sys/kiwi-killswitch/network.json")
+        self.assertIn("enforce: exit 0", order("e3"))
+        self.assertIn("mode full\n", self.read("ks-ran"))
+        self.assertFalse(self.there("state/ks.aside"))
+        self.assertEqual(self.read("sys/kiwi-killswitch/network.json"), before)
+        # one that is only stopped, its firewall table gone (its report leaves it stopped): started, and its person's pick stays
+        self.w("ks-status", back.replace("network_mode = full", "network_mode = network") + "network_choice = True\n")
+        self.w("systemctl", "")
+        self.w("state/ks.stopped", "")
+        os.remove(os.path.join(self.t, "enabled.kiwi-killswitchd.service"))
+        self.assertIn("enforce: exit 0", order("e4"))
+        self.assertIn("systemctl start kiwi-killswitchd.service", self.read("systemctl"))
+        self.assertNotIn("mode ", self.read("ks-ran"))
+        self.assertFalse(self.there("state/ks.stopped"))
+        self.w("enabled.kiwi-killswitchd.service", "")
+        self.w("ks-status", "")                                                 # one that says nothing
+        self.assertIn("enforce: exit 1", order("e5"))
+        self.assertNotIn("mode ", self.read("ks-ran"))
+
+    def test_enforce_again_is_offered_where_it_ends_something(self):
+        from kiwiserver import ui
+        from test_ui import made_up_desktop
+
+        def place(kind="managed", said="aside 1000", agent=str(clientagent.ENFORCES)):
+            v = made_up_desktop()
+            v["block"] = {"kind": kind} if kind else {}
+            v["report"]["facts"].update(killswitch=said, agent=agent)
+            parts = ui.desktop_place(v, now=1000 + 3 * 3600)["parts"]
+            return next((r for p in parts for r in p.get("rows") or [] if r["title"] == "Kill switch"), None)
+        got = place()
+        self.assertEqual((got["sub"], got["buttons"][0]["label"], got["buttons"][0]["do"], got["buttons"][0]["ask"][2]),
+                         ("Set aside 3 h ago", "Enforce again", "desk-order:enforce:annas-laptop", "Enforce again"))
+        for more in ({"kind": ""}, {"said": "old"}, {"agent": str(clientagent.ENFORCES - 1)}):
+            self.assertNotIn("buttons", place(**more), more)
+        got = place(said="stopped")                                             # stopped, which its agent alone may leave so
+        self.assertEqual((got["sub"], got["buttons"][0]["do"]), ("Not running", "desk-order:enforce:annas-laptop"))
+        self.assertIn("It was stopped there", got["buttons"][0]["ask"][1])
+        for said in ("stopped", "aside 1000"):                                  # its ⓘ names the button only where it is
+            self.assertIn("Enforce again", place(said=said)["info"])
+            self.assertNotIn("Enforce again", place(kind="", said=said)["info"])
+            self.assertLessEqual(max(len(place(kind=k, said=said)["info"]) for k in ("", "managed")), 140)
+        self.assertEqual(place(said="aside")["sub"], "Set aside")               # (a report that does not say since when)
+        self.assertIsNone(clientagent.killswitch_aside({"facts": {"killswitch": "old"}}))
 
     def test_a_managed_desktop_runs_no_tailscale(self):
         """Bluefin brings tailscaled. It tries its servers and asks the router for a port from the LAN address every few
@@ -1887,6 +2085,282 @@ class TestTheAgent(Harness):
         self.w("systemctl", "")
         self.assertIn("Tailscale is no longer masked", self.leave())            # and one that leaves the network
         self.assertIn("systemctl unmask -q tailscaled.service", self.read("systemctl"))
+
+
+# (T/cut: "N fails" or "N cut": the installer ends with an error after its Nth file, or takes the agent with it, as a power cut does)
+CUT = """n=0
+step() { n=$((n + 1)); [ -e T/cut ] && read -r at how < T/cut && [ "$n" = "$at" ] || return 0
+    [ "$how" = cut ] && { kill -9 $PPID; exit 1; }; echo "error: disk full" >&2; exit 1; }
+"""
+KIWI_INSTALL = """#!/bin/bash
+echo "install.sh $*" >> T/installer
+""" + CUT + """
+[ -e T/installer-fails ] && { echo ":: installing root's part of kiwi"; echo "error: the new kiwi-system does not start" >&2; exit 1; }
+mkdir -p T/root-bin T/units && cp T/kiwi-root T/root-bin/kiwi && chmod 755 T/root-bin/kiwi; step
+touch T/kiwi-lists; step
+touch T/units/kiwi-updater-root.timer; step
+touch T/kiwi-timer-on
+"""
+KIWI_ROOT = """#!/bin/bash
+echo "kiwi $*" >> T/kiwi-ran
+""" + CUT + """
+[ -f T/sys/kiwi-killswitch/gui-for-all ] && echo "for everybody" >> T/gui-ran
+[ -e T/kiwi-fails ] && { echo "warning: kiwi-killswitch: v0.4.5 is signed by SHA256:x, not by the key root trusts for it" >&2; exit 1; }
+[ "$1" = install ] || { echo "skipping (not installed)"; exit 0; }
+printf '#!/bin/bash\\nexit 0\\n' > T/bin/kiwi-killswitchd; chmod 755 T/bin/kiwi-killswitchd; step
+touch T/ks-units; step
+[ -e T/ks-answers ] && cp T/ks-answers T/ks-status; step
+touch T/ks-app; step
+"""
+KS_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOgQc/J6GUopStnNbqhY0QM/k5krVteKyWj4e6qyZX+r"
+
+
+class TestAManagedDesktopsKillSwitch(Harness):
+    """Backlog 274: a freshly installed managed desktop had the network's locked file and no kiwi-killswitch, its Internet
+    beside the VPN (22 Dec 2026). Its machine agent installs it: kiwi (kiwi-updater) for root first, its newest release
+    checked against its release key, then kiwi-killswitch from its signed release. Tried for real in a container with
+    systemd (kiwi-updater 3.3.0, kiwi-killswitch 0.4.4); here against stand-ins for git, kiwi's installer and root's kiwi."""
+
+    def setUp(self):
+        super().setUp()
+        self.w("kiwi-install.sh", KIWI_INSTALL.replace("T/", self.t + "/"), 0o755)
+        self.w("kiwi-root", KIWI_ROOT.replace("T/", self.t + "/"), 0o755)
+        self.apply()
+        os.remove(os.path.join(self.t, "bin", "kiwi-killswitchd"))
+        self.w("state/kind", "managed\n")
+        self.w("ks-status", FULL.replace("0.4.5", clientagent.KS_MANAGED))
+
+    def install(self):
+        """`kiwi-client-agent ks-install`, by root (as the report's job starts it): its exit status."""
+        path = os.path.join(self.t, "bin", "kiwi-client-agent")
+        with open(path, "w") as f:
+            f.write(self.script.replace('[ "$(id -u)" = 0 ] || { echo "as root: sudo $0 ks-install" >&2; exit 2; }', ":"))
+        return subprocess.run([path, "ks-install"], env=self.env(), capture_output=True, text=True, timeout=60)
+
+    def said(self):
+        facts = (clientagent.FACTS % {"version": clientagent.VERSION}).replace("/var/lib/kiwi-client", self.t + "/state") \
+            .replace("/usr/local/sbin/kiwi-killswitchd", self.t + "/bin/kiwi-killswitchd")
+        r = subprocess.run(["bash", "-c", facts], env=dict(self.env(), d=self.t + "/agent"), capture_output=True, text=True, timeout=30)
+        return clientagent.parse(r.stdout).get("killswitch")
+
+    def test_its_report_starts_the_install_and_tries_again_only_after_an_hour(self):
+        job = "systemd-run --quiet --collect --unit=kiwi-client-killswitch %s/bin/kiwi-client-agent ks-install\n" % self.t
+        self.run_agent()
+        self.assertEqual(self.read("systemd-run"), job)
+        self.run_agent()
+        self.run_agent()
+        self.assertEqual(self.read("systemd-run"), job)                         # (not with every report)
+        then = os.stat(os.path.join(self.t, "state", "ks.tried")).st_mtime - 61 * 60
+        os.utime(os.path.join(self.t, "state", "ks.tried"), (then, then))
+        self.run_agent()
+        self.assertEqual(self.read("systemd-run"), job * 2)
+        # it is there and new enough: nothing more to do
+        self.w("bin/kiwi-killswitchd", "#!/bin/bash\nexit 0\n", 0o755)
+        os.utime(os.path.join(self.t, "state", "ks.tried"), (then, then))
+        self.run_agent()
+        self.assertEqual(self.read("systemd-run"), job * 2)
+        # one that is too old for this agent: updated the same way
+        self.w("state/ks.old", "")
+        self.run_agent()
+        self.assertEqual(self.read("systemd-run"), job * 3)
+
+    def test_never_on_a_persons_own_computer(self):
+        os.remove(os.path.join(self.t, "state", "kind"))
+        self.run_agent()
+        self.assertEqual(self.read("systemd-run"), "")
+        r = self.install()
+        self.assertEqual((r.returncode, self.read("git"), self.there("root-bin/kiwi")), (2, "", False))
+        self.assertIn("only on a managed computer", r.stderr)
+        self.assertIsNone(self.said())
+
+    def test_kiwi_from_its_signed_release_then_the_kill_switch_from_its_own(self):
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        git = self.read("git")
+        self.assertIn("clone -q https://github.com/derlocke-ng/kiwi-updater.git %s/state/kiwi-updater." % self.t, git)
+        self.assertIn("verify-tag -- v3.10.0\n", git)                            # its newest release, by its number
+        self.assertIn("gpg.ssh.allowedSignersFile=%s/state/kiwi-updater." % self.t, git)
+        self.assertLess(git.index("verify-tag"), git.index("checkout -q v3.10.0"))     # checked before anything of it runs
+        self.assertEqual(self.read("installer"), "install.sh install --with-system=timer --from-copy\n")
+        # the kill switch's key pinned first; then root's own kiwi, signed releases only, never through pkexec
+        self.assertEqual(self.read("sys/kiwi-updater/signers/kiwi-killswitch"), 'kiwi-killswitch namespaces="git" %s\n' % KS_KEY)
+        self.assertEqual(self.read("kiwi-ran"), "kiwi install --system --signed-only kiwi-killswitch\n")
+        self.assertTrue(self.there("bin/kiwi-killswitchd"))
+        self.assertEqual((self.there("state/ks.why"), self.said()), (False, None))
+        self.assertEqual([x for x in os.listdir(os.path.join(self.t, "state")) if x.startswith("kiwi-updater.")], [])     # its copy is gone
+        logged = self.read("logged")
+        self.assertIn("kiwi (kiwi-updater) is installed for root, with root's own update timer", logged)
+        self.assertIn("kiwi-killswitch 0.5.0 is on this computer, from its signed release", logged)
+        # once more: kiwi is there, a key root pinned is left as it is, and the kill switch is only updated
+        self.w("sys/kiwi-updater/signers/kiwi-killswitch", "another key\n")
+        self.w("git", "")
+        self.assertEqual(self.install().returncode, 0)
+        self.assertEqual((self.read("git"), self.read("installer").count("install.sh")), ("", 1))
+        self.assertEqual(self.read("sys/kiwi-updater/signers/kiwi-killswitch"), "another key\n")
+        self.assertEqual(self.read("kiwi-ran").splitlines()[-1], "kiwi install --system --signed-only kiwi-killswitch")
+
+    def test_a_copy_in_the_os_image_asks_no_network(self):
+        """kiwi-updater 3.3.0's docs/install.md, "From a copy, without a network": a git clone under /usr/share/kiwi-updater."""
+        self.w("share/kiwi-updater/install.sh", KIWI_INSTALL.replace("T/", self.t + "/"), 0o755)
+        self.w("no-network", "")
+        self.assertEqual(self.install().returncode, 0)
+        self.assertEqual((self.read("git"), self.read("installer")), ("", "install.sh install --with-system=timer --from-copy\n"))
+        self.assertTrue(self.there("bin/kiwi-killswitchd"))
+
+    def test_what_does_not_work_is_in_its_report_and_nothing_unchecked_runs(self):
+        def fails(why, again="an hour"):
+            r = self.install()
+            self.assertEqual(r.returncode, 1)
+            self.assertEqual(self.said(), "missing: " + why)
+            self.assertIn("its kill switch waits: %s. Tried again in %s" % (why, again), self.read("logged"))
+            self.assertEqual([x for x in os.listdir(os.path.join(self.t, "state")) if x.startswith("kiwi-updater.")], [])
+        self.assertEqual(self.said(), "missing")
+        self.w("no-network", "")
+        fails("kiwi could not be fetched (unable to access: Could not resolve host: github.com)", again="10 minutes")
+        self.w("systemd-run", "")
+        self.run_agent()
+        self.assertEqual(self.read("systemd-run"), "")                          # (not with the next report)
+        then = os.stat(os.path.join(self.t, "state", "ks.tried")).st_mtime - 11 * 60
+        os.utime(os.path.join(self.t, "state", "ks.tried"), (then, then))
+        self.run_agent()
+        self.assertIn("ks-install", self.read("systemd-run"))                   # 10 minutes later
+        os.remove(os.path.join(self.t, "no-network"))
+        self.w("unsigned", "")
+        fails("kiwi's newest release v3.10.0 is not signed with its release key")
+        self.assertEqual(self.read("installer"), "")                            # its installer never ran
+        os.remove(os.path.join(self.t, "unsigned"))
+        self.w("tag-says", "v3.2.2\n")                                          # another release's tag under the newest one's name
+        fails("kiwi's newest release v3.10.0 is not signed with its release key")
+        self.assertEqual(self.read("installer"), "")
+        os.remove(os.path.join(self.t, "tag-says"))
+        self.w("installer-fails", "")
+        fails("kiwi v3.10.0 did not install (the new kiwi-system does not start)")
+        os.remove(os.path.join(self.t, "installer-fails"))
+        self.w("kiwi-fails", "")
+        fails("kiwi-killswitch did not install (kiwi-killswitch: v0.4.5 is signed by SHA256:x, not by the key root trusts for it)")
+        words = clientagent.killswitch_words({"facts": {"killswitch": self.said()}})
+        self.assertEqual((words[0][:44], words[1]), ("Kill switch missing: kiwi-killswitch did not", "bad"))
+        self.assertLessEqual(len(words[2]), 140)
+        os.remove(os.path.join(self.t, "kiwi-fails"))
+        self.assertEqual((self.install().returncode, self.said()), (0, None))   # and it says nothing of it once it worked
+
+    def test_an_install_that_failed_or_was_cut_after_any_file_is_done_again(self):
+        """The kill switch's installer copies its program first, kiwi's its command: that they are there says nothing. An installer
+        that ends with an error or is cut after any of its files is run again, and the report says until then that the kill switch
+        is missing (the review of 22 Dec 2026)."""
+        job = "ks-install\n"
+        tried = os.path.join(self.t, "state", "ks.tried")
+        self.w("ks-answers", self.read("ks-status"))
+        for what, files in (("installer", 3), ("kiwi", 4)):
+            for n in range(1, files + 1):
+                for how in ("fails", "cut"):
+                    with self.subTest(what=what, file=n, how=how):
+                        for f in ("root-bin/kiwi", "kiwi-lists", "units/kiwi-updater-root.timer", "kiwi-timer-on", "bin/kiwi-killswitchd", "ks-units",
+                                  "ks-app", "state/ks.ok", "state/ks.why", "state/ks.going", "state/kiwi.going", "state/ks.tried", "cut"):
+                            if self.there(f):
+                                os.remove(os.path.join(self.t, f))
+                        self.w("ks-status", "")
+                        self.w("boot_id", "boot-a\n")
+                        if what == "kiwi":                                      # (kiwi itself is there already)
+                            self.w("cut", "")
+                            subprocess.run(["bash", os.path.join(self.t, "kiwi-install.sh")], check=True, capture_output=True)
+                        self.w("cut", "%d %s\n" % (n, how))
+                        self.w("systemd-run", "")
+                        self.run_agent()
+                        self.assertEqual(self.read("systemd-run").count(job), 1)
+                        self.assertNotEqual(self.install().returncode, 0)
+                        os.remove(os.path.join(self.t, "cut"))
+                        self.run_agent()
+                        self.assertTrue((self.said() or "").startswith("missing"), self.said())
+                        self.assertEqual(self.read("systemd-run").count(job), 1)            # (not at once)
+                        if how == "cut":
+                            self.w("boot_id", "boot-b\n")                       # a restart: at once
+                        else:
+                            then = os.stat(tried).st_mtime - 61 * 60
+                            os.utime(tried, (then, then))
+                        self.run_agent()
+                        self.assertEqual(self.read("systemd-run").count(job), 2)
+                        self.assertEqual(self.install().returncode, 0)
+                        for f in ("kiwi-lists", "units/kiwi-updater-root.timer", "kiwi-timer-on", "ks-units", "ks-app"):
+                            self.assertTrue(self.there(f), f)
+                        then = os.stat(tried).st_mtime - 61 * 60
+                        os.utime(tried, (then, then))
+                        self.run_agent()
+                        self.assertEqual((self.said(), self.read("systemd-run").count(job)), (None, 2))     # done: nothing more
+        # root's panic afterwards stops the service: its way out, not an install to repeat
+        self.w("ks-status", "")
+        os.remove(os.path.join(self.t, "enabled.kiwi-killswitchd.service"))
+        self.run_agent()
+        self.assertEqual((self.said(), self.read("systemd-run").count(job)), ("stopped", 2))
+
+    def test_the_file_for_everybody_an_admin_made_stays(self):
+        """Any admin may make gui-for-all on a computer (kiwi-killswitch's docs/install.md): only the agent's own goes."""
+        mark = os.path.join(self.t, "sys/kiwi-killswitch/gui-for-all")
+        self.w("sys/kiwi-killswitch/gui-for-all", "")
+        os.remove(os.path.join(self.t, "state", "kind"))
+        self.apply(fresh=True)                                                  # a person's own computer, a new profile
+        self.assertTrue(os.path.exists(mark))
+        self.w("state/kind", "managed\n")
+        self.assertEqual(self.install().returncode, 0)                          # managed for a while: there already
+        self.leave()
+        self.assertTrue(os.path.exists(mark))
+
+    def test_its_app_and_switch_are_for_everybody_on_it(self):
+        """The settings app and the Quick Settings switch once, under /usr/local: a managed desktop's people run no scripts
+        from their own folders. kiwi-killswitch's installer puts them there while the file gui-for-all is there."""
+        self.assertEqual(self.install().returncode, 0)
+        self.assertEqual(self.read("gui-ran"), "for everybody\n")               # there before the installer runs
+        mark = os.path.join(self.t, "sys/kiwi-killswitch/gui-for-all")
+        self.assertEqual((os.path.getsize(mark), oct(os.stat(mark).st_mode & 0o777)), (0, "0o644"))
+        self.w("bin/dconf", '#!/bin/bash\necho "dconf $*" >> %s/dconf-ran\n' % self.t, 0o755)
+        self.w("bin/gsettings", '#!/bin/bash\n[ "$GSETTINGS_BACKEND" = memory ] && cat %s/extensions\n' % self.t, 0o755)
+        self.w("extensions", "['appindicatorsupport@rgcjonas.gmail.com']\n")
+        shell = "sys/dconf/db/local.d/40-kiwi-killswitch"
+        self.run_agent()
+        self.assertFalse(self.there(shell))                                     # (0.4.6 brings no extension for everybody)
+        self.w("gnome-shell/extensions/kiwi-killswitch@kiwi-network.eu/metadata.json", "{}")
+        self.run_agent()
+        # on for everybody, beside the extensions that the system has on
+        self.assertIn("[org/gnome/shell]\nenabled-extensions=['appindicatorsupport@rgcjonas.gmail.com', "
+                      "'kiwi-killswitch@kiwi-network.eu']\n", self.read(shell))
+        self.assertIn("system-db:local", self.read("sys/dconf/profile/user"))
+        self.w("extensions", "@as []\n")
+        self.run_agent()
+        self.assertIn("appindicatorsupport", self.read(shell))                  # (read once for each start)
+        self.assertEqual(self.read("dconf-ran"), "dconf update\n")
+        self.w("boot_id", "boot-2\n")
+        self.run_agent()
+        self.assertIn("enabled-extensions=['kiwi-killswitch@kiwi-network.eu']\n", self.read(shell))
+        self.w("extensions", "nonsense\n")                                      # what is no list changes nothing
+        self.w("boot_id", "boot-3\n")
+        self.run_agent()
+        self.assertIn("enabled-extensions=['kiwi-killswitch@kiwi-network.eu']\n", self.read(shell))
+        self.apply(fresh=True)                                                  # managed no more: its person's again
+        self.assertEqual((self.there(shell), os.path.exists(mark)), (False, False))
+
+    def test_one_that_stays_too_old_says_so(self):
+        """Its newest release is older than this agent needs on a managed desktop (clientagent.KS_MANAGED), where a person's own
+        desktop takes it (KS_NEEDS)."""
+        self.w("bin/kiwi-killswitchd", "#!/bin/bash\nexit 0\n", 0o755)
+        self.w("ks-status", FULL.replace("0.4.5", "0.4.6"))
+        os.remove(os.path.join(self.t, "state", "kind"))
+        self.look(1000)
+        self.assertFalse(self.there("state/ks.old"))                            # a person's own: new enough
+        self.w("state/kind", "managed\n")
+        self.look(1015)
+        self.assertTrue(self.there("state/ks.old"))
+        self.assertIn("it needs 0.5.0 or later", self.read("logged"))
+        r = self.install()
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.read("kiwi-ran"), "kiwi install --system --signed-only kiwi-killswitch\n")
+        self.assertEqual(self.said(), "old: its newest release, 0.4.6, is older than %s" % clientagent.KS_MANAGED)
+        words = clientagent.killswitch_words({"facts": {"killswitch": self.said()}, "kind": "managed"})
+        self.assertEqual((words[0], words[1]), ("Kill switch too old: its newest release, 0.4.6, is older than 0.5.0", "warn"))
+        self.assertIn("needs kiwi-killswitch 0.5.0 or later", words[2])
+        self.assertLessEqual(len(words[2]), 140)
+        self.assertIn("KS_MANAGED=%s " % clientagent.KS_MANAGED, clientagent.SCRIPT)
+        self.w("ks-status", FULL.replace("0.4.5", "0.5.0"))                     # the next release is out
+        self.assertEqual((self.install().returncode, self.there("state/ks.why")), (0, False))
 
 
 class TestOneMaster(Harness):

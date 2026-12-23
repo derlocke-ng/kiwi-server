@@ -565,6 +565,12 @@ address too: on the VPN its name is its VPN server, where no ssh answers. Withou
 printed. It works while the network's secret store is open, and is made again after
 machines or addresses change.
 
+`kiwi-server ssh ~/kiwi/fleet.yaml papaya` opens a shell on one machine directly, and
+`kiwi-server ssh ~/kiwi/fleet.yaml papaya uptime` runs one command there. It logs in with
+a certificate that names your controller, so the control node's audit log says who
+logged in
+([SSH logins in the audit log](security-reference.md#ssh-logins-in-the-audit-log)).
+
 ## Wake a machine that is off
 
 A machine on site that is powered off can be started over the LAN
@@ -725,8 +731,8 @@ kiwi-server control push fleet.yaml
 kiwi-server client install fleet.yaml desk --here
 ```
 
-`--vpn` puts it on the VPN (`--group` its group; `--full` makes it a full tunnel: everything
-through the VPN, not only the network). With a control node, `client add` adds it there and
+`--vpn` puts it on the VPN (`--group` its group; `--tunnel full` or `--tunnel split`: everything
+through the VPN, or only the network; see [The tunnel](#the-tunnel)). With a control node, `client add` adds it there and
 prints its enrolment code, once (`--porcelain`: as JSON). `client invite --code` prints the enrolment code
 instead of the command. `install --here` enrols the computer you run it on and puts the machine
 agent on it (`sudo` asks for your password); `--ssh USER@ADDRESS` does it on another one.
@@ -737,12 +743,13 @@ of the fleet file and off the VPN.
 `client set` changes what the desktop's *Settings* tab changes, with the same checks:
 
 ```bash
-kiwi-server client set fleet.yaml office-1 managed=yes killswitch_mode=network rings=home
+kiwi-server client set fleet.yaml office-1 managed=yes tunnel=split tunnel_choice=yes rings=home
 kiwi-server client set fleet.yaml office-1 keymap=de network=192.168.1.40/24,192.168.1.1 wifi=Office
 ```
 
-The settings are `managed` (`yes` or `no`), `killswitch_mode` (`full`, `network` or `off`, on a
-managed desktop only), `rings` (its Tang servers, separated by commas; empty for none), `apps`
+The settings are `managed` (`yes` or `no`), `tunnel` (`full`, `split` or `off`) and
+`tunnel_choice` (`yes` or `no`), both on a managed desktop only (`--tunnel full|split` and
+`--tunnel-choice on|off` are the same), `rings` (its Tang servers, separated by commas; empty for none), `apps`
 (a managed desktop's apps from Flathub by their ids, `org.mozilla.firefox,org.gimp.GIMP`) and
 `auto_connect` (`yes` or `no`, see [Auto-connect](#auto-connect) below). How
 it is installed: `system`, `keymap`, `timezone`, `lang`, `disk`, `disk_key` (`network` or
@@ -766,8 +773,8 @@ itself.
 put there: its VPN connections, the network's policy for kiwi-killswitch
 (`/etc/kiwi-killswitch/network.json`), the network's CA certificate, its disk's Clevis binding to
 the Tang servers, the mask on Tailscale's service, and the machine agent itself. The kill switch
-stays on or off as it was. If it was on, it blocks everything until you pick a connection in it
-or turn it off.
+and kiwi-updater stay installed, and the kill switch stays on or off as it was. If it was on, it
+blocks everything until you pick a connection in it or turn it off.
 
 **Kiwi Agent on the desktop:** Kiwi Agent ([kiwi-agent](https://github.com/derlocke-ng/kiwi-agent),
 installed with kiwi-updater: `kiwi add https://github.com/derlocke-ng/kiwi-agent.git`, then
@@ -889,25 +896,35 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
   has an unreachable route for all of IPv6 while it is up, so no IPv6 traffic leaves the desktop
   beside the tunnel (machine agent 42 or later).
 - With [kiwi-killswitch](https://github.com/derlocke-ng/kiwi-killswitch) on the desktop (0.4.5
-  or later, `kiwi install kiwi-killswitch`), the kill switch decides what goes through the VPN:
+  or later; 0.5.0 on a managed desktop), the kill switch decides what goes through the VPN:
   full tunnel (`full`: everything; the Internet only through the VPN, or through one of the
   network's gateway nodes on a LAN that the machine agent checked), split tunnel (`network`:
   only the network; the Internet the desktop's own way), or off (`off`). In both tunnel modes
   (`full` and `network`) every name is asked at the network's DNS server, with its blocklist;
   `off` is the desktop as it was. The machine agent writes `/etc/kiwi-killswitch/network.json`
-  from the profile. On a person's own desktop the kill switch is theirs: every mode, starting
-  with `full` for a desktop added with `--full`, else `network`. On a managed desktop the
-  network sets it: `killswitch_mode` in its block (`full` when not said), and its people cannot
-  change it. The desktop's *Settings* in Kiwi Server and on the control page set it
-  (*Kill switch*).
+  from the profile. Who sets the mode: see [The tunnel](#the-tunnel).
+- On a managed desktop it installs kiwi-killswitch, and updates one that is older than it needs. It
+  installs [kiwi-updater](https://github.com/derlocke-ng/kiwi-updater) for root first, from the
+  copy in the OS image (`/usr/share/kiwi-updater`) or from its repository, and runs nothing of it
+  before the release's signature is checked. Then kiwi-updater installs the kill switch from its
+  signed release, and root's timer keeps both up to date. When a step fails, the agent tries again
+  (10 minutes later when it could not fetch kiwi-updater, else after an hour), and the desktop's
+  page gives the reason. An install that a restart or a power cut ended is run again after it. Until the kill switch runs, nothing keeps the desktop's Internet traffic in the
+  VPN. Machine agent 45 or later. On a person's own desktop,
+  they install it: `kiwi install kiwi-killswitch`.
+- On a managed desktop the kill switch's settings app and its switch in GNOME's Quick Settings are
+  installed once for everybody, under `/usr/local`, and stay at the version of its service. The
+  agent asks for that with the file `/etc/kiwi-killswitch/gui-for-all`. The switch is on for everybody, except for a person who has turned GNOME extensions
+  on or off before: they turn it on themselves. Machine agent 45 or later.
 - *Auto-connect* is on unless you turn it off: see below.
 - On a managed desktop it stops and masks Tailscale's service (`tailscaled.service`), which
   Bluefin brings along. The service sends traffic of its own beside the VPN whenever the firewall
   allows it. When the desktop is no longer managed, the agent takes the mask off and does not
   start the service. Machine agent 44 or later.
-- It takes three jobs: *Update OS* (rpm-ostree or apt), *Restart* (a managed desktop's; a person who is logged in
-  is told and has five minutes) and *Apply profile*, buttons in the
-  Devices area, or `kiwi-server control order fleet.yaml NAME update`. Nothing else, never a
+- It takes four jobs: *Update OS* (rpm-ostree or apt), *Restart* (a managed desktop's; a person who is logged in
+  is told and has five minutes), *Apply profile* and *Enforce again* (a managed desktop's, when its kill switch was
+  set aside or is stopped: see [Auto-connect](#auto-connect)). They are buttons in the Devices area and on the desktop's page, or
+  `kiwi-server control order fleet.yaml NAME update` (`restart`, `profile`, `enforce`). Nothing else, never a
   shell command.
 
 **Its disk:** a desktop with `unlock:` (`rings`, `threshold`, `switch`, as a machine's) gets its
@@ -921,6 +938,43 @@ built yet.
 
 Everything it sends and gets is signed with a signing key of its own. Nothing listens on the
 desktop.
+
+### The tunnel
+
+On a managed desktop an admin sets what goes through the VPN, in its *Settings* (*Tunnel*), on the
+control page and in Kiwi Server, or with `client set`:
+
+```yaml
+clients:
+  office-1:
+    kind: managed
+    tunnel: split          # full (the default), split or off
+    tunnel_choice: true    # its person may change it between full and split (default: false)
+```
+
+- **Full tunnel**: its Internet leaves through one of the network's masters, with that master's
+  address. On the LAN of one of the network's gateway nodes that the machine agent checked, the
+  gateway carries it instead, with that site's address. Where a partner lets one address in, allow the
+  masters' and the sites' addresses.
+- **Split tunnel**: only the network goes through the VPN.
+- **Off**: no VPN and no kill switch. An admin can set it in *Settings* only, and nobody can choose
+  it on the desktop.
+- **User choice**: the person picks full or split tunnel in the kill switch, and nothing else there.
+  This needs kiwi-killswitch 0.5.0 or later. An older one stays locked to the tunnel the admin
+  set.
+
+The person's pick belongs to the person, and the kill switch keeps it. While they may choose, it stays
+also when the admin sets another tunnel. When the admin takes the choice back, the desktop goes to the
+admin's tunnel as soon as it has the new profile, and the pick is kept but not used. When the choice is
+allowed again, the desktop returns to that pick at once, so a desktop on a full tunnel can go to split.
+The kill switch forgets the pick when the desktop no longer gets the network's file.
+
+The desktop's page shows the tunnel in force and whether its person may change it, from its last
+report (machine agent 46 or later). It also says when the tunnel in force is not the one set here:
+after `kiwi-killswitch panic` on the desktop, or before a changed setting got there. A changed setting reaches the desktop with *Apply profile*.
+
+On a person's own desktop the kill switch is theirs: full tunnel, split tunnel or off. Full or split
+is only the default its config is made with (`client add --vpn --tunnel full`; split when not said).
 
 ### Auto-connect
 
@@ -966,8 +1020,8 @@ agent 44 this service did not run with Auto-connect off.
 - **The kill switch's file.** The agent writes `/etc/kiwi-killswitch/network.json` in version 2
   (kiwi-killswitch's
   [A network with several masters](https://github.com/derlocke-ng/kiwi-killswitch/blob/main/docs/network-masters.md)),
-  which names every master. Machine agent 41 or later needs kiwi-killswitch 0.4.5 or later, and
-  reads the version from the kill switch's status (`version`). With an older one the agent
+  which names every master. Machine agent 41 or later needs kiwi-killswitch 0.4.5 or later (on a
+  managed desktop 0.5.0, from machine agent 45 on), and reads the version from the kill switch's status (`version`). With an older one the agent
   writes the same file, says so in its journal and on the desktop's page (*Kill switch*: too
   old), and treats no LAN as the network's own. The kill switch keeps the mode a person picked
   for as long as the file exists, so the agent replaces the file and never removes it while the
@@ -989,14 +1043,17 @@ agent 44 this service did not run with Auto-connect off.
 - **A kill switch that is set aside.** `kiwi-killswitch panic`, as root, is the way out of a
   network file that locks a desktop out. It removes the protection until the network's file
   changes. The agent reports it and does not undo it: it leaves the file as it is until the
-  network sends changed kill switch settings. Machine agent 44 or later.
+  network sends changed kill switch settings. Machine agent 44 or later. On a managed desktop, *Enforce
+  again* in the desktop's *Kill switch* row on the control page and in Kiwi Server, or `kiwi-server control order
+  fleet.yaml NAME enforce`, applies the network's settings again (machine agent 47 or later). It also starts a kill switch that is stopped. When those settings
+  are what locked the desktop out, change them first.
 - **The LAN beside the kill switch.** In `full`, the desktop reaches the control node at its LAN
   address while the kill switch trusts the network's gateway and the control node is on the
   desktop's own LAN. While a master carries the Internet, only the gateways' check addresses are
   open on the LAN, and only to root.
 - **What the desktop's page says.** The agent's report names what is wrong with the kill
   switch, and the Devices area and the desktop's page show it: *Kill switch missing* on a managed
-  desktop without kiwi-killswitch (its Internet traffic does not go through the VPN then),
+  desktop without kiwi-killswitch, with the reason when the agent could not install it,
   *Kill switch refused the network's file* with the kill switch's reason, *Kill switch too old*,
   *Kill switch not running* and *Kill switch set aside*. Machine agent 40 or later reports the
   first two, 44 or later the last two.

@@ -2,7 +2,8 @@
 
 On the spare, in this order:
 
-1. The password opens the received data, in RAM.
+1. The password opens the received data, in RAM. What a newer release wrote in a form this one cannot read is refused before
+   that, and again for the newest data of step 2 (readable).
 2. The control node is asked over SSH. When it answers it hands over: no job runs there, it stops, its newest data comes
    here. Stopped it starts again by itself after BACK minutes, whatever happens here.
 3. The data goes into .taking, whole, on the disk.
@@ -24,7 +25,7 @@ import tempfile
 import threading
 import time
 
-from . import charge as chargemod, controlsync, selfupdate, spare, store as storemod, util
+from . import charge as chargemod, config, controlsync, selfupdate, shape as shapemod, spare, store as storemod, util
 from .util import KiwiError
 
 TAKING = ".taking"
@@ -71,6 +72,13 @@ def laid(folder):
     """{name: bytes} of the network data in `folder` and what goes along with it."""
     return {n: util.read_bytes(os.path.join(folder, n)) for n in list(controlsync.ON_NODE) + spare.state_names(folder)
             if os.path.isfile(os.path.join(folder, n))}
+
+
+def readable(folder, me):
+    """This release reads the network data in `folder` (shape.py). KiwiError: it cannot."""
+    why = shapemod.unread(shapemod.mark(os.path.join(folder, "control")), me)
+    if why:
+        raise KiwiError("the network data cannot be used: %s" % why)
 
 
 def lay_out(fleet_dir, files):
@@ -228,6 +236,8 @@ class Taker:
             except KiwiError:
                 recent.append(now)
                 raise util.NamedError("wrong-password", "wrong password")
+            readable(net, self.me)
+            config.Fleet.load(os.path.join(net, "fleet.yaml"))
             t = threading.Thread(target=self._run, args=(tmp, net, password, got, anyway), daemon=True)
             t.start()
             return t
@@ -257,10 +267,12 @@ class Taker:
                 source = os.path.join(tmp, "newest")
                 out = os.path.join(tmp, "out")
                 files = laid(out)
+                readable(out, self.me)          # (before the password: another form may not open with it at all)
                 try:
                     opened(source, files, password)
                 except KiwiError:
                     raise KiwiError("the newest network data does not open with this password: was it changed a moment ago?")
+                config.Fleet.load(os.path.join(source, "fleet.yaml"))
             files = laid(source)
             old = said.get("old") or got["control"]
             if old and old != self.me:

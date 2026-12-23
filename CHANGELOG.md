@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.418.0 — One address per device, public accounts, app passwords that follow a rotation
 
 - **One address per machine and device:** a machine, a desktop and a phone have one VPN address on both masters, and every name has one answer everywhere. Machines at one site talk directly. A phone that moves between two masters keeps its connections and its name server. A machine that waits at boot has a name (`lime-boot`) instead of a port; the unlock kit and `GET /api/devices/NAME` say so (`boot` replaces `tunnels`). **A network is set up anew for it.**
 - **A new node is on the VPN by the mesh app;** the VPN client is there for the apps that need it. Plain WireGuard is the VPN server's default, `wg_easy: true` brings wg-easy.

@@ -54,6 +54,7 @@ class CrawlTest(WebBase):
             fh.write("clients:\n  office-pc: {kind: desktop, managed: true}\n")
         self.assertEqual(self.run_cli("list", path, "--porcelain")[0], 0)           # (makes the seed, as a first look does)
         self.f = config.Fleet.load(path)
+        cli.record_applied(self.f, *self.f.hosts)           # (installed: what runs on a machine is in its menu only then)
         os.makedirs(os.path.join(self.secrets, "devices"), exist_ok=True)
         with open(os.path.join(self.secrets, "devices", "annas-phone.conf"), "w") as fh:
             fh.write("[Interface]\nPrivateKey = 4Dev1ceK3yMadeUpForThisTestOnly0000000000000=\nAddress = 10.9.3.7/32\n")

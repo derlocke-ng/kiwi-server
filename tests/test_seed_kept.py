@@ -233,6 +233,58 @@ class TestSeedKept(Seeds):
         self.changed()
         self.assertEqual((rotate.left_behind(self.now(), self.ms), rotate.stuck(self.now(), self.ms)), ([], []))
 
+    # ---- an app's admin: the command ends with 77 when neither value signs in (kiwi-modules, docs/development.md)
+    def admin(self):
+        """Immich's admin password, changed where it lives, as its module says it."""
+        s = next(s for s in self.ms.get("immich").settings if s.key == "admin_password")
+        for k, v in (("rotate", "exec"), ("rotate_steps", [{"in": "immich", "name": "", "run": "change-password $NEW"}])):
+            self.enterContext(mock.patch.object(s, k, v, create=True))
+        self.one(["immich"])
+        self.fetches()
+        self.has, self.line = self.now().derive_secret("fig.kiwi", "immich", "admin_password"), True
+
+        def run(_t, script, data):
+            if "change-password" not in script:
+                return
+            new, old = data.decode().split()[:2]
+            if self.has == old:
+                self.has = new
+            e = KiwiError("the command there")
+            e.status = 255 if not self.line else 0 if self.has == new else 77
+            if e.status:
+                raise e
+        return lambda n: self.changed(n, run)
+
+    def again(self, before):
+        said = []
+        return rotate.seed_again(self.now(), self.ms, lambda _n: 0, before, say=said.append), said
+
+    def test_an_admin_with_a_password_of_their_own_ends_the_rotation(self):
+        before = self.admin()
+        self.has = "a-person-s-own"
+        said = self.turn(before=before)[1]
+        self.assertTrue(any("a person set in the app stay: fig immich" in x for x in said), said)
+        self.assertEqual((self.has, rotate.stuck(self.now(), self.ms)), ("a-person-s-own", []))
+        self.assertEqual(self.again(before)[0], [])
+        # the generated one again, by the person: the next new seed looks once more
+        self.has = self.now().derive_secret("fig.kiwi", "immich", "admin_password")
+        said = self.turn(before=before)[1]
+        self.assertEqual(self.has, self.now().derive_secret("fig.kiwi", "immich", "admin_password"))
+        self.assertFalse(any("a person set" in x for x in said), said)
+        self.assertFalse([k for k in self.now().pins() if k.startswith((".tried/", ".theirs/"))])
+
+    def test_a_password_that_was_set_and_whose_answer_never_came(self):
+        """The line breaks after the change, both times, and another new seed comes before anybody tries again."""
+        before = self.admin()
+        self.line = False
+        self.turn(before=before)
+        self.turn(before=before)
+        self.assertEqual(rotate.stuck(self.now(), self.ms), [("fig", "immich.admin_password")])
+        self.line = True
+        self.turn(before=before)
+        self.assertEqual((self.has, rotate.stuck(self.now(), self.ms)),
+                         (self.now().derive_secret("fig.kiwi", "immich", "admin_password"), []))
+
     def test_two_at_the_same_time_make_one_new_seed(self):
         self.one([], mounts=["LABEL=data /srv/data xfs"])
         save, others, seen = rotate._save, [], []

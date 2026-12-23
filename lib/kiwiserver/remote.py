@@ -410,7 +410,9 @@ def _fail(where, r):
                             % (where, "Unlock disk on its page" if util.from_an_app() else "kiwi-server unlock"))
         raise NamedError("host-key-changed", "%s: the machine's SSH host key is not the one on record (reinstalled?) — "
                          "when that is expected: ssh-keygen -R %s -f %s" % (where, host, KNOWN_HOSTS or "~/.ssh/known_hosts"))
-    raise KiwiError("%s: %s" % (where, lines[-1]))
+    e = KiwiError("%s: %s" % (where, lines[-1]))
+    e.status = r.returncode         # (what the command there ended with)
+    raise e
 
 
 def _timed(tgt, script, began):

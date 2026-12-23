@@ -25689,7 +25689,7 @@ class TestFirstRunPage(StoreBase):
         said, page = "reports to 127.0.0.1, the control page's address before", {"hosts": [{"name": a, "control_url": "https://page.home"}, {"name": b}]}
         with mock.patch.object(self.c, "fleet_info", lambda fresh=False: page):
             for since, name, want in ((60, "127.0.0.1", []), (3600, "127.0.0.1", [said]), (3600, "127.0.0.1", [said]), (3600, "page.home", [])):
-                self.c._reported_to[b] = (name, time.time() - since)
+                self.c._reported_to[b], self.c._page_name = (name, time.time() - since), ("page.home", time.time() - 7200)
                 self.c.refresh_status()
                 self.assertEqual(notes(), {a: [], b: want}, (since, name))
         self.assertEqual([e["what"] for e in self.c.audit_tail(50) if "address before" in e["what"]], ["still " + said])

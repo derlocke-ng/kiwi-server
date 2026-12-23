@@ -300,14 +300,13 @@ def named(host, lines, key):
 def _wg_keys(host, master):
     """The WireGuard public keys this machine's tunnel to `master` may have: its config's, and while it gets a new one
     (machinekey.py) both. [] without one."""
-    from . import cli, wgeasy, wgplain
+    from . import cli, config, wgeasy, wgplain
     fleet = host.fleet
-    raw = getattr(host, "role_settings_raw", None) or {}
     out = []
     try:
         conf = "secrets/%s.conf" % cli.conf_stem(fleet, master, host.hostname)
         if not os.path.isfile(fleet.resolve_path(conf)):
-            conf = (raw.get("vpn-client") or {}).get("wireguard_config") or "secrets/%s.conf" % host.hostname
+            conf = config.vpn_conf(host)
         out.append(wgeasy.config_public(util.read_text(fleet.resolve_path(str(conf)))))
     except (OSError, KiwiError, ValueError, TypeError, AttributeError):
         pass

@@ -72,12 +72,12 @@ def _client(peers, host):
 
 
 def _reads(fleet, host, path):
-    """Does the machine take this config, and not one the fleet file names in its place?"""
+    """Does the machine take this config, and not one the fleet file names in its place? With the mesh app its first tunnel is
+    the mesh app's `config_a`: the VPN client's setting is another VPN's then. A further master's (`@`) is never named there."""
     raw = getattr(host, "role_settings_raw", None) or {}
-    named = [(raw.get("vpn-client") or {}).get("wireguard_config")] + [
-        (raw.get("mesh") or {}).get(k) for k in ("config_a", "config_b")]
-    named = [os.path.realpath(fleet.resolve_path(str(n))) for n in named if n]
-    return not named or os.path.realpath(path) in named or "@" in os.path.basename(path)
+    named = (raw.get("mesh") or {}).get("config_a") or (
+        "" if "mesh" in (getattr(host, "modules", None) or []) else (raw.get("vpn-client") or {}).get("wireguard_config"))
+    return not named or os.path.realpath(fleet.resolve_path(str(named))) == os.path.realpath(path) or "@" in os.path.basename(path)
 
 
 def tunnels(fleet, host):

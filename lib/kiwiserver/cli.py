@@ -5361,9 +5361,10 @@ def self_apply(update=False, role=None, address=None):
                                     % (body, agentmod.UNIT))
 
 
-def own_keys_again(args, fleet, hosts):
+def own_keys_again(args, fleet, hosts, roles, ms):
     """Before the roles are made: a machine whose WireGuard key was made on it and that was installed anew gets one made here."""
-    from . import machinekey
+    from . import machinekey, rotate
+    rotate.resolve(fleet, roles, ms)        # (the masters' too, which this apply may leave out: what VPN server they have)
     st = store.Store.for_fleet(fleet.path)
 
     def reach(x):
@@ -5445,7 +5446,7 @@ def cmd_apply(args):
             hosts = fleet.select(args.hosts)
     check(fleet, roles, ms, hosts)
     if not args.no_run:
-        own_keys_again(args, fleet, hosts)
+        own_keys_again(args, fleet, hosts, roles, ms)
     r = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet))
     refuse_names_left_out(fleet, r, hosts)
     failed = []
@@ -8545,7 +8546,8 @@ def _render_or_build(args, build):
         make_bare(fleet, hosts, util.say)
     check(fleet, roles, ms, hosts)
     if build:
-        from . import machinekey
+        from . import machinekey, rotate
+        rotate.resolve(fleet, roles, ms)
         st = store.Store.for_fleet(fleet.path)
         for h in hosts:
             machinekey.for_media(fleet, h, keep=lambda: st.exists() and st.sync())

@@ -1,6 +1,9 @@
 """The machines' own WireGuard keys made new (docs/design/rotate-machine-keys.md, machinekey.py): made on the machine,
 beside the old one on every master and standby master, the old one gone once the master heard the new one. A made-up
 network, and the run cut off at every step: nobody is ever locked out, and the next run finishes it."""
+import contextlib
+import io
+import json
 import os
 import re
 import shutil
@@ -14,8 +17,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 sys.path.insert(0, HERE)
 
-from kiwiserver import bootrelay, machineagent, machinekey, remote, rotate, util, wgeasy, wgplain  # noqa: E402
+import test_kiwiserver as tk  # noqa: E402
+from kiwiserver import bootrelay, cli, config, connect, machineagent, machinekey, remote, rotate, util, wgeasy, wgplain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
+
+
+def _client_of(peers, name):
+    return next(c for c in peers.state["clients"].values() if c["name"] == name)
 
 
 class Cut(BaseException):
@@ -519,15 +527,34 @@ class MachineKeyTest(Case):
         for state in ({"seed": {"started": begun}}, {"last": {"seed": ended}, "began": {"seed": begun}}):
             self.assertEqual([rotate.media_outdated(state, "deb", t + x) for x in (-1, 0, 86400)], [True, False, False])
 
+    def test_nothing_changes_on_it_before_every_master_has_its_next_key(self):
+        """A standby master that did not take the conf: the machine would be off it when it takes over."""
+        serves = self.w.serves
+        self.w.serves = lambda name, conf: None if name == "gate-spare" else serves(name, conf)
+        self.assertEqual(self.rotate("deb"), ["deb"])
+        self.assertIn("gate-spare's VPN server does not have the next WireGuard key of deb yet", " ".join(self.said))
+        self.assertFalse(wgeasy.own_key(util.read_text(machinekey._conf(self.f, self.a, self.deb))))
+        self.w.pieces()
+        self.assertNobodyOut()
+        self.w.serves = serves
+        self.assertEqual(self.rotate("deb"), [])
+        self.assertDone("deb")
+
     def test_what_has_no_key_to_rotate(self):
         self.deb.target = "coreos-ram"
         with self.assertRaisesRegex(KiwiError, "runs in RAM"):
             self.rotate("deb")
         self.deb.target = "debian"
-        self.deb.role_settings_raw = {"vpn-client": {"wireguard_config": "secrets/elsewhere.conf"}}
-        self.assertEqual([m.name for m in machinekey.tunnels(self.f, self.deb)], ["gate-two"])
-        self.deb.role_settings_raw = {"vpn-client": {"wireguard_config": "secrets/deb.lab.conf"}}
-        self.assertEqual([m.name for m in machinekey.tunnels(self.f, self.deb)], ["gate", "gate-two"])
+        elsewhere, own = ({"wireguard_config": "secrets/%s.conf" % x} for x in ("elsewhere", "deb.lab"))
+        for modules, raw, takes in (
+                (["vpn-client"], {"vpn-client": elsewhere}, ["gate-two"]), (["vpn-client"], {"vpn-client": own}, ["gate", "gate-two"]),
+                # (with the mesh app the VPN client is another VPN's, and config_b the second master's)
+                (["mesh", "vpn-client"], {"vpn-client": elsewhere}, ["gate", "gate-two"]),
+                (["mesh"], {"mesh": {"config_b": "secrets/deb.lab@gate-two.conf"}}, ["gate", "gate-two"]),
+                (["mesh"], {"mesh": {"config_a": "secrets/elsewhere.conf"}}, ["gate-two"])):
+            self.deb.modules, self.deb.role_settings_raw = modules, raw
+            self.assertEqual([m.name for m in machinekey.tunnels(self.f, self.deb)], takes, raw)
+        self.deb.modules, self.deb.role_settings_raw = ["mesh"], {}
         self.a.module_settings["vpn-server"]["wg_easy"] = self.b.module_settings["vpn-server"]["wg_easy"] = True
         with self.assertRaisesRegex(KiwiError, "no tunnel to a master with plain WireGuard"):
             self.rotate("deb")
@@ -557,6 +584,89 @@ class MachineKeyTest(Case):
             self.w.held = False
             self.rotate("deb")
             self.assertEqual(gates[-1], ("gate", [new]))
+
+
+class ThroughTheCommandsTest(tk.Base):
+    """`apply` and `build` of one machine whose keys were made on it, with the real settings of a network of two masters."""
+
+    def setUp(self):
+        super().setUp()
+        vpn = {"wg_host": "vpn.example.org", "wg_easy": False}
+        self.f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}), "hosts": {
+            "gate": {"role": "master", "master": self.master(**{"vpn-server": dict(vpn)})},
+            "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16", **{"vpn-server": dict(vpn, wg_host="vpn-b.example.org")})},
+            "sh3": {"role": "node", "node": {"preset": "minimal", "modules": ["mesh"]}}}})
+        self.holds, self.asked, self.sent, self.said = False, [], [], ""
+        self.cli("enroll", self.f.path, "sh3")
+        self.cli("enroll", self.f.path, "sh3", "--reuse-peer")
+        fleet = self.now()
+        for m in fleet.masters():               # after a rotation: made on the machine, only its public half is here
+            path, public = machinekey._conf(fleet, m, fleet.hosts["sh3"]), wgplain.new_key()[1]
+            util.write_text(path, wgeasy.with_own_key(util.read_text(path), public, "psk"), 0o600)
+            peers = wgplain.Peers(fleet, m)
+            _client_of(peers, "sh3.kiwi").update(publicKey=public, privateKey="", preSharedKey="psk")
+            util.write_text(wgplain.state_path(fleet, m.name), json.dumps(peers.state), 0o600)
+
+    def now(self):
+        return config.Fleet.load(self.f.path)
+
+    def private(self):
+        """The masters whose config for the machine has its private half here."""
+        fleet = self.now()
+        return [m.name for m in fleet.masters() if wgeasy.private_key(util.read_text(machinekey._conf(fleet, m, fleet.hosts["sh3"])))]
+
+    def run_on(self, tgt, script, *_a, **_k):
+        name = tgt.split("@")[-1].split(".")[0]
+        if "wg-key has" in script:
+            self.asked.append(name)
+            return b"yes\n" if self.holds else b"no\n"
+        if script == machinekey.PAIRS:
+            conf = util.read_text(self.now().resolve_path("secrets/wg-easy/%s.conf" % name))
+            return "".join("%s %s a old\n" % p for p in peers_of(conf)[1]).encode()
+        return b"put" if "head -c" in script else b""
+
+    def cli(self, *argv, **more):
+        out = io.StringIO()
+        with contextlib.ExitStack() as st:
+            for p in [mock.patch.object(remote, "run", self.run_on), mock.patch.object(remote, "answering", lambda h: remote.target(h)),
+                      mock.patch.object(remote, "reach", lambda h, *a, **k: "core@%s.kiwi" % h.name),
+                      mock.patch.object(remote, "run_apart", tk.apart(lambda tgt, script, *a, **k: self.sent.append(tgt) or 0)),
+                      mock.patch.object(connect, "resolves", lambda n, s: True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out)] \
+                    + [mock.patch.object(o, n, v) for (o, n), v in more.get("also", {}).items()]:
+                st.enter_context(p)
+            rc = cli.main(list(argv))
+        self.said = out.getvalue()
+        return rc
+
+    def test_an_apply_of_one_machine_that_was_installed_anew(self):
+        self.assertEqual(self.private(), [])
+        self.assertEqual(self.cli("apply", self.f.path, "sh3"), 0, self.said)
+        self.assertEqual((sorted(set(self.asked)), self.private()), (["sh3"], ["gate", "gate-b"]), self.said)
+        self.assertEqual(self.sent, ["core@sh3.kiwi"])
+        self.assertIn("a new WireGuard key for gate-b, made here", self.said)
+
+    def test_an_apply_of_one_that_has_its_keys(self):
+        self.holds = True
+        self.assertEqual(self.cli("apply", self.f.path, "sh3"), 0, self.said)
+        self.assertEqual(self.private(), [])
+
+    def test_an_apply_ends_a_rotation_that_waited(self):
+        heard = []
+        self.holds = True
+        self.assertEqual(self.cli("apply", self.f.path, "sh3", also={(machinekey, "heard"): lambda f, names, **k: heard.append(names)}), 0, self.said)
+        self.assertEqual(heard, [["sh3"]])
+
+    def test_install_media_with_its_role_bring_the_keys(self):
+        media = []
+
+        def build(r, host, _cache):
+            r.prepare(host)
+            media.append([wgeasy.private_key(v.decode()) for k, v in host.module_files.items() if "config" in k])
+            path = os.path.join(self.tmp, "sh3.iso")
+            tk.write(path, "x")
+            return types.SimpleNamespace(iso=path)
+        self.assertEqual(self.cli("build", self.f.path, "sh3", "--self-contained", also={(cli.Renderer, "build"): build}), 0, self.said)
+        self.assertEqual(([bool(x) for x in media[0]], self.private()), ([True, True], ["gate", "gate-b"]), self.said)
 
 
 class TextTest(unittest.TestCase):

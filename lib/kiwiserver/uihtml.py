@@ -867,7 +867,7 @@ textarea{padding:6px 9px}
 .boxed-list>.adw-row:first-child{border-radius:12px 12px 0 0}.boxed-list>.adw-row:last-child{border-radius:0 0 12px 12px}
 .boxed-list>.adw-row:only-child{border-radius:12px}
 /* a row: AdwActionRow: at least 50 px, 12 px in, 6 px between its pieces; the title box 6 px from top and bottom */
-.adw-row{display:flex;align-items:center;gap:6px;min-height:50px;padding:2px 14px;box-sizing:content-box}
+.adw-row{display:flex;align-items:center;gap:6px;min-height:50px;padding:2px 14px;box-sizing:content-box}.adw-row[hidden]{display:none}
 .adw-row.activatable{cursor:pointer}.adw-row.activatable:hover{background-color:color-mix(in srgb,currentColor 3%,transparent)}
 .adw-rt{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;margin:6px 0;overflow-wrap:anywhere}
 .adw-rt .subtitle{font-size:smaller;opacity:.55}

@@ -21286,6 +21286,11 @@ if args[0] == "enroll":
             self.assertIn(word, body)
         self.assertNotIn("Who is it for", body)
         self.assertNotRegex(body, r'name="manage"[^>]* checked')    # family opens no admin pages: not ticked
+        # who may change its tunnel: only while Controller is on (a row is a flex box: hidden alone does not hide it)
+        self.assertIn('name="tunnel_choice"', body)
+        self.assertIn("closest('.adw-row').hidden=!m.checked", body)
+        from kiwiserver import uihtml
+        self.assertIn(".adw-row[hidden]{display:none}", open(uihtml.__file__, encoding="utf-8").read())
         self.assertNotIn("dataset.admin", self.ask("/add?kind=pc&way=vpn")[1])         # ticked by itself only for a phone
         # a desktop: only the network, as before; a managed one, a phone and a computer with only its VPN: everything
         self.assertRegex(self.ask("/add?kind=pc&way=managed")[1], r'value="everything" selected')

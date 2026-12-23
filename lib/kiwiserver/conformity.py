@@ -7,7 +7,7 @@ The facts are compliance.gather()'s, the same the documents for audits are writt
 (a setting of a part) is read from the machines it resolved. Each check: {key, title, line, state, rules, info, go}.
 `state`: ok, partly, open, or unknown where there is nothing to judge yet (never met); `rules`: [(family, where)] with the families of FAMILIES.
 """
-from . import baseline, privacy, timeline, util
+from . import baseline, facts as factsmod, privacy, timeline, util
 
 # the rule families, as their own names (German law under its German names: they are the terms)
 CRC = "DIN SPEC 27076"           # (the CyberRisikoCheck, 27 points: cyberrisiko.py)
@@ -230,8 +230,11 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False, new=(), proof
     # operation
     manual = [m["name"] for m in machines if not (m.get("updates") or {}).get("enabled", True)]
     put_off = sorted(n for n in by if (seen.get(n) or {}).get("update_postponed"))
-    add("updates", "Update windows", "partly" if manual or put_off else "ok",
-        "Off: %s" % _names(manual) if manual else "Postponed: %s" % _names(put_off) if put_off else "On for all machines",
+    # an OS update that is there and not in use for two weeks: its reboot never came, or its OS image never changes (in RAM)
+    waits = sorted(n for n in by if factsmod.update_waits(seen.get(n) or {}) >= factsmod.REBOOT_WAITS)
+    add("updates", "Update windows", "partly" if manual or put_off or waits else "ok",
+        "Off: %s" % _names(manual) if manual else "OS update overdue: %s" % _names(waits) if waits
+        else "Postponed: %s" % _names(put_off) if put_off else "On for all machines",
         [("NIS2", NIS2 % "5"), ("BSI", "OPS.1.1.3"), ("CRA", ""), (CRC, "Nr. 15")], go="/settings", of=machines, all_of=every)
     add("incident", "Incident report", "partly", "A draft; a person decides and reports",
         [("NIS2", "§32"), ("DSGVO", "Art. 33")], "Compliance, ⋮, Incident report: from the audit log, with the deadlines and the "

@@ -47,16 +47,22 @@
 
 # group {{ gname }} ({{ subnet }}): reach {{ reach | join(', ') if reach else 'nothing' }}; other clients {{ 'yes' if peers else 'no' }}; internet {{ 'yes' if internet else 'no' }}; admin pages {{ 'yes' if admin else 'no' }}
 -A KIWI_GROUPS_FWD -s {{ subnet }} -d {{ server_ip }} -j ACCEPT
-{% if not admin %}
--A KIWI_GROUPS_IN -s {{ subnet }} -p tcp --dport 51821 -j DROP
--A KIWI_GROUPS_IN -s {{ subnet }} -p tcp --dport 80 -j DROP
--A KIWI_GROUPS_IN -s {{ subnet }} -p tcp --dport 443 -j DROP
+{# the admin pages here: the web server, wg-easy's page, Pi-hole's own #}
+{% set pages = (['51821', '80', '443'] + ([pihole_port] if pihole_port else [])) | unique | list %}
+{# open with the switch, and Pi-hole's also as a port that the reach names (NAME:8081). By name for a group with all of this
+   master too: start.sh closes them behind this chain when admin_from_mesh is off, for the clients outside every group #}
+{% for port in pages %}
+{% if not admin and (port not in mine.ports or port in ['51821', '80', '443']) %}
+-A KIWI_GROUPS_IN -s {{ subnet }} -p tcp --dport {{ port }} -j DROP
+{% elif mine.whole %}
+-A KIWI_GROUPS_IN -s {{ subnet }} -p tcp --dport {{ port }} -j ACCEPT
 {% endif %}
+{% endfor %}
 {% if not mine.whole %}
 {# what of this master the group has: Tor is a way to the Internet; Jabber here is one of the apps (a group
    with every app or every node used it before); the admin pages with the switch; the ports its reach names #}
 {% set open = ([tor_port] if tor_port and internet else []) + (['5222', '5223'] if has_xmpp and ('apps' in reach or 'nodes' in reach) else [])
-              + (['51821', '80', '443'] + ([pihole_port] if pihole_port else []) if admin else []) + mine.ports %}
+              + (pages if admin else []) + mine.ports %}
 # this master itself, at each of its own addresses: answers, the names (DNS) and ping{{ (', and ' ~ (open | unique | join(', '))) if open else '' }}
 -A KIWI_GROUPS_IN -s {{ subnet }} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 -A KIWI_GROUPS_IN -s {{ subnet }} -p udp --dport 53 -j ACCEPT

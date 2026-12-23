@@ -119,6 +119,20 @@ class TestSeedKept(Seeds):
         self.assertEqual(self.turn(lambda _n: self.takes(first), before=before)[0], [])
         self.assertEqual(self.password(), db[0])
 
+    def test_a_skipped_machine_is_not_said_to_run_with_the_new_secrets(self):
+        tk.write(os.path.join(self.tmp, "secrets", "seed"), "S" * 32)
+        node = lambda ip: {"role": "node", "node": {"modules": ["vpn-client"], "vpn_ip": ip,     # noqa: E731
+                                                    "vpn-client": {"wireguard_config": "secrets/wg.conf"}}}
+        self.f = self.fleet({"defaults": self.base_defaults(), "hosts": {"fig": node("10.8.0.25"), "plum": node("10.8.0.26")}})
+        left, said = self.turn(waive=["plum"])
+        self.assertEqual(left, [])
+        self.assertNotIn("every machine runs", " ".join(said))
+        self.assertIn("every other machine runs with the new service secrets", " ".join(said))
+        self.assertTrue([x for x in said if x.startswith("skipped, with their service secrets from before") and x.endswith(": plum")])
+        said = self.turn(waive=["fig", "plum"])[1]
+        self.assertIn("no machine runs yet with the new service secrets", " ".join(said))
+        self.assertIn("every machine runs with the new service secrets", " ".join(self.turn()[1]))      # (the next one asks all)
+
     def test_nothing_is_changed_on_a_machine_that_would_refuse_the_apply(self):
         self.one(["immich"])
         tk.write(os.path.join(self.tmp, "secrets", "known_hosts"), "")

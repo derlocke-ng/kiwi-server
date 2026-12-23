@@ -1485,7 +1485,7 @@ def locked_advice(host, fleet_path, app=None):
     say which machines serve them, since the waiting machine opens by itself when one is back. `app`: the words of
     the apps' buttons, not commands (util.from_an_app() unless said)."""
     app = util.from_an_app() if app is None else app
-    ssh = bool(host.cfg["unlock"].get("ssh")) and debian_like(host)     # its boot system takes the password over SSH
+    ssh = takes_password(host)          # its boot system takes the password over SSH
     if _forwarded_rings(host):
         return "Unlock disk opens it" if app else "kiwi-server unlock %s %s" % (util.typed_path(fleet_path), host.name)
     if app:

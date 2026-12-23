@@ -595,18 +595,26 @@ class TestOlderKindThroughTheForm(OlderKindBase):
         fields = {"recovery": PASSPHRASE, "code": self.c.setup_code(), "password": NEW, "again": NEW}
         copy = {"copy": ("fleet-fleet.tar.enc", data)}
         port = int(self.url.rsplit(":", 1)[1])
-        slow = socket.create_connection(("127.0.0.1", port))        # one that is sending, slowly
+
+        def sending():                                              # one that is sending, slowly
+            s = socket.create_connection(("127.0.0.1", port))
+            s.sendall(b"POST /setup/restore HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1000000\r\n"
+                      b"Content-Type: multipart/form-data; boundary=x\r\n\r\n--x\r\n")
+            return s
+        slow = sending()
         try:
-            slow.sendall(b"POST /setup/restore HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1000000\r\n"
-                         b"Content-Type: multipart/form-data; boundary=x\r\n\r\n--x\r\n")
             held = 0
-            for _ in range(80):         # until it holds the one place: asked with a form without a network backup, which restores
+            for n in range(1, 81):      # until it holds the one place: asked with a form without a network backup, which restores
                 # nothing (a whole one that got there first was taken, 23 Dec 2026). Three times in a row: a place is given back
                 # just after its answer, so one 429 may still be about the question before
                 held = held + 1 if self.send(fields, {})[0] == 429 else 0
                 if held == 3:
                     break
+                if not held and n % 10 == 0:        # it came while a question had the place, and was refused itself: another one
+                    slow.close()
+                    slow = sending()
                 time.sleep(0.1)
+            self.assertEqual(held, 3)
             status, body, _h, cookie = self.send(fields, copy)
             self.assertEqual(status, 429)
             self.assertIn("Another network backup is being sent to this machine", body)

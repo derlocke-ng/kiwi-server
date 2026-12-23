@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -1124,8 +1125,8 @@ class OffboardTest(WebBase):
         sub = lambda: [r["sub"] for p in ui.offboard_place(o.view("carla"))["parts"] for r in p["rows"]       # noqa: E731
                        if r["title"] == "carlas-pc" and "VPN" in r["sub"]]
         self.assertEqual(sub(), ["Off the VPN. Removed after the job that runs"])
-        # the VPN server loads its file again when it changes or starts anew, and has the key back: the loop cuts with
-        # every look while the removal waits, without waiting for the tick that is at work, and says what it found
+        # a master that did not answer, or was set up anew, has the key: the loop cuts with every look while the removal
+        # waits, without waiting for the tick that is at work, and says what it found
         o.cut()
         o.cut()
         self.assertEqual(cut, ["carlas-pc"] * 3)
@@ -1142,19 +1143,135 @@ class OffboardTest(WebBase):
         o.cut()
         self.assertEqual((self.states()["device:carlas-pc"], len(cut)), ("ok", n))      # removed: nothing left to cut
 
+    def test_a5_a_skipped_vpn_device_is_on_the_vpn_again(self):
+        """Skip says that it stays as it is: the masters load its key again, and the offboarding is over once each has."""
+        d = os.path.join(self.c.fleet_dir, "secrets", "devices")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "carlas-pc.conf"), "w") as fh:
+            fh.write("[Interface]\n")
+        asked, on = [], {"papaya": True}
+        self.c.device_cut = lambda name, undo=False: asked.append("undo" if undo else "cut") or dict(on)
+        o = offboard.Offboarding(self.c)
+        # the job that runs holds the removal up (and the test's own thread is not it)
+        self.c.remove_device = lambda name, user="admin": (_ for _ in ()).throw(KiwiError("papaya does not answer"))
+        self.assertEqual(self.call("annas-pixel", {"rotate": []})[0], 200)
+        self.assertEqual(self.states()["device:carlas-pc"], "failed")
+        self.assertEqual(set(asked), {"cut"})
+        sub = lambda: next(r["sub"] for p in ui.offboard_place(o.view("carla"))["parts"] for r in p["rows"] if r["title"] == "carlas-pc"  # noqa: E731
+                           and "VPN" in r["sub"])
+        on["papaya"], asked[:] = False, []
+        self.assertEqual(self.call("annas-pixel", {"key": "device:carlas-pc", "what": "skip"})[0], 200)
+        o.tick()
+        self.assertEqual((set(asked), self.states()["device:carlas-pc"]), ({"undo"}, "skipped"))
+        self.assertEqual(sub(), "Still off the VPN: a master did not answer")
+        for h in [h["key"] for h in o.under_way("carla")["hand"]]:
+            o.mark("carla", h, "done", "account:anna")
+        o.tick()
+        self.assertTrue(o.under_way("carla"))               # (nothing would put it back once this is over)
+        on["papaya"], asked[:] = True, []
+        o.cut()
+        self.assertEqual((asked, sub()), (["undo"], "It stays on the VPN"))
+        o.cut()
+        self.assertEqual(asked, ["undo"])                   # said once, each master has it
+        # Retry: off again, and Skip once more
+        o.mark("carla", "device:carlas-pc", "retry", "account:anna")
+        o.cut()
+        o.mark("carla", "device:carlas-pc", "skip", "account:anna")
+        o.cut()
+        self.assertEqual(asked, ["undo", "cut", "undo"])
+        o.tick()
+        self.assertIsNone(o.under_way("carla"))
+
     def test_a5_the_masters_drop_the_key(self):
-        from kiwiserver import cli
-        ran = []
-        fleet = types.SimpleNamespace(masters=lambda: [types.SimpleNamespace(name="papaya"), types.SimpleNamespace(name="sorbet")])
+        """Off the interface now, and on the list of what the VPN server never loads (its wg0.conf names the key until the device is
+        removed): on every master in use with the key the device has there, and on their standbys, which are not in the answer."""
+        from kiwiserver import cli, wgeasy, wgplain
+        d = os.path.join(self.tmp, "cut")
+        os.makedirs(os.path.join(d, "secrets", "devices"))
+        keys = {}
+        for stem in ("carlas-pc", "carlas-pc@sorbet", "carlas-pixel", "office-pc"):     # (a desktop has a key of its own on each master)
+            private, keys[stem] = wgplain.new_key()
+            with open(os.path.join(d, "secrets", "devices", stem + ".conf"), "w") as fh:
+                fh.write("[Interface]\nPrivateKey = %s\n" % private)
+        keys["carlas-pixel@sorbet"] = keys["carlas-pixel"]                              # (a phone has one)
+        hosts = {n: types.SimpleNamespace(name=n, standby_of=of) for n, of in (("papaya", None), ("sorbet", None), ("fig", "papaya"))}
+        fleet = types.SimpleNamespace(masters=lambda: [hosts["papaya"], hosts["sorbet"]], resolve_path=lambda p: os.path.join(d, p),
+                                      standbys=lambda n: [h for h in hosts.values() if h.standby_of == n])
+        bin_ = os.path.join(d, "bin")
+        os.makedirs(bin_)
+        with open(os.path.join(bin_, "podman"), "w") as fh:         # (the standby's VPN server does not run)
+            fh.write('#!/bin/sh\n[ "$HOST" != fig ] || exit 125\necho "$*" >> "$D/ran"\n')
+        os.chmod(os.path.join(bin_, "podman"), 0o755)
+        away = set()
+
+        def conf(host, ids="aa-%d"):
+            os.makedirs(os.path.join(d, host, "km-vpn-server"), exist_ok=True)
+            at = "@sorbet" if host == "sorbet" else ""
+            with open(os.path.join(d, host, "km-vpn-server", "wg0.conf"), "w") as fh:
+                fh.write("# PublicKey = S\n[Interface]\n" + "".join("\n# %s (%s)\n[Peer]\nPublicKey = %s\n" % (n, ids % i, keys.get(n + at) or keys[n])
+                                                                   for i, n in enumerate(("office-pc", "carlas-pc", "carlas-pixel"))))
+
+        def listed(host):
+            try:
+                with open(os.path.join(d, host, "km-vpn-server", "cut-keys")) as fh:
+                    return [x for x in fh.read().split("\n") if x]
+            except FileNotFoundError:
+                return []
+
+        def ran():
+            path = os.path.join(d, "ran")
+            if not os.path.exists(path):
+                return []
+            with open(path) as fh:
+                got = fh.read().split("\n")[:-1]
+            os.remove(path)
+            return sorted(got)
 
         def run(tgt, script, **kw):
-            ran.append((tgt, script))
-            if tgt == "sorbet":
-                raise KiwiError("sorbet does not answer")
-            return b""
-        with mock.patch.object(cli, "device_public_key", lambda f, n: "K" * 43 + "="), mock.patch.object(remote, "reach", lambda m: m.name):
-            self.assertEqual(cli.device_cut(fleet, "carlas-pc", run=run), {"papaya": True, "sorbet": False})
-        self.assertRegex(ran[0][1], r"wg set wg0 peer '?%s'? remove" % ("K" * 43 + "="))
+            if tgt in away:
+                raise KiwiError("%s does not answer" % tgt)
+            r = subprocess.run(["sh", "-c", script], capture_output=True, text=True,
+                               env=dict(os.environ, PATH=bin_ + ":" + os.environ["PATH"], D=d, HOST=tgt, STACK_DIR=os.path.join(d, tgt)))
+            if r.returncode:
+                raise KiwiError(r.stderr or "it failed")
+            return r.stdout.encode()
+        for h in hosts:
+            conf(h)
+        with mock.patch.object(remote, "reach", lambda m: m.name):
+            self.assertEqual(cli.device_cut(fleet, "carlas-pc", run=run), {"papaya": True, "sorbet": True})
+            self.assertEqual(ran(), sorted("exec km-vpn-server wg set wg0 peer %s remove" % keys[k] for k in ("carlas-pc", "carlas-pc@sorbet")))
+            self.assertEqual({h: listed(h) for h in hosts}, {"papaya": ["aa-1 " + keys["carlas-pc"]], "fig": ["aa-1 " + keys["carlas-pc"]],
+                                                             "sorbet": ["aa-1 " + keys["carlas-pc@sorbet"]]})
+            self.assertEqual(os.stat(os.path.join(d, "papaya", "km-vpn-server", "cut-keys")).st_mode & 0o777, 0o600)
+            # again (the control node's loop), one more device, a line that a power cut left half written
+            with open(os.path.join(d, "papaya", "km-vpn-server", "cut-keys"), "a") as fh:
+                fh.write("aa-")
+            away.add("sorbet")
+            for _ in range(2):
+                self.assertEqual(cli.device_cut(fleet, "carlas-pc", run=run), {"papaya": True, "sorbet": False})
+            away.clear()
+            self.assertEqual(cli.device_cut(fleet, "carlas-pixel", run=run), {"papaya": True, "sorbet": True})
+            self.assertEqual(listed("papaya"), ["aa-1 " + keys["carlas-pc"], "aa-", "aa-2 " + keys["carlas-pixel"]])
+            self.assertEqual(listed("sorbet"), ["aa-1 " + keys["carlas-pc@sorbet"], "aa-2 " + keys["carlas-pixel"]])
+            ran()
+            # it stays after all: off the list, the others stay on it, and wg-easy is told to load its file (a plain master looks itself)
+            self.assertEqual(cli.device_cut(fleet, "carlas-pc", run=run, undo=True), {"papaya": True, "sorbet": True})
+            self.assertEqual([listed(h) for h in ("papaya", "sorbet", "fig")],
+                             [["aa-", "aa-2 " + keys["carlas-pixel"]]] + [["aa-2 " + keys["carlas-pixel"]]] * 2)
+            self.assertTrue(all("wg syncconf wg0" in x for x in ran()))
+            # the same key added again has another ID: the old line does not stop it, and it can be cut off too
+            conf("papaya", "bb-%d")
+            cli.device_cut(fleet, "carlas-pixel", run=run)
+            self.assertIn("bb-2 " + keys["carlas-pixel"], listed("papaya"))
+            # not in wg0.conf any more: nothing to put on the list
+            self.assertTrue(cli.device_cut(fleet, "office-pc", run=run)["papaya"])
+            os.remove(os.path.join(d, "papaya", "km-vpn-server", "wg0.conf"))
+            n = len(listed("papaya"))
+            self.assertTrue(cli.device_cut(fleet, "carlas-pc", run=run)["papaya"])
+            self.assertEqual(len(listed("papaya")), n)
+            with self.assertRaisesRegex(KiwiError, "no device called nobody"):
+                cli.device_cut(fleet, "nobody", run=run)
+        self.assertTrue(wgeasy.is_public_key(keys["carlas-pc"]))
 
     def test_no_group_that_gives_a_role_is_left(self):
         """An operator leaves: out of that group too, so that the account has no role should it be enabled again."""

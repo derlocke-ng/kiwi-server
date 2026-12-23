@@ -12,6 +12,21 @@
 # legacy xtables calls fail inside the container with "Permission denied" on every
 # table, the nft ones work — found on the first master (kiwi-server, problem 42)
 if command -v iptables-nft >/dev/null 2>&1; then iptables() { command iptables-nft "$@"; }; fi
+{% if wg_easy %}
+# a peer that was cut off (kiwi-server device cut: somebody leaves) stands in wg-easy's wg0.conf until it is removed, and
+# wg-easy loads all of that at a start and with each change: off again within a second. cut-keys names it, a line "ID KEY"
+# with the ID of the comment above its [Peer] (plain WireGuard's run.sh does not load it at all)
+drop_cut() {
+    [ -s /etc/wireguard/cut-keys ] || return 0
+    while read -r id key; do
+        if [ -n "$key" ] && grep -q "($id)\$" /etc/wireguard/wg0.conf; then wg set wg0 peer "$key" remove; fi
+    done < /etc/wireguard/cut-keys
+}
+drop_cut
+# (the newest start's loop goes on and an older one ends by itself: a kept process number may be another program's by now)
+cut_loop="$$ $(cat /proc/uptime)"; echo "$cut_loop" > /run/kiwi-cut.loop
+( while sleep 1 && [ "$(cat /run/kiwi-cut.loop)" = "$cut_loop" ]; do drop_cut; done ) >/dev/null 2>&1 &
+{% endif %}
 sleep 2
 
 # MTU: wg0 carries what the client configs say (WG_MTU); left alone, wg-quick
@@ -69,6 +84,12 @@ iptables -A INPUT -i wg0 -s {{ ip }} -p tcp --dport 80 -j ACCEPT
 iptables -A INPUT -i wg0 -p tcp --dport 51821 -j DROP
 iptables -A INPUT -i wg0 -p tcp --dport 80 -j DROP
 iptables -A INPUT -i wg0 -p tcp --dport 443 -j DROP
+{% set dns_cfg = module_config.get('dns') or {} %}
+{% set pihole_port = (dns_cfg.get('web_port') or (8081 if (module_config.get('reverse-proxy') or {}).get('network_mode') == 'vpn-server' else 80)) | string %}
+{% if has_dns and dns_cfg.get('network_mode') == 'vpn-server' and pihole_port not in ['80', '443', '51821'] %}
+# Pi-hole's own page
+iptables -A INPUT -i wg0 -p tcp --dport {{ pihole_port }} -j DROP
+{% endif %}
 {% endif %}
 
 {% set boot = mesh_subnet | boot_range %}

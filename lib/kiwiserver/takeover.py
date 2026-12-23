@@ -70,8 +70,7 @@ def ram():
 # ---- the files on this disk ------------------------------------------------------------------
 def laid(folder):
     """{name: bytes} of the network data in `folder` and what goes along with it."""
-    return {n: util.read_bytes(os.path.join(folder, n)) for n in list(controlsync.ON_NODE) + spare.state_names(folder)
-            if os.path.isfile(os.path.join(folder, n))}
+    return dict(spare.net_files(folder), **spare.state_files(folder))
 
 
 def readable(folder, me):

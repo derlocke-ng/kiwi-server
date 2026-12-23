@@ -1928,6 +1928,8 @@ def cmd_remove(args):
             util.say("%s: no longer unlocked by %s; the Tang servers that are left unlock %s" % (
                 ", ".join(left), name, "it" if len(left) == 1 else "them"))
     util.say("%s is out of %s. The machine itself still has what it had: wipe it, or power it off" % (name, shown_path(fleet.path)))
+    if is_master(h):            # (they take its key, and the other master its link, until they have their new files)
+        util.say("Now apply the other machines: until then they still take %s for a master" % name)
 
 
 def cmd_validate(args):

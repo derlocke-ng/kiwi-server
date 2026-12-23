@@ -1,0 +1,11 @@
+{# the other master in use, for masters.sh (the link between the masters). `next`: a second key it answers with while its
+   WireGuard key is rotated. Read again when it changes: it restarts nothing (an output with `live`) #}
+# kiwi-server: the other master in use ({{ hostname }}'s link to it, wg-masters). Read by masters.sh, and again whenever this file changes
+name {{ other_master.name }}
+address {{ other_master.address }}
+endpoint {{ other_master.endpoint }}
+key {{ other_master.public_key }}
+{% if other_master.next_key %}
+next {{ other_master.next_key }}
+{% endif %}
+psk {{ other_master_psk }}

@@ -9,6 +9,9 @@
 {% if isolated_subnet %}{% set _ = all_groups.update({'isolated': {'subnet': isolated_subnet, 'reach': ['nodes'] + isolated_allow, 'peers': false}}) %}{% endif %}
 {% set host_ips = {} %}
 {% for ip, name in dns_records %}{% set _ = host_ips.update({name: ip, name.split('.')[0]: ip}) %}{% endfor %}
+{# the machines among them: kiwi-server gives an address's own machine first, then its pages #}
+{% set machine_ips = {} %}
+{% for ip, name in dns_records if ip not in machine_ips.values() %}{% set _ = machine_ips.update({name: ip}) %}{% endfor %}
 {# what answers here besides the names, for the groups below: Tor's SOCKS port, Jabber, Pi-hole's own page #}
 {% set tor_cfg = module_config.get('tor') or {} %}
 {% set tor_port = ((tor_cfg.get('socks_bind') or '9050') | string).rpartition(':')[2] if has_tor and tor_cfg.get('network_mode') == 'vpn-server' else '' %}
@@ -95,7 +98,10 @@
 {% set rs = r | string %}
 {% set rhost, _, rport = rs.partition(':') %}
 {% set full = rhost if rhost.endswith('.' ~ domain) else rhost ~ '.' ~ domain %}
-{% set ip = host_ips.get(full) or host_ips.get(rhost) %}
+{# a page with a name of its own (the control page is control.home on whatever machine): no record says control.papaya, so
+   the machine it names; that machine's nginx knows the page's name and refuses the group the others #}
+{% set of = full.partition('.')[2] if '.' in full[:-(domain | length + 1)] and not rport else '' %}
+{% set ip = host_ips.get(full) or host_ips.get(rhost) or machine_ips.get(of) %}
 {% if rs == 'nodes' %}{% for ip in mesh_ips %}{% set _ = allowed.append(ip) %}{% endfor %}
 {% elif rs == 'apps' %}{% for ip in mesh_ips %}{% set _ = parts.append((ip, '80')) %}{% set _ = parts.append((ip, '443')) %}{% endfor %}
 {% elif ip and rport %}{% set _ = parts.append((ip, rport)) %}

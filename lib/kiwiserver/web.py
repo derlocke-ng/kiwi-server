@@ -4768,9 +4768,9 @@ def make_app(control: Control):
         """To the step of Add a machine the form was on, with why it was not added."""
         return went(request, "/machines/add?" + urllib.parse.urlencode({"kind": kind, "way": way}), error=error)
 
-    def added(request, name):
-        """To a new machine's page, which shows its next step."""
-        return went(request, "/hosts/" + name, "%s is added: its next step is below." % name)
+    def added(request, name, said=()):
+        """To a new machine's page, which shows its next step. `said`: what else changed with it."""
+        return went(request, "/hosts/" + name, " ".join(["%s is added: its next step is below." % name] + ["%s." % x for x in said]))
 
     @app.post("/machines/take-in")
     async def machines_take_in(request: Request, address: str = Form(""), code: str = Form(""), preset: str = Form("cloud"),
@@ -4898,10 +4898,10 @@ def make_app(control: Control):
         if not u:
             return login_page()
         try:
-            made, _moved = control.add_master(address, name, user=u, hoster=hoster, server=provider_server)
+            made, _moved, said = control.add_master(address, name, user=u, hoster=hoster, server=provider_server)
         except KiwiError as e:
             return back_to_add(request, "rented", way if way in ("netcup", "elsewhere") else "elsewhere", e)
-        return added(request, made)
+        return added(request, made, said)
 
     MEDIA_GONE = "The install media of %s are deleted."
 
@@ -5038,8 +5038,8 @@ def make_app(control: Control):
         elif form == "bare":
             name = control.add_bare(text("name"), text("target") or "ucore", user=who)
         elif form == "master":
-            name, _moved = control.add_master(text("address"), text("name"), user=who, hoster=text("hoster"),
-                                              server=text("provider_server"))
+            name, _moved, _said = control.add_master(text("address"), text("name"), user=who, hoster=text("hoster"),
+                                                     server=text("provider_server"))
         elif form == "standby":
             name = control.add_standby(text("address"), text("name"), user=who)
         elif form == "board":

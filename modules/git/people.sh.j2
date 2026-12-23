@@ -18,8 +18,11 @@ nolook() { echo "Forgejo did not say who signs in with the accounts" >&2; exit 7
 # of their own. Forgejo writes the database out by itself: "ID USER" of each link. (Text that people wrote is in it too: a line
 # counts only outside quotes)
 links() {
-    # (the whole database and Forgejo's own keys are in there for a moment: what a cut left goes first)
-    find /tmp -maxdepth 1 -name 'kiwi-people.*' -mmin +60 -exec rm -rf {} + || nolook
+    # (the whole database and Forgejo's own keys are in there for a moment: what a cut left goes first. Only its own folders are
+    # looked at: a search of all of /tmp fails when something else there goes meanwhile)
+    for old in /tmp/kiwi-people.*; do
+        [ -z "$(find "$old" -maxdepth 0 -mmin +60 2>/dev/null)" ] || rm -rf "$old" || nolook
+    done
     w=$(mktemp -d /tmp/kiwi-people.XXXXXX) || nolook; trap 'rm -rf "$w"' EXIT; mkdir "$w/data"
     sed "s|^APP_DATA_PATH *=.*|APP_DATA_PATH = $w/data|" "${GITEA_APP_INI:-/var/lib/gitea/custom/conf/app.ini}" > "$w/app.ini" || nolook
     forgejo dump -c "$w/app.ini" -q --type tar -R -L --skip-custom-dir --skip-lfs-data --skip-attachment-data --skip-package-data \

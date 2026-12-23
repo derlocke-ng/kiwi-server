@@ -6,7 +6,7 @@ The owner, 19 December 2026: "all have the same IP if we want to, or lime is lim
 initramfs", and on 22 December: "every device has one IP ... that has to work". Backlog 240 and 237.
 It keeps the network's own WireGuard, its masters and its keys.
 
-Built in kiwi-modules (mesh 0.4.0, vpn-server 1.10.0, dns 1.5.0), kiwi-stack and kiwi-server, and
+Built in kiwi-modules (mesh 0.4.0, vpn-server 1.13.0, dns 1.5.0), kiwi-stack and kiwi-server, and
 proven with the kernel's WireGuard in network namespaces ("Tried" below). Not tried on machines yet:
 `tests/drills/one-address.py` is the drill for a test network. A network is set up anew for it; there
 is no changeover from the addresses of before.

@@ -300,6 +300,9 @@ if [ -f /etc/kiwi-server/stack.env ]; then
         "$rt" exec "${STACK_PREFIX:-km}-vpn-server" wg show wg0 latest-handshakes 2>/dev/null |
             awk -v now="$(date +%s)" 'NF==2{t++; if ($2>0 && now-$2<=180) r++} END{print "peers=" t+0, r+0}'
     fi
+    # with two masters in use: no link to the other one, for how long, over which port, its name (kiwi-modules' masters.sh)
+    sed -n 's/^down \([0-9][0-9]*\) \([0-9][0-9]*\) \([A-Za-z0-9-]*\)$/\1 \2 \3/p' "${STACK_DIR:-}/${STACK_PREFIX:-km}-vpn-server/masters.state" 2>/dev/null | head -n 1 |
+        while read -r since port name; do kv masters_link "$(( $(date +%s) - since )) $port $name"; done
 fi
 # A CPU stuck in the kernel (its watchdog's soft lockup, a stall RCU sees): said again and again while it lasts, at least
 # every minute. Once is no fault: a virtual machine that was paused says so when it goes on. How long ago the last one
@@ -564,6 +567,7 @@ def parse(data, local_now=None):
     boot_lines, tang_opened = [], []        # the logins to its boot system; when its Tang servers opened a disk (bootopen.py)
     near = {}                       # the machines at its site: {name: "direct" or "master"} (near.py; its agent's lines)
     masters_away = []               # the master in use it does not reach: [{address, at}] (named by cli.name_masters_away)
+    masters_link = {}               # the other master in use a master has no link to: {name, port, at} (the same)
     here_now = int(local_now if local_now is not None else time.time())
     for line in data.splitlines():
         key, sep, value = line.partition("=")
@@ -602,6 +606,10 @@ def parse(data, local_now=None):
             ip, _, age = value.partition(" ")
             if re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3}){3}", ip) and age.isdigit() and len(masters_away) < 2:
                 masters_away.append({"address": ip, "at": here_now - int(age)})
+        elif key == "masters_link":
+            m = re.fullmatch(r"([0-9]{1,10}) ([0-9]{1,5}) ([A-Za-z0-9-]{1,63})", value)
+            if m:
+                masters_link = {"name": m.group(3), "port": int(m.group(2)), "at": here_now - int(m.group(1))}
         elif key == "backup_copy":
             name, _, at = value.partition(" ")
             copies.append({"server": name, "last": _int(at)})
@@ -693,6 +701,7 @@ def parse(data, local_now=None):
         "mac": raw.get("mac", ""),
         **({"near": near} if near else {}),     # how it reaches the machines at its site (docs/design/one-address.md)
         **({"masters_away": masters_away} if masters_away else {}),
+        **({"masters_link": masters_link} if masters_link else {}),
         "place": raw.get("place", "")[:16],     # its router's card, summed (machtable.where)
         "here": raw.get("here", "")[:16],       # its own card, summed: the router of what stands behind it
         # (and its router's card unsummed, from a machine without the agent: place_from_raw sums it and drops it)
@@ -830,6 +839,8 @@ HINTS = {
     "unhealthy": "Its log says why; a restart often helps.",
     "tunnel": "Apply the machine. If it stays, read the VPN client's log.",
     "master-away": "The master answers others. Check the router at this machine: its firewall may drop the VPN's UDP packets to that master.",
+    "master-link": "Both masters answer, but not each other. Open the UDP port in the firewall of the provider or router in front of one of the two. "
+                   "Without the link, a machine that reaches one master only is unreachable through the other one.",
     "secureboot-ca": "The firmware updater fwupd brings the certificate: its update of the Secure Boot Signature "
                      "Database, installed on the machine, then a reboot. A firmware (BIOS) update does too. It adds "
                      "the 2023 certificate and keeps the 2011 one. When fwupd's write is refused (Permission denied), "
@@ -951,6 +962,7 @@ QUIETABLE = {"disk-plain": "Disk not encrypted", "data-disk-plain": "A data disk
              "unhealthy": "A container reports unhealthy", "not-applied": "No role applied yet",
              "reboot-waits": "An update waits for a reboot", "image-waits": "A newer OS image is out",
              "image-failed": "An OS image did not work", "master-away": "A master it does not reach",
+             "master-link": "No link to the other master",
              "no-backup": "Its data is not backed up"}      # (Overview's row, no problem of the machine: ui.unbacked_part)
 MASTER_AWAY = 300              # seconds without an answer from one of two masters before it is said: longer than its restart
 
@@ -973,6 +985,7 @@ WORDS = {
     "unhealthy": ("{who} unhealthy", "Its health check fails"),
     "tunnel": ("No VPN tunnel", "Its VPN client has no connection"),
     "master-away": ("{who} unreachable", "The VPN goes through the other master"),
+    "master-link": ("Master link down", "Its UDP port has to be open at one of the two masters"),
     "failed-units": ("Failed units", ""),
     "update-missed": ("Apps not updated", "Tried again in 6 h"),
     "went-back": ("{who} rolled back", "The update failed"),
@@ -1086,6 +1099,11 @@ def assess(f, quiet=(), now=None):
             problems.append(warn("no answer from the master %s since %s: its VPN goes through %s" % (
                                      x["name"], util.at(x["at"], "%d %b %H:%M"), x["other"]),
                                  "master-away", "The VPN goes through %s" % x["other"], who=x["name"]))
+    x = f.get("masters_link") or {}
+    if x.get("named"):              # (the other one answers, and the link is down for a while; cli.name_masters_away)
+        problems.append(warn("no link to the master %s since %s: UDP %d has to be open at one of the two masters" % (
+                                 x["name"], util.at(x["at"], "%d %b %H:%M"), x["port"]),
+                             "master-link", "UDP %d has to be open here or at %s" % (x["port"], x["name"])))
     if f.get("failed_units"):
         problems.append(warn("failed units: %s" % ", ".join(f["failed_units"]), "failed-units", listed(f["failed_units"])))
     # an update of its apps that did not finish (the research of 13 Dec 2026: a postponed one was told to nobody)

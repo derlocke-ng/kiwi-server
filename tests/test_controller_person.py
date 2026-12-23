@@ -39,7 +39,7 @@ class WordsTest(unittest.TestCase):
         self.assertEqual([r["sub"] for r in rows], ["Kiwi app", "Kiwi Server · shared", "Kiwi Server", "Kiwi Server · anna", "Recovery key (paper)"])
         self.assertEqual([[b["do"] for b in r.get("buttons") or []] for r in rows], [["controller-person:pixel"], [], [], [], []])
         self.assertEqual([[m["label"] for m in r.get("menu") or []] for r in rows],
-                         [["Person…", "Lost or stolen…", "Remove…"], ["Person…"], ["Person…"], ["Person…"], []])
+                         [["Person…", "Lost or stolen…", "Remove…"], [], ["Person…"], ["Person…"], []])     # (not one's own)
         net["admins"] = {"state": "none"}                           # no accounts in this network: nothing to choose from
         rows = next(p for p in ui.controllers(net)["parts"] if p.get("title") == "Controllers")["rows"]
         self.assertEqual([m["label"] for m in rows[0]["menu"]], ["Lost or stolen…", "Remove…"])
@@ -142,6 +142,8 @@ class PersonTest(WebBase):
         self.c.set_person("pixel", "anna")
         self.assertEqual(has_it("pixel", "bert")[0], 200)                       # (pixel is anna's, whatever it says)
         self.assertEqual(self.last(), [("pixel", "anna", "has it: olive")])
+        self.assertEqual(self.call("pixel", "POST", "/api/controllers/pixel/person", {"person": "bert"})[0], 400)      # not its own
+        self.assertEqual(self.c.controller_persons()["pixel"], "anna")
 
     def test_what_is_refused(self):
         self.assertEqual(self.call("lime", "POST", "/api/controllers/olive/person", {"person": "anna"})[0], 404)
@@ -160,7 +162,8 @@ class PersonTest(WebBase):
         self.assertNotIn("whoever is logged in", body)              # (a phone is no shared computer)
         self.assertIn("whoever is logged in", self.ask("/controllers/lime/person")[1])
         csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
-        self.assertEqual(self.ask("/controllers/person", {"name": "pixel", "person": "anna", "csrf": csrf}), (303, "/controllers"))
+        status, where = self.ask("/controllers/person", {"name": "pixel", "person": "anna", "csrf": csrf})
+        self.assertEqual((status, where.partition("?answer=")[0]), (303, "/controllers"))
         self.assertEqual(self.c.controller_persons(), {"pixel": "anna"})
         self.assertIn("Kiwi app · anna", self.ask("/controllers?look=shared")[1])
         # a shared computer has its "Admin here" under it: off, turned on with the page's own form

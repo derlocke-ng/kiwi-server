@@ -43,6 +43,10 @@ audit log names them. Controllers lists them with their last login; **Add admin�
 stays as the emergency login: with **Network password · Emergency only** it works only while the secret store is closed
 or the accounts are down, and each use is in the audit log.
 
+The audit log also has who logged in to a machine by SSH, and which programs they ran there with `sudo`. It names the
+controller and its person. The [security reference](security-reference.md#ssh-logins-in-the-audit-log) says
+how, and names its limits.
+
 ## What each role may do
 
 An account's group at the accounts gives its role. Set it under **Accounts**, the ⋮ of the person: **Make admin…**, **Make operator**,

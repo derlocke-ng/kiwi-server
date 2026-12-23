@@ -64,6 +64,38 @@ class ScriptTest(unittest.TestCase):
         else:
             os.remove(path)
 
+    def back(self, came):
+        """What the look before going back to 22 says, for a login sshd sees on port `came`; and the reloads."""
+        proc = os.path.join(self.d, "proc")
+        os.makedirs(proc, exist_ok=True)
+        # (its shell is a process this test does not know before: every one leads to the login's)
+        script = (sshport._BACK % {"conf": self.conf, "proc": proc}).replace("p=$$", "p=40")
+        for pid, up, env in (("40", "39", b"PATH=/bin\0"), ("39", "38", b"HOME=/root\0"),
+                             ("38", "1", b"A=b\0SSH_CONNECTION=10.8.0.9 40022 10.8.0.5 %d\0C=d\0" % came)):
+            os.makedirs(os.path.join(proc, pid), exist_ok=True)
+            with open(os.path.join(proc, pid, "environ"), "wb") as f:
+                f.write(env)
+            with open(os.path.join(proc, pid, "status"), "w") as f:
+                f.write("Name:\tsh\nPid:\t%s\nPPid:\t%s\n" % (pid, up))
+        log = os.path.join(self.d, "log")
+        with open(log, "w"):
+            pass
+        env = dict(os.environ, PATH="%s/bin:%s" % (self.d, os.environ["PATH"]), LOG=log, D=self.d)
+        r = subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip(), sum(x.startswith("systemctl reload") for x in self.read(log).splitlines())
+
+    def test_back_to_22_over_a_redirect_keeps_both_until_sshd_is_reached_itself(self):
+        """Over the VPN 22 answers while sshd is on another port: closed there first, nobody would come in any more."""
+        self.assertEqual(self.back(22), ("", 0))            # never moved: nothing to do
+        self.run_it()
+        self.assertEqual(self.back(41022), ("both", 1))
+        self.assertEqual(self.read(self.conf), "Port 22\nPort 41022\n")
+        self.assertEqual(self.back(41022), ("both", 0))     # the redirect is still there: as it is
+        self.assertEqual(self.back(22), ("alone", 0))
+        self.run_it(port=22)
+        self.assertFalse(os.path.exists(self.conf))
+
     def test_the_first_apply_tells_selinux_and_reloads_sshd(self):
         self.assertEqual(self.run_it(), (1, 1))
         self.assertEqual(self.read(self.conf), "Port 41022\n")

@@ -13271,6 +13271,144 @@ class TestStore(StoreBase):
         self.assertEqual(mod(["rsa", "-noout", "-modulus", "-in", key]),
                          mod(["x509", "-noout", "-modulus", "-in", os.path.join(os.path.dirname(full), "cert.pem")]))
 
+    def packed(self, data):
+        import tarfile
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            return {m.name: tar.extractfile(m).read() for m in tar.getmembers() if m.isfile()}
+
+    def tree(self, at=None):
+        tree = tempfile.mkdtemp(dir=at or self.tmp)
+        self.addCleanup(shutil.rmtree, tree, True)
+        for name, text in (("pins.json", "{}\n"), ("seed", "a seed\n"), ("ca/a.key", "a key\n"), ("export.2026-12.tmp", "a person's\n")):
+            os.makedirs(os.path.dirname(os.path.join(tree, name)), exist_ok=True)
+            util.write_text(os.path.join(tree, name), text, 0o600)
+        return tree
+
+    ALL = ["ca/a.key", "export.2026-12.tmp", "pins.json", "seed"]
+
+    def test_the_store_is_packed_without_a_writers_next_file(self):
+        """Seen on 23 Dec 2026: a desktop's report wrote the pins while the store was saved, and its next file was gone before it
+        was packed."""
+        from kiwiserver import merge
+        tree = self.tree()
+        still = store.snapshot(tree)
+        self.assertEqual(sorted(self.packed(still)), self.ALL)
+        for name in ("pins.json", "new.key"):       # (written now, or left by a crash, also of a file that never was)
+            write(util.tmp_name(os.path.join(tree, name)), "{ha")
+        self.assertEqual(store.snapshot(tree), still)
+        self.assertEqual(sorted(merge.read_tree(tree)), self.ALL)
+        os.link(os.path.join(tree, "seed"), os.path.join(tree, "seed.old"))         # (a store with a hard link did not open again)
+        store.extract(store.snapshot(tree), os.path.join(self.tmp, "again"))
+        self.assertEqual(util.read_text(os.path.join(self.tmp, "again", "seed.old")), "a seed\n")
+
+    def test_a_file_replaced_while_the_store_is_packed_is_whole(self):
+        tree, read, look = self.tree(), util.read_bytes, os.listdir
+        pins = os.path.join(tree, "pins.json")
+        for new in ("{}", json.dumps({"k%d" % n: "v" * 64 for n in range(200)})):       # shorter, longer than when it was looked at
+
+            def replaced(path):
+                if path == pins:
+                    util.write_text(pins, new, 0o600)
+                return read(path)
+            with mock.patch.object(util, "read_bytes", replaced):
+                got = self.packed(store.snapshot(tree))
+            self.assertEqual((got["pins.json"], got["seed"], sorted(got)), (new.encode(), b"a seed\n", self.ALL))
+        for gone in (0, 1):         # one look misses it
+            looks = iter(range(100))
+            with mock.patch.object(os, "listdir", lambda d: [n for n in look(d) if d != tree or n != "pins.json" or next(looks) != gone]):
+                self.assertEqual(sorted(self.packed(store.snapshot(tree))), self.ALL)
+
+    def test_a_file_renamed_while_the_store_is_packed_is_not_lost(self):
+        """A key set aside (NAME.old), a certificate's first key (NAME.tmp, renamed), a folder moved: all is read once more."""
+        from kiwiserver import merge
+        for was, now in (("seed", "seed.old"), ("export.2026-12.tmp", "export.key"), ("ca", "ca.old")):
+            for reads, after in ((r, a) for r in (store.snapshot, merge.read_tree) for a in (1, 2, 3)):     # (after which look: three are taken)
+                with self.subTest(was, reads=reads.__name__, after=after):
+                    tree, listed, looks = self.tree(), os.listdir, []
+
+                    def look(folder):
+                        got = listed(folder)
+                        looks.extend([folder] if folder == tree else [])
+                        if len(looks) == after and os.path.exists(os.path.join(tree, was)):
+                            os.rename(os.path.join(tree, was), os.path.join(tree, now))
+                        return got
+                    with mock.patch.object(os, "listdir", look):
+                        got = reads(tree)
+                    got = self.packed(got) if isinstance(got, bytes) else got
+                    self.assertEqual(sorted(got), sorted(n.replace(was, now) for n in self.ALL))
+
+    def test_a_folder_moved_after_its_entry_was_packed_is_not_empty(self):
+        tree, read = self.tree(), util.read_bytes
+
+        def moved(path):            # (the folder's own files come after the ones beside it)
+            if path == os.path.join(tree, "seed") and os.path.isdir(os.path.join(tree, "ca")):
+                os.rename(os.path.join(tree, "ca"), os.path.join(tree, "ca.old"))
+            return read(path)
+        with mock.patch.object(util, "read_bytes", moved):
+            self.assertEqual(sorted(self.packed(store.snapshot(tree))), sorted(["ca.old/a.key"] + self.ALL[1:]))
+
+    def test_a_store_that_goes_away_on_the_way_is_never_saved_in_part(self):
+        from kiwiserver import merge
+        self.init()
+        st = store.Store.for_fleet(self.f.path)
+        write(os.path.join(self.secrets, "a.key"), "a key")
+        with open(st.file, "rb") as f:
+            before = f.read()
+        read = util.read_bytes
+        with mock.patch.object(util, "read_bytes", lambda p: read(p + ".gone" if p.endswith("a.key") else p)), \
+                mock.patch("time.sleep"):
+            for save in (st.sync, st.lock):
+                self.assertRaises(FileNotFoundError, save)
+            self.assertRaises(FileNotFoundError, merge.read_tree, self.secrets)
+        with open(st.file, "rb") as f:
+            self.assertEqual(f.read(), before)
+        self.assertEqual(util.read_text(os.path.join(self.secrets, "a.key")), "a key")      # still open, nothing removed
+        with mock.patch("time.sleep"):
+            self.assertRaises(FileNotFoundError, store.snapshot, os.path.join(self.tmp, "no-such-folder"))
+            tree, pack = self.tree(), store._pack
+
+            def closed(root):           # (closed, and opened again with something else)
+                got = pack(root)
+                os.rename(root, tempfile.mkdtemp(dir=self.tmp))
+                os.mkdir(root)
+                return got
+            with mock.patch.object(store, "_pack", closed):
+                self.assertRaises(FileNotFoundError, store.snapshot, tree)
+        self.assertEqual(merge.read_tree(os.path.join(self.tmp, "no-such-folder")), {})
+
+    def test_the_store_is_packed_while_others_write_without_a_pause(self):
+        """The open store lies in RAM: on a disk that is written without a pause even three looks miss a file now and then."""
+        from kiwiserver import merge
+        if not (os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK)):
+            self.skipTest("no RAM to write to")
+        tree = self.tree("/dev/shm")
+        stop = threading.Event()
+
+        def replace():
+            n = 0
+            while not stop.is_set():
+                n += 1
+                util.write_text(os.path.join(tree, "pins.json"), json.dumps({"n": "x" * (n % 5000)}), 0o600)
+
+        def rename():               # (a key set aside, and a new one in its place)
+            while not stop.is_set():
+                os.replace(os.path.join(tree, "seed"), os.path.join(tree, "seed.old"))
+                util.write_text(os.path.join(tree, "seed"), "a seed\n", 0o600)
+                time.sleep(0.01)
+        writers = [threading.Thread(target=w) for w in (replace, rename)]
+        for t in writers:
+            t.start()
+        try:
+            for _ in range(100):
+                got = self.packed(store.snapshot(tree))
+                self.assertLessEqual(set(json.loads(got["pins.json"])), {"n"})
+                self.assertIn(b"a seed\n", (got.get("seed"), got.get("seed.old")))
+                self.assertLessEqual({"ca/a.key", "pins.json"}, set(merge.read_tree(tree)))
+        finally:
+            stop.set()
+            for t in writers:
+                t.join()
+
     def test_writers_at_the_same_moment_never_break_the_store(self):
         """Two commands that save the store at once (a backup, and the control node's own look) used
         one shared temporary file: the store could end up half of each, and the recovery key no
@@ -23081,10 +23219,11 @@ class TestRotate(Base):
         first, second = f.seed_from(), f.seed_id()
         self.rotate.seed_begin(f, self.ms)
         f = config.Fleet.load(f.path)
-        self.assertIn("KS_SEED_FROM='%s %s'" % (first, second), self.stack_vars(f, "sh3"))         # while it is under way
+        both = " ".join(sorted((first, second)))        # (two of one day: by their ids, and a machine takes either)
+        self.assertIn("KS_SEED_FROM='%s'" % both, self.stack_vars(f, "sh3"))         # while it is under way
         self.rotate.seed(f, self.ms, lambda n: 0, say=lambda _x: None)
         f = config.Fleet.load(f.path)
-        self.assertEqual(f.seed_from(), "%s %s" % (first, second))                                  # and after it
+        self.assertEqual(f.seed_from(), both)                                  # and after it
 
     def test_the_seed_command_tells_the_others_and_applies_each_machine(self):
         f = self.seed_fleet()

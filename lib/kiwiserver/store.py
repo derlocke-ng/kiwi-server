@@ -357,20 +357,26 @@ def decrypt_file(identity, path):
 
 
 def snapshot(root):
-    """The tree as a tar, byte for byte the same while the tree is the same."""
+    """The tree as a tar, byte for byte the same while the tree is the same. Others may write into it meanwhile: it holds every
+    file, the old one or the new one, or this ends with an error (util.whole). A store is never written with less."""
+    return util.whole(root, _pack)
+
+
+def _pack(root):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w", format=tarfile.GNU_FORMAT) as tar:
-        for here, dirs, files in os.walk(root):
-            dirs.sort()
+        for here, dirs, files in util.walk(root):
             for name in sorted(dirs + files):
                 if name == ".kiwi-lock":        # a writer's lock (util.dir_lock), not a secret
                     continue
                 path = os.path.join(here, name)
+                tar.inodes.clear()              # (a second name of one file is a file too: extract takes no hard links)
                 info = tar.gettarinfo(path, arcname=os.path.relpath(path, root))
                 info.mtime, info.uid, info.gid, info.uname, info.gname = 0, 0, 0, "", ""
                 if info.isreg():
-                    with open(path, "rb") as f:
-                        tar.addfile(info, f)
+                    data = util.read_bytes(path)
+                    info.size = len(data)       # (of what was read: the file may have been replaced since it was looked at)
+                    tar.addfile(info, io.BytesIO(data))
                 else:
                     tar.addfile(info)
     return buf.getvalue()
@@ -871,7 +877,7 @@ class Store:
         work = tempfile.mkdtemp(prefix="move-", dir=self.runtime())     # in RAM: the open tree as it will be
         try:
             copy = os.path.join(work, "secrets")
-            shutil.copytree(tree, copy, symlinks=True)
+            extract(snapshot(tree), copy)           # (all of it, also while something writes into the open one)
             self._write_copy_key(os.path.join(copy, COPY_KEY), (copy_key + "\n").encode())
             data = snapshot(copy)
         finally:

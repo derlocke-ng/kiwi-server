@@ -14,6 +14,7 @@ import difflib
 import os
 import re
 import shutil
+import stat
 import tempfile
 
 from . import store as storemod, util
@@ -530,12 +531,17 @@ def open_summary(here, there):
 
 
 def read_tree(root):
-    """{relative path: bytes} of every file below root (links are not followed)."""
+    """{relative path: bytes} of every file below root (links are not followed), also while others write there (util.whole): one
+    that is missing here counts as removed in a sync."""
+    return util.whole(root, _files) if os.path.isdir(root) else {}
+
+
+def _files(root):
     out = {}
-    for dp, _dn, fns in os.walk(root):
+    for dp, _dn, fns in util.walk(root):
         for fn in fns:
             p = os.path.join(dp, fn)
-            if fn != ".kiwi-lock" and os.path.isfile(p) and not os.path.islink(p):     # (a writer's lock)
+            if fn != ".kiwi-lock" and stat.S_ISREG(os.lstat(p).st_mode):        # (a writer's lock)
                 out[os.path.relpath(p, root)] = util.read_bytes(p)
     return out
 

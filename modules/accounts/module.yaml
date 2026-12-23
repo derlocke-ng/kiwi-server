@@ -4,7 +4,7 @@ module:
   name: accounts
   title: Accounts (Kanidm)
   summary: "One login for all your apps"
-  version: 1.10.0
+  version: 1.10.1
   description: "One account for the network's services: Kanidm keeps the people, their passwords and passkeys, and lets Forgejo, Nextcloud and the others log them in (single sign-on, OpenID Connect); XMPP can check its passwords too (LDAP). People get an account with an invite code or by signing up, as the network's sign-up page says, and set their password with a reset link: no email. At id.<hostname>, on the VPN only: strangers get accounts of the accounts-public app"
   category: security
   node_types: [master, node]
@@ -74,6 +74,10 @@ nginx:
   # Kanidm speaks TLS only, with the machine's own certificate
   proxy_pass: "https://{{ container_prefix }}-accounts:8443"
   client_max_body_size: "10m"
+  # nginx writes a request that failed with all of its address, a password's reset link too: into the file only, not
+  # into the container's log
+  extra_directives:
+    - "error_log /var/log/nginx/error.log warn;"
   extra_locations:
     # strangers come to the sign-up page first; people with an account go on to /ui/login
     - { path: "= /", config: "return 302 /join;", when: signup }

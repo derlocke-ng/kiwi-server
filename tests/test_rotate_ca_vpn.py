@@ -423,7 +423,7 @@ class TestAgentsSayWhatTheyHave(unittest.TestCase):
         self.both = _pem(self.t, "new") + _pem(self.t, "old")
 
     def test_the_machine_agent_says_its_ca_keys_and_its_vpn_servers_key(self):
-        self.assertIn('echo "kiwi-engine agent 9"', machineagent.SCRIPT)
+        self.assertIn('echo "kiwi-engine agent 10"', machineagent.SCRIPT)
         stack, eng, d = (os.path.join(self.t, n) for n in ("stack", "eng", "agent"))
         write(os.path.join(d, "ca.pem"), self.both)
         write(os.path.join(eng, "current"), "p s\n")
@@ -435,7 +435,11 @@ class TestAgentsSayWhatTheyHave(unittest.TestCase):
         env = os.path.join(self.t, "stack.env")
         write(env, 'STACK_DIR=%s\nSTACK_PREFIX=km\nSTACK_VPN_CONTAINER=kn-vpn-client\n' % stack)
         funcs = _functions(machineagent.SCRIPT, ["ca_prints", "rot_says"]).replace("/etc/kiwi-server/stack.env", env)
-        r = subprocess.run(["bash", "-c", "d=%s; eng=%s\n%s\nrot_says\n" % (d, eng, funcs)], capture_output=True, text=True)
+        ks = os.path.join(self.t, "kiwi-stack")         # its own keys: the ones its masters answered with
+        write(ks, '#!/bin/sh\n[ "$*" = "wg-key state" ] && printf "mesh-a A= works\\nmesh-b B= trial\\nvpn-client  works\\n"\n')
+        os.chmod(ks, 0o755)
+        r = subprocess.run(["bash", "-c", "d=%s; eng=%s; stack=%s\n%s\nrot_says\n" % (d, eng, ks, funcs)], capture_output=True, text=True)
+        self.assertIn("kiwi-engine own A=\n", r.stdout)
         self.assertEqual(r.returncode, 0, r.stderr)
         told = rotate.told("kiwi-engine agent 3\n" + r.stdout)
         self.assertEqual(told["ca"], rotate.pem_prints(self.both))
@@ -769,6 +773,27 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
         self.now += 24 * 3600
         self.assertEqual(self.c.rotation_tick(), ["job"])
         self.assertEqual(self.started[-1][:4], ("rotate-wireguard", "finish", "gate", "control"))
+
+    def test_a_machines_own_key_goes_on_when_its_agent_says_the_next_one_works(self):
+        st = rotate.load(self.f)
+        st["machine_key"] = {"pending": {"deb2": {"begun": "2026-12-22", "done": [], "at": {
+            "gate": {"old": "O=", "new": "N=", "here": False, "given": "2026-12-22"}}}}}
+        rotate._save(self.f, st)
+        with mock.patch.object(self.c, "fleet_info", lambda: {"hosts": [{"name": "deb2"}, {"name": "ctl"}]}):
+            self.assertEqual(self.c.rotation()["machine_pending"], ["deb2"])
+        self.report("deb2", "kiwi-engine agent 7", "kiwi-engine own O=")
+        self.assertNotIn("job", self.c._machine_keys_tick(st, self.now))        # its restart waits for the window
+        self.report("deb2", "kiwi-engine agent 7", "kiwi-engine own N=")
+        self.assertEqual(self.c._machine_keys_tick(st, self.now), ["job"])
+        self.assertEqual((self.started[-1][0], self.started[-1][3]), ("rotate-machine-key", "control"))
+        self.assertEqual(self.c._machine_keys_tick(st, self.now + 60), [])      # one that failed: every half hour
+        self.assertEqual(self.c._machine_keys_tick(st, self.now + 1800), ["job"])
+        self.assertEqual(self.c.argv("rotate-machine-key", ["deb2"])[-4:], ["rotate", self.c.fleet_path, "machine-key", "deb2"])
+        self.assertEqual(self.c.argv("rotate-machine-key", [])[-1], "machine-key")
+        self.assertEqual(self.c.argv("rotate-machine-key", ["deb2"], "skip")[-3:], ["machine-key", "--waive", "deb2"])
+        for hosts, at in (([], "skip"), (["deb2"], "now")):
+            with self.assertRaises(KiwiError):
+                self.c.argv("rotate-machine-key", hosts, at)
 
     def test_without_a_window_the_switch_comes_once_everything_has_the_key(self):
         y = yaml_load(self.f.path)

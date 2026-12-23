@@ -4,7 +4,7 @@ module:
   name: immich
   title: Photos (Immich)
   summary: "Photos and videos from your phones"
-  version: 1.6.0
+  version: 1.7.0
   description: "Immich, photos and videos from your phone, behind the reverse proxy at immich.<hostname>"
   category: productivity
   node_types: [node]
@@ -26,6 +26,7 @@ templates:
   accounts_script: immich-accounts.sh.j2
   accounts_env: immich-accounts.env.j2
   accounts_service: kn-immich-accounts.service.j2
+  people: immich-people.sh.j2
   admin_script: immich-admin.sh.j2
   admin_env: immich-admin.env.j2
   admin_service: kn-immich-admin.service.j2
@@ -39,6 +40,8 @@ outputs:
   accounts_script: { path: "kiwi/immich-accounts.sh", mode: 0700, when: accounts_client }
   accounts_env: { path: "kiwi/immich-accounts.env", mode: 0600, when: accounts_client }
   accounts_service: { kind: host_unit, name: kn-immich-accounts.service, when: accounts_client }
+  # ends a person's access here, and an admin's rights (kiwi-server accounts)
+  people: { path: "kiwi/people/immich.sh", mode: 0700, when: accounts_client }
 
 derived:
   immich_host: "{{ immich_domain or 'immich.' ~ hostname }}"

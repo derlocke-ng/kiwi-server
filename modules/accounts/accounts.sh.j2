@@ -4,6 +4,8 @@
 #                                            (--no-link: none made, for SCIM: a link nobody reads stays valid a day)
 #   accounts.sh reset NAME                   a new link for an account (a lost password)
 #   accounts.sh list                         the accounts, one JSON object a line
+#   accounts.sh people                       the accounts and the deleted ones with their ids, as JSON; an error when Kanidm
+#                                            does not answer or has no account (whose access ends goes by it)
 #   accounts.sh delete NAME                  its name and id stay noted: the sign-up page gives the name to nobody else, and create says so
 #   accounts.sh earlier NAME                 the deleted accounts of that name, their ids and last days, as JSON
 #   accounts.sh forget NAME                  the note goes too: no app keeps anything of that person any more
@@ -31,6 +33,15 @@
 # Each call takes the admin over afresh (its password is never kept: a new one each time) and
 # runs Kanidm's own command line in a container that is gone afterwards.
 set -eu
+# one call at a time: each takes the admin over with a new password, and with that Kanidm ends the login of the call before
+# (-o: nothing that is started here keeps the lock)
+if [ -z "${KIWI_ACCOUNTS_LOCK:-}" ]; then
+    KIWI_ACCOUNTS_LOCK=1; export KIWI_ACCOUNTS_LOCK; rc=0
+    lock=/run/{{ container_prefix }}-{{ part }}.lock; [ -w /run ] || lock=$0
+    flock -o -w 150 -E 75 "$lock" sh "$0" "$@" || rc=$?
+    [ $rc != 75 ] || echo "accounts: another change of the accounts is still under way" >&2
+    exit $rc
+fi
 rt={{ runtime }}
 url=https://{{ container_ip }}:8443
 link=https://{{ id_host }}/ui/reset?token=
@@ -189,6 +200,10 @@ case "${1:-}" in
         printf '{"name": "%s", "link": "%s%s"}\n' "$2" "$link" "$t" ;;
     list)       # a JSON list of the accounts as Kanidm says them
         k person list -o json 2>/dev/null | grep '^\[' || echo "[]" ;;
+    people)
+        [ ! -e "$used" ] || [ -r "$used" ] || { echo "accounts: could not read $used" >&2; exit 4; }
+        k person list -o json 2>/dev/null | grep '^\[ *{.*\]$' > "$work/all" || { echo "accounts: Kanidm did not tell its accounts" >&2; exit 4; }
+        printf '{"people": %s, "earlier": [%s]}\n' "$(cat "$work/all")" "$(sed -n 's/^\([a-z][a-z0-9_-]*\) \([^ ]*\) \([0-9a-f-]\{36\}\)$/{"name": "\1", "until": "\2", "id": "\3"}/p' "$used" 2>/dev/null | paste -sd, -)" ;;
     delete)
         name_ok "$2"
         is_person "$2" || { echo "accounts: no account $2" >&2; exit 3; }

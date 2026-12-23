@@ -585,6 +585,8 @@ rot_says() {
         [ -n "$k" ] && all="$all $k"
     done
     echo "kiwi-engine wg$all"
+    # the machine's own keys (their public halves) that its masters answered with (kiwi-stack wg-key)
+    echo "kiwi-engine own$("$stack" wg-key state 2>/dev/null | awk '$3 == "works" && $2 ~ /=$/ {printf " %s", $2}')"
     if [ -s "$eng/current" ]; then
         f="$eng/$(tr ' ' '-' < "$eng/current")/kiwi/wireguard-next"
         [ -s "$f" ] && nx=$(awk '{printf " %s", $3}' "$f")
@@ -710,8 +712,9 @@ else
     # it says what a rotation of the CA or a master's WireGuard key waits for; agent 4: it binds its disk to the Tang
     # servers its pieces name; agent 5: it takes the network's names, and says which zone it holds; agent 6: it says
     # where the machines at its site reach it, and takes its neighbours; agent 8: it says who logged in by SSH;
-    # agent 9: it reports to the control page's address before while a new one does not take its reports)
-    echo "kiwi-engine agent 9" >> "$body"
+    # agent 9: it reports to the control page's address before while a new one does not take its reports;
+    # agent 10: the WireGuard keys its tunnels run with)
+    echo "kiwi-engine agent 10" >> "$body"
     (logins) >> "$body" 2>/dev/null || true
     (rot_says) >> "$body" 2>/dev/null || true
     [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"

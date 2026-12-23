@@ -4,7 +4,7 @@ module:
   name: paperless
   title: Documents (Paperless)
   summary: "Scanned documents, searchable"
-  version: 1.4.0
+  version: 1.5.0
   description: "Paperless-ngx, scanned documents with OCR and full-text search, behind the reverse proxy at paperless.<hostname>"
   category: productivity
   node_types: [node]
@@ -26,6 +26,7 @@ templates:
   ca_bundle: ca-bundle.sh.j2
   accounts_script: paperless-accounts.sh.j2
   accounts_service: kn-paperless-accounts.service.j2
+  people: paperless-people.sh.j2
 
 outputs:
   # the network's accounts sign people in here (kiwi-server accounts connect): Paperless trusts the network's CA for it
@@ -33,6 +34,8 @@ outputs:
   # and puts the people who come that way in the group "accounts", which it makes
   accounts_script: { path: "kiwi/paperless-accounts.sh", mode: 0700, when: accounts_client }
   accounts_service: { kind: host_unit, name: kn-paperless-accounts.service, when: accounts_client }
+  # ends a person's access here, and an admin's rights (kiwi-server accounts)
+  people: { path: "kiwi/people/paperless.sh", mode: 0700, when: accounts_client }
 
 derived:
   paperless_host: "{{ paperless_domain or 'paperless.' ~ hostname }}"

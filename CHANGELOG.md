@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.419.0 — Access that ends with a person, machine keys that rotate, a restore that loses nothing
+
+- **When a person leaves:** *Disable*, *Delete* and *Offboard* end their access in Nextcloud, Forgejo, Immich, Paperless and Vaultwarden at once. Their files stay.
+- **The machines' WireGuard keys can be rotated** (*Rotate keys*, `kiwi-server rotate NETWORK machine-key`): each machine makes its new key itself, and the old one works until its master heard the new one. A machine that missed two rotations of the service secrets takes the third.
+- **Restore:** a control node restored from an older network backup keeps what controllers added since, and the differences are named. The backup's date and controllers are shown before *Publish network*, and removed controllers can be left out.
+- **Sync:** a folder put back to an older copy, and a sync that was cut off, no longer remove anything without a word.
+- **Kernel stuck** is a fault of a machine now: a CPU that hangs in the kernel turns it red, with *Reboot* beside it.
+- **A managed desktop's watch** uses under 0.5 % of a core at rest (it was 3 to 5 %), and two VPN connections of one name no longer make it reconnect without end.
+- **A second master with a linked network** answers a name with one address.
+
 ## 2.418.0 — One address per device, public accounts, app passwords that follow a rotation
 
 - **One address per machine and device:** a machine, a desktop and a phone have one VPN address on both masters, and every name has one answer everywhere. Machines at one site talk directly. A phone that moves between two masters keeps its connections and its name server. A machine that waits at boot has a name (`lime-boot`) instead of a port; the unlock kit and `GET /api/devices/NAME` say so (`boot` replaces `tunnels`). **A network is set up anew for it.**

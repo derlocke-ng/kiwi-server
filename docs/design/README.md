@@ -24,6 +24,7 @@ today is in the [documentation](../README.md).
 | [Another VPN subnet or domain](renumber.md) | the new values written into the fleet file and the network set up anew, no live move (a proposal; the preview exists) |
 | [Read commands in one grammar](read-commands.md) | `kiwi-server get <kind>` and `describe`, as kubectl has them, drawn from the commands that exist (a proposal, not built) |
 | [Rotating the CA and the WireGuard keys](rotate-ca-vpn.md) | the network's CA and a master's WireGuard key replaced without cutting anyone off. Built (2.340.0), tried in the lab |
+| [Rotating the machines' WireGuard keys](rotate-machine-keys.md) | each machine makes its own new key, and the old one works until the master heard the new one. Built, not tried on real machines yet |
 | [Rotating the service secrets](rotate-seed.md) | a new seed: what follows it, what keeps its value, how desktops take their new keys |
 | [Names are asked, not copied](names.md) | one zone of the network's names, made on the control node and answered by the masters and each site's gateway (designed, not built) |
 | [A network without a master](no-master.md) | one machine at home first, a master later |

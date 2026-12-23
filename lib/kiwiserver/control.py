@@ -889,7 +889,7 @@ class Control:
                 raise KiwiError("the password needs %d characters at least: it guards every secret of the network" % MIN_PASSWORD)
             kind = backupmod.kind(archive or b"")
             if kind is None:
-                raise KiwiError("that file is not a network backup")
+                raise util.NamedError("copy", "that file is not a network backup")
             try:
                 if kind == "passphrase":
                     recovery, left = self._restore_older(archive, key or "", password, address, controller)

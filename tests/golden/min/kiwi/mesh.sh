@@ -225,7 +225,7 @@ N
         if connect "$1" "$ip:$port"; then known[$1]=$ip; echo "mesh: the master $host is at $ip${now:+, not at ${now%:*} any more}"; fi
     }
     # ---- the first master and its standby masters ----------------------------------------------------------------------
-    placed=$(standby); down=0; back=0; wait_back=$BACK; returned=0; steady=0; probing=''
+    placed=$(standby); down=0; back=0; wait_back=$BACK; returned=0; steady=0; met=1; probing=''
     # The first master and its standby masters have one WireGuard key. One that this machine left still has a session with it
     # and shakes hands anew while something is left to send; WireGuard then follows that one, and the tunnel is where nobody
     # chose it to be. So what comes to this tunnel from the others is dropped: ENDS' addresses, and the one it left.
@@ -274,8 +274,10 @@ N
             down=0; steady=$(( steady + 1 ))
             if [ "$i" = 0 ] && [ "$steady" -ge "$STEADY" ]; then wait_back=$BACK; returned=0; fi
         else down=$(( down + 1 )); steady=0; fi
-        if [ "$down" -ge "$DOWN" ]; then
-            echo "mesh: no answer from ${MASTER[a]} through ${ENDS[$i]%:*} for $DOWN s"
+        if [ "${up[a]}" = 1 ]; then met=1; fi
+        # (back at the master, and its VPN has not come up: the standby master had answered, so not the whole time again)
+        if [ "$down" -ge "$DOWN" ] || { [ "$returned" = 1 ] && [ "$met" = 0 ] && [ "$down" -ge $(( DOWN / 6 )) ]; }; then
+            echo "mesh: no answer from ${MASTER[a]} through ${ENDS[$i]%:*} for $down s"
             if [ "$i" = 0 ] && [ "$returned" = 1 ] && [ "$wait_back" -lt "$BACK_MOST" ]; then
                 wait_back=$(( wait_back * 2 > BACK_MOST ? BACK_MOST : wait_back * 2 ))      # back too soon: its machine answered, its VPN did not
                 echo "mesh: the next return to the master waits $(( wait_back / 60 )) minutes"
@@ -288,7 +290,7 @@ N
             fi
             if [ "$back" -ge "$wait_back" ]; then
                 echo "mesh: the master's machine (${first%%:*}) has answered for $wait_back s: back to it"
-                move_to 0; returned=1; steady=0
+                move_to 0; returned=1; steady=0; met=0
             elif (( tick % PROBE == 0 )) && ! { [ -n "$probing" ] && kill -0 "$probing" 2>/dev/null; }; then
                 { if machine_answers "${first%%:*}" "${first##*:}"; then finds ssh 1; else finds ssh 0; fi; } &
                 probing=$!
@@ -680,8 +682,8 @@ N
     # of a connection too: a machine that lost only its own way to the first master is asked through that one by the others.
     # Who answered through the other master is asked through both from the first packet on, until an answer comes the usual way
     # or for five minutes (`beside`): each new connection to such a machine would wait that second again. A master that does
-    # not know where the machine is answers "host unreachable", which ends a connection that is being opened: not while the
-    # other one is asked too.
+    # not know where the machine is answers "host unreachable", which ends a connection that is being opened: it counts once
+    # both masters have said it. (With the other master away, such a machine is said by the connection's own time limit.)
     # Not for a phone with the plain WireGuard app: it is seen in the second master's range, and has one master only.
     # (A copy goes to the master's address, which has a route of its own; the master sends it on to the packet's destination.)
     if [ -n "${MASTER[a]}" ] && [ -n "${MASTER[b]}" ]; then
@@ -693,6 +695,8 @@ table ip kiwi_mesh_try {
     set silent { typeof ct id; flags dynamic,timeout; size 65535; timeout 5m; }
     set asked { typeof ct id; flags dynamic,timeout; size 65535; timeout 900ms; }
     set beside { typeof ip saddr; flags dynamic,timeout; size 65535; timeout 5m; }
+    set unknown_a { typeof ct id; flags dynamic,timeout; size 65535; timeout 1m; }
+    set unknown_b { typeof ct id; flags dynamic,timeout; size 65535; timeout 1m; }
     chain came {
         type filter hook prerouting priority mangle + 1; policy accept;
         iifname { "kiwi-mesh-a", "kiwi-mesh-b" } icmp type destination-unreachable icmp code host-unreachable jump unknown
@@ -700,8 +704,11 @@ table ip kiwi_mesh_try {
         iifname "kiwi-mesh-*" meta l4proto tcp ct id != @heard add @heard { ct id } delete @silent { ct id }
     }
     chain unknown {
-        ct id @silent ct id != @asked drop
-        ct id @silent ct original ip daddr @beside drop
+        ct id != @silent return
+        iifname "kiwi-mesh-a" add @unknown_a { ct id }
+        iifname "kiwi-mesh-b" add @unknown_b { ct id }
+        ct id @unknown_a ct id @unknown_b return
+        drop
     }
     chain opened {
         iifname "kiwi-mesh-a" fib saddr oifname "kiwi-mesh-a" delete @beside { ip saddr } return

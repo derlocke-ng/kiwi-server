@@ -3615,7 +3615,8 @@ class TestModules(Base):
         b = modmod.Renderer(self.ms).render(spec)
         self.assertIn("kn-vault", b.compose["services"])
         # Pi-hole's web UI on Portainer's port: an error at render, not at the second `up`
-        both = self.node_gw(preset="gateway", modules=self.roles["node"].presets["gateway"]["modules"]
+        both = self.node_gw(preset="gateway", modules=["vpn-client"] + [m for m in self.roles["node"].presets["gateway"]["modules"]
+                                                                        if m != "mesh"]
                             + ["downloader", "sftp", "cloud", "vault"], cloud={"admin_password": "a"})
         both["dns"] = dict(both["dns"], web_ui_port=9443)
         host, role, spec = self.spec("n", role="node", **{"node": both})

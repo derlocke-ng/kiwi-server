@@ -4,10 +4,11 @@
 # (mesh.vpn_ports). Answers and ping come through, and what the machine and its containers open themselves is not looked at.
 # One nftables table for IPv4 and IPv6, replaced in one step, before the VPN's interfaces are up (kn-vpn-ports.service) and
 # with every apply. Rules that do not load change nothing: those before stay, also over a restart ($last). A machine that
-# has none yet opens SSH only. Either way this ends with an error, and so does the apply.
+# has none yet opens SSH only (nothing with mesh_ssh off). Either way this ends with an error, and so does the apply.
 set -euo pipefail
 last=${KIWI_VPN_PORTS_LAST:-/var/lib/kiwi-mesh/vpn-ports.nft}
-rules=$(mktemp); trap 'rm -f "$rules"' EXIT
+# (in /run: at boot this runs before the disk can be written)
+rules=$(mktemp /run/kiwi-vpn-ports.XXXXXX); trap 'rm -f "$rules"' EXIT
 # Before the forwarding of a container's published port, as the LAN groups' rules (kiwi_lan): both look at the port that was
 # asked
 cat > "$rules" <<'N'
@@ -33,8 +34,10 @@ table inet kiwi_vpn_ports {
 }
 N
 if nft -f "$rules"; then
-    mkdir -p "${last%/*}"
-    if ! cmp -s "$rules" "$last"; then cat "$rules" > "$last.new"; sync "$last.new"; mv -f "$last.new" "$last"; fi
+    if ! cmp -s "$rules" "$last"; then
+        { mkdir -p "${last%/*}" && cat "$rules" > "$last.new" && sync "$last.new" && mv -f "$last.new" "$last"; } \
+            || echo "the ports open on the VPN: they are in force, and could not be kept as the last good ones" >&2
+    fi
     exit 0
 fi
 if nft list table inet kiwi_vpn_ports >/dev/null 2>&1; then

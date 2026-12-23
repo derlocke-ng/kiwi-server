@@ -78,7 +78,7 @@ nextcloud() {
     occ config:system:set allow_local_remote_servers --type=boolean --value=true >/dev/null
     occ config:system:set debug --type=boolean --value=true >/dev/null
     occ user_oidc:provider accounts --clientid=lab --clientsecret=labsecret --discoveryuri=http://kiwilab-oidc:8080/.well-known/openid-configuration \
-        --scope="openid email profile" --mapping-uid=preferred_username --mapping-display-name=name --mapping-email=email --unique-uid=0 \
+        --scope="openid email profile" --mapping-uid=sub --mapping-display-name=name --mapping-email=email --unique-uid=0 \
         --group-provisioning=1 --mapping-groups=kiwi_roles --group-whitelist-regex='/^admin$/' >/dev/null
     signin "Mira (1111) signs in and saves a file" 1111 mira "Mira's own"
     signin "Bob (2222) signs in" 2222 bob ""

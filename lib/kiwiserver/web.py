@@ -2144,7 +2144,11 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 <td><b>{{ r.label }}</b></td><td>{{ r.machine }}</td>
 <td>{% if r.error %}<span class="badge bad">unreachable</span>{% elif r.found is none %}<span class="badge plain">by hand</span> <span class="muted">{{ r.what }}</span>{% elif not r.found %}<span class="muted">nothing</span>
 {% else %}{{ r.what }}{% if r.why == "retention" %} <span class="badge warn">kept: retention duty</span>{{ info("A legal duty to keep these documents comes first (GDPR Art. 17(3)(b)). Tick it to erase them anyway.") }}
-{% elif r.why == "own" %} <span class="badge plain">kept: its own user</span>{{ info("Not made by the accounts, only the same name: it may be someone else. Tick it if it is them.") }}
+{% elif r.why == "own" %} <span class="badge plain">kept: its own user</span>{{ info("No id of an account there, so whose it is, is not known: it may be someone else. Tick it if it is them.") }}
+{% elif r.why == "earlier" %} <span class="badge plain">kept: earlier account</span>{{ info("A deleted account had this name. Tick only this to erase its files and keep the account of today.") }}
+{% elif r.why == "other" %} <span class="badge plain">kept: another account</span>{{ info("Its sign-in is another account's. Only the name or the address is the same. Ticked, it is erased and today's account stays.") }}
+{% elif r.why == "denied" %} <span class="badge plain">kept: denied</span>{{ info("No account came of this request, so whose it is, is not known. Tick it to delete it.") }}
+{% elif r.why == "shared" %} <span class="badge plain">kept: name used before</span>{{ info("A request says only a name, and several accounts had this one. Tick it if it is theirs.") }}
 {% elif r.why == "orgs" %} <span class="badge warn">kept: owns organisations</span>{{ info("Erasing them in Forgejo deletes the organisations they own alone, with all their repositories. Hand them over to someone else in Forgejo first, or tick it to delete them too.") }}{% endif %}{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 <div class="card"><p>It deletes what the ticked apps keep of {{ name }}, and the account. This cannot be undone.</p>
 <p>{% if backups.text %}The backups keep it until they are pruned: {{ backups.text }} (the backup settings).{% else %}No backup holds it.{% endif %}
@@ -7249,15 +7253,27 @@ def make_app(control: Control):
                 jabber = {"waiting": [r for r in jr if r.get("state") == "waiting"], "invites": control.accounts_read("invites", "--jabber") or []}
             except KiwiError as e:
                 error = error or str(e)
+        public = None
+        if control.has_public_accounts():
+            public = {"people": [], "invites": [], "waiting": [], "error": None}
+            wait = control.accounts_wait("accounts-public")
+            try:
+                if wait:                    # (nothing is asked of a machine that is not there yet)
+                    raise KiwiError("%s is not installed yet" % wait)
+                public.update(people=uimod.account_people(control.accounts_read("list", "--public") or []),
+                              invites=control.accounts_read("invites", "--public") or [],
+                              waiting=[r for r in control.accounts_read("requests", "--public") or [] if r.get("state") == "waiting"])
+            except KiwiError as e:
+                public["error"] = str(e)
         return {"available": available, "people": sorted(people, key=lambda p: p["name"]), "invites": invites,
-                "waiting": [r for r in requests if r.get("state") == "waiting"], "jabber": jabber, "error": error,
+                "waiting": [r for r in requests if r.get("state") == "waiting"], "jabber": jabber, "public": public, "error": error,
                 "offboarding": control.offboarding().under_way(), "waits": waits}
 
     def accounts_page(request, **kw):
         v = accounts_view()
         wrong = kw.pop("error", None)               # (why the last action was not done: at the page's top)
         info = control.fleet_info() or {}
-        id_host = uimod.accounts_host(info.get("hosts"))
+        id_host = uimod.accounts_host(info)
         now = time.time()
         # each named by its module's title, as Kiwi Server names them; the control node's is its game page
         connectable = [{"host": h["name"], "module": m, "label": {"control": "Game page (play)", "control-page": "Control page (admins)"}.get(
@@ -7265,6 +7281,11 @@ def make_app(control: Control):
                         "connected": os.path.isfile(os.path.join(control.fleet_dir, "secrets", "accounts", "%s-%s.json" % (h["name"], m)))}
                        for h in info.get("hosts") or [] for m in uimod.SSO_MODULES
                        if uimod.SSO_MODULE.get(m, m) in (h.get("modules") or [])]
+        if v["public"]:
+            v["public"].update(id_host=uimod.accounts_host(info, "accounts-public"), connectable=[
+                {"host": h["name"], "module": m, "label": titlesmod.title(m), "connected": os.path.isfile(os.path.join(
+                    control.fleet_dir, "secrets", "accounts", "%s-%s-public.json" % (h["name"], m)))}
+                for h in info.get("hosts") or [] for m in uimod.PUBLIC_SSO if m in (h.get("modules") or [])])
         if not classic(request):        # Accounts from kiwiserver.ui, as Kiwi Server draws it
             place = uimod.accounts(dict(v, id_host=id_host, play=bool(PLAY_HOST), connectable=connectable,
                                         shown=kw.get("shown")), now)
@@ -7303,17 +7324,17 @@ def make_app(control: Control):
                             headers={"Cache-Control": "no-store"})
 
     @app.get("/accounts/new")
-    def account_new_page(request: Request):
+    def account_new_page(request: Request, public: str = ""):
         """New account, a page of its own (docs/design/look.md); its form posts to /accounts/create as before."""
         if not user(request):
             return login_page()
-        return shared_place(request, "/accounts", uimod.account_new_place())
+        return shared_place(request, "/accounts", uimod.account_new_place("public" if public else ""))
 
     @app.get("/accounts/invite")
-    def invite_new_page(request: Request, xmpp: str = ""):
+    def invite_new_page(request: Request, xmpp: str = "", public: str = ""):
         if not user(request):
             return login_page()
-        return shared_place(request, "/accounts", uimod.invite_place(bool(xmpp)))
+        return shared_place(request, "/accounts", uimod.invite_place("xmpp" if xmpp else "public" if public else ""))
 
     @app.get("/accounts/import")
     def account_import_page(request: Request):
@@ -7518,23 +7539,30 @@ def make_app(control: Control):
             if op in ("accept", "deny", "revoke"):
                 control.accounts(op, hint.strip(), "--jabber", user=u)
                 return {}
+        public, pub = what.startswith("public-"), []        # the accounts for people from outside: the same, with --public
+        if public:
+            what, pub = what[7:], ["--public"]
+            if what not in ("invite", "accept", "deny", "revoke", "create", "link", "delete", "connect"):
+                raise KiwiError("not a thing to do here")
         if what == "invite":
-            code = control.accounts("invite", "--uses", max(1, min(50, uses)), "--days", max(1, min(90, days)),
+            code = control.accounts("invite", *pub, "--uses", max(1, min(50, uses)), "--days", max(1, min(90, days)),
                                     "--note", note.strip()[:80], user=u)["code"]
-            return {"title": "An invite code", "value": code,
-                    "text": "Give it to %s. It makes %d account%s, for %d days:" % (
-                        note.strip() or "the person", uses, "" if uses == 1 else "s", days),
+            return {"title": "A public invite code" if public else "An invite code", "value": code,
+                    "text": "Give it to %s. It makes %d %saccount%s, for %d days:" % (
+                        note.strip() or "the person", uses, "public " if public else "", "" if uses == 1 else "s", days),
                     "note": "It is shown this once. They enter it at the sign-up page with a name of their choice."}
         if what in ("accept", "deny", "revoke"):
-            control.accounts(what, hint.strip(), user=u)
+            control.accounts(what, hint.strip(), *pub, user=u)
             return {}
         if what in ("create", "link"):
-            answer = control.accounts(what, name.strip().lower(), user=u)
-            return {"title": "The account %s" % answer["name"] if what == "create" else "A reset link for %s" % answer["name"],
+            answer = control.accounts(what, name.strip().lower(), *pub, user=u)
+            return {"title": ("The public account %s" if public else "The account %s") % answer["name"] if what == "create"
+                    else "A reset link for %s" % answer["name"],
                     "value": answer["link"], "text": "Hand this reset link to its person: it sets the password or a passkey.",
-                    "note": "It works for a day, once. Nobody else should see it."}
+                    "note": "It works for a day, once. Nobody else should see it.%s" % (
+                        " " + uimod.used_text(answer["used"]) if answer.get("used") else "")}
         if what == "delete":
-            control.accounts("delete", name.strip().lower(), user=u)
+            control.accounts("delete", name.strip().lower(), *pub, user=u)
             return {}
         if what == "admins":                        # the network's admins: Forgejo, Nextcloud, Immich
             control.accounts("member", "admins", name.strip().lower(), "off" if note.strip() == "off" else "on", user=u)
@@ -7553,7 +7581,11 @@ def make_app(control: Control):
                       "control": "the game page", "control-page": "the control page"}
             module = note.strip() if note.strip() in labels else "git"
             label = labels[module]
-            control.accounts("connect", name.strip(), module, user=u)
+            control.accounts("connect", name.strip(), module, *pub, user=u)
+            if public:
+                return {"title": "Single sign-on for %s on %s is enabled" % (label, name.strip()), "value": "",
+                        "text": "Apply that machine now (Machines, %s, Apply): then its %s logs people in with the public accounts too." % (
+                            name.strip(), label), "note": "They are users of their own there, apart from the network's accounts."}
             if module == "control-page":        # read by the control node itself: no apply (Controllers → Admins)
                 return {"title": "Account login on", "value": "", "text": "Admins log in with their account and second factor."}
             return {"title": "Single sign-on for %s on %s is enabled" % (label, name.strip()), "value": "",
@@ -8811,7 +8843,9 @@ def make_app(control: Control):
             if verb in ("settings-save", "settings-apply"):     # (one form, its two buttons: then= says which)
                 return {"post": "/hosts/%s/settings" % rest if rest else "/settings"}
             host = rest.split(":")[-1] if rest else ""
-            xmpp = "jabber-" if rest.startswith("xmpp:") else ""       # (an XMPP sign-up's, on Accounts)
+            # (XMPP's sign-up or the public accounts, on Accounts: what `accounts_act` calls them)
+            kind = {"xmpp": "jabber-", "public": "public-"}.get(uimod.account_kind(rest)[0] or rest if verb in ("invite-make", "account-new")
+                                                                else uimod.account_kind(rest)[0], "")
             run = lambda action, h=host, **more: {"post": "/run", "fields": dict({"action": action, "host": h}, **more)}  # noqa: E731
             if verb == "run":
                 return run(rest.split(":")[0])
@@ -8864,6 +8898,7 @@ def make_app(control: Control):
                 return {"href": "/hosts/%s?show=luks" % rest}
             if verb == "accounts":          # Accounts' pages of their own: New account, an invite code, erase someone
                 return {"href": {"new": "/accounts/new", "invite": "/accounts/invite", "invite-xmpp": "/accounts/invite?xmpp=1",
+                                 "new-public": "/accounts/new?public=1", "invite-public": "/accounts/invite?public=1",
                                  "erase": "/accounts/erase-deleted", "import": "/accounts/import", "scim": "/accounts/scim"}.get(rest, "/accounts")}
             if verb == "netboot-cancel":
                 return {"post": "/hosts/%s/netboot/cancel" % host}
@@ -8953,13 +8988,13 @@ def make_app(control: Control):
                 "onion-new": {"post": "/onion", "fields": {"new": rest}}, "onion-key": {"post": "/onion", "fields": {"show": rest}},
                 "link": {"href": "/federation#link"}, "link-card": {"href": "/federation/card.yaml"}, "link-take": {"post": "/federation/card"},
                 "partner-ca": {"href": "/federation/%s/ca.pem" % host},
-                "signup-accept": {"post": "/accounts/%saccept" % xmpp, "fields": {"hint": host}},
-                "signup-deny": {"post": "/accounts/%sdeny" % xmpp, "fields": {"hint": host}},
-                "invite-revoke": {"post": "/accounts/%srevoke" % xmpp, "fields": {"hint": host}},
-                "invite-make": {"post": "/accounts/%sinvite" % ("jabber-" if rest == "xmpp" else "")},
-                "account-new": {"post": "/accounts/create"}, "account-import": {"post": "/accounts/import"}, "account-link": {"post": "/accounts/link", "fields": {"name": host}},
+                "signup-accept": {"post": "/accounts/%saccept" % kind, "fields": {"hint": host}},
+                "signup-deny": {"post": "/accounts/%sdeny" % kind, "fields": {"hint": host}},
+                "invite-revoke": {"post": "/accounts/%srevoke" % kind, "fields": {"hint": host}},
+                "invite-make": {"post": "/accounts/%sinvite" % kind},
+                "account-new": {"post": "/accounts/%screate" % kind}, "account-import": {"post": "/accounts/import"}, "account-link": {"post": "/accounts/%slink" % kind, "fields": {"name": host}},
                 "scim-make": {"post": "/accounts/scim"}, "scim-drop": {"post": "/accounts/scim/drop"},
-                "account-delete": {"post": "/accounts/delete", "fields": {"name": host}},
+                "account-delete": {"post": "/accounts/%sdelete" % kind, "fields": {"name": host}},
                 "account-offboard": {"href": "/accounts/offboard/%s" % host},
                 "account-offboard-go": {"post": "/accounts/offboard/%s" % host},
                 "offboard-retry": offboard("retry"), "offboard-skip": offboard("skip"), "offboard-done": offboard("done"),
@@ -8969,6 +9004,7 @@ def make_app(control: Control):
                                       **({"confirm": "Make %s an admin? An admin of Forgejo, Nextcloud and Immich from the next login there." % host}
                                          if rest.startswith("admins:on:") else {})),
                 "sso": {"post": "/accounts/connect", "fields": {"name": host, "note": rest.split(":")[0]}},
+                "sso-public": {"post": "/accounts/public-connect", "fields": {"name": host, "note": rest.split(":")[0]}},
                 "incident-make": {"get": "/compliance/incident.md"}}
             return table.get(verb)
         return lambda *a, **kw: act_type(act(*a, **kw))

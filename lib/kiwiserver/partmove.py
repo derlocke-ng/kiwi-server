@@ -340,7 +340,7 @@ def kept_of(fleet, part, src, mod):
     out = [s.key for s in getattr(mod, "settings", None) or []
            if getattr(s, "type", "") == "secret" and not getattr(s, "generate", False)
            and pins.get("%s/%s/%s" % (src.hostname, part, s.key)) not in (None, "")]
-    if os.path.isfile(fleet.resolve_path(ACCOUNTS % (src.name, part))):
+    if any(os.path.isfile(fleet.resolve_path(ACCOUNTS % (src.name, part + x))) for x in ("", "-public")):
         out.append(SIGN_IN)
     return out
 
@@ -361,10 +361,11 @@ def carry_kept(fleet, part, src, dst, kept):
     n = len(found)
     if n:
         fleet.change_pins(lambda pins: pins.update(found))
-    was = fleet.resolve_path(ACCOUNTS % (src.name, part))
-    if SIGN_IN in kept and os.path.isfile(was):
-        util.write_text(fleet.resolve_path(ACCOUNTS % (dst.name, part)), util.read_text(was), 0o600)
-        n += 1
+    for part_ in (part, part + "-public"):      # (the network's accounts, and the public ones: cli.accounts_file)
+        was = fleet.resolve_path(ACCOUNTS % (src.name, part_))
+        if SIGN_IN in kept and os.path.isfile(was):
+            util.write_text(fleet.resolve_path(ACCOUNTS % (dst.name, part_)), util.read_text(was), 0o600)
+            n += 1
     return n
 
 

@@ -713,8 +713,8 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/federation/accept` | `{card, again}`: the other network's link file taken, as *Link network* takes it, written in the audit log under the controller. Gives the linked network's row as `GET /api/federation` has it (nothing is shared with it yet) with `network` (its name here), `said` (the page's lines about it, in words: no file to edit, no command), `again` and `apply`: the machines whose *Apply* brings the link to them (the master, when it waits for one; start it with `POST /api/jobs` `{action: apply, hosts}`), else `[]`. The control node does not apply automatically after a link. A network linked already gives 409 with `network`; `again: true` takes its link file again, for its new address, link key or CA. 409 too when another linked network has its VPN subnet. 400 gives `{error, wrong: {card}}`: not a link file, or one that is not taken. The certificates a linked network sends back are taken the same way. `signed` is `{file, text}` when the other network has this network's domain: the certificates this network's CA signed for the names your devices give its machines, for the other network's admin to take as a link file; shown once, kept nowhere. Else `null` |
 | `GET /api/modules?check=1` | the module sources (`name`, `url`, `tag`, `commit`, `modules`); with `check`, `news`: each repository's newest version tag |
 | `POST /api/modules` | `{op: add, update or remove, url, name, ref}` gives `{said}`: a module source, as in the Module sources area |
-| `GET /api/accounts` | with the accounts app: `people` (name, display name, admin, XMPP), `invites` (never a code: an invite code is shown once when made), `waiting` (sign-up requests to accept or deny), `jabber`, and `error` when the machine with the accounts app did not answer |
-| `POST /api/accounts` | the Accounts area's buttons: `{op, name, hint, note, uses, days}` with `op` one of invite, accept, deny, revoke, create, link, delete, admins, games, connect (and `jabber-invite`, `jabber-accept`, `jabber-deny`, `jabber-revoke`) gives `{done, shown}`; `shown` is a new invite code or reset link, given this once |
+| `GET /api/accounts` | with the accounts app: `people` (name, display name, admin, XMPP), `invites` (never a code: an invite code is shown once when made), `waiting` (sign-up requests to accept or deny), `jabber`, `public` (the same of the [public accounts](accounts.md#public-accounts), or null), and `error` when the machine with the accounts app did not answer |
+| `POST /api/accounts` | the Accounts area's buttons: `{op, name, hint, note, uses, days}` with `op` one of invite, accept, deny, revoke, create, link, delete, admins, games, connect (and `jabber-invite`, `jabber-accept`, `jabber-deny`, `jabber-revoke`, and for the public accounts `public-` before invite, accept, deny, revoke, create, link, delete or connect) gives `{done, shown}`; `shown` is a new invite code or reset link, given this once |
 | `POST /api/accounts/where` | `{name}`: what each app keeps of an account, as *Erase everywhere* lists it: `rows` (each with `part`, `label`, `machine`, `key`, `found`, `what`, `tick`, `why`, `error`, `blocks`), `backups` (`text`, `days`), `failing`, `error`. Posted, so the name is in no address |
 | `POST /api/accounts` with `{op: erase, name, parts}` | *Erase everywhere*'s button: the apps by their `key` (`cloud@papaya`), then the account; gives `{done, job}` |
 | `GET /api/scim/token` | the SCIM API's tenant URL and its token's state: `{url, made}`, `made` being `{made, by}` or `null`. Never the token |
@@ -1073,8 +1073,10 @@ Nextcloud, documents in Paperless, photos in Immich and repositories in Forgejo
 stay. *Erase everywhere…* at an account takes those too. It is for a person who
 asks to be erased (GDPR Art. 17).
 
-1. The page asks each app on each machine what it keeps of the account's name,
-   and lists it:
+1. The page asks each app on each machine what it keeps of the account, and lists
+   it. Nextcloud, Paperless, Immich and Forgejo know people by the id of their
+   account, which never changes. What has only the name or the address is listed
+   too, but never ticked:
 
    | App | What it looks for | What erasing does |
    |---|---|---|
@@ -1089,13 +1091,23 @@ asks to be erased (GDPR Art. 17).
    | Vaultwarden | not asked: *by hand* | its admin page lists and deletes users |
    | OpenCloud, Firefox Sync, 2FAuth, PrivateBin, the Nostr relay, BTCPay | not asked: *by hand* | a person looks in the app itself |
 
-2. What the accounts app made is ticked. These kinds are not:
+2. What has the id of this account is ticked. For a name without an account it is
+   the deleted account that had it, if there was only one. These kinds are not ticked:
    - **kept: retention duty**: Paperless always, and Nextcloud when its company
      settings are on. A legal duty to keep documents, tax law for example, comes
      before erasing (GDPR Art. 17(3)(b)). Tick it to erase them anyway.
-   - **kept: its own user**: an XMPP address or request, or a Nextcloud, Forgejo
-     or Immich user that the accounts app did not make. It has the same name, but it
-     may be someone else. Tick it if it is them.
+   - **kept: earlier account**: a deleted account had the name. Tick only its rows to
+     erase what it left and keep the account of today.
+   - **kept: another account**: the user belongs to somebody else's account and has only
+     the name or the address, for example a colleague who was renamed.
+   - **kept: name used before**: a request at the sign-up page, when several accounts had
+     the name. A request has no id.
+   - **kept: denied**: a request at the sign-up page that was denied. A request that still
+     waits is not erased here: accept or deny it on the Accounts page.
+   - **kept: its own user**: an XMPP address or request, or a user that an app made
+     itself. It has the same name, but no id of an account, so whose it is, is not known.
+     Tick it if it is them. The app's name in such a row ends with "owner not known",
+     also where a duty to keep comes first.
    - **kept: owns organisations**: a Forgejo user who is the only owner of
      organisations. Erasing the user deletes those organisations with all their
      repositories. The row names them. Hand them over to someone else in Forgejo
@@ -1110,8 +1122,6 @@ asks to be erased (GDPR Art. 17).
    goes. When an app fails or does not answer, the account stays and the job says
    where. Erase again when that app answers. An XMPP app that does not
    answer does not hold the account back, because its addresses are its own.
-   Two users that both fit the person (in Paperless or Immich) are not guessed
-   between: the list says so, and you settle it in that app first.
 
 The audit log keeps one line: who erased, the account's name, and which apps erased,
 kept or failed. Nothing more of the person.
@@ -1126,7 +1136,11 @@ kiwi-server accounts ~/kiwi/fleet.yaml erase alice --yes
 ```
 
 `--only cloud@papaya,paperless@papaya` names the apps to erase, as `where` lists
-them; without it, the ticked ones. The account is always erased.
+them; without it, the ticked ones. `cloud@papaya` is what has the id of this account there. Every
+other row has a key of its own, for example `cloud:1a2b3c4d@papaya` for an earlier account. The
+account is erased too, unless you name only what belongs to other accounts. The accounts keep the
+name and the id of a deleted account noted, so that its data is found. The note goes when
+Nextcloud, Paperless, Immich and Forgejo keep nothing under the name.
 
 Status: to try out. The Immich part ran against a real Immich 4 (a test machine,
 22 December 2026): the person's albums and logins went at once, their photos with Immich's
@@ -1157,6 +1171,13 @@ whose data it is, which machine each folder came from, and what is not in the fi
 and why. A zip encrypts the content of its files, not their names. So the names
 contain neither the account's name nor a machine's name: anyone without the
 password sees only the app folders and the date.
+
+It takes only what has the id of their account. What has only the name or the address stays out, and
+the README says so. A request at the sign-up page and the lines of the audit log have no id: when an
+earlier account had the name, the request stays out and the audit log starts after that account. A
+request that still waits stays out too, and with `accounts.self_rename` on the whole audit log does,
+because people may have given each other's names up. An
+XMPP address is taken only when you choose it, with `--only xmpp@papaya`.
 
 So far it takes their account and its groups, their request at the sign-up page,
 their data in Nextcloud and, when it runs on the control node, the lines of the

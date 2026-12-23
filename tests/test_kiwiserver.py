@@ -13769,15 +13769,77 @@ class TestControlPageSignIn(Base):
         self.assertTrue(os.path.isfile(cli.accounts_file(config.Fleet.load(f.path), "id1", "control-page")))
 
 
+@unittest.skipUnless(os.path.isdir(os.path.join(modmod.modules_dir(), "accounts-public")), "until a kiwi-modules release with accounts-public is vendored")
+class TestPublicAccounts(Base):
+    """The accounts for people from outside (the module accounts-public, docs/design/two-accounts.md): `accounts --public`."""
+
+    def setUp(self):
+        super().setUp()
+        net = {"dhcp": False, "gateway": "192.168.1.1"}
+        self.f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "lychee": {"role": "node", "network": dict(net, address="192.168.1.30/24"),
+                       "node": {"modules": ["reverse-proxy", "accounts", "accounts-public", "git", "cloud"], "vpn": False,
+                                "accounts-public": {"accounts_hostname": "id.example.org"}, "cloud": {"admin_password": "a"}}}}})
+        self.sent = []
+
+    run_cli = TestMtu.run_cli
+
+    def machine(self, tgt, script, *a, **kw):
+        self.sent.append(script)
+        return b'{"client": "git-lychee", "secret": "s", "issuer": "https://id.example.org/oauth2/openid/git-lychee"}\n'
+
+    def cli(self, *args):
+        with mock.patch.object(remote, "run", self.machine), mock.patch.object(remote, "reach", lambda h, o=None: "core@" + h.name):
+            return self.run_cli("accounts", self.f.path, *args)
+
+    def test_each_kind_is_asked_at_its_own_app(self):
+        for argv, script, page in (((), "kiwi/accounts.sh", "kn-signup "), (("--public",), "kiwi/accounts-public.sh", "kn-signup-public ")):
+            self.sent.clear()
+            self.assertEqual(self.cli("create", "dora", *argv)[0], 0)
+            self.assertEqual(self.cli("requests", *argv)[0], 0)
+            self.assertIn(script, self.sent[0])
+            self.assertIn("exec " + page, self.sent[1])
+        # what a public account cannot have: rights, a desktop, a group; nor is it erased or exported by its name
+        for op in (("member", "admins", "dora", "on"), ("desktop", "dora", "on"), ("group", "x", "add", "dora"), ("erase", "dora"), ("export", "dora")):
+            rc, _out, err = self.cli(*op, "--public")
+            self.assertEqual((rc != 0, "accounts --public: " in err), (True, True), op)
+        self.assertNotEqual(self.cli("requests", "--public", "--jabber")[0], 0)
+
+    def test_single_sign_on_is_a_second_one_where_people_are_kept_apart(self):
+        rc, _out, err = self.cli("connect", "lychee", "git", "--public")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("https://git.lychee.kiwi/user/oauth2/public-accounts/callback", self.sent[0])
+        kept = cli.accounts_file(self.f, "lychee", "git", public=True)
+        self.assertTrue(kept.endswith("lychee-git-public.json"))
+        self.assertEqual(os.stat(kept).st_mode & 0o777, 0o600)
+        self.assertFalse(os.path.exists(cli.accounts_file(self.f, "lychee", "git")))
+        for module in ("immich", "control-page", "paperless", "vault"):
+            rc, _out, err = self.cli("connect", "lychee", module, "--public")
+            self.assertEqual((rc != 0, "Forgejo (git) or Nextcloud (cloud)" in err), (True, True), module)
+
+    def test_the_listing_says_where_people_sign_up(self):
+        rc, out, err = self.run_cli("list", self.f.path, "--porcelain")
+        self.assertEqual(rc, 0, err)
+        listed = json.loads(out)
+        self.assertEqual(listed["accounts_at"], {"accounts": "id.lychee.kiwi", "accounts-public": "id.example.org"})
+        from kiwiserver import ui
+        self.assertEqual([ui.accounts_host(listed), ui.accounts_host(listed, "accounts-public"), ui.accounts_host({})],
+                         ["id.lychee.kiwi", "id.example.org", ""])
+        # (its first word is the other app's: called by its whole name)
+        labels = listed["hosts"][0]["site_labels"]
+        self.assertEqual((labels["id.lychee.kiwi"], labels.get("id.example.org")), ("Accounts (Kanidm)", "Public accounts (Kanidm)"))
+
+
 class TestEraseCommand(Base):
     """`kiwi-server accounts FLEET where|erase NAME`: each machine asked once for all its parts,
     erased only with --yes, the account last. The machines are stand-ins; the person is made up."""
 
     ANSWER = (b"KIWI-PART accounts\nKIWI-LIST [{\"name\": [\"dora\"]}]\nKIWI-END\nKIWI-RC 0\n"
               b"KIWI-PART signup\nKIWI-NONE\nKIWI-RC 0\n"
-              b"KIWI-PART cloud\nKIWI {\"user_id\": \"dora\", \"backend\": \"user_oidc\"}\nKIWI-RC 0\n"
-              b"KIWI-PART paperless\nKIWI {\"id\": 4, \"theirs\": true, \"documents\": 2}\nKIWI-RC 0\n"
-              b"KIWI-PART git\nKIWI-USER dora dora@id.lychee.kiwi\nKIWI-END\nKIWI-RC 0\n")
+              b"KIWI-PART cloud\nKIWI-USER 7c9e6679-7425-40de-944b-e07fc1f90ae7 {\"user_id\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\", "
+              b"\"backend\": \"user_oidc\"}\nKIWI-END\nKIWI-RC 0\n"
+              b"KIWI-PART paperless\nKIWI [{\"id\": 4, \"uids\": [\"7c9e6679-7425-40de-944b-e07fc1f90ae7\"], \"documents\": 2}]\nKIWI-RC 0\n"
+              b"KIWI-PART git\nKIWI-GIT {\"id\": 5, \"login\": \"dora\", \"login_name\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\", \"source_id\": 2}\nKIWI-END\nKIWI-RC 0\n")
 
     def run_cli(self, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -13797,6 +13859,8 @@ class TestEraseCommand(Base):
         sent = []
 
         def run(tgt, script, *a, **kw):
+            if "KIWI-EARLIER" in script:                                    # her id, which Nextcloud goes by
+                return b'KIWI-LIST [{"name": ["dora"], "uuid": ["7c9e6679-7425-40de-944b-e07fc1f90ae7"]}]\nKIWI-END\nKIWI-EARLIER {"earlier": []}\n'
             sent.append((tgt, script))
             return self.ANSWER if "KIWI-PART" in script else b""
         with mock.patch.object(remote, "run", run), mock.patch.object(remote, "reach", lambda h, o=None: "core@" + h.name):
@@ -13804,9 +13868,9 @@ class TestEraseCommand(Base):
             self.assertEqual(rc, 0, err)
             got = json.loads(out)
             rows = {r["key"]: r for r in got["parts"]}
-            self.assertEqual(sorted(rows), ["accounts@lychee", "cloud@lychee", "git@lychee", "paperless@lychee"])
-            self.assertEqual((rows["paperless@lychee"]["tick"], rows["paperless@lychee"]["why"]), (False, "retention"))
-            self.assertTrue(rows["git@lychee"]["tick"])                    # its address is the accounts' one
+            self.assertEqual(sorted(rows), ["accounts@lychee", "cloud:7c9e6679@lychee", "git:7c9e6679@lychee", "paperless:7c9e6679@lychee"])
+            self.assertEqual((rows["paperless:7c9e6679@lychee"]["tick"], rows["paperless:7c9e6679@lychee"]["why"]), (False, "retention"))
+            self.assertTrue(rows["git:7c9e6679@lychee"]["tick"])           # its sign-in has her id
             self.assertEqual(got["backups"]["text"], "up to 3 months")
             self.assertEqual([t for t, _s in sent], ["core@lychee"])        # one look at the one machine with parts
             sent.clear()
@@ -13818,12 +13882,13 @@ class TestEraseCommand(Base):
             rc, out, err = self.run_cli("accounts", f.path, "erase", "dora", "--yes")
             self.assertEqual(rc, 0, err)
             done = json.loads(out.strip().splitlines()[-1])
-            self.assertEqual(done, {"erase": "dora", "erased": ["cloud@lychee", "git@lychee", "accounts@lychee"],
-                                    "kept": ["paperless@lychee"], "failed": [], "by_hand": []})
+            self.assertEqual(done, {"erase": "dora", "erased": ["cloud:7c9e6679@lychee", "git:7c9e6679@lychee", "accounts@lychee"],
+                                    "kept": ["paperless:7c9e6679@lychee"], "failed": [], "by_hand": []})
             erased = [s for _t, s in sent if "KIWI-PART" not in s]
-            self.assertIn("occ user:delete dora", erased[0])
-            self.assertIn("forgejo admin user delete --username dora --purge", erased[1])
+            self.assertIn("occ user:delete 7c9e6679-7425-40de-944b-e07fc1f90ae7", erased[0])
+            self.assertIn("forgejo admin user delete --id 5 --username dora --purge", erased[1])
             self.assertIn('sh "$S" delete "$name"', erased[2])              # the account last
+            self.assertEqual(len(erased), 3)                                # Paperless keeps hers: her id stays noted
             sent.clear()
             rc, out, err = self.run_cli("accounts", f.path, "erase", "dora", "--yes", "--only", "paperless@lychee")
             self.assertEqual(rc, 0, err)
@@ -13832,6 +13897,26 @@ class TestEraseCommand(Base):
             self.assertEqual(len(erased), 2)
             self.assertNotEqual(self.run_cli("accounts", f.path, "erase", "dora", "--yes", "--only", "cloud")[0], 0)
             self.assertNotEqual(self.run_cli("accounts", f.path, "where", "Dora!")[0], 0)
+
+    def test_create_says_that_a_deleted_account_had_the_name(self):
+        """Forgejo and Immich keep the name and the address for the earlier person (tried on 22 Dec 2026)."""
+        def network(*more):
+            return self.fleet({"defaults": self.base_defaults(), "hosts": {
+                "lychee": {"role": "node", "network": {"dhcp": False, "gateway": "192.168.1.1", "address": "192.168.1.30/24"},
+                           "node": dict({"modules": ["reverse-proxy", "accounts"] + list(more), "vpn": False},
+                                        **{m: {"admin_password": "a"} for m in more})}}})
+        answer = b'{"name": "dora", "link": "https://id.lychee.kiwi/ui/reset?token=t", "used": "2026-12-22"}\n'
+        csv = os.path.join(self.tmp, "people.csv")
+        write(csv, "name\ndora\n")
+        with mock.patch.object(remote, "run", lambda *a, **kw: answer), mock.patch.object(remote, "reach", lambda h, o=None: "core@" + h.name):
+            for more, day in ((("git",), "2026-12-22"), (("cloud",), "")):        # (Nextcloud goes by the account's id)
+                f = network(*more)
+                rc, out, err = self.run_cli("accounts", f.path, "create", "dora")
+                self.assertEqual(rc, 0, err)
+                self.assertEqual(json.loads(out.strip().splitlines()[-1])["used"], day)
+                self.assertEqual("dora: In use before, until 2026-12-22." in out, bool(day))
+                rc, out, err = self.run_cli("accounts", f.path, "import", csv)
+                self.assertEqual(json.loads(out.strip().splitlines()[-1])["people"][0].get("used"), day)
 
 
 class TestExportCommand(Base):
@@ -13851,9 +13936,10 @@ class TestExportCommand(Base):
         """remote.run: the accounts machine's answers."""
         self.sent.append(script)
         if "KIWI-LIST" in script:
-            return b'KIWI-LIST [{"name": ["dora"], "memberof": ["admins@id.lychee.kiwi"]}]\nKIWI-END\n'
+            return b'KIWI-LIST [{"name": ["dora"], "uuid": ["7c9e6679-7425-40de-944b-e07fc1f90ae7"], "memberof": ["admins@id.lychee.kiwi"]}]\n' \
+                b'KIWI-END\nKIWI-EARLIER {"earlier": []}\n'
         if "occ user:info" in script:           # Nextcloud runs and does not know dora
-            return b"KIWI {}\n"
+            return b"KIWI-END\n"
         return b'KIWI-REQUESTS [{"name": "dora", "why": "made-up words", "state": "accepted"}]\n'
 
     def run_cli(self, *args, stdin=""):
@@ -13892,7 +13978,7 @@ class TestExportCommand(Base):
         self.assertEqual(said.count(pw), 1)
         self.assertEqual(done, {"export": "dora", "exported": ["accounts@lychee", "signup@lychee"], "empty": ["cloud@lychee"],
                                 "failed": [], "left": ["audit@lychee"], "file": out})          # the audit log is on the control node
-        self.assertEqual(len(self.sent), 3)
+        self.assertEqual(len(self.sent), 4)              # (the ids first)
         with pyzipper.AESZipFile(out) as z:
             z.setpassword(pw.encode())
             self.assertRegex(" ".join(z.namelist()), r"^kiwi-export-\d{4}-\d\d-\d\d/README.txt kiwi-export-\d{4}-\d\d-\d\d/accounts/"
@@ -21210,7 +21296,7 @@ if args[0] == "enroll":
             if w == "invite":
                 return {"code": "CODE-OF-THE-TEST"}
             if w in ("create", "link"):
-                return {"name": argv[1], "link": "https://id.home/reset/LINK-OF-THE-TEST"}
+                return dict({"name": argv[1], "link": "https://id.home/reset/LINK-OF-THE-TEST"}, **({"used": "2026-12-22"} if argv[1] == "dora" else {}))
             if w == "import":                           # the CSV as a file of the control node's own, gone afterwards
                 kept.append((argv[1], open(argv[1]).read(), oct(os.stat(argv[1]).st_mode & 0o777)))
                 return {"people": [{"name": "zoe", "groups": ["computers"], "link": "https://id.home/reset/Z"},
@@ -21235,6 +21321,9 @@ if args[0] == "enroll":
             self.assertIn((("accept", "r1"), "phone"), asked)
             code, out = api("POST", "/api/accounts", "tok", {"op": "link", "name": "Anna"})
             self.assertEqual(out["shown"]["value"], "https://id.home/reset/LINK-OF-THE-TEST")
+            self.assertNotIn("In use before", out["shown"]["note"])
+            code, out = api("POST", "/api/accounts", "tok", {"op": "create", "name": "Dora"})           # a deleted account had the name
+            self.assertIn("In use before, until 2026-12-22.", out["shown"]["note"])
             code, out = api("POST", "/api/accounts", "tok", {"op": "import", "csv": "name,groups\nzoe,computers\nanna,\n"})
             self.assertEqual((code, [p["name"] for p in out["people"]], out["people"][0]["link"]), (200, ["zoe", "anna"], "https://id.home/reset/Z"))
             self.assertEqual(kept[0][1:], ("name,groups\nzoe,computers\nanna,\n", "0o600"))
@@ -21246,6 +21335,18 @@ if args[0] == "enroll":
                 self.assertEqual(api("POST", "/api/secrets/keep", "tok", {}), (200, {"moved": ["gate: vpn-server.wg_password (phone)"]}))
             self.assertEqual(api("POST", "/api/secrets/keep", None, {})[0], 401)
             self.assertEqual(api("POST", "/api/accounts", "tok", {"op": "rm"})[0], 400)
+            # the accounts for people from outside: the same buttons, asked at their own app; no rights to give
+            self.assertIsNone(api("GET", "/api/accounts", "tok")[1]["public"])
+            with mock.patch.object(self.c, "has_public_accounts", lambda: True):
+                self.c._accounts_kept.clear()
+                self.assertEqual([p["name"] for p in api("GET", "/api/accounts", "tok")[1]["public"]["people"]], ["anna"])
+            for op, body, said in (("accept", {"hint": "r1"}, ("accept", "r1", "--public")), ("create", {"name": "Ida"}, ("create", "ida", "--public")),
+                                   ("delete", {"name": "ida"}, ("delete", "ida", "--public")),
+                                   ("connect", {"name": "lychee", "note": "git"}, ("connect", "lychee", "git", "--public"))):
+                self.assertEqual(api("POST", "/api/accounts", "tok", dict(body, op="public-" + op))[0], 200, op)
+                self.assertIn((said, "phone"), asked)
+            for op in ("admins", "computers", "tech", "games", "public-invite", "jabber-invite"):
+                self.assertEqual(api("POST", "/api/accounts", "tok", {"op": "public-" + op, "name": "ida"})[0], 400, op)
             self.assertEqual(api("POST", "/api/accounts", "tok", {"op": "invite", "uses": "many"})[0], 400)
             self.assertEqual(api("POST", "/api/accounts", "tok", ["invite"])[0], 400)
             # the page: the same button, the same call, the code shown once
@@ -21254,6 +21355,9 @@ if args[0] == "enroll":
             code, body = self.ask("/accounts/invite", {"csrf": tok, "uses": "1", "days": "14", "note": "for eve"})
             self.assertIn("CODE-OF-THE-TEST", body)
             self.assertIn((("invite", "--uses", "1", "--days", "14", "--note", "for eve"), "admin"), asked)
+            code, body = self.ask("/accounts/public-invite", {"csrf": tok, "uses": "2", "days": "3", "note": "customers"})
+            self.assertIn("A public invite code", body)
+            self.assertIn((("invite", "--public", "--uses", "2", "--days", "3", "--note", "customers"), "admin"), asked)
             body = self.ask(self.ask("/accounts/deny", {"csrf": tok, "hint": "r1"})[1])[1]
             self.assertIn((("deny", "r1"), "admin"), asked)
             self.assertIn("carl", body)

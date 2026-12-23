@@ -8920,7 +8920,7 @@ def cmd_rotate(args):
         from . import machinekey
         if not args.waive and forward_to_control(fleet, "rotate-machine-key", list(args.hosts), ""):
             return
-        remote.configure(fleet.resolve_path("secrets/known_hosts"), fleet_identities(fleet))
+        ssh_configure(fleet)
         st = store.Store.for_fleet(fleet.path)
         left = machinekey.rotate(fleet, lambda name: main(["apply", args.fleet, name]), args.hosts, args.waive or (),
                                  args.why or "", keep=lambda: st.exists() and st.sync())

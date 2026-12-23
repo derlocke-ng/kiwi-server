@@ -620,6 +620,7 @@ class Harness(unittest.TestCase):
         for name, body in STUBS.items():
             self.w("bin/" + name, "#!/bin/bash\n" + body.replace("T/", self.t + "/"), 0o755)
         self.w("ks-status", FULL)
+        self.lan("")
         self.w("enabled.kiwi-killswitchd.service", "")                           # (the kill switch's service runs)
         self.script = ((clientagent.SCRIPT % {"dir": self.t + "/agent", "version": clientagent.VERSION, "cil": clientagent.CIL})
                        .replace("/var/lib/kiwi-client", self.t + "/state")
@@ -645,9 +646,12 @@ class Harness(unittest.TestCase):
                        .replace("/run/kiwi-client", self.t + "/run/kiwi-client")
                        .replace("/etc/NetworkManager", self.t + "/sys/NetworkManager")
                        .replace("/sys/class/net", self.t + "/sys/net")
+                       .replace("/proc/net/", self.t + "/sys/")
+                       .replace("/sys/fs/cgroup", self.t + "/sys/cgroup")
+                       .replace("clock() { printf -v NOW '%(%s)T' -1; }", "clock() { NOW=$(date +%s); }")
                        .replace("/dev/udp/", self.t + "/udp/")
                        .replace("/proc/sys/kernel/random/boot_id", self.t + "/boot_id"))
-        for path in ("/etc/", "/var/lib/", "/sys/class", "/dev/udp", "/proc/sys/kernel/random"):
+        for path in ("/etc/", "/var/lib/", "/sys/class", "/sys/fs", "/dev/udp", "/proc/sys/kernel/random", "/proc/net", "printf -v NOW"):
             self.assertNotIn(path, self.script.replace(self.t, ""), "a system path left in the script under test")
         path = os.path.join(self.t, "bin", "kiwi-client-agent")
         with open(path, "w") as f:
@@ -671,6 +675,13 @@ class Harness(unittest.TestCase):
 
     def there(self, p):
         return os.path.exists(os.path.join(self.t, p))
+
+    def lan(self, gateway, mac="52:54:00:04:d7:23"):
+        """The kernel's own word on the LAN (/proc/net/route, /proc/net/arp), beside what `ip` says (at_home): no router with ""."""
+        rows = "enp1s0\t00000000\t%s\t0003\t0\t0\t100\t00000000\t0\t0\t0\n" % "".join(
+            "%02X" % int(x) for x in reversed(gateway.split("."))) if gateway else ""
+        self.w("sys/arp", "IP address HW type Flags HW address Mask Device\n%s 0x1 0x2 %s * enp1s0\n" % (gateway or "10.79.0.9", mac))
+        self.w("sys/route", "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n" + rows)
 
     def give(self, body):
         self.body = body
@@ -724,6 +735,7 @@ class Harness(unittest.TestCase):
         self.w("neigh", "10.79.0.30 dev enp1s0 lladdr 52:54:00:04:D7:23 REACHABLE\n")
         self.w("act.enp1s0", ACT + "7\n")
         self.w("home-answers", "")
+        self.lan("10.79.0.30")
 
     def leave(self):
         """`kiwi-client-agent leave`, by root."""
@@ -2159,6 +2171,193 @@ touch T/ks-units; step
 touch T/ks-app; step
 """
 KS_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOgQc/J6GUopStnNbqhY0QM/k5krVteKyWj4e6qyZX+r"
+
+
+class TestTheQuietWatch(Harness):
+    """Backlog 337: the watch took 5.5 % of a core all the time. While nothing changes it starts an echo every 2 s and one `stat`
+    each round, and still notices everything it did before."""
+    FAST = {"KIWI_WATCH_EVERY": "1", "KIWI_WATCH_AGAIN": "3"}               # (a round every second, not every 15)
+    PROGRAMS = ("cat awk sed grep cut tr head tail date sha256sum rm mv chmod mkdir id base64 find flock timeout od stat ip ping nmcli "
+                "systemctl curl kiwi-killswitch").split()
+
+    def setUp(self):
+        super().setUp()
+        for name in self.PROGRAMS:                                          # each start written down
+            path = os.path.join(self.t, "bin", name)
+            real = shutil.which(name)
+            if os.path.exists(path):
+                os.rename(path, path + ".is")
+                real = path + ".is"
+            self.w("bin/" + name, "#!/bin/bash\necho '%s '\"$*\" >> %s/started\nexec %s \"$@\"\n" % (name, self.t, real), 0o755)
+        self.w("bin/ping.is", self.read("bin/ping.is").replace("grep ", "/usr/bin/grep "), 0o755)      # (the stand-ins' own, not the watch's)
+        self.w("bin/date.is", self.read("bin/date.is").replace("exec cat ", "exec /usr/bin/cat "), 0o755)
+        self.w("bin/busctl", self.read("bin/busctl").replace("seq 150", "seq 1500"), 0o755)
+        self.apply()
+        self.w("active", "kiwi-home\nkiwi-home-b\n" if self.two else "kiwi-home\n")
+        self.w("bin/nmcli.is", self.read("bin/nmcli.is").replace(
+            '[ "$1" = -w ] && shift 2\n', '[ "$1" = -w ] && shift 2\n[ "$1" = monitor ] && { while [ ! -e %s/nm-gone ]; do /bin/sleep 0.2; done; exit 0; }\n'
+            % self.t), 0o755)
+
+    def started(self):
+        return [x.split()[0] for x in self.read("started").splitlines()]
+
+    def quiet(self):
+        """Until its whole looks are over: three rounds that ask NetworkManager nothing."""
+        import time
+        for _ in range(60):
+            self.w("started", "")
+            time.sleep(3.2)
+            if self.started().count("stat") >= 2 and "nmcli" not in self.started():
+                return
+        self.fail("it never came to rest: %s" % self.read("started"))
+
+    def looks_again(self, what, change, until=lambda: True, **env):
+        """After `change`, which no event tells of, a whole look comes with the next round (`until`: what it puts right)."""
+        def then():
+            self.quiet()
+            self.w("started", "")
+            change()
+            self.wait_for(lambda: self.started().count("nmcli") >= 2 and until())
+            self.assertGreaterEqual(self.started().count("nmcli"), 2, what)
+            self.assertTrue(until(), what)
+        self.watching(2, then, **dict(self.FAST, **env))
+
+    def test_while_nothing_changes_it_starts_the_echo_and_one_stat_a_round(self):
+        def then():
+            self.quiet()
+            self.w("started", "")
+            import time
+            time.sleep(8)
+            got = self.started()
+            self.assertEqual(set(got), {"ping", "stat"} if self.two else {"stat"}, got)
+            self.assertLessEqual(got.count("ping"), 9)
+        self.watching(2, then, **self.FAST)
+
+    def test_what_no_event_tells_of_is_noticed_with_the_next_round(self):
+        def mine():
+            self.w("sys/kiwi-killswitch/network.json", "{}\n")
+        policy = os.path.join(self.t, "sys/kiwi-killswitch/network.json")
+        self.looks_again("the kill switch's file", mine, lambda: '"version": 2' in self.read("sys/kiwi-killswitch/network.json"))
+        self.looks_again("its mode", lambda: os.chmod(policy, 0o666), lambda: os.stat(policy).st_mode & 0o777 == 0o644)
+
+        def endpoint():
+            self.w("nmfiles/kiwi-home", self.read("nmfiles/kiwi-home").replace("endpoint=203.0.113.10", "endpoint=198.51.100.9"))
+        self.looks_again("its VPN connection", endpoint, lambda: "endpoint=203.0.113.10" in self.read("nmfiles/kiwi-home"))
+        self.looks_again("another router", lambda: self.lan("192.0.2.1"))
+        self.looks_again("another router with the same address", lambda: self.lan("192.0.2.1", "52:54:00:00:00:01"))
+
+        def link():
+            self.w("sys/net/enp1s0/carrier_down_count", "3\n")
+        self.looks_again("a lost link", link)
+        self.looks_again("NetworkManager started again", lambda: self.w("sys/cgroup/system.slice/NetworkManager.service/cgroup.procs", "4242\n"))
+        self.looks_again("Auto-connect", lambda: self.w("state/auto", "off\n"))
+
+    def test_the_slow_look_comes_anyway(self):
+        """An event that was lost and shows in no file: the kill switch's status after its 5 minutes (here 8 s)."""
+        self.looks_again("the slow look", lambda: None, KIWI_KS_POLL="8")
+
+    def test_an_event_source_that_dies_leaves_it_awake(self):
+        """The bus alone, then NetworkManager's monitor: whole looks with every round until they are followed again."""
+        self.w("bin/busctl", "#!/bin/bash\necho busctl >> %s/bus-starts\nwhile [ ! -e %s/bus-gone ]; do /bin/sleep 0.2; done\n" % (self.t, self.t), 0o755)
+        import time
+
+        def then():
+            for gone in ("bus-gone", "nm-gone"):
+                self.quiet()
+                before = self.read("bus-starts").count("busctl")
+                self.w("started", "")
+                self.w(gone, "")
+                time.sleep(6)
+                self.assertGreaterEqual(self.started().count("nmcli"), 6, gone)     # no rest without it
+                os.remove(os.path.join(self.t, gone))
+                self.wait_for(lambda: self.read("bus-starts").count("busctl") > before)
+                self.assertGreater(self.read("bus-starts").count("busctl"), before, gone)
+            self.quiet()                                                    # followed again: at rest again
+        self.watching(2, then, **self.FAST)
+
+    def test_a_changed_connection_wakes_it_at_once(self):
+        """The bus names a connection NetworkManager changed, also one kept in its memory only."""
+        self.w("bin/busctl", "#!/bin/bash\nwhile [ ! -e %s/told ]; do /bin/sleep 0.1; done\n"
+               "echo '  Sender=:1.9  Path=/org/freedesktop/NetworkManager/Settings/4  Interface=org.freedesktop.NetworkManager.Settings.Connection  Member=Updated'\n"
+               "exec /bin/sleep 60\n" % self.t, 0o755)
+
+        def then():
+            self.wait_for(lambda: self.read("started").count("nmcli") >= 6)
+            import time
+            time.sleep(3)
+            self.w("nd.kiwi-home", "yes\n"), self.w("nd.kiwi-home-b", "yes\n")
+            self.w("told", "")
+        self.watching(2, then, until=lambda: self.nd()[0] == "no")           # (rounds of 15 s: the event alone brings it)
+        self.assertEqual(self.nd()[0], "no")
+
+
+class TestTheQuietWatchAtTheGateway(TestTheQuietWatch):
+    """The same on a LAN that was checked: the check every 20 s is one curl, and it ends the record as before."""
+
+    def setUp(self):
+        super().setUp()
+        self.trusts()
+        self.at_home()
+        self.w("now", "1000\n")
+
+    def at_rest(self):
+        """The gateway carries the Internet (the kill switch signalled that it trusts it), and the watch rests."""
+        self.wait_for(lambda: "verified" in self.policy())
+        self.w("ks-signal", "")
+        self.wait_for(lambda: self.read("state/exit") == "gw\n")
+        self.assertEqual(self.read("state/exit"), "gw\n")
+        self.quiet()
+
+    def test_while_nothing_changes_it_starts_the_echo_and_one_stat_a_round(self):
+        import time
+
+        def then():
+            self.at_rest()
+            self.w("started", "")
+            time.sleep(5)
+            self.assertEqual(set(self.started()), {"ping", "stat", "date"})     # (date: the tests' clock)
+            self.w("started", "")
+            self.w("now", "1030\n")
+            time.sleep(4)
+            self.assertEqual(set(self.started()), {"ping", "stat", "date", "curl"})
+            self.assertEqual(self.started().count("curl"), 1)
+        self.watching(2, then, **self.FAST)
+
+    def test_the_gateway_goes_when_its_check_fails_twice_or_is_answered_otherwise(self):
+        def then():
+            self.at_rest()
+            os.remove(os.path.join(self.t, "home-answers"))
+            self.w("now", "1030\n")
+            self.wait_for(lambda: self.there("run/kiwi-client-watch/failed"))
+            self.assertIn("verified", self.policy())                        # once is not enough
+            self.w("now", "1060\n")
+            self.wait_for(lambda: "verified" not in self.policy())
+            self.assertNotIn("verified", self.policy())
+            self.wait_for(lambda: self.read("state/exit") == "")
+        self.watching(2, then, **self.FAST)
+        self.assertEqual(self.nd()[0], "no")                                # the master carries the Internet again
+
+    def test_another_certificate_ends_it_at_once(self):
+        def then():
+            self.at_rest()
+            self.w("check-says", "60")
+            self.w("now", "1030\n")
+            self.wait_for(lambda: "verified" not in self.policy())
+            self.assertNotIn("verified", self.policy())
+        self.watching(2, then, **self.FAST)
+
+    def test_another_lan_ends_it_with_the_next_round(self):
+        def then():
+            self.at_rest()
+            self.w("neigh", "10.79.0.30 dev enp1s0 lladdr 52:54:00:00:00:01 REACHABLE\n")
+            self.lan("10.79.0.30", "52:54:00:00:00:01")
+            self.wait_for(lambda: "verified" not in self.policy())
+            self.assertNotIn("verified", self.policy())
+        self.watching(2, then, **self.FAST)
+
+
+class TestTheQuietWatchWithOneMaster(TestTheQuietWatch):
+    two = False
 
 
 class TestAManagedDesktopsKillSwitch(Harness):

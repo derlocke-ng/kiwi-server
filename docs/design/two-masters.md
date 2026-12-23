@@ -173,7 +173,8 @@ properly enable the VPN and change the kill switch properly". Backlog 196.
 - **No master has domains of its own** in version 2: each master's DNS answers every name of the
   network in its own VPN subnet (above), so a domain tied to one master would fail with it.
 - **The watch** (`kiwi-client-watch.service`, `kiwi-client-agent watch`) follows
-  `nmcli monitor`, looks whole every 15 seconds and reads the byte counters every 3 seconds. It
+  `nmcli monitor`, looks whole every 15 seconds and reads the byte counters every 3 seconds (since agent
+  51 it looks whole only when something changed, and sends an echo every 2 seconds: `same` and `still`). It
   reads the kill switch's mode (`kiwi-killswitch status`) and keeps both connections up in `full`
   and `network`. When the mode becomes `own` or `off` it takes them down once (autoconnect off
   too, so a resume does not bring them back); then they are the person's, and the one the person

@@ -3865,8 +3865,10 @@ def controllers(net):
                                                     else "Network password", buttons=[button("Log out", "logout")]),
                                                 # a new one on the page too (the research of 13 Dec 2026, D2: Kiwi Server only)
                                                 go_row("Recovery key", "Opens the store if all controllers are lost",
-                                                       "New…", "/controllers/recovery"),
-                                                go_row("Network password", FORGOTTEN, "New…", "/recover")],
+                                                       "New…", "/controllers/recovery")]
+                                               # (Kiwi: from the release on that has the form; an older one opens nothing)
+                                               + ([go_row("Network password", FORGOTTEN, "New…", "/recover")]
+                                                  if not me or "recover" in (net.get("viewer_own") or ()) else []),
                            info="Its key opens the secret store. The control page has none of its own: there the network password does."
                            if me else
                                 "No controller key: the password opens the store; it closes when idle."))

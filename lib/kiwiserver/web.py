@@ -9331,6 +9331,8 @@ def make_app(control: Control):
         net["session"] = control.session(request.cookies.get(COOKIE)) or ""
         if me:
             net["viewer"] = me
+            # what this Kiwi has a screen of its own for: words, separated by commas
+            net["viewer_own"] = [w.strip() for w in request.headers.get("x-kiwi-own", "")[:500].split(",")]
             for c in net["controllers"]:
                 c["me"] = c["name"] == me
         net["spare"] = control.spare_state()

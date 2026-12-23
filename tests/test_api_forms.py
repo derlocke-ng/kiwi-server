@@ -289,6 +289,18 @@ class TestApiForms(WebBase):
         for secret in (self.PW, NEW_PW, self.recovery):
             self.assertNotIn(secret, text)
 
+    def test_kiwi_gets_the_row_once_it_has_the_form(self):
+        """X-Kiwi-Own names what this Kiwi has a screen of its own for: without `recover` the row would open nothing there."""
+        self.log_in()
+
+        def rows(own):
+            head = {"Authorization": "Bearer tok", "Accept": "application/json", **({"X-Kiwi-Own": own} if own is not None else {})}
+            with urllib.request.urlopen(urllib.request.Request(self.url + "/controllers", headers=head)) as r:
+                place = json.loads(r.read())["place"]
+            return [x["go"] for p in place["parts"] if p.get("title") == "This controller" for x in p["rows"] if x["title"] == "Network password"]
+        for own, there in ((None, []), ("", []), ("recovery", []), ("recover", ["/recover"]), ("move, recover", ["/recover"])):
+            self.assertEqual(rows(own), there, own)
+
     def test_a_wrong_recovery_key_is_taken_five_times(self):
         self.closed_again()
         for _ in range(5):

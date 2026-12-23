@@ -49,7 +49,7 @@ class Copy:
         return self.remove("recovery").add("recovery", key(which))
 
     def before(self):
-        """As a release before writes it: without the lines for what was removed."""
+        """Without the lines for what was removed."""
         self.text = store.Store._ways_text(store.list_ways(self.text), SID)
         return self
 
@@ -192,19 +192,21 @@ class TestMergedList(unittest.TestCase):
         self.is_(sorted([w for w in want if w[1] != key("x")] + [("laptop", key("third"))]))
 
     def test_a_side_without_the_lines(self):
-        """The other side runs the release before."""
         self.there.add("tablet").before()
         self.here.add("phone")
         self.is_(self.names("tablet", "phone"))
-        # what was removed long ago, and joined again there: in, though this side has the line still
-        self.base = self.base.remove("laptop")
-        self.here, self.there = self.base.again().add("phone"), self.base.again().before()
-        self.is_(self.names("phone", without=("laptop",)))
-        self.there.add("laptop").before()
-        self.is_(self.names("phone"))
-        # what is removed there is gone here too, also when it had joined again before
-        self.base.add("laptop")
+        # what is gone there is gone here too, also when it had joined again before
+        self.base.remove("laptop").add("laptop")
         self.here, self.there = self.base.again().add("phone"), self.base.again().remove("laptop").before()
+        self.is_(self.names("phone", without=("laptop",)))
+
+    def test_an_older_list_put_back(self):
+        """Only a list that says so ends a removal, never one that does not know of it."""
+        old = self.base.again()
+        self.base.remove("laptop")
+        self.here, self.there = self.base.again(), old
+        self.is_(self.names(without=("laptop",)))
+        self.here.add("phone")
         self.is_(self.names("phone", without=("laptop",)))
 
     def test_the_network_password_and_the_recovery_key_stay(self):

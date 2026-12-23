@@ -154,14 +154,9 @@ def merge_ways(base, here, there, keep=None):
     the copy of the last sync does not know it; one that joined again since is in."""
     texts = [(x.get(WAYS) or b"").decode(errors="replace") for x in (base, here, there)]
     b, h, t = [storemod.list_ways(x) for x in texts]
-    br, hr, tr = [storemod.list_removed(x) for x in texts]
-    summed = lambda ways: {storemod.key_sum(k) for _n, k in ways}       # noqa: E731
-    # the removals either side knows; over, once one says the key joined again. (A side that lists the key and lost the line
-    # both had: written by a release before, which keeps no such lines.)
-    removed = {}
-    for r in sorted(set(hr) | set(tr)):
-        removed[r] = hr.get(r, False) or tr.get(r, False) or \
-            r in br and any(r not in lines and r[0] in summed(ways) for lines, ways in ((hr, h), (tr, t)))
+    hr, tr = [storemod.list_removed(x) for x in texts[1:]]
+    # the removals either side knows; over, once one says the key joined again
+    removed = {r: hr.get(r, False) or tr.get(r, False) for r in set(hr) | set(tr)}
     out_now = {k for (k, _tag), back in removed.items() if not back}
 
     def text(ways, lost=()):
@@ -197,8 +192,8 @@ def merge_ways(base, here, there, keep=None):
             return False
         if k in names[1] and k in names[2]:
             return True
-        # on one side only: it joined there; or it was removed (by a release before, without a line) on the other. Known to
-        # both at the last sync, it joined again when the other still has the removal that is over here
+        # on one side only: it joined there. Known to both at the last sync, it joined again when the other still has the
+        # removal that is over here; else the other's list has gone back to one from before it joined
         lacks = tr if k in names[1] else hr
         return k not in names[0] or any(r[0] == s and lacks.get(r) is False for r in removed)
     ways = []

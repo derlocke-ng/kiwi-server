@@ -186,9 +186,10 @@ def pull(fleet, host, tgt, force=False, identity=None, keep=None):
     if not key:
         raise KiwiError("pull needs the controller key, and the keyring has none: %s" % util.do(
             "Join as controller…, or open the store with the recovery key", "kiwi-server control pull <network> --identity FILE (the recovery key)"))
-    if changed_here:        # both changed: push makes one copy of the two and sends it
+    got = _fetch(tgt, rdir)
+    if changed_here or not force and _older_list(st, got):      # both changed: push makes one copy of the two and sends it
         return push(fleet, host, tgt, identity=key, keep=keep)
-    n = _take(fleet_dir, fleet_name, st, _fetch(tgt, rdir), key)
+    n = _take(fleet_dir, fleet_name, st, got, key)
     remote.run(tgt, "printf '%%s\\n' %s > %s/%s" % (there, shlex.quote(rdir), STAMP))
     _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), there)
     _save_base(fleet_dir, fleet_name, st)
@@ -1048,6 +1049,16 @@ def other_copy(fleet_dir, fleet=None, host=None, tgt=None, key=None):
     raise KiwiError("this network is not shared with a control node or a synced folder")
 
 
+def _older_list(st, got):
+    """Whether the other copy lists a key that was removed here and does not know of that removal: its list is an older one,
+    and the two are merged also when nothing else changed here."""
+    if not st.exists() or "secrets.recipients" not in got:
+        return False
+    theirs = got["secrets.recipients"].decode(errors="replace")
+    knows, keys = storemod.list_removed(theirs), {storemod.key_sum(k) for _n, k in storemod.list_ways(theirs)}
+    return any(not back and r[0] in keys and not knows.get(r) for r, back in storemod.list_removed(util.read_text(st.recipients)).items())
+
+
 def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None):
     """Both copies changed since they last agreed: this copy becomes the two together. `got`
     is the other side's files as they travel. Returns the paths taken from there; raises when
@@ -1791,7 +1802,7 @@ def _pull_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
             return None, api    # nothing new there, only here: the push sends it (None: this copy is newer)
         return 0, api
     got = {n: base64.b64decode(b) for n, b in out["files"].items() if n in ON_NODE}
-    if changed_here:                    # both changed: push_api makes one copy of the two and sends it
+    if changed_here or not force and _older_list(st, got):      # both changed: push_api makes one copy of the two and sends it
         return _push_api(fleet_dir, fleet_name, key=key, keep=keep, api=api)
     n = _take(fleet_dir, fleet_name, st, got, key)
     _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), out["revision"])
@@ -1802,7 +1813,8 @@ def _pull_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
 # ---- a synced folder (Nextcloud, Syncthing, a stick): design/controllers.md, step 2 ---------
 # The same encrypted files in a folder that something else carries between computers: for a
 # fleet without a control node, or beside one. Whoever runs the syncing sees fleet.yaml.age and
-# secrets.age, never a secret; they can delete or put back an older copy, not read or forge.
+# secrets.age, never a secret; they can delete it or put back an older copy, not read it. A controller
+# that is removed loses its access to the folder too, where that is given (FOLDER_TOO).
 # A manifest, written last, says which files belong together: a folder caught in the middle of
 # syncing is refused, not half taken. A computer asks to join by leaving its public key in
 # requests/; a computer that can open the store accepts or denies it.
@@ -1810,6 +1822,15 @@ FOLDER = "control/folder"           # the synced folder this copy keeps in step 
 FOLDER_STAMP = "control/synced-folder"
 MANIFEST = "kiwi-fleet.json"
 REQUESTS = "requests"
+
+
+# said where a controller is removed, in a network that keeps such a folder
+FOLDER_TOO = "The network is shared through %s too: take away its access to that folder"
+
+
+def folder_too(fleet_dir):
+    folder = folder_of(fleet_dir)
+    return FOLDER_TOO % folder if folder else ""
 
 
 def folder_of(fleet_dir):
@@ -1912,7 +1933,7 @@ def _pull_dir(fleet_dir, fleet_name, folder, force=False, key=None, keep=None):
         _remember_folder(fleet_dir, folder)
         return 0
     got = _folder_files(folder)
-    if changed_here:                    # both changed: push_dir makes one copy of the two and saves it there
+    if changed_here or not force and _older_list(st, got):      # both changed: push_dir makes one copy of the two and saves it there
         return push_dir(fleet_dir, fleet_name, folder, keep=keep)
     if not st.exists():                     # a new computer: the list of keys first, to find its own
         util.write_bytes(st.recipients, got["secrets.recipients"], 0o644)

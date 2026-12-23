@@ -4,7 +4,7 @@ module:
   name: vpn-server
   title: VPN server (wg-easy)
   summary: "The VPN your devices connect to"
-  version: 1.8.1
+  version: 1.11.0
   description: "WireGuard — the entry point for every device, desktop and node; its default route points at the VPN client for the multihop. wg-easy, or plain WireGuard whose peers come from the network's data (wg_easy off)"
   category: core
   node_types: [master]
@@ -31,6 +31,8 @@ templates:
   run_script: run.sh.j2
   fed_dns: fed-dns.py.j2
   fed_dns_conf: fed-dns.json.j2
+  fed_link: fed-link.py.j2
+  fed_link_conf: fed-link.json.j2
   wg_conntrack_service: kn-wg-conntrack.service.j2
 
 derived:
@@ -50,6 +52,9 @@ outputs:
   server_config: { path: "{{ container_prefix }}-vpn-server/wg0.conf", mode: 0600, when: plain }
   fed_dns: { path: "{{ container_prefix }}-vpn-server/fed-dns/fed-dns.py", mode: 0644, when: translated }
   fed_dns_conf: { path: "{{ container_prefix }}-vpn-server/fed-dns/fed-dns.json", mode: 0644, when: translated }
+  # what this network tells its linked networks over the link (read anew when it changes: it restarts nothing)
+  fed_link: { path: "{{ container_prefix }}-vpn-server/fed-link/fed-link.py", mode: 0644, when: federation }
+  fed_link_conf: { path: "{{ container_prefix }}-vpn-server/fed-link/fed-link.json", mode: 0644, when: federation, live: true }
   wg_conntrack_service: { kind: host_unit, name: kn-wg-conntrack.service }
 
 storage:
@@ -186,6 +191,12 @@ settings:
     label: Link secret
     help: "The link's private key derives from it. Empty: generated from the network's seed."
     generate: true
+  - key: link_info
+    type: object
+    group: Generated
+    label: What linked networks are told
+    help: "Per linked network what its master may ask of this one over the link: this network's CA, the certificates it signed for that network, which CA of that network it knows. Nothing secret; kiwi-server fills it in."
+    default: {}
   - key: groups
     type: object
     label: Groups
@@ -230,7 +241,7 @@ settings:
   - key: fed_dns_image
     group: Advanced
     label: Link DNS image
-    help: "Python for the small DNS of a linked network seen under another domain or VPN subnet (fed-dns.py): only with such a linked network."
+    help: "Python for what the masters of linked networks tell each other (fed-link.py), and for the small DNS of a linked network seen under another domain or VPN subnet (fed-dns.py). Only with linked networks."
     default: docker.io/library/python:3.15-alpine
   - key: image
     group: Advanced

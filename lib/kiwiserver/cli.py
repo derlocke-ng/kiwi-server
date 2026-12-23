@@ -4504,12 +4504,12 @@ def move_here(path, st, control_pw, key_pw, recovery, old_key, key_file=None, ke
         stay["control"] = store.password_identity(control_pw.strip(), salt, pq=True)
         writes[os.path.join(fleet_dir, "control", "salt")] = (salt + "\n").encode()
     also = {}
-    base = os.path.join(fleet_dir, merge.BASE)         # the last sync's, encrypted for the store's keys too
-    if old_key and os.path.isfile(base):
-        try:
-            also[base] = store.decrypt_file(old_key, base)
-        except KiwiError:
-            pass                                       # one this key does not open: no use to anyone here
+    for base in (os.path.join(fleet_dir, x) for x in (merge.BASE, merge.FOLDER_BASE)):      # the last syncs', encrypted for the store's keys too
+        if old_key and os.path.isfile(base):
+            try:
+                also[base] = store.decrypt_file(old_key, base)
+            except KiwiError:
+                pass                                   # one this key does not open: no use to anyone here
     got = st.move_pq(stay, recovery=recovery, also=also, writes=writes, keyring=keyring, keyfile=keyfile,
                      keep_before=keep_before)
     if secret and store.is_wrapped(held):
@@ -6161,7 +6161,8 @@ def cmd_control(args):
             got = controlsync.other_copy(fleet_dir, host=h, tgt=remote.reach(h, args.ssh))
         else:
             got = controlsync.other_copy(fleet_dir, key=k)
-        rows = controlsync.compare(fleet_dir, fleet_name, got, k)
+        from_folder = not (args.unsent or args.ssh or controlsync.remote_of(fleet_dir)) and folder
+        rows = controlsync.compare(fleet_dir, fleet_name, got, k, controlsync.FOLDER_STAMP if from_folder else controlsync.STAMP)
         if args.porcelain:
             print(json.dumps({"differences": rows}, indent=2))
             return

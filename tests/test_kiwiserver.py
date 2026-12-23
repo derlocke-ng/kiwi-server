@@ -17760,15 +17760,14 @@ class TestControlSync(StoreBase):
         write(os.path.join(self.node, "fleet.yaml"), "an older layout left this\n")
         self.assertEqual(controlsync.push(self.f, self.h, "t", force=True), 4)
         self.assertEqual(sorted(os.listdir(self.node)), ["control", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
-        self.assertEqual(sorted(os.listdir(os.path.join(self.node, "control"))), ["salt", "synced"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.node, "control"))), ["salt"])
         for root, _d, files in os.walk(self.node):
             for f in files:
                 with open(os.path.join(root, f), "rb") as fh:
                     data = fh.read()
                 self.assertNotIn(b"S" * 32, data)                # the seed
                 self.assertNotIn(b"Europe/Berlin", data)         # the fleet file
-        there, stamp = controlsync.remote_state("t", self.node)
-        self.assertEqual(there, stamp)                           # python's digest and the shell's agree
+        self.assertEqual(controlsync.remote_state("t", self.node), controlsync.node_digest(self.node))     # python's and the shell's
         controlsync.push(self.f, self.h, "t")                    # nothing changed there: again is fine
 
     def test_the_node_opens_it_into_ram_and_saves_what_a_job_changed(self):
@@ -17860,8 +17859,9 @@ class TestControlSync(StoreBase):
         controlsync.pull(self.f, self.h, "t", keep="there")
         self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "the node's word")
 
-    def second_controller(self):
-        """Another computer's copy of the network as it is now, its store open in a folder of its own."""
+    def second_controller(self, synced=True):
+        """Another computer's copy of the network as it is now, its store open in a folder of its own. `synced` False: a
+        copy that never synced with the control node (restored from a network backup, carried over in a file)."""
         key = util.read_text(os.path.join(self.keyring, "item")).strip()
         d, there = os.path.dirname(self.f.path), os.path.join(self.tmp, "second")
         home = store.Store._home_runtime
@@ -17869,7 +17869,8 @@ class TestControlSync(StoreBase):
         p.start()
         self.addCleanup(p.stop)
         os.makedirs(os.path.join(there, "control"))
-        for n in ("secrets.age", "secrets.recipients", os.path.basename(self.f.path), "control/salt", controlsync.STAMP, "control/base.age"):
+        for n in ("secrets.age", "secrets.recipients", os.path.basename(self.f.path), "control/salt") + (
+                (controlsync.STAMP, "control/base.age") if synced else ()):
             shutil.copy2(os.path.join(d, n), os.path.join(there, n))
         store.Store(there).unlock(key)
         return config.Fleet.load(os.path.join(there, os.path.basename(self.f.path)))
@@ -17909,6 +17910,146 @@ class TestControlSync(StoreBase):
         controlsync.pull(second, self.h, "t")
         self.assertEqual(util.read_text(os.path.join(theirs, "third.conf")), "from the second again")
         self.assertNotIn("old", dict(store.Store.for_fleet(second.path).ways()))
+
+    def change(self, fleet, section, name, entry=None):
+        """`name` into a section of a copy's fleet file (hosts, clients), or out of it."""
+        import yaml
+        d = yaml.safe_load(util.read_text(fleet.path))
+        d.setdefault(section, {}).pop(name, None)
+        if entry is not None:
+            d[section][name] = entry
+        util.write_text(fleet.path, yaml.safe_dump(d, sort_keys=False), 0o600)
+
+    def names(self, fleet, section):
+        import yaml
+        return sorted(yaml.safe_load(util.read_text(fleet.path)).get(section) or {})
+
+    def test_a_copy_that_never_synced_loses_nothing_of_the_other(self):
+        """No last sync says who changed what: everything of both is kept, and what only one had is named."""
+        self.init()
+        controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+        controlsync.push(self.f, self.h, "t")
+        second = self.second_controller(synced=False)
+        theirs = os.path.join(os.path.dirname(second.path), "secrets")
+        write(os.path.join(self.secrets, "first.conf"), "from the first")
+        self.change(self.f, "clients", "annas-phone", {})
+        controlsync.push(self.f, self.h, "t")
+        write(os.path.join(theirs, "second.conf"), "from the second")
+        self.change(second, "clients", "old-phone", {})
+        self.change(second, "defaults", "asleep", {"quiet": True})
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            controlsync.push(second, self.h, "t")
+        self.assertEqual(self.names(second, "clients"), ["annas-phone", "old-phone"])
+        self.assertEqual(util.read_text(os.path.join(theirs, "first.conf")), "from the first")
+        self.assertIn("Only here: the device old-phone, the setting defaults.asleep, 1 file in the secret store. Only there: the device annas-phone, 1 file in "
+                      "the secret store. Remove again", err.getvalue())
+        self.assertNotIn("from the", err.getvalue())
+        err = io.StringIO()                         # in step from here on: the first gets it, and nothing is said any more
+        with contextlib.redirect_stderr(err):
+            controlsync.pull(self.f, self.h, "t")
+            controlsync.push(second, self.h, "t")
+        self.assertEqual((self.names(self.f, "clients"), err.getvalue()), (["annas-phone", "old-phone"], ""))
+        self.assertEqual(util.read_text(os.path.join(self.secrets, "second.conf")), "from the second")
+        self.change(second, "clients", "old-phone")
+        controlsync.push(second, self.h, "t")
+        controlsync.pull(self.f, self.h, "t")
+        self.assertEqual(self.names(self.f, "clients"), ["annas-phone"])
+
+    def test_a_first_sync_asks_only_about_what_differs(self):
+        self.init()
+        controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+        write(os.path.join(self.secrets, "app.conf"), "as it was")
+        controlsync.push(self.f, self.h, "t")
+        second = self.second_controller(synced=False)
+        theirs = os.path.join(os.path.dirname(second.path), "secrets")
+        write(os.path.join(self.secrets, "app.conf"), "the first's word")
+        write(os.path.join(self.secrets, "first.conf"), "from the first")
+        controlsync.push(self.f, self.h, "t")
+        write(os.path.join(theirs, "app.conf"), "the second's word")
+        for way in (controlsync.push, controlsync.pull):
+            with self.assertRaisesRegex(KiwiError, r"another value on each side: secrets/app\.conf\. Which counts") as e:
+                way(second, self.h, "t")
+            self.assertEqual(util.error_name(e.exception), "changed-both-sides")
+        self.assertFalse(os.path.exists(os.path.join(theirs, "first.conf")))     # (nothing done before the answer)
+        with contextlib.redirect_stderr(io.StringIO()):
+            controlsync.pull(second, self.h, "t", keep="there")
+        self.assertEqual([util.read_text(os.path.join(theirs, n)) for n in ("app.conf", "first.conf")],
+                         ["the first's word", "from the first"])
+
+    def test_a_first_pull_keeps_what_only_this_copy_has(self):
+        self.init()
+        controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+        controlsync.push(self.f, self.h, "t")
+        second = self.second_controller(synced=False)
+        self.change(second, "clients", "new-phone", {})         # (the first has no `clients:` at all)
+        self.change(self.f, "hosts", "fig", {"role": "node"})
+        controlsync.push(self.f, self.h, "t")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            controlsync.pull(second, self.h, "t")
+        self.assertEqual((self.names(second, "clients"), "fig" in self.names(second, "hosts")), (["new-phone"], True))
+        self.assertIn("Only here: the device new-phone. Only there: the machine fig. ", err.getvalue())
+
+    def test_the_folders_last_sync_is_not_the_control_nodes(self):
+        """A network kept in a synced folder as well: what went there last says nothing about the control node."""
+        self.init()
+        controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+        controlsync.push(self.f, self.h, "t")
+        second = self.second_controller()
+        self.change(self.f, "clients", "my-phone", {})
+        folder = os.path.join(self.tmp, "synced")
+        controlsync.push_dir(os.path.dirname(self.f.path), os.path.basename(self.f.path), folder)
+        self.change(second, "hosts", "fig", {"role": "node"})
+        controlsync.push(second, self.h, "t")
+        controlsync.push(self.f, self.h, "t")
+        self.assertEqual((self.names(self.f, "clients"), "fig" in self.names(self.f, "hosts")), (["my-phone"], True))
+
+    def test_a_push_over_ssh_is_not_put_over_another_that_came_meanwhile(self):
+        self.init()
+        controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+        controlsync.push(self.f, self.h, "t")
+        second = self.second_controller()
+        blobs = controlsync._blobs
+
+        def meanwhile(*a):
+            with mock.patch.object(controlsync, "_blobs", blobs):
+                self.change(second, "clients", "annas-phone", {})
+                controlsync.push(second, self.h, "t")
+            return blobs(*a)
+        self.change(self.f, "clients", "my-phone", {})
+        with mock.patch.object(controlsync, "_blobs", meanwhile), self.assertRaisesRegex(KiwiError, "changed just now"):
+            controlsync.push(self.f, self.h, "t")
+        self.assertFalse(os.path.exists(os.path.join(self.node, ".incoming")))
+        controlsync.push(self.f, self.h, "t")
+        self.assertEqual(self.names(self.f, "clients"), ["annas-phone", "my-phone"])
+
+    def test_what_a_push_removes_is_gone_on_the_open_control_node(self):
+        """The last linked network is taken out on a controller: its file is gone there too, the control node still saves its own
+        changes and runs its jobs, and a network linked anew is encrypted at rest."""
+        self.init()
+        controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+        links = os.path.join(os.path.dirname(self.f.path), "federation.yaml")
+        util.write_text(links, "oak: {domain: oak.home}\n", 0o600)
+        controlsync.push(self.f, self.h, "t")
+        store.Store.for_fleet(self.f.path).lock()                # (one runtime directory here: the node's turn)
+        fleet = os.path.join(self.node, "fleet.yaml")
+        n = controlmod.Control(fleet, kiwi_cmd=["true"], run_dir=os.path.join(self.tmp, "ram2"))
+        self.assertTrue(n.login(self.PW))
+        there = os.path.join(self.node, "federation.yaml")
+        self.assertEqual(util.read_text(there), "oak: {domain: oak.home}\n")
+        os.remove(links)
+        controlsync.push(self.f, self.h, "t")
+        self.assertFalse(os.path.exists(there + ".age"))
+        self.assertEqual(n.reload_if_pushed(), "reloaded")
+        self.assertFalse(os.path.lexists(there))
+        self.assertIsNone(n.reload_if_pushed())                  # taken: not a push any more
+        self.assertFalse(n._pushed())
+        util.write_text(there, "elm: {domain: elm.home}\n", 0o600)
+        n._keep_in_ram("federation.yaml")
+        n.save_fleet()
+        self.assertTrue(os.path.islink(there) and os.path.isfile(there + ".age"))
+        n.lock_store()
 
     def test_a_control_node_reached_over_ssh_only_is_one(self):
         """Known from the machine's modules as they are written: this copy never joined it."""
@@ -21775,6 +21916,23 @@ class TestControllers(StoreBase):
         self.assertIn("a-key-the-node-saw", util.read_text(os.path.join(os.path.dirname(self.laptop), "secrets", "known_hosts")))
         self.assertIn("# and once more", util.read_text(self.n.fleet_path))
         self.assertIn("a-key-the-node-saw", util.read_text(os.path.join(os.path.dirname(self.n.fleet_path), "secrets", "known_hosts")))
+        # the laptop's copy with no last sync to go by (restored from a network backup): a pull keeps what only it has too, and
+        # names what only one side had
+        for name in ("synced", "base.age"):
+            os.remove(os.path.join(os.path.dirname(self.laptop), "control", name))
+        write(os.path.join(os.path.dirname(self.laptop), "secrets", "laptop.conf"), "only here")
+        write(os.path.join(os.path.dirname(self.n.fleet_path), "secrets", "node.conf"), "only there")
+        self.n.store.sync()
+        rc, out = self.laptop_does("diff", "--porcelain")
+        self.assertEqual({(d["path"], d["who"], d["state"], d["auto"]) for d in json.loads(out)["differences"]},
+                         {("secrets/laptop.conf", "unknown", "only here", True), ("secrets/node.conf", "unknown", "only there", True)})
+        rc, out = self.laptop_does("pull")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Only here: 1 file in the secret store. Only there: 1 file in the secret store. ", out)
+        for fleet in (self.laptop, self.n.fleet_path):
+            self.assertEqual([util.read_text(os.path.join(os.path.dirname(fleet), "secrets", n)) for n in ("laptop.conf", "node.conf")],
+                             ["only here", "only there"])
+        self.assertNotIn("no record", self.laptop_does("push")[1])
         # the laptop's store locked (its idle time): the sync still runs, in memory, and leaves it
         # locked (the owner, 22 Nov 2026: the lock is for people, not for the background)
         def secrets_cli(*a):
@@ -22039,6 +22197,20 @@ class TestFolderSync(StoreBase):
         self.assertEqual(util.read_text(os.path.join(self.secrets, "note")), "laptop again")
         self.assertEqual(self.laptop_does("pull")[0], 0)
         self.assertEqual(util.read_text(os.path.join(there, "other")), "desktop again")
+
+    def test_a_copy_with_no_last_sync_with_the_folder_keeps_both(self):
+        there = self.both_joined()
+        for name in ("synced-folder", "base-folder.age"):
+            os.remove(os.path.join(os.path.dirname(self.laptop), "control", name))
+        write(os.path.join(there, "laptop.conf"), "only here")
+        write(os.path.join(self.secrets, "desktop.conf"), "only there")
+        self.assertEqual(self.run_cli("control", "push", self.f.path)[0], 0)
+        rc, out = self.laptop_does("pull")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("no record of a last sync with the folder's network data", out)
+        self.assertEqual([util.read_text(os.path.join(there, n)) for n in ("laptop.conf", "desktop.conf")], ["only here", "only there"])
+        self.assertEqual(self.run_cli("control", "pull", self.f.path)[0], 0)
+        self.assertEqual(util.read_text(os.path.join(self.secrets, "laptop.conf")), "only here")
 
     def test_a_folder_caught_mid_sync_is_refused(self):
         self.run_cli("control", "push", self.f.path, "--dir", self.folder)

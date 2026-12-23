@@ -1232,6 +1232,12 @@ class Control:
         for name in FLEET_FILES:
             path = self._fleet_file(name)
             if not os.path.isfile(path + ".age"):
+                # the last linked network was removed on a controller, whose push took the file away. Kept in mind, it looked
+                # like a push not taken yet for good: no job ran and nothing changed here was saved
+                self._saved.pop(name, None)
+                self._age.pop(name, None)
+                if os.path.islink(path):
+                    os.remove(path)
                 continue
             data = storemod.decrypt_file(identity, path + ".age")
             util.write_bytes(os.path.join(ram, name), data, 0o600)

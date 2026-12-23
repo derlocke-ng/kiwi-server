@@ -19,7 +19,8 @@ import tempfile
 from . import store as storemod, util
 from .util import KiwiError
 
-BASE = os.path.join("control", "base.age")
+# (one for each other side: a sync with a folder says nothing about what the control node has)
+BASE, FOLDER_BASE = os.path.join("control", "base.age"), os.path.join("control", "base-folder.age")
 LISTS = ("secrets/known_hosts", "secrets/known_hosts.initramfs")    # lines; both sides' are kept
 # YAML files merged key by key: the page changes one machine's setting, the app another's, and
 # both are kept. Only a key both sides changed, to different values, needs a person.
@@ -229,6 +230,47 @@ def ways_summary(here, there):
     return lines or ["  The same controllers and keys."]
 
 
+def one_sided(merged, side):
+    """What a merge holds that this side (here, there) did not have, in words: names and numbers, never a value."""
+    import yaml
+
+    def data(path, *sections):
+        """This file of the two."""
+        for tree in (merged, side):
+            try:
+                d = yaml.safe_load(tree.get(path) or b"")
+            except (yaml.YAMLError, ValueError):
+                d = None
+            d = dict(d) if isinstance(d, dict) else {}
+            yield dict(d, **{x: d[x] if isinstance(d.get(x), dict) else {} for x in sections})
+
+    def new(now, was, at=()):
+        """The keys that only `now` has."""
+        for k, v in now.items():
+            if k not in was:
+                yield at + (str(k),)
+            elif isinstance(v, dict) and isinstance(was[k], dict):
+                yield from new(v, was[k], at + (str(k),))
+    keys, links = list(new(*data("fleet.yaml", "hosts", "clients"))), list(new(*data("federation.yaml")))
+    ways = [storemod.list_ways((x.get(WAYS) or b"").decode(errors="replace")) for x in (merged, side)]
+    of = lambda section: [k[1] for k in keys if k[0] == section and len(k) == 2]         # noqa: E731
+    more_set = [k[1:] if k[0] in ("hosts", "clients") else k for k in keys if k[0] not in ("hosts", "clients") or len(k) > 2]
+    out = []
+    for one, more, names in (
+            ("the machine", "the machines", of("hosts")), ("the device", "the devices", of("clients")),
+            ("the linked network", "the linked networks", [k[0] for k in links if len(k) == 1]),
+            ("the controller", "the controllers", {n for n, k in ways[0] if k not in {x for _n, x in ways[1]}} - set(NEVER_OUT)),
+            ("the setting", "the settings", [".".join(k) for k in more_set + [k for k in links if len(k) > 1]])):
+        names = sorted(names)
+        if names:
+            out.append("%s %s%s" % (one if len(names) == 1 else more, ", ".join(names[:12]),
+                                    " and %d more" % (len(names) - 12) if len(names) > 12 else ""))
+    files = [p for p in merged if p.startswith("secrets/") and p not in side]
+    if files:
+        out.append("%d file%s in the secret store" % (len(files), "" if len(files) == 1 else "s"))
+    return out
+
+
 def merge(base, here, there, keep=None):
     """({path: content} to hold from now on, paths taken from there, paths both changed).
     The three arguments are {path: bytes}; a path that is missing is a file that is not there.
@@ -363,13 +405,9 @@ def differences(base, here, there):
         row = {"path": path, "who": who, "state": "only here" if t is None else "only there" if h is None else "changed",
                "lines": []}
         # does the next sync make one of the two by itself? Then there is nothing to decide about it
-        if base is not None:
-            b = base.get(path)
-            of = (WAYS, *WITH) if path in (WAYS, *WITH) else (path,)      # (these go together)
-            some = lambda tree: {p: tree[p] for p in of if tree.get(p) is not None}         # noqa: E731
-            row["auto"] = not merge(some(base), some(here), some(there))[2]
-        else:
-            row["auto"] = False
+        of = (WAYS, *WITH) if path in (WAYS, *WITH) else (path,)      # (these go together)
+        some = lambda tree: {p: tree[p] for p in of if tree.get(p) is not None}         # noqa: E731
+        row["auto"] = not merge(some(base or {}), some(here), some(there))[2]
         if path in ("fleet.yaml", "federation.yaml"):
             old = [masked(x) for x in (t or b"").decode(errors="replace").splitlines()]
             new = [masked(x) for x in (h or b"").decode(errors="replace").splitlines()]
@@ -503,16 +541,16 @@ def _unpack(data):
         shutil.rmtree(d, ignore_errors=True)
 
 
-def save_base(fleet_dir, st, tree):
+def save_base(fleet_dir, st, tree, name=BASE):
     """What both sides hold now, for the next time they differ."""
-    path = os.path.join(fleet_dir, BASE)
+    path = os.path.join(fleet_dir, name)
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     util.write_bytes(path, storemod.encrypt_bytes(st.recipients, _pack(tree)), 0o600)
 
 
-def load_base(fleet_dir, identity):
+def load_base(fleet_dir, identity, name=BASE):
     """The tree of the last sync, or None when there was none yet (or it cannot be read)."""
-    path = os.path.join(fleet_dir, BASE)
+    path = os.path.join(fleet_dir, name)
     if not os.path.isfile(path):
         return None
     try:

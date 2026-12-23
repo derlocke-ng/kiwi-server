@@ -314,7 +314,6 @@ CLI_ONLY = {
     ("cli.py", "which Tang server? kiwi-server rotate"): USAGE,
     ("cli.py", "which master? kiwi-server rotate"): USAGE,
     ("cli.py", "which app? kiwi-server backups"): USAGE,
-    ("controlsync.py", "and so did the network data here, since they last agreed"): SYNC,
     ("controlsync.py", "changed on both sides since the last sync"): SYNC,
     ("front.py", "which network? This computer knows"): FRONT,
     ("front.py", "which network? Name its fleet file"): FRONT,

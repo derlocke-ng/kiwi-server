@@ -3330,14 +3330,16 @@ class DiffDialog(Adw.Dialog):
                                           description="Nothing to decide."))
             self.set_child(tb)
             return False
-        both = any(r["who"] == "both" and not r.get("auto") for r in got)
+        both = any(not r.get("auto") for r in got)
         g = Adw.PreferencesGroup(title="What differs", description=(
-            "Both sides changed the files marked red: say below which side counts for them. Everything else is "
+            "The files marked red differ on both sides: say below which side counts for them. Everything else is "
             "merged by itself." if both else "Nothing to decide: the next sync merges both sides by itself."))
         for r in sorted(got, key=lambda r: (bool(r.get("auto")), r["path"])):
             words, style = self.WHO[r["who"]]
             if r.get("auto"):
                 words, style = words + ", merged by itself", "dim-label"
+            elif r["who"] == "unknown":         # (no last sync to go by)
+                words, style = "another value on each side", "error"
             name = r["path"].replace("secrets/", "secret: ").replace("fleet.yaml", "the fleet file (fleet.yaml)")
             row = Adw.ExpanderRow(title=GLib.markup_escape_text(name),
                                   subtitle=GLib.markup_escape_text(words + ("" if r["state"] == "changed" else ", " + r["state"])))
@@ -3356,7 +3358,7 @@ class DiffDialog(Adw.Dialog):
                     else:
                         buf.insert(end, line + "\n")
                 row.add_row(view)
-                row.set_expanded(len(got) == 1 or (r["who"] == "both" and not r.get("auto")))
+                row.set_expanded(len(got) == 1 or not r.get("auto"))
             else:
                 row.set_enable_expansion(False)
             g.add(row)
@@ -8355,6 +8357,8 @@ class Window(Adw.ApplicationWindow):
             for step in steps:
                 rc, out, err = run_cli(self.cli, ["control", step, path], timeout=180)
                 text = split_names((err or out).strip().replace("error: ", "").replace(":: ", ""), getattr(err, "names", ()))
+                if told(text, text, "one-sided-kept"):
+                    GLib.idle_add(one_sided, text)
                 if rc != 0:
                     break
             if rc == 0 and stamp() != was:      # the file is another now: a pull, or a push that merged
@@ -8373,6 +8377,11 @@ class Window(Adw.ApplicationWindow):
         def came():
             if generation == self.generation and not self.doc.dirty:
                 self.open_path(path, sync=False)      # what came is what is shown
+            return False
+
+        def one_sided(text):        # no last sync to go by: what may have been removed on one side is there again
+            said = next((x for x in text.splitlines() if x.startswith("warning: ")), text)
+            self.toast("Both copies became one: look what is in it", "warn", said.replace("warning: ", ""))
             return False
 
         def done(rc, text):
@@ -8423,10 +8432,10 @@ class Window(Adw.ApplicationWindow):
 
     def both_changed(self, path, text):
         """This computer and another changed the same thing: a person says which counts."""
-        what = text.split("last sync:", 1)[-1].split(". Which", 1)[0].strip()
+        what = re.split(r"since the last sync: |another value on each side: ", text, maxsplit=1)[-1].split(". Which", 1)[0].strip()
         what = what.replace("fleet.yaml", "the settings").replace("secrets/", "")
         dlg = Adw.AlertDialog(heading="Conflict",
-                              body="This controller and another one both changed %s since they last agreed. "
+                              body="This controller and another one both have a version of their own of %s. "
                                    "Which side counts for that? Everything else of both sides is kept." % what)
         dlg.add_response("later", "Decide later")
         dlg.add_response("show", "Show the differences")

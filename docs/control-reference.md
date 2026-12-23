@@ -907,11 +907,15 @@ remove a controller, take away its access to the folder too, where the folder is
 From then on both sync with that folder automatically, as with a control
 node. A folder caught in the middle of syncing is refused, not half taken.
 
-Each save is signed with a key from the secret store, and a controller takes only what is signed. The key is new
+Each save is signed with the keys in the secret store, and a controller takes only what is signed. There is a new key
 whenever somebody is removed. When another controller saved before it knew of a removal, the sync asks which side
-counts: `--keep there` merges what it saved, `--keep here` puts this controller's data there, and the other one brings
-its changes with its next sync ([how it works](design/signed-folder.md)). A folder that nobody of the network signed is
-refused: sync the controller that saved it last, or put this controller's data there with `kiwi-server control push <fleet> --force`. A new computer that has only the recovery key
+counts: `--keep there` (or `pull --force`) merges what it saved, `--keep here` puts this controller's data there, and the other
+one brings its changes with its next sync ([how it works](design/signed-folder.md)). Whom that controller accepted meanwhile is
+left out and named, and asks to join again. A sync names every controller it brings.
+
+A folder that nobody of the network signed is refused: sync the controller that saved it last, or put this controller's data
+there with `kiwi-server control push <fleet> --force`. The same helps with a folder that never becomes complete, because
+two controllers saved at the same moment. A new computer that has only the recovery key
 fetches the network from the folder with `kiwi-server control pull <fleet> --dir FOLDER --identity FILE`.
 
 ## Staying in sync
@@ -947,7 +951,8 @@ new network passwords, say), or a setting two values, they name the file and sto
 change of both sides is kept either way (in Kiwi Server: *Controllers*, *Compare network data*).
 A file that is no list of settings, and a network file with comments between its lines, is taken
 whole from the side that counts; what that leaves out of the network file is named. `pull --force`
-or `push --force` still takes one side's network data whole.
+or `push --force` still takes one side's network data whole, except from a synced folder saved without knowing who was
+removed here: that is merged.
 
 A copy that never synced with this control node or folder (one restored from a network backup,
 for example) does not know what was removed since. Its first `push` or `pull` keeps everything

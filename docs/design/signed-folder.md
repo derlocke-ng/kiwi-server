@@ -16,20 +16,34 @@ list of keys included. With a control node nothing changes: it knows each contro
 - **Somebody leaves, a new key.** Each key notes the removals in the list it was made for. When the list has another one
   (a controller removed, a new recovery key or network password, a rekey, two lists merged), the next key is made in the
   same step that encrypts the store for the new list. Who left never had it. Joining makes none.
-- The older keys stay in the store, and a save is signed with each of them. A controller that was off for weeks checks it
-  with the newest key it has, and gets the others with what it takes.
+- The older keys stay in the store, and a save is signed with every key there. So who signed with every key that a controller
+  has knows of every removal that this controller knows. One that was off for weeks has fewer keys: they all signed it, and it
+  gets the others with what it takes.
+- When two copies become one, the keys of both stay, and none replaces another: a key's ID is its hash. When each side had a key
+  that the other one lacks, the merged copy gets one more, which nobody had who had only one of the two.
 
 ## What a controller checks, at every pull and push
 
 | The folder's data | What happens |
 |---|---|
-| has a revision this controller took, saved, or read in a signed manifest (`control/folder-revisions`) | taken, or merged as an older copy that was put back |
-| is signed with the newest key here | taken or merged |
-| is signed with an older key only: saved by a controller that does not know yet who left, or by the one who left | a person says which side counts, as for any setting both sides changed. *This one's*: the folder gets this controller's data, and the other controller brings its changes with its next sync |
+| is that of this controller's last sync | nothing is new there |
+| is signed with every key here | taken or merged |
+| is signed with some of the keys here: saved by a controller that does not know yet who left, or by the one who left | a person says which side counts, as for any setting both sides changed. *This one's*: the folder gets this controller's data, and the other controller brings its changes with its next sync. *The other one's*: the two are merged. `pull --force` does the same |
+| is an older save that this controller took, saved or found there signed (`control/folder-revisions`) | merged as an older copy that was put back |
 | has none of these signatures | refused, nothing is taken. **Sync** the controller that saved it last, or `control push --force` puts this one's there. What was there does not become one of the folder's revisions |
 
-- **The first time.** A computer that joins has nothing to check with. It takes what its key opens when the signature fits the
-  key in that same store: all of it was saved by one who has the store.
+- **The revisions before** say whether the folder's data has what this controller had at its last sync. They are believed when every
+  key here signed the manifest. Without that the data is merged, and what only one side has is kept and named. A controller
+  keeps the list with its last sync, so its next save carries the history on. A revision in that list does not count as one
+  that this controller knows.
+- **Who can open the store.** The folder does not know the controllers, as a control node does. A sync names everyone it
+  brings. Who is only in the list of a side that did not know of a removal is left out on both sides and named. This controller puts
+  a request to join into the folder for each of them, so **Accept** lets them in again. A controller that somebody accepted here since the
+  last sync stays.
+- **When the other one's counts** although it did not know who was removed, its changes come in. This side's recovery
+  key and network password stay, and so does every secret that was changed here, so also what was rotated because of the removal.
+- **The first time.** A computer that joins has nothing to check with. It takes what its key opens when every key in
+  that same store signed it.
 - **The recovery key.** The manifest has a second signature, with the key that signs network backups. The recovery key gives
   that key, so a new computer with nothing but the recovery key checks the folder as it checks a network backup. A computer
   that has neither asked to join nor the recovery key needs `--force`.
@@ -39,14 +53,16 @@ list of keys included. With a control node nothing changes: it knows each contro
   --force` (in Kiwi Server: **This controller's**) puts its own data there. What only another controller has stays on that one
   and comes with its next sync.
 - **A removed controller** is out once the removal is saved. Take away its access to the folder too: with it, it can still
-  delete files there.
+  delete files there, and a controller that knows of the removal asks about what it saves there.
 
 ## A power cut
 
 The new key is made between the list of keys and the store, under the note that a change is under way (`secrets.changing`):
 after a cut the next opening finishes both. While a controller saves into the folder, `control/folder-saving` has the
 revisions before, and its next sync saves again. The other controllers wait while the folder has files and no manifest. After
-an hour without a change they take the save for one that was cut off, and put their own there.
+an hour without a change they take the save for one that was cut off, and put their own there. Files that do not fit the
+manifest are refused: the folder is still syncing. Where it stays like that, after two saves at the same moment say, `control push
+--force` takes the folder for an empty one.
 
 ## Why not a signature by each controller
 

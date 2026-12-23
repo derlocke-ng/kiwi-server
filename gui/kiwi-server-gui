@@ -8208,7 +8208,7 @@ class Window(Adw.ApplicationWindow):
             for step in steps:
                 rc, out, err = run_cli(self.cli, ["control", step, path], timeout=180)
                 text = split_names((err or out).strip().replace("error: ", "").replace(":: ", ""), getattr(err, "names", ()))
-                if told(text, text, "one-sided-kept"):
+                if told(text, text, ("one-sided-kept", "controllers-changed")):
                     GLib.idle_add(self.one_sided, text)
                 if rc != 0:
                     break
@@ -8279,14 +8279,16 @@ class Window(Adw.ApplicationWindow):
         return False
 
     def one_sided(self, text):
-        """No last sync to go by: what may have been removed on one side is there again; or an answer left something out."""
-        said = next((x for x in text.splitlines() if x.startswith("warning: ")), text)
-        self.toast("Both copies became one: look what is in it", "warn", said.replace("warning: ", ""))
+        """No last sync to go by: what may have been removed on one side is there again; or an answer left something out; or the
+        synced folder changed who can open the secret store."""
+        said = [x.replace("warning: ", "", 1) for x in text.splitlines() if x.startswith("warning: ")]
+        self.toast("Both copies became one: look what is in it" if told(text, text, "one-sided-kept") else "Controllers changed", "warn",
+                   ". ".join(said) or text)
         return False
 
     def merged(self, err, words):
         """After an answer to "Which side counts?": what came back or was left out is said, else `words`."""
-        if told(err, err, "one-sided-kept"):
+        if told(err, err, ("one-sided-kept", "controllers-changed")):
             self.one_sided(err)
         else:
             self.toast(words, "ok")

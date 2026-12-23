@@ -106,7 +106,7 @@ def _stamp(fleet_dir, name=STAMP):
     """(this side's digest, the other side's digest) at the last sync."""
     p = os.path.join(fleet_dir, name)
     parts = util.read_text(p).split() if os.path.isfile(p) else []
-    return (parts[0], parts[1]) if len(parts) == 2 else ("", "")
+    return (parts[0], parts[1]) if len(parts) > 1 else ("", "")
 
 
 def _unfinished(fleet_dir, way):
@@ -114,10 +114,11 @@ def _unfinished(fleet_dir, way):
     util.write_text(os.path.join(fleet_dir, way + UNFINISHED), "", 0o600)
 
 
-def _set_stamp(fleet_dir, here, there, name=STAMP):
-    """Both sides are one now: `here` and `there` are their digests. What they hold comes after it (_save_base), and ends the sync."""
+def _set_stamp(fleet_dir, here, there, name=STAMP, before=()):
+    """Both sides are one now: `here` and `there` are their digests. What they hold comes after it (_save_base), and ends the sync.
+    `before`: the revisions a synced folder had before `there` (_folder_before)."""
     _unfinished(fleet_dir, name)
-    util.write_text(os.path.join(fleet_dir, name), "%s %s\n" % (here, there), 0o600)
+    util.write_text(os.path.join(fleet_dir, name), "%s %s\n%s" % (here, there, "".join(x + "\n" for x in before)), 0o600)
 
 
 def known(fleet_dir):
@@ -1111,6 +1112,29 @@ def _brought(fleet_dir, way, now, before):
                   "then" % ", ".join(came), "one-sided-kept")
 
 
+def _say_new(fleet_dir, now, before):
+    """Who can open the secret store with what came from the synced folder, and could not before: by the lists `now` and `before`."""
+    from . import merge
+    new = merge.new_ways(now, before)
+    if new and not remote_of(fleet_dir):        # (_brought says it)
+        util.warn("new here from the synced folder, and can open the secret store: %s. Remove who should not" % ", ".join(new), "controllers-changed")
+
+
+def _say_left(folder, merged, here, there):
+    """Who is not in the merged list of the store's keys, though nobody removed them: named, and they ask to join in the folder, so that a
+    person can let them in again. Returns their names."""
+    from . import merge
+    left = merge.not_taken(merged, here, there)
+    names = {n for n, _k in storemod.list_ways(merged.get(merge.WAYS, b"").decode(errors="replace"))} | set(merge.NEVER_OUT)
+    for name, public in left:
+        if name not in names and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,27}", name) and not os.path.exists(os.path.join(folder, REQUESTS, name + ".json")):
+            _ask(folder, name, public, name)
+    if left:
+        util.warn("left out, since the controller that added it did not know who was removed: %s. Add again what is still needed"
+                  % ", ".join(sorted({merge.way_words(n) for n, _k in left})), "controllers-changed")
+    return [n for n, _k in left]
+
+
 def _there_tree(fleet_dir, got, key):
     """The other side's copy as {path: bytes}, opened in memory: as `_tree` says this one."""
     from . import merge
@@ -1164,7 +1188,11 @@ def other_copy(fleet_dir, fleet=None, host=None, tgt=None, key=None):
         return {n: base64.b64decode(b) for n, b in out["files"].items() if n in ON_NODE}, back
     if folder:
         manifest, got, there = _in_folder(folder)
-        return got, bool(then) and there != then and then not in _before(manifest)
+        back = bool(then) and there != then
+        if back and then in _before(manifest):
+            keys = _signing_keys(fleet_dir, storemod.Store(fleet_dir), key)[0]
+            back = not _signed_by_all(keys, manifest)
+        return got, back
     raise KiwiError("this network is not shared with a control node or a synced folder")
 
 
@@ -1178,15 +1206,18 @@ def _older_list(st, got):
     return any(not back and r[0] in keys and not knows.get(r) for r, back in storemod.list_removed(util.read_text(st.recipients)).items())
 
 
-def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP, back=False):
+def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP, back=False, folder=None):
     """Both copies changed since they last agreed: this copy becomes the two together. `got`
     is the other side's files as they travel. Returns the paths taken from there; raises when
     a file changed on both sides. With no last sync to go by, or with a copy from before it (`back`), what
     only one side has may be new or removed on the other: it stays, and is named. So also after a sync that was
-    cut off here (UNFINISHED): this copy may hold what came then, and the record does not say so."""
+    cut off here (UNFINISHED): this copy may hold what came then, and the record does not say so.
+    `folder`: the synced folder it is. Who can open the store by the list of a side that did not know who was removed is left out
+    (merge.merge_ways), named, and asks to join there."""
     from . import merge
     cut = os.path.isfile(os.path.join(fleet_dir, way + UNFINISHED))
-    base = None if cut else merge.load_base(fleet_dir, key, _base(way))
+    kept = merge.load_base(fleet_dir, key, _base(way))
+    base = None if cut else kept
     try:
         there = _there_tree(fleet_dir, got, key)
     except storemod.AgeTooOld:
@@ -1203,11 +1234,14 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
     here = _tree(fleet_dir, fleet_name, key)
     if there == here:       # the same content, only encrypted anew there: nothing to merge
         return []
-    if back and base is not None:
+    last = (base or {}).get(merge.WAYS, b"") if folder else None
+    late, alone = merge.late(here, there), back or base is None        # (alone: nothing says what was removed)
+    if folder and late[1] and keep == "there":
+        base = merge.base_of_late(kept or {}, here, there)
+    elif back and base is not None:
         base = merge.from_before(base, there)
-    alone = back or base is None        # (nothing says what was removed)
-    merged, theirs, both = merge.merge(base or {}, here, there, keep=keep)
-    signs = storemod.folder_keys(merged.get(merge.FOLDER_KEYS), merged.get(merge.WAYS, b"").decode(errors="replace"))
+    merged, theirs, both = merge.merge(base or {}, here, there, keep=keep, last=last)
+    signs = storemod.folder_keys(merged.get(merge.FOLDER_KEYS), merged.get(merge.WAYS, b"").decode(errors="replace"), apart=all(late))
     if signs:                   # (somebody left the list on one of the two)
         merged[merge.FOLDER_KEYS] = signs
     if both:
@@ -1215,6 +1249,7 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
                               "kiwi-server control push --keep here keeps this controller's, --keep there %s; everything "
                               "else is merged either way" % ("another value on each side" if alone else
                                                              "changed on both sides since the last sync", ", ".join(both), other))
+    said = _say_left(folder, merged, here, there) if folder and any(late) else []
     _unfinished(fleet_dir, way)
     with st.alone():
         # the merged list of keys first, then the store, encrypted for it: also when only the list changed, and in a store
@@ -1239,11 +1274,16 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
     if alone:
         sides = ["Only %s: %s. " % (where, ", ".join(what)) for where, what in (
             ("here", merge.one_sided(merged, there)), ("there", merge.one_sided(merged, here))) if what]
-        out = merge.left_out(merged, there)
+        out = [n for n in merge.left_out(merged, there) if n not in said]
         if out:
             sides.append("Removed there again: %s. " % ", ".join(out))
+        ours = [p for p in there if folder and late[1] and p.startswith("secrets/") and p not in merge.ITS_OWN and here.get(p, there[p]) != there[p]
+                and merged.get(p) == here[p]]
+        if ours:
+            sides.append("Another content there, and this controller's stays: %d file%s in the secret store. " % (len(ours), "s" * (len(ours) != 1)))
         if sides or left:
-            why = ("%s is from before this controller's last sync (restored from a backup, say)" % other if back
+            why = ("%s was saved by a controller that did not know who was removed here" % other if back and late[1]
+                   else "%s is from before this controller's last sync (restored from a backup, say)" % other if back
                    else "the last sync with %s was cut off" % other if cut
                    else "this controller has no record of a last sync with %s" % other)
             util.warn("%s, so what only one side had is in both now. %s%sRemove again what was removed before" % (why, "".join(sides), left),
@@ -1256,6 +1296,8 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
         util.warn("the network data is one again. %s" % ". ".join(says), "one-sided-kept")
     if not left:
         _brought(fleet_dir, way, merged, here)
+    if folder:
+        _say_new(fleet_dir, merged.get(merge.WAYS), here.get(merge.WAYS))
     return theirs
 
 
@@ -2001,11 +2043,11 @@ def _pull_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
 # takes what a signature it can check stands for (_from_folder; docs/design/signed-folder.md). A computer asks to join by
 # leaving its public key in requests/; a computer that can open the store accepts or denies it.
 FOLDER = "control/folder"           # the synced folder this copy keeps in step with
-FOLDER_KNOWN = "control/folder-revisions"       # the revisions of it that this controller took, saved, or read in a signed manifest
+FOLDER_KNOWN = "control/folder-revisions"       # the revisions of it that this controller took, saved, or found there signed
 FOLDER_SAVING = "control/folder-saving"         # there while this controller saves into it (the manifest goes first and comes last): what its
 #                                                 manifest will say it had before
 SAVING_MOST = 3600                  # seconds: files without a manifest that are older are those of a save that was cut off
-FOLDER_STAMP = "control/synced-folder"
+FOLDER_STAMP = "control/synced-folder"          # the last sync (_set_stamp), and the revisions the folder had before it
 MANIFEST = "kiwi-fleet.json"
 REQUESTS = "requests"
 
@@ -2065,13 +2107,19 @@ def _note_folder(fleet_dir, revisions):
         util.write_text(os.path.join(fleet_dir, FOLDER_KNOWN), "".join(x + "\n" for x in revisions), 0o600)
 
 
+def _folder_before(fleet_dir):
+    """The revisions the folder had before the one of this controller's last sync."""
+    p = os.path.join(fleet_dir, FOLDER_STAMP)
+    return util.read_text(p).split()[2:] if os.path.isfile(p) else []
+
+
 def _signature(key, manifest):
     body = json.dumps({k: v for k, v in manifest.items() if k not in ("signed", "copy")}, sort_keys=True).encode()
     return hmac.new(str(key).encode(), b"kiwi-server synced folder 1\0" + body, hashlib.sha256).hexdigest()
 
 
 def _signs(key, manifest, signature):
-    return bool(key) and hmac.compare_digest(_signature(key, manifest), str(signature or ""))
+    return bool(key) and hmac.compare_digest(_signature(key, manifest).encode(), str(signature or "").encode(errors="replace"))
 
 
 def _keys_in(tree):
@@ -2105,14 +2153,20 @@ def _signing_keys(fleet_dir, st, key, first=False):
 
 
 def _before(manifest):
-    """The revisions the folder had before this one, as its manifest says."""
-    return [str(x) for x in manifest["before"]] if isinstance(manifest.get("before"), list) else []
+    """The revisions the folder had before this one, as its manifest says: to be believed when every key here signed it."""
+    before = manifest["before"] if isinstance(manifest.get("before"), list) else []
+    return [x for x in before if isinstance(x, str) and re.fullmatch(r"[0-9a-f]{64}", x)]
 
 
 def _signed_with(keys, manifest):
     """The IDs of `keys` that signed it."""
     signed = manifest["signed"] if isinstance(manifest.get("signed"), dict) else {}
     return [n for n in keys if _signs(keys[n], manifest, signed.get(n))]
+
+
+def _signed_by_all(keys, manifest):
+    """Whether every one of `keys` signed it: who saved it knows of every removal that is known here."""
+    return bool(keys) and len(_signed_with(keys, manifest)) == len(keys)
 
 
 def _not_signed(folder):
@@ -2123,8 +2177,13 @@ def _not_signed(folder):
 
 def _folder_now(fleet_dir, folder, force=False):
     """_in_folder, and "" only for a folder this controller may begin: one with files and no manifest is being saved by another
-    controller, or still syncing (SAVING_MOST), unless this one's own save was cut off."""
-    manifest, got, there = _in_folder(folder)
+    controller, or still syncing (SAVING_MOST), unless this one's own save was cut off. `force`: one that is not complete is empty."""
+    try:
+        manifest, got, there = _in_folder(folder)
+    except KiwiError:
+        if not force:
+            raise
+        manifest, got, there = {}, {}, ""
     mark = os.path.join(fleet_dir, FOLDER_SAVING)
     if there:
         with contextlib.suppress(FileNotFoundError):
@@ -2139,29 +2198,35 @@ def _folder_now(fleet_dir, folder, force=False):
     return manifest, got, there
 
 
-def _from_folder(fleet_dir, st, folder, key=None, keep=None):
-    """({name: bytes}, revision, the revisions before it) of the folder, once this controller knows that a controller of the network
-    saved them: it knows this revision, or the newest of its signing keys signed the manifest. One signed with an older key only was
-    saved by a controller that does not know yet who was removed: a person says which side counts (`keep`; with "here" no
-    file comes back)."""
-    manifest, got, there = _folder_now(fleet_dir, folder)
-    knows, before = _folder_known(fleet_dir), _before(manifest)
-    if not there or there in knows + [_stamp(fleet_dir, FOLDER_STAMP)[1]]:
-        return got, there, [x for x in before if x in knows]
+def _from_folder(fleet_dir, st, folder, key=None, keep=None, force=False):
+    """({name: bytes}, revision, the revisions before it, whether it may be taken as it is) of the folder, once this controller knows that a
+    controller of the network saved them: it knows this revision, or a key of here signed the manifest. One that not every key here signed
+    was saved by a controller that does not know yet who was removed: a person says which side counts (`keep`; with "here" no file comes back),
+    it is merged and not taken as it is, and the revisions before it are not believed. `force`: this controller's data goes there,
+    whatever it holds."""
+    manifest, got, there = _folder_now(fleet_dir, folder, force)
+    if not there:
+        return got, there, _before(manifest), True          # (what this controller's own save noted that was cut off)
+    if there == _stamp(fleet_dir, FOLDER_STAMP)[1]:
+        return got, there, _folder_before(fleet_dir), True
     keys, copy = _signing_keys(fleet_dir, st, key)
-    right = _signed_with(keys, manifest)
-    if not right and not _signs(copy, manifest, manifest.get("copy")):
-        raise _not_signed(folder)
-    if not right or max(right) != max(keys):
-        if not keep:
+    knows = _folder_known(fleet_dir)
+    if _signed_by_all(keys, manifest):
+        if there not in knows:
+            _note_folder(fleet_dir, _with(knows, there))
+        return got, there, _before(manifest), True
+    if there not in knows:
+        right = _signed_with(keys, manifest)
+        if not right and not force and not _signs(copy, manifest, manifest.get("copy")):
+            raise _not_signed(folder)
+        if not keep and not force:
             raise util.NamedError("changed-both-sides", "changed on both sides since the last sync: who can open the secret store. The "
                                   "folder was saved by a controller that does not know it yet, or by one that was removed. Which counts for "
                                   "that? kiwi-server control push --keep here puts this controller's network data there, --keep there takes "
-                                  "the folder's into it")
-        if keep == "here":
-            return {}, there, [x for x in before if x in knows]
-    _note_folder(fleet_dir, _with(knows, *before, there))
-    return got, there, before
+                                  "the folder's into it, without who joined only there")
+        if keep == "here" or not right and force:
+            return {}, there, [], False
+    return got, there, [], False
 
 
 def _plain_store(fleet_dir):
@@ -2181,21 +2246,14 @@ def _push_dir(fleet_dir, fleet_name, folder, force=False, keep=None, key=None):
     st = _plain_store(fleet_dir)
     folder = os.path.abspath(os.path.expanduser(folder))
     _here, then = _stamp(fleet_dir, FOLDER_STAMP)
-    if force:
-        manifest, got, there = _folder_now(fleet_dir, folder, force)
-        knows = _folder_known(fleet_dir) + [then]
-        before = [x for x in _before(manifest) if x in knows]
-        if there not in knows and not _signed_with(_signing_keys(fleet_dir, st, key)[0], manifest):
-            got = {}            # (nobody of the network saved it: it does not become one of the folder's revisions)
-    else:
-        got, there, before = _from_folder(fleet_dir, st, folder, key, keep)
+    got, there, before, _sure = _from_folder(fleet_dir, st, folder, key, keep, force)
     if got and there != then and not force:       # another computer saved there: the two become one here
         key = key or storemod.keyring_key(st.store_id())
         if not key:
             raise KiwiError("the folder's network data changed since this controller last synced, and the controller key "
                             "is not in the keyring: %s" % util.do("Join as controller…", "kiwi-server control pull first, or push --force"))
         _reconcile(fleet_dir, fleet_name, st, got, key, "the folder's network data", keep, FOLDER_STAMP,
-                   back=bool(then) and then not in before)
+                   back=bool(then) and then not in before, folder=folder)
     keys, copy = _signing_keys(fleet_dir, st, key, first=True)
     here = here_digest(fleet_dir, fleet_name)       # (as in push)
     blobs = _blobs(fleet_dir, fleet_name, st)
@@ -2203,7 +2261,7 @@ def _push_dir(fleet_dir, fleet_name, folder, force=False, keep=None, key=None):
     manifest = os.path.join(folder, MANIFEST)
     os.makedirs(os.path.join(fleet_dir, "control"), mode=0o700, exist_ok=True)
     # (what a person did not want is not one of those before: the controller that saved it keeps what only it has)
-    was = _with(before, there if got else "", then)
+    was = _with(_folder_before(fleet_dir), *before, there if got else "", then)
     util.write_text(os.path.join(fleet_dir, FOLDER_SAVING), "\n".join(was), 0o600)
     if os.path.exists(manifest):
         os.remove(manifest)                 # from here to the new manifest the folder is "not complete"
@@ -2217,8 +2275,8 @@ def _push_dir(fleet_dir, fleet_name, folder, force=False, keep=None, key=None):
     says = {"revision": revision, "before": was, "files": {n: hashlib.sha256(b).hexdigest() for n, b in blobs.items()}}
     signed = {"signed": {n: _signature(k, says) for n, k in keys.items()}, "copy": _signature(copy, says)}
     util.write_text(manifest, json.dumps(dict(says, **signed), indent=1) + "\n", 0o644)
-    _note_folder(fleet_dir, _with(_folder_known(fleet_dir), *was, revision))
-    _set_stamp(fleet_dir, here, revision, FOLDER_STAMP)
+    _note_folder(fleet_dir, _with(_folder_known(fleet_dir), there if got and not force else "", then, revision))
+    _set_stamp(fleet_dir, here, revision, FOLDER_STAMP, was)
     os.remove(os.path.join(fleet_dir, FOLDER_SAVING))
     _remember_folder(fleet_dir, folder)
     _save_base(fleet_dir, fleet_name, st, key, FOLDER_STAMP)
@@ -2239,13 +2297,14 @@ def _pull_dir(fleet_dir, fleet_name, folder, force=False, key=None, keep=None):
     folder = os.path.abspath(os.path.expanduser(folder))
     st = storemod.Store(fleet_dir)
     here, then = _stamp(fleet_dir, FOLDER_STAMP)
-    changed_here = False
+    changed_here, sure = False, True
+    keep = "there" if force else keep
     if st.exists() and os.path.isfile(_local(fleet_dir, fleet_name, "fleet.yaml")):
         st.sync()
         changed_here = here_digest(fleet_dir, fleet_name) != here and not force     # (no last sync: nothing says it is not)
     had = st.exists()
     if had:
-        got, there, before = _from_folder(fleet_dir, st, folder, key, "there" if force else keep)
+        got, there, before, sure = _from_folder(fleet_dir, st, folder, key, keep)
     else:
         manifest, got, there = _folder_now(fleet_dir, folder)
         before = _before(manifest)
@@ -2257,7 +2316,7 @@ def _pull_dir(fleet_dir, fleet_name, folder, force=False, key=None, keep=None):
         _end_cut(fleet_dir, fleet_name, st, key, FOLDER_STAMP)
         _remember_folder(fleet_dir, folder)
         return 0
-    if changed_here or not got or not force and (then and then not in before or _older_list(st, got)
+    if changed_here or not sure or not force and (then and then not in before or _older_list(st, got)
                                                  or _written(fleet_dir, fleet_name, st, FOLDER_STAMP)):
         return push_dir(fleet_dir, fleet_name, folder, keep=keep, key=key)      # both changed: it makes one copy of the two and saves it there
     if not had:                     # a new computer: the list of keys first, to find its own
@@ -2266,6 +2325,7 @@ def _pull_dir(fleet_dir, fleet_name, folder, force=False, key=None, keep=None):
     if not key:
         raise KiwiError("this computer has no controller key for the network in its keyring: %s" % util.do(
             "Join as controller…, with the synced folder", "--identity FILE, or join first (kiwi-server control join <network> --dir %s)" % folder))
+    listed = util.read_bytes(st.recipients) if os.path.isfile(st.recipients) else b""
     try:
         if not had:
             from . import merge
@@ -2276,18 +2336,18 @@ def _pull_dir(fleet_dir, fleet_name, folder, force=False, key=None, keep=None):
     except KiwiError:
         raise util.NamedError("join-not-accepted", "this computer's controller key does not open the network data in %s: it is not "
                               "accepted yet (on a controller: %s), or it was removed" % (folder, util.do("Controllers, Accept", "kiwi-server control accept")))
-    _note_folder(fleet_dir, _with(_folder_known(fleet_dir), *before, there))
-    _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), there, FOLDER_STAMP)
+    _say_new(fleet_dir, got["secrets.recipients"], listed)
+    _note_folder(fleet_dir, _with(_folder_known(fleet_dir), there))
+    _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), there, FOLDER_STAMP, before)
     _remember_folder(fleet_dir, folder)
     _save_base(fleet_dir, fleet_name, st, key, FOLDER_STAMP)
     return n
 
 
 def _first(fleet_dir, folder, manifest, tree, key, force):
-    """The first time a computer takes the folder's network data, whose store (`tree`) its `key` opened: all of it was saved by one who
-    has that store too. A computer that did not ask to join here proves it with the recovery key, as for a network backup."""
-    keys, _copy = _keys_in(tree)
-    if not keys or max(keys) not in _signed_with(keys, manifest):
+    """The first time a computer takes the folder's network data, whose store (`tree`) its `key` opened: every key in that store signed it.
+    A computer that did not ask to join here proves it with the recovery key, as for a network backup."""
+    if not _signed_by_all(_keys_in(tree)[0], manifest):
         raise _not_signed(folder)
     if not (force or folder_of(fleet_dir) == folder or _signs(storemod.copy_key_from(key), manifest, manifest.get("copy"))):
         raise util.NamedError("folder-not-signed", "this computer cannot check who saved the network data in %s, and nothing was taken: %s" % (
@@ -2324,11 +2384,16 @@ def request_join(fleet_dir, folder, name, key_file=None):
     elif not storemod.keyring_put(st.store_id(), secret):
         raise KiwiError("no keyring took the controller key (secret-tool): name a file for it with --identity FILE, "
                         "on a disk that is encrypted")
-    os.makedirs(os.path.join(folder, REQUESTS), exist_ok=True)
-    util.write_text(os.path.join(folder, REQUESTS, name + ".json"), json.dumps(
-        {"name": name, "key": public, "host": socket.gethostname(), "time": int(time.time())}) + "\n", 0o644)
+    _ask(folder, name, public, socket.gethostname())
     _remember_folder(fleet_dir, folder)
     return public
+
+
+def _ask(folder, name, public, host):
+    """The request to join of the computer `host` as controller `name` (requests)."""
+    os.makedirs(os.path.join(folder, REQUESTS), exist_ok=True)
+    util.write_text(os.path.join(folder, REQUESTS, name + ".json"), json.dumps(
+        {"name": name, "key": public, "host": host, "time": int(time.time())}) + "\n", 0o644)
 
 
 def requests(folder):

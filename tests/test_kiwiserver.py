@@ -23371,6 +23371,12 @@ class TestMerge(unittest.TestCase):
         there = y(hosts={"a": {"x": 1}, "old": {}}, zone="A")                   # an old value, or one changed there since
         self.assertEqual(merge.merge(merge.from_before(last, there), here, there)[2], ["fleet.yaml"])
         self.assertEqual(merge.from_before({"secrets/x": b"1", "secrets/y": b"1"}, {"secrets/x": b"1", "secrets/y": b"2"}), {"secrets/x": b"1"})
+        # what changed there counts where nothing changed here, and what only one side has stays
+        base, h, t = ({"secrets/%s" % n: v for n, v in x.items()} for x in ({"x": b"1", "y": b"1", "z": b"1"}, {"x": b"1", "y": b"2", "z": b"1"}, {"x": b"3", "y": b"1"}))
+        self.assertEqual(merge.merge(merge.from_before(base, t, changed=True), h, t)[::2], ({"secrets/x": b"3", "secrets/y": b"2", "secrets/z": b"1"}, []))
+        texts = [b"a: {b: 1, c: 1}\nd: 1\n", b"a: {b: 1, c: 2}\nd: 1\n", b"a: {b: 3, c: 1}\n"]
+        base, h, t = ({"fleet.yaml": x} for x in texts)
+        self.assertEqual(yaml.safe_load(merge.merge(merge.from_before(base, t, changed=True), h, t)[0]["fleet.yaml"]), {"a": {"b": 3, "c": 2}, "d": 1})
 
     def test_a_missing_fleet_file_is_no_removal(self):
         both = {"fleet.yaml": "hosts: {}\n", "secrets/seed": "s"}

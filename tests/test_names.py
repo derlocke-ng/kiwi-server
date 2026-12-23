@@ -274,7 +274,7 @@ class TestNames(unittest.TestCase):
         with mock.patch("kiwiserver.merge.load_base", lambda d, k, name="": {}), \
                 mock.patch.object(controlsync, "_there_tree", lambda d, got, k: {"fleet.yaml": b"b"}), \
                 mock.patch.object(controlsync, "_tree", lambda d, n, k: {"fleet.yaml": b"a"}), \
-                mock.patch("kiwiserver.merge.merge", lambda base, here, there, keep=None: ({}, [], ["fleet.yaml"])):
+                mock.patch("kiwiserver.merge.merge", lambda *a, **kw: ({}, [], ["fleet.yaml"])):
             self.assertEqual(self.raised(controlsync._reconcile, self.tmp, "fleet.yaml", None, {}, "k", "the control node"),
                              "changed-both-sides")
 
@@ -288,6 +288,18 @@ class TestNames(unittest.TestCase):
             controlsync._reconcile(self.tmp, "fleet.yaml", mock.MagicMock(), {}, "k", "the control node's network data")
         self.assertEqual(util.said(err.getvalue()).names, ("one-sided-kept",))
         self.assertIn("Only here: 1 file in the secret store. Remove again", err.getvalue())
+
+    def test_controllers_changed(self):
+        """What came from the synced folder lets somebody new open the secret store, or left somebody out: the app says so."""
+        def said(what, *args):
+            err = io.StringIO()
+            with mock.patch.dict(os.environ, {util.NAMES_ASKED: "1"}), contextlib.redirect_stderr(err):
+                what(*args)
+            return util.said(err.getvalue()).names
+        one, two = ({merge.WAYS: ("# desktop (x)\nage1aaa\n" + more).encode()} for more in ("", "# laptop (x)\nage1bbb\n"))
+        self.assertEqual(said(controlsync._say_new, self.tmp, two[merge.WAYS], one[merge.WAYS]), ("controllers-changed",))
+        self.assertEqual(said(controlsync._say_left, self.tmp, one, one, two), ("controllers-changed",))
+        self.assertEqual([r["name"] for r in controlsync.requests(self.tmp)], [])          # (age1bbb is no key)
 
     def test_restored_controllers(self):
         """A network backup opened on a computer: whose keys open its store again is said, by name."""

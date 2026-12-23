@@ -498,27 +498,40 @@ def list_removals(before, ways, removed=None):
 
 
 # ---- the keys that sign a synced folder (docs/design/signed-folder.md) -------------------------
-FOLDER_KEYS = "folder-keys.json"        # in secrets/: {ID: {"key", "out": the removals in the list of keys it was made for}}; the greatest ID counts
+FOLDER_KEYS = "folder-keys.json"        # in secrets/: {ID: {"key", "out": the removals in the list of keys it was made for}}; all of them sign
 
 
 def folder_keys_in(data):
-    """{ID: {"key", "out"}} of such a file, {} when it is none."""
+    """{ID: {"key", "out"}} of such a file, {} when it is none. A key's ID is worked out from the key: two keys never have the same."""
     try:
-        got = json.loads(data or b"{}")
-        return {str(k): dict(v) for k, v in got.items() if re.fullmatch(r"\d{6}-[0-9a-f]{6}", k) and re.fullmatch(r"[0-9a-f]{64}", str(v["key"]))}
-    except (ValueError, KeyError, TypeError, AttributeError):
+        got = json.loads(data or b"{}").values()
+    except (ValueError, AttributeError):
         return {}
+    return {key_sum(v["key"]): {"key": str(v["key"]), "out": str(v.get("out") or "")} for v in got
+            if isinstance(v, dict) and re.fullmatch(r"[0-9a-f]{64}", str(v.get("key")))}
 
 
-def folder_keys(data, text, first=False):
-    """The content of FOLDER_KEYS that goes with the list of keys `text`: `data`, with one key more when somebody left the list
-    since the newest was made. None: as it is. Without any there is none, unless it is the `first`."""
+def _folder_keys_text(keys):
+    return (json.dumps(keys, indent=1, sort_keys=True) + "\n").encode()
+
+
+def folder_keys(data, text, first=False, apart=False):
+    """The content of FOLDER_KEYS that goes with the list of keys `text`: `data`, with one key more unless one of them was made for
+    the removals in that list. None: as it is. Without any there is none, unless it is the `first`. `apart`: `data` is of two copies
+    that each had a key of their own; the one more is a key that nobody had who had only one of the two."""
     keys = folder_keys_in(data)
     out = hashlib.sha256("".join("%s %s\n" % r for r in sorted(list_removed(text))).encode()).hexdigest()
-    if keys[max(keys)].get("out") == out if keys else not first:
+    if not keys and not first or not apart and any(k["out"] == out for k in keys.values()):
         return None
-    keys["%06d-%s" % (int(max(keys)[:6]) + 1 if keys else 1, os.urandom(3).hex())] = {"key": os.urandom(32).hex(), "out": out}
-    return (json.dumps(keys, indent=1, sort_keys=True) + "\n").encode()
+    key = os.urandom(32).hex()
+    return _folder_keys_text({**keys, key_sum(key): {"key": key, "out": out}})
+
+
+def folder_keys_of_both(here, there):
+    """FOLDER_KEYS of two copies in one: every key of both."""
+    h, t = folder_keys_in(here), folder_keys_in(there)
+    both = {**t, **h}
+    return here if both == h else there if both == t else _folder_keys_text(both)
 
 
 class Store:

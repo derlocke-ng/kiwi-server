@@ -12518,8 +12518,8 @@ def build_parser():
     s.add_argument("--withdraw", metavar="ID", help="invites: void this controller invite (its id, as the list shows it)")
     s.add_argument("--emergency", choices=["on", "off"], help="admins: the network password for emergencies only (on), or the daily login (off)")
     s.add_argument("--roles", choices=["on", "off"], help="admins: a controller has its person's role (on), or every one is an admin (off)")
-    s.add_argument("--remove", metavar="NAME", help="former: end this name; controllers: remove this one (never the one asking, the "
-                                                    "control node's own key or the recovery key); publish: remove these first (NAME,NAME)")
+    s.add_argument("--remove", metavar="NAME", help="former: end this name; controllers: remove this one (not the one asking); "
+                                                    "publish: remove these first (NAME,NAME)")
     s.add_argument("--yes", action="store_true", help="offboard, publish: do it (without: only listed)")
     s.add_argument("--dry-run", action="store_true", help="offboard: only listed, also with --yes")
     s.add_argument("--only", metavar="KEYS", help="offboard: rotate only these, as listed (ssh,seed,luks …); empty: none")

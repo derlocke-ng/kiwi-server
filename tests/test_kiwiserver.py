@@ -19055,12 +19055,16 @@ class TestWeb(WebBase):
         hosts.append({"name": "fig", "hostname": "fig.home", "role": "node", "phase": "applied", "modules": [], "sites": [],
                       "vpn_ip": "10.8.0.5", "places": [{"master": "gate", "address": "10.8.0.5"}, {"master": "gate-b", "address": "10.8.0.5"}]})
 
-        def look(masters, down=()):
+        def look(masters, down=(), lost=()):
             util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"hosts": hosts, "masters": masters}))
             util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time(), "hosts": [
                 {"host": h["name"], "ok": h["name"] not in down, "state": "down" if h["name"] in down else "ok", "problems": [],
-                 "notes": [], "facts": {"uptime": 600}} for h in hosts]}))
+                 "notes": [], "facts": dict({"uptime": 600}, **({"masters_away": lost} if h["name"] == "fig" and lost else {}))} for h in hosts]}))
             self.c._gen = getattr(self.c, "_gen", 0) + 1
+        look(two, lost=[{"address": "10.8.0.2", "at": 5, "name": "gate-b", "other": "gate"}])       # one machine does not reach it
+        for shared in ("", "shared"):
+            with mock.patch.dict(os.environ, {"KIWI_UI": shared} if shared else {}):
+                self.assertRegex(re.sub(r"<[^>]+>", "", self.ask("/")[1]), r"10\.8\.0\.2 · unreachable from fig\s*reachable")
         look(two, down=["gate-b"])
         home = self.ask("/")[1]
         self.assertIn("<h2>Masters", home)

@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -19,7 +20,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import yaml  # noqa: E402
 
 from test_kiwiserver import KEY, Base, StoreBase, _have_web, have, serve_app, write  # noqa: E402
-from kiwiserver import backup, cli, config, masters, setup as setupmod, util  # noqa: E402
+from kiwiserver import backup, cli, config, facts, masters, setup as setupmod, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 
@@ -93,6 +94,55 @@ class TestMasters(Base):
 
     def resolved(self, f, name):
         return cli._master_of(f, self.roles, self.ms, name)
+
+    # ---- a machine that reaches one of them only (backlog 358) ----------------------------------------------------------
+    def test_a_machine_that_reaches_one_master_only_says_which(self):
+        """Its mesh app writes which master does not answer there (kiwi-modules' mesh.sh), its look reads that, and its row
+        names the master: only one that answers elsewhere, and only once it has lasted longer than a master's restart."""
+        state = os.path.join(self.tmp, "site")
+        part = facts.SCRIPT[facts.SCRIPT.index("sed -n 's/^away "):].split("# its runbook went back")[0]
+
+        def look(text):
+            write(state, text)
+            r = subprocess.run(["bash", "-c", "kv() { printf '%s=%s\\n' \"$1\" \"$2\"; }\n" + part], capture_output=True, text=True,
+                               env=dict(os.environ, KIWI_MESH_STATE=state))
+            self.assertEqual((r.returncode, r.stderr), (0, ""))
+            return r.stdout
+        now = int(time.time())
+        said = look("away 10.10.0.2 %d\nport 51830\nfig direct\n" % (now - 3600))
+        self.assertRegex(said, r"^master_away=10\.10\.0\.2 36\d\d\n$")
+        for text in ("port 51830\nfig direct\n", "away 10.10.0.2 soon\n", "away $(id) 5\n"):
+            self.assertEqual(look(text), "", text)
+        self.assertNotIn("masters_away", facts.parse("master_away=nonsense 5\nmaster_away=10.10.0.2 -5\n"))
+
+        f = self.network()
+        masters.in_use(f, "crumble-b")
+        lines = "applied=2026-12-18T10:00:00\nos=Debian\nclock=yes\n"
+        asked = []
+
+        def status(line, up=True):
+            def answering(h):
+                asked.append(h.name)
+                return "core@" + h.name if h.name == "papaya" or up else None
+            with mock.patch.object(cli.remote, "answering", answering), \
+                    mock.patch.object(cli.remote, "run", lambda *a, **k: (facts.MARK + "\n" + lines + line).encode()):
+                rc, out, err = self.run_cli("status", f.path, "papaya", "--porcelain")
+            self.assertEqual(rc, 0, err)
+            return json.loads(out)["hosts"][0]
+        got = status("master_away=10.10.0.2 86400\n")
+        self.assertEqual([(p["key"], p["title"], p["line"], p["level"]) for p in got["problems"]],
+                         [("master-away", "crumble-b unreachable", "The VPN goes through crumble", "warn")])
+        self.assertRegex(got["problems"][0]["text"], r"^no answer from the master crumble-b since \d\d \w+ \d\d:\d\d: its VPN goes through crumble$")
+        self.assertEqual((got["state"], [x["name"] for x in got["facts"]["masters_away"]]), ("warn", ["crumble-b"]))
+        got = status("master_away=10.10.0.1 86400\n")               # the other way round
+        self.assertEqual(got["problems"][0]["title"], "crumble unreachable")
+        del asked[:]
+        for line, up in (("master_away=10.10.0.2 86400\n", False),     # down for everyone: said in its own row
+                         ("master_away=10.10.0.2 60\n", True),         # it restarts
+                         ("master_away=10.10.0.9 86400\n", True), ("", True)):
+            got = status(line, up)
+            self.assertEqual((got["problems"], got["state"], got["facts"].get("masters_away")), ([], "ok", None), line)
+        self.assertEqual(asked.count("crumble-b"), 1)               # asked only when a machine says so
 
     # ---- the change -------------------------------------------------------------------------------------------------
     def test_a_standby_master_becomes_the_second_master_in_use(self):

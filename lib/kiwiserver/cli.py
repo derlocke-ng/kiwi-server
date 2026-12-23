@@ -7624,6 +7624,23 @@ def status_from_control(fleet, args):
 STATUS_TIMEOUT = 90
 
 
+def name_masters_away(fleet, measured, now, answers):
+    """Of the masters in use a machine gets no answer from (facts' masters_away: addresses), in place: the ones that answer elsewhere
+    (`answers`: a master's name -> whether it does) and have not answered it for facts.MASTER_AWAY, with their name and
+    the other master's. One that is down is said once, in its own row, not in every machine's."""
+    if not measured.get("masters_away"):
+        return
+    names = {master_address(fleet, m): m.name for m in fleet.masters()}
+    named = []
+    for x in measured.pop("masters_away"):
+        name = names.get(x["address"])
+        other = next((n for a, n in names.items() if a != x["address"]), "")
+        if name and other and now - x["at"] >= facts.MASTER_AWAY and answers(name):
+            named.append(dict(x, name=name, other=other))
+    if named:
+        measured["masters_away"] = named
+
+
 def cmd_status(args):
     """What a running machine says: when its role was applied, what its stack
     is doing, and what is wrong with it. Every host at once, so one that is
@@ -7638,6 +7655,12 @@ def cmd_status(args):
         raise KiwiError("--ssh goes with exactly one machine")
     from . import lifecycle as lifecyclemod
     applied, media = fleet_state(fleet).get("applied") or {}, media_dir_for(args, fleet)
+    answered = {}
+
+    def answers(name):          # a master, asked from here, once a run: only when a machine says that it does not reach it
+        if name not in answered:
+            answered[name] = bool(remote.answering(fleet.hosts[name]))
+        return answered[name]
 
     def ask(h):
         got = agentmod.fresh_report_at(getattr(args, "reports", None), h.name) if not args.ssh else None
@@ -7694,6 +7717,7 @@ def cmd_status(args):
                 facts.place_from_raw(measured, clientagent.salt(fleet))
             except (KiwiError, OSError):
                 measured.pop("gwmac", None)
+        name_masters_away(fleet, measured, came or time.time(), answers)
         state, problems, notes = facts.assess(measured, quiet=h.cfg.get("quiet") or [])
         if measured.get("image"):       # it runs from RAM: whether Update brings it a newer image, or one did not work there
             if renewmod.told(measured["image"], renewmod.failed(fleet_state(fleet), h.name), problems, notes, h.cfg.get("quiet") or [],

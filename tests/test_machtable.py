@@ -366,6 +366,10 @@ class TestTwoMasters(unittest.TestCase):
         self.assertEqual(mt.masters_now(two, [])[0][0]["words"], "pending")                  # not looked at yet
         waits = mt.masters_now(two, [m("gate", "down", locked=True), m("gate-b")])
         self.assertEqual((waits[0][0]["words"], waits[0][0]["level"], waits[1]), ("waiting for unlock", "warn", ""))
+        # machines that get no answer from one that answers elsewhere: named beside it; not while it is down for everyone
+        lost = [m(n, "warn", facts={"masters_away": [{"name": "gate-b", "other": "gate"}]}) for n in ("fig", "mango")]
+        self.assertEqual([x["away_from"] for x in mt.masters_now(two, [m("gate"), m("gate-b")] + lost)[0]], ["", "unreachable from fig, mango"])
+        self.assertEqual([x["away_from"] for x in mt.masters_now(two, [m("gate"), m("gate-b", "down")] + lost)[0]], ["", ""])
         self.assertEqual(mt.mesh_of(two), {"gate": "", "gate-b": "10.9.0.0/16"})     # only a second master has a range of its own
 
     def test_a_devices_address_on_each_and_who_carries_its_internet(self):

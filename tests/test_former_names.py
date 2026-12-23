@@ -10,6 +10,7 @@ from unittest import mock
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import desktop_keys  # noqa: E402
 import test_auto_connect  # noqa: E402
 from test_control_name import Net  # noqa: E402
 from test_kiwiserver import ROOT, have, write  # noqa: E402
@@ -235,6 +236,20 @@ class TestAgent(test_auto_connect.Harness):
         self.assertFalse(self.there("state/control.next"))
         self.assertIn("the control page is at https://%s now (it was at https://%s)" % (NEW, OLD), self.read("logged"))
         self.assertEqual(self.minute(**{NEW: 200}), [NEW])
+
+    def test_another_key_for_the_answers_and_another_address_in_one_profile(self):
+        """A new seed and a new name for the page while the desktop was off: one profile brings both, signed with the pair it has."""
+        self.page(NEW)
+        other = desktop_keys.pair("another")[1]
+        self.give(self.body.replace(test_auto_connect.KEY.encode(), other.encode()))
+        self.w("answer", "profile %s\n" % test_auto_connect.hashlib.sha256(self.body).hexdigest())
+        self.minute(**{OLD: 200, NEW: 200})
+        self.minute(**{OLD: 200, NEW: 200})
+        self.assertEqual(self.read("agent/answers.pub"), other)
+        self.assertIn("URL=https://%s\n" % NEW, self.read("agent/conf"))
+        last = [x for x in self.read("curl-all").splitlines() if x.endswith("/api/client/report")][-1]
+        self.assertIn("X-Kiwi-Answers: " + clientagent.held_sum(other), last)
+        self.assertIn("https://%s/" % NEW, last)
 
     def test_the_old_one_stays_until_the_new_one_took_a_report(self):
         self.page(NEW)

@@ -37,7 +37,7 @@ If you have a machine at another site, make it a second backup server instead. T
 
 ### The file you keep yourself
 
-On the control page, open **Backups** and press **Download network backup**. Put the file on a USB stick away from your machines. Keep your
+On the control page, open **Backups** and press **Backup to file**. Put the file on a USB stick away from your machines. Keep your
 **recovery key** on paper: only that key opens the file.
 
 ## Bring something back

@@ -100,7 +100,7 @@ def made_up_recovery(with_do=False):
                                     {"id": "data", "ok": True, "title": "Backup of quince", "line": "5 hours ago, to lychee", "fix": ""}],
             "cases": [{"id": "network", "title": "Network data lost", "auto": "Machines keep running",
                        "how": [{"label": "Restore network", "command": "x", "page": None, "app": "restore-copy"},
-                               {"label": "Download network backup", "command": "x", "page": "/backups/network.tar", "app": "copy"}]},
+                               {"label": "Backup to file", "command": "x", "page": "/backups/network.tar", "app": "copy"}]},
                       {"id": "machine", "title": "Machine lost", "auto": "The other machines keep running",
                        "how": [{"label": "Rebuild quince", "command": "x", "page": "/hosts/quince#rebuild", "app": "rebuild:quince"},
                                {"label": "quince's app elsewhere", "command": "x", "page": "/hosts/quince?tab=services#move",
@@ -269,6 +269,24 @@ def made_up_limits():
     return [{k: x[k] for k in ("title", "line", "info")} for x in rows]
 
 
+def add_places():
+    """Every step of Add machine and of Add device."""
+    catalogue = [{"name": "git", "title": "Forgejo", "category": "productivity", "summary": "Git server"},
+                 {"name": "dns", "title": "Pi-hole", "category": "network", "summary": "DNS and blocklists"}]
+    presets = [("minimal", "VPN only", []), ("cloud", "Cloud", ["git"])]
+    yield ui.add_machine_place()
+    for kind in [k for k, _t, _x in ui.addflow.KINDS if k != "desktop"]:        # (a desktop: Add device's)
+        for alone, master in ((True, ""), (False, "sorbet")):
+            yield ui.add_machine_place(kind, None, alone, master)
+            for w in ui.addflow.ways(kind, alone, master):
+                at = ("netcup", "netcup") if w["key"] == "netcup" else None
+                yield ui.add_machine_place(kind, w, alone, master, ui.addflow.fields(w["form"], "", presets, made_up_choices(), "family", at), catalogue)
+    yield ui.add_device_place()
+    yield ui.add_device_place("pc")
+    for way in ("", "desktop", "managed", "vpn"):
+        yield ui.add_device_place("pc" if way else "phone", way, made_up_choices(), "family", "", ui.addone.missing(way, []), alone=not way)
+
+
 def places():
     net = made_up_net()
     yield ui.home(dict(net, info=dict(net["info"], limits=made_up_limits()))), ("app", "page")
@@ -331,6 +349,8 @@ def places():
         for tab in ("services", "backups"):
             yield ui.machine_place(made_up_tabs(net, m["name"]), m["name"], tab), ("app", "page")
     yield ui.backups(net), ("app", "page")
+    for place in add_places():
+        yield place, ("app", "page")
     # a machine's Install media and Inspect: the page's places (Kiwi Server has them as its submenus)
     yield ui.media_place("quince", {"state": "ready", "size": 900 << 20, "file": "quince.iso"}, disk="/dev/sda", target="ucore"), ("page",)
     yield ui.inspect_place("quince", "status", {"status": {"host": "quince", "target": "10.8.0.5", "ok": True, "output": "uptime: 3 days",
@@ -707,7 +727,7 @@ class PlacesTest(unittest.TestCase):
         place = ui.recovery(made_up_recovery(), now=121)
         ready, cases = [p for p in place["parts"] if p["kind"] == "group"]
         self.assertEqual(ready["title"], "Readiness")
-        self.assertTrue(ready["desc"].startswith("1 gap, each with what to do"))
+        self.assertTrue(ready["desc"].startswith("1 gap, with what to do"))
         self.assertIn("checked 2 min ago", ready["desc"])
         self.assertEqual([r["icon"][:2] for r in ready["rows"]], [["dialog-warning-symbolic", "warn"],
                                                                   ["dialog-question-symbolic", "dim"], ["emblem-ok-symbolic", "ok"]])
@@ -1496,6 +1516,8 @@ class PlacesTest(unittest.TestCase):
                     "kept-on", "render-all", "build-all", "restore", "link-fleet"}
         # (Settings' rows Kiwi Server's form draws with its own: the test message, Disks it has… beside Data disks)
         app += '"tell-test": "disks":' if "def model_row(self, r)" in whole_app and "DisksDialog(self.win, self.scope" in whole_app else ""
+        # (Add machine's and Add device's forms: their own dialogs run kiwi-server for them)
+        app += '"add-machine": "add-device":' if "class AddForm" in whole_app and "addflow.command(" in whole_app else ""
         seen = set()
         for place, sides in places():
             for do in dos(dict(place, parts=[dict(p, rows=[r for r in p.get("rows") or [] if r.get("where") in (None,) + sides])
@@ -1728,7 +1750,7 @@ class SharedPageTest(unittest.TestCase):
         self.assertIn("Add controller…</button>", body.split("Controllers</h2>")[1].split('<div class="boxed-list">')[0])     # in the heading
         status, body = case.ask("/controllers/lost")            # Rotate keys, from kiwiserver.ui as Kiwi Server's dialog
         self.assertEqual(status, 200)
-        for title in ("SSH keys", "Service secrets", "Control page password"):
+        for title in ("SSH keys", "Service secrets", "Network password"):
             self.assertIn('<h2 class="heading">%s</h2>' % title, body)
         self.assertIn('name="action" value="rotate"', body)
         self.assertIn('action="/controllers/password"', body)

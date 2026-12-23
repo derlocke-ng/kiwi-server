@@ -5,7 +5,7 @@ What protects your network, what you have to do yourself, and where the limits a
 ## What you keep safe
 
 - **The recovery key**, on paper. With a network backup it opens everything. Nobody can give you another one.
-- **The control page's password.** Make it long: at least 12 characters.
+- **The network password.** Make it long: at least 12 characters.
 - **Install media.** A machine's USB stick or ISO file holds that machine's passwords, and starting from it erases a disk. Label it, and
   delete it when the machine is installed.
 

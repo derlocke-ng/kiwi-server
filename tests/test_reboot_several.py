@@ -97,7 +97,7 @@ class Machines:
                 mock.patch("kiwiserver.unlock.wanted", lambda h: bool((h.cfg.get("unlock") or {}).get("rings"))), \
                 mock.patch("kiwiserver.unlock.ssh_only", lambda h: False), mock.patch("kiwiserver.unlock._site", lambda h: "home"), \
                 mock.patch.object(careful, "to_ask", lambda r, roles, h: ([], h.role == "master")), \
-                mock.patch.object(careful, "network_names", lambda r: ["vault.papaya.home"]):
+                mock.patch.object(careful, "names_through", lambda r, fleet, h: ["vault.papaya.home"]):
             try:
                 careful.reboot(fleet, ROLES, self.asked(), types.SimpleNamespace(vip_pair=lambda h: []), me=me, run=self.run,
                                reach=self.reach, sleep=self.sleep, holds=lambda h, a: None, clock=lambda: self.now)
@@ -364,7 +364,7 @@ class TestAnUpdateThatReboots(Base):
             return []
         with mock.patch.object(remote, "run", lambda *a, **k: b""), mock.patch.object(remote, "answering", lambda h: remote.target(h)), \
                 mock.patch.object(remote, "run_apart", tk.apart(lambda *a, **k: 0)), mock.patch.object(connect, "resolves", lambda n, s: True), \
-                mock.patch.object(careful, "network_names", lambda r: ["cloud.sh3.kiwi"]), mock.patch.object(careful, "answers", answers), \
+                mock.patch.object(careful, "names_through", lambda r, fleet, h: ["cloud.sh3.kiwi"]), mock.patch.object(careful, "answers", answers), \
                 mock.patch.object(careful, "master_back", lambda *a, **k: []), \
                 mock.patch.object(careful, "needs_restart", lambda *a, **k: (True, "boot-1")), \
                 mock.patch.object(careful, "kept_from_restart", lambda *a, **k: ""), \

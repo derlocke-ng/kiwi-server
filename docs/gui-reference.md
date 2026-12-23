@@ -237,7 +237,7 @@ same as on the control page:
 | Accounts | the accounts of the people who use the network's services |
 | Access rules | access per group of devices and per linked network: each with its current access, opening to its switches |
 | Linked networks | other networks linked to this one, and what each side opens |
-| Backups | the network backup (the network's settings and keys in one encrypted file: *Back up the network now*, *Download network backup*, *Restore network…*), then each machine's last backup with *Back up now* and *Restore…*, then the backup servers with *Prune now* and their *Offsite copy* |
+| Backups | the network backup (the network's settings and keys in one encrypted file: *Back up now*, *Backup to file*, *Restore network…*), then each machine's last backup with *Back up now* and *Restore…*, then the backup servers with *Prune now* and their *Offsite copy* |
 | Recovery plan | what would be lost if something broke today, and what to do about each gap |
 | Disk unlock | which machine's Tang servers unlock whose disk (network unlock, NBDE), their switches, and what happens after a power cut |
 | Controllers | as the control page has it: *Controllers*, each with what it is (Kiwi Server on a computer, the Kiwi app on a phone, the control node, your recovery key), *this controller* marked, a ⋮ with *Remove…* (not this controller, the control node's own key or the recovery key), *Add controller…* in its header and *Controller keys* (*Rekey to hybrid…*); *Controller invites* not used yet, each with ⋮ *Revoke…*; *Network data*: *Kept on* (the control node, a synced folder or only here; *Change…*) and *Sync* (*Sync now*, ⋮ *Compare…*); this controller's *Secret store*; *Rotate keys* only while a rotation is under way (a controller's ⋮ *Lost or stolen…* opens it); *SSH CA* (short-lived SSH certificates) |
@@ -312,14 +312,15 @@ the control node: without one, the desktops are listed by name.
 is, then only what that kind needs, as the control page does
 ([control.md](add-devices.md)):
 
-- *Smartphone*: a name, a *Group* (each with its access) and *Controller* (it may
-  manage the network). With it, the control node makes the phone's one QR code
+- *Smartphone*: a name, a *Group* (each with its access), *Controller* (it may
+  manage the network) and *VPN traffic*. As a *Controller* it also has *User choice* (the
+  person may change the tunnel), and the control node makes the phone's one QR code
   (`kiwi-server control add <fleet> phone <name> --manage`): in Kiwi on the phone,
-  *Join as controller*, scan it. Without it, *VPN traffic* and then the
-  device's QR code and its WireGuard config.
+  *Join as controller*, scan it. Otherwise the device's QR code and its WireGuard config
+  are shown.
 - *PC or laptop*: *Desktop* and *Managed desktop* ask for a name, *On the VPN*, a group and
-  *VPN traffic* (*Split tunnel* first, as before), then show its enrolment
-  code; *Only its VPN* asks the same as a phone and shows its QR code and WireGuard config.
+  *VPN traffic* (a desktop: *Split tunnel* first, a managed one: *Full tunnel*), then show its
+  enrolment code; *Only its VPN* asks the same as a phone and shows its QR code and WireGuard config.
   As a *Controller* it is made by the control node (`kiwi-server control add`), which checks
   its group, and Kiwi Server shows its controller invite too.
 

@@ -9624,7 +9624,7 @@ class TestForm(Base):
         parts = self.field(found, "node.modules")
         self.assertEqual([o["value"] for o in parts["options"] if o["on"]], ["cloud", "mesh", "portainer", "reverse-proxy", "vault"])
         self.assertNotIn("vpn-server", [o["value"] for o in parts["options"]])              # a master's part
-        self.assertEqual(self.field(found, "role")["options"][0], {"value": "bare", "label": "bare"})
+        self.assertEqual(self.field(found, "role")["options"][0], {"value": "bare", "label": "Bare machine"})
         # a module's default is the preset's where the preset has one
         gw = self.groups({"defaults": {}, "hosts": {"g": {"role": "node", "node": {"preset": "gateway"}}}}, "g")
         self.assertIs(self.field(gw, "node.dns.expose_web_ui")["inherited"], True)
@@ -16827,7 +16827,7 @@ class TestStoreKinds(StoreBase):
     def test_a_post_quantum_key_from_a_password_is_the_same_32_bytes(self):
         """age's post-quantum identity is 32 bytes in bech32 under AGE-SECRET-KEY-PQ-, as the classic one is,
         and age makes its ML-KEM-768 and X25519 keys from them (8 Dec 2026, age 1.3.1 and 1.4.0). So the
-        control node's password makes either kind from one scrypt output."""
+        network password makes either kind from one scrypt output."""
         self.needs_pq()
         secret = store.keygen(pq=True)[0]                       # one age made: 32 bytes, encoded back unchanged
         hrp, data = secret.lower().rsplit("1", 1)
@@ -16968,7 +16968,7 @@ class TestStoreKinds(StoreBase):
         secret, public = store.keygen(st.pq())                  # one of its kind opens it
         st.add("laptop", public)
         self.assertEqual(store.decrypt_file(secret, st.file), store.decrypt_file(recovery, st.file))
-        c = self.control()                                      # the control node's password: post-quantum too
+        c = self.control()                                      # the network password: post-quantum too
         c.set_password(self.PW)
         self.assertTrue(store.is_pq(dict(st.ways())["control"]))
         st.lock()
@@ -17911,7 +17911,7 @@ class TestControl(StoreBase):
             fleetstate.change(folder, lambda st: st.setdefault("copy", {}).setdefault("hosts", {}).update(a=2_000_100_000))
             c._copy_tried = -1e12
             self.assertIsNone(c.copy_tick(now=2_000_100_000 + 3600))       # one was made within the day: none
-        # the keyring's way and the old page's password are gone from the store; the recovery key stays
+        # the keyring's way and the old network password are gone from the store; the recovery key stays
         self.assertEqual([n for n, _k in c.store.ways()], ["recovery", "control"])
         with open(os.path.join(folder, "fleet.yaml"), "rb") as fh:
             self.assertEqual(fh.read(), fleet_file)
@@ -21293,28 +21293,32 @@ if args[0] == "enroll":
                          {"admins": "everything, admin pages", "exits": "nothing of the network, only the Internet through the VPN",
                           "family": "every app", "guests": "every app, not the other devices"})
         body = self.ask("/add")[1]
-        self.assertIn('href="/add?kind=phone"><b>Smartphone</b>', body)
-        self.assertIn('href="/add?kind=pc"><b>PC or laptop</b>', body)
+        for kind, title in (("phone", "Smartphone"), ("pc", "PC or laptop")):
+            self.assertRegex(body, r'href="/add\?kind=%s"(?s:.{0,200})>%s<' % (kind, title))
         body = self.ask("/add?kind=phone")[1]
-        for word in ('<label for="a_group">Group', "admins: everything, admin pages", 'data-admin="1"',
-                     "exits: nothing of the network, only the Internet through the VPN", "<span>Controller",
-                     "May manage the network", "VPN traffic", "Split tunnel", "Make QR code",
-                     'class="card addone auto-manage"'):
+        for word in ('name="group"', "admins: everything, admin pages", 'data-admin="1"',
+                     "exits: nothing of the network, only the Internet through the VPN", ">Controller<",
+                     "May manage the network", ">VPN traffic<", "Split tunnel", "Make QR code", "dataset.admin"):
             self.assertIn(word, body)
         self.assertNotIn("Who is it for", body)
-        self.assertNotIn('class="manage" checked', body)            # family opens no admin pages: not ticked
-        self.assertNotIn("auto-manage", self.ask("/add?kind=pc&way=vpn")[1])         # ticked by itself only for a phone
+        self.assertNotRegex(body, r'name="manage"[^>]* checked')    # family opens no admin pages: not ticked
+        # who may change its tunnel: only while Controller is on (a row is a flex box: hidden alone does not hide it)
+        self.assertIn('name="tunnel_choice"', body)
+        self.assertIn("closest('.adw-row').hidden=!m.checked", body)
+        from kiwiserver import uihtml
+        self.assertIn(".adw-row[hidden]{display:none}", open(uihtml.__file__, encoding="utf-8").read())
+        self.assertNotIn("dataset.admin", self.ask("/add?kind=pc&way=vpn")[1])         # ticked by itself only for a phone
         # a desktop: only the network, as before; a managed one, a phone and a computer with only its VPN: everything
-        self.assertRegex(self.ask("/add?kind=pc&way=managed")[1], r'value="everything" checked')
-        self.assertRegex(self.ask("/add?kind=pc&way=desktop")[1], r'value="network" checked')
-        self.assertRegex(self.ask("/add?kind=pc&way=vpn")[1], r'value="everything" checked')
+        self.assertRegex(self.ask("/add?kind=pc&way=managed")[1], r'value="everything" selected')
+        self.assertRegex(self.ask("/add?kind=pc&way=desktop")[1], r'value="network" selected')
+        self.assertRegex(self.ask("/add?kind=pc&way=vpn")[1], r'value="everything" selected')
         # a managed desktop's logins come from Accounts: without a machine that runs it, the form says so first
         hosts = (self.c.fleet_info() or {}).get("hosts") or []
         for runs in (False, True):
             listing = dict(self.c.fleet_info() or {}, hosts=[dict(h, modules=["accounts"] if runs else ["dns"]) for h in hosts or [{"name": "papaya"}]])
             with mock.patch.object(self.c, "fleet_info", lambda fresh=False, listing=listing: listing):
-                self.assertEqual(addone.NO_ACCOUNTS in html.unescape(self.ask("/add?kind=pc&way=managed")[1]), not runs)
-                self.assertNotIn(addone.NO_ACCOUNTS, html.unescape(self.ask("/add?kind=pc&way=desktop")[1]))
+                self.assertEqual("No Accounts app yet" in html.unescape(self.ask("/add?kind=pc&way=managed")[1]), not runs)
+                self.assertNotIn("No Accounts app yet", html.unescape(self.ask("/add?kind=pc&way=desktop")[1]))
         self.assertEqual(addone.missing("managed", None), "")        # the list could not be read: nothing is claimed
         added = []
         with mock.patch.object(self.c, "add_computer", lambda name, **kw: (added.append((name, kw)), ("", "", "c.home/ABCDE"))[1]):
@@ -21340,7 +21344,7 @@ if args[0] == "enroll":
         # a PC or laptop: three ways; only its VPN, as a controller: an invite for Kiwi Server
         body = self.ask("/add?kind=pc")[1]
         for way in ("Desktop", "Managed desktop", "VPN only"):
-            self.assertIn("<b>%s</b>" % way, body)
+            self.assertIn(">%s<" % way, body)
         status, headers, body = self.fetch("/add/vpn", {"name": "work-laptop", "group": "admins", "manage": "yes",
                                                         "traffic": "network", "csrf": tok})
         self.assertIn("work-laptop: controller invite", body)
@@ -21368,7 +21372,7 @@ if args[0] == "enroll":
         started = []
         with mock.patch.object(self.c, "start", lambda action, hosts=(), user="admin", **kw: (started.append((action, list(hosts))), "j1")[1]):
             body = self.ask("/add/phone", {"name": "annas-pixel", "group": "admins", "manage": "yes", "csrf": tok})[1]
-        self.assertIn("the first phone code needs the group kiwi-join on papaya, sorbet: they take it now", body)
+        self.assertIn("The first phone code needs the group kiwi-join on papaya, sorbet: they take it now", body)
         self.assertEqual(started, [("apply", ["papaya", "sorbet"])])
         calls = util.read_text(os.path.join(self.c.fleet_dir, "kiwi-calls.log"))
         self.assertIn("access %s kiwi-join --new control.papaya --peers no --internet no --admin no" % self.c.fleet_path, calls)
@@ -22860,7 +22864,7 @@ class TestRingRotationPage(WebBase):
         self.assertIn("under way: a still on the old Tang keys", body)
         self.assertIn("Skip a", body)
         n = 4 + (1 if rot["ca"] else 0) + (1 if rot["wireguard"] else 0)
-        self.assertIn("%d. Control page password" % n, body)
+        self.assertIn("%d. Network password" % n, body)
 
 
 class TestRotate(Base):
@@ -24167,6 +24171,23 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("AGE-SECRET-KEY-", body)                  # the recovery key, once
         self.assertTrue(cookie.startswith("kiwi_session="))
         self.assertFalse(self.c.fresh())
+        # its last characters typed back once, before the way on (backlog 224); it is shown again until they are right
+        key = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]+", body).group(0)
+        self.assertIn("outside the machines it opens", body)
+        self.assertNotIn(">Continue</a>", body)
+        kept = {"csrf": re.search(r'name="csrf" value="([^"]+)"', body).group(1), "typed": "ABCDEFGH"}
+        self.assertEqual(self.ask("/recovery-kept", dict(kept, typed=key[-8:]))[:2], (303, "/login"))     # (not without its session)
+        status, body, _ = self.ask("/recovery-kept", kept, cookie)
+        self.assertEqual(status, 200)
+        self.assertIn("Those are not its last 8 characters", body)
+        self.assertIn(key, body)
+        status, where, _ = self.ask("/recovery-kept", dict(kept, typed=" %s " % key[-8:].lower()), cookie)
+        self.assertEqual((status, where.partition("?")[0]), (303, "/"))
+        self.assertIn("the recovery key is kept", str(self.c.audit_tail(1)))
+        self.assertNotIn(key[-8:], str(self.c.audit_tail(5)))
+        status, body, _ = self.ask("/recovery-kept", dict(kept, typed=key[-8:]), cookie)                    # forgotten by now
+        self.assertIn("The recovery key is no longer shown", body)
+        self.assertNotIn(key, body)
         # at rest: the encrypted files only; the fleet file is a link into RAM
         on_disk = sorted(n for n in os.listdir(self.dir) if not os.path.islink(os.path.join(self.dir, n)))
         self.assertEqual(on_disk, ["control", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
@@ -24206,8 +24227,8 @@ class TestFirstRunPage(StoreBase):
         # a master comes, from Add a machine: a rented server; the machines on site go onto its VPN
         self.assertIn('href="/machines/add"', self.ask("/machines", cookie=cookie)[1])
         body = self.ask("/machines/add?kind=rented", cookie=cookie)[1]
-        self.assertIn("<b>netcup</b>", body)
-        self.assertIn("<b>Other provider</b>", body)
+        self.assertIn(">netcup<", body)
+        self.assertIn(">Other provider<", body)
         body = self.ask("/machines/add?kind=rented&way=elsewhere", cookie=cookie)[1]
         self.assertIn('action="/machines/add-master"', body)
         self.assertNotIn("netcup login", body)                  # (only on the netcup way)
@@ -24242,17 +24263,17 @@ class TestFirstRunPage(StoreBase):
         _s, _b, cookie = self.ask("/setup", dict(form, password=self.PW, again=self.PW, code=self.c.setup_code()))
         body = self.ask("/machines/add", cookie=cookie)[1]
         for title in ("Node", "Master", "Board", "Desktop", "Router"):
-            self.assertIn("<b>%s</b>" % title, body)
+            self.assertIn(">%s<" % title, body)
         body = self.ask("/machines/add?kind=home", cookie=cookie)[1]
         for title in ("Starter stick", "Install media", "Debian"):
-            self.assertIn("<b>%s</b>" % title, body)
+            self.assertIn(">%s<" % title, body)
         for kind, way in (("home", "stick"), ("home", "media"), ("home", "debian"), ("home", "bare"), ("rented", "netcup"),
-                          ("board", "image"), ("board", "debian"), ("desktop", "desktop"), ("router", "openwrt")):
+                          ("board", "image"), ("board", "debian"), ("router", "openwrt")):
             page = self.ask("/machines/add?kind=%s&way=%s" % (kind, way), cookie=cookie)[1]
             self.assertIn("<form", page, (kind, way))                        # every way a form here, no commands
             self.assertNotIn("kiwi-server ", re.sub(r"<[^>]+>", " ", page.split("<main", 1)[-1]), (kind, way))
         body = self.ask("/machines/add?kind=home&way=media", cookie=cookie)[1]
-        self.assertIn('name="then" value="media"', body)
+        self.assertIn('name="way" value="media"', body)
         csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
         # install media: added, then its own page, whose next step says what comes
         for part in ("git", "immich", "backup", "tang", "games"):          # every part the network has, not three choices
@@ -24282,9 +24303,9 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(hosts["sloe"]["quiet"], ["disk-plain"])                  # ticked: accepted, with the machine
         status, page, _c = self.ask("/machines/add?kind=home&way=debian", cookie=cookie)
         self.assertIn('name="plain"', page)
-        self.assertIn("Disk not encrypted", page)
+        self.assertIn("Accept unencrypted disk", page)
         status, page, _c = self.ask("/machines/add?kind=board&way=image", cookie=cookie)
-        self.assertIn("SD card not encrypted", page)
+        self.assertIn("Accept unencrypted SD", page)
         argv = self.c.argv("adopt-debian", ["quince"], "odroid@192.168.1.32", "", False)
         self.assertIn("--password-stdin", argv)
         self.assertNotIn("pw once", " ".join(argv))
@@ -24314,9 +24335,8 @@ class TestFirstRunPage(StoreBase):
         self.assertTrue(where.startswith("/jobs/"), where)
         argv = self.c.argv("router", ["router"], "root@192.168.1.1", "", False)
         self.assertEqual(argv[-3:], ["--apply", "root@192.168.1.1", "--password-stdin"])
-        # a desktop: its form, and its own page with the code that joins it
-        body = self.ask("/machines/add?kind=desktop&way=desktop", cookie=cookie)[1]
-        self.assertIn('name="back" value="desktop"', body)
+        # a desktop: Add device's form, and its own page with the code that joins it
+        self.assertEqual(self.ask("/machines/add?kind=desktop", cookie=cookie)[:2], (303, "/add?kind=pc&way=desktop"))
         def added(control, name, **_k):          # as add_computer writes it, without its agent's invite
             path = os.path.realpath(control.fleet_path)
             data = yaml.safe_load(util.read_text(path))
@@ -24324,7 +24344,7 @@ class TestFirstRunPage(StoreBase):
             util.write_text(path, yaml.safe_dump(data, sort_keys=False), 0o600)
             return "curl join %s" % name, "link", "control.test.home/AAAAA-BBBBB-CCCCC-DDDDD-EEEEE"
         with mock.patch.object(controlmod.Control, "add_computer", added):
-            body = self.ask("/devices/computer-add", {"csrf": csrf, "name": "desk", "back": "desktop"}, cookie=cookie)[1]
+            body = self.ask("/devices/computer-add", {"csrf": csrf, "name": "desk", "back": "add"}, cookie=cookie)[1]
         self.assertIn("desk: enrolment code", body)
         self.assertIn("<b>AAAAA-BBBBB-CCCCC-DDDDD-EEEEE</b>", body)
         self.assertNotIn("curl join desk", body)
@@ -25334,7 +25354,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(len(machines), 2)
         # the copy: only for someone who is logged in, made in memory, nothing of it kept here
         self.assertEqual(self.ask("/backups/network.tar")[:2], (303, "/login"))
-        self.assertIn("Download network backup", self.ask("/backups", cookie=cookie)[1])
+        self.assertIn("Backup to file", self.ask("/backups", cookie=cookie)[1])
         self.assertIn("A network backup and your recovery key are the whole network", self.ask("/backups", cookie=cookie)[1])
         status, headers, data = self.fetch("/backups/network.tar", cookie)
         self.assertEqual(status, 200)
@@ -25412,7 +25432,7 @@ class TestFirstRunPage(StoreBase):
 
     def test_a_new_machine_fetches_the_network_backup_itself(self):
         """Backlog 73 (the owner's word, 16 Dec 2026): the first machine is lost, and its backup lies on a machine nobody can
-        log in to any more. Address, recovery key and the control page's password are enough; no file, no new password."""
+        log in to any more. Address, recovery key and the network password are enough; no file, no new password."""
         from kiwiserver import copylogin, fleetstate
         _s, body, cookie = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))
         recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]+", body).group(0)
@@ -25510,7 +25530,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual((status, where.split("?")[0]), (303, "/backups"))
         body = self.ask(where, cookie=cookie)[1]
         self.assertIn("No backup was made: no machine is set up yet", body)
-        self.assertIn("Download network backup", body)
+        self.assertIn("Backup to file", body)
         # once machines are set up, the copy goes to them, by name
         info = self.c.fleet_info()
         names = [h["name"] for h in info["hosts"]]
@@ -27624,7 +27644,7 @@ class TestFirstRunPage(StoreBase):
             body = self.ask(path, cookie=cookie)[1]
             self.assertNotIn("← ", body, path)
             at = body.index('<header class="hb">')
-            main = body[body.index("<main>"):]
+            main = body[body.index("<main"):]
             self.assertNotIn("<h1", main, path)                          # the bar's title is the page's one heading
             return body[at:body.index("</header>", at)], main
         util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time() - 120, "hosts": []}))
@@ -27676,7 +27696,7 @@ class TestFirstRunPage(StoreBase):
         self.assertNotIn("<h2 id=\"add\"", body)
         rows = body[body.index('<div class="card list">'):body.index("<b>Controller keys</b>")]
         self.assertIn("<b>recovery</b><small>Recovery key (paper)</small>", rows)
-        self.assertIn("<b>control</b><small>Control node password</small>", rows)
+        self.assertIn("<b>control</b><small>Network password</small>", rows)
         self.assertNotIn('value="recovery"', rows)                         # never removed here
         rekey = '<a class="btn sb" href="/controllers/move">Rekey to hybrid…</a>'      # a row's button, not a link
         if self.c.store.pq():           # (a new store is hybrid where age makes it: the owner, 12 Dec 2026)
@@ -27792,7 +27812,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn('<span class="dot "></span>%s will keep data, and no other machine is set to back it up' % self.node(), body)
         self.assertIn("Give it the backup app and a backup server before the first apply.", body)
         self.assertNotIn("and has no backup", body)
-        self.assertIn("Only the control node opens the secret store, besides the recovery key", body)
+        self.assertIn("One key opens the secret store besides the recovery key", body)
         self.assertIn('<span class="dot "></span>Recovery key unverified', body)     # grey: cannot tell
         node, master = self.node(), next(n for n, h in self.data()["hosts"].items() if h["role"] == "master")
         for link in ("/backups/network.tar", "/devices", "/controllers"):
@@ -29019,8 +29039,14 @@ class TestRecovery(Base):
                     mock.patch.object(store.Store, "ways", lambda self, w=ways: w):
                 _r, checks = self.report(f)
             self.assertIs(checks["keys"]["ok"], ok, ways)
-        self.assertIn("laptop", checks["keys"]["text"])
-        self.assertIn("the controller the network was set up with", checks["keys"]["text"])
+        # a count, and whose they are once: 14 controllers stood there twice (backlog 306)
+        self.assertEqual((checks["keys"]["line"], checks["keys"]["text"]),
+                         ("2 keys besides the recovery key", "2 keys besides the recovery key open the secret store."))
+        self.assertEqual(checks["keys"]["info"], "It is opened by the controller the network was set up with and laptop.")
+        with mock.patch.object(store.Store, "exists", lambda _s: True), \
+                mock.patch.object(store.Store, "ways", lambda _s: [("c%02d" % n, "x") for n in range(1, 15)] + [("recovery", "x")]):
+            check = recovery.ways_check(f, "fleet.yaml")
+        self.assertEqual((check["line"], check["info"]), ("14 keys besides the recovery key", "It is opened by c01, c02, c03 and 11 more."))
 
     def test_the_cases_are_filled_with_the_networks_names(self):
         f = self.network()

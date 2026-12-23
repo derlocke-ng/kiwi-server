@@ -2,7 +2,7 @@
 
 It runs the control node's container (the module control-spare), which waits. The control node sends it what changed as it
 lies on its own disk: the secret store, fleet.yaml and federation.yaml encrypted, and the small files of its control
-folder (all but STAYS) encrypted for the same keys. Nothing on the spare opens any of it; the control page's password does.
+folder (all but STAYS) encrypted for the same keys. Nothing on the spare opens any of it; the network password does.
 
 On the spare, in <docker_dir>/kn-control:
 
@@ -325,7 +325,7 @@ def wrong(folder, digest):
         if lacking:
             return "%s is missing" % lacking[0]
         if not re.search(r"^# control\b", util.read_text(os.path.join(folder, storemod.RECIPIENTS)), re.M):
-            return "the control page's password does not open it"
+            return "the network password does not open it"
     except (OSError, ValueError) as e:
         return "it is not whole (%s)" % (getattr(e, "strerror", None) or e)
     return ""

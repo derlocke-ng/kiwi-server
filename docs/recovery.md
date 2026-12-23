@@ -6,7 +6,7 @@ Something is lost: an app's data, a machine, a phone, a whole site. For each cas
 
 Open **Recovery plan** on the control page. It tells you whether you could bring everything back today, and what is missing. You need three things:
 
-- your **recovery key**, on paper
+- your **recovery key**, on paper or in a password manager that runs on none of your machines
 - a **network backup** away from your machines ([Backups](backups.md#the-file-you-keep-yourself))
 - **backups** of every machine with data, best with a copy at another place
 
@@ -56,12 +56,12 @@ Its disk stays locked away from your network. Do this all the same:
 A controller is a phone or computer that manages the network, so it knows the network's keys.
 
 1. Open **Controllers**, the ⋮ at the lost one, and **Lost or stolen…**. *Rotate keys* opens and leads through every step.
-2. Change the control page's password if the controller knew it.
+2. Change the network password if the controller knew it.
 3. If you have an offsite copy, change the password at that provider too.
 
 ## The control node is lost and there is a spare
 
-Open `https://control-spare.<domain>` on the VPN, enter the control page's password and press **Take over**. The steps after it:
+Open `https://control-spare.<domain>` on the VPN, enter the network password and press **Take over**. The steps after it:
 [Take over](control-reference.md#take-over). Without a spare, go on with the next case.
 
 ## The controller or control node with the network data is lost
@@ -70,7 +70,7 @@ The machines keep running and keep backing up. Only changes have to wait.
 
 1. Start a new machine from the [starter stick](getting-started.md#without-a-linux-computer-the-starter-stick) and choose **Restore network…**
    on its page.
-2. Enter the address of one of your other machines, for example the rented server's, your recovery key, and the control page's password. The
+2. Enter the address of one of your other machines, for example the rented server's, your recovery key, and the network password. The
    machine then fetches the newest network backup automatically. Without the password, choose **From a file…** and use the network backup you kept.
 3. Check on Overview whether all your machines are there. Untick the controllers you removed since that network backup, then press **Publish network**.
 4. Press **Set up** on the card *This machine takes the place of …*. Never switch the lost machine on again after that.

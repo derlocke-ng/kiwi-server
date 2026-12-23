@@ -517,6 +517,10 @@ class Control:
         self._sums = {}                       # install media's SHA-256 by path, with the size and time they were taken at
         self._ended = {}                      # account:<name> -> since when none of its logins counts (sessions_end)
         self._live = {}                       # account:<name> -> its login's last use (admins_tick looks at these)
+        self._people_kept = (None, {})        # the state file's mark, and whose rights ended when (ended_since)
+        self._people_looked = 0               # people_tick: the last look at who may do what in the apps
+        self._people_again = False
+        self.people_work = threading.Lock()
         self._admins_looked = 0
         self._accounts_kept = {}              # the Accounts page's reads: argv -> (until, answer); "down" -> (until, error)
         self._play_last = {}                  # the game page: (machine, container) -> when it was last clicked
@@ -2554,8 +2558,66 @@ class Control:
         return self._token(got[0], got[1])
 
     def _has_ended(self, got):
-        since = self._ended.get(got[0])
-        return since is not None and (got[1] is None or got[1] <= since)
+        since = max(self._ended.get(got[0]) or 0, self.ended_since(got[0][8:]) if got[0].startswith("account:") else 0)
+        return bool(since) and (got[1] is None or got[1] <= since)
+
+    def ended_since(self, name):
+        """When the rights of this account ended last, as the network's state has it (people.over): a computer's command
+        line writes it there too. 0: never. Read again only when the file is another one."""
+        path = os.path.join(self.fleet_dir, ".kiwi-state.json")
+        try:
+            st = os.stat(path)
+            mark = (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            return 0
+        if self._people_kept[0] != mark:
+            from . import fleetstate
+            self._people_kept = (mark, (fleetstate.read(self.fleet_dir).get("people") or {}).get("ended") or {})
+        at = self._people_kept[1].get(name)
+        return min(int(at), int(self.clock())) if isinstance(at, (int, float)) else 0
+
+    def people_access(self, now=False):
+        """What disabled and deleted accounts may still do in the apps (people.py), as the page shows it. `now`: worked out
+        and told to the apps that need it first."""
+        from . import fleetstate, people
+        if now:
+            if not self.people_work.acquire(blocking=False):
+                self._people_again = True               # (the one at work began before this change: once more after it)
+                return None
+            try:
+                while True:
+                    self._people_again, self._people_looked = False, self.clock()
+                    for kind in ([[]] if self.has_accounts() and not self.accounts_wait() else []) + (
+                            [["--public"]] if self.has_public_accounts() and not self.accounts_wait("accounts-public") else []):
+                        r = subprocess.run(list(self.kiwi) + ["accounts", self.fleet_path, "access", "--later"] + kind, capture_output=True,
+                                           text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=1800)
+                        if r.returncode:
+                            util.warn("control: what people may do in the apps: %s" % util.failed(r.stderr, "not done"))
+                    if not self._people_again:
+                        break
+            finally:
+                self.people_work.release()
+        return people.everybody(fleetstate.read(self.fleet_dir), self.has_accounts(), self.has_public_accounts())
+
+    def people_soon(self):
+        def work():
+            try:
+                self.people_access(True)
+            except (KiwiError, OSError, subprocess.SubprocessError) as e:       # (the next tick tries again)
+                self._people_looked = 0
+                util.warn("control: what people may do in the apps: %s" % e)
+        threading.Thread(target=work, daemon=True).start()
+
+    def people_tick(self):
+        """An app that did not have it is asked again every five minutes; the accounts are read once an hour (what a
+        directory's own tool changed there, an account whose last day has come)."""
+        if self.locked() or not (self.has_accounts() or self.has_public_accounts()):
+            return
+        s = self.people_access() or {}
+        wait = 300 if s.get("waiting") or s.get("unread") else 3600
+        if self.clock() - self._people_looked >= wait:
+            self._people_looked = self.clock()
+            self.people_soon()
 
     def sessions_end(self, name, why=""):
         """An account that may not manage the network any more: its logins here end now (they were good for up to
@@ -4925,6 +4987,9 @@ class Control:
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         words = [str(a) for a in argv if not str(a).startswith("--")]
+        told = words[:1] and words[0] in ("disable", "enable", "delete", "member", "group", "update")
+        if told:                    # (its answer first; then the apps are told, people_soon)
+            argv = tuple(argv) + ("--later",)
         try:        # where a person has data: every part on every machine is asked
             r = subprocess.run(list(self.kiwi) + ["accounts", self.fleet_path] + [str(a) for a in argv], capture_output=True,
                                text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(),
@@ -4935,6 +5000,8 @@ class Control:
             raise util.failed(r.stderr, "not done")
         if words and words[0] not in ("list", "invites", "requests", "where", "groups", "members"):
             self._accounts_kept = {}          # something changed: the page asks anew
+        if told:
+            self.people_soon()
         if "--public" in argv:                  # (a public account's: it gives no way in here, whatever its name)
             pass
         elif words[:1] in (["delete"], ["disable"]) and len(words) > 1:
@@ -9756,6 +9823,10 @@ class Control:
                     self.prune_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the backup servers' prune: %s" % e)
+                try:                            # who may no longer use the apps: told to those that do not have it
+                    self.people_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: what people may do in the apps: %s" % e)
                 try:                            # who is logged in with an account: still an admin?
                     self.admins_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

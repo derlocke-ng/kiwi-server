@@ -1,6 +1,6 @@
 """What only the page's forms did, for Kiwi (the Android app), on the page's own functions: the plan of *Rekey to
 hybrid* in GET /api/store, a machine's History and the Audit log as JSON (GET /api/machines/{name}/history,
-GET /api/timeline), and the Controllers page's forms: the control page's password, the SSH CA (create, sign), and
+GET /api/timeline), and the Controllers page's forms: the network password, the SSH CA (create, sign), and
 *Close store*. A change needs a controller's token and is audited under that controller; a read
 takes the page's login too. Passwords go into no log, no audit line and no answer."""
 import contextlib
@@ -182,6 +182,7 @@ class TestApiForms(WebBase):
         phone = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK0wmN/Cr3JXqmLW7u+g9pTh+wyqDHpSQEIQczXkVx9q"
         self.assertEqual(self.call("GET", "/api/unlock/kit", token="")[0], 401)                 # a controller's token only
         self.assertEqual(self.call("POST", "/api/unlock/key", {"public": "ssh-rsa AAAA"})[0], 400)
+        self.enterContext(mock.patch("kiwiserver.cli.boot_systems", lambda fleet: [1]))        # (a machine with a boot system)
         st, out, _h = self.call("POST", "/api/unlock/key", {"public": phone + " kiwi@pixel"})
         self.assertEqual(st, 200, out)
         job = self.c.job(out["job"])
@@ -230,7 +231,7 @@ class TestApiForms(WebBase):
         self.assertEqual([i["hosts"] for d in problems["days"] for i in d["items"]], [["papaya"]])
         self.assertEqual(sorted(self.call("GET", "/api/activity")[1]), ["entries", "jobs"])     # /api/activity stays
 
-    # ---- Controllers: the control page's password ----------------------------------------------------------------
+    # ---- Controllers: the network password ----------------------------------------------------------------
     def test_the_control_page_password_as_the_form_changes_it(self):
         everything = self.caught()
         self.closed_again()

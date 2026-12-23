@@ -132,7 +132,7 @@ ACTIONS = {
                    "--remove --yes --identity --porcelain"),
         "publish": ("[--remove name,name]", "a network restored from a network backup reaches the machines (without --yes: only shown)",
                     "--remove --yes --identity --porcelain"),
-        "take-over": ("", "the spare becomes the control node, with the control page's password (a person's step)",
+        "take-over": ("", "the spare becomes the control node, with the network password (a person's step)",
                       "--force --identity"),
         "charge": ("register|look|hand|undo|finish|swap|forget", "the control node's own steps of a takeover",
                    "--name --force --dir --ssh"),

@@ -137,7 +137,7 @@ class TestStoreMove(Moves, StoreBase):
                           "control_password": True, "key_password": True, "sync": None, "pending": False})
         new_recovery = store.keygen(True)[0]
         before = {p: util.read_bytes(p) for p in (st.file, st.recipients)}
-        for given, why in (("wrong wrong wrong\npw-of-this-pc\n", "not the control node's password"),
+        for given, why in (("wrong wrong wrong\npw-of-this-pc\n", "not the network password"),
                            (PW + "\nnot this one\n", "does not open this controller's key")):
             rc, out, err = self.cli_in(new_recovery + "\n" + given, "secrets", "move-pq", self.f.path, "--key-stdin", "--password-stdin")
             self.assertEqual(rc, 1)
@@ -176,7 +176,7 @@ class TestStoreMove(Moves, StoreBase):
         self.assertEqual((status["keys"], status["move_pending"], status["joined"]), ("post-quantum", False, False))
         self.assertEqual(status["old"], ["secrets.age.classic", "secrets.recipients.classic", "control/salt.classic"])
         self.assertTrue(store.decrypt_file(old_recovery, st.file + store.OLD))
-        # the control node's password is the same, its key combined
+        # the network password is the same, its key combined
         st.lock()
         c = self.control()
         self.assertTrue(c.login(PW))
@@ -1293,19 +1293,19 @@ class TestListOfKeys(TestMoveThroughTheNode):
 
     def test_another_password_on_each_side(self):
         """The network password is changed on the control page only: the question names it, and a push of another is refused."""
-        self.c.change_password(PW, "the page's password")
+        self.c.change_password(PW, "the network password")
         self.control(self.pc_fleet).set_password("the controller's password")
         rc, out, err = self.cli_in("", "control", "push", self.pc_fleet)
         self.assertEqual(rc, 1)
         self.assertIn("changed on both sides since the last sync: the network password. Which counts", out + err)
         self.push("--keep", "there")
-        self.assertEqual(self.opens_with("the page's password", "the controller's password"), ["the page's password"])
+        self.assertEqual(self.opens_with("the network password", "the controller's password"), ["the network password"])
         self.control(self.pc_fleet).set_password("the controller's password")
         self.join("tablet")
         rc, out, err = self.cli_in("", "control", "push", self.pc_fleet)
         self.assertEqual(rc, 1)
         self.assertIn("another key for the control node: nothing was taken", out + err)
-        self.assertEqual(self.opens_with("the page's password", "the controller's password"), ["the page's password"])
+        self.assertEqual(self.opens_with("the network password", "the controller's password"), ["the network password"])
 
     def test_an_older_copy_put_back(self):
         """In a synced folder and at the control node, with a change here and without: merged, never taken whole."""
@@ -1446,7 +1446,7 @@ class TestStoreMovePage(Cuts, Moves, WebBase):
 
     def test_a_new_recovery_key_on_the_page(self):
         """The research of 13 Dec 2026 (D2), the owner's yes: a new recovery key only in Kiwi Server; a network started
-        with a phone had none. Shown, typed back with the page password, then in place; the old one opens the old
+        with a phone had none. Shown, typed back with the network password, then in place; the old one opens the old
         backups only."""
         self.encrypted()
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)

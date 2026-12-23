@@ -4564,7 +4564,7 @@ def keeper(out):
 def this_way(st, fleet_dir, key=None):
     """The way into the store this computer's key is (its name in secrets.recipients), or None: the
     name the control node knows it by, else the way whose public key its key has (`key`, or its
-    keyring's). Never the recovery key's or the control password's."""
+    keyring's). Never the recovery key's or the network password's."""
     from . import controlsync
     names = [n for n, _k in st.ways()]
     r = controlsync.remote_of(fleet_dir)
@@ -4621,7 +4621,7 @@ def control_password_right(st, fleet_dir, password):
     try:
         salt = util.read_text(os.path.join(fleet_dir, "control", "salt")).strip()
     except OSError:
-        raise KiwiError("the secret store has a key for the control node's password, and its salt (control/salt) is not "
+        raise KiwiError("the secret store has a key for the network password, and its salt (control/salt) is not "
                         "here: nothing changed")
     return store.public_of(store.password_identity((password or "").strip(), salt)) == dict(st.ways()).get("control")
 
@@ -4679,7 +4679,7 @@ def push_after_move(args, path, st, plan):
 
 
 def move_here(path, st, control_pw, key_pw, recovery, old_key, key_file=None, keep_before=False):
-    """The move on this computer: its own key, the control password's and the recovery key's anew.
+    """The move on this computer: its own key, the network password's and the recovery key's anew.
     `old_key`: the key this computer opened the store with; `key_file`: where it came from when this
     computer keeps its key in a file, not a keyring (the new key goes there)."""
     import secrets as pysecrets
@@ -4700,7 +4700,7 @@ def move_here(path, st, control_pw, key_pw, recovery, old_key, key_file=None, ke
             stay.pop(this)                            # kept nowhere: it joins again, as the others do
     if "control" in dict(st.ways()):
         if not control_password_right(st, fleet_dir, control_pw):
-            raise KiwiError("that is not the control node's password: nothing changed")
+            raise KiwiError("that is not the network password: nothing changed")
         salt = pysecrets.token_hex(16)
         stay["control"] = store.password_identity(control_pw.strip(), salt, pq=True)
         writes[os.path.join(fleet_dir, "control", "salt")] = (salt + "\n").encode()
@@ -4808,9 +4808,9 @@ def secrets_move_pq(args, st):
                   "these join again as controller: %s" % ", ".join(plan["join_again"]) if plan["join_again"]
                   else "no other controller has to join again",
                   "  - the secret store as it is stays beside it until you delete it (--delete-old)\n" if here else ""))
-    control_pw = ask("control_password", "The control node's password: ") if plan["control_password"] else None
+    control_pw = ask("control_password", "Network password: ") if plan["control_password"] else None
     if here and plan["control_password"] and not control_password_right(st, fleet_dir, control_pw):
-        raise KiwiError("that is not the control node's password: nothing changed")
+        raise KiwiError("that is not the network password: nothing changed")
     if recovery is None:
         recovery = store.keygen(True)[0]
         if not keeper(getattr(args, "out", None))(recovery):
@@ -6338,7 +6338,7 @@ def control_publish(args, fleet_dir, key):
 
 
 def control_take_over(args, fleet_dir, key):
-    """control take-over NETWORK [--force]: asks the spare control node, with the control page's password. Works while the
+    """control take-over NETWORK [--force]: asks the spare control node, with the network password. Works while the
     control node does not answer: the spare's address comes from the network data here."""
     from . import controlsync
     fleet, _roles, ms = load(args)
@@ -6346,7 +6346,7 @@ def control_take_over(args, fleet_dir, key):
     if h is None:
         raise util.Worded("this network has no spare control node: kiwi-server control spare %s MACHINE" % typed_path(args.fleet),
                           "this network has no spare control node: choose one under Controllers")
-    password = getpass.getpass("control page's password: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
+    password = getpass.getpass("network password: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
     api = controlsync.spare_way(fleet_dir, sparemod.url(fleet, ms), agentmod.places(h))
     controlsync.take_over(api, password, args.force)
     was = None
@@ -6953,9 +6953,9 @@ def cmd_serve(args):
                            status_minutes=args.status_minutes)
     if args.set_password:
         import getpass
-        pw = getpass.getpass("control password: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
+        pw = getpass.getpass("network password: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
         c.set_password(pw)
-        util.say("the control password opens the secret store now; kiwi-server control push %s takes it to the control node" % typed_path(args.fleet))
+        util.say("the network password opens the secret store now; kiwi-server control push %s takes it to the control node" % typed_path(args.fleet))
         return
     if c.fresh() and args.wait:
         # nothing here yet: the page asks the questions of `init`. The code proves that the
@@ -6964,8 +6964,8 @@ def cmd_serve(args):
     elif not c.ready():
         if not args.wait:
             raise util.Worded("nothing to serve yet: the network needs its secret store (kiwi-server secrets init) and "
-                              "a control password (kiwi-server serve %s --set-password)" % typed_path(args.fleet),
-                              "nothing to serve yet: the network needs its secret store and a control password")
+                              "a network password (kiwi-server serve %s --set-password)" % typed_path(args.fleet),
+                              "nothing to serve yet: the network needs its secret store and a network password")
         util.say("waiting for the network data: kiwi-server control push <network>, from a controller")
         sys.stdout.flush()
         while not c.ready():
@@ -11650,6 +11650,13 @@ def cmd_firmware(args):
         raise KiwiError(" ".join(w for w in got["words"] if not w.startswith(host.name + ": ")))
 
 
+def boot_systems(fleet, names=()):
+    """The machines whose boot system holds SSH keys: set up, encrypted, unlocked over SSH too."""
+    new = not_installed(fleet)
+    return [h for h in (fleet.select(names) if names else fleet.hosts.values())
+            if h.name not in new and unlock.takes_password(h) and unlock._way(h) != "not encrypted"]
+
+
 def cmd_unlock(args):
     """A machine waiting at boot for a ring it cannot reach by itself: forward the ring in."""
     fleet, roles, ms = load(args)
@@ -11675,8 +11682,7 @@ def cmd_unlock(args):
         # the boot systems' SSH keys as the network has them now (a controller phone's key came or went:
         # docs/design/unlock-kit.md): written and the boot system rebuilt, nothing else of the machine touched
         servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
-        todo = [h for h in (fleet.select([args.host]) if args.host else fleet.hosts.values())
-                if unlock.takes_password(h) and unlock._way(h) != "not encrypted"]
+        todo = boot_systems(fleet, [args.host] if args.host else ())
         failed = []
         for h in todo:
             try:
@@ -11980,15 +11986,15 @@ def restore_copy(args, name, data, into):
 
 
 def fetch_secrets(recovery_file):
-    """(recovery key, the control page's password) for `restore --fetch`: typed; or both on stdin, a line each (an app)."""
+    """(recovery key, the network password) for `restore --fetch`: typed; or both on stdin, a line each (an app)."""
     if sys.stdin.isatty():
         import getpass
-        return backupmod.recovery_key(recovery_file, None), getpass.getpass("control page password (as it was last): ")
+        return backupmod.recovery_key(recovery_file, None), getpass.getpass("network password (as it was last): ")
     lines = sys.stdin.read().splitlines() + ["", ""]
     if recovery_file or os.environ.get("KIWI_RECOVERY_KEY"):
         lines.insert(0, backupmod.recovery_key(recovery_file, None))
     if not lines[0].strip() or not lines[1].strip():
-        raise KiwiError("restore --fetch needs the recovery key and the control page's password: typed, or a line each on stdin")
+        raise KiwiError("restore --fetch needs the recovery key and the network password: typed, or a line each on stdin")
     return "".join(lines[0].split()).upper(), lines[1]
 
 
@@ -12877,7 +12883,7 @@ def build_parser():
                         "scim: the SCIM token for Entra ID and Okta; spare: the machine that can become the control node; "
                         "former: the control page's names from before that desktops still use; "
                         "publish: a network restored from a network backup reaches the machines (without --yes: only shown); "
-                        "take-over: that machine becomes the control node now (asks for the control page's password); "
+                        "take-over: that machine becomes the control node now (asks for the network password); "
                         "offboard: an account's access ends and what it could know is rotated (without --yes: only listed)")
     s.add_argument("fleet", metavar="network")
     s.add_argument("link", nargs="?", help="join: the controller invite from the control page; accept, deny: the controller's name; "
@@ -13261,7 +13267,7 @@ def build_parser():
     s.add_argument("--ssh", "--from", dest="ssh", metavar="USER@ADDR",
                    help="fetch the network backup from this node (its LAN address works before any VPN); --from is its old name")
     s.add_argument("--fetch", metavar="ADDRESS",
-                   help="fetch the newest network backup from this machine, with the recovery key and the control page password (203.0.113.40 or 203.0.113.40:2222)")
+                   help="fetch the newest network backup from this machine, with the recovery key and the network password (203.0.113.40 or 203.0.113.40:2222)")
     s.add_argument("--name", help="which network backup; default the newest")
     s.add_argument("--list", action="store_true", help="only list the network backups the node keeps")
     s.add_argument("--into", metavar="DIR", help="where the fleet file's folder is made again (default .)")

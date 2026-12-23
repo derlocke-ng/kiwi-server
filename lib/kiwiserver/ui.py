@@ -1341,10 +1341,13 @@ def backups(net):
     """Backups as Kiwi Server has them: the network backup first, then each machine's backups in a group of its own
     (its last backup and where its copies are, a rebuilt machine that waits, a backup server's repository), then the
     machines nothing is backed up on."""
-    rows = [go_row("Network backup", "Its settings and keys, to the backup servers", "Back up now", "backup-now"),
+    # (Back up now with nowhere to put it: greyed with the reason, never refused after the click)
+    rows = [go_row("Network backup", "Its settings and keys, to the backup servers", "Back up now", "backup-now")
+            if any(m["phase"] not in FRESH for m in net["machines"]) else
+            row("Network backup", "No machine is set up yet to keep it: Backup to file", off=True),
             go_row("Backup to file", "An encrypted file to keep somewhere else", "Back up…", "backup-file"),
-            dict(go_row("Restore network", "on this controller, from such a file", "Restore…", "restore"), where="app"),
-            row("Restore network", "On a new control node, or in Kiwi Server", where="page")]
+            dict(go_row("Restore network", "On this controller, from such a file", "Restore…", "restore"), where="app"),
+            dict(go_row("Restore network", "On a new control node, or in Kiwi Server", "Recovery plan", "/recovery"), where="page")]
     parts = [group("Network backup", rows, info="Network settings and keys. Backup plus recovery key restore the network; keep it offsite. Only the recovery key decrypts it.")]
     # every machine in one list, its ⓘ once (the UX review of 8 Dec 2026: a group, an ⓘ and two buttons per machine):
     # its last backup with Back up now and Restore… beside it (the owner, 22 Dec 2026: "give Restore its own button";
@@ -1375,7 +1378,7 @@ def backups(net):
     if servers:                 # where they are kept: apart from whose they are (the owner, 19 Dec 2026)
         parts.append(group("Backup servers", [r for m in servers for r in server_rows(m, net)], desc="Where the backups are kept",
                            info=STORED_INFO, link="modules/backup-server/module.yaml", key="servers"))
-    parts.append({"kind": "note", "text": "One file is missing? Look in the app's own trash first. Something else is lost:", "links": [("Recovery plan", "/recovery")]})
+    parts.append({"kind": "note", "text": "One file: look in the app's trash first.", "links": [("Recovery plan", "/recovery")]})
     return {"key": "backups", "title": "Backups", "sub": "", "parts": parts}
 
 
@@ -1710,7 +1713,7 @@ def recovery(rep, error="", now=None):
         # (what helps as its buttons, recovery's `do`: the UX review of 8 Dec 2026, a gap names no place to walk to)
         rows.append(row(c["title"], c["line"], icon=[name, level, ""], lines=0, info=info_of(c.get("info"), c["fix"] if c["ok"] is not True else ""),
                         buttons=[button(d["label"], d["do"]) for d in c.get("do") or []] if c["ok"] is not True else []))
-    desc = ("%d gap%s, each with what to do" % (gaps, "" if gaps == 1 else "s") if gaps else "No gaps found") \
+    desc = ("1 gap, with what to do" if gaps == 1 else "%d gaps, each with what to do" % gaps if gaps else "No gaps found") \
         + (" · checked %s ago" % short(now - rep["looked"]) if rep.get("looked") else "")
     parts = [group("Readiness", rows, desc=desc, link="docs/recovery.md",
                    info="Could this network be restored? A triangle is a gap. A question mark is your choice, or cannot be told from here.")]
@@ -2005,7 +2008,7 @@ def nbde(machines, said, error="", waiting=()):
             r["expand"] = inside
         rows.append(r)
     parts.append(group("Each machine", rows, info=NBDE_INFO, link="docs/design/unlock.md"))
-    parts.append({"kind": "note", "text": "Network unlock off protects no stolen machine: rotating Tang keys does.",
+    parts.append({"kind": "note", "text": "Machine stolen? Rotate the Tang keys.",
                   "links": [("Rotate keys", "lost")]})
     return {"key": "unlock", "title": "Disk unlock", "sub": "", "parts": parts}
 
@@ -3646,7 +3649,7 @@ def spare_parts(s):
     held = was + ([group("Automatic jobs", [row("Paused", s["holds"], lines=0, dot="warn", mark=("spare", "paused"),
                                          buttons=[button("Other is off…", "spare-gone", "", GONE_ASK)])])] if s.get("holds") else [])
     if s.get("silent"):
-        fields = [{"kind": "password", "name": "password", "label": "Control page password", "required": True, "autocomplete": "current-password"}]
+        fields = [{"kind": "password", "name": "password", "label": "Network password", "required": True, "autocomplete": "current-password"}]
         return was + [group("Spare control node", [row(s["machine"], s.get("words") or "", lines=0, dot=s.get("level") or "", mark=("spare", s["machine"]),
                                                  buttons=[button("Open its page", s["url"])] if s.get("url") else [])], info=SPARE_INFO)] + (
             [{"kind": "form", "title": "Take over", "key": "take-over", "do": "spare-take", "info": TAKE_INFO,
@@ -3732,7 +3735,7 @@ def controllers(net):
                                                 # a new one on the page too (the research of 13 Dec 2026, D2: Kiwi Server only)
                                                 go_row("Recovery key", "Opens the store if all controllers are lost",
                                                        "New…", "/controllers/recovery")],
-                           info="Its key opens the secret store. The control page has none of its own: there the page's password does."
+                           info="Its key opens the secret store. The control page has none of its own: there the network password does."
                            if me else
                                 "No controller key: the password opens the store; it closes when idle."))
     else:
@@ -3979,8 +3982,8 @@ def rotate_keys(net, rot):
                 rows.append(row("%s: devices to update" % m, "New WireGuard config: %s" % facts.listed(w["devices"], 34), info=info_of(", ".join(w["devices"])), buttons=[button("Devices", "/devices", "flat")]))
         parts.append(group("Master WireGuard keys", rows,
                            info="Announce, switch (maintenance window), finish a day later. WireGuard-only devices need a new config."))
-    if side_page:                   # (the page's own password: Kiwi Server has none)
-        parts.append({"kind": "form", "title": "Control page password", "do": "page-password", "where": "page",
+    if side_page:                   # (the page's login: Kiwi Server has none)
+        parts.append({"kind": "form", "title": "Network password", "do": "page-password", "where": "page",
                       "info": "The new one has 12 characters or more.",
                       "submit": button("Change password", "page-password"),
                       "fields": [{"kind": "password", "name": "old", "label": "Current password", "required": True,

@@ -154,13 +154,13 @@ def remote_state(tgt, rdir, then=""):
 
 
 def _store(fleet_dir):
-    """This side's store, saved; it must be one, with a control password."""
+    """This side's store, saved; it must be one, with a network password."""
     st = storemod.Store(fleet_dir)
     if not st.exists():
         raise KiwiError("the control node takes the secrets only as the secret store: %s first" % util.do("Protect", "kiwi-server secrets init"))
     st.sync()               # what the open tree holds is in secrets.age now
     if not os.path.isfile(os.path.join(fleet_dir, "control", "salt")):
-        raise KiwiError("no control password yet: %s" % util.do("set the control page password first", "kiwi-server serve <network> --set-password"))
+        raise KiwiError("no network password yet: %s" % util.do("set it first", "kiwi-server serve <network> --set-password"))
     return st
 
 
@@ -1109,7 +1109,7 @@ def compare(fleet_dir, fleet_name, got, key, way=STAMP, back=False):
     """What differs between this copy and the other side's (`got`, its files as they travel; `way`: whose last sync; `back`:
     it is from before that), and who changed it since the last sync: merge.differences."""
     from . import merge
-    st = storemod.Store(fleet_dir)         # (a synced folder's fleet has no control password: not _store)
+    st = storemod.Store(fleet_dir)         # (a synced folder's fleet has no network password: not _store)
     if not st.exists():
         raise KiwiError("this network has no secret store to compare: %s first" % util.do("Protect", "kiwi-server secrets init"))
     st.sync()
@@ -1325,7 +1325,7 @@ def move_pending(fleet_dir):
 
 def move_api(fleet_dir, fleet_name, password, recovery, key_password=None):
     """The store moved to combined keys on the control node, with this computer's way: it makes its
-    new key here, and the node is given its public half, the control password, and the new recovery
+    new key here, and the node is given its public half, the network password, and the new recovery
     key's public half and copy key (never the recovery key itself). Both copies are made the same
     first; afterwards this one takes the node's. Until the node's answer is known both keys stay in
     this computer's keyring (the new one in place, the old one beside it) and the request is noted

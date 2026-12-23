@@ -112,7 +112,7 @@ MACHINE_SUBMENUS = (("media", "Install media", "Its ISO or disk image", 3,
                      (("script", "Role script"), ("stack", "Compose file"), ("status", "Full status"), ("render", "Render"))))
 # what the list of controllers (Controllers, on the page and in Kiwi Server) says each one is: the keys that are not a
 # controller of their own, the first controller, and the others by what they joined as
-CONTROLLER_WORDS = {"control": "Control node password", "recovery": "Recovery key (paper)",
+CONTROLLER_WORDS = {"control": "Network password", "recovery": "Recovery key (paper)",
                     "desktop": "Kiwi Server, first controller"}
 CONTROLLER_KINDS = {"computer": "Kiwi Server", "phone": "Kiwi app"}
 

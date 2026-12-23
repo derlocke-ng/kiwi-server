@@ -493,6 +493,7 @@ class TestUpdateNetwork(tk.Base):
         def build(_r, host, cache):
             o = types.SimpleNamespace(iso=os.path.join(self.tmp, "output", host.name, host.name + ".iso"))
             tk.write(o.iso, "its image")
+            tk.write(o.iso + ".bare", "no role in it")
             return o
         with contextlib.ExitStack() as st:
             for p in (mock.patch.object(remote, "run", run), mock.patch.object(remote, "run_apart", tk.apart(role)),
@@ -524,7 +525,7 @@ class TestUpdateNetwork(tk.Base):
         for name, w in self.w.items():
             self.assertEqual((w.runs, list(w.store.values())), (NEW, [NEW]))
             self.assertIn("%s: back from its reboot, on OS image %s (before: %s)" % (name, NEW, OLD), out)
-            self.assertFalse(os.path.exists(os.path.join(self.tmp, "output", name, name + ".iso")))      # made for this, gone after
+            self.assertFalse([f for f in os.listdir(os.path.join(self.tmp, "output", name)) if ".iso" in f])     # made for this, gone after
         self.assertNotIn(renew.KEY, cli.fleet_state(self.f))
         steps = jobsummary.summarize(["gate", "gate-b"], out.splitlines(), "ok")["steps"]
         self.assertEqual([(s["name"], s["state"]) for s in steps], [("gate", "ok"), ("gate-b", "ok")])

@@ -3650,6 +3650,8 @@ def renew_image(args, fleet, roles, ms, r, h, role, well, ready):
         finally:
             if not kept:
                 thin.drop(base)
+                with contextlib.suppress(OSError):
+                    os.remove(base + ".bare")       # (what says that those media carry no role: found by the drill)
             renewmod.tidy(cache, media_dir)
         if renewal.through() == "back":
             raise KiwiError("%s is back from its reboot, and on the OS image before (%s): %s did not work there (%s)."

@@ -32,7 +32,7 @@ FAILED = "os_image_failed"      # ...{machine: {version, before, at, why}}: the 
 BACK = 900                      # seconds a master gets to answer after its start (as careful.BACK)
 AWAY = 600                      # seconds the provider may not answer before this gives up for now
 TRIES = 3                       # how often its role is sent, and how often a start is asked for, before it goes back
-HOLD = 7 * 86400                # an image that did not work is not tried again unasked for so long; a newer one is
+HOLD = 8 * 86400                # an image that did not work is not tried again unasked for so long (a window comes every week)
 CLEAN_AGAIN = 1800              # seconds between two tries to delete an image at the provider
 STOCK_ROOM = 1300 << 20         # Fedora's live ISO (1.0 GB in December 2026)
 SPARE = 1 << 30                 # ...and what stays free on the disk
@@ -66,11 +66,10 @@ def can(fleet, host):
         and os.path.isfile(fleet.resolve_path("secrets/netcup.token"))
 
 
-def in_time(now=None):
-    """For a change the control node began in the machine's maintenance window (KIWI_UNTIL: when that ends): NotNow when the
+def in_time(until, now):
+    """For a change the control node began in the machine's maintenance window (`until`: when that ends): NotNow when the
     window is over before the machine went down."""
-    until = os.environ.get("KIWI_UNTIL") or ""
-    if until.isdigit() and int(until) <= (time.time() if now is None else now):
+    if until and int(until) <= now:
         raise NotNow("its maintenance window ended before its new OS image was ready: it waits for the next one. "
                      "Update on its page does it at once")
 
@@ -115,7 +114,8 @@ def alone(fleet, name):
 
 def told(image, was, problems, notes, quiet, can):
     """A machine's rows about its OS image, with what only the network knows (`problems` and `notes` in place): `was`: the
-    last image that did not work there (failed()), `can`: Update can bring it one. True when that is a new problem."""
+    last image that did not work there (failed()), `can`: Update can bring it one (and the control node does in the
+    machine's maintenance window, Control.image_tick). True when that is a new problem."""
     # (just started it has not asked yet whether a newer one is out: what the network remembers says it at once)
     if was and (was.get("version") == image.get("newer") or not image.get("newer") and osimage.newer(was.get("version"), image["version"])):
         problems[:] = [p for p in problems if p["key"] != "image-waits"]
@@ -129,7 +129,8 @@ def told(image, was, problems, notes, quiet, can):
         return True
     for p in problems if can else ():
         if p["key"] == "image-waits":
-            p.update(hint="Update makes its new OS image and restarts it from there.", actions=facts.actions("image-failed"))
+            p.update(hint="In its maintenance window, or now with Update." if os.environ.get("KIWI_CONTROL_HOST") else
+                     "Update makes its new OS image and restarts it from there.", actions=facts.actions("image-failed"))
     return False
 
 
@@ -189,6 +190,7 @@ class Renewal:
         self._say = say
         self.outcome = ""           # "done", "back" once it is over
         self.why = ""
+        self.started = False        # ...did it start from the new image at all
 
     def say(self, text):
         self._say("%s: %s" % (self.host.name, text))
@@ -211,13 +213,19 @@ class Renewal:
             raise KiwiError("an OS image of %s from before is still in the provider's storage, with its SSH host key, and cannot be "
                             "deleted now: no new one is uploaded. Nothing was changed" % self.host.name)
         old = self.client.attached_iso(server)
+        own = os.environ.get("KIWI_CONTROL_OWN") == "1"
+        if not old and own:                 # (at night nobody reads that, and nobody is there when it does not start)
+            raise KiwiError("no image is attached at its provider now, so there is no way back if the new one does not start: not by "
+                            "itself. Update on its page does it")
         if not old:
             self.say("no image is attached at the provider now: if the new one does not start, there is no way back to an earlier one")
         # noted before the first byte goes out: a run that ends here leaves the next one the name to delete
-        self.note(phase="upload", server=server, new=key, old=old or "", version=version, had=had, drop=[], tries=0, since=int(self.clock()))
+        until = os.environ.get("KIWI_UNTIL") or ""      # (kept with it: also for whoever goes on with it later)
+        self.note(phase="upload", server=server, new=key, old=old or "", version=version, had=had, drop=[], tries=0, since=int(self.clock()),
+                  **({"until": int(until)} if own and until.isdigit() else {}))
         try:
             self.say("uploading its new OS image %s (%d MB); it runs meanwhile" % (version, thin.size(media) >> 20))
-            self.client.upload_iso(key, media)
+            self.client.upload_iso(key, media, say=self.say)
             self.keep()
         except (KiwiError, OSError, KeyboardInterrupt):
             if self.rec().get("new") == key:
@@ -255,6 +263,7 @@ class Renewal:
             return
         if self.client.state(sid) != "SHUTOFF":
             if rec.get("phase") == "switch":
+                in_time(rec.get("until"), self.clock())
                 self.ready()
                 if self.look()[1] == "ready":       # (what it holds in RAM, once more: peers that came while it uploaded)
                     self.keep()
@@ -309,21 +318,23 @@ class Renewal:
         return True
 
     def _over(self, rec, back):
-        name = self.host.name
+        name, self.started = self.host.name, bool(rec.get("started"))
 
         def do(state):
             marks = state.setdefault(FAILED, {})
-            if back:
+            if back and not self.started:       # (its provider did not take it: that is no fault of the image)
+                pass
+            elif back:
                 marks[name] = {"version": rec["version"], "before": rec.get("had") or "", "at": int(self.clock()),
                                "why": str(rec.get("why") or "")[:160]}
             else:
                 marks.pop(name, None)
             if not marks:
-                state.pop(FAILED)
+                state.pop(FAILED, None)
         self.change(do)
         self.outcome, self.why = ("back", str(rec.get("why") or "")) if back else ("done", "")
         # the other one's name on record before it is deleted: a run that ends between the two leaves it to the next
-        drop = [rec["new"] if back else rec.get("old")]
+        drop = list(rec.get("drop") or []) + [rec["new"] if back else rec.get("old")]
         self.note(phase="clean", drop=[k for k in drop if k])
         self.clean([], force=True)
         return True
@@ -332,7 +343,8 @@ class Renewal:
         if not rec.get("old"):
             raise Stuck("%s does not work on its new OS image (%s), and there is no earlier one at its provider: its console there "
                         "says more" % (self.host.name, why))
-        self.say("the new OS image %s does not work there (%s): back to the one before" % (rec["version"], why))
+        self.say("the new OS image %s %s there (%s): back to the one before"
+                 % (rec["version"], "does not work" if rec.get("started") else "could not be started", why))
         self.note(phase="back", why=why, tries=0, since=int(self.clock()))
         return False
 
@@ -356,13 +368,25 @@ class Renewal:
                 self.note(tries=tries + 1)
                 if phase == "switch" and tries + 1 >= TRIES and rec.get("old"):
                     return self._go_back(rec, str(e).splitlines()[-1][:160])
+                if phase == "back" and tries + 1 >= TRIES and self.client.state(rec["server"]) == "SHUTOFF":
+                    # the one before cannot be attached any more (deleted at the provider, a fault there): on again from
+                    # the new one, and it stays on it, well or not. Better than a master that is switched off
+                    self.say("the OS image before cannot be started (%s): on from the new one again" % str(e).splitlines()[-1][:120])
+                    self.note(phase="switch", stay=True, tries=0)
+                    return False
                 raise
-            self.note(phase="boot" if phase == "switch" else "return", tries=0, offs=0, since=int(self.clock()))
+            self.note(phase="boot" if phase == "switch" else "return", tries=0, offs=0, since=int(self.clock()),
+                      **({"started": True} if phase == "switch" else {}))
             return False
         version, state = self.look()
         if phase == "return":
             if state != "unreachable" and version != rec["version"]:
-                return self._over(rec, back=True)       # (its role is then what any start in RAM needs)
+                if state == "blank":            # (now, not with the control node's next look: there may be none)
+                    try:
+                        self.role()
+                    except (KiwiError, OSError) as e:
+                        self.say("its role failed: %s" % (str(e).splitlines() or ["?"])[-1][:160])
+                return self._over(rec, back=True)
         elif version == rec["version"] and state == "busy":
             return False
         elif version == rec["version"] and state != "unreachable":
@@ -370,6 +394,9 @@ class Renewal:
             if not bad:
                 return self._over(rec, back=False)
             if tries + 1 >= TRIES:
+                if rec.get("stay"):
+                    raise Stuck("%s is not well on its new OS image (%s), and the one before cannot be started at its provider"
+                                % (self.host.name, bad))
                 return self._go_back(rec, bad)
             self.note(tries=tries + 1)
             return False

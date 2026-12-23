@@ -11,6 +11,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -38,6 +39,7 @@ class World:
         self.runs, self.up_at, self.role = OLD, 0.0, True       # the release it runs, when it answers, has it its role
         self.starts = {OLD: True, NEW: True}                    # does a machine come up on this release
         self.sick, self.away, self.undeletable, self.other_gone = [], False, set(), ""
+        self.refused = set()                                    # images the provider does not attach
         self.state, self.kept = {}, []
         self.fleet = types.SimpleNamespace(path=os.path.join(tmp, "fleet.yaml"), resolve_path=lambda p: os.path.join(tmp, p))
         self.host = types.SimpleNamespace(name="trifle")
@@ -58,7 +60,7 @@ class World:
         if self.away:
             raise KiwiError("netcup is not reachable: no route")
 
-    def upload_iso(self, key, media):
+    def upload_iso(self, key, media, say=None):
         self._there()
         self.op("upload " + key)
         self.store[key] = NEW
@@ -81,6 +83,8 @@ class World:
     def attach_iso(self, _sid, key):
         self._there()
         assert not self.power_on, "attached while it runs"
+        if key in self.refused:
+            raise KiwiError("netcup POST /servers/7/iso: 422 no such image")
         self.op("attach " + key)
         self.attached = key
         self.after()
@@ -178,15 +182,15 @@ class TestTheChange(Base):
         r = w.begin()
         self.assertEqual(r.through(), "back")
         self.assertIn("did not answer within 15 minutes", r.why)
-        self.assertEqual(w.done()[-4:], ["off", "attach old.iso", "on", "delete new.iso"])
+        self.assertEqual(w.done()[-5:], ["off", "attach old.iso", "on", "role", "delete new.iso"])
         self.assertEqual((w.runs, list(w.store), w.attached), (OLD, ["old.iso"], "old.iso"))
         self.assertEqual(renew.failed(w.state, "trifle")["version"], NEW)
         # not tried again unasked for a week; a newer one is
         self.assertTrue(renew.held(w.state, "trifle", NEW, now=w.now + 86400))
         self.assertFalse(renew.held(w.state, "trifle", NEW, now=w.now + 8 * 86400))
         self.assertFalse(renew.held(w.state, "trifle", "45.20261215.3.0", now=w.now))
+        self.assertTrue(renew.held(w.state, "trifle", NEW, now=w.now + 7.02 * 86400))        # (the window a week later, some minutes on)
         # asked for again, it is, and a success forgets the failure
-        w.send()
         w.starts[NEW] = True
         self.assertEqual(w.begin("again.iso").through(), "done")
         self.settled(w, NEW)
@@ -198,8 +202,52 @@ class TestTheChange(Base):
         r = w.begin()
         self.assertEqual(r.through(), "back")
         self.assertEqual(r.why, "its VPN server is not up")
-        self.assertEqual(w.done().count("role"), 1)     # (its role ran: only asked again whether it is well)
+        self.assertEqual(w.done().count("role"), 2)     # (once on each: its role ran, it is only asked again whether it is well)
         self.assertEqual(w.attached, "old.iso")
+
+    def test_the_image_before_cannot_be_started_any_more(self):
+        """Deleted at the provider meanwhile, or a fault there: on again from the new one, never left switched off."""
+        w = self.w
+        w.refused = {"old.iso"}
+        w.starts[NEW] = False
+        r = w.begin()
+        up = w.sleep
+
+        def later(s):                       # (its first start failed for a reason that passed)
+            up(s)
+            if "back" in str(w.state.get(renew.KEY)):
+                w.starts[NEW] = True
+        w.sleep = later
+        r.sleep = later
+        self.assertEqual(r.through(), "done")
+        self.assertIn("the OS image before cannot be started", " ".join(r.said))
+        self.settled(w, NEW)
+        self.assertEqual(w.state, {})
+
+    def test_not_well_on_the_new_one_and_the_one_before_is_gone(self):
+        w = self.w
+        w.refused, w.sick = {"old.iso"}, ["its VPN server is not up"]
+        with self.assertRaises(renew.Stuck) as e:
+            w.begin().through()
+        self.assertIn("is not well on its new OS image (its VPN server is not up)", str(e.exception))
+        self.assertEqual((w.power_on, w.runs, w.role), (True, NEW, True))
+        n = len(w.done())
+        for _ in range(5):                  # it stays there: no more restarts
+            with self.assertRaises(renew.Stuck):
+                w.renewal().step()
+        self.assertEqual(len(w.done()), n)
+        w.sick = []                         # somebody mended it: the next look ends the change
+        self.assertTrue(w.renewal().step())
+        self.settled(w, NEW)
+
+    def test_a_provider_that_does_not_take_it_is_no_fault_of_the_image(self):
+        w = self.w
+        w.refused = {"new.iso"}
+        r = w.begin()
+        self.assertEqual((r.through(), r.started), ("back", False))
+        self.assertIn("could not be started there", " ".join(r.said))
+        self.settled(w, OLD)                # (with its role)
+        self.assertEqual(w.state, {})       # no mark: tried again at the next window
 
     def test_no_image_before_no_way_back(self):
         w = self.w
@@ -319,7 +367,7 @@ class TestItsStorage(Base):
         w = self.w
         up = w.upload_iso
 
-        def slow(key, media):
+        def slow(key, media, say=None):
             up(key, media)
             w.state[renew.KEY]["trifle"].update(new="theirs.iso", by="another")
         w.upload_iso = slow
@@ -473,7 +521,7 @@ class TestUpdateNetwork(tk.Base):
         def owner(key):
             return self.w["gate-b" if "gate-b" in key else "gate"]
         return types.SimpleNamespace(
-            upload_iso=lambda key, media: owner(key).upload_iso(key, media), delete_iso=lambda key: owner(key).delete_iso(key),
+            upload_iso=lambda key, media, say=None: owner(key).upload_iso(key, media), delete_iso=lambda key: owner(key).delete_iso(key),
             attached_iso=lambda sid: on(sid, "attached_iso", sid), attach_iso=lambda sid, key: on(sid, "attach_iso", sid, key),
             state=lambda sid: on(sid, "client_state", sid), power=lambda sid, up: on(sid, "power", sid, up), find=lambda ref: {"id": int(ref)})
 
@@ -485,7 +533,9 @@ class TestUpdateNetwork(tk.Base):
             w = self.w[name_of(tgt)]
             w.now = self.now[0]
             said = w.run(tgt, text)
-            return said if "OSTREE_VERSION" in text or "ROLE" in text or ram.STATE_PROBE in text else b""
+            if "OSTREE_VERSION" in text or "ROLE" in text:
+                return said
+            return said.split(b"\n")[1] if ram.STATE_PROBE in text else b""
 
         def role(tgt, script, prefix="", **k):
             if script != cli.UPDATE_IMAGES:         # (--update asks for newer container images after each role)
@@ -549,10 +599,11 @@ class TestUpdateNetwork(tk.Base):
         self.assertIn("Stopped here. Not touched: gate-b", err)
         self.assertEqual((self.w["gate"].runs, list(self.w["gate"].store)), (OLD, ["old-gate.iso"]))
         self.assertFalse([x for x in self.log if x.startswith("gate-b")])
+        self.assertTrue(self.w["gate"].role)        # (sent before the job ended: without a control node nobody else does)
         steps = jobsummary.summarize(["gate", "gate-b"], (out + err).splitlines(), "failed")["steps"]
         self.assertEqual([(s["name"], s["state"]) for s in steps], [("gate", "failed"), ("gate-b", "left")])
         # the control node's own update does not try it again; a person's does, and at once
-        self.w["gate"].role, self.log[:] = True, []
+        self.log[:] = []
         with mock.patch.dict(os.environ, {"KIWI_CONTROL_OWN": "1"}):
             rc, out, err = self.update("gate")
         self.assertEqual((rc, self.log), (0, ["gate: role"]), err)
@@ -573,6 +624,70 @@ class TestUpdateNetwork(tk.Base):
         with mock.patch.dict(os.environ, {"KIWI_CONTROL_OWN": "1", "KIWI_UNTIL": str(2 ** 40)}):
             rc, _out, err = self.update("gate")
         self.assertEqual((rc, w.runs), (0, NEW), err)
+
+    def test_its_window_is_over_when_somebody_goes_on_with_it(self):
+        """The control node restarted after the upload: the look every minute keeps to the window too, a person does not."""
+        for person in (False, True):
+            self.broken_off()
+            w = self.w["gate"]
+            w.power_on, w.role = True, True
+            w.runs, w.attached, w.store = OLD, "old-gate.iso", {"old-gate.iso": OLD, "new-gate.iso": NEW}
+            cli.change_state(self.f, lambda st: st[renew.KEY]["gate"].update(until=int(self.now[0]) - 60))
+            if person:
+                rc, _out, said = self.update("gate")
+                self.assertEqual((rc, w.runs, w.role), (0, NEW, True), said)
+            else:
+                said = self.look(2)
+                self.assertIn("its maintenance window ended", said)
+                self.assertEqual((w.power_on, w.runs, list(w.store)), (True, OLD, ["old-gate.iso"]))
+            self.assertNotIn(renew.KEY, cli.fleet_state(self.f))
+
+    def test_by_itself_never_without_a_way_back(self):
+        w = self.w["gate"]
+        w.attached, w.store = None, {}
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_OWN": "1", "KIWI_UNTIL": str(2 ** 40)}):
+            rc, _out, err = self.update("gate")
+        self.assertEqual((rc, self.log), (1, ["gate: role"]))
+        self.assertIn("there is no way back if the new one does not start: not by itself", err)
+        self.assertEqual(self.update("gate")[0], 0)         # a person's does
+        self.assertEqual(w.runs, NEW)
+
+    def test_the_first_master_dies_while_the_second_ones_image_is_uploaded(self):
+        """It was well after its turn, an hour ago: it is asked again right before the other one goes down."""
+        up = self.w["gate-b"].upload_iso
+
+        def slow(key, media, say=None):
+            up(key, media)
+            self.w["gate"].power_on = False
+        self.w["gate-b"].upload_iso = slow
+        rc, _out, err = self.update()
+        self.assertEqual(rc, 1)
+        self.assertIn("gate-b is the only master left (gate ", err)
+        self.assertEqual([x for x in self.log if x.startswith("gate-b")][-2:], ["gate-b: upload " + self.log[-2].split(" ")[-1],
+                                                                              "gate-b: delete " + self.log[-2].split(" ")[-1]])
+        self.assertEqual((self.w["gate-b"].power_on, self.w["gate-b"].runs, self.w["gate-b"].role), (True, OLD, True))
+
+    def test_a_server_that_is_never_to_be_touched(self):
+        with mock.patch.object(cli.netcup, "untouchable", lambda server: server["id"] == 7):
+            rc, _out, err = self.update("gate")
+        self.assertEqual((rc, self.log), (1, ["gate: role"]))
+        self.assertIn("listed in KIWI_NEVER", err)
+
+    def test_the_media_it_made_go_and_a_persons_stay(self):
+        media = os.path.join(self.tmp, "output", "gate", "gate.iso")
+        folder = os.path.dirname(media)
+        self.assertEqual(self.update("gate")[0], 0)
+        self.assertEqual([f for f in os.listdir(folder) if ".iso" in f], [])
+        for end in ("", ".renewal", ".bare"):       # a run that was ended left its own: the next one deletes them
+            tk.write(media + end, "left")
+        self.newest = OLD
+        self.broken_off()
+        self.assertEqual(self.update("gate")[0], 0)
+        self.assertEqual([f for f in os.listdir(folder) if ".iso" in f], [])
+        tk.write(media, "a person made these")
+        self.w["gate"].store, self.w["gate"].attached, self.w["gate"].runs, self.newest = {"o-gate.iso": OLD}, "o-gate.iso", OLD, NEW
+        self.assertEqual(self.update("gate")[0], 0)
+        self.assertEqual([f for f in os.listdir(folder) if f == "gate.iso"], ["gate.iso"])
 
     def test_without_its_providers_token_it_stays_and_the_update_goes_on(self):
         def none(fleet, h):
@@ -610,6 +725,46 @@ class TestUpdateNetwork(tk.Base):
         self.assertNotIn(renew.KEY, cli.fleet_state(self.f))
         self.assertFalse([x for x in self.log if x.startswith("gate-b")])
 
+    def look(self, times, **state):
+        a = argparse.Namespace(fleet=self.f.path, hosts=[], ssh=None, once=True, interval=60, timer=None, toolchain="auto",
+                               output_dir=None, cache=None, verbose=False)
+        said = ""
+        for _ in range(times):
+            _rc, out, err = self.run_cli(call=lambda: cli.cmd_watch(a))
+            said, self.now[0] = said + out + err, self.now[0] + 60
+        return said
+
+    def test_the_provider_goes_away_after_the_restart(self):
+        """The master is blank, on the image before, and its provider answers nobody: it gets its role all the same."""
+        self.broken_off()
+        w = self.w["gate"]
+        w.power_on, w.role, w.away = True, False, True
+        said = self.look(3)
+        self.assertEqual((w.power_on, w.runs, w.role), (True, OLD, True), said)
+        self.assertIn(renew.KEY, cli.fleet_state(self.f))
+        w.away = False                      # after three tries it is given up for now: no fault of the image, so no mark
+        said = self.look(5)
+        self.assertEqual((w.power_on, w.runs, w.role, list(w.store)), (True, OLD, True, ["old-gate.iso"]), said)
+        self.assertNotIn(renew.KEY, cli.fleet_state(self.f))
+        self.assertEqual(renew.failed(cli.fleet_state(self.f), "gate"), {})
+
+    def test_a_full_disk_here_does_not_keep_the_role_back(self):
+        self.broken_off()
+        w = self.w["gate"]
+        w.power_on, w.role = True, False
+        with mock.patch.object(renew.Renewal, "note", side_effect=OSError(28, "No space left on device")):
+            said = self.look(2)
+        self.assertTrue(w.role, said)
+
+    def test_the_look_leaves_the_only_master_up(self):
+        self.broken_off()
+        w = self.w["gate"]
+        w.power_on = True
+        self.w["gate-b"].power_on = False
+        said = self.look(2)
+        self.assertIn("gate is the only master left", said)
+        self.assertEqual((w.power_on, w.runs, w.role), (True, OLD, True))
+
     def test_new_install_media_take_the_place_of_one_that_broke_off(self):
         """`vps install` from media made by hand: what the change left at the provider goes with it."""
         self.broken_off()
@@ -630,6 +785,23 @@ class TestUpdateNetwork(tk.Base):
         rc, _out, err = self.update("gate")
         self.assertEqual((rc, self.log), (1, []))
         self.assertIn("gate: skipped: another controller changes the OS image of gate now", err)
+
+
+class TestTheUpload(unittest.TestCase):
+    def test_it_says_how_far_it_is(self):
+        """A job that says nothing for an hour is ended: on a slow line the upload would never be through."""
+        from kiwiserver import netcup
+        now, said = [0], []
+        f = netcup._Told(io.BytesIO(b"x" * (4 << 20)), 4 << 20, said.append, clock=lambda: now[0])
+        got = b""
+        while True:
+            part = f.read(1 << 20)
+            if not part:
+                break
+            got += part
+            now[0] += 200
+        self.assertEqual(len(got), 4 << 20)
+        self.assertEqual(said, ["3 of 4 MB uploaded"])
 
 
 class TestTheApp(unittest.TestCase):
@@ -711,7 +883,42 @@ class TestInItsWindow(tk.Base):
         tk.write(self.f.path, text.replace("days: [Sun]", "enabled: false").replace("- Sun", "- Sun\n    enabled: false"))
         self.assertIsNone(self.tick())                          # updates are off
         tk.write(self.f.path, text)
-        self.assertEqual(self.tick(), "job")
+        with mock.patch.object(controlmod.storemod.Store, "exists", lambda _self: True):
+            self.assertIsNone(self.tick())                      # its store stays closed after a restart: nobody would go on
+            with mock.patch.object(self.c, "auto_state", lambda: {"disk": True}):
+                self.assertEqual(self.tick(), "job")
+        self.c._image_tried.clear()
+        tk.write(self.f.path, text.replace("server: 7", "note: x").replace("server: 8", "note: x"))
+        self.assertIsNone(self.tick())                          # nobody said that it is at netcup
+
+    def test_the_job_hears_when_the_window_ends(self):
+        """From the timer to the process: KIWI_UNTIL, and that nobody asked for it."""
+        seen = []
+
+        class Ran:
+            pid, returncode, stdin = 1, 0, None
+
+            def __init__(self, _argv, env=None, **_k):
+                seen.append({k: env.get(k) for k in ("KIWI_UNTIL", "KIWI_CONTROL_OWN")})
+
+            def wait(self, timeout=None):
+                return 0
+
+            def poll(self):
+                return 0
+        mock.patch.stopall()
+        info = {"hosts": [{"name": "gate", "role": "master"}, {"name": "gate-b", "role": "master"}]}
+        with mock.patch.object(controlmod.Control, "locked", lambda _self: False), mock.patch.object(self.c, "fleet_info", lambda: info), \
+                mock.patch.object(controlmod.subprocess, "Popen", Ran), mock.patch.object(self.c, "_pushed", lambda: False):
+            self.c.start("update", ["gate"], user="control", self_first=False, until=self.sunday + 5400)
+            end = time.time() + 20
+            while not seen and time.time() < end:
+                time.sleep(.05)
+        self.assertEqual(seen[:1], [{"KIWI_UNTIL": str(int(self.sunday + 5400)), "KIWI_CONTROL_OWN": "1"}])
+
+    def test_the_timer_looks(self):
+        import inspect
+        self.assertIn("self.image_tick()", inspect.getsource(controlmod.Control))
 
 
 class TestTheRestart(unittest.TestCase):

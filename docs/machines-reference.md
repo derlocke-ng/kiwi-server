@@ -325,9 +325,12 @@ Compliance counts both under *Update windows*.
 ### A newer OS image
 
 The control node brings it one in the master's maintenance window, when a newer
-release is out (`updates.enabled`, on by default). Outside of it, **Update
-network** or **Update** on the master's page does it at once. The master gets its
-role first, then the OS image:
+release is out (`updates.enabled`, on by default). It does so only where its
+secret store [opens without a login](control-reference.md#secrets) after a
+restart: a control node that restarts in the same window has to be able to
+finish the change. Outside of the window, **Update network** or **Update** on
+the master's page does it at once. The master gets its role first, then the OS
+image:
 
 1. The control node downloads Fedora's live ISO, checks its signature and adds
    the master's live Ignition. Its disk needs 2.4 GB free for that; with less,
@@ -343,9 +346,12 @@ role first, then the OS image:
 
 If the master does not answer within 15 minutes, or its containers, its VPN
 server or its Pi-hole do not come up on the new image, it reboots from the
-image before, the new one is deleted, and the job ends there. Its page then
-says *OS update failed*. The control node leaves that release alone for 7 days;
-an update that you start tries it at once.
+image before and gets its role, the new one is deleted, and the job ends there.
+Its page then says *OS update failed*. The control node leaves that release
+alone for 8 days; an update that you start tries it at once. When the image
+before cannot be started any more (somebody deleted it at the provider), the
+master starts from the new one again and stays on it. Without an image before
+at the provider, only an update that you start goes ahead.
 
 Of two masters the second has its turn when the first is back. While the other
 one is away, a master does not go down. When the maintenance window ends before
@@ -1039,10 +1045,13 @@ two.
 
 The machine agent runs a second service, `kiwi-client-watch`, as root, with Auto-connect on or
 off. It looks at once when NetworkManager reports a change (another Wi-Fi, a cable, a resume from
-sleep) and when the kill switch reports one (another mode, a gateway it no longer trusts), and
-every 15 seconds otherwise (every 20 seconds on a LAN it checked). With two masters and
-Auto-connect on it also sends, every 2 seconds, an ICMP echo to the master in use. Before machine
-agent 44 this service did not run with Auto-connect off.
+sleep) and when the kill switch reports one (another mode, a gateway it no longer trusts). Every
+15 seconds (every 20 seconds on a LAN it checked) it compares the kernel's routes and link
+counters and its own files with the last look, and looks again when one of them changed. It also
+looks every 5 minutes, and every 15 seconds while it does not get these reports. With two masters
+and Auto-connect on it also sends, every 2 seconds, an ICMP echo to the master in use. While
+nothing changes this takes less than 0.5 % of one CPU core (machine agent 51 or later). Before
+machine agent 44 this service did not run with Auto-connect off.
 
 - **The kill switch's mode.** In `full` and `network` the agent keeps the masters' connections
   up, and in `network` none of them is the default route. When the kill switch is set to `own`

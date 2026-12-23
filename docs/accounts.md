@@ -94,6 +94,8 @@ and *Public invite codes* list the people and the codes.
 | **Other services** | Immich, Paperless, Vaultwarden and the control page take the network's own accounts only. They would mistake a public account for the network's account of that name |
 | **Deleting** | **Delete…** removes the account. Their files stay in the services. **Erase everywhere…** and the copy of a person's data work for the network's accounts only |
 
+**Disable…**, **Enable** and **Delete…** at a public account end and open its access in Forgejo and Nextcloud, as at the network's own.
+
 On the command line, `--public` means these accounts: `kiwi-server accounts ~/kiwi/fleet.yaml requests --public`.
 
 ## Help someone who cannot log in
@@ -108,7 +110,9 @@ their own.
 
 ## When someone leaves
 
-- **Delete…** removes the account. Their files, photos and documents stay in the services.
+- **Disable…** ends the login and what is open in the apps: sessions, API tokens, SSH keys. **Enable** undoes it.
+  [What ends in each app](control-reference.md#disable-an-account).
+- **Delete…** removes the account, and ends the same. Their files, photos and documents stay in the services.
 - **Erase everywhere…** removes those too, in Nextcloud, Immich, Paperless, Forgejo and XMPP. The page first asks each of them what it keeps of
   the person, and shows you the list before anything is deleted. Some entries are not ticked, for example documents that the law may make you
   keep. Services marked *by hand*, Vaultwarden for one, are not asked: delete the person there yourself.

@@ -924,6 +924,48 @@ from this controller, `power off`) with the next one. So Kiwi Server shows a mac
 *Not applied yet* only when it really is behind, whoever applied it last. Only one
 sync of a fleet folder runs at a time; a second one waits for it.
 
+## Disable an account
+
+In Accounts, at the person: ⋮, **Disable…**; **Enable** undoes it. `kiwi-server accounts NETWORK
+disable NAME` does the same. Delete, SCIM and an offboarding end the access in the same way. No
+step here deletes data.
+
+An app keeps sessions, API tokens and SSH keys of its own. Kiwi ends them in each app, by the
+account's id:
+
+| App | What ends | After Enable |
+|---|---|---|
+| Nextcloud | Sessions, app passwords, public links. What they shared stops for colleagues too | Files and shares are back; sync clients sign in again |
+| Forgejo | Login, sessions, API tokens, Git over HTTPS and SSH | The login, SSH keys and open sessions work again; API tokens are made anew |
+| Immich | Sessions, API keys. **Public links stay open** | They sign in again |
+| Paperless | Sessions, the API token. **Share links stay open** | They sign in again |
+| Vaultwarden | Every login and device. Needs a plain `vault.admin_token` | They sign in again |
+| Control page, game page | Open logins | They sign in again |
+
+Without a plain `vault.admin_token` (not set, or an `argon2` hash), the master password still logs
+in to Vaultwarden although the account is disabled. Disable the user on Vaultwarden's admin page.
+
+Accounts shows what is left under **App access**:
+
+- *waiting*: the app has not been told yet, because its machine or the app does not answer. The
+  control node tries again every five minutes.
+  The accounts app itself stands there when it could not be asked who is disabled or deleted.
+- *still open*: public links, an app where a person has to end the access, or a user of an app
+  that another account signs in as too.
+- *check*: the account is active again, but nobody enabled it. A restored older copy of the
+  accounts app looks like that. The apps stay closed until somebody presses **Enable**.
+
+Whoever is taken out of `admins` loses the admin rights in Nextcloud, Forgejo and Immich at once,
+in open sessions too. When the accounts app does not answer, or has no accounts, nobody's access
+is changed. The control node looks at the accounts every hour, for accounts disabled or taken out
+of `admins` in Kanidm itself. An account deleted in Kanidm itself is only missing there: the apps
+keep its access. Delete it in Accounts instead. After the restore of an app from an older backup run
+`kiwi-server accounts NETWORK access`: a person ended since then has access there for up to a day
+otherwise.
+
+`kiwi-server accounts NETWORK access` looks now and prints what is left. Without a control node,
+run it again for an app that did not answer.
+
 ## Offboard a person
 
 For somebody who managed the network and leaves. In Accounts, at the person: ⋮,
@@ -934,8 +976,8 @@ what is left to do by hand; nothing happens before **Offboard…** at its end.
    in there again, and the control node refuses its controllers from that moment, also
    while a job runs and also at a shared controller where the person is still logged in.
    The controller invites the person made are void, and the VPN devices of their
-   controllers are taken off the masters' VPN servers. Then the account is disabled and no
-   longer an admin, and the controllers and their VPN devices are removed from the
+   controllers are taken off the masters' VPN servers. Then the account is disabled, in
+   the apps too ([Disable an account](#disable-an-account)), and no longer an admin, and the controllers and their VPN devices are removed from the
    network's data. That removal waits for the job that runs; until then the row says
    *waiting*. A controller counts as theirs when it was set under Controllers, *Person…*.
    The page lists the controllers without a person, and the ones the audit log names the

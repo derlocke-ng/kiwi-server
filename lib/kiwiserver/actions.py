@@ -173,6 +173,8 @@ ACTIONS = {
         "connect": ("<machine> [app]", "an app signs people in with the network's accounts (single sign-on)",
                     "--public --dry-run --to --ssh"),
         "import": ("<file.csv>", "accounts from a CSV file: name, display name, groups", "--dry-run --to --ssh"),
+        "access": ("", "end what disabled accounts can still do in the apps; what is left, as JSON",
+                   "--public --dry-run --to --ssh"),
         "where": ("<name>", "where a person has data, as JSON", "--to --ssh"),
         "erase": ("<name>", "their data erased and their account deleted, with --yes (without: where they have data)",
                   "--yes --only --dry-run --to --ssh"),

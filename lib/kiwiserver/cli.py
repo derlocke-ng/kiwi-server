@@ -3624,22 +3624,60 @@ def _others_carry(h, in_use, state):
         raise renewmod.NotNow("%s is the only master left (%s)" % (h.name, ", ".join("%s %s" % x for x in sorted(gone.items()))))
 
 
-def finish_image(fleet, h, role, well, ready=lambda: None, whole=True):
+def _drop_made(media_dir, name):
+    """The install media a change of its OS image made (`.renewal` says so beside them): they go with it, also when the run
+    that made them was ended. Media somebody else made stay."""
+    base = os.path.join(media_dir, name, name + ".iso")
+    if os.path.isfile(base + ".renewal"):
+        thin.drop(base)
+        for end in (".bare", ".renewal"):       # (.bare says that those media carry no role: found by the drill)
+            with contextlib.suppress(OSError):
+                os.remove(base + end)
+
+
+@contextlib.contextmanager
+def _media_in_ram(fleet):
+    """An image is made here that nobody asked for, with the machine's SSH host key in it: on a controller with an open
+    secret store too it stays in RAM, only what differs from the stock image (thin.py), as on a control node."""
+    st = store.Store.for_fleet(fleet.path)
+    if thin.wanted() or not (st.exists() and st.is_open()):
+        yield
+        return
+    os.environ["KIWI_MEDIA_DIR"] = os.path.join(st.runtime(), "media")
+    try:
+        yield
+    finally:
+        os.environ.pop("KIWI_MEDIA_DIR", None)
+
+
+def finish_image(args, fleet, h, role, well, ready=lambda: None, whole=True):
     """Go on with a change of its OS image that a process before this one began: to its end (`whole`), or one step (the
-    look every minute). "" while it is under way, or "done", "back", "over" (the machine was never touched)."""
+    look every minute). (how it ended, why): "" while it is under way, or "done", "back", "over" (the machine was never
+    touched)."""
     rec = renewmod.record(fleet_state(fleet), h.name)
     if not renewmod.ours(rec, renewmod.me(fleet)):
         raise renewmod.NotNow("another controller changes the OS image of %s now" % h.name)
     with renewmod.alone(fleet, h.name) as free:
         if not free:
             raise renewmod.NotNow("the OS image of %s is being changed already" % h.name)
+        with contextlib.suppress(OSError):
+            with _media_in_ram(fleet):
+                _drop_made(media_dir_for(args, fleet), h.name)
         renewal = _renewal(fleet, h, _image_store(fleet, h), role, well, ready)
+        if whole and rec.get("until") and os.environ.get("KIWI_CONTROL_OWN") != "1":
+            renewal.note(until=0)           # (begun by the control node in a window, and a person wants it now)
         if whole:
-            return renewal.through() or "over"
-        return (renewal.outcome or "over") if renewal.step() else ""
+            return renewal.through() or "over", renewal.why
+        return ((renewal.outcome or "over") if renewal.step() else ""), renewal.why
 
 
 def renew_image(args, fleet, roles, ms, r, h, role, well, ready):
+    controller = not thin.wanted()
+    with _media_in_ram(fleet):
+        return _renew_image(args, fleet, roles, ms, r, h, role, well, ready, controller)
+
+
+def _renew_image(args, fleet, roles, ms, r, h, role, well, ready, controller):
     """Update network, a master in RAM: a newer OS image than the one it runs from is made here, goes to its provider, and
     the master starts from it (renew.py). True when it did; False when it runs the newest, or an image that did not
     work there is not tried again unasked. NotNow: nothing was taken down. KiwiError: it is back on the one before."""
@@ -3667,26 +3705,33 @@ def renew_image(args, fleet, roles, ms, r, h, role, well, ready):
         if not free:
             raise renewmod.NotNow("its OS image is being changed already")
         base = os.path.join(media_dir, h.name, h.name + ".iso")
+        _drop_made(media_dir, h.name)
         kept = thin.find(base)              # install media somebody made: made anew, and they stay
         renewal = _renewal(fleet, h, client, role, well, ready)
+        its, r.media_dir = r.media_dir, media_dir
         try:
-            renewmod.tidy(cache, media_dir)
+            if not controller:
+                renewmod.tidy(cache, media_dir)
             renewmod.room(cache, media_dir, newest)
             isomod.room_for(media_dir, h.name, isomod.THIN_ROOM if thin.wanted() else isomod.MEDIA_ROOM)
             isomod.LAN_CACHE = lan_cache(fleet, roles, ms, cache)
             version = renewmod.stock_version(isomod.fcos_base_iso(r.tc, stream, cache))
             if not osimagemod.newer(version, had):
                 return False
+            if not kept:
+                util.write_text(base + ".renewal", "made for a change of its OS image\n", 0o600)
             renewal.begin(server["id"], thin.find(r.build(h, cache).iso), _iso_key(h), version, had)
         except (KiwiError, OSError) as e:
             raise renewmod.NotNow("its OS image stays as it is: %s" % (str(e).splitlines() or ["?"])[-1])
         finally:
-            if not kept:
-                thin.drop(base)
-                with contextlib.suppress(OSError):
-                    os.remove(base + ".bare")       # (what says that those media carry no role: found by the drill)
-            renewmod.tidy(cache, media_dir)
+            r.media_dir = its
+            _drop_made(media_dir, h.name)
+            if not controller:
+                renewmod.tidy(cache, media_dir)
         if renewal.through() == "back":
+            if not renewal.started:
+                raise KiwiError("%s is on the OS image before (%s): %s could not be started there (%s)."
+                                % (h.name, had, version, renewal.why))
             raise KiwiError("%s is back from its reboot, and on the OS image before (%s): %s did not work there (%s)."
                             % (h.name, had, version, renewal.why))
     util.say("%s: back from its reboot, on OS image %s (before: %s), its services and containers well" % (h.name, version, had))
@@ -5828,9 +5873,8 @@ def cmd_apply(args):
         alone_asked = len(todo) == 1 and os.environ.get("KIWI_CONTROL_OWN") != "1"
 
         def others_carry(h):
-            renewmod.in_time()
-            if not alone_asked:
-                _others_carry(h, in_use, state)
+            if not alone_asked:         # (one that was well is asked again: an upload lies between, up to an hour)
+                _others_carry(h, in_use, {n: why for n, why in state.items() if why})
         for i, h in enumerate(todo):
             left = ", ".join(x.name for x in todo[i + 1:]) or "none"
             mine = h.name in [m.name for m in in_use]
@@ -5843,7 +5887,7 @@ def cmd_apply(args):
             if h.target == "coreos-ram" and getattr(args, "reboot", False) and renewmod.record(fleet_state(fleet), h.name):
                 # a change of its OS image that broke off: first to its end, whatever state the machine is in
                 try:
-                    ended = finish_image(fleet, h, send, lambda h=h: carefulmod.unwell(h, remote.reach(h), []), lambda h=h: others_carry(h))
+                    ended, why = finish_image(args, fleet, h, send, lambda h=h: carefulmod.unwell(h, remote.reach(h), []), lambda h=h: others_carry(h))
                 except renewmod.NotNow as e:
                     behind.append(h.name)
                     util.warn("%s: skipped: %s" % (h.name, e))
@@ -5852,7 +5896,7 @@ def cmd_apply(args):
                     continue
                 if ended == "back":
                     raise KiwiError("%s is back from its reboot, and on the OS image before: the newer one did not work there (%s). "
-                                    "Stopped here. Not touched: %s" % (h.name, renewmod.failed(fleet_state(fleet), h.name).get("why"), left))
+                                    "Stopped here. Not touched: %s" % (h.name, why, left))
             try:                        # a machine that does not answer is left out: nothing changes there
                 remote.run(remote.reach(h), "true")
             except KiwiError as e:
@@ -6824,7 +6868,9 @@ ACCOUNT_PAGE_OPS = ("invite", "invites", "revoke", "requests", "accept", "deny")
 ACCOUNT_OPS = ("create", "link", "list", "delete", "jabber", "desktop", "member", "members",
                # (the SCIM API's, scim.py: accounts module 1.4.1)
                "update", "disable", "enable", "groups", "group")
-ACCOUNT_KNOWN = ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "import", "connect")
+ACCOUNT_KNOWN = ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "import", "connect", "access")
+# what changes who may use the apps: they are told right after it (people.py)
+ACCOUNT_ACCESS = ("disable", "enable", "delete", "member", "group", "update")
 # the ones that only read: with --dry-run they run as they are (erase: its own look), every other one only says what
 # it would do; a word that is none of them is refused as without --dry-run
 ACCOUNT_READS = ("list", "invites", "requests", "groups", "members", "where")
@@ -6853,7 +6899,7 @@ SSO_MODULE = {"control-page": "control"}
 
 # the accounts for people from outside (the module accounts-public, docs/design/two-accounts.md): what `--public` takes, and
 # the services that keep its people apart from the network's own, with where those come back to
-PUBLIC_OPS = ACCOUNT_PAGE_OPS + ("create", "link", "list", "delete", "disable", "enable", "connect")
+PUBLIC_OPS = ACCOUNT_PAGE_OPS + ("create", "link", "list", "delete", "disable", "enable", "connect", "access")
 PUBLIC_CALLBACKS = {"git": "/user/oauth2/public-accounts/callback", "cloud": "/apps/user_oidc/code"}
 
 
@@ -6867,7 +6913,7 @@ def cmd_accounts(args):
     JSON: the control page reads it."""
     fleet, roles, ms = load(args)
     found = []
-    public = args.public
+    public = bool(args.public)
     if public and args.jabber:
         raise KiwiError("accounts: --public or --jabber, not both")
     module = "xmpp" if args.jabber else "accounts-public" if public else "accounts"
@@ -6897,6 +6943,9 @@ def cmd_accounts(args):
         return
     if what in ("where", "erase") and not args.jabber:
         return accounts_erase(args, fleet, roles, h, what, rest)
+    if what == "access" and not args.jabber:
+        print(json.dumps(accounts_access(args, fleet, roles, h, every=not args.later)))
+        return
     if what == "export" and not args.jabber:
         return accounts_export(args, fleet, roles, h, rest)
     if what == "import" and not args.jabber:
@@ -6980,8 +7029,24 @@ def cmd_accounts(args):
         most = 102 if what == "group" else 4 if what == "create" else 3
         cmd = script + 'sudo sh "$S" %s' % " ".join(shlex.quote(x) for x in [name] + rest[:most])
     else:
-        raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export")))
+        raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "access")))
     out = remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip()
+    if what in ACCOUNT_ACCESS:
+        from . import people as peoplemod
+        off = rest[1:2] if what == "member" and rest[:1] == ["admins"] and rest[2:3] == ["off"] else \
+            rest[2:] if what == "group" and rest[:2] == ["admins", "remove"] else []
+        if off or what == "enable":
+            change_state(fleet, lambda s: peoplemod.ask(s.setdefault(peoplemod.KINDS[public][0], {}), on=rest[:1] if what == "enable" else (), noadmin=off))
+        if not public and (off or what in ("disable", "delete")):       # (their logins at the control page end with this, whatever the apps do)
+            change_state(fleet, lambda s: peoplemod.over(s.setdefault("people", {}), off or rest[:1], time.time()))
+            state_told(fleet)
+        if not args.later:
+            try:                    # (done already: what an app did not take is said, and is no failure of this)
+                accounts_access(args, fleet, roles, h)
+            except KiwiError as e:
+                util.warn("the apps do not have it yet: %s. Again: kiwi-server accounts %s%s access" % (e, args.fleet, " --public" if public else ""))
+            # (else the control node goes on with who is ended as it was before, and ends an enabled person once more)
+            state_told(fleet, quiet=what != "enable")
     if what == "create" and not public:         # (Nextcloud knows a public account by its id, not by its name)
         from . import ui
         made = json.loads(out.splitlines()[-1])
@@ -7086,6 +7151,39 @@ def import_answer(people, out):
     return list(got.values())
 
 
+def state_told(fleet, quiet=False):
+    """What was just noted, told to the control node at once: its next sync may be a while away. Without an answer it goes
+    then."""
+    if not statemod.kept_elsewhere(_state_dir(fleet)):
+        return
+    from . import controlsync
+    try:
+        with controlsync.one_sync(_state_dir(fleet)):
+            told = controlsync.trade_state(_state_dir(fleet), controlsync.api_for(_state_dir(fleet), timeout=15))
+    except KiwiError:
+        told = False
+    if not told and not quiet:
+        util.warn("the control node does not answer: it has this when it does, within ten minutes")
+
+
+def accounts_access(args, fleet, roles, acc, every=False, erased=None):
+    """What disabled and deleted accounts, and who left `admins`, may still do in the apps ends (people.py): said on
+    stderr, returned as people.status gives it. `every`: every app is asked, not only the ones that have to be."""
+    from . import people as peoplemod
+    public = bool(args.public)
+    hosts = [x for x in fleet.hosts.values() if x.role in roles and not x.validate(roles)]
+    peoplemod.connected(fleet, hosts, public)
+    if getattr(args, "dry_run", False):
+        return peoplemod.status(fleet_state(fleet).get(peoplemod.KINDS[public][0]) or {}, peoplemod.apps(hosts, public))
+    for x in sorted((x for x in fleet.hosts.values() if x not in hosts), key=lambda x: x.name):
+        util.warn("%s: its settings have a mistake, so its apps are not asked" % x.name)
+    got = peoplemod.settle(lambda f: change_state(fleet, f), lambda: fleet_state(fleet), hosts, acc, ssh=args.ssh, every=every,
+                           erased=erased, public=public)
+    for line in peoplemod.words(got):
+        util.warn(line)
+    return got
+
+
 def accounts_erase(args, fleet, roles, acc, what, rest):
     """accounts where NAME: where the person has data, each part asked (JSON). accounts erase NAME
     --yes: erased there and their account deleted (erase.py); --only PART@MACHINE,…: these parts,
@@ -7109,6 +7207,10 @@ def accounts_erase(args, fleet, roles, acc, what, rest):
         print(json.dumps(erasemod.where(machines, accounts, name, ssh=args.ssh)))
         raise KiwiError("nothing was erased: that cannot be undone, so it needs --yes")
     done = erasemod.erase(machines, accounts, name, only=only, ssh=args.ssh)
+    try:
+        accounts_access(args, fleet, roles, acc, erased=name if not done["failed"] else None)
+    except KiwiError as e:
+        util.warn("the apps do not have it yet: %s" % e)
     print(json.dumps(done))
     if done["failed"]:
         raise KiwiError("not erased everywhere: %s" % ", ".join(done["failed"]))
@@ -7272,13 +7374,17 @@ def _watch_once(args):
             from . import careful as carefulmod
             in_use = fleet.masters() if len(fleet.masters()) > 1 else []
             try:
-                ended = finish_image(fleet, h, lambda a=a: cmd_apply(a), lambda h=h: carefulmod.unwell(h, remote.reach(h), []),
-                                     lambda h=h: _others_carry(h, in_use, {}), whole=False)
+                ended, _why = finish_image(args, fleet, h, lambda a=a: cmd_apply(a), lambda h=h: carefulmod.unwell(h, remote.reach(h), []),
+                                           lambda h=h: _others_carry(h, in_use, {}), whole=False)
                 util.say("%s: the change of its OS image: %s" % (h.name, ended or "under way"))
-            except KiwiError as e:
+            except renewmod.NotNow as e:
                 util.warn("%s: the change of its OS image: %s" % (h.name, e))
-            if rec.get("phase") != "clean":
                 continue
+            except (KiwiError, OSError) as e:       # (its provider is away, the disk here is full: a blank master gets its role all the same)
+                util.warn("%s: the change of its OS image: %s" % (h.name, e))
+            else:
+                if rec.get("phase") != "clean":
+                    continue
         tgt = remote.reach(h, args.ssh)
         st = ram_t.state(tgt)
         if st == "blank":
@@ -12602,6 +12708,7 @@ def build_parser():
     s.add_argument("--only", metavar="APP@MACHINE,…",
                    help="erase: only these apps (as where lists them), else the ticked ones; the account always. export: only these, else all")
     s.add_argument("--yes", action="store_true", help="erase: it cannot be undone, so it asks for this")
+    s.add_argument("--later", action="store_true", help=argparse.SUPPRESS)      # the control node tells the apps itself, after its answer
     s.add_argument("--dry-run", action="store_true", help=DRY_RUN)
     s.add_argument("--out", metavar="FILE", help="export: the AES-256 zip to write (on the control node: into control/exports/)")
     s.add_argument("--password-stdin", action="store_true",

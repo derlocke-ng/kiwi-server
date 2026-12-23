@@ -645,6 +645,7 @@ class TestEveryFile(unittest.TestCase):
             "phone-codes.json", "rotation-steps.json", "agents-seen.json", "waiting.json", "acks.json", "join-group.json", "first-admin.json",
             "watch.json", "ca.pem", "kiwi-phones.json", "moves.json", "restored.json", "salt",
              "pieces", "offboard.json", "roles.json", "keys-change",
+             "opened.json",        # who unlocked each machine at its last start: known after a takeover too
              "data-shape"}         # which release wrote the data: it says so of the data, wherever that lies
 
     @staticmethod

@@ -1189,8 +1189,11 @@ KEEP = RAM + "/keep"                    # a master's connection as it was (its k
 def keep_connections(st):
     root("install -d -m 0700 %s && cp -a /etc/NetworkManager/system-connections/*.nmconnection %s/" % (KEEP, KEEP))
     def back():
-        root("for f in %s/*.nmconnection; do cmp -s \"$f\" \"/etc/NetworkManager/system-connections/${f##*/}\" || cp -a \"$f\" /etc/NetworkManager/system-connections/; done; "
-             "nmcli connection reload; rm -rf %s" % (KEEP, KEEP))
+        # (made again by the agent, a connection is in a file of another name: that one goes, or there are two of its name,
+        # and the agent's watch, which asks by name, brings it up again with every look: F4 of 23 Dec 2026)
+        root("cd /etc/NetworkManager/system-connections; for f in %s/*.nmconnection; do t=${f##*/}; cmp -s \"$f\" \"$t\" && continue; "
+             "grep -lxF \"$(grep -m1 '^id=' \"$f\")\" -- *.nmconnection | while read -r o; do [ \"$o\" = \"$t\" ] || rm -f -- \"$o\"; done; "
+             "cp -a \"$f\" ./; done; nmcli connection reload; rm -rf %s" % (KEEP, KEEP))
         for _n, c in masters() or []:
             root("nmcli -w 20 connection up %s >/dev/null 2>&1" % shlex.quote(c))
     st.undo(back)

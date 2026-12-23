@@ -163,8 +163,10 @@ order without a rule, and for a rule without a route.
 
 **A role that ends takes with it:** the controller invites of who is no admin any more (also when another role is
 left: what joins with one could do everything), the page's logins when none is left, and the jobs that still wait:
-a job asks for the role again when its turn comes. The controllers of a deleted account are nobody's from then on,
-so the next person of that name does not lend them a role; each deleted account counts once, wherever it was deleted.
+a job asks for the role again when its turn comes, and once more when it holds the lock that a controller is removed
+under. The steps of an offboarding go on without the admin who began it. The controllers of a deleted or erased account
+are nobody's at once, so the next person of that name does not lend them a role. The record keeps the account's id beside
+its name: an account of the same name with another id is somebody else, however the first one was deleted.
 
 **For Kiwi and Kiwi Server** (agreed with Kiwi's session): `GET /api/me` answers `{"role", "may": [words]}`, all
 that this person can do; an app hides by `may` and keeps no table. A refusal is 403 `{"error": "role", "needs":

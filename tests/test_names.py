@@ -479,7 +479,7 @@ class TestNames(unittest.TestCase):
         """A controller that would be no admin itself once roles count: the first person, and Controller roles on."""
         whose = {"controllers": {}}
         node = types.SimpleNamespace(
-            SHARED="*", NOBODY="-", lock=contextlib.nullcontext(), controllers=lambda: [("lime", "age1lime"), ("pixel", "age1pixel")],
+            SHARED="*", NOBODY="-", _no_ones=set(), _ids={}, lock=contextlib.nullcontext(), controllers=lambda: [("lime", "age1lime"), ("pixel", "age1pixel")],
             has_accounts=lambda: True, roles_on=lambda whose=None: False, _roles_known=lambda: None, _whose=lambda: whose,
             controller_persons=lambda whose=None: {}, account_role={"anna": "admin", "olga": "operator"}.get,
             _key_sums=lambda: {"lime": "1", "pixel": "2"}, _follow_now=lambda: None, _person_said=lambda *a: None, person_of=lambda user: "")

@@ -175,7 +175,8 @@ def join_mac(code, *parts):
 
 
 FIRST_RESERVED = ("control", "recovery", "desktop")      # the store's own ways: no controller is called so
-OWN_USERS = ("admin", "control", "recovery", "scim", "starter", "?")     # who the audit log names that is no controller
+OWN_USERS = ("admin", "control", "recovery", "scim", "starter", "?",     # who the audit log names that is no controller
+             "riseup", "certificate", "runbook")                         # (and who starts a job without a person: AUTOMATIC)
 
 
 # the account that is logged in at a shared controller, as it says with a request (web.py, bearer): for that request only
@@ -429,6 +430,7 @@ class Control:
         self.watch_seconds = watch_seconds
         self._riseup_at = 0         # when Riseup certificates were last looked at (loop)
         self.clock = clock
+        self._no_ones, self._over_ids, self._ids = set(), set(), {}     # (_nobodys, persons_over, _persons_ids)
         self.lock = Gate()                    # alone for what changes the fleet; jobs on different machines side by side
         self._ending = threading.Lock()       # what a job does when it ends, one job at a time
         self._working = {}                    # a running job's id -> its machines, or EVERY
@@ -2413,7 +2415,8 @@ class Control:
         jid = self.job_id()
         selfupdate.started(self.dir, jid, VERSION)
         try:
-            self.start("update", user=who, self_first=False, job=jid)
+            with self.done_for(who, got.get("person") or ""):       # (a shared controller: the person it named then)
+                self.start("update", user=who, self_first=False, job=jid)
         except Exception:
             selfupdate.started(self.dir, None, VERSION)     # not started: the next tick tries again
             raise
@@ -3045,11 +3048,18 @@ class Control:
         """{controller: the sum of its key}."""
         return {n: hashlib.sha256(str(k).encode()).hexdigest() for n, k in self.controllers()}
 
+    _no_ones, _over_ids, _ids = frozenset(), frozenset(), {}      # (a Control made without its files, as some tests do)
+
     def controller_persons(self, whose=None):
         """{controller: account, "*" or "-"}; one that nobody was asked about yet is not in it."""
+        return {n: p for n, (p, _e) in self._persons_kept(whose).items()}
+
+    def _persons_kept(self, whose=None):
+        """{controller: (whose it is, its entry)}. One of an account that is gone is nobody's at once, also before that is
+        written (_nobodys)."""
         whose = whose or self._whose() or {"controllers": {}}
         sums = self._key_sums() if whose["controllers"] else {}
-        return {n: str(e["person"]) for n, e in whose["controllers"].items()
+        return {n: (self.NOBODY if sums[n] in self._no_ones else str(e["person"]), e) for n, e in whose["controllers"].items()
                 if e.get("person") and n in sums and sums[n] in (e.get("keys") or [])}
 
     def roles_on(self, whose=None):
@@ -3154,43 +3164,91 @@ class Control:
                 got["controllers"].pop(controller, None)
                 if person:
                     got["controllers"][controller] = {"person": person, "keys": [self._key_sums()[controller]]}
+                    if self._ids.get(person):       # (the account itself: the next one of this name is somebody else)
+                        got["controllers"][controller]["id"] = self._ids[person]
                 if first:
                     got["roles"] = True
             self._whose_put(change)
+            self._no_ones.discard(self._key_sums().get(controller))
+        if person not in ("", self.SHARED, self.NOBODY) and person not in self._ids:
+            self._roles_looked = 0              # (its id with the next look at the accounts: _persons_ids)
         self._person_said(user, controller, person, who)
         if first:
             self.audit(user, "controllers' roles on", person=who)
 
     def persons_over(self, names, ids=()):
-        """These accounts are deleted: their controllers are nobody's from now on, so that the next person of that name does
-        not lend them a role. `ids`: the deleted accounts this is for, each only once (a later person of the name keeps theirs)."""
-        with self.lock:
-            whose = self._whose()
-            if whose is None or self.locked():
-                return []
-            hers = sorted(c for c, p in self.controller_persons(whose).items() if p in set(names))
-            new = sorted(set(ids) - set(whose.get("over") or []))
-            if not hers and not new:
-                return []
+        """These accounts are deleted, or new: the controllers of who had the name are nobody's from now on, so that the next
+        person of that name does not lend them a role. `ids`: the deleted accounts this is for, each only once (a later
+        person of the name keeps theirs)."""
+        self._nobodys(c for c, (p, _e) in self._persons_kept().items() if p in set(names))
+        self._over_ids.update(ids)
+        for n in names:
+            self._ids.pop(n, None)
+        return self._nobodys_put()
+
+    def _nobodys(self, controllers):
+        """These controllers are nobody's, at once: a job that runs holds the lock, and the record is written after it
+        (_nobodys_put, tried at every tick)."""
+        controllers = set(controllers)
+        if controllers:
+            self._no_ones.update(s for c, s in self._key_sums().items() if c in controllers)
+
+    def _nobodys_put(self, wait=5):
+        """What _nobodys said, into the record: the controllers it was written for."""
+        whose = self._whose()
+        if whose is None or self.locked():
+            return []
+
+        def due():
+            now = self._whose() or {"controllers": {}}
+            return sorted(c for c, (p, e) in self._persons_kept(now).items() if p == self.NOBODY != e["person"]), \
+                self._over_ids - set(now.get("over") or [])
+        if not any(due()) or not self.lock.acquire(timeout=wait):
+            return []
+        try:
+            hers, new = due()
 
             def change(got):
                 for c in hers:
                     got["controllers"][c]["person"] = self.NOBODY
-                got["over"] = sorted(set(got.get("over") or []) | set(new))
-            self._whose_put(change)
+                    got["controllers"][c].pop("id", None)
+                got["over"] = sorted(set(got.get("over") or []) | new)
+            if hers or new:
+                self._whose_put(change)
+                self._no_ones.difference_update(s for c, s in self._key_sums().items() if c in hers)
+        finally:
+            self.lock.release()
         for c in hers:
             self._person_said("control", c, self.NOBODY, "")
         return hers
 
     def _persons_gone(self):
         """The accounts that were deleted elsewhere (the command line, a directory, the accounts app itself), as the last
-        look at them says (people.look)."""
+        look at them says (people.look); and what waited for the lock."""
         from . import fleetstate
         gone = (fleetstate.read(self.fleet_dir).get("people") or {}).get("gone") or {}
-        done = set((self._whose() or {}).get("over") or [])
+        done = set((self._whose() or {}).get("over") or []) | self._over_ids
         new = {i: e.get("name") for i, e in gone.items() if isinstance(e, dict) and e.get("why") == "deleted" and i not in done}
-        if new:
-            self.persons_over(set(new.values()), new)
+        self.persons_over(set(new.values()), new)
+
+    def _persons_ids(self, ids):
+        """`ids` {account: its id}, as just read with the roles. A controller whose person's name is another account's by
+        now is nobody's, however the first one went (erased, deleted with Kanidm's own tool, renamed); one whose person's
+        id is not kept yet gets it, when no job holds the lock."""
+        self._ids = ids
+        kept = {c: (p, e.get("id")) for c, (p, e) in self._persons_kept().items() if p in ids}
+        self._nobodys(c for c, (p, i) in kept.items() if i and i != ids[p])
+        self._nobodys_put(wait=0)
+        if any(not i for _p, i in kept.values()) and not self.locked() and self.lock.acquire(timeout=0):
+            try:
+                def change(got):
+                    for c, (p, i) in kept.items():
+                        e = got["controllers"].get(c) or {}
+                        if not i and e.get("person") == p and not e.get("id"):
+                            e["id"] = ids[p]
+                self._whose_put(change)
+            finally:
+                self.lock.release()
 
     def _person_said(self, user, controller, person, who=None):
         self.audit(user, "%s: %s" % (controller, {"": "person not set", self.SHARED: "shared, by the account logged in",
@@ -3549,6 +3607,8 @@ class Control:
             mine = {str(g).split("@")[0] for g in p.get("memberof") or []} & set(may.GROUPS)
             if name and mine and scim.active(p, self.clock()):
                 groups[name] = mine
+        # (before the roles: a new person of a name does not lend theirs to the old one's controllers)
+        self._persons_ids({p["name"][0]: p["uuid"][0] for p in people if p.get("name") and p.get("uuid")})
         self._roles_put(groups)
         return True
 
@@ -4103,13 +4163,13 @@ class Control:
     AUTOMATIC = ("control", "riseup", "certificate", "runbook")     # who starts a job without a person
 
     def start(self, action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None, why="",
-              self_first=True, job=None):
+              self_first=True, job=None, step=False):
         """A job in a thread; its id. The jobs wait for each other. `secret`: given to the command on
         its stdin and kept nowhere (a machine's login password for adopt). `why`: a step of a rotation
         the control node takes by itself (rotation_tick). Update network with a newer release out: this node
         updates itself first and the network's update follows after its restart (selfupdate.py; `self_first`
         False: the update itself, as handed over). `job`: its id, made beforehand (job_id) by who names it
-        somewhere before it can end."""
+        somewhere before it can end. `step`: of an offboarding, which goes on also without who began it (_may_no_more)."""
         # a copy pushed over SSH a moment ago is the one this job works with, not the one still open
         # here (lab, 8 Dec 2026: an apply right after a push rendered the machine without its new part)
         self.reload_if_pushed(wait=False)
@@ -4125,7 +4185,7 @@ class Control:
         if action == "update" and not hosts and self_first and me:
             to = self.newest_release()
             if to and selfupdate.takes(VERSION, to):
-                selfupdate.hand_over(self.dir, user, VERSION, to, time.time())
+                selfupdate.hand_over(self.dir, user, VERSION, to, time.time(), person=self.person_of(user))
                 return self.start("self-update", [me], user=user, wait=wait, at=to)
         if action not in ORDERED:       # (not where the order says something: a move's machine it leaves, then where it goes)
             hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
@@ -4138,6 +4198,8 @@ class Control:
                 "asked": self.clock(), "priority": "control" if user in self.OWN else "person",
                 # all else it was asked for (an app, a snapshot's time, set up but never install): Retry asks for the same
                 "ask": {k: v for k, v in (("at", at.strip()), ("module", module.strip()), ("only", bool(only))) if v}}
+        if step:
+            meta["step"] = True
         if action in ("netboot", "old-data"):   # reinstall (restart: now) or cancel; the part: what its state and History say
             meta["module"] = module.strip()
         self._write(meta)
@@ -4259,11 +4321,18 @@ class Control:
         disabled account). "" when it goes on. What this node does by itself asks nobody."""
         from . import may
         who, needs = str(meta.get("user") or ""), may.job_needs(meta["action"], (meta.get("ask") or {}).get("at") or "")
-        if who in self.OWN or who in self.AUTOMATIC or not needs:
+        # (a click on the game page: play_start asked for its group; a step of an offboarding goes on without who began it)
+        if who in self.OWN or who in self.AUTOMATIC or who.startswith("play:") or meta.get("step"):
+            return ""
+        account, page = who[8:] if who.startswith("account:") else "", who == "admin" or who.startswith("account:")
+        names, (controllers, accounts) = dict(self.controllers()), self.barred()
+        if (not page and (who in controllers or names and who not in names)) or {account, meta.get("person") or ""} & set(accounts):
+            return "%s may not do this any more: nothing was done" % (meta.get("person") or account or who)
+        if not needs:
             return ""
         said = SAID_PERSON.set(meta.get("person") or "")        # (a shared controller: the person it named then)
         try:
-            role = self.role_of(who, controller=who != "admin" and not who.startswith("account:"))
+            role = self.role_of(who, controller=not page)
         finally:
             SAID_PERSON.reset(said)
         return "" if may.allows(role, needs) else "%s may not do this any more: nothing was done" % (meta.get("person") or who.split(":")[-1])
@@ -4421,7 +4490,9 @@ class Control:
                  else self.lock if mine is EVERY else self.lock.machines(mine)), \
                 self._as_it_begins(not free and meta["id"] not in self._stopped and not meta.get("refused")), \
                 self._working_on(meta):
-            refuse = refuse or meta.pop("refused", None)        # (a hold that ended without what it waited for: _turn)
+            # (a hold that ended without what it waited for: _turn; and who may do it is asked again: a controller is
+            # removed under the lock this job waited for)
+            refuse = refuse or meta.pop("refused", None) or self._may_no_more(meta)
             meta.update(state="running", started=self.clock())
             self._write(meta)
             if meta["action"].startswith("rotate") and not refuse:      # what somebody knew is made new: the spare knows first
@@ -4506,6 +4577,11 @@ class Control:
                         util.warn("control: what waits for its apply was not written: %s" % e)
                 if meta["action"] == "erase":
                     self._accounts_kept = {}        # the Accounts page asks anew
+                    with contextlib.suppress(OSError, ValueError, KiwiError):
+                        said = self._erase_said(meta)
+                        if any(re.split("[:@]", k)[0] == "accounts" for k in said.get("erased") or []):     # (deleted with it)
+                            self._nobodys(c for c, (p, _e) in self._persons_kept().items() if p == said["name"])
+                            self.role_note(said["name"])
                 self._gen += 1          # whatever a job did: nothing that was read before it is kept
                 meta.update(state="ok" if rc == 0 else "stopped" if meta["id"] in self._stopped else "failed",
                             ended=self.clock(), rc=rc)
@@ -4531,6 +4607,9 @@ class Control:
         kept = {}
         with contextlib.suppress(OSError, ValueError):  # (the job's result and why, beyond a restart of this node)
             kept = self._keep(meta)
+        if meta["action"] == "erase":
+            with contextlib.suppress(OSError, ValueError, KiwiError):
+                self._nobodys_put()
         said = kept.get("summary") or {}
         why = {k: v for k, v in (("error", said.get("stopped")), ("left", said.get("left"))) if v}
         if meta["action"] in CHANGES:           # how it ended, in the log that outlives a restart (a machine's History)
@@ -5402,6 +5481,8 @@ class Control:
             self.role_note(words[1])
             if words[0] == "delete":
                 self.persons_over([words[1]])
+        elif words[:1] == ["create"] and len(words) > 1:        # (who had the name before is somebody else)
+            self.persons_over([words[1]])
         elif words[:1] == ["member"] and len(words) > 2 and words[1] in may.GROUPS:
             # (as the accounts say it is now; an answer without that: as it was asked)
             self.role_note(words[2], words[1], (said.get("member") or (words[3] if len(words) > 3 else "on")) == "on")

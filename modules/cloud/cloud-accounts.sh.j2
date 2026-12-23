@@ -19,11 +19,17 @@ occ_set() { flock -w 600 /run/kn-cloud-config.lock {{ runtime }} exec --user "$W
 occ_secret() { {{ runtime }} exec -e KIWI_SECRET --user "$WWW_DATA" nextcloud-aio-nextcloud sh -c \
     'exec php /var/www/html/occ "$@" --clientsecret="$KIWI_SECRET"' occ "$@"; }
 
+up=
 for _ in {1..360}; do
     status=$(occ status --output=json 2>/dev/null || true)
-    [[ $status == *'"installed":true'*'"maintenance":false'*'"needsDbUpgrade":false'* ]] && break
+    # ... and php-fpm answers: until then the image's own start script writes config.php with some hundred occ calls, and a
+    # setting made in between was lost again (after a machine's restart, 22 Dec 2026)
+    [[ $status == *'"installed":true'*'"maintenance":false'*'"needsDbUpgrade":false'* ]] \
+        && {{ runtime }} exec nextcloud-aio-nextcloud nc -z 127.0.0.1 9000 2>/dev/null && { up=yes; break; }
     sleep 5
 done
+# never beside the start script: both would write config.php (the unit runs this again)
+[[ -n $up ]] || { echo "kiwi: Nextcloud is not up: its sign-in with the accounts is set later" >&2; exit 1; }
 
 occ app:list --output=json 2>/dev/null | grep -q '"user_oidc"' || occ app:install user_oidc >/dev/null
 occ app:enable user_oidc >/dev/null
@@ -34,12 +40,108 @@ occ config:app:set --value=1 user_oidc allow_multiple_user_backends >/dev/null
 occ_set config:system:set user_oidc soft_auto_provision --type=boolean --value=false >/dev/null
 # the accounts live on the network itself, at a private address and under a name like .home or .internal. Nextcloud asks no such
 # host unless it is told to: the sign-in ended at "Could not reach the OpenID Connect provider" (a managed desktop's first
-# sign-in, 16 December 2026, Nextcloud 35). It has one switch for that, for all its requests; only set with the accounts
+# sign-in, 16 December 2026, Nextcloud 35). It has one switch for that, for all its requests; only set with the accounts.
+# kiwi.config.php says it too, which nothing in Nextcloud writes: here for a Nextcloud that runs and has not read that file yet
 occ_set config:system:set allow_local_remote_servers --type=boolean --value=true >/dev/null
+{% if public_accounts_client %}
+# The public accounts, a second provider: people from the Internet. Their user ID here is Kanidm's own ID of the person (random,
+# never the same in both), never the name they chose: "anna" from outside and "anna" of the network are two users.
+# First, before anybody of them can sign in, and at every start: what is for everybody in Nextcloud becomes the group network's
+# (external storage, Talk), and the group public may not share and is offered nobody's name. An admin who wants people from
+# outside in a folder names the group public there: a folder that names somebody stays as it is
+closed=yes              # (else the network's own accounts still sign people in, and the public ones wait)
+occ app:enable files_external >/dev/null        # (its table has to be there; as it comes, only admins add folders)
+{{ runtime }} exec -i --user "$WWW_DATA" nextcloud-aio-nextcloud php <<'PHP' || closed=
+<?php
+require "/var/www/html/lib/base.php";
+\OC_App::loadApps();
+$get = fn(string $c) => \OCP\Server::get($c);
+$groups = $get(\OCP\IGroupManager::class);
+$c = $get(\OCP\IConfig::class);
+$list = fn(string $key) => array_values((array)json_decode($c->getAppValue("core", $key, "[]") ?: "[]", true));
+// how far the first connecting got: "" not begun, "begun", "yes". It stays when an admin removes the provider in Nextcloud
+$mark = $c->getAppValue("kiwi", "public_accounts", "");
+if ($mark === "") {
+    foreach (["public", "network"] as $g) if ($groups->groupExists($g)) {
+        fwrite(STDERR, "kiwi: Nextcloud has a group $g already. Its folders and shares would be open to "
+            . ($g === "public" ? "people from the Internet" : "all of the network's people") . ": delete the group in Nextcloud first\n");
+        exit(1);
+    }
+    $c->setAppValue("kiwi", "public_accounts", "begun");
+}
+$network = $groups->createGroup("network");
+$public = $groups->createGroup("public");
+// who is or was from outside is never added to network, whatever else is known of them
+foreach ($public->getUsers() as $u) $c->setUserValue($u->getUID(), "kiwi", "public", "yes");
+// network: whoever signs in with the network's accounts gets it there. Here only who has a password of Nextcloud's own, and at the
+// first connecting those who came with the network's accounts before: as long as there was no other provider, nobody else can have
+$ids = array_map(fn($p) => $p->getIdentifier(), $get(\OCA\UserOIDC\Db\ProviderMapper::class)->getProviders());
+$known = $mark === "yes" || array_diff($ids, ["accounts"]) ? ["Database"] : ["Database", "user_oidc"];
+$left = 0;
+$get(\OCP\IUserManager::class)->callForAllUsers(function ($u) use ($c, $network, $known, $mark, &$left) {
+    if ($network->inGroup($u) || $c->getUserValue($u->getUID(), "kiwi", "public", "") !== "") return;
+    if (in_array($u->getBackendClassName(), $known, true)) $network->addUser($u);
+    elseif ($mark !== "yes") $left++;
+});
+if ($left) echo "kiwi: $left users of another sign-in are in neither group: add the network's own to the group network in Nextcloud\n";
+// what an admin makes later, on the settings page or with occ: Nextcloud writes it down for everybody (type 1), and it is kept for
+// the group network (type 2). In the database, so that there is no moment in between; the backup has it with the rest
+$db = $get(\OCP\IDBConnection::class);
+$db->executeStatement("CREATE OR REPLACE FUNCTION kiwi_not_for_everybody() RETURNS trigger LANGUAGE plpgsql AS "
+    . "'BEGIN NEW.type := 2; NEW.value := ''network''; RETURN NEW; END'");
+$db->executeStatement("CREATE OR REPLACE TRIGGER kiwi_not_for_everybody BEFORE INSERT OR UPDATE ON *PREFIX*external_applicable "
+    . "FOR EACH ROW WHEN (NEW.type = 1) EXECUTE FUNCTION kiwi_not_for_everybody()");
+// and what is there already
+$mounts = $get(\OCA\Files_External\Service\GlobalStoragesService::class);
+foreach ($mounts->getAllStorages() as $m) if (!$m->getApplicableUsers() && !$m->getApplicableGroups()) {
+    $m->setApplicableGroups(["network"]);
+    $mounts->updateStorage($m);
+    echo "kiwi: the folder ", $m->getMountPoint(), " is for the group network now, not for the public accounts\n";
+}
+if (!json_decode($c->getAppValue("spreed", "allowed_groups", "[]"), true)) $c->setAppValue("spreed", "allowed_groups", '["network"]');
+// who may share: an admin's list of groups that may ("allow") has no public in it, a list of those who may not has it
+$mode = $c->getAppValue("core", "shareapi_exclude_groups", "no");
+if ($mode === "allow") $may = array_values(array_diff($list("shareapi_exclude_groups_list"), ["public"]));
+else $may = array_values(array_unique([...($mode === "yes" ? $list("shareapi_exclude_groups_list") : []), "public"]));
+$c->setAppValue("core", "shareapi_exclude_groups_list", json_encode($may));
+if ($mode !== "allow") $c->setAppValue("core", "shareapi_exclude_groups", "yes");
+// whose names are offered: those of one's own groups, and public is none of them
+$c->setAppValue("core", "shareapi_restrict_user_enumeration_to_group", "yes");
+$c->setAppValue("core", "shareapi_only_share_with_group_members_exclude_group_list", json_encode(array_values(array_unique(
+    [...$list("shareapi_only_share_with_group_members_exclude_group_list"), "public"]))));
+if ($mark !== "yes") {
+    // the address book of all accounts shows the members of one's groups, public too: off, once (an admin may want it back)
+    $get(\OCP\IAppConfig::class)->setValueBool("dav", "system_addressbook_exposed", false);
+    $c->setAppValue("kiwi", "public_accounts", "yes");
+}
+PHP
+{% else %}
+closed=
+{% endif %}
+{% if accounts_client %}
+# a person is known by the account's id (its UUID), which stays the same for good: by the name, whoever got it next opened the
+# earlier person's files, and a renamed account began an empty Nextcloud (tried on 22 Dec 2026). People see the display name
 occ_secret user_oidc:provider accounts --clientid={{ accounts_client }} \
     --discoveryuri={{ accounts_issuer }}/.well-known/openid-configuration --scope="openid email profile" \
-    --mapping-uid=preferred_username --mapping-display-name=name --mapping-email=email --unique-uid=0 \
-    --group-provisioning=1 --mapping-groups=kiwi_roles --group-whitelist-regex='/^admin$/' >/dev/null
-# the network's admins (the accounts' group admins) are in Nextcloud's group admin; only that group is
-# kept in step with the accounts, every other group stays Nextcloud's own
+    --mapping-uid=sub --mapping-display-name=name --mapping-email=email --unique-uid=0 \
+    --group-provisioning=1 --mapping-groups=kiwi_roles --group-whitelist-regex="/^(admin${closed:+|network})\$/" >/dev/null
+# the network's admins (the accounts' group admins) are in Nextcloud's group admin (with the public accounts beside them all of its
+# people in the group network too); only that is kept in step with the accounts, every other group stays Nextcloud's own
+{% endif %}
+{% if public_accounts_client %}
+# their only group is public (Nextcloud's folders and Talk are closed to it: above). No email address: Kanidm made it up, nobody
+# reads it, and Nextcloud would offer their names to each other by it
+[[ -n $closed ]] || { echo "kiwi: the public accounts are not connected: Nextcloud could not be closed to them (see above)" >&2; exit 1; }
+KIWI_SECRET=$KIWI_PUBLIC_SECRET occ_secret user_oidc:provider public-accounts --clientid={{ public_accounts_client }} \
+    --discoveryuri={{ public_accounts_issuer }}/.well-known/openid-configuration --scope="openid profile" \
+    --mapping-uid=sub --mapping-display-name=name --mapping-email=kiwi_no_email --unique-uid=0 \
+    --group-provisioning=1 --mapping-groups=kiwi_roles --group-whitelist-regex='/^public$/' >/dev/null
+{% else %}
+# no public accounts (any more): a new folder may be everybody's again. What the group network has stays its own
+{{ runtime }} exec -i --user "$WWW_DATA" nextcloud-aio-nextcloud php <<'PHP' || true
+<?php
+require "/var/www/html/lib/base.php";
+\OCP\Server::get(\OCP\IDBConnection::class)->executeStatement("DROP FUNCTION IF EXISTS kiwi_not_for_everybody() CASCADE");
+PHP
+{% endif %}
 echo "kiwi: Nextcloud signs people in with the network's accounts"

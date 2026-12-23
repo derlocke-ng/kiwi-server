@@ -21,7 +21,7 @@ class WithAccountsTest(unittest.TestCase):
         self.assertNotIn("accounts", setupmod.machine_modules(out[0]))
         self.assertIn("accounts", setupmod.machine_modules(out[1]))
         self.assertNotIn("accounts", setupmod.machine_modules(out[2]))
-        self.assertEqual(setupmod.machine_modules(out[1])[0], "vpn-client")
+        self.assertEqual(setupmod.machine_modules(out[1])[0], "mesh")
         self.assertEqual(nodes[1], {"name": "quince", "preset": "cloud"})                  # (the answers are not changed)
 
     def test_ticked_or_taken_off_by_the_person(self):

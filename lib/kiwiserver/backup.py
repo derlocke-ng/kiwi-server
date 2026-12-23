@@ -1055,6 +1055,8 @@ def give_key(host, tgt, client, private, public, runner=subprocess.run):
             raise KiwiError("%s: something else on its VPN server has the WireGuard key of %s" % (host.name, client))
         if not peers.give_key(client, private, public):
             return False
+        if tgt is None:             # (the caller brings the network's peers onto the master when it is through)
+            return "kept"
         wgplain.push(host, tgt, runner)
         return "live"
     state = wireguard_state(host, tgt, runner)

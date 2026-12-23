@@ -84,7 +84,7 @@ By hand, the same steps:
 hosts:
   papaya:
     node:
-      modules: [vpn-client, reverse-proxy, control]
+      modules: [mesh, reverse-proxy, control]
 ```
 
 ```bash
@@ -255,21 +255,22 @@ control node runs it there as a job.
 
 ### Two masters
 
-A network can have two masters in use, each with a VPN subnet of its own (see
-[the design](design/two-masters.md)). Then the page shows both where it matters. With one
+A network can have two masters in use. Every machine and device has the same VPN address on both
+(see [the design](design/one-address.md)). Then the page shows both where it matters. With one
 master none of this shows.
 
-- **Overview**: a card *Masters*, each master with its VPN subnet and whether it is reachable now,
+- **Overview**: a card *Masters*, each master with its VPN address and whether it is reachable now,
   as the last status check saw it. When one is unreachable, the card says who carries the
   network: "gate-b is unreachable: gate carries the network until it is back."
-- **Machines**: each master's VPN subnet beside its name.
-- **A machine's page**: under Details, its VPN address on each master (*VPN addresses*); a
-  master's page shows its VPN subnet.
-- **Devices**: each device's VPN address on each master, and, beside *Full tunnel*, the master
+- **Machines**: beside the second master's name, its range for phones: the range it translates to
+  the VPN subnet for devices with the plain WireGuard app.
+- **A machine's page**: under Details, its VPN address and the masters it is on; the second
+  master's page shows its *Range for phones*.
+- **Devices**: each device's VPN address, the masters it is on, and, beside *Full tunnel*, the master
   that carries its Internet traffic: the first master in its WireGuard config.
 - **A desktop**: on its Overview and under *Desktops*, the master that carries its Internet
   traffic now, as its machine agent (the background service that reports to the control node)
-  says. The machine agent (version 17 and later) moves the Internet traffic to the second
+  says. The machine agent moves the Internet traffic to the second
   master while the first is unreachable.
 
 Kiwi Server shows the same.
@@ -690,7 +691,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/devices` with `public_key` | a new device with the WireGuard key the phone made (`{name, public_key, group, split}`, the public key only, 44 letters and digits ending in `=`): every master in use takes that public key and keeps no private key of it. `config` has an empty `PrivateKey =` line for the phone to fill in, `qr` is empty. Without `group` it goes into one that opens the admin pages (`devices`). The masters take the public key on their running VPN servers, with no restart (docs/design/phone-vpn.md) |
 | `POST /api/store/open` | `{password}`: a controller opens the closed secret store with the control page's password (after the control node restarted), with the login's checks: five wrong ones from one address in ten minutes wait. `{open: true}`; 403 for a wrong password or while it waits. The audit log names the controller. `/api/status` and `/api/home` say `locked` |
 | `POST /api/restored/publish` | a network restored from a network backup reaches the machines (Overview's banner's **Publish network**): `{published}`, false when nothing waited. `GET /api/machines` carries `restored` (`{at}`, or null) while it waits |
-| `GET /api/devices/{name}` | a device's WireGuard config: `{name, config, split, sum, vpn_next}`. `config` holds its private key; `sum` changes with the config, so Kiwi sees when to fetch it again. `vpn_next`: while a master's WireGuard key is being rotated and the config's peer names it, `[{address, old, new}]` (the master's VPN address and both public keys): when that master stays silent through the tunnel for 150 s, Kiwi takes the other key, as the agents do; `[]` otherwise |
+| `GET /api/devices/{name}` | a device's WireGuard config: `{name, config, split, sum, vpn_next, address, vpn_subnet, masters, vpn_dns}`. `config` holds its private key; `sum` changes with the config, so Kiwi sees when to fetch it again. `address`: the device's one VPN address, the same on every master; `vpn_subnet`: the network's. `masters`: the config's peers in its order (the first carries the Internet when the device sends everything), each `{name, public_key, endpoint, address, dns, range, translated}`: the master's own VPN address, where the device asks it for names, and what the config sends to it. `range` is the VPN subnet for the first master; for a second one its own range, which it translates to the VPN subnet (`translated`). Every master takes the device at its one address, so an app may give the VPN subnet and the Internet to the peer that answers ([design](design/one-address.md)). `vpn_dns`: an address in the VPN subnet at which every master answers names itself (10.8.254.53), so an app that moves between the masters keeps its name server; null when a master has no DNS server on its VPN, or the VPN subnet is smaller than a /19. `vpn_next`: while a master's WireGuard key is being rotated and the config's peer names it, `[{address, old, new}]` (where the config reaches that master, as its `dns` in `masters`, and both public keys): when that master stays silent through the tunnel for 150 s, Kiwi takes the other key, as the agents do; `[]` otherwise |
 | `GET /api/devices/{name}/seen` | when the device last shook hands with each master's VPN server: `{name, seen, masters}`, seconds since the epoch, `0` not yet (`null` for a master that did not answer); asked again at most every 10 s. The last step of adding a smartphone shows it live |
 | `PUT /api/devices/{name}` | `{split}`: a split tunnel (only the network through the device's VPN) or a full tunnel (everything), as *Change* in the Devices area; `{group}`: its VPN group, as *VPN group…*, *Move* (an address in that group's subnet, the same key, the tunnel as it was). Both given: the group first. Gives the same as `GET`; a device that is not there gives 404, anything else wrong 400 |
 | `DELETE /api/devices/{name}` | takes a device off the VPN (a lost phone); the master forgets its public key at once |
@@ -713,8 +714,8 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/federation/accept` | `{card, again}`: the other network's link file taken, as *Link network* takes it, written in the audit log under the controller. Gives the linked network's row as `GET /api/federation` has it (nothing is shared with it yet) with `network` (its name here), `said` (the page's lines about it, in words: no file to edit, no command), `again` and `apply`: the machines whose *Apply* brings the link to them (the master, when it waits for one; start it with `POST /api/jobs` `{action: apply, hosts}`), else `[]`. The control node does not apply automatically after a link. A network linked already gives 409 with `network`; `again: true` takes its link file again, for its new address, link key or CA. 409 too when another linked network has its VPN subnet. 400 gives `{error, wrong: {card}}`: not a link file, or one that is not taken. The certificates a linked network sends back are taken the same way. `signed` is `{file, text}` when the other network has this network's domain: the certificates this network's CA signed for the names your devices give its machines, for the other network's admin to take as a link file; shown once, kept nowhere. Else `null` |
 | `GET /api/modules?check=1` | the module sources (`name`, `url`, `tag`, `commit`, `modules`); with `check`, `news`: each repository's newest version tag |
 | `POST /api/modules` | `{op: add, update or remove, url, name, ref}` gives `{said}`: a module source, as in the Module sources area |
-| `GET /api/accounts` | with the accounts app: `people` (name, display name, admin, XMPP), `invites` (never a code: an invite code is shown once when made), `waiting` (sign-up requests to accept or deny), `jabber`, and `error` when the machine with the accounts app did not answer |
-| `POST /api/accounts` | the Accounts area's buttons: `{op, name, hint, note, uses, days}` with `op` one of invite, accept, deny, revoke, create, link, delete, admins, games, connect (and `jabber-invite`, `jabber-accept`, `jabber-deny`, `jabber-revoke`) gives `{done, shown}`; `shown` is a new invite code or reset link, given this once |
+| `GET /api/accounts` | with the accounts app: `people` (name, display name, admin, XMPP), `invites` (never a code: an invite code is shown once when made), `waiting` (sign-up requests to accept or deny), `jabber`, `public` (the same of the [public accounts](accounts.md#public-accounts), or null), and `error` when the machine with the accounts app did not answer |
+| `POST /api/accounts` | the Accounts area's buttons: `{op, name, hint, note, uses, days}` with `op` one of invite, accept, deny, revoke, create, link, delete, admins, games, connect (and `jabber-invite`, `jabber-accept`, `jabber-deny`, `jabber-revoke`, and for the public accounts `public-` before invite, accept, deny, revoke, create, link, delete or connect) gives `{done, shown}`; `shown` is a new invite code or reset link, given this once |
 | `POST /api/accounts/where` | `{name}`: what each app keeps of an account, as *Erase everywhere* lists it: `rows` (each with `part`, `label`, `machine`, `key`, `found`, `what`, `tick`, `why`, `error`, `blocks`), `backups` (`text`, `days`), `failing`, `error`. Posted, so the name is in no address |
 | `POST /api/accounts` with `{op: erase, name, parts}` | *Erase everywhere*'s button: the apps by their `key` (`cloud@papaya`), then the account; gives `{done, job}` |
 | `GET /api/scim/token` | the SCIM API's tenant URL and its token's state: `{url, made}`, `made` being `{made, by}` or `null`. Never the token |
@@ -731,7 +732,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET` any place of the page, with `Accept: application/json` (or `?format=json`) | the place the page draws there, as data (`kiwiserver.ui`'s schema): `{place, said, here}`, with what is Kiwi Server's alone left out. Every area: `/`, `/machines`, `/services`, `/devices`, `/accounts`, `/access`, `/federation`, `/backups`, `/recovery`, `/unlock`, `/controllers`, `/controllers/lost`, `/activity`, `/settings`, `/hosts/{name}` (`?tab=`), `/hosts/{name}/settings`, `/modules`, `/help`, with their queries. A `slot` part names in `data` the API with what the page fills it from. 406 for a page that is no place, 401 without a login |
 | `POST /api/act` | `{do, here}`: what a button's `do` does, as the page does it: `{href}` (a place to get), `{post, fields, confirm}` (a form to post there with the token: its 303 `Location` is a job or the place to show next), `{copy}` or `{get}`; 404 when the page has no way for it. The page's forms take a controller's token instead of a session |
 | `GET /api/unlock` | each machine's unlock path after a restart (`machines`, as the Disk unlock area), and for a controller `kit`: `{sum, key, ready, waits}`, how its unlock kit stands ([design](design/unlock-kit.md)) |
-| `GET /api/unlock/kit` | the unlock kit for the controller that asks: `{kit, sum}`, `kit` an age file for its key (base64); inside, per machine that takes its LUKS password over SSH: `name`, `addresses`, `port`, `host_key`, `password`, `ready`. Each fetch is in the audit log |
+| `GET /api/unlock/kit` | the unlock kit for the controller that asks: `{kit, sum}`, `kit` an age file for its key (base64); inside, per machine that takes its LUKS password over SSH: `name`, `addresses`, `port`, `host_key`, `password`, `ready`, `dropbear`, `pq` and `boot`. `addresses` and `port` are its boot system on its own LAN, which needs no master. `boot` is `{name, address, port}`: its boot name (`lime-boot.home`), where the same boot system with the same host key answers through a master on the VPN while it waits, whichever master the VPN goes through; `null` for a machine no master carries a tunnel for. Each fetch is in the audit log |
 | `POST /api/unlock/key` | `{public}`: the controller's own SSH key (`ssh-ed25519 …`) for the boot systems, which let it run `unlock` only; `{job}` writes it there at once. `{public: null}` takes it away |
 | `POST /api/hosts/{name}/quiet` | `{key}`: the warning a problem's *Mute* leaves out on this machine from now on, as the page's *Mute*: written into its setting `quiet`, gone from the pages at once, kept as a note; the audit log names the controller. Gives `{quiet: [...]}`, the machine's list. 400: not a warning that can be left out (what is broken never goes quiet); 404: no such machine |
 | `POST /api/hosts/{name}/keep-ready` | `{part, to}` gives `{job}`, as the Move page's button for a warm standby: `to` holds the app's warm standby (`keep_ready` in the fleet file), then both machines are applied; the audit log names the controller. 400: not one of the machine's apps, or `to` not a machine of its kind |
@@ -800,8 +801,12 @@ rotation is under way.
    the DNS server (Pi-hole) and of the VPN server, Paperless's session key, sftp and
    downloader passwords). Those containers restart; some ask you to log in
    again. A password that an app keeps itself is changed there first
-   when its module knows how (the databases of Immich, Paperless and Nextcloud so far);
-   the others keep their value (`secrets/pins.json`) until their module can.
+   when its module knows how: the databases of Immich, Paperless, Nextcloud and Firefox
+   Sync, and the admin's password in Nextcloud, Immich and Paperless, unless you
+   gave that admin a password of your own in the app. The value from before goes only
+   when the new one works in the app. The others keep their value
+   (`secrets/pins.json`): change the admin passwords of BTCPay, OpenCloud, Portainer and
+   Unsloth Studio in the app. So do the keys that encrypt an app's data or the backups.
    Desktops take a new LUKS password, where the network keeps it, while they
    are on; one that is off takes it when it is back, and the page names it until
    then. The LUKS keys of the machines' data disks, the game servers' passwords
@@ -843,7 +848,7 @@ kiwi-server rotate ~/kiwi/fleet.yaml wireguard sorbet --switch  # sorbet takes i
 ```
 
 How the CA and the WireGuard keys are rotated: [design/rotate-ca-vpn.md](design/rotate-ca-vpn.md).
-Not built yet: new database and admin passwords for the apps, new WireGuard
+Not built yet: new WireGuard
 keys for the machines themselves, new LUKS keys for the data disks, the passwords
 of the machines' backups and the key of the copy at another place (a lost
 controller or a stolen backup server can still read those backups). An SSH key
@@ -1073,8 +1078,10 @@ Nextcloud, documents in Paperless, photos in Immich and repositories in Forgejo
 stay. *Erase everywhere…* at an account takes those too. It is for a person who
 asks to be erased (GDPR Art. 17).
 
-1. The page asks each app on each machine what it keeps of the account's name,
-   and lists it:
+1. The page asks each app on each machine what it keeps of the account, and lists
+   it. Nextcloud, Paperless, Immich and Forgejo know people by the id of their
+   account, which never changes. What has only the name or the address is listed
+   too, but never ticked:
 
    | App | What it looks for | What erasing does |
    |---|---|---|
@@ -1089,13 +1096,23 @@ asks to be erased (GDPR Art. 17).
    | Vaultwarden | not asked: *by hand* | its admin page lists and deletes users |
    | OpenCloud, Firefox Sync, 2FAuth, PrivateBin, the Nostr relay, BTCPay | not asked: *by hand* | a person looks in the app itself |
 
-2. What the accounts app made is ticked. These kinds are not:
+2. What has the id of this account is ticked. For a name without an account it is
+   the deleted account that had it, if there was only one. These kinds are not ticked:
    - **kept: retention duty**: Paperless always, and Nextcloud when its company
      settings are on. A legal duty to keep documents, tax law for example, comes
      before erasing (GDPR Art. 17(3)(b)). Tick it to erase them anyway.
-   - **kept: its own user**: an XMPP address or request, or a Nextcloud, Forgejo
-     or Immich user that the accounts app did not make. It has the same name, but it
-     may be someone else. Tick it if it is them.
+   - **kept: earlier account**: a deleted account had the name. Tick only its rows to
+     erase what it left and keep the account of today.
+   - **kept: another account**: the user belongs to somebody else's account and has only
+     the name or the address, for example a colleague who was renamed.
+   - **kept: name used before**: a request at the sign-up page, when several accounts had
+     the name. A request has no id.
+   - **kept: denied**: a request at the sign-up page that was denied. A request that still
+     waits is not erased here: accept or deny it on the Accounts page.
+   - **kept: its own user**: an XMPP address or request, or a user that an app made
+     itself. It has the same name, but no id of an account, so whose it is, is not known.
+     Tick it if it is them. The app's name in such a row ends with "owner not known",
+     also where a duty to keep comes first.
    - **kept: owns organisations**: a Forgejo user who is the only owner of
      organisations. Erasing the user deletes those organisations with all their
      repositories. The row names them. Hand them over to someone else in Forgejo
@@ -1110,8 +1127,6 @@ asks to be erased (GDPR Art. 17).
    goes. When an app fails or does not answer, the account stays and the job says
    where. Erase again when that app answers. An XMPP app that does not
    answer does not hold the account back, because its addresses are its own.
-   Two users that both fit the person (in Paperless or Immich) are not guessed
-   between: the list says so, and you settle it in that app first.
 
 The audit log keeps one line: who erased, the account's name, and which apps erased,
 kept or failed. Nothing more of the person.
@@ -1126,7 +1141,11 @@ kiwi-server accounts ~/kiwi/fleet.yaml erase alice --yes
 ```
 
 `--only cloud@papaya,paperless@papaya` names the apps to erase, as `where` lists
-them; without it, the ticked ones. The account is always erased.
+them; without it, the ticked ones. `cloud@papaya` is what has the id of this account there. Every
+other row has a key of its own, for example `cloud:1a2b3c4d@papaya` for an earlier account. The
+account is erased too, unless you name only what belongs to other accounts. The accounts keep the
+name and the id of a deleted account noted, so that its data is found. The note goes when
+Nextcloud, Paperless, Immich and Forgejo keep nothing under the name.
 
 Status: to try out. The Immich part ran against a real Immich 4 (a test machine,
 22 December 2026): the person's albums and logins went at once, their photos with Immich's
@@ -1157,6 +1176,13 @@ whose data it is, which machine each folder came from, and what is not in the fi
 and why. A zip encrypts the content of its files, not their names. So the names
 contain neither the account's name nor a machine's name: anyone without the
 password sees only the app folders and the date.
+
+It takes only what has the id of their account. What has only the name or the address stays out, and
+the README says so. A request at the sign-up page and the lines of the audit log have no id: when an
+earlier account had the name, the request stays out and the audit log starts after that account. A
+request that still waits stays out too, and with `accounts.self_rename` on the whole audit log does,
+because people may have given each other's names up. An
+XMPP address is taken only when you choose it, with `--only xmpp@papaya`.
 
 So far it takes their account and its groups, their request at the sign-up page,
 their data in Nextcloud and, when it runs on the control node, the lines of the
@@ -1740,7 +1766,7 @@ node restarts, the page waits until an admin opens the secret store.
 
 - Never put the control node on a rented master: while its secret store is open, the
   machine holds every secret of the network in its memory.
-- Nodes accept SSH on their VPN address (`vpn-client: { mesh_ssh: false }`
+- Nodes accept SSH on their VPN address (`mesh: { mesh_ssh: false }`
   turns it off), with SSH keys only: that is how the control node reaches them from
   anywhere.
 - `control: { allow_from: 192.168.0.0/16 }` opens the page to one more

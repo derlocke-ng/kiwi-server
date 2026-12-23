@@ -131,11 +131,11 @@ class FirstUse(unittest.TestCase):
         data = self.network(a)
         mods = data["hosts"]["papaya"]["node"]["modules"]
         self.assertEqual(len(mods), len(set(mods)))             # tang, control: ticked and given anyway
-        self.assertEqual(set(mods), set(names) | {"vpn-client"})
+        self.assertEqual(set(mods), set(names) | {"mesh"})
         self.valid()
         a["nodes"][0]["apps"] = next(s["apps"] for s in starts if s["preset"] == "cloud")
         data, _made = setup.make(a, self.tmp)
-        self.assertEqual(data["hosts"]["papaya"]["node"]["modules"], ["vpn-client", "reverse-proxy", "cloud", "vault", "portainer", "accounts", "tang"])
+        self.assertEqual(data["hosts"]["papaya"]["node"]["modules"], ["mesh", "reverse-proxy", "cloud", "vault", "portainer", "accounts", "tang"])
         # photos on a gateway are files too: they are what is backed up
         a = answers(("papaya", "gateway"), ("lychee", "minimal"), backup="machine")
         a["nodes"][0]["apps"] = ["reverse-proxy", "gateway", "dns", "immich"]

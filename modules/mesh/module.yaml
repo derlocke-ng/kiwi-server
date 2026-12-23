@@ -3,9 +3,9 @@ schema_version: "1.0"
 module:
   name: mesh
   title: WireGuard interfaces
-  summary: "Keeps this machine on the VPN of two masters"
-  version: 0.3.3
-  description: "The machine's VPN peer on each master in use, by the kernel's WireGuard (systemd-networkd): an interface per master, with its VPN address and the route of its VPN subnet. For a network with two masters in use (docs/design/two-masters.md)."
+  summary: "One VPN address, through each master and directly at a site"
+  version: 0.6.0
+  description: "The machine's one VPN address by the kernel's WireGuard: an interface per master in use (systemd-networkd), the VPN subnet routed through the first master that answers, and the machines at the same site as direct peers at their LAN addresses (docs/design/one-address.md)."
   category: network
   node_types: [node]
 
@@ -15,35 +15,88 @@ dependencies:
 
 network:
   needs_vpn_dnat: false
-  open_ports: []
+  # the machines at the same site connect to each other here (kiwi-mesh-site); WireGuard answers nobody without the key
+  open_ports: ["{{ (site_port ~ '/udp') if direct else '' }}"]
 
 templates:
   mesh_script: mesh.sh.j2
   systemd_service: kn-mesh.service.j2
   watch_service: kn-mesh-watch.service.j2
+  ports_script: vpn-ports.sh.j2
+  ports_service: kn-vpn-ports.service.j2
 
 outputs:
   mesh_script: { path: "kiwi/mesh.sh", mode: 0755 }
   systemd_service: { kind: host_unit, name: kn-mesh.service }
   watch_service: { kind: host_unit, name: kn-mesh-watch.service }
+  ports_script: { path: "kiwi/vpn-ports.sh", mode: 0755 }
+  ports_service: { kind: host_unit, name: kn-vpn-ports.service }
   config_a: { path: "kiwi/mesh/a.conf", mode: 0600 }
   config_b: { path: "kiwi/mesh/b.conf", mode: 0600 }
+
+validate:
+  - when: "not config_a_present"
+    error: "mesh needs its WireGuard config: `kiwi-server enroll <host>` fetches it from the master into secrets/<hostname>.conf"
+  - when: "(site_port | int) < 1024 or (site_port | int) > 65535"
+    error: "mesh.site_port is a port from 1024 to 65535"
+  - when: "master_b and not (master_b | string) is match('^([0-9]{1,3}\\.){3}[0-9]{1,3}$')"
+    error: "mesh.master_b is the second master's VPN address, like 10.8.0.2"
 
 settings:
   - key: config_a
     type: file
     label: WireGuard config of the first master
-    help: "The config the first master's wg-easy issued (kiwi-server enroll). Empty: secrets/<hostname>.conf"
+    help: "The config the first master issued (kiwi-server enroll). Empty: secrets/<hostname>.conf"
     fallback_file: "secrets/{hostname}.conf"
   - key: mesh_a
-    label: The first master's VPN subnet
-    help: "Filled in by kiwi-server from the network data."
+    label: VPN subnet
+    help: "The network's VPN subnet. Filled in by kiwi-server from the network data."
     default: "10.8.0.0/16"
   - key: config_b
     type: file
     label: WireGuard config of the second master
-    help: "Filled in by kiwi-server: secrets/<hostname>@<master>.conf"
-  - key: mesh_b
-    label: The second master's VPN subnet
+    help: "Filled in by kiwi-server: secrets/<hostname>@<master>.conf, with the same key and address as the first."
+  - key: master_b
+    label: The second master's VPN address
     help: "Filled in by kiwi-server from the network data."
     default: ""
+  - key: mesh_b
+    label: The second master's range for phones
+    help: "What a phone with the plain WireGuard app reaches the network at through the second master, which translates it to the VPN subnet. Filled in by kiwi-server."
+    default: ""
+  - key: standby_endpoints
+    type: list
+    group: Advanced
+    label: The master and its standby masters
+    help: "address:WireGuard port:SSH port of the first master, then of each standby master. Filled in by kiwi-server. The tunnel moves to the next one after three minutes without the master, and back once its machine has answered for ten."
+    default: []
+    pattern: '[A-Za-z0-9.-]+:[0-9]{1,5}:[0-9]{1,5}'
+  - key: direct
+    type: bool
+    label: Direct connections
+    help: "On: the machines at the same site are reached at their LAN addresses, through WireGuard. Off: through a master."
+    default: true
+  - key: vpn_ports
+    type: list
+    group: Advanced
+    label: More ports on the VPN
+    help: "Ports of this machine that the VPN reaches besides its web server, SSH and its apps' own, like 8080/tcp or 27015-27020/udp. With firewalld, a program of the machine itself needs its port open there as well."
+    default: []
+    pattern: '[0-9]{1,5}(-[0-9]{1,5})?/(tcp|udp)'
+  - key: mesh_ssh
+    type: bool
+    label: SSH over the VPN
+    help: "On: this machine's SSH answers at its VPN address, so the control node and admin devices reach it from anywhere on the VPN. Keys only."
+    default: true
+  - key: ssh_port
+    type: int
+    group: Generated
+    label: SSH port
+    help: "The machine's SSH port (admin.ssh_port in the network data)."
+    default: 22
+  - key: site_port
+    type: int
+    group: Advanced
+    label: Port for direct connections
+    help: "The UDP port the machines at the same site connect to."
+    default: 51830

@@ -59,14 +59,16 @@ masters itself (`lib/kiwiserver/bootrelay.py`):
   Never the network's other peers: no phone, no guest, no other site. A machine with no place
   known just now is refused. A stolen machine that boots somewhere else is refused before anyone
   sees it waiting.
-- **The VPN server** (`vpn-server.unlock_tunnels`, the ports given out and no others) passes those
-  ports from its own VPN address (10.8.0.1) to the master's stack address, for the control node,
-  the groups with `admin: true`, and the plain VPN subnet while `admin_from_mesh` is on. The
+- **The VPN server** (`vpn-server.unlock_tunnels`, the ports given out and no others) passes port 22
+  of the machine's boot address to its port at the master's stack address, for the control node,
+  the groups with `admin: true`, and the plain VPN subnet while `admin_from_mesh` is on. The boot
+  address is the machine's `NAME-boot` ([one-address.md](one-address.md)): the place in the last
+  /20 of the VPN subnet that the port has after 61000, the same on every master. The
   master's own firewall (the nftables table `kiwi_relay`) lets nothing but the VPN server's
   container reach the ports on the stack address. Nothing of it is reachable from the Internet.
-- **Ports.** A machine's port follows from its address on the network's first master: 10.8.0.9
-  has 61009. Masters, which have no such address, get 63048 and on. The range 61001-63063 is
-  above Linux's ephemeral ports.
+- **Ports.** A machine's port follows from its VPN address: 10.8.0.9 has 61009, and
+  `NAME-boot` at 10.8.240.9. Masters get 63048 and on. The range 61001-63063 is above Linux's
+  ephemeral ports.
 - **Which masters.** Every master in use and every standby master, except the machine itself. A
   master that waits at boot opens its tunnel on the other master: this is the unlock of a master
   without a person at its site.
@@ -112,13 +114,14 @@ that it has it when the control node is not.
 - **`GET /api/unlock/kit`**, with a controller's token. The answer is one age file, encrypted to
   the asking controller's key (as the login challenge is, `store.encrypt_to`). Inside, as JSON:
   the time it was made, and for each machine that takes its LUKS password over SSH: its name, its
-  LAN addresses, the port, the boot system's SSH host key, the LUKS password, and whether this
-  controller's SSH key is in that boot system yet (`ready`). Since 18 December 2026 also
-  `tunnels`: `[{master, address, port}]`, where the same boot system answers through a master on
-  the VPN, with the same host key. An empty list means no tunnel.
+  LAN addresses, the port, the boot system's SSH host key, the LUKS password, whether this
+  controller's SSH key is in that boot system yet (`ready`), its dropbear version (`dropbear`), and
+  whether it offers a hybrid post-quantum key exchange (`pq`; null: not known). And `boot`: `{name, address, port}`,
+  its boot name, where the same boot system answers through a master on the VPN, with the same
+  host key, whichever master the VPN goes through; null means no master carries its tunnel.
 - **`GET /api/unlock`** also says the kit's `sum` (of what is inside, not of the encrypted file),
   so that Kiwi fetches a new kit only when something changed, and `away`: the machines with a
-  tunnel.
+  `boot`.
 - Every fetch is written to the audit log with the controller's name and the machines' names.
 
 A controller can read every secret of the network already: its key opens the secret store. The
@@ -153,11 +156,11 @@ Nothing of it is on the phone's storage in plain text.
   the control node then does not answer, Kiwi shows *The control node does not answer* with the
   kit's machines under it, instead of its lock screen.
 - **It looks whether a machine waits.** For each machine of the kit: does its LAN address answer
-  on its port with the SSH host key on record, or else one of its `tunnels`? Then it says *Waits
+  on its port with the SSH host key on record, or else its `boot` address? Then it says *Waits
   for unlock* and offers *Unlock disk*.
 - **Unlock disk** does steps 1 to 5 above. Another host key than the one on record: Kiwi stops
   and says so, as a computer does.
-- **At home and away.** Kiwi tries the LAN first, then each tunnel over the VPN, with the same
+- **At home and away.** Kiwi tries the LAN first, then the boot name over the VPN, with the same
   host key. kiwi-server, Kiwi Server and the control page do the same (`unlock.ways_in`).
 
 ## Limits

@@ -32,7 +32,7 @@ hosts:
   papaya:                        # a machine in the office
     role: node
     node:
-      modules: [vpn-client, reverse-proxy, cloud, paperless]
+      modules: [mesh, reverse-proxy, cloud, paperless]
       cloud: { nextcloud_datadir: /mnt/data/nextcloud }
 ```
 

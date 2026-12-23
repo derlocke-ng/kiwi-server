@@ -42,6 +42,7 @@ WORDS = (
     (r"watch token made", "Watch token made", ""), (r"watch token withdrawn", "Watch token withdrawn", ""),
     (r"SCIM token made", "SCIM token made", ""), (r"SCIM token withdrawn", "SCIM token withdrawn", ""),
     # the control node and its spare
+    (r"the control page's former name (.+) ends", "Former address ended", "{0}"),
     (r"the spare control node is none", "Spare removed", ""),
     (r"the spare control node is (.+)", "Spare set", "{0}"),
     (r"(.+) is the control node now, (.+) its spare", "Control node moved", "To {0}; {1} is its spare"),

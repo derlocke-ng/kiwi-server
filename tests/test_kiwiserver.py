@@ -25385,7 +25385,7 @@ class TestFirstRunPage(StoreBase):
         pq = self.c.store.pq()
         old, phone, other = store.keygen(pq)[1], store.keygen(pq)[1], store.keygen(not pq)[1] if store.makes_pq() else None
         self.c.store.add("pixel", old)
-        data = self.c.network_copy()[1]
+        data, own = self.c.network_copy()[1], dict(self.c.store.ways())["recovery"]
         machines = sorted(config.Fleet.load(os.path.join(self.dir, "fleet.yaml")).hosts)
         self.c.lock_store()
         c2, folder, self.url = self.another_machine()
@@ -25398,6 +25398,7 @@ class TestFirstRunPage(StoreBase):
                                     (dict(form, controller_name="pixel"), copy, "controller-name"),           # another phone has it
                                     (dict(form, controller_name="recovery"), copy, "controller-refused"), (dict(form, controller_key="x"), copy, "controller-refused"),
                                     (dict(form, controller_name="", controller_key=""), copy, "controller-refused"),
+                                    (dict(form, controller_key=own), copy, "controller-refused"),            # the recovery key's
                                     *([(dict(form, controller_key=other), copy, "controller-key")] if other else [])):
             status, body, cookie = self.send("/api/setup/restore", wrong, sent)
             got = json.loads(body)
@@ -25409,6 +25410,8 @@ class TestFirstRunPage(StoreBase):
         status, body, cookie = self.send("/api/setup/restore", form, copy)
         got = json.loads(body)
         self.assertEqual((status, got["controller"], got["role"], got["recovery_key"], got["error"], cookie), (200, "phone", "", None, "", ""), got)
+        self.assertEqual(got["controllers"], ["pixel"])                             # who else the network backup lets in
+        self.assertIn("; phone asked for it and is a controller", json.dumps(c2.audit_tail(5)))
         # (this network has accounts, so roles count, and no restore makes an admin: the network password does)
         self.assertTrue(c2.roles_on(c2._whose()))
         self.assertEqual(c2.controller(got["token"]), "phone")

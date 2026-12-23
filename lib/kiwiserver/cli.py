@@ -9439,10 +9439,12 @@ def cmd_rotate(args):
                 raise KiwiError("--own is for one machine: a LUKS password of your own is typed for each")
             if unlock._way(hosts[0]) in ("not encrypted", "in RAM"):
                 raise KiwiError("%s has no encrypted disk" % hosts[0].name)
-            luks.choose(hosts[0], getpass.getpass("Its new LUKS password: ") if sys.stdin.isatty() else sys.stdin.readline())
+            typed = getpass.getpass("Its new LUKS password: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\r\n")
+            luks.choose(hosts[0], typed)
             st = store.Store.for_fleet(fleet.path)
             if st.exists():
                 st.sync()
+            luks.refuse_same(hosts[0], typed)
             if not luks.current_key(hosts[0]) or luks.at_first_boot(hosts[0]):
                 share(args.fleet, "push")
                 util.say("%s: its first apply gives its disk %s" % (hosts[0].name, "this LUKS password" if luks.chosen(hosts[0]) else "a generated LUKS password"))

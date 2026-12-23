@@ -14027,7 +14027,7 @@ class Window(Adw.ApplicationWindow):
         dlg.set_close_response("cancel")
 
         def looked(*_a):
-            new, again = (rows[k].get_text().strip() for k in ("new", "again"))
+            new, again = (rows[k].get_text() for k in ("new", "again"))
             why = (luksmod.own_problem(new) if new else "") or ("The two passwords are not the same." if again and new != again else "")
             wrong.set_text(why[:1].upper() + why[1:])
             wrong.set_visible(bool(why))
@@ -14036,12 +14036,9 @@ class Window(Adw.ApplicationWindow):
         def go(_d, r):
             if r != "new":
                 return
-            own = rows["new"].get_text().strip()
-            first = place["title"] != "New LUKS password"
-            if own or first:
-                self.spawn(["rotate", self.doc.path, "luks", name, "--own"], "Giving %s your LUKS password…" % name, secret=own)
-            else:
-                self.spawn(["rotate", self.doc.path, "luks", name], "Giving a new LUKS password to %s…" % name)
+            own = rows["new"].get_text()        # (empty is said too: one of their own that waits is dropped, a generated one follows)
+            self.spawn(["rotate", self.doc.path, "luks", name, "--own"], "Giving %s your LUKS password…" % name if own else
+                       "Giving a new LUKS password to %s…" % name, secret=own)
         for r in rows.values():
             r.connect("changed", looked)
         dlg.connect("response", go)

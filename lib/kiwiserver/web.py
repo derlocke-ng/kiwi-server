@@ -4330,8 +4330,9 @@ def make_app(control: Control):
     @app.post("/api/setup/restore")
     async def api_setup_restore(request: Request):
         """The same for the Kiwi app: the form's fields (multipart: code, copy, recovery, password, again, unsigned) and
-        `controller_name`, `controller_key` of the phone -> {recovery_key, token, network, controller, role, error}, as
-        POST /api/setup answers. `recovery_key` only where this machine made a new one; `role` "": the network counts roles
+        `controller_name`, `controller_key` of the phone -> {recovery_key, token, network, controller, role, controllers, error},
+        as POST /api/setup answers; `controllers`: the others in the network backup, one removed since it was made among them.
+        `recovery_key` only where this machine made a new one; `role` "": the network counts roles
         and does not know whose this phone is, which an admin sets with the network password. Refused: {error, reason}."""
         closed = first_run_closed()
         if closed:
@@ -4347,17 +4348,18 @@ def make_app(control: Control):
         async def done(recovery, _token, key):
             control.look()
             network = token = name = None
-            role = ""
+            role, others = "", []
             try:            # (whatever fails from here on: the network is back, and a new recovery key is shown this once)
                 network = await run_in_threadpool(control.first_network)
                 name = next(n for n, k in control.controllers() if k == key)
                 token, role = control.controller_token(name), control.role_of(name, controller=True)
                 control.note_kind(name, "phone")
+                others = [n for n in control.restored_who() if n != name]
             except Exception as e:      # noqa: BLE001
                 util.warn("restore: the network is back, but not all of the answer for the phone: %s" % e)
             error = "" if network is not None and token is not None else "The network is back. Log in on the control page with the password."
             return JSONResponse({"recovery_key": recovery, "token": token, "network": network, "controller": name, "role": role,
-                                 "error": error}, headers={"Cache-Control": "no-store"})
+                                 "controllers": others, "error": error}, headers={"Cache-Control": "no-store"})
         return await restore_asked(request, again, done, phone=True)
 
     async def restore_asked(request, again, done, phone=False):
@@ -5774,14 +5776,14 @@ def make_app(control: Control):
         if not u:
             return login_page()
         here = "/hosts/%s/luks-new" % name
-        if new.strip() != again.strip():
+        if new != again:
             return went(request, here, error="The two passwords are not the same.")
         try:
             jid = control.luks_new(name, new, u, address(request))
         except KiwiError as e:
             return went(request, here, error=e, status=404 if util.named(e, "no-such-machine") else 400)
         if not jid:
-            return went(request, "/hosts/" + name, say="Saved: its first apply gives it to the disk." if new.strip() else
+            return went(request, "/hosts/" + name, say="Saved: its first apply gives it to the disk." if new else
                         "None of your own: its first apply gives it a generated one.")
         return RedirectResponse("/jobs/" + jid, status_code=303)
 
@@ -6322,7 +6324,7 @@ def make_app(control: Control):
         except KiwiError as e:
             return went(request, "/hosts/" + name if HOST.match(name) else "/", error=e)
         if key == "no-backup":
-            return went(request, "/", "%s stays without a backup. Its setting Muted warnings brings the row back." % name)
+            return went(request, "/", "%s stays without a backup: its setting Muted warnings brings the row back." % name)
         return went(request, "/hosts/" + name, "Muted: a note on %s from now on, no warning." % name)
 
     @app.post("/api/hosts/{name}/quiet")

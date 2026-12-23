@@ -903,8 +903,10 @@ class Control:
         try:            # the network is back: whatever fails now, the new recovery key goes back (it is shown only this once)
             how = (" of the older kind (its backup passphrase opened it; this node made its secret store, with a new recovery key)"
                    if recovery else " without a signature" if unsigned and "signature" not in backupmod.read_copy(archive)[0] else "")
-            self.audit("admin", "the network was restored from a network backup%s on this machine's page%s" % (
-                how, "; %d of its files have no place on a control node and were left out" % len(left) if left else ""), address=address)
+            phone = next((n for n, k in self.controllers() if controller and k == str(controller[1] or "").strip()), "")
+            self.audit("admin", "the network was restored from a network backup%s on this machine's page%s%s" % (
+                how, "; %d of its files have no place on a control node and were left out" % len(left) if left else "",
+                "; %s asked for it and is a controller" % phone if phone else ""), address=address)
             session = self.login(password, address)
         except Exception as e:      # noqa: BLE001 - a full disk, say: logging in on the page works later
             util.warn("restore: the network is back, but %s" % e)
@@ -1091,6 +1093,8 @@ class Control:
         there) stays as it is. A name that the network has for another one is refused: it would take over whose that one is."""
         name, key = (str(x or "").strip() for x in controller)
         known = restored.controllers()
+        if any(k == key and n in FIRST_RESERVED for n, k in known):
+            raise util.NamedError("controller-refused", "that is one of the network's own keys, not a controller's")
         if any(k == key for _n, k in known):
             return
         for why in first_controller_problems((name, key), st.pq()).values():
@@ -6806,6 +6810,7 @@ class Control:
             luks.choose(h, password)
             if had or luks.chosen(h):
                 self.store.sync()
+            luks.refuse_same(h, password)
             chosen, fresh = bool(luks.chosen(h)), not luks.current_key(h) or luks.at_first_boot(h)
         if chosen:
             self.audit(user, "own LUKS password set", hosts=[name], address=address)

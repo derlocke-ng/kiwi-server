@@ -57,7 +57,7 @@ WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable"
          "off": "Switched off"}
 FRESH = ("enroll", "build", "install", "bare")          # `list --porcelain`'s phases before a first apply
 QUIETABLE = ("disk-plain", "data-disk-plain", "swap-plain", "clock", "memory", "failed-units", "unhealthy", "not-applied",
-             "reboot-waits")
+             "reboot-waits", "image-waits")
 
 
 def word(state):
@@ -458,11 +458,10 @@ def home(net):
     parts += [dict(summary(net, n), key="summary"), {"kind": "tiles", "tiles": tiles, "most": len(tiles)}]
     two, carries = machtable.masters_now(machtable.masters_in_use(net.get("info") or {}), [] if locked else ms)
     if two:
-        parts.append(group("Masters", [row(x["name"], x.get("mesh") or "", pills=[(x["words"], x["level"] if x["level"] in ("ok", "warn", "bad") else "dim")],
+        parts.append(group("Masters", [row(x["name"], x.get("address") or x.get("mesh") or "", pills=[(x["words"], x["level"] if x["level"] in ("ok", "warn", "bad") else "dim")],
                                            go="/hosts/%s" % x["name"]) for x in two],
                            desc=(carries + ".") if carries else "", key="masters",
-                           info="Every machine and device has a VPN address on both masters. When one is unreachable, the other "
-                                "carries the network."))
+                           info="Every machine and device has the same VPN address on both masters. When one is unreachable, the other carries the network."))
     if (net.get("store") or {}).get("kind") == "plain":
         parts.append(group("Protect the secret store", [row(
             "Plain files on this controller", "Protect encrypts it and gives you a recovery key",
@@ -1971,7 +1970,7 @@ def nbde(machines, said, error="", waiting=()):
                                      tip="Its Tang server runs for a while: reboot the machine now, and if it waits at boot "
                                          "it unlocks within seconds")]
             r["switch"] = {"on": bool(m.get("switch_on")), "do": "ring:%s:%s" % ("off" if m.get("switch_on") else "on", m["switch"]),
-                           "tip": "Network unlock: its Tang server %s on %s runs or is stopped" % (m["switch"], m.get("switch_server"))}
+                           "tip": "Network unlock: its Tang server %s runs or is stopped" % m["switch"]}
         elif m.get("rings") and not m.get("auto", True) and any(x.get("on") is False for x in m["rings"]) and "automated" not in m["way"]:
             pass                    # (it waits because its Tang server is off: the switch is there, above)
         elif m.get("rings"):        # its Tang servers unlock others too: its own Clevis binding goes or comes back
@@ -2041,10 +2040,10 @@ def vpn_group_place(name, d, choices):
 
 
 def device_row(d, groups=False):
-    """A device's row of the Devices table (machtable.device_rows): its group, its VPN address on each master, its traffic;
+    """A device's row of the Devices table (machtable.device_rows): its group, its VPN address and the masters it is on, its traffic;
     under ⋮ its QR code again, the other traffic, its VPN group (`groups`: the network has VPN groups), and Remove."""
     places = d.get("places") or []
-    address = ", ".join("%s %s" % (p.get("address") or "–", p.get("master") or "") for p in places) if places else d.get("address")
+    address = ", ".join("%s %s" % (a or "–", " ".join(on)) for a, on in machtable.places_by(places)) if places else d.get("address")
     change = "full" if d.get("split") else "split"
     again = "" if d.get("own_key") else " It needs its new QR code or WireGuard config afterwards."
     return {"name": d["name"], "sub": "", "tags": [], "go": None, "mark": ("device", d["name"]),
@@ -2921,12 +2920,16 @@ def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=N
         p = p or {}
         ex = p.get("exit")
         c = cas.get(n)
-        said = ("Not offered: its link file brought no CA" if c.get("missing") else "Not offered") if c and not c["offered"] \
-            else "%s's pages open without a warning" % n
+        off = bool(c) and not c["offered"]
+        said = "Its CA changed: take its link file again" if c and c.get("other") else \
+            "Not offered: its link file brought no CA" if off and c.get("missing") else "Not offered" if off else \
+            "New since %s: import it again" % _day(c["since"]) if c and c.get("since") else "%s's pages open without a warning" % n
+        why = "" if not c or c.get("other") else "Take their link file again to bring it." if c.get("missing") else c["why"] if off else \
+            "Where the old one is imported." if c.get("since") else ""
         # (no CA in its link file: theirs taken again brings it, under Link a network on this same place)
-        ca = row("CA certificate", said, info=info_of("Take their link file again to bring it." if c and c.get("missing") else c["why"] if c and not c["offered"] else "", "Fingerprint %s" % c["mark"] if c and c.get("mark") else ""),
-                 buttons=[button("Save…", "partner-ca:" + n)] if not c or c["offered"] else
-                 [button("Their link file…", "link")] if c.get("missing") else [], mark=("ca", n))
+        ca = row("CA certificate", said, info=info_of(why, "Fingerprint %s" % c["mark"] if c and c.get("mark") else ""),
+                 buttons=[button("Save…", "partner-ca:" + n)] if not c or c["offered"] and not c.get("other") else
+                 [button("Their link file…", "link")] if c.get("missing") or c.get("other") else [], mark=("ca", n))
         inner.append(group(n, [
             field("Shared here", "share." + n, "entry", " ".join(p.get("share") or []), hint="e.g. cloud.papaya",
                   info="What %s may reach of this network: the same as its row under Access rules." % n),
@@ -3714,6 +3717,9 @@ def rotate_job(rest):
                 "busy": "Rotating Tang keys…"} if len(arg) == 1 else None
     if what == "ca":
         step = arg[0] if arg else ""
+        if step == "skip" and len(arg) == 2:        # a linked network its finish does not wait for
+            return {"fields": {"action": "rotate-ca", "at": "skip:" + arg[1]}, "argv": ["ca", "--skip=" + arg[1]],
+                    "busy": "Skipping %s…" % arg[1]}
         if step in ("finish", "undo"):
             return {"fields": {"action": "rotate-ca", "at": step}, "argv": ["ca", "--" + step],
                     "busy": "Finishing the CA's rotation…" if step == "finish" else "Back to the old CA…"}
@@ -3797,7 +3803,7 @@ def rotate_keys(net, rot):
         + ([row("Not reached", facts.listed(rot["seed_off"], TEXT_LIMITS["sub"]),
                 info="Passwords from before. An app: switch it on, then press Retry here. A desktop: its person changes the LUKS password.")]
            if rot.get("seed_off") else []),
-        info="Inter-app passwords, Pi-hole and wg-easy admin passwords. Some apps restart. App admin and DB passwords unchanged."))
+        info="Inter-app passwords, Pi-hole and wg-easy admin passwords. Some apps restart. A password you gave an app admin stays."))
     rings = rot.get("rings") or []
     if rings:
         parts.append(group("Tang keys", [_rotation_row(
@@ -3816,7 +3822,10 @@ def rotate_keys(net, rot):
                         info=info_of("Finish waits for %s" % _who_why(ca["waits"])) if ca.get("waits") else "",
                         menu=[{"label": "Undo…", "line": "The old CA signs again", "do": "rotate:ca:undo",
                                "ask": ["Undo the CA's rotation?", "The old CA signs again, and the new one is no longer "
-                                                                  "trusted.", "Undo"]}])]
+                                                                  "trusted.", "Undo"]}] + [
+                             {"label": "Skip %s…" % n, "line": "The finish does not wait for it", "do": "rotate:ca:skip:%s" % n,
+                              "ask": ["Skip %s?" % n, "It knows only the old CA until it takes your new link file.", "Skip"]}
+                             for n in ca.get("linked") or []])]
             if ca.get("waits"):
                 rows.append(row("Finish", "Waits for %s" % _waiting(ca["waits"]), off=True))
             else:
@@ -3827,7 +3836,7 @@ def rotate_keys(net, rot):
                                                  "device with only the old CA certificate no longer reaches the machines.",
                                                  "Finish"])]))
             rows.append(row("kiwiCA.pem", "Both CA certificates", buttons=[button("Download", "/api/client/ca", "flat")],
-                            info="For phones and computers where it was imported by hand, and for linked networks.",
+                            info="For phones and computers where it was imported by hand. Linked networks learn it over the link.",
                             where="page"))
         else:
             rows = [row("CA certificate", " · ".join(x for x in (kind, ("last rotated %s" % _day(ca.get("last"))) if ca.get("last") else "") if x),

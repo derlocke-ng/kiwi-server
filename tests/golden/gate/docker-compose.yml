@@ -49,7 +49,6 @@ services:
     - /home/user/docker/km-vpn-client/post-rules.txt:/iptables/post-rules.txt:z
     extra_hosts:
     - gate.home:172.64.0.3
-    - wg.gate.home:172.64.0.3
     - pihole.gate.home:172.64.0.3
   km-vpn-server:
     image: docker.io/weejewel/wg-easy:7
@@ -57,29 +56,24 @@ services:
     cap_add:
     - NET_ADMIN
     - SYS_MODULE
+    entrypoint: /bin/bash
+    command:
+    - /etc/wireguard/run.sh
     environment:
-    - WG_HOST=vpn.example.org
-    - PASSWORD=golden-wg-password
-    - WG_PORT=51820
-    - WG_POST_UP=bash /etc/wireguard/start.sh
-    - WG_POST_DOWN=true
-    - WG_PERSISTENT_KEEPALIVE=25
-    - UI_TRAFFIC_STATS=true
-    - WG_DEFAULT_DNS=10.8.0.1
-    - WG_DEFAULT_ADDRESS=10.8.0.x
-    - WG_MTU=1376
+    - KIWI_WG=plain
     networks:
       knet-master:
         ipv4_address: 172.64.0.3
     ports:
     - 51820:51820/udp
-    - 127.0.0.1:51821:51821/tcp
     - 127.0.0.1:8080:8081/tcp
     sysctls:
     - net.ipv4.ip_forward=1
     - net.ipv4.conf.all.src_valid_mark=1
     - net.ipv4.ip_nonlocal_bind=1
     restart: unless-stopped
+    labels:
+      kiwi.update.go-back: 'true'
     oom_score_adj: -500
     healthcheck:
       test:
@@ -98,7 +92,6 @@ services:
     - /home/user/docker/km-vpn-server:/etc/wireguard:z
     extra_hosts:
     - gate.home:172.64.0.3
-    - wg.gate.home:172.64.0.3
     - pihole.gate.home:172.64.0.3
     dns:
     - 172.64.0.3

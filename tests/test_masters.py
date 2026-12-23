@@ -1,5 +1,5 @@
 """A standby master made a second master in use (docs/design/two-masters.md, backlog 60): `kiwi-server masters`,
-masters.in_use, the second master's settings in its own VPN subnet, the first master's VPN server state taken off it,
+masters.in_use, the second master's settings and its range for phones, the first master's VPN server state taken off it,
 and the control node's POST /api/masters."""
 import base64
 import contextlib
@@ -122,18 +122,25 @@ class TestMasters(Base):
         self.assertNotIn("public_ip", own["vpn-server"])
         self.assertNotIn("at_home", own)                                    # at the hoster: Tor as before
         self.assertEqual(own["vpn-client"], g.raw["hosts"]["crumble"]["master"]["vpn-client"])     # the rest as it ran
-        # its VPN server's and its Tor's settings at the same places in its own VPN subnet, the groups parallel
+        # one VPN subnet for both (docs/design/one-address.md): its VPN server's peers and groups are the network's; its own
+        # address is the one after the first master's, and its own range is the one it translates for phones
         self.resolved(g, "crumble")
         self.resolved(g, "crumble-b")
         vs, va = b.module_settings["vpn-server"], a.module_settings["vpn-server"]
-        self.assertEqual((vs["server_ip"], vs["wg_subnet"], vs["wg_default_address"]), ("10.11.0.1", "10.11.0.0/24", "10.11.0.x"))
-        self.assertEqual({n: x["subnet"] for n, x in vs["groups"].items()}, {"devices": "10.11.3.0/24", "family": "10.11.5.0/24"})
+        self.assertEqual((vs["server_ip"], vs["wg_subnet"], vs["wg_default_address"]), ("10.10.0.2", "10.10.0.0/24", "10.10.0.x"))
+        self.assertEqual(vs["phones_subnet"], "10.11.0.0/16")
+        self.assertEqual(va["phones_subnet"], "")                                    # the first master translates nothing
+        self.assertEqual(b.role_settings["mesh_subnet"], "10.10.0.0/16")             # its stack's VPN subnet: the network's
+        # its own address is written down, the first free one after the first master's: not taken along from the first,
+        # and it does not move when a machine or a device comes or goes
+        self.assertEqual(g.raw["hosts"]["crumble-b"]["master"]["vpn-server"]["server_ip"], "10.10.0.2")
+        self.assertEqual({n: x["subnet"] for n, x in vs["groups"].items()}, {"devices": "10.10.3.0/24", "family": "10.10.5.0/24"})
         self.assertEqual({n: x["subnet"] for n, x in va["groups"].items()}, {"devices": "10.10.3.0/24", "family": "10.10.5.0/24"})
         self.assertEqual((vs["wg_host"], va["wg_host"], va["server_ip"]), ("45.0.0.8", "vpn.example.org", "10.10.0.1"))
         self.assertEqual((b.module_settings["tor"]["socks_policy_accept"], a.module_settings["tor"]["socks_policy_accept"]),
-                         ("10.11.0.0/16", "10.10.0.0/16"))
+                         ("10.10.0.0/16", "10.10.0.0/16"))             # (a phone it translates for still comes from its one address)
         self.assertEqual([(x["name"], x["mesh"], x["address"]) for x in cli.masters_seen(g)],
-                         [("crumble", "10.10.0.0/16", "10.10.0.1"), ("crumble-b", "10.11.0.0/16", "10.11.0.1")])
+                         [("crumble", "10.10.0.0/16", "10.10.0.1"), ("crumble-b", "10.11.0.0/16", "10.10.0.2")])
         # its own VPN server keys: its copy is its own, no longer the first master's
         self.assertNotEqual(backup._wireguard_copy(b), backup._wireguard_copy(a))
         # validate: no error; it warns only about what two masters need (here: nothing)
@@ -232,7 +239,7 @@ class TestMasters(Base):
         self.assertEqual(g.errors, [])
         self.assertIn("this comment stays", util.read_text(f.path))
         self.resolved(g, "crumble-b")
-        self.assertEqual(g.hosts["crumble-b"].module_settings["vpn-server"]["groups"]["kids"]["subnet"], "10.11.7.0/24")
+        self.assertEqual(g.hosts["crumble-b"].module_settings["vpn-server"]["groups"]["kids"]["subnet"], "10.10.7.0/24")
 
     def test_a_layout_the_text_edit_does_not_follow_is_written_anew(self):
         f = self.network(text=(FLEET % "").replace("    standby:\n      crumble-b:          # the second machine at the hoster\n"
@@ -263,12 +270,12 @@ class TestMasters(Base):
         rc, out, err = self.run_cli("masters", f.path, "crumble-b", "--in-use", "--porcelain")
         self.assertEqual(rc, 0, err)
         rep = json.loads(out)
-        self.assertEqual((rep["name"], rep["subnet"], rep["address"], rep["wg_host"]), ("crumble-b", "10.11.0.0/16", "10.11.0.1", "45.0.0.8"))
+        self.assertEqual((rep["name"], rep["subnet"], rep["address"], rep["wg_host"]), ("crumble-b", "10.11.0.0/16", "10.10.0.2", "45.0.0.8"))
         self.assertEqual(rep["places"], {"machines": ["papaya"], "desktops": [], "devices": ["anna"]})
         self.assertEqual(rep["mesh"], ["papaya"])
         rc, out, err = self.run_cli("masters", f.path, "--porcelain")
         self.assertEqual([(x["name"], x["mesh"], x["address"]) for x in json.loads(out)["masters"]],
-                         [("crumble", "10.10.0.0/16", "10.10.0.1"), ("crumble-b", "10.11.0.0/16", "10.11.0.1")])
+                         [("crumble", "10.10.0.0/16", "10.10.0.1"), ("crumble-b", "10.11.0.0/16", "10.10.0.2")])
         self.assertEqual(json.loads(out)["standbys"], [])
         # a machine with a place on the second master is not named again
         write(os.path.join(self.tmp, "secrets", "papaya.kiwi@crumble-b.conf"), "[Interface]\nAddress = 10.11.0.9/24\n")
@@ -279,7 +286,7 @@ class TestMasters(Base):
         rc, out, err = self.run_cli("masters", f.path, "crumble-b", "--in-use")
         self.assertEqual(rc, 0, err)
         self.assertIn("crumble-b: a master in use beside crumble now, no longer its standby master", out)
-        self.assertIn("VPN subnet 10.11.0.0/16 (crumble: 10.10.0.0/16), VPN address 10.11.0.1, public endpoint 45.0.0.8", out)
+        self.assertIn("range for phones 10.11.0.0/16 (the VPN subnet: 10.10.0.0/16), VPN address 10.10.0.2, public endpoint 45.0.0.8", out)
         self.assertIn("1. kiwi-server apply %s crumble-b" % util.typed_path(f.path), out)
         self.assertIn("masters %s crumble-b --places (papaya (machines))" % util.typed_path(f.path), out)
         self.assertIn("papaya: on the VPN of crumble only. Give it the `mesh` app instead of `vpn-client`", out)
@@ -305,6 +312,7 @@ class TestMasters(Base):
         a, b = g.hosts["crumble"], g.hosts["crumble-b"]
         for h in (a, b):
             self.resolved(g, h.name)
+            h.module_settings["vpn-server"]["wg_easy"] = True       # (plain WireGuard keeps no state there)
         state = {"server": {"privateKey": "PRIV", "publicKey": wg_key(1), "address": "10.10.0.1"}, "clients": {}}
         write(g.resolve_path("secrets/wg-easy/crumble.json"), json.dumps(state))
         self.assertEqual(backup.other_masters_keys(b), [wg_key(1)])
@@ -362,7 +370,8 @@ class TestMasters(Base):
         first = {c["name"]: c for c in json.loads(util.read_text(wgplain.state_path(f, "crumble")))["clients"].values()}
         self.assertEqual(sorted(second), sorted(first), (sorted(second), sorted(first)))
         self.assertEqual(second["anna-phone"]["publicKey"], first["anna-phone"]["publicKey"])     # a phone: one key on both
-        self.assertTrue(all(c["address"].startswith("10.11.") for c in second.values()))  # in the second master's VPN subnet
+        # each at its one address, the same on both masters (docs/design/one-address.md)
+        self.assertEqual({n: c["address"] for n, c in second.items()}, {n: c["address"] for n, c in first.items()})
         # asked again: nobody is left without a place
         f = config.Fleet.load(f.path)
         self.assertEqual(masters.places_wanted(f, f.hosts["crumble-b"]), {"machines": [], "desktops": [], "devices": []})
@@ -446,7 +455,7 @@ class TestMastersApi(StoreBase):
         st, out = self.call({"name": name, "in_use": True, "vpn_subnet": "10.142.0.0/16"})
         self.assertEqual(st, 200, out)
         self.assertEqual((out["name"], out["first"], out["subnet"], out["first_subnet"], out["wg_host"], out["address"]),
-                         (name, first, "10.142.0.0/16", "10.141.0.0/16", "45.0.0.8", "10.142.0.1"))
+                         (name, first, "10.142.0.0/16", "10.141.0.0/16", "45.0.0.8", "10.141.0.2"))
         self.assertEqual(sorted(out["places"]), ["desktops", "devices", "machines"])
         data = self.fleet_file()
         self.assertNotIn("standby", data["hosts"][first])

@@ -281,7 +281,7 @@ def _pins(fleet):
 def _of(pins, host, part):
     """{pin: value}: what the pins hold for the part on this machine, what it was given and what it had there before a move too."""
     own = "%s/%s/" % (host.hostname, part)
-    return {k: v for k, v in pins.items() if k.startswith((own, ".given/" + own, config.MOVED + own))}
+    return {k: v for k, v in pins.items() if k.startswith((own, ".given/" + own, ".tried/" + own, ".theirs/" + own, config.MOVED + own))}
 
 
 def pin_secrets(fleet, part, src, dst, keys):
@@ -294,10 +294,14 @@ def pin_secrets(fleet, part, src, dst, keys):
         for k, v in was.items():
             at = k[k.index(dst.hostname + "/"):]
             if at in new:
-                if v != new[at]:
+                if v != new[at] and not k.startswith((".tried/", ".theirs/")):
                     config.pin_aside(pins, at, v)
                 del pins[k]
         pins.update(new)
+        for key in keys:            # (a value that was set and never confirmed goes along: rotate.in_place)
+            tried = pins.get(".tried/%s/%s/%s" % (src.hostname, part, key))
+            if tried:
+                pins[".tried/%s/%s/%s" % (dst.hostname, part, key)] = tried
     fleet.change_pins(pin)
     return len(keys), was
 
@@ -323,8 +327,8 @@ def leave_secrets(fleet, part, src, keys):
 
     def leave(pins):
         for key, v in has.items():
-            pins.pop(".given/" + own + key, None)
-            pins.pop(own + key, None)
+            for before in ("", ".given/", ".tried/", ".theirs/"):
+                pins.pop(before + own + key, None)
             pins[config.MOVED + own + key] = v
     fleet.change_pins(leave)
 

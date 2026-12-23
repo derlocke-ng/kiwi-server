@@ -1405,7 +1405,19 @@ class Form:
             out.append(m)
         for m in wanted:
             visit(m, set())
-        return out
+        return self.on_vpn(role, wanted, v is not None) or out
+
+    def on_vpn(self, role, wanted, listed):
+        """What a node with the list `wanted` runs, the mesh app or the VPN client, as the control page works it out
+        (kiwiserver.form.runs); None for a master."""
+        if role["name"] != "node":
+            return None
+        from kiwiserver import form as formmod
+        schemas = self.win.module_schemas
+        here = None if self.scope == "defaults" else self.scope
+        said = lambda path: (self.doc.get(self.scope, path) if here else None) or self.doc.get("defaults", path)       # noqa: E731
+        client = formmod.client_says(lambda m: said((role["name"], m)), "%s.%s.conf" % (here, said(("domain",)) or "home"), schemas)
+        return formmod.runs(wanted, {m: list(s.get("requires") or []) for m, s in schemas.items()}, client, listed)
 
     def open_group(self, role, name, m, schema):
         """Open to: per web site of the module on a node, Tor (a hidden service of the machine's onion
@@ -1507,11 +1519,17 @@ class Form:
                 visit(m, set())
             return out
 
+        def both(names, listed):
+            return self.on_vpn(role, names, listed) or resolve(names)
+
         def toggled(row, _p, m):
             if self.loading:
                 return
-            new = [x for x in wanted if x != m] + ([m] if row.get_active() and m not in wanted else [])
-            same = set(resolve(new)) == set(resolve(self.preset_modules(role)))
+            new = [x for x in wanted if x != m]
+            if row.get_active():        # (the mesh app and the VPN client: one in the other's place)
+                new = [x for x in wanted if not (m == "mesh" and x == "vpn-client")]
+                new += [] if m in new else [m]
+            same = set(both(new, True)) == set(both(self.preset_modules(role), False))
             self.write({"path": (name, "modules")}, None if same else new)
         find = Gtk.SearchEntry(placeholder_text="Find an app: files, photos, backup, vpn …", hexpand=True, margin_top=6)
         head = Adw.PreferencesGroup(
@@ -3330,14 +3348,16 @@ class DiffDialog(Adw.Dialog):
                                           description="Nothing to decide."))
             self.set_child(tb)
             return False
-        both = any(r["who"] == "both" and not r.get("auto") for r in got)
+        both = any(not r.get("auto") for r in got)
         g = Adw.PreferencesGroup(title="What differs", description=(
-            "Both sides changed the files marked red: say below which side counts for them. Everything else is "
+            "The files marked red differ on both sides: say below which side counts for them. Everything else is "
             "merged by itself." if both else "Nothing to decide: the next sync merges both sides by itself."))
         for r in sorted(got, key=lambda r: (bool(r.get("auto")), r["path"])):
             words, style = self.WHO[r["who"]]
             if r.get("auto"):
                 words, style = words + ", merged by itself", "dim-label"
+            elif r["who"] == "unknown":         # (no last sync to go by)
+                words, style = "another value on each side", "error"
             name = r["path"].replace("secrets/", "secret: ").replace("fleet.yaml", "the fleet file (fleet.yaml)")
             row = Adw.ExpanderRow(title=GLib.markup_escape_text(name),
                                   subtitle=GLib.markup_escape_text(words + ("" if r["state"] == "changed" else ", " + r["state"])))
@@ -3356,7 +3376,7 @@ class DiffDialog(Adw.Dialog):
                     else:
                         buf.insert(end, line + "\n")
                 row.add_row(view)
-                row.set_expanded(len(got) == 1 or (r["who"] == "both" and not r.get("auto")))
+                row.set_expanded(len(got) == 1 or not r.get("auto"))
             else:
                 row.set_enable_expansion(False)
             g.add(row)
@@ -3391,8 +3411,7 @@ class DiffDialog(Adw.Dialog):
                 self.load()
                 return
             self.win.open_path(path, sync=False)
-            self.win.toast("In sync: merged, %s for what both changed"
-                           % ("this controller's" if keep == "here" else "the other's"), "ok")
+            self.win.merged(err, "In sync: merged, %s for what both changed" % ("this controller's" if keep == "here" else "the other's"))
             self.close()
         run_cli_then(self.win.cli, ["control", "push", path, "--keep", keep], done, timeout=180)
 
@@ -6776,8 +6795,8 @@ class DeviceDialog(Area):
                         pass
                 # a computer's first connection goes to its group's exit, as the control page says it
                 through = machtable.internet_of(configs, two, self.win.fleet_info.get("groups"), self.win.fleet_info.get("exits"))
-                row.set_subtitle(" · ".join([row.get_subtitle()] + ["%s on %s" % (p["address"] or "none", p["master"])
-                                                                    for p in machtable.device_places(list(configs.values()), two)]
+                row.set_subtitle(" · ".join([row.get_subtitle()] + ["%s on %s" % (a or "none", ", ".join(on))
+                                                                    for a, on in machtable.places_by(machtable.device_places(configs, two))]
                                             + (["Exit through %s" % through] if through else [])))
             # one ⋮ per row, as on the control page (the owner, 8 Dec 2026: popup menus), each entry asking first as before
             more = menu_button(lambda n=name, w=whole: [
@@ -8402,6 +8421,8 @@ class Window(Adw.ApplicationWindow):
             for step in steps:
                 rc, out, err = run_cli(self.cli, ["control", step, path], timeout=180)
                 text = split_names((err or out).strip().replace("error: ", "").replace(":: ", ""), getattr(err, "names", ()))
+                if told(text, text, "one-sided-kept"):
+                    GLib.idle_add(self.one_sided, text)
                 if rc != 0:
                     break
             if rc == 0 and stamp() != was:      # the file is another now: a pull, or a push that merged
@@ -8468,12 +8489,25 @@ class Window(Adw.ApplicationWindow):
         self.sync(pull_only=True, then=then)
         return False
 
+    def one_sided(self, text):
+        """No last sync to go by: what may have been removed on one side is there again; or an answer left something out."""
+        said = next((x for x in text.splitlines() if x.startswith("warning: ")), text)
+        self.toast("Both copies became one: look what is in it", "warn", said.replace("warning: ", ""))
+        return False
+
+    def merged(self, err, words):
+        """After an answer to "Which side counts?": what came back or was left out is said, else `words`."""
+        if told(err, err, "one-sided-kept"):
+            self.one_sided(err)
+        else:
+            self.toast(words, "ok")
+
     def both_changed(self, path, text):
         """This computer and another changed the same thing: a person says which counts."""
-        what = text.split("last sync:", 1)[-1].split(". Which", 1)[0].strip()
+        what = re.split(r"since the last sync: |another value on each side: ", text, maxsplit=1)[-1].split(". Which", 1)[0].strip()
         what = what.replace("fleet.yaml", "the settings").replace("secrets/", "")
         dlg = Adw.AlertDialog(heading="Conflict",
-                              body="This controller and another one both changed %s since they last agreed. "
+                              body="This controller and another one both have a version of their own of %s. "
                                    "Which side counts for that? Everything else of both sides is kept." % what)
         dlg.add_response("later", "Decide later")
         dlg.add_response("show", "Show the differences")
@@ -8494,7 +8528,7 @@ class Window(Adw.ApplicationWindow):
                     self.toast("Out of sync: %s" % ((err or out).strip().splitlines() or ["?"])[-1][:160])
                 else:
                     self.open_path(path, sync=False)
-                    self.toast("In sync: merged", "ok")
+                    self.merged(err, "In sync: merged")
             run_cli_then(self.cli, ["control", "push", path, "--keep", "here" if r == "mine" else "there"], done, timeout=180)
         dlg.connect("response", answer)
         dlg.present(self)
@@ -11188,6 +11222,9 @@ class Window(Adw.ApplicationWindow):
                 self._controllers = None
             self.toast("%s is removed: it gets nothing new. If it was lost or stolen, it still knows the secrets it saw: "
                        "Recovery plan, Controller lost" % name)
+            from kiwiserver import controlsync          # (loaded here only)
+            if controlsync.folder_too(os.path.dirname(path)):
+                self.toast(controlsync.folder_too(os.path.dirname(path)), "warn")
             self.sync(False)                # the secret store changed there
             if self.area_of(self.current_scope) == "controllers":
                 self.render_area("controllers")
@@ -12139,12 +12176,11 @@ class Window(Adw.ApplicationWindow):
             + [tile(store[0], store[1], store[2])], 5 if n["backup"] else 4))
         two, carries = machtable.masters_now(machtable.masters_in_use(self.fleet_info),
                                              [] if self.locked() else self.table_machines())
-        if two:             # two masters in use (docs/design/two-masters.md): each with its range, and whether it answers
+        if two:             # two masters in use (docs/design/two-masters.md): each with its VPN address, and whether it answers
             g = Adw.PreferencesGroup(title="Masters", description=(carries + ".") if carries else None)
-            g.set_header_suffix(info_button("Each master has a VPN subnet of its own. Every machine and device has a VPN address on "
-                                            "both: when one master is unreachable, the other carries the network."))
+            g.set_header_suffix(info_button("Every machine and device has the same VPN address on both masters. When one is unreachable, the other carries the network."))
             for x in two:           # (as the page's Overview card: a master opens its page)
-                row = plain_row(x["name"], x["mesh"], activatable=True)
+                row = plain_row(x["name"], x.get("address") or x["mesh"], activatable=True)
                 row.add_suffix(pill(x["words"], x["level"] if x["level"] in ("ok", "warn", "bad") else "dim"))
                 row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
                 row.connect("activated", lambda _r, h=x["name"]: self.select_scope(h))
@@ -12691,17 +12727,27 @@ class Window(Adw.ApplicationWindow):
         if live:
             g.add(info_row("Reached at", live["target"], copy=True))
         g.add(info_row("Name", st.get("hostname") or name, copy=True))
-        if st.get("places") and machtable.masters_in_use(self.fleet_info):    # two masters in use: its address on each
-            row = info_row("VPN addresses", " · ".join("%s on %s" % (p.get("address") or "none yet", p.get("master"))
-                                                        for p in st["places"]), copy=True)
-            row.add_suffix(info_button("Its VPN address in each master's VPN subnet. When one master is unreachable, the others "
-                                       "reach it through the other one."))
+        note = machtable.vpn_client_note(st.get("vpn_client_for"))      # it stays on the VPN client: what it does not have
+        if st.get("places") and not note and machtable.masters_in_use(self.fleet_info):    # two masters in use: the masters it is on
+            row = info_row("VPN address", " · ".join("%s on %s" % (a or "none yet", ", ".join(on))
+                                                      for a, on in machtable.places_by(st["places"])), copy=True)
+            row.add_suffix(info_button("The same on every master in use. When one master is unreachable, the machine is reached "
+                                       "through the other."))
             g.add(row)
         elif st.get("vpn_ip"):
-            g.add(info_row("VPN address", st["vpn_ip"], copy=True))
+            row = info_row("VPN address", st["vpn_ip"], copy=True)
+            if note:
+                row.add_suffix(info_button(note))
+            g.add(row)
+        if st.get("vpn_open"):
+            row = info_row("Open on the VPN", machtable.vpn_open_line(st["vpn_open"]))
+            row.add_suffix(info_button(machtable.VPN_OPEN_INFO))
+            g.add(row)
         mesh = machtable.mesh_of(machtable.masters_in_use(self.fleet_info)).get(name)
-        if mesh:                    # one of two masters: its range
-            g.add(info_row("VPN subnet", mesh, copy=True))
+        if mesh:                    # a second master in use: its range for phones with the plain WireGuard app
+            row = info_row("Range for phones", mesh, copy=True)
+            row.add_suffix(info_button("For devices with the plain WireGuard app, which tell masters apart by range. This master translates it to the VPN subnet."))
+            g.add(row)
         if st.get("address"):
             g.add(info_row("IP address", "by DHCP" if st["address"] == "dhcp" else st["address"], copy=True))
         t = f.get("tunnel")
@@ -13363,7 +13409,6 @@ class Window(Adw.ApplicationWindow):
                 return
             # docs/design/no-master.md: a network without a master keeps its machines off the VPN
             alone = bool(self.doc.hosts()) and not any(self.doc.get(h, ("role",)) == "master" for h in self.doc.hosts())
-            domain = self.doc.get("defaults", ("domain",)) or "home"
             self.doc.add_host(name)
             kind = roles[role.get_selected()][0]
             self.doc.set(name, ("role",), kind)
@@ -13373,10 +13418,10 @@ class Window(Adw.ApplicationWindow):
                 for h in self.doc.hosts() if alone else []:     # its machines on site go onto its VPN
                     if self.doc.get(h, ("node", "vpn")) is False:
                         self.doc.set(h, ("node", "vpn"), True)
-                        self.doc.set(h, ("node", "vpn-client", "wireguard_config"), "secrets/%s.%s.conf" % (h, domain))
+                        self.doc.set(h, ("node", "vpn-client"), None)       # (a VPN provider's: the master has the exit now)
                         mods = self.doc.get(h, ("node", "modules"))
-                        if isinstance(mods, list) and "vpn-client" not in mods:
-                            self.doc.set(h, ("node", "modules"), ["vpn-client"] + list(mods))
+                        if isinstance(mods, list) and "mesh" not in mods:
+                            self.doc.set(h, ("node", "modules"), ["mesh"] + [x for x in mods if x != "vpn-client"])
                 if alone:
                     self.toast("Your machines on site go onto %s's VPN: set it up first, then each of them" % name)
             elif kind == "node" and alone:
@@ -13386,7 +13431,6 @@ class Window(Adw.ApplicationWindow):
                 self.toast("Without a master it answers at its LAN address: give it a static IP address (LAN)")
             elif kind == "node":
                 self.doc.set(name, ("node", "preset"), "minimal")
-                self.doc.set(name, ("node", "vpn-client", "wireguard_config"), "secrets/%s.%s.conf" % (name, domain))
             self.mark_dirty()
             self.rebuild_sidebar(name)
             self.host_stack.set_visible_child_name("settings")

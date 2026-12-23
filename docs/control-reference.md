@@ -84,7 +84,7 @@ By hand, the same steps:
 hosts:
   papaya:
     node:
-      modules: [vpn-client, reverse-proxy, control]
+      modules: [mesh, reverse-proxy, control]
 ```
 
 ```bash
@@ -255,21 +255,22 @@ control node runs it there as a job.
 
 ### Two masters
 
-A network can have two masters in use, each with a VPN subnet of its own (see
-[the design](design/two-masters.md)). Then the page shows both where it matters. With one
+A network can have two masters in use. Every machine and device has the same VPN address on both
+(see [the design](design/one-address.md)). Then the page shows both where it matters. With one
 master none of this shows.
 
-- **Overview**: a card *Masters*, each master with its VPN subnet and whether it is reachable now,
+- **Overview**: a card *Masters*, each master with its VPN address and whether it is reachable now,
   as the last status check saw it. When one is unreachable, the card says who carries the
   network: "gate-b is unreachable: gate carries the network until it is back."
-- **Machines**: each master's VPN subnet beside its name.
-- **A machine's page**: under Details, its VPN address on each master (*VPN addresses*); a
-  master's page shows its VPN subnet.
-- **Devices**: each device's VPN address on each master, and, beside *Full tunnel*, the master
+- **Machines**: beside the second master's name, its range for phones: the range it translates to
+  the VPN subnet for devices with the plain WireGuard app.
+- **A machine's page**: under Details, its VPN address and the masters it is on; the second
+  master's page shows its *Range for phones*.
+- **Devices**: each device's VPN address, the masters it is on, and, beside *Full tunnel*, the master
   that carries its Internet traffic: the first master in its WireGuard config.
 - **A desktop**: on its Overview and under *Desktops*, the master that carries its Internet
   traffic now, as its machine agent (the background service that reports to the control node)
-  says. The machine agent (version 17 and later) moves the Internet traffic to the second
+  says. The machine agent moves the Internet traffic to the second
   master while the first is unreachable.
 
 Kiwi Server shows the same.
@@ -690,7 +691,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/devices` with `public_key` | a new device with the WireGuard key the phone made (`{name, public_key, group, split}`, the public key only, 44 letters and digits ending in `=`): every master in use takes that public key and keeps no private key of it. `config` has an empty `PrivateKey =` line for the phone to fill in, `qr` is empty. Without `group` it goes into one that opens the admin pages (`devices`). The masters take the public key on their running VPN servers, with no restart (docs/design/phone-vpn.md) |
 | `POST /api/store/open` | `{password}`: a controller opens the closed secret store with the control page's password (after the control node restarted), with the login's checks: five wrong ones from one address in ten minutes wait. `{open: true}`; 403 for a wrong password or while it waits. The audit log names the controller. `/api/status` and `/api/home` say `locked` |
 | `POST /api/restored/publish` | a network restored from a network backup reaches the machines (Overview's banner's **Publish network**): `{published}`, false when nothing waited. `GET /api/machines` carries `restored` (`{at}`, or null) while it waits |
-| `GET /api/devices/{name}` | a device's WireGuard config: `{name, config, split, sum, vpn_next}`. `config` holds its private key; `sum` changes with the config, so Kiwi sees when to fetch it again. `vpn_next`: while a master's WireGuard key is being rotated and the config's peer names it, `[{address, old, new}]` (the master's VPN address and both public keys): when that master stays silent through the tunnel for 150 s, Kiwi takes the other key, as the agents do; `[]` otherwise |
+| `GET /api/devices/{name}` | a device's WireGuard config: `{name, config, split, sum, vpn_next, address, vpn_subnet, masters, vpn_dns}`. `config` holds its private key; `sum` changes with the config, so Kiwi sees when to fetch it again. `address`: the device's one VPN address, the same on every master; `vpn_subnet`: the network's. `masters`: the config's peers in its order (the first carries the Internet when the device sends everything), each `{name, public_key, endpoint, address, dns, range, translated}`: the master's own VPN address, where the device asks it for names, and what the config sends to it. `range` is the VPN subnet for the first master; for a second one its own range, which it translates to the VPN subnet (`translated`). Every master takes the device at its one address, so an app may give the VPN subnet and the Internet to the peer that answers ([design](design/one-address.md)). `vpn_dns`: an address in the VPN subnet at which every master answers names itself (10.8.254.53), so an app that moves between the masters keeps its name server; null when a master has no DNS server on its VPN, or the VPN subnet is smaller than a /19. `vpn_next`: while a master's WireGuard key is being rotated and the config's peer names it, `[{address, old, new}]` (where the config reaches that master, as its `dns` in `masters`, and both public keys): when that master stays silent through the tunnel for 150 s, Kiwi takes the other key, as the agents do; `[]` otherwise |
 | `GET /api/devices/{name}/seen` | when the device last shook hands with each master's VPN server: `{name, seen, masters}`, seconds since the epoch, `0` not yet (`null` for a master that did not answer); asked again at most every 10 s. The last step of adding a smartphone shows it live |
 | `PUT /api/devices/{name}` | `{split}`: a split tunnel (only the network through the device's VPN) or a full tunnel (everything), as *Change* in the Devices area; `{group}`: its VPN group, as *VPN group…*, *Move* (an address in that group's subnet, the same key, the tunnel as it was). Both given: the group first. Gives the same as `GET`; a device that is not there gives 404, anything else wrong 400 |
 | `DELETE /api/devices/{name}` | takes a device off the VPN (a lost phone); the master forgets its public key at once |
@@ -707,7 +708,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/access` | `{who: {name: {reach, peers, internet, admin, exit, subnet}}, new, new_as, new_lan}` gives `{saved}`. What a name leaves out stays as it is; `reach` lists machines, services like `cloud.papaya`, ports like `papaya:22`, `apps` or `all`; `subnet` is a LAN group's subnet at home. `new` makes a group that starts with `new_as` (nothing, apps, all); when `who` names the new group too, it starts with what is given there instead, as `kiwi-server access … --new` makes it. With `new_lan` (a subnet at home) the new group is a LAN group. A switch that is not `true` or `false`, or a `subnet` for a VPN group, gives 400 with `wrong` (`{"kids.admin": why}`) |
 | `POST /api/onion` | `{what, client, remove, anyway, new_address}` gives `{saved, address, clients, old}`: one onion service (`what` is `<service>.<machine>`) changed as `kiwi-server onion` changes it, from what the network has: made, or one more authorized `client`; `remove` takes it away, with `client` that client only; `new_address` gives it its next address (`old` stops answering with the next apply); `anyway` makes it although its pages were not seen to work through Tor. Its other clients stay as they are. 400 says why not |
 | `POST /api/masters` | `{name, in_use: true, vpn_subnet}`: the standby master `name` becomes a second master in use, as `kiwi-server masters NETWORK NAME --in-use` makes it ([two masters](network-reference.md#a-standby-master-as-a-second-master-in-use)), written in the audit log under the controller. Its VPN subnet is `vpn_subnet`, else the next free /16. Gives `name`, `first` (its first master), `subnet`, `first_subnet`, `address` (its VPN address), `wg_host`, `places` (`machines`, `desktops` and `devices` with no place on it yet), `mesh` (the nodes without the `mesh` app) and `warnings` (`{machine, text}`, as validate says them). Its apply and the nodes' are jobs (`POST /api/jobs`). A machine that is no standby master, one without an address of its own, or a third master in use gives 400. Going back to a standby master is not built |
-| `GET /api/federation` | the linked networks: per name `domain`, `mesh`, `share`, `from`, `exit`, `internet`, and its CA as *Linked networks* offers it: `ca` (the certificate, only when this network's devices may import it), `ca_mark`, `ca_why` (why not, in the page's words) |
+| `GET /api/federation` | the linked networks: per name `domain`, `mesh`, `share`, `from`, `exit`, `internet`, and its CA as *Linked networks* offers it: `ca` (the certificate, only when this network's devices may import it), `ca_mark`, `ca_why` (why not, in the page's words), `ca_since` (the day it said over the link that it has this one, else `""`), `ca_changed` (`true`: it has another CA that nothing proves, its link file is needed again) |
 | `POST /api/federation` | `{name: {share, from, exit, internet}}`: what this network opens to a linked one, which of the linked network's addresses this network lets in (its Allowed IPs), whether this network uses it as its exit to the Internet. Gives `{saved: true, apply}`: `apply` the machines whose *Apply* brings the change to them (the master, and the machines something is shared of, when they wait for one; start it with `POST /api/jobs` `{action: apply, hosts}`), else `[]` |
 | `POST /api/federation/invite` | this network's link file, as *Download link file* under *Link a new network* gives it: `{card, qr, until}`. `card` is the text the other network's admin pastes; `qr` is it as a QR code (SVG), empty when it is too long for one, which a link file with the network's CA certificate is (about 2.4 KB); `until` is `null`: a link file holds nothing secret and does not run out. Nothing changes. 409: the network cannot be linked as it is (no master, the secret store closed) |
 | `POST /api/federation/accept` | `{card, again}`: the other network's link file taken, as *Link network* takes it, written in the audit log under the controller. Gives the linked network's row as `GET /api/federation` has it (nothing is shared with it yet) with `network` (its name here), `said` (the page's lines about it, in words: no file to edit, no command), `again` and `apply`: the machines whose *Apply* brings the link to them (the master, when it waits for one; start it with `POST /api/jobs` `{action: apply, hosts}`), else `[]`. The control node does not apply automatically after a link. A network linked already gives 409 with `network`; `again: true` takes its link file again, for its new address, link key or CA. 409 too when another linked network has its VPN subnet. 400 gives `{error, wrong: {card}}`: not a link file, or one that is not taken. The certificates a linked network sends back are taken the same way. `signed` is `{file, text}` when the other network has this network's domain: the certificates this network's CA signed for the names your devices give its machines, for the other network's admin to take as a link file; shown once, kept nowhere. Else `null` |
@@ -731,7 +732,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET` any place of the page, with `Accept: application/json` (or `?format=json`) | the place the page draws there, as data (`kiwiserver.ui`'s schema): `{place, said, here}`, with what is Kiwi Server's alone left out. Every area: `/`, `/machines`, `/services`, `/devices`, `/accounts`, `/access`, `/federation`, `/backups`, `/recovery`, `/unlock`, `/controllers`, `/controllers/lost`, `/activity`, `/settings`, `/hosts/{name}` (`?tab=`), `/hosts/{name}/settings`, `/modules`, `/help`, with their queries. A `slot` part names in `data` the API with what the page fills it from. 406 for a page that is no place, 401 without a login |
 | `POST /api/act` | `{do, here}`: what a button's `do` does, as the page does it: `{href}` (a place to get), `{post, fields, confirm}` (a form to post there with the token: its 303 `Location` is a job or the place to show next), `{copy}` or `{get}`; 404 when the page has no way for it. The page's forms take a controller's token instead of a session |
 | `GET /api/unlock` | each machine's unlock path after a restart (`machines`, as the Disk unlock area), and for a controller `kit`: `{sum, key, ready, waits}`, how its unlock kit stands ([design](design/unlock-kit.md)) |
-| `GET /api/unlock/kit` | the unlock kit for the controller that asks: `{kit, sum}`, `kit` an age file for its key (base64); inside, per machine that takes its LUKS password over SSH: `name`, `addresses`, `port`, `host_key`, `password`, `ready`. Each fetch is in the audit log |
+| `GET /api/unlock/kit` | the unlock kit for the controller that asks: `{kit, sum}`, `kit` an age file for its key (base64); inside, per machine that takes its LUKS password over SSH: `name`, `addresses`, `port`, `host_key`, `password`, `ready`, `dropbear`, `pq` and `boot`. `addresses` and `port` are its boot system on its own LAN, which needs no master. `boot` is `{name, address, port}`: its boot name (`lime-boot.home`), where the same boot system with the same host key answers through a master on the VPN while it waits, whichever master the VPN goes through; `null` for a machine no master carries a tunnel for. Each fetch is in the audit log |
 | `POST /api/unlock/key` | `{public}`: the controller's own SSH key (`ssh-ed25519 …`) for the boot systems, which let it run `unlock` only; `{job}` writes it there at once. `{public: null}` takes it away |
 | `POST /api/hosts/{name}/quiet` | `{key}`: the warning a problem's *Mute* leaves out on this machine from now on, as the page's *Mute*: written into its setting `quiet`, gone from the pages at once, kept as a note; the audit log names the controller. Gives `{quiet: [...]}`, the machine's list. 400: not a warning that can be left out (what is broken never goes quiet); 404: no such machine |
 | `POST /api/hosts/{name}/keep-ready` | `{part, to}` gives `{job}`, as the Move page's button for a warm standby: `to` holds the app's warm standby (`keep_ready` in the fleet file), then both machines are applied; the audit log names the controller. 400: not one of the machine's apps, or `to` not a machine of its kind |
@@ -800,8 +801,12 @@ rotation is under way.
    the DNS server (Pi-hole) and of the VPN server, Paperless's session key, sftp and
    downloader passwords). Those containers restart; some ask you to log in
    again. A password that an app keeps itself is changed there first
-   when its module knows how (the databases of Immich, Paperless and Nextcloud so far);
-   the others keep their value (`secrets/pins.json`) until their module can.
+   when its module knows how: the databases of Immich, Paperless, Nextcloud and Firefox
+   Sync, and the admin's password in Nextcloud, Immich and Paperless, unless you
+   gave that admin a password of your own in the app. The value from before goes only
+   when the new one works in the app. The others keep their value
+   (`secrets/pins.json`): change the admin passwords of BTCPay, OpenCloud, Portainer and
+   Unsloth Studio in the app. So do the keys that encrypt an app's data or the backups.
    Desktops take a new LUKS password, where the network keeps it, while they
    are on; one that is off takes it when it is back, and the page names it until
    then. The LUKS keys of the machines' data disks, the game servers' passwords
@@ -843,7 +848,7 @@ kiwi-server rotate ~/kiwi/fleet.yaml wireguard sorbet --switch  # sorbet takes i
 ```
 
 How the CA and the WireGuard keys are rotated: [design/rotate-ca-vpn.md](design/rotate-ca-vpn.md).
-Not built yet: new database and admin passwords for the apps, new WireGuard
+Not built yet: new WireGuard
 keys for the machines themselves, new LUKS keys for the data disks, the passwords
 of the machines' backups and the key of the copy at another place (a lost
 controller or a stolen backup server can still read those backups). An SSH key
@@ -854,7 +859,9 @@ of your own in `admin.ssh_keys` is yours to rotate
 
 Two controllers can share a network through a folder that Nextcloud, Syncthing
 or the like keeps the same on both. The network lies there encrypted: whoever
-runs the syncing can delete it or put back an older version, not read it.
+runs the syncing can delete it or put back an older version, not read it. When you
+remove a controller, take away its access to the folder too, where the folder is shared
+(in Nextcloud, for example).
 
 1. On the controller that has the network, in Kiwi Server: *Controllers*, **Without a
    control node: a synced folder** (`kiwi-server control push <fleet> --dir FOLDER`).
@@ -892,11 +899,21 @@ kiwi-server control push ~/kiwi/fleet.yaml    # after changing the fleet here
 
 Both merge the same way, also over `--ssh`: the fleet file key by key, the known hosts line by
 line, the secret store's JSON maps (MACs, pins) key by key with the later entry winning, a
-login token by its time. When a file is left that both sides changed, they name it and stop;
-then `push --keep here` keeps this controller's version of that file, `--keep there` the
-other's, and every other change of both sides is kept either way (in Kiwi Server:
-*Controllers*, *Compare with the other copy*). `pull --force` or `push --force` still takes
-one side's network data whole. The node takes a push while its secret store is open. A new
+login token by its time, the secret store's list of keys name by name: who joined on either
+side is in, who was removed on either side is out. When both sides gave one name another key (two
+new network passwords, say), or a setting two values, they name the file and stop; then
+`push --keep here` takes this controller's value, `--keep there` the other's, and every other
+change of both sides is kept either way (in Kiwi Server: *Controllers*, *Compare network data*).
+A file that is no list of settings, and a network file with comments between its lines, is taken
+whole from the side that counts; what that leaves out of the network file is named. `pull --force`
+or `push --force` still takes one side's network data whole.
+
+A copy that never synced with this control node or folder (one restored from a network backup,
+for example) does not know what was removed since. Its first `push` or `pull` keeps everything
+of both sides and names what only one of them had: machines, devices, linked networks and
+controllers by name, secret files by number. Remove again what was removed before.
+
+The node takes a push while its secret store is open. A new
 password (`--set-password`, then push) closes the secret store until that password logs in.
 
 What the network remembers about its machines is kept by the control node alone: when
@@ -1791,7 +1808,7 @@ node restarts, the page waits until an admin opens the secret store.
 
 - Never put the control node on a rented master: while its secret store is open, the
   machine holds every secret of the network in its memory.
-- Nodes accept SSH on their VPN address (`vpn-client: { mesh_ssh: false }`
+- Nodes accept SSH on their VPN address (`mesh: { mesh_ssh: false }`
   turns it off), with SSH keys only: that is how the control node reaches them from
   anywhere.
 - `control: { allow_from: 192.168.0.0/16 }` opens the page to one more

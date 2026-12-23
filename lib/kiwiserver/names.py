@@ -13,12 +13,17 @@ Kiwi point at it, and it stays right when another machine is the control node. S
 A module says how it is named with `named_by: {setting, word, url}` (kiwi-modules 0.103): the
 setting that holds its name, its own word, and whether the setting holds a URL. A name set by
 hand in that setting always counts.
+
+The control page's name can change (`control_hostname`; another domain). A desktop that is off then knows only the one before,
+so the control node goes on serving its former names (`former`) until each desktop has reported at another one.
 """
 import os
+import re
 import socket
 import struct
+import urllib.parse
 
-from . import spare
+from . import fleetstate, spare
 from .util import KiwiError
 
 KINDS = ("machine", "service")
@@ -100,6 +105,8 @@ def words(fleet, ms):
             name = name_of(fleet, h, module, ms, given)
             if name and not name.endswith("." + h.hostname):
                 out[name] = _named(ms, module)["word"]
+            if module == "control" and name:        # (who may open the page may open it at its former names)
+                out.update({n: _named(ms, module)["word"] for n in former(fleet, name)})
     return out
 
 
@@ -142,12 +149,97 @@ def assign(fleet, ms):
             continue
         raw[nb["setting"]] = ("https://" + name) if nb["url"] else name
     page = control_page(fleet, ms, given)
+    before = former(fleet, page) if page else []
     for h in fleet.hosts.values():
         if page and spare.MODULE in _listed(h) and _named(ms, spare.MODULE) is not None:
             raw = h.role_settings_raw.setdefault(spare.MODULE, {})
             if isinstance(raw, dict):
                 raw["control_hostname"] = page
+    for module in ALWAYS if before else ():         # the control node, and its spare for the day it takes over
+        for h in fleet.hosts.values():
+            if module in _listed(h) and module in ms.modules and any(s.key == FORMER for s in ms.modules[module].settings):
+                raw = h.role_settings_raw.setdefault(module, {})
+                if isinstance(raw, dict):
+                    raw[FORMER] = " ".join(before)
     return given
+
+
+# ---- the control page's former names ------------------------------------------------------------
+# In what the network remembers (fleetstate.py), kept by the control node:
+#   control_url     the page's address as its machine was applied with it (cli.record_control_url)
+#   control_names   the names before it that desktops still need
+#   desktop_at      {desktop: the name of the page it reported at last, or that its enrolment code names}
+FORMER = "former_hostnames"         # the setting of the modules control and control-spare: more names of the page
+HOST = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?")
+
+
+def host_in(address):
+    """The host name in an address or a Host header, "" for none."""
+    text = str(address or "")
+    try:
+        name = (urllib.parse.urlsplit(text if "//" in text else "//" + text).hostname or "").lower()
+    except ValueError:
+        return ""
+    return name if HOST.fullmatch(name) else ""
+
+
+def needs(fleet, state, name):
+    """The desktops that know the page by `name` only: they reported there last, or were enrolled and nobody noted where."""
+    from . import clientagent
+    at, out, pins = state.get("desktop_at") or {}, [], None
+    for d in clientagent.names(fleet):
+        if at.get(d) is None:
+            if pins is None:
+                try:
+                    pins = fleet.pins()
+                except (KiwiError, OSError, ValueError):
+                    pins = False                    # (closed: in doubt it needs the name)
+            if pins is False or pins.get(clientagent.SIGNING % d):
+                out.append(d)
+        elif at[d] == name:
+            out.append(d)
+    return sorted(out)
+
+
+def former(fleet, page):
+    """The names the control page is served at beside `page`. One that no desktop needs any more goes with the network's next
+    whole apply (settle), not at once: nobody is asked to apply for it."""
+    return former_in(fleetstate.read(fleet.dir), fleet, page)
+
+
+def applied(state, fleet, page):
+    """The page's machine was applied with the name `page`: noted in `state`, and the one before with the former ones."""
+    names = former_in(state, fleet, page)
+    state["control_url"] = "https://" + page
+    if names:
+        state["control_names"] = names
+    else:
+        state.pop("control_names", None)
+
+
+def former_in(state, fleet, page):
+    was = host_in(state.get("control_url"))
+    names = {n for n in state.get("control_names") or [] if n and host_in(n) == n}
+    if was and was != page and needs(fleet, state, was):
+        names.add(was)
+    return sorted(names - {page})
+
+
+def settle(fleet):
+    """Before the whole network is applied: the former names no desktop needs any more go."""
+    state = fleetstate.read(fleet.dir)
+    over = [n for n in state.get("control_names") or [] if not needs(fleet, state, n)]
+    if over:
+        fleetstate.change(fleet.dir, lambda st: end(st, over))
+    return over
+
+
+def end(state, names):
+    left = [n for n in state.get("control_names") or [] if n not in names]
+    if left:
+        state["control_names"] = left
+    else:
+        state.pop("control_names", None)
 
 
 def asked(server, name, timeout=1.5, port=53):

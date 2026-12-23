@@ -6671,6 +6671,7 @@ def make_app(control: Control):
         why = await run_in_threadpool(control.client_report, name, h.get("x-kiwi-time") or "", held, h.get("x-kiwi-sign") or "", body)
         if why:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
+        await run_in_threadpool(control.client_at, name, h.get("host"))
         if control.charge.holds():
             return PlainTextResponse("")
         if h.get("x-kiwi-orders") == "1":
@@ -8920,6 +8921,7 @@ def make_app(control: Control):
                 "admins-login": {"post": "/accounts/connect", "fields": {"name": os.environ.get("KIWI_CONTROL_HOST") or "", "note": "control-page"}},
                 "password-emergency": {"post": "/controllers/password-mode", "fields": {"emergency_only": rest}},
                 "spare-set": {"post": "/controllers/spare"}, "spare-gone": {"post": "/controllers/act-again"},
+                "former-end": {"post": "/controllers/former-end", "fields": {"name": rest}},
                 "spare-take": {"href": (control.spare_state().get("url") if verb == "spare-take" else "") or "/controllers"},
                 "desk-save": {"post": "/desktops/%s/save" % host}, "desk-media": {"post": "/desktops/%s/media" % host},
                 "desk-media-drop": {"post": "/desktops/%s/media-drop" % host},
@@ -9170,6 +9172,40 @@ def make_app(control: Control):
         if not jid:
             return went(request, "/controllers", "Nothing was changed.")
         return RedirectResponse("/jobs/" + jid, status_code=303)
+
+    @app.post("/controllers/former-end")
+    def former_end(request: Request, name: str = Form(""), csrf: str = Form("")):
+        """A former name of this page ends (Controllers, Former address)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            control.end_former(name, u)
+        except KiwiError as e:
+            return controllers_page(request, error=str(e))
+        return went(request, "/controllers", "%s ends with the control node's next apply." % name)
+
+    @app.get("/api/control/former")
+    def api_former(request: Request):
+        """{former: [{name, desktops}]}: the names this page had before and is still served at, with who knows no other."""
+        if not bearer(request) and not user(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return {"former": control.former_names()}
+
+    @app.post("/api/control/former")
+    async def api_former_end(request: Request):
+        """{remove: name}: it is served no more from the next apply on; GET's answer."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None or not isinstance(body.get("remove"), str):
+            return JSONResponse({"error": "a JSON object: {remove}"}, status_code=400)
+        try:
+            await run_in_threadpool(control.end_former, body["remove"], who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return {"former": control.former_names()}
 
     @app.get("/api/charge")
     def api_charge(request: Request):

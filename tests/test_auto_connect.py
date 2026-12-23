@@ -462,7 +462,13 @@ if [ -n "$check" ]; then
   [ -s T/check-says ] && exit "$(cat T/check-says)"        # (curl's own exit status: 60 a certificate that is not the network's)
   [ -e T/home-answers ] && exit 0; exit 7                  # (7: no connection)
 fi
-echo "$u" >> T/curl-asked
+echo "$u" >> T/curl-asked; echo "$all" >> T/curl-all
+# T/served: the names the control page answers at, "HOST CODE" (another: no answer; 60: a certificate that is not the network's)
+n=${u#https://}; n=${n%%/*}
+if [ -e T/served ]; then
+  c=$(sed -n "s|^$n ||p" T/served)
+  case $c in 200) ;; 60) printf 000; echo "curl: (60) SSL certificate problem" >&2; exit 60 ;; "") printf 000; exit 6 ;; *) printf '%s' "$c"; exit 0 ;; esac
+fi
 case $u in */api/client/profile) cp T/profile "$o"; printf "HTTP/2 200\r\nX-Kiwi-Sign: %s\r\n" "$(cat T/profile.sign)" > "$h"; printf 200 ;;
   *) cp T/answer "$o" 2>/dev/null || : > "$o"; printf 200 ;; esac
 ''',
@@ -1992,7 +1998,7 @@ cat T/ks-status
         def order(oid):
             at = int(self.read("now") or time.time())
             self.w("answer", "profile %s\norder %s enforce - %d %s\n" % (hashlib.sha256(self.body).hexdigest(), oid, at,
-                                                                     clientagent.order_signature(KEY, "desk", oid, "enforce", "-", at)))
+                                                                     desktop_keys.by_control(clientagent.order_text("desk", oid, "enforce", "-", at))))
             self.w("ks-ran", "")
             self.w("logged", "")
             self.run_agent()

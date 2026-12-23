@@ -29131,6 +29131,52 @@ class TestRecovery(Base):
         rep, _c = self.report(f)
         self.assertIn("restore --ssh core@192.168.2.61", next(k for k in rep["cases"] if k["id"] == "network")["how"][0]["command"])
 
+    def test_a_lost_control_node_has_a_case_of_its_own(self):
+        """Its spare takes over; without one the network comes back from a network backup (docs/recovery.md)."""
+        from kiwiserver import ui as uimod
+        raw = self.network().raw["hosts"]
+
+        def runs(name, part):
+            block = raw[name]["node"]
+            return dict(raw[name], node=dict(block, modules=block["modules"] + [part]))
+
+        def case(f):
+            return next((k for k in self.report(f)[0]["cases"] if k["id"] == "control"), None)
+        self.assertIsNone(case(self.network()))                                     # no control node: no case
+        self.assertIsNone(case(self.network(installed=False, papaya=runs("papaya", "control"))))
+        f = self.network(papaya=runs("papaya", "control"))
+        alone = case(f)
+        self.assertEqual((alone["title"], alone["auto"], alone["more"]), ("Control node lost", "Machines keep running, changes wait", ""))
+        self.assertEqual([(h["label"], h["app"], h["page"]) for h in alone["how"]],
+                         [("Restore network", "restore-copy", None), ("Publish network", None, None), ("Set up papaya", None, None),
+                          ("Spare control node", None, "/controllers")])
+        self.assertEqual(alone["how"][-1]["command"], "kiwi-server control spare fleet.yaml <machine>")
+        self.assertIn("Never switch the lost machine on again", alone["how"][2]["info"])
+        recovery.record_copy(f, ["lychee"])                                         # where its newest network backup is, as in the case beside it
+        rep, _c = self.report(f)
+        by = {k["id"]: k["how"][0] for k in rep["cases"] if k["id"] in ("control", "network")}
+        self.assertEqual((by["control"]["command"], by["control"]["info"]), (by["network"]["command"], by["network"]["info"]))
+        self.assertIn("lychee", by["control"]["info"])
+        # a spare: it comes first, and the network backup only when that one is lost too
+        f = self.network(papaya=runs("papaya", "control"), quince=runs("quince", "control-spare"))
+        spare = case(f)
+        self.assertEqual([(h["label"], h["app"], h["page"]) for h in spare["how"]],
+                         [("Take over", None, "/controllers"), ("Rebuild papaya", "rebuild:papaya", "/hosts/papaya#rebuild"),
+                          ("Restore network", "restore-copy", None)])
+        self.assertEqual(spare["how"][0]["command"], "kiwi-server control take-over fleet.yaml")
+        self.assertEqual(spare["how"][0]["line"], "By quince, the spare, with the network password")
+        self.assertIn("https://control-spare.", spare["how"][0]["info"])
+        self.assertEqual(spare["how"][1]["line"], "Then it is the spare, data from its backups")
+        self.assertEqual(spare["more"], "quince has its data and waits for you.")
+        # one that was chosen and never installed has nothing to take over with
+        f = self.network(installed=False, papaya=runs("papaya", "control"), quince=runs("quince", "control-spare"))
+        cli.record_applied(f, "papaya", "lychee", "sorbet")
+        self.assertEqual([h["label"] for h in case(f)["how"]], ["Restore network", "Publish network", "Set up papaya"])
+        # drawn as the others: a button at each step that has a way
+        rows = next(r for r in uimod.recovery(self.report(self.network(papaya=runs("papaya", "control"), quince=runs(
+            "quince", "control-spare")))[0])["parts"][1]["rows"] if r["title"] == "Control node lost")["expand"]
+        self.assertEqual([b["do"] for r in rows for b in r.get("buttons") or []], ["/controllers", "rebuild:papaya", "restore"])
+
     def test_a_machine_that_is_not_installed_yet_is_no_gap(self):
         """Nothing is lost with it, and nothing of it is proven: one line names the machines, and what the others need
         of them is said as it is now."""

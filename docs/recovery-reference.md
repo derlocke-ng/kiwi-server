@@ -271,6 +271,10 @@ What is rotated and what is not yet:
 
 ## The controller or control node with the network data is lost
 
+The Recovery plan has this as two cases, *Control node lost* and *Network data lost*. When the control node is lost and there
+is a [spare control node](control-reference.md#a-spare-control-node), the spare takes over with the network password
+([Take over](control-reference.md#take-over)), and nothing below is needed.
+
 **Automatic.** The machines keep running and keep backing up their data;
 nothing on them changes. Nobody can change the network until it is back.
 Another controller that can open the secret store goes on as before.

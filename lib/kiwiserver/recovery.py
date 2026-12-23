@@ -826,6 +826,23 @@ def _site_step(h, roles, several, backs_up, left):
     return "New install media, %s" % data, "The disk it is installed on is erased."
 
 
+def restore_command(fleet, state, kept):
+    """What fetches the newest network backup (`kept`: [(when, machine)], the newest first) from a terminal."""
+    first, fetch = fleet.hosts.get(kept[0][1]) if kept else None, fetch_from(fleet, state)
+    if fetch:
+        return "kiwi-server restore --fetch %s --into ~/kiwi" % fetch[1]
+    if first is not None and _lan_ip(first):
+        return "kiwi-server restore --ssh %s@%s --into ~/kiwi" % (first.admin["user"], _lan_ip(first))
+    return "kiwi-server restore <network backup>.tar --into ~/kiwi"
+
+
+def _backup_at(fleet, state, kept):
+    """Where the newest network backup is, as a step's ⓘ."""
+    fetch = fetch_from(fleet, state)
+    return ("Its starter stick asks for the address of %s (%s)." % fetch if fetch else
+            "The newest network backup noted here is on %s." % kept[0][1] if kept else "")
+
+
 def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
     f = fleet_arg
     there = [h for h in fleet.hosts.values() if h.name not in new]         # (one never installed is not lost, and has no data)
@@ -917,6 +934,44 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                         "At %s, with one button" % providers.get(p).name if p in providers.PROVIDERS else "From its install media",
                         "Everything on that server is erased.") for h, p in at]})
 
+    # the control node: its spare takes over when a person says so, else the network comes back from a network backup
+    from . import spare as sparemod
+    control = next((h for h in there if sparemod._has(h, "control")), None)
+    back = restore_command(fleet, state, kept)
+    if control is not None:
+        n, spare = control.name, sparemod.machine(fleet)
+        spare = spare if spare is not None and spare.name not in new else None
+        rebuilt = "data from its backups" if n in left else "starts empty: %s" % ("its backups were on it" if n in backs_up else "no backups")
+        if spare is not None:
+            page = sparemod.url(fleet, ms)
+            you = ("Open %s on the VPN, enter the network password and press Take over. Kiwi Server has it under Controllers while "
+                   "the control node does not answer. Then rebuild %s: it is the spare from then on. If the spare is lost too, "
+                   "restore the network from a network backup." % (page or "its page", n))
+            how = [_how("Take over", "kiwi-server control take-over %s" % f, "/controllers", None,
+                        "By %s, the spare, with the network password" % spare.name, "On the VPN: %s. In Kiwi Server: Controllers." % page if page
+                        else "In Kiwi Server: Controllers."),
+                   _how("Rebuild %s" % n, rebuild_commands(control, fleet_arg), "/hosts/%s#rebuild" % n, "rebuild:%s" % n,
+                        "Then it is the spare, %s" % rebuilt, "The disk it is installed on is erased."),
+                   _how("Restore network", back, None, "restore-copy", "Only if the spare is lost too")]
+        else:
+            you = ("Start a new machine from the starter stick and choose Restore network… on its page, with the recovery key%s. "
+                   "Look whether all machines are there, press Publish network, then Set up on the card that says it takes the place "
+                   "of %s. Never switch the lost machine on again after that. For the next time: a spare control node, a second "
+                   "machine that has the network data and can take over." % (" and the network password" if fetch_from(fleet, state) else "", n))
+            how = [_how("Restore network", back, None, "restore-copy", "On a new machine, with the recovery key", _backup_at(fleet, state, kept)),
+                   _how("Publish network", line="On its Overview, once all machines are there"),
+                   _how("Set up %s" % n, line="On the card that says it takes its place", info="Never switch the lost machine on again after that.")]
+            if sparemod.machine(fleet) is None and [x for x in sparemod.candidates(fleet, roles) if x not in new]:
+                how.append(_how("Spare control node", "kiwi-server control spare %s <machine>" % f, "/controllers", None,
+                                "For the next time, on a second machine"))
+        out.append({"id": "control", "title": "Control node lost", "auto": "Machines keep running, changes wait",
+                    "more": "%s has its data and waits for you." % spare.name if spare is not None else "",
+                    "by_itself": "The machines keep running and keep backing up. Until there is a control node again nobody can change the "
+                                 "network from its page, and nothing renews certificates, updates machines or notifies you."
+                                 + (" %s, the spare control node, has the network data: it takes over only when you say so." % spare.name
+                                    if spare is not None else ""),
+                    "you": you, "how": how})
+
     # a device
     out.append({"id": "device", "title": "Device lost", "auto": "Nothing: it stays on your VPN", "more": "",
                 "by_itself": "Nothing. It stays on your VPN until you remove it.",
@@ -969,14 +1024,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
 
     # the network itself
     holders = [WAY_WORDS.get(n, n) for n in ways if n != "recovery"]
-    first = fleet.hosts.get(kept[0][1]) if kept else None
     fetch = fetch_from(fleet, state)
-    if fetch:
-        back = "kiwi-server restore --fetch %s --into ~/kiwi" % fetch[1]
-    elif first is not None and _lan_ip(first):
-        back = "kiwi-server restore --ssh %s@%s --into ~/kiwi" % (first.admin["user"], _lan_ip(first))
-    else:
-        back = "kiwi-server restore <network backup>.tar --into ~/kiwi"
     out.append({"id": "network", "title": "Network data lost", "auto": "Machines keep running and backing up",
                 "more": "%s can open it too." % names(holders) if len(holders) > 1 else "",
                 "by_itself": "The machines keep running and keep backing up; nothing on them changes. Nobody can "
@@ -990,8 +1038,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                   "Then remove the lost one under Controllers and rotate the keys."
                 + (" The newest network backup noted here is on %s." % kept[0][1] if kept else ""),
                 "how": [_how("Restore network", back, None, "restore-copy", "On a new machine, with the recovery key",
-                             "Its starter stick asks for the address of %s (%s)." % fetch if fetch else
-                             "The newest network backup noted here is on %s." % kept[0][1] if kept else ""),
+                             _backup_at(fleet, state, kept)),
                         _how("Remove controller", "", "/controllers", None, "Then rotate the keys"),
                         _how("Backup to file", "kiwi-server backup %s --local <folder>" % f, "/backups/network.tar", "copy",
                              "For the next time, kept elsewhere")]})

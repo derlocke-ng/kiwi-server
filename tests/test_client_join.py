@@ -20,6 +20,7 @@ class TestClientJoin(StoreBase):
         super().setUp()
         self.init()
         self.c = controlmod.Control(self.f.path, kiwi_cmd=[sys.executable, "-c", "print('{}')"], run_dir=os.path.join(self.tmp, "ram"))
+        self.c.set_password("the control node's password")      # (it opens the store with it: the pair it signs with is written for it)
         self.enterContext(mock.patch.object(clientagent, "names", lambda fleet: {"desk1": {}}))
         self.enterContext(mock.patch.object(clientagent, "join_script", lambda *a, **k: "the install script"))
         self.enterContext(mock.patch.object(self.c, "media", lambda name: None))

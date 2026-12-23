@@ -156,6 +156,16 @@ class TestMergedList(unittest.TestCase):
                 merged, theirs, both = merge.merge(base, here, there)
                 self.assertEqual((merged[LOGIN], theirs, both), (new[LOGIN], [LOGIN] if there is new else [], []))
 
+    def test_the_pair_that_signs_for_desktops_is_the_control_nodes(self):
+        """No controller can open it, so nobody is asked: the control node's counts, whoever changed it last."""
+        path = merge.ANSWERS
+        for base in ({}, {path: b"0"}, {path: b"1"}, {path: b"2"}):
+            merged, theirs, both = merge.merge(base, {path: b"1"}, {path: b"2"})
+            self.assertEqual((merged[path], theirs, both), (b"2", [path], []))
+            merged, theirs, both = merge.merge(base, {path: b"1"}, {})          # (it has none: this one, which its own file outranks)
+            self.assertEqual((merged[path], theirs, both), (b"1", [], []))
+        self.assertEqual(merge.merge({path: b"1"}, {}, {path: b"1"})[0][path], b"1")    # (gone here: it comes back)
+
     def test_one_name_and_another_key_on_each_side(self):
         for name, words, change in (("control", "the network password", lambda c, x: c.password(x)),
                                     ("recovery", "the recovery key", lambda c, x: c.recovery(x)),

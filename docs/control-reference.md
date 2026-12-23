@@ -386,6 +386,9 @@ It is the machine's setting `quiet` (*Muted warnings*), which takes `disk-plain`
 `data-disk-plain`, `swap-plain`, `clock`, `memory`, `failed-units`, `unhealthy`, `not-applied` and `master-away`.
 Something broken can never be muted.
 
+A machine that keeps data and has no backup app is a row on Overview, *Not backed up*: *Set up…* leads to *Backups*. *Not needed* in
+its ⋮ takes the machine out of that row (`no-backup` in the same setting). The Recovery plan goes on naming it.
+
 What the page and Kiwi say when something fails is in words, never a command to type: where
 Kiwi Server's command line names one, they name the button that does it (*Make its install
 media…*, *Apply over IP address*, *Remove again*) or say what is missing. The full log of a job

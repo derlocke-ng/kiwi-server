@@ -588,6 +588,27 @@ class PlacesTest(unittest.TestCase):
             waits = next(p for p in ctl["parts"] if p.get("title") == "Rotate keys")["rows"][0]
             self.assertEqual((waits["sub"], waits["go"]), ("lime, quince still on the old keys", "lost"))
 
+    def test_overview_has_one_row_for_backups_nobody_turned_on(self):
+        def part(net):
+            return next((p for p in ui.home(net)["parts"] if p.get("key") == "unbacked"), None)
+        net = made_up_net()
+        self.assertIsNone(part(net))
+        by = {m["name"]: m for m in net["machines"]}
+        by["quince"]["unbacked"] = ["cloud", "vault"]
+        one = part(net)["rows"]
+        self.assertEqual([(r["title"], r["sub"]) for r in one], [("Not backed up", "quince: cloud, vault")])
+        self.assertEqual([b["do"] for b in one[0]["buttons"]], ["/backups"])
+        self.assertEqual([e["do"] for e in one[0]["menu"]], ["mute:quince:no-backup"])
+        self.assertIsNone(one[0].get("dot"))                                    # nothing is wrong now: no alarm
+        by["papaya"]["unbacked"] = ["immich"]
+        both = part(net)["rows"]
+        self.assertEqual((len(both), len(both[0]["menu"])), (1, 2))             # one row, each machine its own no
+        by["papaya"]["phase"] = "install"                                       # never set up: nothing to lose yet
+        self.assertEqual([e["do"] for e in part(net)["rows"][0]["menu"]], ["mute:quince:no-backup"])
+        for m in net["machines"]:
+            m["role"] = "node"                                                  # no master: no backup can go anywhere
+        self.assertIsNone(part(net))
+
     def test_a_machines_overview_in_kiwi_servers_order(self):
         place = ui.machine_place(made_up_net(), "quince")
         kinds = [p.get("title") or p.get("name") or p["kind"] for p in ui.for_side(place["parts"], "app")]

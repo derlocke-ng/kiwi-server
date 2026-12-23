@@ -3432,6 +3432,7 @@ def make_app(control: Control):
                         "waiting": h["name"] in waits,
                         "keep_ready": h.get("keep_ready") or {}, "applied": h.get("applied") or 0,
                         "offsite": h.get("offsite"),    # a backup server's copy at another place: {place, time}
+                        "unbacked": h.get("unbacked") or [],     # what it keeps while nobody turned its backups on
                         "ai": h.get("ai"),      # its local AI: engine, ai.model, whether it has Studio's key (backlog 41)
                         # what its stop does to its parts (policy.py): one sentence, and one per part
                         "stops": h.get("stops") or "", "stops_line": h.get("stops_line") or "", "parts_table": h.get("parts_table") or [],
@@ -6232,6 +6233,11 @@ def make_app(control: Control):
                 h["state"] = "bad" if "bad" in levels else "warn" if "warn" in levels else "ok"
         if st:
             control._put(os.path.join(control.run, "status.json"), json.dumps(st))
+        if key == "no-backup":              # (Overview's row is from the listing, which the next look makes anew)
+            for h in info.get("hosts") or []:
+                if h["name"] == name:
+                    h["unbacked"] = []
+            control._put(os.path.join(control.run, "fleet.json"), json.dumps(info))
         return now
 
     @app.post("/hosts/{name}/quiet")
@@ -6244,6 +6250,8 @@ def make_app(control: Control):
             quiet_warning(name, key, u)
         except KiwiError as e:
             return went(request, "/hosts/" + name if HOST.match(name) else "/", error=e)
+        if key == "no-backup":
+            return went(request, "/", "%s stays without a backup. Its setting Muted warnings brings the row back." % name)
         return went(request, "/hosts/" + name, "Muted: a note on %s from now on, no warning." % name)
 
     @app.post("/api/hosts/{name}/quiet")
@@ -8839,7 +8847,7 @@ def make_app(control: Control):
             if not m.get("role"):
                 continue                    # a look at a machine the fleet file no longer names
             listed = {k: m.get(k) for k in ("role", "standby_of", "hostname", "modules", "phase", "site", "reported", "vpn_ip", "applied",
-                                            "wol", "engine", "luks_kept", "opens", "provider", "ai", "offsite")}
+                                            "wol", "engine", "luks_kept", "opens", "provider", "ai", "offsite", "unbacked")}
             listed["netboot"] = reinstalls.get(m["name"])
             x = uimod.machine(m["name"], listed, said.get(m["name"]), changed=changed, last_seen=m.get("seen") or 0, locked=locked)
             x["firmware"], x["page"], x["waiting"], x["moving"] = m.get("firmware"), m, bool(m.get("waiting")), m.get("moving")

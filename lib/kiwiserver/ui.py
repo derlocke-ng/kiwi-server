@@ -227,6 +227,7 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "netboot": listed.get("netboot") if isinstance(listed.get("netboot"), dict) else None,
             # its local AI: engine, ai.model, Studio's context, whether it has Studio's key (`list`'s ai; backlog 41)
             "ai": listed.get("ai") if isinstance(listed.get("ai"), dict) else None,
+            "unbacked": list(listed.get("unbacked") or []),       # what it keeps while nobody turned its backups on (cli.unbacked)
             # a backup server's offsite copy: {place, time} (`list`'s offsite); None: it is no backup server
             "offsite": listed.get("offsite") if isinstance(listed.get("offsite"), dict) else None,
             # the control node's (engine_words): in the page's listing, in the last look it gives Kiwi Server
@@ -430,6 +431,21 @@ def store_tile(store, locked):
     return {"value": "closed", "label": "secret store", "level": "warn", "go": None, "tip": ""} if store and locked else None
 
 
+def unbacked_part(net):
+    """Overview's one row for the machines that keep data and have no backup app: nobody turned their backups on. No
+    warning, since nothing is wrong now: it stays until they have one, or somebody says that a machine needs none (⋮, kept
+    as a muted warning of that machine). Without a master no backup can go anywhere: nothing to say yet."""
+    ms = [m for m in net["machines"] if m.get("unbacked") and m["phase"] not in machtable.FRESH + ("invalid",)]
+    if not ms or not any(m["role"] == "master" for m in net["machines"]):
+        return []
+    names = [m["name"] for m in ms]
+    return [group("Backups", [row("Not backed up", "%s: %s" % (names[0], facts.listed(ms[0]["unbacked"], 36)) if len(names) == 1
+                                  else facts.listed(names, 50), mark=("for", "unbacked"),
+                                  buttons=[button("Set up…", "/backups")],
+                                  menu=[{"label": "Not needed", "line": "%s stays without a backup" % n, "do": "mute:%s:no-backup" % n}
+                                        for n in names])], key="unbacked")]
+
+
 def home(net):
     ms, locked = net["machines"], net.get("locked")
     n, c = numbers(ms), counts(net)
@@ -520,6 +536,7 @@ def home(net):
     if limits:
         parts.append(group("Kill switch limits", [row(x["title"], x["line"], dot="warn", lines=0, info=x["info"]) for x in limits],
                            desc="For this network's desktops", key="limits"))
+    parts += unbacked_part(net)
     parts.append({"kind": "slot", "name": "next"})          # Getting started / What next: each side's own guide
     parts.append({"kind": "slot", "name": "picture", "title": "Network map",
                   "desc": "Green: up. Grey: down or not installed. Dashed: remote site."})

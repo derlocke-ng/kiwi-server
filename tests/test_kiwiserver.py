@@ -19966,6 +19966,25 @@ class TestWeb(WebBase):
             self.assertEqual(len(saved), 1)
         self.assertNotIn("disk-plain", json.dumps((self.c.status() or {})["hosts"][0]["problems"]))   # gone from the pages
 
+    def test_a_machine_without_a_backup_is_one_row_until_somebody_says_no(self):
+        """Overview's Not backed up: to Backups, and Not needed in its ⋮, from the page and from Kiwi."""
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.wait_look()
+        a = {"name": "a", "hostname": "a.home", "role": "node", "phase": "applied", "modules": ["cloud"], "sites": [],
+             "unbacked": ["cloud"]}
+        m = {"name": "m", "hostname": "m.home", "role": "master", "phase": "applied", "modules": [], "sites": [], "unbacked": []}
+        util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"hosts": [a, m]}))
+        body = self.ask("/?look=shared")[1]
+        self.assertIn("Not backed up", body)
+        self.assertIn("a: cloud", body)
+        tok = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
+        saved = []
+        with mock.patch.object(self.c, "save_settings", lambda host, changes, user="admin": saved.append((host, changes)) or ["quiet"]), \
+                mock.patch.object(self.c, "look", lambda: None):
+            self.assertEqual(self.ask("/hosts/a/quiet", {"key": "no-backup", "csrf": tok})[0], 303)
+        self.assertEqual(saved, [("a", {("quiet",): ["no-backup"]})])
+        self.assertNotIn("Not backed up", self.ask("/?look=shared")[1])
+
     def test_auto_unlock_is_switched_on_the_disk_unlock_page(self):
         """The owner, 23 Nov 2026: switch auto-unlock per machine by stopping a ring. A machine with a
         ring of its own gets the switch; on the page it stops or starts that ring, or runs it a while."""
@@ -27934,6 +27953,20 @@ class TestRecovery(Base):
         self.assertIn("is on the VPN of sorbet and of sorbet-b", checks["control-places:quince"]["text"])
         _rep, checks = self.report(self.network(quince=ctl))
         self.assertNotIn("control-places:quince", checks)
+
+    def test_what_nobody_backs_up_is_listed_until_somebody_says_no(self):
+        """`list`'s unbacked, for Overview's one row: the apps that keep data, on a machine without the backup app."""
+        def listed(**change):
+            f = self.network(**change)
+            for h in f.hosts.values():
+                h.modules = list(recovery._resolved(f, self.roles, self.ms)[h.name].modules)
+            return {n: cli.unbacked(h, self.ms) for n, h in f.hosts.items()}
+        got = listed()
+        self.assertEqual((got["quince"], got["papaya"]), (["vault"], []))        # (papaya has the backup app)
+        quince = self.network().raw["hosts"]["quince"]
+        self.assertEqual(listed(quince=dict(quince, quiet=["no-backup"]))["quince"], [])
+        _r, checks = self.report(self.network(quince=dict(quince, quiet=["no-backup"])))
+        self.assertIs(checks["data:quince"]["ok"], False)                       # the Recovery plan goes on naming it
 
     def test_a_standby_has_its_part_made_and_not_started(self):
         """keep_ready: the standby renders the part as the machine that runs it has it (its settings, its

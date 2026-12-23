@@ -9231,7 +9231,7 @@ class Window(Adw.ApplicationWindow):
             rows.append(("Add your phone", "Then your files, photos and passwords open from anywhere.",
                          "Add your phone…", lambda: self.add_one_flow("phone")))
         backed = any("backup" in ((self.status.get(h) or {}).get("modules") or []) for h in self.doc.hosts())
-        if not backed:
+        if not backed and CLASSIC_UI:       # (Overview's own row, ui.unbacked_part)
             rows.append(("Nothing is backed up yet", "Give the machines with your data the backup app, and one "
                          "machine the backup-server app: they then back up every night.",
                          "Open the settings", lambda: self.select_scope("defaults")))
@@ -9310,7 +9310,8 @@ class Window(Adw.ApplicationWindow):
             return
         self.doc.set(host, ("quiet",), now + [key])
         self.undo_discard = None
-        said = "%s: that warning is muted from now on (its settings bring it back)" % host
+        said = ("%s stays without a backup (its setting Muted warnings brings the row back)" if key == "no-backup"
+                else "%s: that warning is muted from now on (its settings bring it back)") % host
         where, done = self.save_on_node(said)       # (the network has a control node: there, as a change)
         if where == "node" and not done and done is not SAVED_THERE:
             return
@@ -9320,6 +9321,8 @@ class Window(Adw.ApplicationWindow):
             except OSError as e:
                 self.alert("Save failed", str(e))
                 return
+        if key == "no-backup":              # (Overview's row, from the listing: gone until the next one says the same)
+            (self.status.get(host) or {})["unbacked"] = []
         live = self.live.get(host)
         if live:
             gone = [p for p in live.get("problems") or [] if p.get("key") == key and p.get("level") == "warn"]

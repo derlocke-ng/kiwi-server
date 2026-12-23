@@ -7,8 +7,14 @@
 # peer with the key it has, and one with its next key ("# Next = OLD NEW ADDRESS/32" above it), which has no address there.
 # WireGuard gives an address to one peer only, so it goes to the one of the two that sent something last: the key the machine
 # has works until its first handshake with the next one, and works again when it goes back. /run/kiwi-next says who has it
+#
+# A peer that was cut off (kiwi-server device cut: somebody leaves) stands in wg0.conf until it is out of the network's data.
+# cut-keys beside wg0.conf names it, a line "ID KEY" with the ID of the comment above its [Peer]: it is not loaded, at a start
+# or with a change. The same key added again has another ID and works
 set -u
 conf=/etc/wireguard/wg0.conf
+cut=/etc/wireguard/cut-keys
+ready=/dev/shm/kiwi-wg0/wg0.conf        # (holds the master's key: in memory only)
 down() { wg-quick down "$conf" >/dev/null 2>&1; exit 0; }
 trap down TERM INT
 if [ ! -s "$conf" ]; then
@@ -16,7 +22,32 @@ if [ ! -s "$conf" ]; then
   sleep 30
   exit 1
 fi
-wg-quick up "$conf" || exit 1
+peers() {       # load: wg0.conf without the peers that were cut off; cut: the keys of those (a next key goes with the first one)
+  awk -v list="$cut" -v want="$1" '
+    function done_with() { if (!out) { if (want == "load") printf "%s", text } else if (want == "cut") print key; text = ""; out = 0 }
+    BEGIN { while ((getline line < list) > 0) gone[line] = 1 }
+    /^# .* \([0-9A-Za-z-]+\)$/ { id = substr($NF, 2, length($NF) - 2); next_of = "" }
+    /^# Next = / { next_of = $4 }
+    /^\[/ { done_with(); first = next_of; next_of = "" }
+    /^PublicKey = / { key = $3; if ((id " " (first != "" ? first : key)) in gone) out = 1 }
+    { text = text $0 "\n" }
+    END { done_with() }' "$conf"
+}
+to_load() {     # the file to load. One that did not come out whole is not used: all of wg0.conf then, and drop right after
+  if [ -s "$cut" ] && (umask 077; mkdir -p "${ready%/*}" && peers load > "$ready") 2>/dev/null \
+     && [ $(($(grep -c '^\[Peer\]' "$ready") + $(peers cut | grep -c .))) = "$(grep -c '^\[Peer\]' "$conf")" ]; then echo "$ready"; else echo "$conf"; fi
+}
+drop() {        # off wg0, whatever put them there: a cut may come while wg0.conf is being loaded
+  [ -s "$cut" ] || return 0
+  local key
+  for key in $(peers cut); do wg set wg0 peer "$key" remove; done
+}
+look() { sha256sum "$conf" 2>/dev/null && { sha256sum "$cut" 2>/dev/null || true; }; }
+have=$(look)
+from=$(to_load)
+wg-quick up "$from" || { [ "$from" != "$conf" ] && wg-quick up "$conf"; } || exit 1
+rm -f "$ready"
+drop
 declare -A seen=()      # KEY: the bytes it had sent at the last look
 declare -A at=()        # OLD: the key that has the address. wg0.conf names the first one: a changed one is loaded without moving it
 declare -A tie=()       # OLD: both shook hands in the same second: nobody knows which came last
@@ -49,19 +80,20 @@ next() {        # each machine with a next key: its address to the key that sent
   fi
   printf '%s' "$said" > /run/kiwi-next.new && mv -f /run/kiwi-next.new /run/kiwi-next
 }
-have=$(sha256sum "$conf")
 next
-echo "vpn-server: wg0 is up with $(grep -c '^\[Peer\]' "$conf") peers"
+echo "vpn-server: wg0 is up with $(wg show wg0 peers | grep -c .) peers"
 while :; do
   if grep -q '^# Next = ' "$conf" 2>/dev/null; then sleep 2 & else sleep 10 & fi
   wait $!
-  now=$(sha256sum "$conf" 2>/dev/null) || continue
-  if [ "$now" = "$have" ]; then next; continue; fi
-  if wg syncconf wg0 <(wg-quick strip "$conf"); then
+  now=$(look) || continue
+  if [ "$now" = "$have" ]; then next; drop; continue; fi
+  if wg syncconf wg0 <(wg-quick strip "$(to_load)"); then
+    drop
     have=$now
     next            # (the conf put each address back on the first key: it goes to the one that had it)
-    echo "vpn-server: wg0 has the peers of $conf now ($(grep -c '^\[Peer\]' "$conf"))"
+    echo "vpn-server: wg0 has the peers of $conf now ($(wg show wg0 peers | grep -c .))"
   else
     echo "vpn-server: wg syncconf refused $conf; wg0 keeps the peers it had" >&2
   fi
+  rm -f "$ready"
 done

@@ -837,7 +837,7 @@ nodes, then your phone{% endif %}.</p>{% endif %}{% endblock %}""",
 {% if stats %}<div class="stats">{% for x in stats %}<a class="stat" href="{{ x.href }}"><span class="lbl">{{ x.label }}</span>
 <b class="{{ x.level }}">{{ x.value }}{% if x.of is defined %}<small> of {{ x.of }}</small>{% endif %}</b><span class="cap">{{ x.caption }}</span></a>{% endfor %}</div>{% endif %}
 {% if masters %}<h2>Masters{{ info("Every machine and device has the same VPN address on both masters. When one is unreachable, the other carries the network.") }}</h2>
-<div class="list">{% for x in masters %}<a class="row" href="/hosts/{{ x.name }}"><span class="rt">{{ x.name }}<small><code>{{ x.address or x.mesh }}</code></small></span>
+<div class="list">{% for x in masters %}<a class="row" href="/hosts/{{ x.name }}"><span class="rt">{{ x.name }}<small><code>{{ x.address or x.mesh }}</code>{% if x.away_from %} · {{ x.away_from }}{% endif %}</small></span>
 <span class="badge {{ x.level }}">{{ x.words }}</span></a>{% endfor %}</div>
 {% if carries %}<p class="small" style="margin:-8px 0 0">{{ carries }}.</p>{% endif %}{% endif %}
 {#- what wants a look, as Kiwi Server's: one boxed list, a row each with its dot, what it is, and the buttons on the right -#}

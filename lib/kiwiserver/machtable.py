@@ -7,6 +7,7 @@ nothing asked of a machine here; it only reads what the last look wrote.
 """
 import re
 
+from . import facts as factsmod
 from .util import KiwiError
 
 FRESH = ("enroll", "build", "install", "invalid", "bare")      # a machine's phases before it is set up
@@ -693,14 +694,17 @@ def answer_words(st):
 
 def masters_now(masters, machines):
     """Each master in use with whether it answers now (its state in the last look, nothing asked here):
-    [{name, mesh, address, state, answers, words, level}], and the sentence that says who carries the network
-    when one does not answer ("" when both do, or neither)."""
+    [{name, mesh, address, state, answers, words, level, away_from}], and the sentence that says who carries the network
+    when one does not answer ("" when both do, or neither). `away_from`: which machines get no answer from one that
+    answers elsewhere (cli.name_masters_away), in words."""
     by = {m.get("name"): m for m in machines or []}
     out = []
     for x in masters or []:
         st = state(by[x["name"]]) if x["name"] in by else "unknown"       # (one that waits for its key: said so)
         words, level = answer_words(st)
-        out.append(dict(x, state=st, answers=level == "ok", words=words, level=level))
+        lost = [n for n, m in by.items() if any(a.get("name") == x["name"] for a in (m.get("facts") or {}).get("masters_away") or [])]
+        out.append(dict(x, state=st, answers=level == "ok", words=words, level=level,
+                        away_from="unreachable from " + factsmod.listed(sorted(lost), 30) if lost and level == "ok" else ""))
     up = [x["name"] for x in out if x["answers"]]
     gone = [x["name"] for x in out if x["state"] == "down"]
     line = ("%s %s unreachable: %s carries the network until %s back" % (

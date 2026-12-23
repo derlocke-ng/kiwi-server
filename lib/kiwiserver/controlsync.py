@@ -115,7 +115,8 @@ def _unfinished(fleet_dir, way):
 
 
 def _set_stamp(fleet_dir, here, there, name=STAMP):
-    os.makedirs(os.path.join(fleet_dir, "control"), mode=0o700, exist_ok=True)
+    """Both sides are one now: `here` and `there` are their digests. What they hold comes after it (_save_base), and ends the sync."""
+    _unfinished(fleet_dir, name)
     util.write_text(os.path.join(fleet_dir, name), "%s %s\n" % (here, there), 0o600)
 
 
@@ -191,6 +192,7 @@ def push(fleet, host, tgt, force=False, identity=None, keep=None):
             raise KiwiError("the control node's network data is another than at this controller's last sync with it: %s"
                             % util.do("Sync now, with the secret store open", "kiwi-server control pull first, or push --force to overwrite it"))
         _reconcile(fleet_dir, fleet_name, st, _fetch(tgt, rdir), key, "the control node's network data", keep=keep, back=bool(then) and not knows)
+    here = here_digest(fleet_dir, fleet_name)       # (before it is read: what somebody writes here from now on goes with the next push)
     blobs = _blobs(fleet_dir, fleet_name, st)
     d = blobs_digest(blobs)
     now = "" if force else ("if [ \"$(%s)\" != %s ]; then rm -rf \"$d/.incoming\"; echo changed; exit 0; fi; "
@@ -209,7 +211,7 @@ def push(fleet, host, tgt, force=False, identity=None, keep=None):
                  "known": _note_there(*[x for x in (then, d) if x])})
     if remote.run(tgt, script, pack(blobs)).strip() == b"changed":
         raise KiwiError(CHANGED_NOW % util.do("Sync now", "kiwi-server control push"))
-    _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), d)
+    _set_stamp(fleet_dir, here, d)
     _save_base(fleet_dir, fleet_name, st)
     st.drop_before()                # a move to combined keys made here: the node has it now
     return len(blobs)
@@ -225,13 +227,14 @@ def pull(fleet, host, tgt, force=False, identity=None, keep=None):
     if not there:
         raise KiwiError("%s holds no network data yet: %s" % (host.name, util.do("Sync now, on a controller that has it", "kiwi-server control push")))
     if there == then:       # nothing new there; only here: the push sends it (None: this copy is newer)
+        _end_cut(fleet_dir, fleet_name, st, identity)
         return None if changed_here else 0
     key = identity or storemod.keyring_key(st.store_id())
     if not key:
         raise KiwiError("pull needs the controller key, and the keyring has none: %s" % util.do(
             "Join as controller…, or open the store with the recovery key", "kiwi-server control pull <network> --identity FILE (the recovery key)"))
     got = _fetch(tgt, rdir)
-    if changed_here or not force and (then and not knows or _older_list(st, got)):      # both changed: push makes one copy of the two and sends it
+    if changed_here or not force and (then and not knows or _older_list(st, got) or _written(fleet_dir, fleet_name, st)):      # both changed: push makes one copy of the two and sends it
         return push(fleet, host, tgt, identity=key, keep=keep)
     n = _take(fleet_dir, fleet_name, st, got, key)
     _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), there)
@@ -1065,17 +1068,38 @@ def _base(way):
 
 
 def _save_base(fleet_dir, fleet_name, st, key=None, way=STAMP):
-    """What both sides hold now, kept for the next time both have changed (merge.py). A locked
-    store is read in memory with this computer's key; without one the older base stays, which
-    can only make the next merge more careful. The end of a sync (UNFINISHED)."""
+    """What both sides hold now, kept for the next time both have changed (merge.py), and the end of a sync (UNFINISHED). A locked
+    store is read in memory with this computer's key. Without one, or when something was written here since (the stamp is not
+    this copy's), the older base stays and so does the note: the next merge is more careful, and the next sync writes it (_end_cut)."""
     from . import merge
     if st.exists() and not st.is_open() and not key:
         with contextlib.suppress(KiwiError):
             key = storemod.keyring_key(st.store_id())
-    if st.exists() and (st.is_open() or key):
-        merge.save_base(fleet_dir, st, _tree(fleet_dir, fleet_name, key), _base(way))
+    if st.exists():
+        if not (st.is_open() or key):
+            return
+        tree = _tree(fleet_dir, fleet_name, key)
+        st.sync()
+        if here_digest(fleet_dir, fleet_name) != _stamp(fleet_dir, way)[0]:
+            return
+        merge.save_base(fleet_dir, st, tree, _base(way))
     with contextlib.suppress(FileNotFoundError):
         os.remove(os.path.join(fleet_dir, way + UNFINISHED))
+
+
+def _written(fleet_dir, fleet_name, st, way=STAMP):
+    """Was something written here since the last sync? Asked again after the other side's files came: a save meanwhile is kept, and
+    the two become one."""
+    if not st.exists():
+        return False
+    st.sync()
+    return here_digest(fleet_dir, fleet_name) != _stamp(fleet_dir, way)[0]
+
+
+def _end_cut(fleet_dir, fleet_name, st, key=None, way=STAMP):
+    """Nothing is new on either side: when the sync that made them one was cut off before its end, it ends now."""
+    if os.path.isfile(os.path.join(fleet_dir, way + UNFINISHED)):
+        _save_base(fleet_dir, fleet_name, st, key, way)
 
 
 def _brought(fleet_dir, way, now, before):
@@ -1875,6 +1899,7 @@ def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None)
     _here, then = _stamp(fleet_dir)
     there, back = _revision(api, then)
     if there and there == then and _here and not force and here_digest(fleet_dir, fleet_name) == _here:
+        _end_cut(fleet_dir, fleet_name, st, _key)
         return 0, api       # nothing new on either side: nothing to send (a push made a new revision for nothing)
     if there and there != then and not force:
         # another controller, an apply there, or only a host key it learned: the two copies
@@ -1885,6 +1910,7 @@ def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None)
         there = out["revision"]
         _reconcile(fleet_dir, fleet_name, st, {n: base64.b64decode(b) for n, b in out["files"].items() if n in ON_NODE},
                    _key, "the control node's network data", keep, back=back)
+    here = here_digest(fleet_dir, fleet_name)       # (as in push)
     blobs = _blobs(fleet_dir, fleet_name, st)
     status, out = api.call("PUT", "/api/fleet", {"base": there, "since": then, "files": {
         n: base64.b64encode(b).decode() for n, b in blobs.items()}})
@@ -1892,7 +1918,7 @@ def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None)
         raise KiwiError(CHANGED_NOW % util.do("Sync now", "kiwi-server control push"))
     if status != 200:
         raise KiwiError("the control node did not take the push (%s)" % _said(status, out))
-    _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), out["revision"])
+    _set_stamp(fleet_dir, here, out["revision"])
     _save_base(fleet_dir, fleet_name, st, _key)
     return len(blobs), api
 
@@ -1938,6 +1964,7 @@ def _pull_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
         # pulls whenever the control node says something changed)
         there, back = _revision(api, then)
         if there == then:
+            _end_cut(fleet_dir, fleet_name, st, key)
             return (None if changed_here else 0), api
         changed_here = changed_here or back         # (it lacks what this controller had from it: the two become one)
     status, out = api.call("GET", "/api/fleet")
@@ -1947,11 +1974,12 @@ def _pull_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
     if status != 200 or not out.get("files"):
         raise KiwiError("the control node holds no network data, or refused (%s)" % _said(status, out))
     if out["revision"] == then and st.exists():
+        _end_cut(fleet_dir, fleet_name, st, key)
         if changed_here:
             return None, api    # nothing new there, only here: the push sends it (None: this copy is newer)
         return 0, api
     got = {n: base64.b64decode(b) for n, b in out["files"].items() if n in ON_NODE}
-    if changed_here or not force and _older_list(st, got):      # both changed: push_api makes one copy of the two and sends it
+    if changed_here or not force and (_older_list(st, got) or _written(fleet_dir, fleet_name, st)):      # both changed: push_api makes one copy of the two and sends it
         return _push_api(fleet_dir, fleet_name, key=key, keep=keep, api=api)
     n = _take(fleet_dir, fleet_name, st, got, key)
     _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), out["revision"])
@@ -2161,6 +2189,7 @@ def _push_dir(fleet_dir, fleet_name, folder, force=False, keep=None, key=None):
         _reconcile(fleet_dir, fleet_name, st, got, key, "the folder's network data", keep, FOLDER_STAMP,
                    back=bool(then) and then not in before)
     keys, copy = _signing_keys(fleet_dir, st, key, first=True)
+    here = here_digest(fleet_dir, fleet_name)       # (as in push)
     blobs = _blobs(fleet_dir, fleet_name, st)
     os.makedirs(os.path.join(folder, "control"), exist_ok=True)
     manifest = os.path.join(folder, MANIFEST)
@@ -2181,7 +2210,7 @@ def _push_dir(fleet_dir, fleet_name, folder, force=False, keep=None, key=None):
     signed = {"signed": {n: _signature(k, says) for n, k in keys.items()}, "copy": _signature(copy, says)}
     util.write_text(manifest, json.dumps(dict(says, **signed), indent=1) + "\n", 0o644)
     _note_folder(fleet_dir, _with(_folder_known(fleet_dir), *was, revision))
-    _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), revision, FOLDER_STAMP)
+    _set_stamp(fleet_dir, here, revision, FOLDER_STAMP)
     os.remove(os.path.join(fleet_dir, FOLDER_SAVING))
     _remember_folder(fleet_dir, folder)
     _save_base(fleet_dir, fleet_name, st, key, FOLDER_STAMP)
@@ -2217,9 +2246,11 @@ def _pull_dir(fleet_dir, fleet_name, folder, force=False, key=None, keep=None):
     if there == then and os.path.isfile(_local(fleet_dir, fleet_name, "fleet.yaml")):
         if changed_here:
             return None         # nothing new there, only here: the push sends it (None: this copy is newer)
+        _end_cut(fleet_dir, fleet_name, st, key, FOLDER_STAMP)
         _remember_folder(fleet_dir, folder)
         return 0
-    if changed_here or not got or not force and (then and then not in before or _older_list(st, got)):
+    if changed_here or not got or not force and (then and then not in before or _older_list(st, got)
+                                                 or _written(fleet_dir, fleet_name, st, FOLDER_STAMP)):
         return push_dir(fleet_dir, fleet_name, folder, keep=keep, key=key)      # both changed: it makes one copy of the two and saves it there
     if not had:                     # a new computer: the list of keys first, to find its own
         util.write_bytes(st.recipients, got["secrets.recipients"], 0o644)

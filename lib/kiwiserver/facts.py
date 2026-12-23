@@ -88,6 +88,9 @@ if [ -n "$bt" ] && mkdir -p /run/kiwi-server 2>/dev/null && [ -w /run/kiwi-serve
     echo "$bt" > /run/kiwi-server/btime
     if read -r at by < /run/kiwi-server/clock-back 2>/dev/null; then kv clock_back "$(( $(cut -d. -f1 /proc/uptime) - at )) $by"; fi
 fi
+# with two masters in use: the one its mesh app gets no answer from while the other one answers, and for how long (kiwi-modules' mesh.sh)
+sed -n 's/^away \([0-9.]*\) \([0-9][0-9]*\)$/\1 \2/p' "${KIWI_MESH_STATE:-/run/kiwi-mesh/site}" 2>/dev/null | head -n 2 |
+    while read -r ip since; do kv master_away "$ip $(( $(date +%s) - since ))"; done
 # its runbook went back to the OS image before, and holds OS updates (runbook.py): since when (an age)
 if [ -s /var/lib/kiwi-server/runbook/os.hold ]; then
     kv os_held "$(( $(date +%s) - $(cat /var/lib/kiwi-server/runbook/os.hold) ))"
@@ -560,6 +563,8 @@ def parse(data, local_now=None):
     bypath = {}                     # /dev/NAME -> its by-path name
     boot_lines, tang_opened = [], []        # the logins to its boot system; when its Tang servers opened a disk (bootopen.py)
     near = {}                       # the machines at its site: {name: "direct" or "master"} (near.py; its agent's lines)
+    masters_away = []               # the master in use it does not reach: [{address, at}] (named by cli.name_masters_away)
+    here_now = int(local_now if local_now is not None else time.time())
     for line in data.splitlines():
         key, sep, value = line.partition("=")
         if not sep:
@@ -593,6 +598,10 @@ def parse(data, local_now=None):
             ring, _, prints = value.partition(" ")
             if re.fullmatch(r"[a-z0-9-]+", ring):
                 tang_keys[ring] = [p for p in prints.split(",") if re.fullmatch(r"[A-Za-z0-9_-]{20,}", p)]
+        elif key == "master_away":
+            ip, _, age = value.partition(" ")
+            if re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3}){3}", ip) and age.isdigit() and len(masters_away) < 2:
+                masters_away.append({"address": ip, "at": here_now - int(age)})
         elif key == "backup_copy":
             name, _, at = value.partition(" ")
             copies.append({"server": name, "last": _int(at)})
@@ -683,6 +692,7 @@ def parse(data, local_now=None):
         "box": raw.get("box", ""),
         "mac": raw.get("mac", ""),
         **({"near": near} if near else {}),     # how it reaches the machines at its site (docs/design/one-address.md)
+        **({"masters_away": masters_away} if masters_away else {}),
         "place": raw.get("place", "")[:16],     # its router's card, summed (machtable.where)
         "here": raw.get("here", "")[:16],       # its own card, summed: the router of what stands behind it
         # (and its router's card unsummed, from a machine without the agent: place_from_raw sums it and drops it)
@@ -819,6 +829,7 @@ HINTS = {
     "service": "Restart it; its log says why it stopped.",
     "unhealthy": "Its log says why; a restart often helps.",
     "tunnel": "Apply the machine. If it stays, read the VPN client's log.",
+    "master-away": "The master answers others. Check the router at this machine: its firewall may drop the VPN's UDP packets to that master.",
     "secureboot-ca": "The firmware updater fwupd brings the certificate: its update of the Secure Boot Signature "
                      "Database, installed on the machine, then a reboot. A firmware (BIOS) update does too. It adds "
                      "the 2023 certificate and keeps the 2011 one. When fwupd's write is refused (Permission denied), "
@@ -939,7 +950,8 @@ QUIETABLE = {"disk-plain": "Disk not encrypted", "data-disk-plain": "A data disk
              "update-missed": "Apps not updated", "crash-loop": "A container that does not stay up",
              "unhealthy": "A container reports unhealthy", "not-applied": "No role applied yet",
              "reboot-waits": "An update waits for a reboot", "image-waits": "A newer OS image is out",
-             "image-failed": "An OS image did not work"}
+             "image-failed": "An OS image did not work", "master-away": "A master it does not reach"}
+MASTER_AWAY = 300              # seconds without an answer from one of two masters before it is said: longer than its restart
 
 
 CRASH_LOOP = 3       # restarts in ten minutes that make a crash loop
@@ -959,6 +971,7 @@ WORDS = {
     "service": ("{who} stopped", "Its container does not run"),
     "unhealthy": ("{who} unhealthy", "Its health check fails"),
     "tunnel": ("No VPN tunnel", "Its VPN client has no connection"),
+    "master-away": ("{who} unreachable", "The VPN goes through the other master"),
     "failed-units": ("Failed units", ""),
     "update-missed": ("Apps not updated", "Tried again in 6 h"),
     "went-back": ("{who} rolled back", "The update failed"),
@@ -1067,6 +1080,11 @@ def assess(f, quiet=(), now=None):
         if not t["forward"]:
             problems.append(bad("the VPN client %s does not forward: the machines and devices behind it have no internet" % t["container"], "tunnel",
                                 "No internet for what is behind it", title="VPN not forwarding"))
+    for x in f.get("masters_away") or []:
+        if x.get("name"):           # (named: it answers elsewhere, and has not here for a while; cli.name_masters_away)
+            problems.append(warn("no answer from the master %s since %s: its VPN goes through %s" % (
+                                     x["name"], util.at(x["at"], "%d %b %H:%M"), x["other"]),
+                                 "master-away", "The VPN goes through %s" % x["other"], who=x["name"]))
     if f.get("failed_units"):
         problems.append(warn("failed units: %s" % ", ".join(f["failed_units"]), "failed-units", listed(f["failed_units"])))
     # an update of its apps that did not finish (the research of 13 Dec 2026: a postponed one was told to nobody)

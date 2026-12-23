@@ -546,6 +546,10 @@ next:
    reaches the first master only: see [Mesh app and VPN client](#mesh-app-and-vpn-client).
 4. Scan each phone's QR code again: its config names both masters.
 
+A machine that gets no answer from one of the two masters for five minutes, while that master
+answers elsewhere, has the warning *NAME unreachable*, and Overview says so beside that master.
+Its VPN goes through the other one meanwhile. The cause is often the router at that machine.
+
 The control node does the same with `POST /api/masters` (`{name, in_use: true}`, then `{name, places: true}`). Going back from a second
 master in use to a standby master is not built. This is to try out: it has not
 run on real machines yet.

@@ -383,7 +383,7 @@ purpose (an unencrypted disk on a machine that must boot unattended, say) has
 and no notification is sent about it. For an unencrypted disk it is also the acceptance
 without which the machine gets none of its secrets ([Encrypted disks](security-reference.md#encrypted-disks)).
 It is the machine's setting `quiet` (*Muted warnings*), which takes `disk-plain`,
-`data-disk-plain`, `swap-plain`, `clock`, `memory`, `failed-units`, `unhealthy` and `not-applied`.
+`data-disk-plain`, `swap-plain`, `clock`, `memory`, `failed-units`, `unhealthy`, `not-applied` and `master-away`.
 Something broken can never be muted.
 
 What the page and Kiwi say when something fails is in words, never a command to type: where

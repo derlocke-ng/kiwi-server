@@ -330,6 +330,33 @@ class TestAgent(test_auto_connect.Harness):
         self.assertFalse(self.there("state/control.next"))
         self.assertEqual(self.minute(**{OLD: 200}), [OLD])
 
+    def test_the_name_before_is_back(self):
+        """The control node restored from a network backup made before the page's name changed: only the former one answers."""
+        self.page(NEW)
+        self.minute(**{OLD: 200})
+        self.minute(**{NEW: 200})
+        self.assertIn("URL=https://%s\n" % NEW, self.read("agent/conf"))
+        for code in ("401", "403", "410"):                                      # the control node refused: it is there
+            self.assertEqual(self.minute(**{NEW: code, OLD: 200}), [NEW], code)
+        for other in ({}, {OLD: "404"}, {OLD: "60"}, {OLD: 200}):                # no page there, or another app that has the name now
+            self.w("other-app", "")
+            self.assertEqual(self.minute(**dict(other, **{NEW: "404"})), [NEW], other)      # it gets no report
+            self.assertIn("https://%s/api/client/ca" % OLD, self.read("curl-asked"))
+            self.assertIn("URL=https://%s\n" % NEW, self.read("agent/conf"))
+            os.utime(os.path.join(self.t, "state/control.asked"), (1, 1))
+        os.remove(os.path.join(self.t, "other-app"))
+        self.assertEqual(self.minute(**{NEW: "503"}), [NEW])
+        self.page(OLD)
+        self.assertEqual(self.minute(**{OLD: 200}), [NEW])                      # at most every ten minutes
+        os.utime(os.path.join(self.t, "state/control.asked"), (1, 1))
+        self.assertEqual(self.minute(**{OLD: 200}), [NEW, OLD])
+        self.assertEqual(self.minute(**{OLD: 200}), [OLD])                      # its signed profile said so
+        self.assertEqual(self.read("agent/conf"), 'URL=https://%s\nNAME=desk\nAT="10.9.0.30"\n' % OLD)
+        self.assertEqual(self.minute(**{OLD: 200}), [OLD])
+        self.page(NEW)                                                          # and the new name once more
+        self.minute(**{OLD: 200})
+        self.assertEqual(self.minute(**{NEW: 200}), [NEW])
+
     def test_nothing_but_an_address_gets_into_the_settings(self):
         for name, at in (("x$(id)", ()), ("x y", ()), (NEW, ("1.2.3.4;id",)), (NEW, ("$(id)",)), ("", ())):
             self.page(name, at)

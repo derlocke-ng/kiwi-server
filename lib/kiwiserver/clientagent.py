@@ -51,7 +51,8 @@ LIMIT = 64 * 1024
 # 47: a managed desktop takes "enforce": its kill switch, set aside by root's panic or stopped, runs and applies the network's
 # settings again
 # 49: its profile names the control page's address: a new one is asked first and counts once it took a report
-VERSION = 49        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 50: when the page's address is silent, the one it had before is asked too (a network backup from before a change of the name)
+VERSION = 50        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -1590,10 +1591,10 @@ page_ok() {     # URL ADDRESSES: an https address of a name, and IP addresses: t
     case $1 in https://*[!A-Za-z0-9.:-]*|https://) return 1 ;; https://*) ;; *) return 1 ;; esac
     case $2 in *[!0-9a-fA-F.:\ ]*) return 1 ;; esac
 }
-page_said() {   # PROFILE: where it says the control page is now, when that is not what this agent has: tried with each report (report)
+page_said() {   # PROFILE: where it says the control page is now, when that is not what this agent's settings have: tried with each report (report)
     local to at
     read -r to at <<< "$(sed -n 's/^control //p' "$1" | head -n 1)"
-    if [ -z "$to" ] || [ "$to $at" = "$URL ${AT:-}" ] || ! page_ok "$to" "$at"; then rm -f "$st/control.next"; return 0; fi
+    if [ -z "$to" ] || [ "$to $at" = "$(. "$d/conf"; printf '%%s' "$URL ${AT:-}")" ] || ! page_ok "$to" "$at"; then rm -f "$st/control.next"; return 0; fi
     printf '%%s\n' "$to $at" > "$st/control.next.new" && put "$st/control.next"
 }
 page_at() {     # URL ADDRESSES: ask there from now on in this run
@@ -1603,18 +1604,30 @@ page_at() {     # URL ADDRESSES: ask there from now on in this run
 }
 report() {      # its report, into $out. The control page has another address (its name changed): asked there first, with the same CA
     # and the same signatures. The one before counts until the new one took a report; the control node serves it until then
-    local to ats url=$URL was=${AT:-}
+    local to ats first url=$URL was=${AT:-}
     if [ -s "$st/control.next" ] && read -r to ats < "$st/control.next" && page_ok "$to" "$ats"; then
         page_at "$to" "$ats"; by send
         if [ "$out" = 200 ]; then
             (umask 077; printf 'URL=%%s\nNAME=%%s\nAT="%%s"\n' "$URL" "$NAME" "$AT" > "$d/conf.new") && put "$d/conf" && rm -f "$st/control.next"
+            [ "$URL" = "$url" ] || { printf '%%s\n' "$url $was" > "$st/control.before.new" && put "$st/control.before"; }
             [ "$URL" = "$url" ] || say "the control page is at $URL now (it was at $url)"
             return 0
         fi
         page_at "$url" "$was"
     fi
     by send
+    # nobody there: a network backup from before the page's name changed was restored, say, and the page has the former name
+    # again. Asked there too, every ten minutes; its signed profile says which one counts (page_said). First whether it is a
+    # control page at all: another app may have that name now, and this computer's report is not for it
+    case $out in ""|000|404|421|50[0-9]) ;; *) return 0 ;; esac
+    [ -s "$st/control.before" ] && [ -z "$(find "$st/control.asked" -mmin -10 2>/dev/null)" ] || return 0
+    read -r to ats < "$st/control.before" && page_ok "$to" "$ats" && [ "$to" != "$url" ] || return 0
+    : > "$st/control.asked"; first=$out
+    page_at "$to" "$ats"; by page_ca
+    if [ "$out" = 200 ] && grep -q 'BEGIN CERTIFICATE' "$resp"; then by send; [ "$out" != 200 ] || return 0; fi
+    page_at "$url" "$was"; out=$first
 }
+page_ca() { curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$resp" -w '%%{http_code}' "$URL/api/client/ca" 2>"$err"; }
 profile() {     # the profile from the control node, signed for this computer; applied when it is new
     local p h code got sum hdr ak
     p=$(mktemp); h=$(mktemp); asks profile
@@ -1916,7 +1929,7 @@ URL=%(url)s
 NAME=%(name)s
 AT="%(at)s"
 KIWI_EOF
-    rm -f /var/lib/kiwi-client/control.next
+    rm -f /var/lib/kiwi-client/control.next /var/lib/kiwi-client/control.before
 fi
 cat > %(dir)s/salt <<'KIWI_EOF'
 %(salt)s

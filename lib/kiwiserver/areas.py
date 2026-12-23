@@ -5,18 +5,54 @@ words, each with its line drawing. Who knows one knows the other (docs/design/ui
 Plain data: the page (web.py) and the app (gui/kiwi-server-gui) both read it.
 """
 
-# the menu: (address, words, picture); the first three are the phone's bar, the rest its "More"
-# (address, label, picture, group): the first three stand alone and are the phone's bar; the
-# rest come under the word of their group
-NAV = (("/", "Home", "home", ""), ("/machines", "Machines", "server", ""), ("/services", "Services", "grid", ""),
-       ("/devices", "Devices", "phone", "Access"), ("/accounts", "Accounts", "people", "Access"),
-       ("/access", "Access rules", "shield", "Access"),
-       ("/federation", "Linked networks", "link", "Access"),
-       ("/backups", "Backups", "box", "Safety"), ("/recovery", "Recovery", "buoy", "Safety"),
-       ("/unlock", "NBDE", "lock", "Safety"), ("/compliance", "Compliance", "shield", "Safety"),
-       ("/controllers", "Controllers", "screen", "Safety"),
-       ("/activity", "Audit log", "pulse", "More"), ("/settings", "Defaults", "sliders", "More"),
-       ("/modules", "Module sources", "stack", "More"), ("/help", "Help", "help", "More"))
+# the menu: (address, label, picture, group). The first three are the phone's bar; they and Activity stand alone, the
+# rest come under the word of their group. The names and groups of the outside review of 20 Dec 2026 (backlog: names):
+# a noun per place, the addresses as they were. An area's key is its address ("home" for /), whatever it is called.
+NAV = (("/", "Overview", "home", ""), ("/machines", "Machines", "server", ""), ("/services", "Services", "grid", ""),
+       ("/activity", "Activity", "pulse", ""),
+       ("/devices", "Devices", "phone", "Network"), ("/accounts", "Accounts", "people", "Network"),
+       ("/access", "Access rules", "shield", "Network"),
+       ("/federation", "Linked networks", "link", "Network"),
+       ("/backups", "Backups", "box", "Recovery"), ("/recovery", "Recovery plan", "buoy", "Recovery"),
+       ("/unlock", "Disk unlock", "lock", "Recovery"),
+       ("/controllers", "Controllers", "screen", "Administration"), ("/settings", "Network settings", "sliders", "Administration"),
+       ("/modules", "Module sources", "stack", "Administration"), ("/compliance", "Compliance", "shield", "Administration"),
+       ("/help", "Help", "help", "Administration"))
+# The words a place or a setting had before, and the ones people type for it: Find answers them with the place as it
+# is called now (the review counted no hit for "disk unlock" and twelve for "NBDE"). (kind, name) as Find's index has
+# them (kiwiserver.ui.find_index): what else is typed for it. What stands under a place with other words (a setting "in
+# Network settings") is found by them too. A fleet key or a command that still carries an old word: docs/words.md.
+ALSO = {
+    ("area", "Overview"): ("home", "start", "dashboard"),
+    ("area", "Activity"): ("audit log", "history", "jobs"),
+    ("area", "Recovery plan"): ("readiness", "scenarios", "disaster recovery"),
+    ("area", "Disk unlock"): ("nbde", "network unlock", "network-bound disk encryption", "tang", "clevis", "luks",
+                              "encryption", "automated unlocking"),
+    ("area", "Network settings"): ("defaults", "every machine"),
+    ("area", "Linked networks"): ("federation",),
+    ("area", "Module sources"): ("repositories",),
+    ("setting", "At boot"): ("automated unlocking", "automatic", "manual"),
+    ("setting", "Tang servers"): ("clevis binding", "rings"),
+    ("setting", "Dedicated Tang server"): ("switch tang server", "own tang server"),
+    ("setting", "Required responses"): ("threshold",),
+    ("setting", "Boot SSH"): ("initramfs ssh", "dropbear", "ssh in the initramfs"),
+    ("setting", "Allowed networks"): ("only from",),
+    ("setting", "Reboot on Tang loss (min)"): ("leash",),
+    ("setting", "Control node unlock"): ("remote unlock", "controller unlock"),
+    ("setting", "Maintenance window days"): ("update window", "reboot days"),
+    ("setting", "Maintenance window start"): ("update window", "reboot time"),
+    ("setting", "SMTP server"): ("mail server",),
+}
+# a settings section's address under the name it had: /settings?section=base:NBDE still opens it (a link in a mail or a
+# note, Kiwi's own lists)
+SECTION_ALIASES = {"base:NBDE": "base:Disk unlock", "base:Machine gone": "base:Runbook", "base:When a machine is gone": "base:Runbook"}
+
+
+def section(key):
+    """A settings section's key as it is now, for one that came by an address from before."""
+    return SECTION_ALIASES.get(key, key)
+
+
 # what the + in the corner adds (the owner, 8 Dec 2026: "maybe use a nice popup menu and then ppl can choose what to
 # add"): one popup menu on the control page and in Kiwi Server, in this order and these words, each entry opening the
 # flow that was there already: (key, name, one line, picture)
@@ -59,12 +95,14 @@ MACHINE_MENU = (("reboot", "Reboot…", "Down a few minutes", 1),
                 # its server snapshots (take one, go back to one) and its provider's rescue system: a page of their own
                 ("vps-server", "Server snapshots…", "At its hosting provider; its rescue system", 2),
                 # its LUKS password, for its screen: rare, so under ⋮, not in its Overview (the owner, 13 Dec 2026)
-                ("luks", "LUKS password…", "For its screen; each time in the audit log", 3),
+                ("luks", "Show LUKS password…", "For its screen; each time in the audit log", 3),
                 # somebody was told it, or typed it on site (17 Dec 2026)
                 ("luks-new", "New LUKS password…", "The old one opens its disk no longer", 3),
                 ("netboot", "Netboot reinstall…", "Its disk is wiped at its next network boot", 4),
                 ("rebuild", "Rebuild…", "For a machine that is lost or was replaced", 4),
                 ("remove", "Remove…", "Permanent", 4))
+# of these, what runs on the machine: no entries of one that is not installed yet (its Next step sets it up)
+MACHINE_MENU_INSTALLED = ("reboot", "poweroff", "apply", "update", "mtu")
 # what is made of a machine's settings, under its ⋮ before the last section: Kiwi Server's two submenus, the control
 # page's two places with their entries (14 Dec 2026, page parity): (key, name, one line, section, [(key, name)]). The
 # entries' keys are Kiwi Server's actions (build-host …); the page offers the ones it can, a file as a download

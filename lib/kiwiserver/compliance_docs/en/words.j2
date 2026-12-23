@@ -83,7 +83,7 @@
 {%- endmacro %}
 
 {% macro opens(m) -%}
-{% if m.disk == "ram" %}nothing to open{% elif m.disk != "encrypted" %}no encryption{% elif m.opens == "by-a-person" %}a person, with its LUKS password (automated unlocking off){% elif m.rings %}{{ m.rings }} Tang server{{ "s" if m.rings > 1 }} automatically (NBDE), else its LUKS password{% if m.leash %}; it locks itself when carried off (leash){% endif %}{% else %}its LUKS password{% endif %}
+{% if m.disk == "ram" %}nothing to open{% elif m.disk != "encrypted" %}no encryption{% elif m.opens == "by-a-person" %}a person, with its LUKS password (At boot: Manual){% elif m.rings %}{{ m.rings }} Tang server{{ "s" if m.rings > 1 }} automatically (NBDE), else its LUKS password{% if m.leash %}; it locks itself when carried off (leash){% endif %}{% else %}its LUKS password{% endif %}
 {%- endmacro %}
 
 {% macro disks(m) -%}

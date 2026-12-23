@@ -146,9 +146,9 @@ fetch() {       # KIND CHECKSUM FILE: one piece from the control node, signed fo
     told=$(tr -d '\r' < "$out.head" | sed -n 's/^[Xx]-[Kk]iwi-[Ss]ign: *//p' | tail -n 1)
     have=$(sig < "$out.got")
     if [ -z "$told" ] || [ "$told" != "$have" ]; then engine_said="the $kind piece is not signed by the control node"; return 1; fi
-    if [ "$kind" = secret ]; then
+    if [ "$kind" = secret ] || [ "$kind" = near ]; then
         openssl enc -d -aes-256-ctr -pbkdf2 -md sha256 -iter 10000 -pass "file:$d/key" -in "$out.got" -out "$out" 2>/dev/null \
-            || { engine_said="the secrets bundle did not open"; return 1; }
+            || { engine_said="the $kind piece did not open"; return 1; }
     else
         mv -f "$out.got" "$out"
     fi
@@ -314,8 +314,8 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
             echo "$plain $secret" > "$eng/current.new" && mv -f "$eng/current.new" "$eng/current"
             rm -f "$eng/failed"
             for x in "$eng"/*/; do      # the folder it runs and the one before, for a way back; older ones go
-                x=${x%/}               # (names: the network's zone, zone_take)
-                case ${x##*/} in "$plain-$secret"|"$prev"|names) ;; *) rm -rf "$x" ;; esac
+                x=${x%/}               # (names: the network's zone, zone_take; site: its neighbours, near_take)
+                case ${x##*/} in "$plain-$secret"|"$prev"|names|site) ;; *) rm -rf "$x" ;; esac
             done
             logger -t kiwi-agent "runs the pieces $plain $secret"
         else
@@ -364,6 +364,39 @@ zone_take() {
         if [ -s "$z/zone.tsv" ]; then mv -f "$z/zone.tsv" "$z/zone.prev.tsv"; fi
         mv -f "$z/zone.new" "$z/zone.tsv"
         logger -t kiwi-agent "takes the network's names $sum"
+        return 0
+    done < "$1"
+}
+# ---- its neighbours (docs/design/one-address.md, near.py): the machines that report from the same site, which the mesh
+# app makes its WireGuard peers at their LAN addresses. The control node's answer names them, the line "near SUM AT
+# SIGNATURE" (SUM "-": none). Fetched as its secrets are (sealed with this machine's key: each line holds the pair's
+# pre-shared key), checked against SUM, and kept where the mesh app reads it ($eng/site/peers, root's alone). Written
+# beside it and moved over it: a power cut leaves the one before or the new one, never half of one
+near_take() {
+    local kind sum at sign want now z=$eng/site engine_said=""
+    while read -r kind sum at sign; do
+        [ "$kind" = near ] || continue
+        case $sum in -) ;; ""|*[!0-9a-f]*) continue ;; esac
+        case $at in ""|*[!0-9]*) continue ;; esac
+        want=$(printf 'near\n%s\n%s\n%s' "$NAME" "$sum" "$at" | sig)
+        if [ -z "$want" ] || [ "$want" != "$sign" ]; then logger -t kiwi-agent "its neighbours are not signed by the control node: left"; return 0; fi
+        now=$(date +%s)
+        if [ $((now - at)) -gt 900 ] || [ $((at - now)) -gt 300 ]; then return 0; fi
+        if [ "$sum" = - ]; then
+            if [ -e "$z/peers" ]; then rm -f "$z/peers"; logger -t kiwi-agent "no neighbour at its site any more"; fi
+            return 0
+        fi
+        [ -s "$z/peers" ] && [ "$(sha256sum < "$z/peers" | cut -d' ' -f1)" = "$sum" ] && return 0       # it has them
+        mkdir -p "$eng" "$z" 2>/dev/null; chmod 0700 "$eng" "$z" 2>/dev/null
+        if ! (umask 077; fetch near "$sum" "$z/peers.new"); then
+            rm -f "$z"/peers.new*
+            logger -t kiwi-agent "its neighbours did not come: again with the next report"
+            return 0
+        fi
+        rm -f "$z/peers.new.got" "$z/peers.new.head"; chmod 0600 "$z/peers.new"
+        sync "$z/peers.new" 2>/dev/null
+        mv -f "$z/peers.new" "$z/peers"
+        logger -t kiwi-agent "takes its neighbours at this site ($(grep -c . "$z/peers"))"
         return 0
     done < "$1"
 }
@@ -566,6 +599,92 @@ rot_says() {
     fi
     if [ -n "$k" ]; then echo "kiwi-engine server $k"; fi
 }
+# ---- who logged in by SSH since the last report, and the programs they ran with sudo at a terminal (sshlogins.py), from the
+# journal. sshd's and logind's lines count only from root's processes (_UID 0, journald's own word: any user writes
+# entries that call themselves sshd, with any text). sudo writes with the user id of who called it: its line belongs to a
+# login through its session (_SYSTEMD_SESSION, which journald sets from the process's cgroup, so nobody else's entry has
+# it). One JSON object a line: a text with blank lines and fields in it is no record of its own, and the cursor is the
+# journal's own field. Only this machine's admin and root (ADMIN in conf): the accounts of an app are left out before
+# anything is counted. Not the machines' own (root with a forced command: backups, standbys). The sessions that are
+# open are kept in $st/logins.sessions. At most 100 lines a report: it stops there, and the next report goes on after
+# the last entry read. The cursor moves once the control node has the lines (logins_taken)
+logins() {
+    local cur="$st/logins.cursor" old="$st/logins.sessions" lost="$st/logins.lost" err="$st/logins.err" from=(--since -1min) at try
+    command -v journalctl >/dev/null 2>&1 || return 0
+    rm -f "$cur.next"               # (of a report the control node did not take)
+    if [ -s "$cur" ]; then from=("--after-cursor=$(cat "$cur")")
+    elif [ -s "$lost" ]; then       # (the cursor was dropped, below, and no report was taken since)
+        at=$(cat "$lost"); case $at in ''|*[!0-9]*) ;; *) from=(--since "@$at") ;; esac
+    fi
+    : >> "$old"
+    for try in 1 2; do
+        timeout 15 journalctl -q "${from[@]}" -t sshd-session -t sshd -t sudo -t systemd-logind --no-pager -o json \
+            --output-fields=MESSAGE,SESSION_ID,LEADER,_SYSTEMD_SESSION,_PID,_COMM,_UID 2>"$err" \
+        | awk -v old="$old" -v cur="$cur.next" -v keep="$old.next" -v admin="${ADMIN:-}" '
+            # a string field of one object (flat, as journalctl writes it; a quote inside a text is \", so "KEY":" is found
+            # only where a field begins). What is no string (null, bytes as numbers) is "". Line ends in a text become spaces
+            function field(line, key,    c, s, out) {
+                if (!match(line, "\"" key "\" *: *\"")) return ""     # (older journalctl writes spaces around the colon)
+                s = substr(line, RSTART + RLENGTH); out = ""
+                while (s != "") {
+                    c = substr(s, 1, 1)
+                    if (c == "\"") break
+                    if (c == "\\") {
+                        c = substr(s, 2, 1); s = substr(s, 2)
+                        if (c == "n" || c == "t" || c == "r") c = " "
+                        else if (c == "u") { c = "?"; s = substr(s, 5) }
+                    }
+                    out = out c; s = substr(s, 2)
+                }
+                return out
+            }
+            BEGIN { while ((getline l < old) > 0) { i = index(l, " "); by[substr(l, 1, i - 1)] = substr(l, i + 1) } }
+            {
+                if (sent >= 100) exit               # (not read: the next report begins with it)
+                # journalctl was stopped inside a line (its 15 seconds): no entry, and its cursor is half a one, which
+                # journalctl refuses ever after. A whole line ends its object outside of any text
+                t = $0; gsub(/\\./, "", t)
+                if ($0 !~ /\}$/ || gsub(/"/, "", t) % 2) next
+                m = field($0, "MESSAGE"); s = field($0, "SESSION_ID"); lead = field($0, "LEADER")
+                ses = field($0, "_SYSTEMD_SESSION"); pid = field($0, "_PID"); c = field($0, "_COMM"); root = field($0, "_UID") == "0"
+                at = field($0, "__REALTIME_TIMESTAMP"); at = substr(at, 1, length(at) - 6)
+                last = field($0, "__CURSOR")
+                if (root && c ~ /^sshd/ && m ~ /^Root login accepted for forced command/) forced[pid] = 1
+                else if (root && c ~ /^sshd/ && m ~ /^Accepted / && !(pid in forced)) {
+                    n = split(m, w, " ")            # Accepted METHOD for USER from ADDRESS port N ssh2: TYPE KEY [ID NAME (serial N) CA TYPE KEY]
+                    if (w[3] != "for" || w[5] != "from" || at !~ /^[0-9]+$/) next
+                    if (admin != "" && w[4] != admin && w[4] != "root") next
+                    id = ""
+                    if (w[10] ~ /-CERT$/ && match(m, / ID .* \(serial [0-9]+\) CA /)) { id = substr(m, RSTART + 4, RLENGTH - 8); sub(/ \(serial [0-9]+\)$/, "", id) }
+                    who = w[4] " " w[6] " " w[2] " " (n > 10 && w[11] ~ /^SHA256:/ ? w[11] : "-") (id != "" ? " " substr(id, 1, 80) : "")
+                    came[pid] = who; sent++; print "kiwi-login in " at " " who
+                }
+                else if (root && c == "systemd-logind" && s ~ /^[A-Za-z0-9_]+$/ && (lead in came)) by[s] = came[lead]
+                else if (c == "sudo" && ses != "" && (ses in by) && m ~ /TTY=/ && match(m, /COMMAND=[^ ]+/) && at ~ /^[0-9]+$/) {
+                    p = substr(m, RSTART + 8, RLENGTH - 8); sub(/.*\//, "", p)
+                    if (p != "" && !((ses, p) in ran)) { ran[ses, p] = 1; sent++; print "kiwi-login sudo " at " " substr(p, 1, 40) " " by[ses] }
+                }
+            }
+            END {
+                if (last != "") print last > cur
+                printf "" > keep
+                for (x in by) if ((getline l < ("/run/systemd/sessions/" x)) >= 0) print x " " by[x] >> keep
+            }'
+        # a cursor journalctl cannot read (its file was cut, the journal is another one) is refused every time, and no login
+        # came from this machine again: begin without it, from when it was written, and say so until a report is taken
+        [ "${PIPESTATUS[0]}" != 0 ] && [ "$try" = 1 ] && [ -s "$cur" ] && grep -qi cursor "$err" 2>/dev/null || break
+        at=$(stat -c %Y "$cur" 2>/dev/null); case $at in ''|*[!0-9]*) at=$(($(date +%s) - 60)) ;; esac
+        echo "$at" > "$lost"; rm -f "$cur" "$cur.next"; from=(--since "@$at")
+    done
+    rm -f "$err"
+    [ -f "$old.next" ] && mv -f "$old.next" "$old"
+    if [ -s "$lost" ]; then echo "kiwi-login lost $(date +%s)"; fi
+}
+# the control node took the report with these lines: the next one goes on after them
+logins_taken() {
+    [ -f "$st/logins.cursor.next" ] && mv -f "$st/logins.cursor.next" "$st/logins.cursor"
+    rm -f "$st/logins.lost"
+}
 if [ "${1:-}" = last ]; then
     # its last report, when the machine goes down (kiwi-agent-last.service stops): why, so that a
     # restart and a crash are no longer the same silence (docs/design/authority.md, step 3). Only
@@ -589,12 +708,25 @@ else
     [ -s "$st/told" ] && cat "$st/told" >> "$body"
     # the pieces it runs, and the ones that did not apply (agent 2: it runs the whole role its pieces bring; agent 3:
     # it says what a rotation of the CA or a master's WireGuard key waits for; agent 4: it binds its disk to the Tang
-    # servers its pieces name; agent 5: it takes the network's names, and says which zone it holds)
-    echo "kiwi-engine agent 5" >> "$body"
+    # servers its pieces name; agent 5: it takes the network's names, and says which zone it holds; agent 6: it says
+    # where the machines at its site reach it, and takes its neighbours; agent 8: it says who logged in by SSH;
+    # agent 9: it reports to the control page's address before while a new one does not take its reports)
+    echo "kiwi-engine agent 9" >> "$body"
+    (logins) >> "$body" 2>/dev/null || true
     (rot_says) >> "$body" 2>/dev/null || true
     [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"
     [ -s "$eng/names/zone.tsv" ] && echo "kiwi-engine names $(sha256sum < "$eng/names/zone.tsv" | cut -d' ' -f1)" >> "$body"
     [ -s "$eng/failed" ] && echo "kiwi-engine failed $(cat "$eng/failed")" >> "$body"
+    # where the machines at its site reach it (its mesh app listens for them: kiwi-modules' mesh.sh writes the port and how
+    # each neighbour is reached now): the port, and the address it has in its LAN now, DHCP included
+    ms=${KIWI_MESH_STATE:-/run/kiwi-mesh/site}
+    if [ -s "$ms" ]; then
+        sp=$(sed -n 's/^port \([0-9][0-9]*\)$/\1/p' "$ms" | head -n 1)
+        sd=$(ip -4 route show default table main 2>/dev/null | awk '$1 == "default" {for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
+        sa=$([ -n "$sd" ] && ip -4 -o addr show dev "$sd" scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4; exit}')
+        [ -n "$sp" ] && [ -n "$sa" ] && echo "kiwi-engine site $sp $sa" >> "$body"
+        sed -n 's/^\([A-Za-z0-9][A-Za-z0-9-]*\) \(direct\|master\)$/kiwi-engine near \1 \2/p' "$ms" | head -n 64 >> "$body"
+    fi
     [ -s "$pending" ] && echo "kiwi-engine held $(tr '\n' ' ' < "$pending")" >> "$body"
     # a netboot node: the installers it holds, whose went lately, what it could not take
     if [ -f "$st/netboot" ]; then
@@ -613,17 +745,33 @@ send() {
         -H "Content-Type: text/plain" -H "X-Kiwi-Host: $NAME" -H "X-Kiwi-Time: $now" -H "X-Kiwi-Boot: $boot" \
         -H "X-Kiwi-Sign: $sign" -H "X-Kiwi-Orders: 1" -H "X-Kiwi-Engine: 1" --data-binary @"$body" "$URL/api/report" 2>&1 | tail -1
 }
-if [ -z "$sign" ]; then out="no signature (is openssl there?)"; else
-by send
+# The control page's name changed (control_hostname): the control node may be applied last, and its web server does not serve
+# the new name until then. The address that took the last report is kept ($st/url), and while the new one does not take a
+# report the one before gets it, checked against the same CA; the new one is asked first each time, and counts once it took one
+before=$(cat "$st/url" 2>/dev/null)
+case $before in https://*[!A-Za-z0-9.:-]*|https://) before= ;; https://*) ;; *) before= ;; esac
+if [ -z "$sign" ]; then out="no signature (is openssl there?)"
+elif [ -n "$before" ] && [ "$before" != "$URL" ]; then
+    now_url=$URL first=000
+    [ -n "${quick:-}" ] || { by send; first=$out; }     # (going down: seconds are left, for the one that answered a minute ago)
+    if [ "$first" != 200 ]; then
+        URL=$before; way "$at"; by send
+        [ "$out" = 200 ] || [ -n "${quick:-}" ] || { URL=$now_url; way "$at"; out=$first; }
+    fi
+else
+    by send
 fi
+if [ "$out" = 200 ] && [ "$URL" != "$before" ]; then printf '%s\n' "$URL" > "$st/url.new" && mv -f "$st/url.new" "$st/url"; fi
 [ "${1:-}" = last ] && { logger -t kiwi-agent "last report to $URL ($(cut -d' ' -f2- "$body")): $out"; exit 0; }
 if [ "$out" = 200 ]; then
     : > "$st/told"                  # it has them
+    logins_taken
     orders "$resp"
     engine_ran=""
     zone_take "$resp"   # a master or a site's gateway: the network's names
     engine "$resp"      # (a machine from its install media has no kiwi-stack yet: its first pieces bring the role)
     zone_view           # and its view of them, as its pieces say
+    near_take "$resp"   # the machines at its site, for the mesh app's direct connections
     opener_take "$resp" # a machine whose disk the control node opens at boot: it is there for it
     netboot "$resp"     # a netboot node: the installers that wait for its LAN's machines
     (ssh_cert) || true  # its SSH host certificate, as its pieces bring it
@@ -641,7 +789,7 @@ if [ "$out" = 200 ]; then
         case $0 in */kiwi-agent) exec 9>&-; KIWI_AGENT_AGAIN=1 exec "$0" ;; esac
     fi
 fi
-[ "$out" = "$(cat "${KIWI_AGENT_RUN:-/run}/kiwi-agent.last" 2>/dev/null)" ] || { logger -t kiwi-agent "report to $URL: $out"; echo "$out" > "${KIWI_AGENT_RUN:-/run}/kiwi-agent.last"; }
+[ "$URL: $out" = "$(cat "${KIWI_AGENT_RUN:-/run}/kiwi-agent.last" 2>/dev/null)" ] || { logger -t kiwi-agent "report to $URL: $out"; echo "$URL: $out" > "${KIWI_AGENT_RUN:-/run}/kiwi-agent.last"; }
 '''
 SERVICE = ("[Unit]\nDescription=kiwi-server: tell the control node how this machine is\nAfter=network-online.target\n\n"
            "[Service]\nType=oneshot\nExecStart=%s\n" % SCRIPT_PATH)
@@ -668,6 +816,7 @@ kiwi_put %(dir)s/conf <<'KIWI_EOF'
 URL=%(url)s
 NAME=%(name)s
 AT="%(at)s"
+ADMIN=%(admin)s
 KIWI_EOF
 kiwi_put %(dir)s/ca.pem <<'KIWI_EOF'
 %(ca)sKIWI_EOF
@@ -886,6 +1035,12 @@ def vpn_address(host):
         return ""
 
 
+def places(host):
+    """Where a machine answers: its fixed LAN address and its VPN one."""
+    lan = lan_address(host)
+    return [a for a in (str(lan.ip) if lan is not None else "", vpn_address(host)) if a]
+
+
 def addresses(fleet, host=None):
     """Where an agent asks for the control page when its name gives no answer: the control node's fixed LAN address, then
     its VPN one. `host`: a machine; it gets the LAN address where it stands on that LAN (its own fixed address in the same
@@ -915,8 +1070,10 @@ def install_text(fleet, host, ms):
         return None
     ca = util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem"))
     from . import clientagent
+    admin = str((host.admin or {}).get("user") or "")       # (whose SSH logins its agent tells: logins in SCRIPT)
     return INSTALL % {"dir": DIR, "url": where, "name": host.name, "ca": ca if ca.endswith("\n") else ca + "\n",
                       "at": " ".join(addresses(fleet, host)),
+                      "admin": admin if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,31}", admin) else "",
                       "salt": clientagent.salt(fleet),
                       "facts": facts.SCRIPT, "path": SCRIPT_PATH, "script": SCRIPT, "unit": UNIT,
                       "service": SERVICE, "timer": TIMER, "last": LAST_SERVICE}

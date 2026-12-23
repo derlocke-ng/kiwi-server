@@ -52,6 +52,14 @@ class FirstUse(unittest.TestCase):
         self.assertNotIn("error:", said)
 
     def readiness(self):
+        """Its readiness once its machines are installed. Before that nothing of them is a gap, and nothing is well."""
+        f = config.Fleet.load(self.path)
+        rc, said = self.run_cli("recovery", self.path)
+        self.assertEqual(rc, 0, said)
+        for wrong in ("keeps data", "keeps two copies", "backs up"):
+            self.assertNotIn(wrong, said.split("Scenarios")[0])
+        self.assertRegex(said, r"not installed yet: checked once (it is|they are)")
+        cli.record_applied(f, *f.hosts)
         rc, said = self.run_cli("recovery", self.path)
         self.assertEqual(rc, 0, said)
         return " ".join(said.split("Scenarios")[0].split())
@@ -66,8 +74,9 @@ class FirstUse(unittest.TestCase):
         self.valid()
         said = self.readiness()
         self.assertNotIn("only on itself", said)
-        self.assertIn("It backs up to itself, with an offsite copy", said)
-        self.assertIn("ok Every machine with data keeps two copies of it, one of them elsewhere (3-2-1).", said)
+        self.assertIn("papaya backs up every night, to itself, with an offsite copy", said)
+        # set up is not seen: no status check has reported a copy yet, and none is claimed
+        self.assertIn("? 3-2-1 (two copies, one elsewhere) is set up. The last status check did not say that every copy is there: papaya.", said)
         # and the server lets it in: it is on its own list of clients
         f = config.Fleet.load(self.path)
         self.assertEqual(cli.backup_clients_of(f.hosts["papaya"]), ["papaya.home"])
@@ -88,7 +97,9 @@ class FirstUse(unittest.TestCase):
         self.assertIn("offsite_url", data["hosts"]["papaya"]["node"]["backup-server"])
         self.assertNotIn("backup-server", data["hosts"]["lychee"]["node"]["modules"])
         self.valid()
-        self.assertIn("ok Every machine with data keeps two copies", self.readiness())
+        said = self.readiness()
+        self.assertIn("did not say that every copy is there: lychee and papaya.", said)
+        self.assertNotIn("keeps two copies", said)
 
     def test_without_backups_nothing_says_all_is_well(self):
         self.network(answers(("papaya", "cloud-gateway")))
@@ -249,7 +260,7 @@ class FirstUse(unittest.TestCase):
         self.assertEqual(listed()["default_group"], "family")
 
     def test_the_page_moves_only_when_a_device_can_follow(self):
-        """"Set it up" of the machine the first-run page runs on moves the page onto the VPN. Until a device that may
+        """"Set up" of the machine the first-run page runs on moves the page onto the VPN. Until a device that may
         open it has connected, its card puts that first (a person locked themselves out of the new network for good)."""
         from unittest import mock
         from kiwiserver import control

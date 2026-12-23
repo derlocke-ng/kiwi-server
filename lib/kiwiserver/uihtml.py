@@ -14,7 +14,7 @@ import re
 
 import markupsafe
 
-from . import areas, ui
+from . import areas, power, ui
 
 
 def esc(text):
@@ -308,12 +308,12 @@ def table(p, ctx):
     # (GNOME HIG's selection mode, the UX review of 8 Dec 2026: the bar comes up at the foot when something is ticked)
     bar_html = ('<div class="adw-mbar" hidden><span id="mn" class="dim" data-hint="%s">%s</span><span id="mbm">%s</span><span id="mbd" hidden>%s</span></div>' % (
         esc(bar["hint"]), esc(bar["hint"]),
-        "".join('<button class="adw-btn" form="mt" name="action" value="%s" title="%s" disabled%s>%s</button>' % (
-            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""),
-            asks(["Apply to the ticked machines now?", "Apps that changed restart for a moment.", "Apply"])
-            if b["do"] == "ticked:apply" else "", esc(b["label"])) for b in bar["machines"]),
-        "".join('<button class="adw-btn" form="mt" name="action" value="%s" title="%s">%s</button>' % (
-            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""), esc(b["label"])) for b in bar["desktops"])))
+        "".join('<button class="adw-btn" form="mt" name="action" value="%s" title="%s" disabled%s%s>%s</button>' % (
+            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""), asks(b.get("ask")),
+            ' data-several="%s"' % esc(_js([power.ONE, power.EACH, power.WAITS, power.CONTROL])) if b["do"] == "ticked:reboot" else "",
+            esc(b["label"])) for b in bar["machines"]),
+        "".join('<button class="adw-btn" form="mt" name="action" value="%s" title="%s"%s>%s</button>' % (
+            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""), asks(b.get("ask")), esc(b["label"])) for b in bar["desktops"]))) if bar else ""
     hide = " ".join("hide-%s-%s" % (w, k) for w, keys in p["hide"].items() for k in keys)
     sites = []
     for g in p["groups"]:
@@ -328,8 +328,9 @@ def table(p, ctx):
         rows = []
         for r in g["rows"]:
             a = ctx.act(r["go"], r["name"]) or {}
-            tick = ('<input type="checkbox" name="%s" value="%s" aria-label="Tick %s" onclick="mtn()"%s>' % (
-                "desk" if r.get("desk") else "host", esc(r["name"]), esc(r["name"]), "" if r["tick"] else " disabled"))
+            tick = ('<input type="checkbox" name="%s" value="%s" aria-label="Tick %s" onclick="mtn()"%s%s%s>' % (
+                "desk" if r.get("desk") else "host", esc(r["name"]), esc(r["name"]), " data-waits" if r.get("waits") else "",
+                " data-control" if r.get("control") else "", "" if r["tick"] else " disabled"))
             who = '<span class="c-name"><span class="n1"><a class="heading" href="%s">%s</a>%s</span><span class="caption dim">%s</span></span>' % (
                 esc(a.get("href") or "#"), esc(r["name"]), ('<span class="caption dim">%s</span>' % esc(" · ".join(r["tags"]))) if r["tags"] else "",
                 esc(r["sub"]))
@@ -454,6 +455,8 @@ def form(p, ctx):
     head = '<div class="adw-gh"><div class="adw-gl"><h2 class="heading">%s</h2>%s</div>%s</div>' % (
         esc(p.get("title") or ""), said, ('<div class="adw-hs">%s</div>' % suffix) if suffix else "") if p.get("title") or suffix else ""
     rows = []
+    # a tick that goes with another one (`with`): on whenever that one is, in the browser; the server does the same
+    needs = {f["with"]: f["name"] for f in p["fields"] if f.get("with")}
     for f in p["fields"]:
         kind = f.get("kind")
         if kind == "text":
@@ -467,10 +470,15 @@ def form(p, ctx):
                             '<option value="%s"%s>%s</option>' % (esc(v), " selected" if str(v) == str(f.get("value") or "") else "", esc(lb))
                             for v, lb in f.get("options") or [])))
         elif kind == "check":
+            tie = ""
+            if f.get("with"):
+                tie = ' onchange="var o=this.form.elements[%s];if(o&amp;&amp;o.checked)this.checked=true"' % esc(_js(f["with"]))
+            elif f["name"] in needs:
+                tie = ' onchange="var t=this.form.elements[%s];if(t&amp;&amp;this.checked)t.checked=true"' % esc(_js(needs[f["name"]]))
             rows.append('<label class="adw-row adw-set"><span class="adw-rt"><span class="title">%s</span>%s</span><span class="adw-rs">'
-                        '<input class="adw-sw" type="checkbox" role="switch" name="%s" value="1"%s></span></label>' % (
+                        '<input class="adw-sw" type="checkbox" role="switch" name="%s" value="1"%s%s></span></label>' % (
                             esc(f["label"]), ('<span class="subtitle">%s</span>' % esc(f["hint"])) if f.get("hint") else "", esc(f["name"]),
-                            " checked" if f.get("value") else ""))
+                            " checked" if f.get("value") else "", tie))
         elif kind == "password":        # (AdwPasswordEntryRow: nothing typed comes back into the page)
             rows.append('<label class="adw-row adw-entry"><span class="adw-elabel">%s</span><input type="password" name="%s" '
                         'autocomplete="%s"%s%s></label>' % (
@@ -494,7 +502,7 @@ def form(p, ctx):
                 (' id="%s"' % esc(p["key"])) if p.get("key") else "", method, esc(action), asks(b.get("ask"), label=b["label"]),
                 ctx.tok if method == "post" else "",
                 "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in a.get("fields", {}).items()),
-                head, "".join(rows), " suggested" if b.get("style") == "suggested" else "", esc(b["label"]), opens))
+                head, "".join(rows), " " + b["style"] if b.get("style") in ("suggested", "destructive") else "", esc(b["label"]), opens))
 
 
 # ---- Settings (ui.settings): Kiwi Server's list of sections beside the section one looks at, in one form ----
@@ -674,7 +682,11 @@ TABLE_JS = """<script>function mtn(){var t=document.getElementById('mt');if(!t)r
 d=t.querySelectorAll('input[name=desk]:checked').length,n=document.getElementById('mn'),said=[m?m+(m==1?' machine':' machines'):'',d?d+(d==1?' desktop':' desktops'):''].filter(Boolean);
 n.textContent=said.length?said.join(' and ')+' ticked:':n.dataset.hint;n.className=said.length?'heading':'dim';
 document.querySelectorAll('#mbm button').forEach(function(b){b.disabled=!m});document.getElementById('mbd').hidden=!d;
-var bar=document.querySelector('.adw-mbar');if(bar)bar.hidden=!(m||d)}
+var bar=document.querySelector('.adw-mbar');if(bar)bar.hidden=!(m||d);
+var r=document.querySelector('[data-several]');if(!r||!m)return;
+var w=JSON.parse(r.dataset.several),of=function(q){return Array.prototype.map.call(t.querySelectorAll('input[name=host]'+q+':checked'),function(x){return x.value})},
+a=of(''),p=of('[data-waits]'),b=[w[a.length>1?1:0].replace('%s',a.join(', '))];if(p.length)b.push(w[2].replace('%s',p.join(', ')));
+if(of('[data-control]').length)b.push(w[3]);r.dataset.ask=JSON.stringify([a.length>1?'Reboot '+a.length+' machines?':'Reboot '+a[0]+'?',b.join(' '),'Reboot',true])}
 function mtall(b){b.closest('.adw-table').querySelectorAll('input[name=host]:not([disabled]),input[name=desk]').forEach(function(x){x.checked=b.checked});mtn()}
 mtn()</script>"""
 

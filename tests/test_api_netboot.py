@@ -197,7 +197,7 @@ class TestNetbootApi(StoreBase):
         st, got = self.call("GET", "/api/machines/fig/netboot")
         self.assertEqual(st, 200, got)
         self.assertEqual(got, {"state": "none", "until": None, "node": "lime", "mac": MAC, "why": None, "at": None, "job": None,
-                               "can": True, "cant_why": None})
+                               "can": True, "cant_why": None, "cant_line": None})
         self.assertEqual(self.call("GET", "/api/hosts/fig/netboot")[1], got)                    # the old name too
         for name, why in (("kiwi", "its MAC address is not known"), ("plum", "no machine at its site (office)"),
                           ("lime", "lime runs the netboot app itself"), ("ctl", "ctl runs this control node")):
@@ -343,8 +343,9 @@ class TestNetbootApi(StoreBase):
         self.ended(jid)
         self.assertIn("--yes --restart", self.c.log(jid)[0])
         self.assertEqual(self.c.audit_tail(1)[0]["user"], "admin")
-        self.assertEqual(self.form("/hosts/kiwi/netboot", {"csrf": csrf}, cookie)[0], 400)      # (its MAC is not known)
-        self.assertEqual(self.form("/hosts/fig/netboot/cancel", {"csrf": csrf}, cookie)[0], 400)  # (nothing waits)
+        for path in ("/hosts/kiwi/netboot", "/hosts/fig/netboot/cancel"):       # (its MAC is not known; nothing waits)
+            st, to, _c = self.form(path, {"csrf": csrf}, cookie)
+            self.assertEqual((st, "?answer=" in to), (303, True), path)         # why is said on the page it leads to
         piece = {"boot.ipxe": "", "grub.cfg": "", "id": "abc", "loader": "fedora", "https": "", "efi": {}, "public": {},
                  "secret": {}, "fetch": []}
         netboot.enqueue(self.c.netboot_dir, MAC, netboot.tar(self.f.hosts["fig"], piece, mac=MAC, via="lime"), self.c.netboot_book)

@@ -4,7 +4,7 @@ module:
   name: paperless
   title: Documents (Paperless)
   summary: "Scanned documents, searchable"
-  version: 1.2.2
+  version: 1.3.0
   description: "Paperless-ngx, scanned documents with OCR and full-text search, behind the reverse proxy at paperless.<hostname>"
   category: productivity
   node_types: [node]
@@ -68,6 +68,8 @@ nginx:
   server_name: "{{ paperless_host }}"
   # its name on the VPN stays, and sends the browser on to the name it was given
   alias: "{{ 'paperless.' ~ hostname if paperless_domain else '' }}"
+  # and with a public name it answers here on the VPN itself, not through the master
+  vpn_name: paperless-public
   # usable as an onion service: its page and its login form were tried through Tor (it is told its address)
   onion: true
   proxy_pass: "http://paperless"
@@ -97,7 +99,7 @@ fail2ban:
 settings:
   - key: paperless_domain
     label: Host name
-    help: "Empty: paperless.<hostname>."
+    help: "Empty: paperless.<hostname>. With a public name it answers at paperless-public.<hostname> too, on the VPN. Make share links for strangers at the public name."
     default: ""
     pattern: '[a-z0-9.-]*'
   - key: admin_password

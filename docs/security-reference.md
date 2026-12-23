@@ -217,14 +217,14 @@ Encrypting a CoreOS root takes about 4 GiB of memory at the first boot: on
 less, use `target: debian`.
 
 **The starter stick** encrypts too, before there is any Tang server (a service on another
-machine that lets the disk unlock at boot, see [NBDE](#nbde)): the machine's TPM 2.0 unlocks
+machine that lets the disk unlock at boot, see [Disk unlock](#disk-unlock)): the machine's TPM 2.0 unlocks
 the disk until the network adopts it. Then `apply` adds the LUKS password for the console,
 binds the disk to the network's Tang servers (or leaves the LUKS password alone, when there is
 no Tang server yet) and removes the TPM: from then on the TPM unlocks nothing. A machine
 without a TPM is installed plain only after PLAIN at its console. A disk that unlocks only with
 its LUKS password (no Tang server) means the machine no longer reboots automatically for updates:
 they are fetched and take effect with the next reboot, which someone does, with the LUKS
-password at the console. A disk that is not encrypted is a Warning on the control page's Home
+password at the console. A disk that is not encrypted is a Warning on the control page's Overview
 (under *Problems*), on the machine's page and in `status`.
 
 **kiwi-server's own install media** do the same for CoreOS and uCore machines: Tang servers
@@ -251,10 +251,13 @@ first machine on site after a power cut, answering only to the home's own addres
 `master_ring: true` in the answers (`kiwi-server init --answers`). First-run setup does not
 offer it otherwise. Until 2.332.0 every new network with a machine on site got that Tang server.
 
-### NBDE
+<a id="nbde"></a>
+### Disk unlock
 
-A disk can unlock itself at boot with NBDE (Network-Bound Disk Encryption): Clevis binds the
-disk to one or more Tang servers, and at boot the disk unlocks when they answer. The `tang` app
+A disk can unlock itself at boot with network unlock (NBDE, Network-bound disk encryption): Clevis binds the
+disk to one or more Tang servers, and at boot the disk unlocks when they answer. *Disk unlock* on the control
+page and in Kiwi Server shows it for every machine; a machine's own settings are in its *Settings*, *Disk unlock*
+(*At boot*: *Automatic* or *Manual*, its *Tang servers* and the *Required responses*, Clevis's threshold). The `tang` app
 on one node runs a *Tang server*, and another machine's `unlock:` block binds its disk to it:
 
 ```yaml
@@ -275,7 +278,7 @@ on one node runs a *Tang server*, and another machine's `unlock:` block binds it
   internet, is bound through `via: { infra: "http://127.0.0.1:7500" }` and
   unlocked with `kiwi-server unlock <fleet> <host>`. That forwards the Tang
   server in over SSH in its initramfs (`--manual` sends the LUKS password
-  instead: a remote unlock).
+  instead).
 - `kiwi-server status` says when a machine is Waiting for unlock like this,
   which it knows by the SSH host key its initramfs shows.
 - A reinstalled machine shows a new SSH host key there: `unlock --manual` gives
@@ -291,17 +294,17 @@ on one node runs a *Tang server*, and another machine's `unlock:` block binds it
   server opens binds it to the new keys with the next login on its control page.
   `kiwi-server rotate fleet.yaml` lists each Tang server and when its keys were
   last rotated.
-- **The leash** (`unlock: { leash: 10 }`, or `true` for ten minutes): a
+- **Reboot on Tang loss** (the leash; `unlock: { leash: 10 }`, or `true` for ten minutes): a
   machine that saw the Tang servers of its own site since it booted, and then has not
   reached them for that long, reboots into its locked state. A machine carried off
   while running locks itself on the way. Unlocked by hand without its Tang servers, it
   never saw them and stays up. It needs a Tang server on its own LAN; a Tang server on the
   master far away does not count. A site without its network for that long
-  reboots its leashed machines too, so it is for the ones that hold something
+  reboots these machines too, so it is for the ones that hold something
   worth it.
 - The SSH key for all this, `secrets/unlock_ed25519`, opens no running
-  machine and can only run the remote unlock; on CoreOS `unlock.ssh_from` also
-  says where from.
+  machine and can only unlock a disk at boot (*Boot SSH*: Dropbear in the initramfs, `unlock.ssh`); on CoreOS
+  `unlock.ssh_from` (*Allowed networks*) also says where from.
 - A machine at another site, which reaches no Tang server at boot on its own LAN, asks
   its master instead, and kiwi-server sets that up automatically (since 2.236.0): the
   master gets a Tang port forward, `vpn-server.unlock_relay`, for the Tang server (a port fixed
@@ -322,9 +325,10 @@ on one node runs a *Tang server*, and another machine's `unlock:` block binds it
 - A Tang server taken out of a machine's `unlock.rings` is unbound from its disk with the
   next apply too, once its LUKS password on record is checked to unlock that disk (since
   2.234.0; before, the Clevis binding stayed and the Tang server still unlocked the disk).
-- **Automated unlocking on and off for one machine**: give it a switch Tang server of its own
-  (`unlock.switch: RING`, a Tang server of the tang app on another machine). Its disk is then
-  unlocked by its Tang servers **and** its switch Tang server. The switch in the *NBDE* area
+- **Network unlock on and off for one machine**: give it a dedicated Tang server
+  (*Dedicated Tang server*, `unlock.switch: RING`: a Tang server of the tang app on another machine, for this
+  machine alone). Its disk is then
+  unlocked by its Tang servers **and** its dedicated Tang server. The switch in the *Disk unlock* area
   of the control page and of Kiwi Server, or `kiwi-server
   ring FLEET RING off|on`, stops or starts that Tang server at once, also while the machine is
   off; `tang.stopped` keeps it so across reboots and applies. **An unlock window**
@@ -332,12 +336,12 @@ on one node runs a *Tang server*, and another machine's `unlock:` block binds it
   machine Waiting for unlock at boot unlocks within seconds, and the Tang server stops again
   automatically (drilled on quince, 23 Nov 2026: waited 4 minutes, unlocked 21 s after the unlock
   window opened). A stopped Tang server answers nobody, so this also holds for a machine that
-  is off or stolen; a running one answers every client that reaches it. A machine without a Tang server
-  of its own has the same switch: there it removes the machine's Clevis binding from its disk, or
+  is off or stolen; a running one answers every client that reaches it. A machine without a dedicated
+  Tang server has the same switch: there it removes the machine's Clevis binding from its disk, or
   binds it again (`kiwi-server unlock FLEET MACHINE --automated off|on`), so the machine has to
   run while you switch it.
-- `unlock.opens: by-a-person` removes a machine's Clevis bindings at its next apply instead
-  (no switch Tang server needed); the runbook then leaves it Waiting for unlock.
+- *At boot*: *Manual* (`unlock.opens: by-a-person`) removes a machine's Clevis bindings at its next apply instead
+  (no dedicated Tang server needed); the runbook then leaves it Waiting for unlock.
 - A Tang server cannot unlock the machine it runs on. The controller Tang server, named
   `operator`, is served from the controller running kiwi-server while it is needed, for what
   no other machine can unlock.
@@ -363,7 +367,7 @@ defaults:
 |---|---|---|
 | `logs_days` | The system journal of each machine. With podman the apps' output is in it too, nginx's requests among them; a machine with docker keeps that output in files limited by size, not by days. nginx's log files on a machine with public services. What fail2ban remembers of the addresses it banned, and its own log. | The journal has no limit of its own; nginx keeps today's file and yesterday's; fail2ban remembers a day and keeps its log up to eight weeks. |
 | `dns_days` | Pi-hole's query log, and its list of devices: address, MAC address and host name. Under 6 days, Pi-hole also stops writing its text log, neither the queries nor, when it is the DHCP server, the leases, because its own log rotation keeps that file about six days. | 91 days, Pi-hole's own default. |
-| `audit_days` | The control node's audit log, which the control page shows under *Audit log*. Older lines are dropped when a new one is written, at most once an hour. | Kept indefinitely. |
+| `audit_days` | The control node's audit log, which the control page shows under *Activity*. Older lines are dropped when a new one is written, at most once an hour. | Kept indefinitely. |
 
 fail2ban keeps an address it banned longer than `logs_days` when its ban was long: its database
 keeps an address for these days plus three times the address's last ban. An address that comes
@@ -394,7 +398,9 @@ signs its report with a key of its own,
 (root only, on its encrypted disk). The key does two things: it says how that machine is, and
 it opens the settings and secrets made for that machine. A machine that was broken into can
 lie about itself and about nothing else. When a machine or desktop is removed, its key counts
-no longer, and one that you add later under the same name gets another key. The report is the
+no longer, and one that you add later under the same name gets another key. A desktop's reports are
+signed with a key pair that the desktop makes when it is enrolled: the control node keeps the public
+half only ([its signing key](design/clients.md#its-signing-key)). The report is the
 output of the same script the control node runs over SSH for its status check; it holds no
 password and no private key. It travels over HTTPS with the network's CA certificate, on the
 VPN or the LAN. The machine agent takes no jobs from the answer: it changes nothing on the
@@ -454,19 +460,65 @@ change them on the machine that runs them.
   address, so there the limit is the service's, three times as high.
   `reverse-proxy: { rate_limit: 50 }` changes it, `0` switches it off. Services on
   the VPN are not limited.
-- **An SSH CA** (`kiwi-server sshca fleet.yaml init`, kept as
-  `secrets/ssh_ca`): every apply then gives the machine a host certificate
-  for its names and addresses, so it is known at a new address without
-  trusting the first host key shown there, and its sshd takes user certificates.
+- **An SSH CA** (made with the network, kept as `secrets/ssh_ca`): every apply
+  gives the machine a host certificate for its names and addresses, so it is known
+  at a new address without trusting the first host key shown there, and its sshd
+  takes user certificates.
   - `sshca fleet.yaml sign ~/.ssh/id_ed25519.pub --days 30` signs an SSH key,
     which then logs in on every machine for that long.
   - `sshca fleet.yaml trust` puts the CA in your `~/.ssh/known_hosts`.
-  - On the control page: **Controllers**, **SSH CA**: **Create SSH CA** makes
-    the CA, and **Sign SSH key** signs a pasted public key; the certificate is
-    shown once, to save next to the key. In Kiwi Server: **Controllers**,
-    **SSH CA**.
-  - `admin.ssh_keys` keep working beside it; the remote unlock at boot keeps its
+  - On the control page: **Controllers**, **SSH CA**: **Sign SSH key** signs a
+    pasted public key; the certificate is shown once, to save next to the key.
+    In Kiwi Server: **Controllers**, **SSH CA**.
+  - `admin.ssh_keys` keep working beside it; unlocking a disk at boot over SSH keeps its
     own SSH key.
+
+### SSH logins in the audit log
+
+Every controller holds the network's SSH key, so a machine's own log says only that this
+key logged in. The network therefore records SSH logins centrally:
+
+- Each machine's agent reads its journal once a minute and tells the control node who
+  logged in by SSH since its last report, and which programs they ran with `sudo` at a
+  terminal. A login counts only when a process of `root` wrote it (sshd, logind), and
+  only for the machine's admin user and `root`. A `sudo` run counts by the session of
+  the login it belongs to. Logins with a forced command (backups, standbys) are left
+  out.
+- The control node writes them into its audit log as *Logged in by SSH* and *Ran with
+  sudo*, with the machine, the address the login came from, and who it was. The same
+  login is one entry per hour, by the time of the login: a machine that could not report
+  for a while brings what happened meanwhile. One machine writes at most 60 entries per
+  hour; then one entry says that more came (*SSH logins left out*). The same entry says
+  when a machine's agent lost its place in the journal and logins may be missing.
+- The *Activity* page shows one row per person, address, machine and hour: *Logged in by
+  SSH · 4 times*, and the programs of that hour in one *Ran with sudo* row. A login by an
+  unknown key has its own row per key, with the key's fingerprint behind the ⓘ. These rows
+  take no place from other entries. The page shows the newest 60 entries of each machine
+  and at most 240 in all; one row says where a machine's older ones are left out. The log
+  itself keeps every entry.
+- **Who it was.** Every network has an SSH CA from its first run. kiwi-server logs in with
+  a certificate that is valid for one day and names the controller and the account logged
+  in at that computer. The audit log then shows the controller's person (Controllers,
+  *Person…*), with the controller behind the ⓘ. Without a certificate it names the SSH
+  key from `admin.ssh_keys` by its name (the last words of its line), unless that is the
+  name of a controller, a device or an account: then it is *SSH key*. For the network's
+  own key it names the device with that address on the VPN, else *network SSH key*. Any
+  other login is *SSH key* or *password*.
+- `kiwi-server ssh <fleet> <machine>` opens a shell with that certificate, so your own
+  logins are named too. Plain `ssh` with the network's key is named by the VPN device it
+  comes from, when the machine sees that address.
+- Left out: the control node's own logins (its jobs and checks), and logins of other
+  users than the machine's admin user and `root`, such as the accounts of an SFTP app.
+
+**Limits.** An entry is the machine's word: nobody else saw the login, and a machine that
+somebody is `root` on reports what they make it report, or nothing. The certificate is
+signed with the network's SSH CA, and every controller holds that CA: it tells people
+apart who use kiwi-server as it is, and it is no proof against an admin who wants to
+hide, because they can sign any name, also the control node's. On a machine with its own
+VPN client container, SSH to its VPN address is forwarded inside that container, so sshd
+sees the container's address for every login that comes through the VPN: there the
+address in the entry says nothing, and a login without a certificate is named by its key
+only.
 
 ## TLS
 
@@ -537,7 +589,7 @@ work. kiwi-server writes drafts of them from the fleet file, in German or in Eng
 | Machines and apps | Every machine with its kind, operating system, site and whether its disk is encrypted, and the apps of each. |
 | CyberRisikoCheck | A sheet for the conversation after DIN SPEC 27076 ([For companies](companies.md)): the twelve points the network answers, the fifteen a person has to. |
 
-On the control page they are under *Defaults*, *Documents for audits*:
+On the control page they are under *Network settings*, *Documents for audits*:
 choose the language, then *Download*. In Kiwi Server they are in the same place, with *Save the
 documents…*. Both give one zip file. From a terminal:
 
@@ -580,9 +632,21 @@ says how, and how fast you get an answer.
 ### Which versions get security fixes
 
 Only the newest release. A fix comes as a new release, so update to it. The
-control image `ghcr.io/derlocke-ng/kiwi-server-control:2` holds the newest
-release. It is rebuilt every Saturday, so it also has the newest security fixes
-of its Debian packages.
+control image of the newest release is built anew every Saturday, so it also
+has the newest security fixes of its Fedora packages. It is pushed under the
+release's own name, for example
+`ghcr.io/derlocke-ng/kiwi-server-control:2.415.0`, and under
+`ghcr.io/derlocke-ng/kiwi-server-control:2`; the two names are always the same
+image. A control node's unit names the release, and the control node's machine
+takes the image built anew with its weekly image update.
+
+So the name of a release's image stands for the release's source code, which
+never changes under that name. The image itself changes: while a release is
+the newest one, its image is replaced every Saturday by one with the same code
+on newer Fedora packages, and its digest (the checksum that names one exact
+image) is another one then. The image of an older release is not built again.
+If you need one exact build, name the image by its digest
+(`…/kiwi-server-control@sha256:…`); an update never changes such an image.
 
 ### The SBOM of a release
 
@@ -597,7 +661,11 @@ JSON files that Syft makes:
 | `kiwi-server-control-<version>.cdx.json` | the control image of that version: its Fedora packages and Python packages |
 
 They are made by the workflow `.github/workflows/sbom.yml`, after the release's
-control image is pushed.
+control image is pushed. The file of the control image follows the week's
+build: after every Saturday's build of the newest release's image, the workflow
+makes it anew and replaces the one on the release. So it lists what the image
+under the release's name holds now, not what it held when the release came
+out. The file of the source tree never changes.
 
 ### Scans of the control image
 

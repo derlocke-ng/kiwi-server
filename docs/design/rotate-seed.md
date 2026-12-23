@@ -1,0 +1,104 @@
+# Rotating the service secrets (design, 22 December 2026)
+
+Every secret kiwi-server generates derives from one file, the network's seed. *Rotate keys*,
+**Service secrets** (`kiwi-server rotate NETWORK seed`) replaces it. What a machine's containers
+read at each start follows with that machine's next apply. Everything else that derives from the
+seed is somewhere an apply does not reach: on a desktop, in a disk's LUKS header, with a person
+who uses an onion address. This page lists each of them with what happens to it.
+
+## What derives from the seed
+
+| What | Where it lives | At a new seed |
+|---|---|---|
+| Service secrets with `rotate: restart` | in the machine's files | new with the machine's apply |
+| Service secrets with a command (`rotate: {in, run}`) | in the app's database too | changed there first, then in the files. One that does not work keeps its value until [`--again`](#the-ones-that-kept-their-value) |
+| Service secrets without either | in the app | keep their value; `kiwi-server rotate NETWORK` lists them |
+| A machine's report key | on the machine | new with its apply. Until then its reports are refused and say why. SSH does not depend on it, so the apply always gets there |
+| The key that signs the control node's answers to a desktop | on the desktop | its next profile brings the new one ([below](#a-desktop)); its answers are signed with the one it has until then |
+| A desktop's LUKS password, when the network keeps it | in the disk's LUKS header | its agent gives the disk a new one with the one it has |
+| A desktop's LUKS password its person keeps | with the person | does not derive from the seed: unchanged |
+| The LUKS keys of a machine's data disks | in the disk's LUKS header and the machine's files | keep their value |
+| A game server's password | with the people who play there | keeps its value; another one is set in the server's settings |
+| Onion addresses and their client keys | with everybody who uses the address | keep their value; `kiwi-server onion NETWORK SERVICE.MACHINE --new-address` makes a new address |
+| The virtual IP's password (VRRP) | on both machines of the pair | keeps its value: with two passwords both machines would hold the virtual IP |
+| The salt of the hardware and site checksums in the reports | on every machine and desktop | keeps its value: it is no key, and checksums made with two salts do not match |
+| The audit log's signatures | in the log | new lines are signed with the new key; the keys from before are kept to check the older lines, and none counts after a line signed with a later one |
+| Install media of a machine | on the media | their one-time key is refused: make new media |
+| Install media of a desktop | on the media | the enrolment code works until it ends (14 days at most), but the disk gets the LUKS password from before: make new media |
+| Network backups made before | where they are kept | hold the secrets from before: make a new one |
+
+Not from the seed, so unchanged: a desktop's signing key ([made on the desktop](clients.md#its-signing-key)),
+the machines' LUKS passwords and the unlock kit, the WireGuard configs of phones and other
+devices, API tokens, the SSH keys, the CA.
+
+What keeps its value is written to `secrets/pins.json` in the secret store before the seed
+changes. So is what desktops and machines still have from before. An enrolment code that a desktop
+has used but not finished with starts anew: make another one.
+
+## The order of steps, and a power cut between them
+
+| Step | Cut after it |
+|---|---|
+| 1. The pins: what keeps its value, and what machines and desktops have now | nothing has changed; the next call starts again |
+| 2. The rotation is noted (`secrets/rotation.json`) with the old seed's id | the seed is still that one: the next call goes on with step 1 |
+| 3. The old seed is kept as `seed.old`, the new one takes its place in one step | the next call goes on with step 4. Desktops get what signs their answers already |
+| 4. Every desktop's next LUKS password, all in one step with the new seed's id | the next call goes on with step 5 |
+| 5. The secret store is written to the disk, then the other controllers get it | the machines are applied by the next call |
+| 6. Per machine: passwords changed where they live, the store written, the apply, the store written | the next call goes on with the machines that are left |
+| 7. After the last machine the old seed is deleted | done |
+
+Steps 1 to 4 happen in the open store, in memory. A power cut before step 5 brings back the store
+as it was before the rotation. No desktop has anything of the new seed then: the control node writes
+the store to the disk before it gives out a profile.
+
+"The next call" is *Rotate* again, on the page, in Kiwi Server or on the command line. *Rotate
+keys* names the machines that wait until then.
+
+## The ones that kept their value
+
+A database password is changed in the database, so its app has to run. Where it did not, the
+password keeps its value and the rotation ends without it. `kiwi-server rotate NETWORK seed --again`
+changes only these, without another new seed: per machine, the machine is noted (`seed_again` in
+`secrets/rotation.json`), the passwords are changed where they live, the machine is applied, and the
+note goes. After a power cut between the change and the apply, or an apply that failed, the next
+`--again` applies that machine. Offboarding does not count the service secrets as done before no
+machine is left ([controllers.md](controllers.md)); its **Retry** is this command.
+
+## A desktop
+
+Its agent reports every minute, signed with its own key, which has nothing to do with the seed.
+
+1. The report says, by its sum, which key it checks the answers with: the one from before. The
+   control node keeps that one and signs the answer with it.
+2. The answer names a new profile. The profile brings the new key for the answers and the new LUKS
+   password. The agent adds the password to the disk with the one it has, checks that it opens the
+   disk, and reports again at once.
+3. That report names the new key and the new password. The control node forgets the old key, sets
+   the old password aside, writes the store to the disk and answers.
+4. The agent takes the old password off the disk.
+
+| Power cut on the desktop after step | What happens at its next start |
+|---|---|
+| 1 | it reports as before |
+| 2, the key only | the next report names the new key, the old password; the profile comes again |
+| 2 | both passwords open the disk; the page shows the old one until a report names the new one |
+| 3 | the new password opens the disk, and the page shows it. The old one goes with the next report |
+
+The password the control page shows opens the disk at every moment, also when the control node
+starts again and has no report yet. For a desktop that was off through several rotations it is the
+one the desktop last reported. A report that names a password takes only the ones older than that
+one out of what is kept, and they stay in `secrets/pins.json` under `removed/` with the date.
+
+A desktop that is off keeps what it has until it is on again, however long that takes and however
+many rotations it misses. *Rotate keys* and `kiwi-server rotate NETWORK` name the desktops that
+have not taken the new ones. A desktop that will not come back is removed: nothing it has counts
+from then on.
+
+## Tried
+
+`tests/test_new_seed.py` runs the agent's real script against the control page over HTTP: a
+desktop that is on, one that is off for a week and through two rotations, the rotation killed at
+each step, the control node's power cut at each step, the desktop's power cut at each step, a second
+new password before the desktop had said that it took the first, a report in the middle of the
+rotation, and an enrolment cut at each step. The disk is a stand-in that holds its passwords in a file. Nothing of this has run on a real desktop
+yet.

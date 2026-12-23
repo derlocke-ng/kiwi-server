@@ -4,7 +4,7 @@ module:
   name: paste
   title: Pastebin (PrivateBin)
   summary: "Pass on a text or a file by link, encrypted"
-  version: 1.0.2
+  version: 1.1.0
   description: "A pastebin: a page to put a text (or a file) on and pass its link along. PrivateBin encrypts in the browser, the server keeps what it cannot read. At paste.<hostname> for the VPN; public with a public name on a master, or as an onion service with the onion app"
   category: productivity
   node_types: [master, node]
@@ -52,6 +52,8 @@ nginx:
   server_name: "{{ paste_host }}"
   # its name on the VPN stays, and sends the browser on to the name it was given
   alias: "{{ 'paste.' ~ hostname if paste_domain else '' }}"
+  # and with a public name it answers here on the VPN itself, not through the master
+  vpn_name: paste-public
   # usable as an onion service: its page was tried through Tor
   onion: true
   site: paste
@@ -65,7 +67,7 @@ backup:
 settings:
   - key: paste_domain
     label: Host name
-    help: "Empty: paste.<hostname>, a name on the VPN, for people on the VPN. A public name here (paste.example.org, pointing at the master in DNS) opens it to the Internet, with reverse-proxy.public on this machine; on a node the master passes the name on (TLS passthrough). For strangers without a public name: the onion app, onion.services: paste."
+    help: "Empty: paste.<hostname>, a name on the VPN, for people on the VPN. A public name here (paste.example.org, pointing at the master in DNS) opens it to the Internet, with reverse-proxy.public on this machine; on a node the master passes the name on (TLS passthrough). It then answers at paste-public.<hostname> too, on the VPN: a link made there opens on the VPN only. For strangers without a public name: the onion app, onion.services: paste."
     default: ""
     pattern: '[a-z0-9.-]*'
   - key: title

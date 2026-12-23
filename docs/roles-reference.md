@@ -68,8 +68,10 @@ data is on the rented server.
 
 Calls in the hub's chat need a TURN server where two people's Internet connections allow
 no direct path (two phones on mobile data). Add `turn` to the master's apps:
-it only relays the browsers' encrypted media and keeps nothing, and the hub on
-the node is given its address and login automatically.
+it only relays the browsers' encrypted media and keeps nothing. The hub on the node
+gets its address and shared secret automatically, and makes a login for each call.
+A login is valid for 12 hours (`hub.ice_hours`, 1 to 24); a call through the TURN
+server may drop when it ends.
 
 ## A node's service, open to the Internet
 

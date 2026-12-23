@@ -127,8 +127,8 @@ class TestTheMenus(unittest.TestCase):
         menu = ui.menu_lines(ui.machine_place(net, m["name"])["menu"])
         labels = [e["label"] if e else None for e in menu]
         i = labels.index("Install media")
-        self.assertEqual(labels[i:i + 3], ["Install media", "Inspect", "LUKS password…"])
-        self.assertIsNone(labels[i - 1])                                    # (a section of their own, with LUKS password…)
+        self.assertEqual(labels[i:i + 3], ["Install media", "Inspect", "Show LUKS password…"])
+        self.assertIsNone(labels[i - 1])                                    # (a section of their own, with Show LUKS password…)
         self.assertEqual(labels[-1], "Remove…")
         self.assertLess(i, labels.index("Rebuild…"))
         got = {e["label"]: e for e in menu if e}
@@ -502,7 +502,7 @@ class TestThePage(StoreBase):
     def test_install_media_made_here_and_fetched_from_here(self):
         st, body, _h = self.get("/hosts/n/install-media")
         self.assertEqual(st, 200)
-        self.assertIn("Make install media…", body)
+        self.assertIn("Make install media", body)
         self.assertIn("/dev/sda is wiped when it starts from them", body)
         self.assertIn('name="action" value="build"', body)
         st, body, _h = self.get("/hosts/b/install-media")          # no disk: no installer
@@ -536,7 +536,7 @@ class TestThePage(StoreBase):
         self.assertEqual(headers.get("cache-control") or headers.get("Cache-Control"), "no-store")      # (review, 8)
         self.assertEqual(self.c.audit_tail(1)[0]["what"], "install media fetched")
         st, to, _c = self.form("/hosts/n/media/drop", {"csrf": self.csrf, "back": "media"}, self.cookie)
-        self.assertEqual((st, to), (303, "/hosts/n/install-media"))
+        self.assertEqual((st, to.partition("?answer=")[0]), (303, "/hosts/n/install-media"))
         self.assertFalse(os.path.exists(iso))
         self.assertEqual(self.c.audit_tail(1)[0]["what"], "install media removed")
 
@@ -544,13 +544,13 @@ class TestThePage(StoreBase):
         write(os.path.join(self.c.media_dir(), "n", "n.iso"), "ISO")
         for path in ("/hosts/n/inspect", "/hosts/n/inspect?show=script", "/hosts/n/install-media", "/hosts/n/media"):
             self.assertEqual(self.get(path, cookie="")[:2], (303, "/login"), path)                  # not logged in
-            self.assertEqual(self.get(path, token="stranger")[:2], (303, "/login"), path)          # no controller's key
+            self.assertEqual(self.get(path, token="stranger")[:2], (401, '{"error":"log in"}'), path)          # no controller's key
             self.assertEqual(self.get(path, cookie="kiwi_session=forged")[:2], (303, "/login"), path)
         n = len(self.c.audit_tail(50))
         # forms: the session's token, or a controller's key
         self.assertEqual(self.form("/run", {"action": "build", "host": "n"}, self.cookie)[:2], (303, "/login"))
         self.assertEqual(self.form("/run", {"action": "build", "host": "n", "csrf": "wrong"}, self.cookie)[:2], (303, "/login"))
-        self.assertEqual(self.form("/run", {"action": "build", "host": "n"}, token="stranger")[:2], (303, "/login"))
+        self.assertEqual(self.form("/run", {"action": "build", "host": "n"}, token="stranger")[:2], (401, ""))
         self.assertEqual(self.form("/hosts/n/media/drop", {"back": "media"}, self.cookie)[:2], (303, "/login"))
         self.assertTrue(os.path.exists(os.path.join(self.c.media_dir(), "n", "n.iso")))
         self.assertEqual(len(self.c.audit_tail(50)), n)          # nothing was done, nothing shown

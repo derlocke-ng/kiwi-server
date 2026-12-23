@@ -155,10 +155,10 @@ class TestWindowsAfterRings(unittest.TestCase):
         self.assertEqual(time_field("papaya")["help"], "HH:MM local time")
         # the page's Settings say the machine's warning, as Kiwi Server's banner does; after Save what was saved
         f.hosts["quince"].validate(None)
-        said = ui.settings_saved("quince", None, True, "", f.hosts["quince"].warnings[0])[0]["rows"][0]
-        self.assertEqual((said["title"], said["sub"], said["info"]), ("Restarts while papaya may restart", "Where its Tang server "
-                                                                      "home runs", "Their maintenance windows overlap (updates.time)"))
-        self.assertNotIn("Restarts", str(ui.settings_saved("quince", "1", True, "", f.hosts["quince"].warnings[0])))
+        said = ui.settings_saved("quince", None, True, ui.page_warning({"warnings": f.hosts["quince"].warnings}))[0]["rows"][0]
+        self.assertEqual((said["title"], said["sub"]), ("Check its settings", "Restarts while papaya may restart, where its Tang "
+                                                        "server home runs: their maintenance windows overlap"))
+        self.assertNotIn("Restarts", str(ui.settings_saved("quince", "1", True, f.hosts["quince"].warnings[0])))
 
 
     def test_its_clevis_binding_says_how_many_tang_servers_must_be_up(self):
@@ -358,8 +358,13 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
             self.assertEqual(self.read(root, script), targets.window_restart_sh(h))
             self.assertIn("${at:-05:30}", self.read(root, script))
             self.assertEqual(os.stat(root + script).st_mode & 0o777, 0o755)
+            # the timer is disabled before systemd reads its new time and enabled after: restarted, it counts from its
+            # last run, and a window moved to a time between then and now restarted the machine at once (proven with a
+            # real systemd: tests/drills/image-timer-systemd.sh)
             self.assertEqual([x for x in said.splitlines() if x.startswith("systemctl")],
-                             ["systemctl daemon-reload", "systemctl try-restart %s" % timer], target)
+                             ["systemctl is-enabled -q %s" % timer, "systemctl is-active -q %s" % timer,
+                              "systemctl disable --now %s" % timer, "systemctl daemon-reload",
+                              "systemctl enable --now %s" % timer], target)
             self.assertEqual(self.step(text, root), "", target)                 # as it is already: nothing done
             # a window moved again: written again; one not moved: as its install media wrote it
             _h, plain = self.script(target, moved=False)
@@ -421,7 +426,9 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
             self.put(root, unit, self.OLD_UNIT)
             _h, moved = self.script(target)
             said = [x for x in self.step(moved, root).splitlines() if x.startswith("systemctl")]
-            self.assertEqual(said, ["systemctl daemon-reload", "systemctl try-restart kiwi-reboot-if-required.timer"])
+            t = "kiwi-reboot-if-required.timer"
+            self.assertEqual(said, ["systemctl is-enabled -q " + t, "systemctl is-active -q " + t, "systemctl disable --now " + t,
+                                    "systemctl daemon-reload", "systemctl enable --now " + t])
             self.assertIn("OnCalendar=Sun *-*-* 05:30:00", self.read(root, timer))
 
     def test_the_older_machines_timer_stays_on_or_off_as_it_was(self):
@@ -433,7 +440,7 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
         self.put(root, "/etc/systemd/system/" + timer)
         self.put(root, unit, self.OLD_UNIT)
         os.makedirs(root + targets.ROLE_DIR)
-        self.assertEqual(self.timer_step(held, root, False), [])
+        self.assertEqual(self.timer_step(held, root, False), ["systemctl is-enabled -q %s" % timer])     # asked, left off
         self.assertEqual(self.read(root, targets.WINDOW_SCRIPT)[:9], "#!/bin/sh")
         # updates on and its timer on: asked, left on
         self.put(root, unit, self.OLD_UNIT)
@@ -470,8 +477,9 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
         said, calls = run()
         self.assertEqual(said, ["window-restart.sh", "kiwi-reboot-if-required.service", "kiwi-reboot-if-required.timer",
                                 "20auto-upgrades", "52kiwi-updates"])
-        self.assertEqual(calls, ["systemctl daemon-reload", "systemctl is-enabled -q kiwi-reboot-if-required.timer",
-                                 "systemctl try-restart kiwi-reboot-if-required.timer",
+        t = "kiwi-reboot-if-required.timer"
+        self.assertEqual(calls, ["systemctl is-enabled -q " + t, "systemctl is-active -q " + t, "systemctl disable --now " + t,
+                                 "systemctl daemon-reload", "systemctl enable --now " + t,
                                  "dpkg-query -W -f ${Status} unattended-upgrades"])
         media = debian.iso_files(h, "")
         for path, name in ((targets.WINDOW_SCRIPT, "window-restart.sh"), (unit, "kiwi-reboot-if-required.service"),
@@ -508,7 +516,8 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
         files = [ln for ln in lines if ln.startswith(("declare -A KS_WINDOW_FILES", "KS_WINDOW_"))]
         fn = script[script.index("ks_update_window() {"):]
         fn = fn[:fn.index("\n}\n") + 3]
-        stub = 'systemctl() { echo "systemctl $*"; [[ $1 != is-enabled ]] || %s; }' % ("true" if enabled else "false")
+        # (a timer that is not enabled is not active here either)
+        stub = 'systemctl() { echo "systemctl $*"; [[ $1 != is-enabled && $1 != is-active ]] || %s; }' % ("true" if enabled else "false")
         sh = ("set -euo pipefail\n" + stub + "\nks_say() { echo \"say $*\"; }\n" + "\n".join(files) + "\n" + fn +
               "KS_WINDOW_ROOT=%s\nks_update_window\n" % shlex.quote(root))
         r = subprocess.run(["bash", "-c", sh], capture_output=True, text=True)

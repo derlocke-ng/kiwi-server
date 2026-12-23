@@ -1,6 +1,6 @@
 """Documents for audits (docs/design/compliance.md, proposal 3): drafts of what an audit asks for,
 written from what the fleet knows. `kiwi-server compliance <fleet>`; "Documents for audits" on the
-control page's Defaults and in the app's do the same and give a zip.
+control page's Network settings and in the app's do the same and give a zip.
 
 Seven files: a note on what they are, the technical and organisational measures (GDPR Art. 32),
 the record of processing (Art. 30), the crypto concept, the backup concept, an outline of a
@@ -20,18 +20,18 @@ It reads what is on this computer (the fleet file, its state file, the store) an
 it opens no connection (no machine, no provider, no Riseup: riseup.offline; module sources only as
 they are cached here: load) and makes no seed (Fleet.make_seed).
 """
-import datetime
 import io
 import ipaddress
 import json
 import os
 import re
+import time
 import urllib.parse
 import zipfile
 
 import jinja2
 
-from . import VERSION, atrest, config, cyberrisiko, providers, recovery, riseup, titles as titlesmod, util
+from . import VERSION, atrest, config, cyberrisiko, erase, providers, recovery, riseup, titles as titlesmod, util
 from .util import KiwiError
 
 LANGS = ("de", "en")
@@ -249,12 +249,28 @@ def _resolve(fleet, roles, ms):
         return recovery._resolved(fleet, roles, ms)
 
 
+def _seen(proof):
+    """What the last look proves of the backups (recovery.proof), as the documents say it: its date, the machines whose copy
+    elsewhere it saw, missed or did not hear of, and the last restore test of each app."""
+    p = proof or {}
+    day = lambda at: util.at(at, "%Y-%m-%d") if at else ""     # noqa: E731
+    away = {n: ok for n, ok in (p.get("copies") or {}).items() if ok is not False or n in (p.get("away") or ())}
+    results = []
+    for n, o in sorted((p.get("said") or {}).items()):
+        for t in (((o.get("facts") or {}).get("backup") or {}).get("tests") or []) if o.get("ok") else []:
+            results.append({"machine": n, "part": str(t.get("part") or ""), "date": day(t.get("at")), "dump": bool(t.get("dump")),
+                            "result": "ok" if t.get("ok") else "untested" if t.get("untested") else "failed"})
+    return {"date": day(p.get("looked")), "away": sorted(n for n, ok in away.items() if ok),
+            "away_late": sorted(n for n, ok in away.items() if ok is False),
+            "away_unseen": sorted(n for n, ok in away.items() if ok is None), "results": results}
+
+
 def gather(fleet, roles, ms, now=None, hosts=None):
     """What the documents say, from the fleet alone: names, kinds, numbers and switches. `hosts`:
     the machines with their parts and settings resolved (recovery._resolved), when made already."""
     from . import backup as backupmod, cli, clientagent, control as controlmod, federation, partstandby, sshca, \
         store as storemod
-    now = now if now is not None else datetime.datetime.now()
+    now = now if now is not None else util.local(time.time())
     hosts = hosts if hosts is not None else _resolve(fleet, roles, ms)
     titles = {}
     for h in hosts.values():
@@ -303,6 +319,7 @@ def gather(fleet, roles, ms, now=None, hosts=None):
             s = _set(h, "backup-server")
             name, host = _place_name(s.get("offsite_url"))
             stores.append({"machine": h.name, "site": by_name[h.name]["site"], "kept": _kept(h),
+                           "pruned": backupmod.prune_every(h) != "off",
                            "offsite": {"name": name, "host": host, "time": str(s.get("offsite_time") or "05:30"),
                                        "kind": "sftp" if str(s.get("offsite_url") or "").startswith("sftp:") else "webdav"}
                            if s.get("offsite_url") else None})
@@ -317,8 +334,11 @@ def gather(fleet, roles, ms, now=None, hosts=None):
                         "restore": str(_set(h, "backup").get("restore") or "auto")})
     kept_by = {s["machine"]: s for s in stores}
     for b in backups:
-        months = [kept_by[s]["kept"]["monthly"] for s in b["servers"] if s in kept_by]
-        b["months"] = max(months) if months else None
+        # how long what was deleted stays in them, once pruned: (number, unit), and the servers nothing prunes
+        kept = [erase.longest(kept_by[s]["kept"]) for s in b["servers"] if s in kept_by]
+        b["longest"] = max(kept, key=lambda x: x[0])[1:] if any(k[0] for k in kept) else None
+        b["endless"] = [s for s in b["servers"] if s in kept_by and not kept_by[s]["pruned"]]
+        b["tested"] = str(_set(hosts[b["machine"]], "backup").get("restore_test") or "off") == "weekly"
         b["offsite"] = list(dict.fromkeys(kept_by[s]["offsite"]["name"] or kept_by[s]["offsite"]["host"] or ""
                                           for s in b["servers"] if s in kept_by and kept_by[s]["offsite"]))
         b["together"] = bool(b["backed"] and b["parts"] and b["servers"] and not b["elsewhere"] and not b["offsite"])
@@ -337,7 +357,7 @@ def gather(fleet, roles, ms, now=None, hosts=None):
     store_exists = st.exists()
     computers = [n for n, _k in st.ways() if n != "recovery"] if store_exists else []
     copy = {"hosts": [str(x) for x in b.get("hosts") or []], "keep": int(b.get("keep") or 10),
-            "last": datetime.datetime.fromtimestamp(max(times)).strftime("%Y-%m-%d") if times else "",
+            "last": util.at(max(times), "%Y-%m-%d") if times else "",
             "store": store_exists, "computers": len(computers), "control": "control" in computers,
             # a store made before 2.170.0 signs its copies only once it has its copy key (backup.create_copy)
             "signed": store_exists and os.path.isfile(fleet.resolve_path("secrets/" + storemod.COPY_KEY))}
@@ -351,7 +371,7 @@ def gather(fleet, roles, ms, now=None, hosts=None):
     every = sorted({backupmod.prune_every(h) for h in servers} - {"off"})
     prune = {"timer": backupmod.timer_on(fleet.path),
              "control": bool(os.environ.get("KIWI_CONTROL_HOST")) and bool(every), "every": " / ".join(every),
-             "last": datetime.datetime.fromtimestamp(int(last)).strftime("%Y-%m-%d") if isinstance(last, (int, float)) else ""}
+             "last": util.at(int(last), "%Y-%m-%d") if isinstance(last, (int, float)) else ""}
 
     # access
     masters = [h for h in fleet.masters()]
@@ -480,6 +500,7 @@ def gather(fleet, roles, ms, now=None, hosts=None):
         "date": now.strftime("%Y-%m-%d"), "version": VERSION, "domain": str(fleet.defaults.get("domain") or ""),
         "machines": machines, "by": by_name, "sites": sites, "titles": titles,
         "masters": [h.name for h in masters], "standbys": [(h.standby_of, h.name) for h in fleet.hosts.values() if h.standby_of],
+        "proof": _seen(None),
         "ready": [{"machine": a, "part": p, "on": m} for a, p, m in partstandby.links(fleet)],
         "backups": backups, "stores": stores, "netcopy": copy, "prune": prune, "clients": clients,
         "groups": groups, "admin_from_mesh": vs.get("admin_from_mesh", True) is not False if vs else None,
@@ -489,6 +510,9 @@ def gather(fleet, roles, ms, now=None, hosts=None):
                 "constraints": bool(tls.get("name_constraints")), "auto": tls.get("auto", True) is not False},
         "processors": processors, "partners": partners, "activities": activities, "logs": logs,
         "tax": [a for a in activities if a["part"] in TAX],
+        # what erasing a person leaves to a person (erase.py asks the others)
+        "by_hand": [{"machine": h.name, "part": m} for h in sorted(hosts.values(), key=lambda x: x.name) for m in h.modules
+                    if m in erase.BY_HAND],
         "onion": sorted(h.name for h in hosts.values() if "onion" in h.modules),
         "fail2ban": sorted(h.name for h in hosts.values() if "fail2ban" in h.modules),
         "order": [h.name for h in recovery.rebuild_order(fleet, roles, hosts)],
@@ -620,29 +644,33 @@ def leaks(docs, secrets):
     return [(name, where) for name, text in sorted(docs.items()) for value, where in secrets.items() if value in text]
 
 
-def checked(fleet, roles, ms):
-    """{checks, score}: each measure the rules ask for, checked against the network (conformity.py)."""
+def checked(fleet, roles, ms, status=None):
+    """{checks, score}: each measure the rules ask for, checked against the network (conformity.py). `status`: what the last
+    `status --porcelain` said; without it, nothing the machines would have to prove counts as met."""
     from . import conformity
     hosts = _resolve(fleet, roles, ms)
     with riseup.offline():
         facts = gather(fleet, roles, ms, hosts=hosts)
-    found = _checks(fleet, facts, hosts)
+    found = _checks(fleet, roles, ms, facts, hosts, status)
     return {"checks": found, "score": conformity.score(found)}
 
 
-def _checks(fleet, facts, hosts):
-    from . import auditchain, conformity, store as storemod
+def _checks(fleet, roles, ms, facts, hosts, status=None):
+    from . import auditchain, cli, conformity, store as storemod
     st = storemod.Store.for_fleet(fleet.path)
     log = os.path.join(fleet.dir, "control", "audit.jsonl")     # (the control node's: not on a controller)
-    audit = auditchain.verify(log, auditchain.key_from_seed(fleet.dir)) if os.path.isfile(log) else None
+    audit = auditchain.verify(log, auditchain.keys(fleet.dir)) if os.path.isfile(log) else None
     acc = fleet.resolve_path("secrets/accounts")
     people = os.path.isdir(acc) and any(f.endswith("-control-page.json") for f in os.listdir(acc))
-    return conformity.checks(facts, hosts, fleet, pq=st.exists() and st.pq(), audit=audit, people=people)
+    new = cli.not_installed(fleet, status)
+    return conformity.checks(facts, hosts, fleet, pq=st.exists() and st.pq(), audit=audit, people=people, new=new,
+                             proof=recovery.proof(fleet, roles, ms, hosts, status, new=new))
 
 
-def make(fleet, roles, ms, lang, now=None):
+def make(fleet, roles, ms, lang, now=None, status=None):
     """{file name: Markdown}, checked: never made with a machine whose parts are not known, nor with
-    a document that would show a secret or an address."""
+    a document that would show a secret or an address. `status`: what the last `status --porcelain` said."""
+    from . import cli
     hosts = _resolve(fleet, roles, ms)
     with riseup.offline():
         broken = unresolved(fleet, roles, ms, hosts)
@@ -652,7 +680,8 @@ def make(fleet, roles, ms, lang, now=None):
                         "nothing was written. Correct its settings first%s"
                         % (name, why, "" if len(broken) == 1 else "; also %s" % ", ".join(n for n, _w in broken[1:])))
     facts = gather(fleet, roles, ms, now, hosts)
-    docs = write(facts, lang, _checks(fleet, facts, hosts))
+    facts["proof"] = _seen(recovery.proof(fleet, roles, ms, hosts, status, new=cli.not_installed(fleet, status)))
+    docs = write(facts, lang, _checks(fleet, roles, ms, facts, hosts, status))
     found = leaks(docs, secret_values(fleet, hosts, ms))
     if found:
         raise KiwiError("a document would show a secret (%s in %s): nothing was written. This is a fault of "
@@ -676,19 +705,20 @@ def zipped(docs, folder):
 
 
 def archive_name(lang, now=None):
-    now = now or datetime.datetime.now()
+    now = now or util.local(time.time())
     return "%s-%s-%s.zip" % (FOLDER[lang], now.strftime("%Y-%m-%d"), lang)
 
 
 def cmd(args):
-    """`kiwi-server compliance <fleet> [--lang de|en] [--out DIR | --zip FILE]`."""
+    """`kiwi-server compliance <fleet> [--status FILE] [--lang de|en] [--out DIR | --zip FILE]`."""
     import sys
     fleet, roles, ms = load(args.fleet)
+    status = recovery.read_status(args.status) if getattr(args, "status", None) else None
     if getattr(args, "checks", False):      # the measures checked live (conformity.py), as JSON
-        print(json.dumps(checked(fleet, roles, ms)))
+        print(json.dumps(checked(fleet, roles, ms, status)))
         return 0
     lang = args.lang or "de"
-    docs = make(fleet, roles, ms, lang)
+    docs = make(fleet, roles, ms, lang, status=status)
     if args.zip:
         data = zipped(docs, archive_name(lang)[:-4])
         if args.zip == "-":

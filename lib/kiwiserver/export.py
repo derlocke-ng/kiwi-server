@@ -189,14 +189,10 @@ def cloud_part(m, name, run, reach, ssh, room):
     (a file that is a function: write() calls it with the entry to write into). `room`: bytes free where the file goes."""
     tgt = reach(m["host"], ssh)
     first = run(tgt, export_script("cloud", m, name), timeout=240).decode(errors="replace")
-    if "KIWI-DOWN" in first.splitlines():
-        raise KiwiError("Nextcloud does not run there")
-    info = erasemod._payload(first)
-    if info is None:
-        raise KiwiError("Nextcloud did not answer")
-    if not info:
-        return {"found": False, "files": [], "what": ""}
-    uid = str(info.get("user_id") or name)
+    user, left = erasemod.theirs("cloud", first, name, m)
+    if user is None:
+        return {"found": False, "files": [], "what": "", "left": left}
+    info, uid = user["info"], user["ref"]
     out = run(tgt, cloud_script(m, uid), timeout=600).decode(errors="replace")
     lines = out.splitlines()
     if "KIWI-DOWN" in lines:
@@ -286,20 +282,13 @@ def immich_files_script(m, uid):
 
 def immich_part(m, name, run, reach, ssh, room):
     """What Immich keeps of the person: {found, files, what}; their records and their photos written later, straight into the
-    zip (see cloud_part). The user is the one erase finds: by the whole address the accounts gave them."""
+    zip (see cloud_part). Whose it is goes by the rule in erase.py (`theirs`)."""
     tgt = reach(m["host"], ssh)
     first = run(tgt, erasemod.find_script("immich", m, name), timeout=240).decode(errors="replace")
-    if "KIWI-DOWN" in first.splitlines():
-        raise KiwiError("Immich does not run there")
-    got = erasemod._payload(first)
-    if got is None:
-        raise KiwiError("Immich did not answer")
-    if int(got.get("count") or 0) > 1:
-        raise KiwiError("%d Immich users have the address %s: settle that in Immich first" % (got["count"], erasemod._mail(name, m)))
-    user = got.get("user")
-    if not user:
-        return {"found": False, "files": [], "what": ""}
-    uid = str(user.get("id") or "")
+    user, left = erasemod.theirs("immich", first, name, m)
+    if user is None:
+        return {"found": False, "files": [], "what": "", "left": left}
+    uid = user["ref"]
     files = []
     for fname, sql in IMMICH_SMALL:
         out = run(tgt, _immich_psql(m, uid, sql), timeout=600).decode(errors="replace").strip()
@@ -375,19 +364,13 @@ def paperless_files_script(m, uid):
 
 
 def paperless_part(m, name, run, reach, ssh, room):
-    """What Paperless keeps of the person: {found, files, what} (see cloud_part). The user is the one erase finds."""
+    """What Paperless keeps of the person: {found, files, what} (see cloud_part). Whose it is goes by the rule in erase.py (`theirs`)."""
     tgt = reach(m["host"], ssh)
     first = run(tgt, erasemod.find_script("paperless", m, name), timeout=240).decode(errors="replace")
-    if "KIWI-DOWN" in first.splitlines():
-        raise KiwiError("Paperless does not run there")
-    got = erasemod._payload(first)
-    if got is None:
-        raise KiwiError("Paperless did not answer")
-    if got.get("several"):
-        raise KiwiError("%d Paperless users fit %s: settle that in Paperless first" % (got["several"], name))
-    if not got:
-        return {"found": False, "files": [], "what": ""}
-    uid = int(got["id"])
+    user, left = erasemod.theirs("paperless", first, name, m)
+    if user is None:
+        return {"found": False, "files": [], "what": "", "left": left}
+    uid = int(user["ref"])
     out = run(tgt, _paperless(m, uid, PAPERLESS_USER), timeout=600).decode(errors="replace")
     lines = out.splitlines()
     if "KIWI-DOWN" in lines:
@@ -445,19 +428,13 @@ def forgejo_files_script(m, user, orgs):
 
 
 def forgejo_part(m, name, run, reach, ssh, room):
-    """What Forgejo keeps of the person: {found, files, what} (see cloud_part). The user is the one erase finds."""
+    """What Forgejo keeps of the person: {found, files, what} (see cloud_part). Whose it is goes by the rule in erase.py (`theirs`)."""
     tgt = reach(m["host"], ssh)
     out = run(tgt, erasemod.find_script("git", m, name), timeout=240).decode(errors="replace")
-    lines = out.splitlines()
-    if "KIWI-DOWN" in lines:
-        raise KiwiError("Forgejo does not run there")
-    if "KIWI-END" not in lines:
-        raise KiwiError("Forgejo did not answer")
-    row = next((x.split()[1:] for x in lines if x.startswith("KIWI-USER ")), None)
-    if not row:
-        return {"found": False, "files": [], "what": ""}
-    user, mail = (row + [""])[:2]
-    orgs = sorted({x.split()[1] for x in lines if x.startswith("KIWI-ORG ") and len(x.split()) == 2})
+    found, left = erasemod.theirs("git", out, name, m)
+    if found is None:
+        return {"found": False, "files": [], "what": "", "left": left}
+    user, mail, orgs = found["ref"]["login"], found["email"], found["orgs"]
     said = run(tgt, forgejo_size_script(m, user, orgs), timeout=600).decode(errors="replace").splitlines()
     if "KIWI-DOWN" in said or "KIWI-END" not in said:
         raise KiwiError("Forgejo did not say what it keeps")
@@ -505,8 +482,9 @@ def _xmpp_rows(lines, begin, end):
     return got
 
 
-def xmpp_part(m, name, run, reach, ssh, room):
-    """What the XMPP services keep of the person: {found, files, what}; all of it small, in memory."""
+def xmpp_part(m, name, run, reach, ssh, chosen):
+    """What the XMPP services keep of the person: {found, files, what}; all of it small, in memory. An address has no id of the
+    account and may be somebody else's: taken only when somebody chose it (`chosen`: --only names the app)."""
     tgt = reach(m["host"], ssh)
     lines = run(tgt, erasemod.find_script("xmpp", m, name), timeout=240).decode(errors="replace").splitlines()
     if "KIWI-END" not in lines:
@@ -517,6 +495,8 @@ def xmpp_part(m, name, run, reach, ssh, room):
     found = [x.split()[1:] for x in lines if x.startswith("KIWI-AT ") and len(x.split()) == 3]
     if not found:
         return {"found": False, "files": [], "what": ""}
+    if not chosen:
+        return {"found": False, "files": [], "what": "", "left": "not taken: an XMPP address with this name, which may be somebody else's"}
     files, contacts = [], 0
     for n, (c, vh) in enumerate(found, 1):
         if c not in ("%s-xmpp" % m["prefix"], "%s-xmpp-public" % m["prefix"]) or not XMPP_HOST.match(vh):
@@ -567,8 +547,8 @@ def _values(v):
     return [v] if isinstance(v, str) else [str(x) for x in v or []]
 
 
-def read_part(part, out, name):
-    """What a part's answer to export_script holds: {found, files: [(file, bytes)], what}."""
+def read_part(part, out, name, m):
+    """What a part's answer to export_script holds: {found, files: [(file, bytes)], what}. `m`: the machine with the ids."""
     lines = out.splitlines()
     if "KIWI-DOWN" in lines:
         raise KiwiError("%s does not run there" % label(part))
@@ -582,7 +562,7 @@ def read_part(part, out, name):
             raise KiwiError("the accounts' answer could not be read")
         if not people:
             raise KiwiError("the accounts listed nobody, so whether the account is there is not known")
-        entry = next((a for a in map(_attrs, people) if name in _values(a.get("name"))), None)
+        entry = next((a for a in map(_attrs, people) if erasemod.meant(m) in _values(a.get("uuid"))), None)
         if entry is None:
             return {"found": False, "files": [], "what": ""}
         groups = sorted(set(_values(entry.get("memberof"))))
@@ -598,8 +578,8 @@ def read_part(part, out, name):
             asked = json.loads(line)
         except ValueError:
             raise KiwiError("the sign-up page's answer could not be read")
-        if not asked:
-            return {"found": False, "files": [], "what": ""}
+        if not asked or len(m["ids"]) != 1:     # (a request has no id: of a name that several accounts had, or none, it is nobody's)
+            return {"found": False, "files": [], "what": "", "left": "not taken: %s" % erasemod.WHY["shared"] if asked else ""}
         return {"found": True, "files": [("requests.json", _json(asked))], "what": erasemod._plural(len(asked), "request")}
     raise KiwiError("%s is not exported here" % part)
 
@@ -612,8 +592,10 @@ def _names(entry, name):
     return name in re.split(r"[\s,:@/]+", str(entry.get("name") or ""))
 
 
-def audit_lines(path, name):
-    """The audit log's lines that name the account, without the chain's fields (prev, mac: they are about the log)."""
+def audit_lines(path, name, since=""):
+    """The audit log's lines that name the account, without the chain's fields (prev, mac: they are about the log). A line has
+    no id: only those after `since` (the last day an earlier account had the name), and from the account's making on, when
+    the log has it."""
     try:
         fh = open(path, errors="replace")
     except FileNotFoundError:
@@ -625,7 +607,9 @@ def audit_lines(path, name):
                 e = json.loads(x)
             except ValueError:
                 continue                # a line cut off by a power cut
-            if isinstance(e, dict) and _names(e, name):
+            if isinstance(e, dict) and _names(e, name) and str(e.get("time") or "")[:10] > since:
+                if e.get("what") == "accounts: create" and str(e.get("name") or "").split()[:1] == [name]:
+                    out = []            # what came before was about somebody else, or about none
                 out.append({k: v for k, v in e.items() if k not in ("prev", "mac")})
     return out
 
@@ -640,6 +624,9 @@ def collect(machines, accounts, name, only=None, audit=None, run=None, reach=Non
     if not erasemod.NAME.match(name or ""):
         raise KiwiError("an account's name is 2-32 lowercase letters, digits, - and _")
     run, reach = run or remote.run, reach or remote.reach
+    if accounts is not None:
+        machines = erasemod.with_ids(machines, accounts, name, run, reach, ssh)
+        accounts = next(m for m in machines if m["name"] == accounts["name"])
     todo = [(p, accounts) for p in ASKED] if accounts is not None else []
     todo += [(p, m) for m in machines for p in APPS if p in (m["host"].modules or [])]
     if audit is not None:
@@ -664,7 +651,17 @@ def collect(machines, accounts, name, only=None, audit=None, run=None, reach=Non
                 row["left"] = "it is on the control node %s; this file was made on another computer" % m["name"]
                 say("%s: not here, it is on the control node" % where)
                 continue
-            lines = audit_lines(audit[1], name)
+            who = accounts or {"ids": []}
+            if who.get("ids_error") or who["ids"] and not erasemod.meant(who):
+                row["left"] = "not taken: %s" % (who.get("ids_error") or erasemod.WHY["shared"])
+                say("%s: %s" % (where, row["left"]))
+                continue
+            if accounts and ((getattr(accounts["host"], "module_settings", None) or {}).get("accounts") or {}).get("self_rename"):
+                # (the log knows people by their name: who had this one before and gave it up leaves no note)
+                row["left"] = "not taken: people may change their user name themselves, so its lines may be about somebody else"
+                say("%s: %s" % (where, row["left"]))
+                continue
+            lines = audit_lines(audit[1], name, max([x["until"] for x in who["ids"]] if len(who["ids"]) > 1 else [""]))
             row.update(found=bool(lines), what=erasemod._plural(len(lines), "line"),
                        files=[("audit.jsonl", "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in lines).encode())] if lines else [])
         else:
@@ -678,15 +675,17 @@ def collect(machines, accounts, name, only=None, audit=None, run=None, reach=Non
                 elif part == "git":
                     row.update(forgejo_part(m, name, run, reach, ssh, room))
                 elif part == "xmpp":
-                    row.update(xmpp_part(m, name, run, reach, ssh, room))
+                    row.update(xmpp_part(m, name, run, reach, ssh, only is not None))
                 else:
+                    if m.get("ids_error"):
+                        raise KiwiError(m["ids_error"])
                     out = run(reach(m["host"], ssh), export_script(part, m, name), timeout=240).decode(errors="replace")
-                    row.update(read_part(part, out, name))
+                    row.update(read_part(part, out, name, m))
             except KiwiError as e:
                 row["error"] = str(e)[:300]
                 say("%s: not taken: %s" % (where, row["error"]))
                 continue
-        say("%s: %s" % (where, row["what"] if row["found"] else "nothing of %s" % name))
+        say("%s: %s" % (where, row["what"] if row["found"] else row["left"] or "nothing of %s" % name))
     later = [{"part": p, "label": label(p), "machine": m["name"]} for m in machines for p in LATER
              if p in (m["host"].modules or [])]
     return {"name": name, "parts": parts, "later": later}

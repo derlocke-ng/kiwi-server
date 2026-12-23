@@ -19,7 +19,7 @@
 {% for c in ((fn.deny or []) + (fn.allow or []) + (fed.deny or [])) | unique %}{% if loc.admin or c not in (fn.allow or []) %}
             deny {{ c }};
 {% endif %}{% endfor %}
-{% for c in ((access or {}).names or {}).get(s.server_name, (access or {}).others or []) %}{% for p in c | parallel(mesh_subnets) %}
+{% for c in ((access or {}).names or {}).get(s.same_as or s.server_name, (access or {}).others or []) %}{% for p in c | parallel(mesh_subnets) %}
             deny {{ p }};
 {% endfor %}{% endfor %}
 {% endif %}
@@ -35,6 +35,7 @@
             proxy_set_header X-Forwarded-For 127.0.0.1;
             proxy_set_header X-Forwarded-Proto https;
             proxy_set_header X-Forwarded-Host {{ s.server_name }};
+            proxy_set_header Origin $kiwi_origin;
             proxy_redirect https://{{ s.server_name }}/ /;
             # and what a page links to under that name leads back here: asked for unpacked, so that it can be read
             proxy_set_header Accept-Encoding "";
@@ -71,7 +72,7 @@
             deny {{ c }};
 {% endfor %}
 {% set acc = access or {} %}
-{% for c in (acc.names or {}).get(s.server_name, acc.others or []) %}{% for p in c | parallel(mesh_subnets) %}
+{% for c in (acc.names or {}).get(s.same_as or s.server_name, acc.others or []) %}{% for p in c | parallel(mesh_subnets) %}
             deny {{ p }};
 {% endfor %}{% endfor %}
 {% endif %}
@@ -419,7 +420,7 @@ http {
 {% endfor %}
 {% endif %}
 {% set acc = access or {} %}
-{% for c in (acc.names or {}).get(s.server_name, acc.others or []) %}{% for p in c | parallel(mesh_subnets) %}
+{% for c in (acc.names or {}).get(s.same_as or s.server_name, acc.others or []) %}{% for p in c | parallel(mesh_subnets) %}
         deny {{ p }};      # a VPN group that reaches this machine for other services only
 {% endfor %}{% endfor %}
 {% if s.public and v == 'site' %}
@@ -518,6 +519,11 @@ http {
         ssl_certificate_key /etc/nginx/onion-privkey.pem;
 {% endif %}
         server_name {{ onion[s.server_name] }};
+        # a page's own requests name the hidden address as their origin; the service, which hears its usual name, took them for
+        # another site's (Immich 4 refuses those). Another site's origin passes as it is
+        set $kiwi_origin $http_origin;
+        if ($http_origin = "http://$host") { set $kiwi_origin https://{{ s.server_name }}; }
+        if ($http_origin = "https://$host") { set $kiwi_origin https://{{ s.server_name }}; }
 {% if rate_limit %}
         limit_req zone=kiwi_onion burst={{ rate_limit * 12 }} nodelay;
 {% endif %}

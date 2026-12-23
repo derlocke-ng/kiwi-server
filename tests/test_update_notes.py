@@ -434,7 +434,7 @@ class TestThePage(tk.WebBase):
         self.assertIn(("Restart", "adw-f", "kn-db", "restart"), every)
         self.assertIn(("Restart", "mf", "kn-vault", "restart"), every)
         self.assertIn(("Log", "mf", "kn-vault", "logs"), every)
-        self.assertIn("vault failing after update", body)
+        self.assertIn("vault update failed", body)
         shown = re.findall(r'<span class="(?:title|subtitle)">([^<]*)</span>', body)        # (the IDs: in the ⓘ only)
         self.assertFalse([x for x in shown if re.search(r"[0-9a-f]{12}", x)])
         self.assertIn("Its earlier image: aaaaaaaaaaaa.", body)
@@ -449,8 +449,10 @@ class TestThePage(tk.WebBase):
                 time.sleep(0.05)
             self.assertIn("service %s papaya kn-vault %s" % (self.c.fleet_path, at), self.c.log(jid)[0])
             self.assertIn("kn-vault: %s" % at, [e.get("part") for e in self.c.audit_tail(3)])     # its audit log says which
-        self.assertEqual(self.ask("/run", {"csrf": csrf, "action": "service", "host": "papaya", "module": "kiwi-stack-update",
-                                           "at": "go-back"})[0], 400)
+        status, where = self.ask("/run", {"csrf": csrf, "action": "service", "host": "papaya", "module": "kiwi-stack-update",
+                                          "at": "go-back"})[:2]
+        self.assertEqual(status, 303)
+        self.assertIn('class="banner bad" role="alert">', self.ask(where)[1])       # refused, with the reason
 
 
 if __name__ == "__main__":

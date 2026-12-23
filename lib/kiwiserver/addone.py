@@ -60,7 +60,7 @@ MANAGE_INFO_PHONE = ("May manage the network: the Kiwi app on it joins as contro
                      "On automatically for such a group.")
 MANAGE_INFO_PC = ("May manage the network: the Kiwi Server app on it joins as controller, with a controller invite "
                   "shown next. Only with a group that opens the admin services: the control page is one.")
-TRAFFIC = "Traffic through the VPN"
+TRAFFIC = "VPN traffic"
 TRAFFIC_CHOICES = (("everything", "Full tunnel"), ("network", "Split tunnel"))
 TRAFFIC_INFO = ("Full tunnel: all its traffic, the Internet too, goes through the VPN and exits at a master. Split "
                 "tunnel: only the network's machines, services and names go through the VPN, and its own Internet "
@@ -95,9 +95,9 @@ def traffic_split(traffic):
 
 
 def traffic_default(kind):
-    """What goes through a new device's VPN unless it is chosen: a desktop (with the network's agent, managed or
-    not) only the network, as it always was; a phone and a computer with only its VPN everything."""
-    return "network" if kind in ("desktop", "managed") else "everything"
+    """What goes through a new device's VPN unless it is chosen: a desktop with the network's agent only the network, as it
+    always was; a managed desktop, a phone and a computer with only its VPN everything."""
+    return "network" if kind == "desktop" else "everything"
 
 
 def groups(rows, names, default=""):

@@ -285,7 +285,7 @@ def update(state, machines, services, happened, now, after=600, acks=None):
 
 
 def _day(t):
-    return time.strftime("%Y-%m-%d", time.localtime(t))
+    return util.at(t, "%Y-%m-%d")
 
 
 def record_days(state, rows, ms, now):
@@ -383,7 +383,7 @@ def public(state, now=None, strangers=False):
         "checked": state.get("checked") or 0,
         "services": sorted(rows, key=lambda s: (s["ok"], s["label"], s["site"])),
         "machines": {} if strangers else state.get("machines") or {},
-        "incidents": [dict(i, text=re.sub(r" \([^)]*\)$", "", i["text"]), when=time.strftime("%d %b, %H:%M", time.localtime(i["from"])))
+        "incidents": [dict(i, text=re.sub(r" \([^)]*\)$", "", i["text"]), when=util.at(i["from"], "%d %b, %H:%M"))
                       for i in reversed(state.get("incidents") or [])
                       if (i["to"] or now) > now - 7 * 86400 and (not strangers or any(n in i["text"] for n in names))][:20],
         "window": "" if strangers else state.get("window") or "",

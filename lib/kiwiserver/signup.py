@@ -143,14 +143,14 @@ class Signup:
             self.jabber(where, "check_account", {"user": name, "host": where["host"]}, exists_is_error=True)
             self.jabber(where, "register", {"user": name, "host": where["host"], "password": password})
             return {"address": "%s@%s" % (name, where["host"]), "password": password if given else ""}
-        if self.was_used(name):         # (Nextcloud opens the earlier person's files for it: an admin may, a sign-up may not)
+        if self.was_used(name):         # (Forgejo and Immich keep it for the earlier person: an admin may, a sign-up may not)
             raise KiwiError("that name is taken")
         self.kanidm("POST", "/v1/person", {"attrs": {"name": [name], "displayname": [display or name],
                                                      "mail": ["%s@%s" % (name, self.id_host)]}})
         return {"link": self.link(name, onion=bool(self.id_onion) and page == self.id_onion)}
 
     def was_used(self, name):
-        """Whether a deleted account had this name (accounts.sh notes it, "NAME DAY" a line, in a folder this container only reads)."""
+        """Whether a deleted account had this name (accounts.sh notes it, "NAME DAY ID" a line, in a folder this container only reads)."""
         try:
             with open(os.environ.get("KIWI_USED_NAMES") or os.devnull) as fh:
                 return any(line.split()[:1] == [name] for line in fh)
@@ -469,7 +469,7 @@ DISPLAY_NAME = """{% extends "base.html" %}{% block title %}{{ brand }}: display
 {% if person %}<form method="post" action="/display-name"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label for="d-name">The name others see</label><input id="d-name" name="display" value="{{ display }}" required maxlength="64" autocomplete="name">
 <div class="actions"><button class="primary">Save</button></div></form>
-<p class="muted small">Your user name is <b>{{ person }}</b>. It stays: the apps know you by it.</p>
+<p class="muted small">Your user name is <b>{{ person }}</b>. It stays.</p>
 {% elif over_tor %}<p>Over Tor it cannot be changed here. The people who run this network can do it for you.</p>
 {% else %}<p>Sign in to change the name that others see.</p>
 <div class="actions"><a class="btn primary" href="/display-name/signin">Sign in</a></div>{% endif %}

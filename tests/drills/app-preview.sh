@@ -13,6 +13,7 @@
 #                                         the name of a machine that exists somewhere must reach nothing.
 #                                         Only with a walk: its page cannot be reached from a browser.
 # KIWI_BROADWAY: the display's number (7; Broadway's page is at port 8080 + it).
+# KIWI_SCREEN: the size of that screen for a walk (1280x860).
 # KIWI_DISPLAY=broadway|wayland: which display; a walk takes a Wayland compositor without a screen
 # (mutter --headless) when there is one, a person always gets Broadway.
 set -eu
@@ -57,7 +58,7 @@ if [ "${KIWI_BOXED:-}" != 1 ]; then
     fi
 fi
 r=$(mktemp -d "$XDG_RUNTIME_DIR/kiwi-app-preview.XXXXXX")
-mkdir -p "$r/rt" "$r/home" "$r/fleet" "$r/bin"
+mkdir -p "$r/rt" "$r/home" "$r/home/kiwi" "$r/bin"
 chmod 700 "$r/rt"
 base=${PYTHONUSERBASE:-$HOME/.local}          # a throwaway HOME hides what pip put into the real one
 fresh=
@@ -71,10 +72,10 @@ if [ "${KIWI_PREVIEW:-madeup}" = fresh ]; then
 ANSWERS
     # (what init says is kept out of sight: it shows the new network's recovery key)
     # (the same runtime folder as the app gets below: the open store's RAM folder is looked for there)
-    HOME="$r/home" PYTHONUSERBASE="$base" XDG_RUNTIME_DIR="$r/rt" "$root/bin/kiwi-server" init "$r/fleet/fleet.yaml" --answers "$r/answers.json" \
+    HOME="$r/home" PYTHONUSERBASE="$base" XDG_RUNTIME_DIR="$r/rt" "$root/bin/kiwi-server" init "$r/home/kiwi/fleet.yaml" --answers "$r/answers.json" \
         > "$r/init.log" 2>&1 || { grep -i 'error' "$r/init.log" | head -n 3 >&2; rm -rf "$r"; exit 1; }
 else
-python3 -c "import sys; sys.path.insert(0, '$here'); import madeup; print(madeup.fleet_yaml(), end='')" > "$r/fleet/fleet.yaml"
+python3 -c "import sys; sys.path.insert(0, '$here'); import madeup; print(madeup.fleet_yaml(), end='')" > "$r/home/kiwi/fleet.yaml"
 # no animations: under Broadway a page's cross-fade can stop half-way and stay so (1 Dec 2026)
 # and GNOME's font (a private session has no settings daemon: GTK fell back to its own 10 pt, smaller than on a desktop)
 mkdir -p "$r/home/.config/gtk-4.0" && printf '[Settings]\ngtk-enable-animations=false\ngtk-font-name=%s\n' "${KIWI_PREVIEW_FONT:-Adwaita Sans 11}" > "$r/home/.config/gtk-4.0/settings.ini"
@@ -85,7 +86,7 @@ if [ -n "${KIWI_PREVIEW_ICONS:-}" ] && [ -d "$KIWI_PREVIEW_ICONS" ]; then
     printf 'gtk-icon-theme-name=%s\n' "$(basename "$KIWI_PREVIEW_ICONS")" >> "$r/home/.config/gtk-4.0/settings.ini"
 fi
 # two devices on its VPN, by name only (Devices lists the files; these are empty)
-mkdir -p "$r/fleet/secrets/devices" && : > "$r/fleet/secrets/devices/annas-phone.conf" && : > "$r/fleet/secrets/devices/laptop.conf"
+mkdir -p "$r/home/kiwi/secrets/devices" && : > "$r/home/kiwi/secrets/devices/annas-phone.conf" && : > "$r/home/kiwi/secrets/devices/laptop.conf"
 fi
 if [ -n "$fresh" ]; then    # the fresh network: this checkout's kiwi-server for everything
 cat > "$r/bin/kiwi-server" <<STAND
@@ -127,7 +128,7 @@ walk=${1:-}
 display=${KIWI_DISPLAY:-}
 [ -n "$display" ] || { [ -n "$walk" ] && command -v mutter >/dev/null 2>&1 && display=wayland || display=broadway; }
 if [ "$display" = wayland ]; then
-    XDG_RUNTIME_DIR="$r/rt" mutter --headless --wayland --no-x11 --virtual-monitor 1280x860 \
+    XDG_RUNTIME_DIR="$r/rt" mutter --headless --wayland --no-x11 --virtual-monitor "${KIWI_SCREEN:-1280x860}" \
         --wayland-display "kiwi-preview-$d" >"$r/mutter.log" 2>&1 &
     bw=$!
     n=0; while [ ! -S "$r/rt/kiwi-preview-$d" ] && [ $n -lt 50 ]; do sleep 0.2; n=$((n + 1)); done
@@ -152,8 +153,8 @@ sleep 1
 unset WAYLAND_DISPLAY DISPLAY
 if [ -n "$walk" ]; then     # no person: the walk opens the network itself and ends with 0 when nothing broke
     env HOME="$r/home" PYTHONUSERBASE="$base" XDG_RUNTIME_DIR="$r/rt" $show \
-        PYTHONDONTWRITEBYTECODE=1 KIWI_SERVER_CLI="$r/bin/kiwi-server" python3 "$walk" "$root" "$r/fleet/fleet.yaml"
+        PYTHONDONTWRITEBYTECODE=1 KIWI_SERVER_CLI="$r/bin/kiwi-server" python3 "$walk" "$root" "$r/home/kiwi/fleet.yaml"
     exit $?
 fi
 HOME="$r/home" PYTHONUSERBASE="$base" XDG_RUNTIME_DIR="$r/rt" GDK_BACKEND=broadway BROADWAY_DISPLAY=":$d" \
-    KIWI_SERVER_CLI="$r/bin/kiwi-server" python3 "$root/gui/kiwi-server-gui" "$r/fleet/fleet.yaml"
+    KIWI_SERVER_CLI="$r/bin/kiwi-server" python3 "$root/gui/kiwi-server-gui" "$r/home/kiwi/fleet.yaml"

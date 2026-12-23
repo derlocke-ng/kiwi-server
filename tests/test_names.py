@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 os.environ["KIWI_SERVER_HOME"] = ROOT
-from kiwiserver import backup, cli, control as controlmod, controlsync, form as formmod, remote, store, util  # noqa: E402
+from kiwiserver import backup, cli, control as controlmod, controlsync, form as formmod, remote, store, takeover, util  # noqa: E402
 from kiwiserver.toolchain import Toolchain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
@@ -318,6 +318,39 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(controlsync.Api, "_connection", lambda self: conn):
             self.assertEqual(self.raised(api.call, "GET", "/api/v1/x"), "control-node-silent")
 
+    def test_not_in_charge(self):
+        """The spare control node, or one that was replaced: it answers, and is not the one to log in to."""
+        api = controlsync.Api("https://control.kiwi")
+        said = b'{"error":"not-in-charge","charge":"gate","url":"https://control-spare.kiwi"}'
+        conn = mock.Mock(getresponse=lambda: mock.Mock(status=409, read=lambda *a: said))
+        with mock.patch.object(controlsync.Api, "_connection", lambda self, *a: conn):
+            self.assertEqual(self.raised(api.login, "desk", "KEY", self.tmp), "not-in-charge")
+
+    def taker(self):
+        """The spare control node's side of taking over (takeover.py), with data that no password opens."""
+        t = takeover.Taker(self.path, "sh3")
+        for what in (mock.patch.object(takeover, "ram", lambda: self.tmp),
+                     mock.patch.object(takeover.spare, "received", lambda folder: {"wrong": "", "dir": self.tmp, "control": "gate"}),
+                     mock.patch.object(takeover, "opened", side_effect=KiwiError("no identity matched"))):
+            what.start()
+            self.addCleanup(what.stop)
+        return t
+
+    def test_wrong_password(self):
+        self.assertEqual(self.raised(self.taker().start, "x", "10.8.6.2"), "wrong-password")
+
+    def test_too_many_tries(self):
+        t = self.taker()
+        for _ in range(5):
+            self.raised(t.start, "x", "10.8.6.2")
+        self.assertEqual(self.raised(t.start, "x", "10.8.6.2"), "too-many-tries")
+        self.assertEqual(self.raised(t.start, "x", "10.8.6.3"), "wrong-password")        # (counted per address)
+
+    def test_taking_over(self):
+        t = self.taker()
+        with t.lock:
+            self.assertEqual(self.raised(t.start, "x", "10.8.6.2"), "taking-over")
+
     def test_move_not_known(self):
         """A move to combined keys asked of the control node, and the node does not say how it ended."""
         util.write_text(os.path.join(self.tmp, controlsync.REMOTE), '{"url": "https://control.kiwi", "name": "desk", '
@@ -425,6 +458,11 @@ class TestNames(unittest.TestCase):
         self.assertEqual(self.raised(controlmod.Control.phone_code, node, "https://control.papaya.home", "annas-phone"),
                          "computer-exists")
 
+    def test_no_such_account(self):
+        from kiwiserver import offboard
+        control = mock.Mock(accounts_read=lambda *_a: [{"name": ["anna"], "memberof": []}])
+        self.assertEqual(self.raised(offboard.Offboarding(control)._person, "carla"), "no-such-account")
+
     def test_no_such_device(self):
         node = types.SimpleNamespace(locked=lambda: False, devices=lambda: [])
         self.assertEqual(self.raised(controlmod.Control.set_device_split, node, "annas-phone", True), "no-such-device")
@@ -475,6 +513,18 @@ class TestNames(unittest.TestCase):
             cli.secrets_keep(self.path, st)
         self.assertIn("kept-in-store", util.said(err.getvalue()).names, out.getvalue() + err.getvalue())
         self.assertIn("is in the secret store now", out.getvalue())
+
+    def test_recovery_not_sent(self):
+        """secrets recovery on a controller, and the control node does not take the push: the old key counts there."""
+        asked = []
+        st = types.SimpleNamespace(dir=self.tmp, exists=lambda: True, is_open=lambda: True, sync=lambda: False,
+                                   new_recovery=lambda *a, **kw: asked.append(kw))
+        with mock.patch.object(store.Store, "for_fleet", lambda *a, **kw: st), mock.patch("sys.stdin", io.StringIO("AGE-SECRET-KEY-1X\n")), \
+                mock.patch.object(cli, "share", mock.Mock(side_effect=KiwiError("the control node does not answer"))):
+            rc, out, err = self.run_cli("secrets", "recovery", self.path, "--key-stdin")
+        self.assertEqual((rc, err.names), (1, ("recovery-not-sent",)), out + err)
+        self.assertEqual(asked, [{"secret": "AGE-SECRET-KEY-1X"}])
+        self.assertIn("keep both recovery keys", err)
 
     def test_sign_in_page(self):
         """vps login: the line before the page to open (the app opens it: nobody reads a closed output)."""

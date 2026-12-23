@@ -109,19 +109,29 @@ their own.
 ## When someone leaves
 
 - **Delete…** removes the account. Their files, photos and documents stay in the services.
-- **Erase everywhere…** removes those too. The page first asks every service what it keeps of the person, and shows you the list before
-  anything is deleted. Some entries are not ticked, for example documents that the law may make you keep. Backups keep the data until
-  old backups are pruned.
+- **Erase everywhere…** removes those too, in Nextcloud, Immich, Paperless, Forgejo and XMPP. The page first asks each of them what it keeps of
+  the person, and shows you the list before anything is deleted. Some entries are not ticked, for example documents that the law may make you
+  keep. Services marked *by hand*, Vaultwarden for one, are not asked: delete the person there yourself.
+- **Backups** keep the data until old backups are pruned. The page says how long that can take with your settings.
 
-Nextcloud knows people by their account name. After **Delete…**, whoever gets that name next opens the earlier person's files. So the
-network notes the name of a deleted account:
+The apps know people by the id of their account, which never changes. A new person with the name of a deleted account therefore starts
+empty in Nextcloud and Paperless. Forgejo and Immich keep the user name and the email address for the earlier person, and may refuse
+the new one. So the network notes the name of a deleted account:
 
 - The sign-up page gives it to nobody.
-- When you create or import an account with it, or a directory does over SCIM, Kiwi Server says until when the name was in use. Unless it
-  is the same person who comes back, erase the account and create it again.
-- **Erase everywhere…** takes the note out once Nextcloud keeps nothing of the person.
+- When you create or import an account with it, or a directory does over SCIM, Kiwi Server says until when the name was in use. If Forgejo
+  or Immich refuse the new person, open **Erase everywhere…** and tick only the entries of the earlier account.
+- **Erase everywhere…** takes the note out once Nextcloud, Paperless, Forgejo and Immich keep nothing of the person. It finds what a
+  deleted account left by the id of that account.
+
+An XMPP address is an account of its own: a new person can register an address that a deleted one had.
+
+[What it looks for in each service](control-reference.md#erase-a-person-everywhere).
 
 People cannot change their account name themselves, unless `self_rename` is on in the accounts app's settings.
+
+A person can also ask for a copy of what the network keeps about them. So far there is only a command for it. Some things are not in the copy,
+passwords and chat history for example, and its README says which: [Download a person's data](control-reference.md#download-a-persons-data).
 
 ## People change their display name
 
@@ -131,9 +141,3 @@ The apps show the new name after the next sign-in.
 
 It is a page of its own because Kanidm has one permission for the display name and the account name together. Kanidm accepts a sign-in for
 such a page only over HTTPS, so it does not work at the accounts' onion address.
-
-Erasing everywhere is new: it has been tested against stand-ins of the services, not on a real network.
-[What it looks for in each service](control-reference.md#erase-a-person-everywhere).
-
-A person can also ask for a copy of what the network keeps about them. So far there is only a command for it, and the files in the services
-are not in the copy yet: [Download a person's data](control-reference.md#download-a-persons-data).

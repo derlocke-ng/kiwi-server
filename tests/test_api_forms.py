@@ -1,7 +1,7 @@
 """What only the page's forms did, for Kiwi (the Android app), on the page's own functions: the plan of *Rekey to
 hybrid* in GET /api/store, a machine's History and the Audit log as JSON (GET /api/machines/{name}/history,
 GET /api/timeline), and the Controllers page's forms: the control page's password, the SSH CA (create, sign), and
-*Close the secret store now*. A change needs a controller's token and is audited under that controller; a read
+*Close store*. A change needs a controller's token and is audited under that controller; a read
 takes the page's login too. Passwords go into no log, no audit line and no answer."""
 import contextlib
 import html
@@ -81,7 +81,7 @@ class TestApiForms(WebBase):
     # ---- who may ask -----------------------------------------------------------------------------------------
     def test_a_change_needs_a_controller_and_a_read_takes_the_page_login_too(self):
         self.log_in()
-        writes = (("POST", "/api/control/password"), ("POST", "/api/sshca"), ("POST", "/api/sshca/sign"),
+        writes = (("POST", "/api/control/password"), ("POST", "/api/sshca/sign"),
                   ("POST", "/api/store/lock"), ("POST", "/api/store/close"))
         reads = ("/api/store", "/api/sshca", "/api/timeline", "/api/machines/papaya/history", "/api/hosts/papaya/history")
         for method, path in writes:
@@ -252,39 +252,38 @@ class TestApiForms(WebBase):
 
     # ---- Controllers: the SSH CA ------------------------------------------------------------------------------------
     def fake_sshca(self):
-        """`kiwi-server sshca` as it works, with ssh-keygen: init makes the CA, sign signs the key file given."""
+        """`kiwi-server sshca` as it works, with ssh-keygen: sign signs the key file given, with the SSH CA the network
+        was made with (setup.make)."""
         ca = os.path.join(self.c.fleet_dir, "secrets", "ssh_ca")
 
         def do(*argv, user="admin"):
             if self.c.locked():
                 raise util.KiwiError("the secret store is closed: log in")
-            if argv[0] == "init":
-                subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "kiwi ssh ca", "-f", ca], check=True)
-            elif argv[0] == "sign":
+            if argv[0] == "sign":
                 subprocess.run(["ssh-keygen", "-q", "-s", ca, "-I", "test", "-n", "core", "-V", "-5m:+%sd" % argv[3], argv[1]],
                                check=True, capture_output=True)
             return ""
         self.enterContext(mock.patch.object(self.c, "sshca_do", do))
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
-    def test_the_ssh_ca_is_created_and_signs_as_the_page_does(self):
+    def test_the_ssh_ca_signs_as_the_page_does(self):
         self.fake_sshca()
         key = os.path.join(self.tmp, "id_ed25519")
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "anna@laptop", "-f", key], check=True)
         public = util.read_text(key + ".pub").strip()
-        self.assertEqual(self.call("POST", "/api/sshca")[:2], (409, {"error": "the secret store is closed: log in"}))
+        self.assertEqual(self.call("POST", "/api/sshca/sign", {"public_key": public})[:2], (409, {"error": "the secret store is closed: log in"}))
         self.log_in()
-        self.assertEqual(self.call("GET", "/api/sshca")[1], {"made": False, "fingerprint": ""})
-        st, out, _h = self.call("POST", "/api/sshca/sign", {"public_key": public})
-        self.assertEqual((st, out), (409, {"error": "the network has no SSH CA yet: create it first"}))
-        st, made, _h = self.call("POST", "/api/sshca")
-        self.assertEqual(st, 200, made)
+        # every network has its SSH CA from its first run: nothing creates one here
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "kiwi ssh ca",
+                        "-f", os.path.join(self.c.fleet_dir, "secrets", "ssh_ca")], check=True)
+        self.assertEqual(self.call("POST", "/api/sshca")[0], 405)
+        made = self.call("GET", "/api/sshca")[1]
         self.assertTrue(made["made"])
         self.assertTrue(made["fingerprint"].startswith("SHA256:"))
         self.assertEqual(made, self.call("GET", "/api/sshca", token=None, cookie=True)[1])
-        self.assertIn(made["fingerprint"], self.ask("/controllers")[1])     # the page shows the same CA
-        self.assertEqual(self.last_audit(), ("phone", "SSH CA created"))
-        self.assertEqual(self.call("POST", "/api/sshca")[:2], (409, {"error": "the network has an SSH CA already"}))
+        page = self.ask("/controllers")[1]
+        self.assertIn(made["fingerprint"], page)                            # the page shows the same CA
+        self.assertNotIn("sshca-init", page)
         for body, said in (({"public_key": "not a key"}, "not a public SSH key"),
                            ({"public_key": public + "\n" + public}, "not a public SSH key"),
                            ({"public_key": public, "days": 0}, "1 to 365"),
@@ -310,7 +309,7 @@ class TestApiForms(WebBase):
         self.assertIn("core", shown)                                        # the network's admin user, no other
         self.assertNotIn(util.read_text(key).strip(), json.dumps(out))      # the private key never came here at all
 
-    # ---- Close the secret store now ---------------------------------------------------------------------------------
+    # ---- Close store ---------------------------------------------------------------------------------
     def test_the_store_is_closed_as_the_audit_log_page_closes_it(self):
         self.log_in()
         self.assertEqual(self.call("POST", "/api/store/lock")[:2], (200, {"closed": True}))

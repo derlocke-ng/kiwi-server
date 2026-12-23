@@ -1,0 +1,125 @@
+schema_version: "1.0"
+
+module:
+  name: control-spare
+  title: Spare control node
+  summary: "Waits until a person takes over"
+  version: 1.1.0
+  description: "A second machine that can become the control node (docs/design/control-twice.md in kiwi-server). It receives the network data from the control node, encrypted, and does nothing with it until a person takes over: on its page, control-spare.<domain>, with the control page's password. Its web server has the control page's name too, so that it answers there from the moment it took over."
+  category: system
+  node_types: [node]
+
+dependencies:
+  required: [reverse-proxy]
+  optional: []
+
+network:
+  needs_vpn_dnat: true     # served by the reverse proxy on the mesh address
+  open_ports: []
+
+firewall:
+  scope: self
+  rules: []
+
+templates:
+  compose: docker-compose.yml.j2
+
+storage:
+  bind_mounts:
+    # the control node's folder, by the same name: this machine is the control node after it took over
+    - { host: "${DOCKERDIR}/{{ container_prefix }}-control", type: dir, required: true }
+
+urls:
+  - "Spare control node: https://{{ spare_hostname or 'control-spare.' ~ hostname }} (from the VPN)"
+
+# kiwi-server names it control-spare.<domain>
+named_by: { setting: spare_hostname, word: control-spare }
+
+nginx:
+  upstream:
+    name: control
+    server: "{{ container_prefix }}-control:8740"
+  server_name: "{{ spare_hostname or 'control-spare.' ~ hostname }}"
+  # the control page's own name: the network's DNS leads there after this machine took over
+  also: "{{ control_hostname }} {{ former_hostnames }}"
+  proxy_pass: "http://control"
+  client_max_body_size: "65m"      # a network backup is 64 MB at most
+  proxy_read_timeout: 300s
+  comment: Kiwi spare control node
+  admin: true          # an admin page: only for VPN groups that are given the admin pages
+  extra_directives:
+    - "{% for m in mesh_subnets or [mesh_subnet] %}allow {{ m }}; {% endfor %}"
+    - "{% if allow_from %}allow {{ allow_from }};{% endif %}"
+    - "{% for n in controller_lans %}allow {{ n }}; {% endfor %}"
+    - "allow 127.0.0.1;"
+    - "deny all;"
+  extra_locations:
+    # a machine's agent says how the machine is. Its report is signed with the machine's own key,
+    # so it needs no login and no address rule: the control node's own machine reports from the
+    # stack's network, which the rule above does not know (its agent got 403).
+    - path: "= /api/report"
+      proxy: true
+      # (a report is bigger than nginx's 16k: each one went through a file on the disk, with a
+      # warning in the log, three a minute)
+      config: "allow all; client_body_buffer_size 256k; client_max_body_size 600k;"
+    # a person's computer (kiwi-server's clientagent.py): its reports, its profile, its one-time join,
+    # each signed with its key or holding a one-time code. From any VPN group it is in, also one
+    # without the admin pages (a pentest system), and from home before it has a place on the VPN
+    - path: "= /api/client-report"
+      proxy: true
+      config: "allow all; client_max_body_size 1m;"
+    - path: "^~ /api/client/"
+      proxy: true
+      config: "allow all; client_max_body_size 1m;"
+    # a machine fetches the pieces it should run (kiwi-server's pieces.py). Its request is signed with
+    # its own key and so is the answer, and the secrets bundle is sealed for that machine: no login
+    # and no address rule, as for its report (found in the lab, 7 Dec 2026: the proxy answered 403)
+    - path: "^~ /api/pieces/"
+      proxy: true
+      config: "allow all; client_max_body_size 1m;"
+    # a machine from bare install media asks for its own key with the media's (kiwi-server's machineagent.first_key):
+    # signed with the media's key, taken once; it has no place on the VPN yet, as for its report
+    - path: "= /api/agent/first-key"
+      proxy: true
+      config: "allow all; client_max_body_size 1k;"
+
+settings:
+  - key: image
+    group: Advanced
+    label: Image
+    help: "kiwi-server with its web pages. Filled in by kiwi-server: the release the control node runs."
+    default: ghcr.io/derlocke-ng/kiwi-server-control:2
+  - key: spare_hostname
+    group: Generated
+    label: Host name
+    help: "Empty: control-spare.<domain>."
+    default: ""
+    pattern: '[a-z0-9.-]*'
+  - key: control_hostname
+    group: Generated
+    label: Control page host name
+    help: "Filled in by kiwi-server: the control page's name."
+    default: ""
+    pattern: '[a-z0-9.-]*'
+  - key: former_hostnames
+    group: Generated
+    label: Former host names
+    help: "Filled in by kiwi-server: names of the control page from before, served while a desktop uses them."
+    default: ""
+    pattern: '[a-z0-9. -]*'
+  - key: ram_mb
+    type: int
+    label: RAM for the open secret store (MiB)
+    help: "The most the folder in memory may grow to: the opened secrets, job logs, rendered Compose files, and the install media made on the page (about 1 GB each, until they are fetched). Memory is only used by what is in it."
+    default: 2048
+  - key: controller_lans
+    type: list
+    group: Advanced
+    label: Controllers from the LAN
+    help: "Networks from which a controller (Kiwi with its token) reaches this control node when the VPN is away, e.g. 192.168.2.0/24. From there the control node takes only a controller's token, never the page's login."
+    default: []
+    pattern: '[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}'
+  - key: allow_from
+    label: Allowed network
+    help: "One more address or subnet that may open the page besides the VPN, e.g. the admin's LAN 192.168.0.0/16. Empty: the VPN only."
+    default: ""

@@ -76,7 +76,12 @@ def resolve_settings(role, host, modset=None):
     client's exit becomes the custom OpenVPN config it fetched (riseup.py). Then the days its
     parts keep their logs, from privacy: (privacy.py)."""
     riseup.settle(host)
-    out = _resolver.resolve_settings(role, host, modset)
+    try:
+        out = _resolver.resolve_settings(role, host, modset)
+    except KiwiError as e:
+        if re.search(r"vpn-client\.wireguard_config: file not found", str(e)):      # (its master issues it: the first set-up)
+            raise util.NamedError(util.NOT_INSTALLED, str(e), "%s is not installed yet" % host.name)
+        raise
     privacy.fill(host)
     return out
 
@@ -151,6 +156,19 @@ def mount_lines(mounts, keys=None):
     ends the script with what to do: services writing into an empty folder on the system disk
     would look like lost data later."""
     keys = keys or {}
+    if not mounts:
+        return ["# ---- data disks (fleet.yaml mounts): none, and none left from before -----",
+                "ks_mounts() {",
+                "    local f etc=${KS_ETC:-/etc} left=",
+                "    for f in crypttab fstab; do",
+                "        grep -q '^# kiwi-server mounts: begin' $etc/$f 2>/dev/null || continue",
+                "        cp -p $etc/$f $etc/$f.kiwi-new",
+                "        sed '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/d' $etc/$f > $etc/$f.kiwi-new",
+                "        sync $etc/$f.kiwi-new 2>/dev/null",
+                "        mv -f $etc/$f.kiwi-new $etc/$f; left=1",
+                "    done",
+                "    [[ -z $left ]] || systemctl daemon-reload",
+                "}", ""]
     out = ["# ---- data disks (fleet.yaml mounts) --------------------------------------",
            "ks_mounts() {",
            "    local dev at fmt enc key real fs name kf src etc=${KS_ETC:-/etc}",
@@ -365,13 +383,16 @@ def window_lines():
     restart is written where the unit that runs it is (KS_WINDOW_HOW's BESIDE), before that unit: a machine installed
     before 2.338.0 restarted at once, in one line of its unit, with no script (targets.window_files). A file that
     could not be written stops the step (the next run tries again). Nothing is started: the restart's own unit is
-    never restarted, a timer only when it changed. Its own small step: it runs after every apply, the stack's steps
+    never restarted. A timer whose time changed never runs at once for it: systemd counts a timer from its last run
+    with the calendar it has now, so its own unit is disabled before systemd reads the new one and enabled after, and
+    a persistent timer's drop-in is written while it is stopped, its stamp set to now (both proven with a real
+    systemd: tests/drills/image-timer-systemd.sh). Its own small step: it runs after every apply, the stack's steps
     alone too (the end of the script), and the machine agent runs it with `--window` after a stack of its pieces. Its
     reboot timer is switched off while its updates are, and on again (KS_WINDOW_ON, window_timer). KS_WINDOW_ROOT:
     another root, for the tests."""
     return ["# ---- its maintenance window (fleet.yaml updates; roles.window_lines) ----------------",
             "ks_update_window() {",
-            "    local root=${KS_WINDOW_ROOT:-} path mode unit beside f reload=0 units=() stamped=() u",
+            "    local root=${KS_WINDOW_ROOT:-} path mode unit beside f reload=0 units=() stamped=() anew=() u en ac settled=0",
             "    [[ -n $root || $EUID -eq 0 ]] || return 0",
             '    for path in "${KS_WINDOW_ORDER[@]}"; do',
             '        read -r mode unit beside <<< "${KS_WINDOW_HOW[$path]:-0644 - -}"',
@@ -391,6 +412,17 @@ def window_lines():
             '            systemctl stop "$unit" || true',
             '            stamped+=("$unit")',
             "        fi",
+            "        # a timer's own unit (the window's restart; not persistent): systemd counts such a timer from its last run, or",
+            "        # from when it was started, and keeps that across a stop. Its window moved to a time between then and now, and",
+            "        # the machine restarted at once (tests/drills/image-timer-systemd.sh: try-restart and stop/start both did).",
+            "        # Disabled before systemd reads the new unit, it is dropped at the reload, and counts from now when it is",
+            "        # enabled again below",
+            '        if [[ $path == /etc/systemd/system/*.timer && $unit == *.timer ]]; then',
+            "            en=0; ac=0",
+            '            if systemctl is-enabled -q "$unit" 2>/dev/null; then en=1; fi',
+            '            if systemctl is-active -q "$unit" 2>/dev/null; then ac=1; fi',
+            '            if (( en || ac )); then systemctl disable --now "$unit" || true; anew+=("$unit:$en:$ac"); fi',
+            "        fi",
             "        # on the disk before it takes the old one's place: a power cut must not leave an empty unit",
             '        { chmod "$mode" "$f.kiwi-new" && { sync "$f.kiwi-new" 2>/dev/null || sync; } && mv -f "$f.kiwi-new" "$f"; } \\',
             '            || { rm -f "$f.kiwi-new"; break; }',
@@ -399,7 +431,20 @@ def window_lines():
             '        [[ $unit == - ]] || units+=("$unit")',
             "    done",
             "    (( reload == 0 )) || systemctl daemon-reload || true",
-            '    if [[ -n ${KS_WINDOW_TIMER:-} && -f $root/etc/systemd/system/$KS_WINDOW_TIMER ]]; then',
+            '    for u in "${anew[@]}"; do          # (the timers disabled above)',
+            '        IFS=: read -r u en ac <<< "$u"',
+            '        if [[ $u == "${KS_WINDOW_TIMER:-}" && ${KS_WINDOW_ON:-} == [01] ]]; then',
+            "            settled=1                       # its reboot timer, on or off as its updates are (KS_WINDOW_ON)",
+            '            if [[ $KS_WINDOW_ON == 1 ]]; then systemctl enable --now "$u" || true; fi',
+            "            (( en == KS_WINDOW_ON )) || ks_say \"its updates are $([[ $KS_WINDOW_ON == 1 ]] && echo 'on: its maintenance window reboots it again' || echo 'off: its maintenance window reboots it no more')\"",
+            "            continue",
+            "        fi",
+            "        # any other one: as it was",
+            '        if (( en && ac )); then systemctl enable --now "$u" || true',
+            '        elif (( en )); then systemctl enable "$u" || true',
+            '        else systemctl start "$u" || true; fi',
+            "    done",
+            '    if (( ! settled )) && [[ -n ${KS_WINDOW_TIMER:-} && -f $root/etc/systemd/system/$KS_WINDOW_TIMER ]]; then',
             '        if [[ ${KS_WINDOW_ON:-} == 0 ]] && systemctl is-enabled -q "$KS_WINDOW_TIMER" 2>/dev/null; then',
             '            systemctl disable --now "$KS_WINDOW_TIMER" || true',
             '            ks_say "its updates are off: its maintenance window reboots it no more"',
@@ -412,7 +457,9 @@ def window_lines():
             '        [[ ! -e $root/var/lib/systemd/timers/stamp-$u ]] || touch "$root/var/lib/systemd/timers/stamp-$u" || true',
             '        systemctl start "$u" || true',
             "    done",
-            '    for u in "${units[@]}"; do [[ " ${stamped[*]} " == *" $u "* ]] || systemctl try-restart "$u" || true; done',
+            '    for u in "${units[@]}"; do',
+            '        [[ " ${stamped[*]} " == *" $u "* || " ${anew[*]} " == *" $u:"* ]] || systemctl try-restart "$u" || true',
+            "    done",
             "}", ""]
 
 
@@ -839,10 +886,12 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
         keys = {at: util.b64(host.secrets.derive_secret(host.hostname, "disk", at)) for _d, at, _f, _e in mounts}
         lines += mount_lines(mounts, keys)
         data += ["disk " + row for row in mount_rows(mounts, keys)]
+    else:
+        lines += mount_lines([])        # the last one that left the fleet file leaves the machine's files too
     from . import rings as ringsmod
     tangs = ringsmod.role_lines(host) if bundle is not None else []
     lines += tangs
-    lines += ["ks_role_apply() {", "    ks_watchdog", "    ks_journal_days", "    ks_motd"] + (["    ks_mounts"] if mounts else []) + (
+    lines += ["ks_role_apply() {", "    ks_watchdog", "    ks_journal_days", "    ks_motd", "    ks_mounts"] + (
         ["    ks_tang_stopped"] if tangs else []) + [
         "    ks_role_apply_role", "}", ""]
     lines += [

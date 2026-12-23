@@ -16,7 +16,7 @@ What protects your network, what you have to do yourself, and where the limits a
 - **Encrypted backups.** They are encrypted before they leave a machine, and a machine cannot delete its old ones.
 - **Encrypted keys.** The network's passwords and keys are one encrypted file, the *secret store*. It opens into memory only.
 - **Updates**, every day, with a restart in the hours you allow.
-- **A record.** The *Audit log* says who changed what.
+- **A record.** The audit log, under *Activity*, says who changed what.
 
 Connections between the machines and to your services can also withstand a future quantum computer, where both sides support it. New networks
 encrypt their secret store that way too.
@@ -25,8 +25,9 @@ encrypt their secret store that way too.
 
 A machine that restarts at night needs its disk unlocked, and nobody is there to type. So machines do it for each other: at boot a machine asks
 a small *Tang server* on another machine of yours. If that one answers, the disk unlocks. A stolen machine finds no Tang server and stays locked.
+This is network unlock, known as NBDE (Network-bound disk encryption).
 
-Open **NBDE** on the control page. It shows which machine unlocks which, and has:
+Open **Disk unlock** on the control page. It shows which machine unlocks which, and has:
 
 - **Set up**, if machines of yours could unlock each other and do not yet
 - a switch for each machine, to turn this off when it is stolen or when you want to type the password yourself
@@ -42,6 +43,10 @@ audit log names them. Controllers lists them with their last login; **Add admin�
 stays as the emergency login: with **Network password · Emergency only** it works only while the secret store is closed
 or the accounts are down, and each use is in the audit log.
 
+The audit log also has who logged in to a machine by SSH, and which programs they ran there with `sudo`. It names the
+controller and its person. The [security reference](security-reference.md#ssh-logins-in-the-audit-log) says
+how, and names its limits.
+
 ## Keys that may be known
 
 If a phone, a computer or a machine is lost or stolen, remove it first and then rotate the keys it knew: **Controllers**, the ⋮ at the lost one,
@@ -55,7 +60,7 @@ its ⋮ menu, **New LUKS password…**. It goes on running.
 [For companies](companies.md) says what the GDPR, NIS2, DIN SPEC 27076 and others ask for, what your network already covers, and which papers it
 writes for you.
 
-How long the network keeps logs with people's names in them is a setting under *Defaults*:
+How long the network keeps logs with people's names in them is a setting under *Network settings*:
 [How long logs are kept](security-reference.md#how-long-logs-are-kept).
 
 ## The limits

@@ -244,7 +244,7 @@ class LinkedNetworksPageWordsTest(StoreBase):
         waits = lambda fresh=False: dict(real(fresh=fresh) or {}, changed=[master, node])   # noqa: E731
         with mock.patch.object(self.c, "fleet_info", waits):
             status, where, _c = self.page("/federation", {"csrf": self.csrf(), "share.kiwi2": "cloud.%s" % node, "from.kiwi2": ""})
-            self.assertEqual((status, where), (303, "/federation?saved=1"))
+            self.assertEqual((status, where.split("&answer=")[0]), (303, "/federation?saved=1"))
             body = self.page(where)[1]
             said = body[body.rindex("<section", 0, body.index(">Saved<")):]
             said = said[:said.index("</section>")]
@@ -267,7 +267,7 @@ class LinkedNetworksPageWordsTest(StoreBase):
     def test_what_is_wrong_is_said_without_the_files_path_or_a_command(self):
         self.network()
         body = self.page("/federation/card", {"card": "something else", "csrf": self.csrf()})[1]
-        self.assertIn("not a link file", body)
+        self.assertIn("Not a link file", body)
         self.assertNotIn("kiwi-server link", body)
         self.linked()
         body = self.page("/federation", {"csrf": self.csrf(), "share.kiwi2": "", "from.kiwi2": "10.99.0.0/24"})[1]
@@ -494,7 +494,7 @@ class EveryErrorInWordsTest(unittest.TestCase):
             self.assertEqual(str(app), app.page, where)                   # read in an app: its words
             self.assertEqual(str(terminal), terminal.cli, where)          # in a terminal: as it was
             self.assertNotIn("\n", app.page, where)
-        for shared in (util.STORE_CLOSED, util.NO_STORE, sshca_no_ca(), cli_not_joined()):
+        for shared in (util.STORE_CLOSED, util.NO_STORE, cli_not_joined()):
             self.assertIsNone(COMMAND.search(shared), shared)
 
     def test_each_one_reaches_the_page_in_words(self):
@@ -520,11 +520,6 @@ class EveryErrorInWordsTest(unittest.TestCase):
         # the program's own name is no command
         self.assertEqual(util.without_command("this needs kiwi-server 2.300.0 or newer"), "this needs kiwi-server 2.300.0 or newer")
         self.assertEqual(util.without_command("passwordless sudo on every target"), "passwordless sudo on every target")
-
-
-def sshca_no_ca():
-    from kiwiserver import sshca
-    return sshca.NO_CA
 
 
 def cli_not_joined():
@@ -589,7 +584,7 @@ class EveryCommandThePageRunsTest(unittest.TestCase):
             ("disks", lambda: c.disks("papaya"), "the secret store is closed: kiwi-server secrets open "),
             ("onion", c.onion, "onion.services.papaya.round is a whole number"),
             ("accounts", lambda: c.accounts("list"), "this network has no secret store: kiwi-server secrets init"),
-            ("sshca", lambda: c.sshca_do("sign", "x"), "the network has no SSH CA yet"),
+            ("sshca", lambda: c.sshca_do("sign", "x"), "which SSH key? kiwi-server sshca NETWORK sign ~/.ssh/id_ed25519.pub"),
             ("backups", lambda: c.snapshots("papaya"), "kiwi-stack exited with"),
             ("logins", lambda: c.logins("papaya"), "sudo there wants a password"),
             ("inspect", lambda: c.inspect("papaya"), "no Ignition config: butane is needed"),
@@ -662,7 +657,7 @@ class RemoveAgainTest(StoreBase):
         csrf = re.search(r'name="csrf" value="([^"]+)"', self.page("/devices")[1]).group(1)
         status, body, _c = self.page("/devices/remove", {"csrf": csrf, "name": "lost-phone"})
         self.assertEqual(status, 200, body)
-        self.assertIn('<p class="banner bad">%s</p>' % htmlmod.escape(words), body)
+        self.assertIn('<p class="banner bad" role="alert">%s</p>' % htmlmod.escape(words), body)
         self.assertRegex(body, r'<form class="inline" method="post" action="/devices/remove"><input type="hidden" name="csrf" '
                                r'value="[^"]+"><input type="hidden" name="name" value="lost-phone"><button class="primary">'
                                r'Remove again</button></form>')
@@ -670,7 +665,7 @@ class RemoveAgainTest(StoreBase):
         # another error: said, and no Remove again
         os.environ.update(STANDIN_CLI="the master did not answer", STANDIN_PAGE="", STANDIN_NAME="")
         body = self.page("/devices/remove", {"csrf": csrf, "name": "lost-phone"})[1]
-        self.assertIn("the master did not answer", body)
+        self.assertIn("The master did not answer", body)
         self.assertNotIn("Remove again", body)
         # Kiwi: the same words
         os.environ.update(STANDIN_CLI=cli, STANDIN_PAGE=words, STANDIN_NAME="vpn-place-kept")

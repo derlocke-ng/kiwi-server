@@ -236,6 +236,13 @@ LISTEN_SETTING = {
     "default": "", "pattern": r"([0-9]{1,3}\.){3}[0-9]{1,3}",
 }
 
+def _each_names(entries):
+    """The setting every `each:` names, in a part of module.yaml."""
+    if isinstance(entries, dict):
+        return [str(entries["each"])] if entries.get("each") else [n for v in entries.values() for n in _each_names(v)]
+    return [n for v in entries for n in _each_names(v)] if isinstance(entries, list) else []
+
+
 class Module:
     def __init__(self, path, source=None):
         self.dir = path
@@ -317,6 +324,13 @@ class Module:
         self.bind_mounts = list(st.get("bind_mounts") or [])
         self.volumes = [str(v) for v in (st.get("volumes") or [])]
         self.backup = meta.get("backup") or None     # what restic keeps of this module
+        # an entry with `each:` stands for every value of a setting: a name that is none made nothing, and said nothing
+        kinds = {s.key: s.type for s in self.settings}
+        for where, entries in [("outputs", self.outputs), ("storage.bind_mounts", self.bind_mounts), ("backup", self.backup)]:
+            for name in _each_names(entries):
+                if kinds.get(name) not in ("list", "map", "object"):
+                    raise KiwiError("modules/%s/module.yaml %s: each: %s" % (self.name, where, "%s is no list or map setting" % name
+                                                                             if name in kinds else "there is no setting %s" % name))
         # how the part is named on the network: {setting, word, url}. `setting` holds its name (a host
         # name, or a URL with `url: true`); `word` is its own word, as in <word>.<machine>.<domain>
         nb = meta.get("named_by") or None
@@ -586,12 +600,16 @@ class Bundle:
         self.ready = []            # the parts kept ready for another machine (StackSpec.ready)
         self.leased_parts = {}     # {part: [its services]} of the parts that run only with a permission (StackSpec.leased)
         self.ready_services = []   # their containers: made, not started
+        self.module_files = {}     # module -> the files it renders
+        self.module_units = {}     # module -> its host units
 
-    def add_file(self, rel, content, mode=0o644):
+    def add_file(self, rel, content, mode=0o644, module=""):
         rel = rel.strip("/")
         if rel in self.files:
             raise KiwiError("two modules want to write %s" % rel)
         self.files[rel] = (content, mode)
+        if module:
+            self.module_files.setdefault(module, []).append(rel)
 
     def add_dir(self, path):
         if path and path not in self.dirs:
@@ -841,6 +859,30 @@ class Renderer:
         return sources
 
     @staticmethod
+    def output_files(mod, ctx):
+        """The files a module's templates make: (key, template, its outputs: entry, what it is rendered with). `output` names the
+        file being made: one template may make several (two instances of a server). An entry with `each:` makes one per key of
+        a map setting or value of a list, {{ item }} in the template and in the file's path (or its unit's name)."""
+        for key, fname in mod.templates.items():
+            if key in ("compose", "env_example"):
+                continue
+            out = mod.outputs.get(key) or {}
+            if isinstance(out, str):
+                out = {"path": out}
+            if out.get("when") and not ctx.get(str(out["when"])):
+                continue
+            if not out.get("each"):
+                yield key, fname, out, dict(ctx, output=key)
+                continue
+            where, named = "modules/%s/module.yaml outputs.%s" % (mod.name, key), "name" if out.get("kind") == "host_unit" else "path"
+            if "item" not in str(out.get(named) or ""):
+                raise KiwiError("%s: each: its %s needs {{ item }}, or every file would be the same one" % (where, named))
+            for item in ctx.get(str(out["each"])) or []:
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._@-]*", str(item)):
+                    raise KiwiError("%s: %s: %r cannot be part of a file's name" % (where, out["each"], item))
+                yield key, fname, out, dict(ctx, output=key, item=item)
+
+    @staticmethod
     def bind_ports(name, listen, doc):
         """A module's published ports at one address of the machine (its `listen`): "8080:80" becomes
         "<listen>:8080:80"; one that names its address already stays. A service on the host's own
@@ -864,6 +906,7 @@ class Renderer:
     def render_compose(self, spec, ordered, base, bundle, ready=()):
         services, volumes, networks = {}, {}, {}
         module_services = {}
+        owners = {}         # service -> its module
         for name in ordered:
             mod = self.ms.get(name)
             text = mod.template("compose")
@@ -880,8 +923,8 @@ class Renderer:
                 self.bind_ports(name, listen, doc)
             for svc, body in (doc.get("services") or {}).items():
                 if svc in services:
-                    raise KiwiError("service %s is defined by two modules" % svc)
-                services[svc] = body
+                    raise KiwiError("%s: %s and %s are not for one machine: both run %s" % (spec.hostname, owners[svc], name, svc))
+                services[svc], owners[svc] = body, name
                 if name in ready:               # made, not started: `up` leaves a service of a profile alone
                     body = services[svc] = dict(body or {}, profiles=[READY])
                     bundle.ready_services.append(svc)
@@ -1061,7 +1104,7 @@ class Renderer:
                          "mesh_only": bool(self.expand(str(e.get("mesh_only") or ""), ctx, what).strip()),
                          "server_name": self.expand(e["server_name"], ctx, what),
                          # its name on the VPN, when it has a public one: that name sends the browser on (301)
-                         "alias": self.expand(str(e.get("alias") or ""), ctx, what).strip(),
+                         "alias": self.expand(str(e.get("alias") or ""), ctx, what).strip(), "same_as": "",
                          "proxy_pass": proxy_pass,
                          "websocket": bool(e.get("websocket", False)),
                          "hsts": None if hsts is None else bool(hsts),   # None: the module setting decides
@@ -1084,6 +1127,20 @@ class Renderer:
                 except (KeyError, TypeError, AttributeError) as err:
                     raise KiwiError("%s: malformed server block for %s (%s)" % (what, e.get("server_name"), err))
                 servers.append(s)
+                # the same page at more names (the control page at control.<domain>, whichever machine it runs on): a
+                # block of its own for each, so that the records, the certificate and the access rules know it as a name
+                for more in dict.fromkeys(self.expand(str(e.get("also") or ""), ctx, what).split()):
+                    if more != s["server_name"]:
+                        servers.append(dict(s, server_name=more, alias="",
+                                            cors=self.cors_block(e.get("cors"), ctx, what, len(servers))))
+                # a service with a public name answers at this one on the VPN as well: the public name leads through the master for
+                # everyone, at home too. For apps that take several addresses; one with a single address keeps `alias`.
+                # `same_as`: whoever may open the public name may open this one, and it is no service of its own (kiwi-server)
+                near = str(e.get("vpn_name") or "")
+                if near and not (s["server_name"] + ".").endswith(".%s." % spec.domain):
+                    servers.append(dict(s, server_name="%s.%s" % (near, spec.hostname), site=near, alias="", onion=False, same_as=s["server_name"],
+                                        comment=s["comment"] + ", on the VPN without the way through the master",
+                                        cors=self.cors_block(e.get("cors"), ctx, what, len(servers))))
         return upstreams, servers
 
     def cors_block(self, cors, ctx, what, number):
@@ -1289,8 +1346,9 @@ class Renderer:
                 bundle.compose, "Kiwi Server stack on %s (%s)" % (spec.hostname, ", ".join(ordered)),
                 secrets, spec.docker_dir + "/kiwi/env", auto_update=(spec.auto_update == "registry"),
                 mesh_via=base["mesh_via"] if spec.mesh_subnet else "")
+            whose = {"kiwi/env/%s.env" % svc: m for m, svcs in bundle.module_services.items() for svc in svcs}
             for rel, text in envs.items():
-                bundle.add_file(rel, text, 0o600)
+                bundle.add_file(rel, text, 0o600, whose.get(rel, ""))
 
         for name in ordered:
             mod = self.ms.get(name)
@@ -1305,33 +1363,26 @@ class Renderer:
                 if hit:
                     raise KiwiError("%s: %s: %s" % (spec.hostname, name, self.render_text(c["error"], ctx, name)))
             # config templates (everything but compose)
-            for key, fname in mod.templates.items():
-                if key in ("compose", "env_example"):
-                    continue
-                out = mod.outputs.get(key) or {}
-                if isinstance(out, str):
-                    out = {"path": out}
-                if out.get("when") and not ctx.get(str(out["when"])):
-                    continue
-                # `output` names the file being made: one template may make several (two instances of a server)
-                text = self.render_text(mod.template(key), dict(ctx, output=key), "modules/%s/%s" % (name, fname))
+            for key, fname, out, fctx in self.output_files(mod, ctx):
+                text = self.render_text(mod.template(key), fctx, "modules/%s/%s" % (name, fname))
                 where = "modules/%s/module.yaml outputs.%s" % (name, key)
                 if out.get("kind") == "host_unit":
                     if name in ready:           # its timers and services come with the switch
                         continue
-                    unit = self.expand(out.get("name") or fname.replace(".j2", ""), ctx, where)
+                    unit = self.expand(out.get("name") or fname.replace(".j2", ""), fctx, where)
                     if unit in bundle.units:
                         raise KiwiError("two modules want to install the host unit %s" % unit)
                     bundle.units[unit] = text
+                    bundle.module_units.setdefault(name, []).append(unit)
                     continue
-                rel = self.expand(out.get("path") or "%s/%s" % (name, fname.replace(".j2", "")), ctx, where)
-                bundle.add_file(rel, text, int(out.get("mode", 0o644)))
+                rel = self.expand(out.get("path") or "%s/%s" % (name, fname.replace(".j2", "")), fctx, where)
+                bundle.add_file(rel, text, int(out.get("mode", 0o644)), name)
                 if out.get("live"):     # dnsmasq's hostsdir: read again by the running part (module.yaml `live`)
                     bundle.live.add(rel.strip("/"))
                 if name == "reverse-proxy" and key == "nginx" and ready_proxy:
-                    text = self.render_text(mod.template(key), dict(ctx, output=key, **ready_proxy),
+                    text = self.render_text(mod.template(key), dict(fctx, **ready_proxy),
                                             "modules/%s/%s" % (name, fname))
-                    bundle.add_file(re.sub(r"\.conf$", "", rel) + "-ready.conf", text, int(out.get("mode", 0o644)))
+                    bundle.add_file(re.sub(r"\.conf$", "", rel) + "-ready.conf", text, int(out.get("mode", 0o644)), name)
             # embedded files (file-type settings): where the module says they go
             for s in mod.settings:
                 if s.type != "file":
@@ -1347,7 +1398,7 @@ class Renderer:
                 if out.get("when") and not ctx.get(str(out["when"])):
                     continue
                 bundle.add_file(self.expand(out["path"], ctx, "modules/%s/module.yaml outputs.%s" % (name, s.key)),
-                                data, int(out.get("mode", 0o600)))
+                                data, int(out.get("mode", 0o600)), name)
             # directories, ports, host integration
             for bm in mod.bind_mounts:
                 if bm.get("each"):      # one directory per value of a list or map setting

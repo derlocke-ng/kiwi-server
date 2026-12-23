@@ -11,8 +11,11 @@ those that led to the machine's. The network keeps that line itself (FROM, a lin
 and made anew has no link, so nothing is taken from a machine then: its seed file has to come back from a backup.
 
 Taken in (take) for that machine alone: its seed is known from then on (HAD: KS_SEED_FROM of its applies), and the network has
-its secrets as they are in its databases and on its disks, so the rotation can change them and nothing is locked out."""
+its secrets as they are in its databases and on its disks, so the rotation can change them and nothing is locked out. Only the
+ones that a machine gets in that file count (_told): everything else follows the network's own seed, whatever the machine says."""
 import re
+
+from kiwimodules.schema import coerce
 
 from . import config, remote, util
 
@@ -23,7 +26,10 @@ _ID = re.compile(r"[0-9a-f]{6,64}")
 _WORD = re.compile(r"[!-~]{1,512}")
 _LOOK = ("d=$(sed -n 's/^STACK_DIR=//p' /etc/kiwi-server/stack.env 2>/dev/null); "
          "echo \"$(sed -n 's/^STACK_SEED_ID=//p' /etc/kiwi-server/stack.env 2>/dev/null)\"; "
-         "cat \"$d/%s\" 2>/dev/null || true" % GIVEN_FILE)
+         "head -c 262144 \"$d/%s\" 2>/dev/null || true" % GIVEN_FILE)
+
+
+LOST = "The usual reason: the network's secrets/seed was lost. Restore that file from the network backup"
 
 
 class Older(Exception):
@@ -50,6 +56,31 @@ def _own(host):
     return host.hostname + "/", "onion/%s/" % host.name
 
 
+def _told(ms, host, key, value):
+    """Is this one of the secrets that this machine gets in GIVEN_FILE, with a value it can have? Its data disks' keys, its onion
+    services' keys, and its modules' generated secrets (rotate._kept_of), also where a person's own is kept in its place. Not what
+    a restart alone changes, and nothing else of the machine's: that derives from the network's seed."""
+    machine, onions = _own(host)
+    if not (_WORD.fullmatch(key) and _WORD.fullmatch(str(value))):
+        return False
+    if key.startswith(onions):
+        return re.fullmatch("[0-9a-f]{64}", value) is not None
+    if not key.startswith(machine):
+        return False
+    if key.startswith(machine + "disk//"):
+        return re.fullmatch("[A-Za-z0-9]{32}", value) is not None
+    module, _sl, rest = key[len(machine):].partition("/")
+    for s in ms.get(module).settings if module in ms.modules else []:
+        if s.key == rest and s.generate and getattr(s, "rotate", "") != "restart":
+            try:
+                return coerce(s, value, module) == value
+            except util.KiwiError:
+                return False
+        if getattr(s, "generate_each", "") and not s.generate_hash_of and re.fullmatch(re.escape(s.key) + "/[^/]+", rest):
+            return True
+    return False
+
+
 def given(fleet, ms, host):
     """{key: value}, as in the pins: the secrets of its own that this machine gets and that a new seed does not change by itself,
     also of an app that is switched off or was moved away."""
@@ -58,7 +89,7 @@ def given(fleet, ms, host):
     for mark in (config.MOVED, rotate.GIVEN, ""):
         have.update({k[len(mark):]: v for k, v in pins.items() if k.startswith(tuple(mark + o for o in own))})
     have.update({k: v for k, v in rotate._kept_of(fleet, ms, [host]).items() if k.startswith(own)})
-    return {k: v for k, v in have.items() if _WORD.fullmatch(k) and _WORD.fullmatch(str(v))}
+    return {k: v for k, v in have.items() if _told(ms, host, k, v)}
 
 
 def given_text(fleet, ms, host):
@@ -101,26 +132,30 @@ def older(fleet, tgt, run=None):
     return later(fleet, ids) and fleet.seed_id() in ids
 
 
-def take(fleet, host, tgt, run=None, keep=lambda: None):
+def _known(fleet, host):
+    """The seeds that this machine takes an apply of this network from."""
+    return [fleet.seed_id()] + fleet.seed_from().split() + had(fleet, host.hostname)
+
+
+def take(fleet, ms, host, tgt, run=None, keep=lambda: None):
     """Asked before anything is changed on a machine: "" when it takes an apply of this network. One with a later seed of the
     same network is taken in first. Else why not. Older: the network needs a new seed before."""
     has, ids, values = look(fleet, tgt, run)
-    taken = had(fleet, host.hostname)
-    known, new = [fleet.seed_id()] + fleet.seed_from().split() + taken, later(fleet, ids) and ids[0] not in taken
+    known, new = _known(fleet, host), later(fleet, ids) and ids[0] not in had(fleet, host.hostname)
     if not has or (has in known and not new):
         return ""
     if not new or has not in known + ids[:1]:
         return "its service secrets are of a seed this network does not know (%s): nothing changed on it" % has[:20]
     if fleet.seed_id() in ids:
         raise Older(host.name)
-    own = _own(host)
+    onions = _own(host)[1]
 
     def note(pins):
         for k, v in values.items():
-            if not k.startswith(own):
+            if not _told(ms, host, k, v):
                 continue
             parts = k.split("/", 2) if k.startswith(host.hostname + "/disk/") else k.split("/")
-            now = pins.get(k) or pins.get(config.MOVED + k) or ("" if k.startswith(own[1]) else fleet.derive_secret(*parts))
+            now = pins.get(k) or pins.get(config.MOVED + k) or ("" if k.startswith(onions) else fleet.derive_secret(*parts))
             if now != v:
                 if pins.get(k):
                     config.pin_aside(pins, k, pins[k])
@@ -131,12 +166,12 @@ def take(fleet, host, tgt, run=None, keep=lambda: None):
     return ""
 
 
-def refuse_newer(fleet, host, tgt):
-    """A plain apply to a machine that has newer service secrets than this network: refused before anything is sent, with the
-    way out. The machine's own check (lib.sh, ks_seed_before) would end it too, later."""
+def refuse(fleet, host, tgt):
+    """A plain apply to a machine whose service secrets are not this network's, or newer ones: refused before anything is sent,
+    with the way out. The machine's own check (lib.sh, ks_seed_ours) would end it too, for a role that gets there another way."""
     if not fleet.has_seed():
         return
-    _has, ids, _values = look(fleet, tgt)
+    has, ids, _values = look(fleet, tgt)
     if later(fleet, ids) and ids[0] not in had(fleet, host.hostname):
         raise util.Worded("%s has newer service secrets than this network, which was restored from an older backup. Nothing "
                           "changed on it. Rotate the service secrets, which brings every machine onto one set: kiwi-server "
@@ -144,12 +179,38 @@ def refuse_newer(fleet, host, tgt):
                           "%s has newer service secrets than this network, which was restored from an older backup. Nothing "
                           "changed on it. Rotate the service secrets (Controllers, Rotate keys): that brings every machine "
                           "onto one set" % host.name)
+    if has and has not in _known(fleet, host):
+        raise util.KiwiError("%s: its service secrets are of a seed this network does not know (%s): nothing changed on it. %s"
+                             % (host.name, has[:20], LOST))
+
+
+def refuse_lost(fleet):
+    """Before a new seed is made: no machine that answers has a seed of this network, so the network's own is not theirs (its file
+    was lost and made anew). A new one would keep what the wrong one gives as the databases' passwords and the disks' keys."""
+    strange = ""
+    for h in fleet.hosts.values() if fleet.has_seed() else ():
+        try:
+            has, ids, _values = look(fleet, remote.reach(h))
+        except util.KiwiError:
+            continue                        # (it does not answer: the others say it)
+        if has in _known(fleet, h) or later(fleet, ids):
+            return
+        strange = strange or has
+    if strange:
+        raise util.KiwiError("the machines' service secrets are of a seed this network does not know (%s): nothing changed. %s"
+                             % (strange[:20], LOST))
 
 
 def newer(fleet, host, measured):
     """A machine's facts (facts.parse), measured against this network: with `newer_secrets` when its service secrets are of a
-    later seed (later), which its row then says. Nothing while the secret store is closed."""
+    later seed (later), which its row then says; without the secrets of a restored app that a rotation looked at since and that
+    a person set there (rotate.THEIRS). Nothing while the secret store is closed."""
+    from . import rotate
     try:
+        backup = measured.get("backup") or {}
+        if backup.get("not_set"):
+            pins = fleet.pins()
+            backup["not_set"] = [x for x in backup["not_set"] if rotate.THEIRS + "%s/%s/%s" % (host.hostname, x[0], x[1]) not in pins]
         ids = measured.pop("seeds", None) or []
         if fleet.has_seed() and later(fleet, ids) and ids[0] not in had(fleet, host.hostname):
             measured["newer_secrets"] = True

@@ -110,6 +110,15 @@ def known(fleet, host, ms):
                 put(v, k.partition("/")[2].replace("/", ".", 1))
     except (KiwiError, OSError, AttributeError):
         pass
+    try:                            # what its apps keep in their own data, now and before (kiwi/backup/secrets, in base64)
+        for name, cfg in (getattr(host, "module_settings", None) or {}).items() if fleet.has_seed() else ():
+            for s in ms.get(name).settings if name in ms.modules else ():
+                if getattr(s, "rotate", "") == "exec" and cfg.get(s.key):
+                    for v in [str(cfg[s.key])] + fleet.older_secrets(host.hostname, name, s.key):
+                        put(v, "%s.%s" % (name, s.key))
+                        put(util.b64(v), "%s.%s" % (name, s.key))
+    except (KiwiError, OSError, AttributeError):
+        pass
     try:
         put(machineagent.key(fleet, host), "agent key")
     except (KiwiError, OSError, AttributeError):

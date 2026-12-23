@@ -323,13 +323,36 @@ class WhatARestoreLeft(unittest.TestCase):
 
     def test_a_restored_app_that_keeps_the_secrets_of_its_backup_is_named(self):
         from kiwiserver import facts, ui
-        got = facts.parse("kiwi-facts=1\nnow=100000\nbackup=99000\nbackup_not_set=paperless ../x \n", local_now=100000)
-        self.assertEqual(got["backup"]["not_set"], ["paperless"])
-        (p,) = [p for p in facts.assess(got)[1] if p["key"] == "restore-secrets"]
-        (row,) = ui.problem_rows([("papaya", p)], False)
-        self.assertEqual((p["level"], row["title"], [b["do"] for b in row["buttons"]]),
-                         ("warn", "paperless: older secrets", ["backup-now:papaya"]))
-        self.assertIn("next backup", row["info"])
+        got = facts.parse("kiwi-facts=1\nnow=100000\nbackup=99000\nbackup_not_set=paperless.db_password.waits "
+                          "paperless.admin_password.waits immich.admin_password.unknown ../x a.b.c \n", local_now=100000)
+        self.assertEqual(len(got["backup"]["not_set"]), 3)
+        wait, unknown = [p for p in facts.assess(got)[1] if p["key"].startswith("restore-")]
+        rows = ui.problem_rows([("papaya", wait), ("papaya", unknown)], False)
+        self.assertEqual([(p["level"], r["title"], [b["do"] for b in r["buttons"]]) for p, r in zip((wait, unknown), rows)],
+                         [("warn", "paperless: older secrets", ["backup-now:papaya"]), ("warn", "immich: unknown password", ["backup-now:papaya", "lost"])])
+        self.assertIn("next backup", rows[0]["info"])
+        self.assertIn("in the app", rows[1]["info"])
+        self.assertIn("another admin_password than any the network had", unknown["text"])
+
+    def test_the_facts_script_joins_what_is_left_to_set(self):
+        import subprocess
+        from kiwiserver import facts
+        (line,) = [x for x in facts.PROBE.splitlines() if "backup_not_set" in x]
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "kiwi", "backup"))
+            with open(os.path.join(d, "kiwi", "backup", "not-set"), "w") as f:
+                f.write("paperless db_password waits\nimmich admin_password unknown\n")
+            r = subprocess.run(["bash", "-c", 'kv() { echo "$1=$2"; }; STACK_DIR=$1; %s' % line, "x", d], capture_output=True, text=True)
+        got = facts.parse("kiwi-facts=1\nnow=100000\nbackup=99000\n" + r.stdout, local_now=100000)
+        self.assertEqual(got["backup"]["not_set"], [["paperless", "db_password", "waits"], ["immich", "admin_password", "unknown"]])
+
+    def test_a_password_a_person_set_is_not_named_after_a_rotation_looked_at_it(self):
+        from kiwiserver import rotate, seedline
+        pins = {rotate.THEIRS + "fig.kiwi/immich/admin_password": "1"}
+        fleet, host = mock.Mock(pins=lambda: pins, has_seed=lambda: False), mock.Mock(hostname="fig.kiwi")
+        m = {"backup": {"not_set": [["immich", "admin_password", "unknown"], ["paperless", "admin_password", "unknown"]]}}
+        seedline.newer(fleet, host, m)
+        self.assertEqual(m, {"backup": {"not_set": [["paperless", "admin_password", "unknown"]]}})
 
     def test_a_machine_with_newer_secrets_than_a_restored_network_is_named(self):
         from kiwiserver import facts, ui

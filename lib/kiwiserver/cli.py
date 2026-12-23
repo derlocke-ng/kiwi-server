@@ -5579,14 +5579,14 @@ def own_keys_again(args, fleet, hosts, roles, ms):
             util.warn("%s: %s" % (h.name, e))
 
 
-def newer_secrets(args, fleet, hosts):
+def newer_secrets(args, fleet, hosts, ms):
     """Before the roles are made, after a rotation of the service secrets: a machine that has not taken it yet may have newer ones
     than the network had before (restored from an older backup, seedline.py). They are taken in, or its apply is refused."""
     old = {k.split("/")[2] for k in fleet.pins() if k.startswith(".old-key/machine/")}
     st = store.Store.for_fleet(fleet.path)
     for h in [h for h in hosts if h.hostname in old]:
         try:
-            seedlinemod.take(fleet, h, remote.reach(h, args.ssh), keep=lambda: st.exists() and st.sync())
+            seedlinemod.take(fleet, ms, h, remote.reach(h, args.ssh), keep=lambda: st.exists() and st.sync())
         except (KiwiError, seedlinemod.Older):
             pass                    # not reachable, or older still: its apply says so
 
@@ -5662,7 +5662,7 @@ def cmd_apply(args):
     check(fleet, roles, ms, hosts)
     if not args.no_run:
         own_keys_again(args, fleet, hosts, roles, ms)
-    newer_secrets(args, fleet, hosts)
+    newer_secrets(args, fleet, hosts, ms)
     r = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet))
     refuse_names_left_out(fleet, r, hosts)
     failed = []
@@ -5714,7 +5714,7 @@ def cmd_apply(args):
             if not args.no_run and h.target == "ucore":
                 coreos_t.wait_for_ucore(h.name, tgt)    # a fresh one restarts twice by itself first
             refuse_older_page(h, tgt)       # before anything changes there
-            seedlinemod.refuse_newer(fleet, h, tgt)
+            seedlinemod.refuse(fleet, h, tgt)
             if not args.no_run:
                 st = store.Store.for_fleet(args.fleet)
                 # before the role script: its secrets must not land on a disk the old key opens
@@ -9562,6 +9562,8 @@ def cmd_rotate(args):
             return st.exists() and st.sync()
         asked = args.asked or rotate.seed_asked(fleet)
         if not args.again:
+            if not rotate.load(fleet).get("seed"):
+                seedlinemod.refuse_lost(fleet)
             rotate.seed_begin(fleet, ms, args.why or "", asked)
             keep()              # before the control node, a machine or a desktop hears of it
             if share(args.fleet, "push"):       # the others first, as with the keys
@@ -9576,7 +9578,7 @@ def cmd_rotate(args):
                 share(args.fleet, "push")
             try:
                 try:
-                    why = seedlinemod.take(fleet, h, remote.reach(h), keep=keep)
+                    why = seedlinemod.take(fleet, ms, h, remote.reach(h), keep=keep)
                 except seedlinemod.Older:
                     if not args.again:
                         raise               # (rotate.seed: with another new seed)

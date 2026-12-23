@@ -17,7 +17,7 @@ import shutil
 import stat
 import tempfile
 
-from . import store as storemod, util
+from . import config, store as storemod, util
 from .util import KiwiError
 
 # (one for each other side: a sync with a folder says nothing about what the control node has)
@@ -75,7 +75,7 @@ def _when(v):
 
 def _seeds(d):
     """How many seeds the pins keep, every one the network had: who has more of them rotated last."""
-    return len([k for k in d if k.startswith("removed/") and "/seed/" in k])
+    return len(config.old_seeds(d))
 
 
 def _pin_is_over(k, base, lacks, has):

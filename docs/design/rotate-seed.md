@@ -12,7 +12,7 @@ who uses an onion address. This page lists each of them with what happens to it.
 |---|---|---|
 | Service secrets with `rotate: restart` | in the machine's files | new with the machine's apply |
 | Service secrets with a command (`rotate: {in, run}`) | in the app's database too | changed there first, then in the files. The command ends well only when the new value works in the app. One that does not work runs a second time, then keeps its value until [`--again`](#the-ones-that-kept-their-value). One that has several steps, of which only the first ones worked, keeps the machine waiting: the next call tries it again |
-| The generated password of an app's admin, with such a command | in the app | changed there while the admin still has it. The passwords of the seeds before are tried too: an app restored from an older backup has one of them. When none signs in (another password, name or address, or password logins off) nothing changes, the rotation says so and is done; the next new seed looks again |
+| The generated password of an app's admin, with such a command | in the app | changed there while the admin still has it. The passwords from before are tried too: an app restored from an older backup has one of them. When none signs in (another password, name or address, or password logins off) nothing changes, the rotation says so and is done; the next new seed looks again |
 | Service secrets without either | in the app | keep their value; `kiwi-server rotate NETWORK` lists them |
 | Keys that encrypt an app's data or the backups | in the app's settings | keep their value: a new one could not read what is there |
 | A machine's report key | on the machine | new with its apply. Until then its reports are refused and say why. SSH does not depend on it, so the apply always gets there |
@@ -72,14 +72,20 @@ ids (`.seed-from/` in `secrets/pins.json`: which seed each new one replaced).
   rotated. The machine's row says the same: *Newer service secrets*, with **Rotate keys**.
 - **Rotate service secrets** looks at each machine first. Its seed is a later one of this network when
   the network's own line and the machine's have a seed in common. Then the network takes over that
-  machine's secrets as its databases and disks have them, only those of that machine, and notes the
+  machine's secrets as its databases and disks have them, and notes the
   seed as known for it (`.seed-had/`). From there the rotation goes on as always: every machine ends
   with secrets of the new seed. A machine that is off or skipped is taken in by its next apply.
+  Taken over is only what a machine gets in that file: the keys of its data disks and onion services, and
+  the generated secrets of its apps that a new seed does not change by itself. All else follows the
+  network's seed, or its fleet file.
 - **The network's own seed is one that the machine had and left since** (a rotation that was under way
   came with the network backup): that rotation ends, and another new seed is made for every machine.
+  Once for each machine until a rotation has ended (`older` in `secrets/rotation.json`).
   `--again` changes nothing then and says to rotate.
-- **No seed in common**: refused as before. The usual reason is that `secrets/seed` was lost and made
-  anew; restore the file from a network backup.
+- **No seed in common**: an apply is refused before anything is sent, and a rotation before a new seed is
+  made, when no machine that answers knows the network's own. The usual reason is that `secrets/seed` was
+  lost and made anew. Restore that file from a network backup: nothing else of the network changed.
+  The role script asks once more before its first step.
 
 What a person has to do after it:
 
@@ -87,10 +93,21 @@ What a person has to do after it:
 |---|---|---|
 | A desktop enrolled before that network backup, with keys from a later rotation | its row and page, in Kiwi Server and `kiwi-server desktop list`: *Enrol it again* | make an enrolment code. Until then the LUKS password shown may not open its disk; the disk keeps the one it has |
 | An app added since that network backup | *Not reached*, as switched off | add it again: its database, admin and data disk open with what they had |
+| An app from a module source added since that network backup | - | add the source before the rotation: secrets are taken only for apps the network knows |
 | An app that did not take the secrets after a restore of its data | its machine's row: *older secrets* | nothing, or **Back up now**: each backup and each start of the stack tries again |
+| A restored app whose admin password the network never had | its machine's row: *unknown password* | set the one shown in Kiwi Server in the app, then **Back up now**. Or keep it: the next rotation notes it as a person's own |
+| An app admin's password that was changed right before the control node was lost, in the middle of a rotation: only the lost control node knew it | the rotation's last lines | reset the admin's password in the app, to the one shown in Kiwi Server. Databases and disks are not affected |
 | An onion service added since that network backup | - | add it again under the same name: it keeps its address |
-| An app admin's password that a person set in the app | the rotation's last lines | it stays: look in the app |
+| An app admin's password, or a Talk server's secret, that a person set in the app | the rotation's last lines | it stays: look in the app |
 | Install media and network backups made before | *Outdated* at the media | make new ones |
+
+## An app that is restored from an older backup
+
+Each apply gives a machine, for its own apps, the values in force of the secrets that live in an app's
+data, and what they were before: from the older seeds, and from values that were set aside. An app that
+was moved here is also looked up under the names of the machines it was on. No machine gets a value
+of another one that runs such an app of its own. After a restore the backup module sets the ones in force
+([backups](../backups-reference.md#restoring)); a rotation does the same with the same values.
 
 ## The order of steps, and a power cut between them
 
@@ -167,9 +184,10 @@ from then on.
 ## Tried
 
 `tests/test_restored_seed.py` runs the real `rotate` and `apply` against stand-in machines that ask
-the real `lib.sh` whether they take the seed: a network backup from between two rotations and from
+the real `lib.sh` whether they take the seed, after the role's own steps in their order: a network backup from between two rotations and from
 the middle of one, a spare that takes over, a machine that was off, an app and a data disk added
-since, a power cut at every third step, a seed that was lost and made anew.
+since, a power cut at every third step, a seed that was lost and made anew, a machine that says more
+than it was given.
 
 `tests/test_new_seed.py` runs the agent's real script against the control page over HTTP: a
 desktop that is on, one that is off for a week and through two rotations, the rotation killed at

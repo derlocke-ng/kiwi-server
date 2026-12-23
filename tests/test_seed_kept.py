@@ -14,7 +14,8 @@ import yaml
 
 import test_kiwiserver as tk
 import test_new_seed as tn
-from kiwiserver import cli, clientagent, config, fleettext, onion, partmove, roles as rolesmod, rotate, util
+from kiwiserver import cli, clientagent, config, fleettext, masking, onion, partmove, roles as rolesmod, rotate, util
+from kiwimodules.machine import derive_secret
 from kiwiserver.util import KiwiError
 
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "roles", "common", "lib.sh")
@@ -280,14 +281,14 @@ class TestSeedKept(Seeds):
         before = self.admin()
         self.has = "a-person-s-own"
         said = self.turn(before=before)[1]
-        self.assertTrue(any("none of the network's passwords signs in as admin, look in the app: fig immich" in x for x in said), said)
+        self.assertTrue(any("another one than any the network had, look in the app: fig immich.admin_password" in x for x in said), said)
         self.assertEqual((self.has, rotate.stuck(self.now(), self.ms)), ("a-person-s-own", []))
         self.assertEqual(self.again(before)[0], [])
         # the generated one again, by the person: the next new seed looks once more
         self.has = self.now().derive_secret("fig.kiwi", "immich", "admin_password")
         said = self.turn(before=before)[1]
         self.assertEqual(self.has, self.now().derive_secret("fig.kiwi", "immich", "admin_password"))
-        self.assertFalse(any("signs in as admin" in x for x in said), said)
+        self.assertFalse(any("another one than any" in x for x in said), said)
         self.assertFalse([k for k in self.now().pins() if k.startswith((".tried/", ".theirs/"))])
 
     def test_a_password_that_was_set_and_whose_answer_never_came(self):
@@ -313,7 +314,52 @@ class TestSeedKept(Seeds):
         said = self.turn(before=before)[1]
         self.assertEqual((self.has, rotate.stuck(self.now(), self.ms)),
                          (self.now().derive_secret("fig.kiwi", "immich", "admin_password"), []))
-        self.assertFalse(any("signs in as admin" in x for x in said), said)
+        self.assertFalse(any("another one than any" in x for x in said), said)
+
+    def test_what_a_secret_was_before(self):
+        """Each machine gets it for its apps: a restored one is changed from the value its backup had (kiwi-modules' backup.sh)."""
+        self.one(["immich"])
+        self.fetches()
+        older = lambda n="fig": self.now().older_secrets(n + ".kiwi", "immich", "db_password")     # noqa: E731
+        had = [self.password()]
+        self.assertEqual(older(), [])
+        for _ in range(2):
+            self.turn(before=self.changed)
+            self.assertEqual((sorted(older()), self.password() in older()), (sorted(had), False))
+            had.append(self.password())
+        self.turn()                                     # one whose database did not answer: the old one stays in force
+        self.assertEqual(self.password(), had[-1])
+        self.assertEqual(set(older()) - {self.now().pins()[k] for k in self.now().pins() if k.startswith(".tried/")}, set(had[:-1]))
+        self.now().change_pins(lambda p: p.update({"fig.kiwi/immich/db_password": "typed-by-a-person"}))
+        self.changed()                                  # (no seed gives that one: it is set aside)
+        self.assertEqual(set(older()), {*had, "typed-by-a-person"})
+        g = self.now()
+        hidden = masking.known(g, g.hosts["fig"], self.ms)
+        self.assertLessEqual({util.b64(x) for x in [self.password(), *older()]}, set(hidden))
+
+    def test_what_a_secret_of_a_moved_app_was_before(self):
+        """Its older backups have what it had on the machine it left. Not what that machine's own one has now."""
+        self.moved()
+        first = self.there("plum")
+        self.turn(before=self.changed)
+        older = lambda n="plum": self.now().older_secrets(n + ".kiwi", "immich", "db_password")     # noqa: E731
+        self.assertIn(first, older())
+        second = self.there("plum")
+        self.turn(before=self.changed)
+        self.assertLessEqual({first, second}, set(older()))
+        self.on("fig", "plum")                          # another Immich on fig, on the data it left there, then with one of its own
+        self.assertEqual(self.there("fig"), first)
+        self.assertNotIn(first, older())
+        self.now().change_pins(lambda p: [p.pop(k) for k in list(p) if k.startswith((".moved/", "fig.kiwi/"))])
+        self.assertNotIn(self.there("fig"), older())
+        self.assertNotIn(self.there("plum"), older("fig") + older())
+        pins = self.now().pins()
+        self.now().change_pins(lambda p: p.update({"removed/2026-01-01/fig.kiwi/immich/db_password": "of-fig-once"}))
+        # (first: plum has that one from the move)
+        figs = {"of-fig-once"} | {derive_secret(bytes.fromhex(pins[k]), "fig.kiwi", "immich", "db_password") for k in config.old_seeds(pins)}
+        self.assertEqual((figs & set(older()) - {first}, figs <= {*older("fig"), self.there("fig")}), (set(), True))
+        self.on("plum")                                 # (off on fig: its data may have come here)
+        self.assertIn("of-fig-once", older())
 
     # ---- an app that was moved (partmove)
     def two(self):

@@ -178,7 +178,8 @@ Backups and Audit log (what was done to it and how it ended). Overview's *Action
 updates* while fwupd, the firmware updater, offers one on the machine
 ([Firmware updates](machines-reference.md#firmware-updates)). The ⋮ at the top right holds
 the rarer actions, each asking first as before: *Reboot…*, *Power off…*, *Measure the MTU*
-(a node), *Apply again…*, *Rebuild…* and *Remove…*. Above *Rebuild…*, as in Kiwi Server's menu,
+(a node), *Apply again…*, *Use as master…* (a standby master:
+[a second master in use](network-reference.md#a-standby-master-as-a-second-master-in-use)), *Rebuild…* and *Remove…*. Above *Rebuild…*, as in Kiwi Server's menu,
 *Install media* and *Inspect* open a place of their own each:
 
 | Entry | What it has |

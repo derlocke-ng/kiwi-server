@@ -203,6 +203,7 @@ ROUTES.update(_routes(
     "POST:/api/routers POST:/api/masters POST:/api/hosters/{provider}/login GET:/api/hosters/{provider}/login/{handle}",
     "GET:/hosts/{name}/disks POST:/hosts/{name}/disks GET:/hosts/{name}/move POST:/hosts/{name}/move",
     "POST:/hosts/{name}/switch POST:/hosts/{name}/keep-ready POST:/api/hosts/{name}/keep-ready",
+    "GET:/hosts/{name}/master POST:/hosts/{name}/master POST:/hosts/{name}/master/places",
     "POST:/api/machines/{name}/keep-ready POST:/hosts/{name}/netboot POST:/hosts/{name}/netboot/cancel",
     "POST:/api/hosts/{name}/netboot DELETE:/api/hosts/{name}/netboot POST:/api/machines/{name}/netboot",
     "DELETE:/api/machines/{name}/netboot POST:/hosts/{name}/media/{what} POST:/api/machines/{name}/media",

@@ -212,7 +212,7 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "site": listed.get("site") or "home", "vpn_ip": listed.get("vpn_ip") or "", "applied": applied,
             # another site than its settings say, where it reports from, and since when ({site, since}: `list`'s reported)
             "reported": listed.get("reported") if isinstance(listed.get("reported"), dict) else None,
-            "address": listed.get("address") or "",
+            "address": listed.get("address") or "", "places": [p for p in listed.get("places") or [] if isinstance(p, dict)],
             "state": state, "ok": ok, "stage": said.get("stage") or "",
             # (as the Machines table takes it: machtable works out "new" and "unlock" itself)
             "table_state": "unknown" if locked else "bad" if phase == "invalid" and not new else said.get("state") or "unknown", "answered": bool(said), "new": new, "problems": problems,
@@ -673,7 +673,7 @@ def as_line(bits, most=TEXT_LIMITS["line"]):
 def machine_menu(m):
     """The entries of areas.MACHINE_MENU this machine has: an app's side and the page's offer the same ones."""
     return [e for e in areas.MACHINE_MENU
-            if (e[0] != "mtu" or m["role"] == "node") and (e[0] not in ("vps-restart", "vps-server") or m.get("provider"))
+            if (e[0] != "mtu" or m["role"] == "node") and (e[0] != "in-use" or m["standby_of"]) and (e[0] not in ("vps-restart", "vps-server") or m.get("provider"))
             and (e[0] not in ("luks", "luks-new") or m.get("luks_kept"))
             and not (m["new"] and e[0] in areas.MACHINE_MENU_INSTALLED)]
 
@@ -697,9 +697,95 @@ def machine_place(net, name, tab="overview"):
                       for key, label, line, sec in machine_menu(m)],
              "hero": hero, "tab": tab,
              "tabs": [{"key": k, "title": t, "icon": i, "to": "/hosts/%s?tab=%s" % (name, k)} for k, t, i in TABS],
-             "parts": machine_overview(m, first) if tab == "overview" else machine_services(m, net) if tab == "services" else
+             "parts": with_places(machine_overview(m, first), places_part(m, net)) if tab == "overview" else machine_services(m, net) if tab == "services" else
              machine_backups(m, net) if tab == "backups" else [{"kind": "slot", "name": tab}]}
     return place
+
+
+def places_part(m, net):
+    """A second master in use that machines have no VPN address on yet (the first one is each machine's own): one row that
+    gives them theirs (masters.give_places, desktops and devices with it), once this master is applied."""
+    if m["role"] != "master" or m["standby_of"] or net.get("locked"):
+        return []
+    name = m["name"]
+    without = [x["name"] for x in net["machines"] if any(p.get("master") == name and not p.get("address") for p in x["places"][1:])]
+    if not without:
+        return []
+    said = dict(off=True) if m["pending"] else dict(buttons=[button("Give addresses", "master-places:%s" % name, "suggested")])
+    return [group("VPN addresses", [row("Missing here", "Apply %s first" % name if m["pending"] else facts.listed(without, 50), **said)],
+                  info="Every machine, desktop and device gets its own VPN address on %s too, and keeps the key it has." % name,
+                  key="places")]
+
+
+def with_places(parts, more):
+    """`more` after the banners on top."""
+    at = next((i for i, p in enumerate(parts) if p["kind"] != "banner"), len(parts))
+    return parts[:at] + more + parts[at:]
+
+
+def master_rows(rep):
+    """A standby master put in use, before it is done (masters.preview): (what changes, what comes after), as rows. The
+    page's place and Kiwi Server's question say the same."""
+    name, first, places = rep["name"], rep["first"], rep.get("places") or {}
+    now = [row("Second master", "Beside %s, no longer its standby" % first)]
+    if not rep.get("standby_left"):
+        now.append(row("No standby master", "%s has none then" % first))
+    now += [row(title, value=str(value)) for title, value in (
+        ("Public endpoint", rep.get("wg_host")), ("VPN address", rep.get("address")), ("Phone range", rep.get("subnet"))) if value]
+    now += [row(w.get("machine") or "Network", w["text"], dot="warn", lines=0) for w in rep.get("warnings") or []]
+    then = [row("Apply %s" % name, "It makes VPN server keys of its own")]
+    count = ["%d %s" % (len(places[k]), k if len(places[k]) > 1 else k[:-1]) for k in ("machines", "desktops", "devices") if places.get(k)]
+    if count:
+        then.append(row("Give addresses", "%s, on its Overview" % ", ".join(count)))
+    nodes = sorted(set(places.get("machines") or []) | set(rep.get("mesh") or []))
+    if nodes:
+        then.append(row("Apply the nodes", facts.listed(nodes, 50)))
+    if places.get("devices"):
+        then.append(row("New QR codes", "Each phone and tablet scans its own again"))
+    return now, then
+
+
+def first_away(net, name):
+    """The first master of the standby master `name`, while it is away: its standby carries the network then, with its VPN
+    server keys. Put in use, it would make keys of its own, and every machine and device would lose the VPN. "" while the
+    first master is up, or nobody looked yet."""
+    m = next((x for x in net["machines"] if x["name"] == name), {})
+    first = next((x for x in net["machines"] if m.get("standby_of") and x["name"] == m["standby_of"]), None)
+    return first["name"] if first and first["answered"] and first["state"] not in ("ok", "warn", "bad") else ""
+
+
+def away_words(first, name):
+    """Why Use as master waits: (in a row, as an answer)."""
+    return "Not now: %s is away" % first, "%s is away and %s carries the VPN: bring %s back first" % (first, name, first)
+
+
+def master_ask(rep):
+    """The one question before a standby master is put in use: [heading, body, verb]."""
+    return ["Use %s as a master?" % rep["name"],
+            "It stops being the standby master of %s. Nothing is applied yet. There is no button for the way back." % rep["first"],
+            "Use as master"]
+
+
+def master_preview_text(rep):
+    """The preview as lines, for Kiwi Server's question: what changes, then what comes after."""
+    line = lambda r: "%s: %s" % (r["title"], r["sub"] or r.get("value") or "")      # noqa: E731
+    now, then = master_rows(rep)
+    return "\n".join([line(r) for r in now] + ["", "Next steps:"] + ["%d. %s" % (i, line(r)) for i, r in enumerate(then, 1)])
+
+
+def master_place(name, rep, away=""):
+    """A standby master's ⋮, Use as master…: what changes, what comes after, and the one button. `rep`: masters.preview, or
+    {error}; `away`: first_away, no button then."""
+    if rep.get("error"):
+        parts = [{"kind": "banner", "title": rep["error"], "level": "bad"}]
+    else:
+        now, then = master_rows(rep)
+        parts = [group("What changes", now), group("Next steps", then, desc="Yours, after it"),
+                 group("", [row("Use as master", away_words(away, name)[0], off=True,
+                                info="%s carries the VPN with the keys of %s now. In use, it would make its own." % (name, away)) if away else
+                            row("Use as master", "Changes the settings, applies nothing",
+                                buttons=[button("Use as master…", "master-use:%s" % name, "suggested", master_ask(rep))])])]
+    return {"key": "master-use", "title": "Use as master", "sub": name, "back": {"to": "/hosts/%s" % name, "label": name}, "parts": parts}
 
 
 def machine_banner(m, now=None):

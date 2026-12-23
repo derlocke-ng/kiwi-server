@@ -11280,7 +11280,8 @@ class Window(Adw.ApplicationWindow):
             "firmware": lambda: self.firmware_ask(host), "mute": lambda: self.leave_out(rest.split(":")[0], host),
             "take-site": lambda: self.take_site(host, rest.rpartition(":")[0]),
             "firmware-now": lambda: self.firmware_ask(host),        # (its question offers Install and reboot now)
-            "luks": lambda: self.show_luks(host),
+            "luks": lambda: self.show_luks(host), "master-use": lambda: self.master_use_ask(host),
+            "master-places": lambda: self.master_places(host),
             "ack": lambda: self.spawn(["control", "ack", path, rest], "Acknowledging the emergency…"),
             "protect": self.protect, "connect": self.connect_dialog, "store": self.toggle_store,
             "add-controller": self.move_dialog,
@@ -13117,6 +13118,7 @@ class Window(Adw.ApplicationWindow):
                 "update": lambda: self.update_ticked([name]),
                 "vps-restart": lambda: self.vps_restart_ask(name),
                 "vps-server": lambda: ServerDialog(self, name).present(self),
+                "in-use": lambda: self.master_use_ask(name),
                 "luks": lambda: self.show_luks(name),
                 "luks-new": (lambda: self.luks_new_ask(name)) if answers else None,
                 "rebuild": lambda: RebuildDialog(self, name).present(self),
@@ -13131,6 +13133,10 @@ class Window(Adw.ApplicationWindow):
                 for _key, name, line, sec, entries in areasmod.MACHINE_SUBMENUS]
         made += [(sec, (None, label, line if then[key] is not None else why.get(key) or "It does not answer now", then[key]))
                  for key, label, line, sec in uimod.machine_menu(m)]
+        # its standby masters have no page of their own here: put in use from this one's menu
+        use = next(e for e in areasmod.MACHINE_MENU if e[0] == "in-use")
+        made[:0] = [(use[3], (None, use[1], "%s, beside %s" % (h, name), lambda h=h: self.master_use_ask(h)))
+                    for h, st in sorted(self.status.items()) if st.get("standby_of") == name]      # (Remove… stays last)
         out, last = [], None
         for sec, entry in sorted(made, key=lambda x: x[0]):
             if last is not None and sec != last:
@@ -13914,6 +13920,38 @@ class Window(Adw.ApplicationWindow):
             rc, out, err = run_cli(self.cli, ["unlock", self.doc.path, name, "--boot-key", "--porcelain"], timeout=60)
             GLib.idle_add(got, rc, out, err)
         threading.Thread(target=ask, daemon=True).start()
+
+    def master_use_ask(self, name):
+        """A standby master's Use as master…: what changes and what comes after (masters --in-use --dry-run), then the one
+        question. Its settings change here and go to the control node as a save does; nothing is applied."""
+        away = uimod.first_away(self.ui_net(), name)
+        if away:
+            self.toast(uimod.away_words(away, name)[1], "warn")
+            return
+        if self.doc.dirty and not self.save():
+            return
+
+        def got(rc, out, err):
+            try:
+                rep = json.loads(out) if rc == 0 else None
+            except ValueError:
+                rep = None
+            if not rep:
+                self.toast((err.strip().splitlines() or ["No answer"])[-1], "bad")
+                return
+            ask = uimod.master_ask(rep)
+            self.ui_ask([ask[0], uimod.master_preview_text(rep) + "\n\n" + ask[1], ask[2]], go)
+
+        def go():
+            self._after_spawn = lambda: self.open_path(path)        # the fleet file has it: shown, and sent to the control node
+            self.spawn(["masters", path, name, "--in-use"], "Putting %s in use as a master…" % name)
+        path = self.doc.path
+        run_cli_then(self.cli, ["masters", path, name, "--in-use", "--dry-run", "--porcelain"], got, timeout=60)
+
+    def master_places(self, name):
+        """A second master in use: every machine, desktop and device without a VPN address on it gets it."""
+        self._after_spawn = lambda: self.sync(False, True)      # (their VPN configs: the control node gets them)
+        self.spawn(["masters", self.doc.path, name, "--places"], "Giving addresses on %s…" % name)
 
     def vps_restart_ask(self, name):
         """A rented server that hangs: off and on at its hosting provider, as the control page's ⋮ does."""

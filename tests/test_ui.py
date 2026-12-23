@@ -16,6 +16,12 @@ from kiwiserver import form, ui, uihtml, util  # noqa: E402
 import madeup  # noqa: E402
 
 
+# what `masters NAME --in-use --dry-run --porcelain` says of a standby master
+MASTER_USE = {"name": "crumble-b", "first": "crumble", "subnet": "10.11.0.0/16", "first_subnet": "10.10.0.0/16", "wg_host": "203.0.113.8",
+              "address": "10.10.0.2", "standby_left": False, "mesh": ["papaya"], "warnings": [{"machine": "", "text": "a warning"}],
+              "places": {"machines": ["papaya", "quince"], "desktops": [], "devices": ["anna-phone"]}}
+
+
 def made_up_net(**more):
     listed, status = madeup.answers()
     said = {h["host"]: h for h in status["hosts"]}
@@ -353,6 +359,7 @@ def places():
         yield place, ("app", "page")
     # a machine's Install media and Inspect: the page's places (Kiwi Server has them as its submenus)
     yield ui.media_place("quince", {"state": "ready", "size": 900 << 20, "file": "quince.iso"}, disk="/dev/sda", target="ucore"), ("page",)
+    yield ui.master_place("crumble-b", MASTER_USE), ("page",)
     yield ui.inspect_place("quince", "status", {"status": {"host": "quince", "target": "10.8.0.5", "ok": True, "output": "uptime: 3 days",
                                                          "problems": [], "notes": [], "facts": "os: Fedora", "seen": 1}}), ("page",)
     yield ui.inspect_place("quince", "script", {"code": "#!/usr/bin/env bash\n"}), ("page",)
@@ -364,6 +371,38 @@ def places():
 
 
 class PlacesTest(unittest.TestCase):
+    def test_a_standby_master_is_put_in_use_from_its_menu(self):
+        """Backlog 204: its ⋮ alone has it; then the machines without a VPN address on the second master are one row there."""
+        net = made_up_net(checked=1)
+        a, b = net["machines"][:2]
+        does = lambda m: [e["do"] for e in ui.machine_place(net, m["name"])["menu"]]     # noqa: E731
+        self.assertFalse([d for m in net["machines"] for d in does(m) if d.startswith("machine:in-use:") and not m["standby_of"]])
+        b.update(role="master", standby_of=a["name"])
+        self.assertIn("machine:in-use:%s" % b["name"], does(b))
+        # its first master away: it carries the network with that one's keys, so nothing puts it in use now
+        for state, away in (("ok", ""), ("warn", ""), ("unknown", ""), ("down", a["name"]), ("locked", a["name"])):
+            a.update(state=state, answered=state != "unknown")
+            self.assertEqual(ui.first_away(net, b["name"]), away, state)
+            does_ = [x["do"] for p in ui.master_place(b["name"], MASTER_USE, away)["parts"] for r in p["rows"] for x in r.get("buttons") or []]
+            self.assertEqual(does_, [] if away else ["master-use:%s" % b["name"]], state)
+        self.assertEqual(ui.first_away(net, a["name"]), "")             # (no standby master itself)
+        a.update(state="ok", answered=True)
+        ask = ui.master_ask(MASTER_USE)
+        self.assertIn("no button for the way back", ask[1])
+        said = ui.master_preview_text(MASTER_USE)           # Kiwi Server's question: the page's rows as lines
+        for r in sum((list(x) for x in ui.master_rows(MASTER_USE)), []):
+            self.assertIn(r["title"], said)
+        b.update(standby_of="", pending="")
+        c = net["machines"][2]
+        c["places"] = [{"master": a["name"], "address": "10.10.0.9"}, {"master": b["name"], "address": ""}]
+        row = next(p for p in ui.machine_place(net, b["name"])["parts"] if p.get("key") == "places")["rows"][0]
+        self.assertEqual((row["sub"], row["buttons"][0]["do"]), (c["name"], "master-places:%s" % b["name"]))
+        b["pending"] = "Not applied"                        # its VPN server has no keys of its own yet
+        row = next(p for p in ui.machine_place(net, b["name"])["parts"] if p.get("key") == "places")["rows"][0]
+        self.assertTrue(row["off"] and "buttons" not in row)
+        c["places"][1]["address"] = "10.10.0.9"
+        self.assertFalse([p for m in (a, b) for p in ui.machine_place(net, m["name"])["parts"] if p.get("key") == "places"])
+
     def test_a_rented_server_restarts_at_its_provider(self):
         """The research of 13 Dec 2026: a rented server that hangs had no button; Help said "your provider's panel"."""
         net = made_up_net(checked=1)

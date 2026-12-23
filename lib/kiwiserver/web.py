@@ -1857,10 +1857,13 @@ onsubmit="return confirm('Skip {{ n }}? It unlocks with the old Tang keys until 
 controllers trust both with their next update, and a device that has only the old CA certificate still reaches every machine.
 A day after every machine and desktop trusts the new CA, and the apps that read it at their start have restarted in their
 maintenance window, the control node finishes: from then on only the new CA is trusted.</p>
-{% if rot.ca.under_way %}<p class="muted small">Before it finishes: phones and computers where the CA certificate was imported by hand,
-and linked networks, need the new one: <a href="/api/client/ca" download="kiwiCA.pem">kiwiCA.pem</a> (both CA certificates).</p>
+{% if rot.ca.under_way %}<p class="muted small">Before it finishes: phones and computers where the CA certificate was imported by hand
+need the new one (linked networks learn it over the link): <a href="/api/client/ca" download="kiwiCA.pem">kiwiCA.pem</a> (both CA certificates).</p>
 {% if rot.ca.waits %}<p class="small">Finish waits for: {% for w in rot.ca.waits %}<strong>{{ w.name }}</strong> ({{ w.why }}){{ ", " if not loop.last }}{% endfor %}.</p>
-<button class="primary" disabled title="Finish waits until every machine and desktop trusts the new CA and their apps have restarted">Finish now</button>
+<button class="primary" disabled title="Finish waits until every machine, desktop and linked network trusts the new CA and their apps have restarted">Finish now</button>
+{% for n in rot.ca.linked %}<form class="inline" method="post" action="/run"
+onsubmit="return confirm('Skip {{ n }}? It knows only the old CA until it takes your new link file.')">{{ tok }}
+<input type="hidden" name="action" value="rotate-ca"><input type="hidden" name="at" value="skip:{{ n }}"><button>Skip {{ n }}</button></form>{% endfor %}
 {% else %}<p class="small">Finishes by itself on {{ rot.ca.finishes_words }}.</p>
 <form class="inline" method="post" action="/run" onsubmit="return confirm('Finish now? From now on only the new CA is trusted; a device with only the old CA certificate no longer reaches the machines.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-ca"><input type="hidden" name="at" value="finish"><button class="primary">Finish now</button></form>{% endif %}
@@ -8323,10 +8326,12 @@ def make_app(control: Control):
     FED_KEYS = ("domain", "mesh", "share", "from", "exit", "internet")
 
     def fed_rows():
-        """{name: {domain, mesh, share, from, exit, internet, ca, ca_mark, ca_why}}: the linked networks as Linked
-        networks shows them; its CA (PEM) only when this network's devices may import it, else why not."""
+        """{name: {domain, mesh, share, from, exit, internet, ca, ca_mark, ca_why, ca_since, ca_changed}}: the linked
+        networks as Linked networks shows them; its CA (PEM) only when this network's devices may import it, else why
+        not; since when it is this one where it said so over the link; whether it has another one that nothing proves."""
         cas = control.partner_cas()
-        return {n: dict({k: e.get(k) for k in FED_KEYS}, ca=cas[n]["pem"], ca_mark=cas[n]["mark"], ca_why=cas[n]["why"])
+        return {n: dict({k: e.get(k) for k in FED_KEYS}, ca=cas[n]["pem"], ca_mark=cas[n]["mark"], ca_why=cas[n]["why"],
+                        ca_since=cas[n]["since"], ca_changed=cas[n]["other"])
                 for n, e in control.federation().items()}
 
     @app.get("/api/federation")

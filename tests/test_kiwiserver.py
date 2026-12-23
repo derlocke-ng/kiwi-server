@@ -21264,7 +21264,7 @@ if args[0] == "enroll":
                                   saved.append((changes, new, new_as, user)) or list(changes) + ([new] if new else [])), \
                 mock.patch.object(self.c, "federation", lambda: fed), \
                 mock.patch.object(self.c, "partner_cas", lambda: {"kiwi2": {"offered": True, "pem": "PEM", "mark": "abcd1234",
-                                                                            "why": "it can sign names under .internal only"}}), \
+                                                                            "why": "it can sign names under .internal only", "other": False, "since": ""}}), \
                 mock.patch.object(self.c, "save_federation", lambda changes, user="admin": fsaved.append((changes, user))):
             self.assertEqual(api("GET", "/api/access", "tok"), (200, rules))
             code, out = api("POST", "/api/access", "tok", {"who": {"family": {"reach": ["apps", "papaya:22"]}}, "new": "Kids"})
@@ -21278,7 +21278,7 @@ if args[0] == "enroll":
             code, out = api("GET", "/api/federation", "tok")
             self.assertEqual(out, {"kiwi2": {"domain": "internal", "mesh": "10.10.0.0/16", "share": ["cloud.papaya"],
                                              "from": [], "exit": False, "internet": None, "ca": "PEM", "ca_mark": "abcd1234",
-                                             "ca_why": "it can sign names under .internal only"}})
+                                             "ca_why": "it can sign names under .internal only", "ca_since": "", "ca_changed": False}})
             self.assertNotIn("public_key", json.dumps(out))
             self.assertEqual(api("POST", "/api/federation", "tok", {"kiwi2": {"from": ["10.10.3.0/24"]}}), (200, {"saved": True, "apply": []}))
             self.assertEqual(fsaved[-1], ({"kiwi2": {"share": ["cloud.papaya"], "from": ["10.10.3.0/24"], "exit": False,

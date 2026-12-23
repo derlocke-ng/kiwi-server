@@ -2921,12 +2921,16 @@ def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=N
         p = p or {}
         ex = p.get("exit")
         c = cas.get(n)
-        said = ("Not offered: its link file brought no CA" if c.get("missing") else "Not offered") if c and not c["offered"] \
-            else "%s's pages open without a warning" % n
+        off = bool(c) and not c["offered"]
+        said = "Its CA changed: take its link file again" if c and c.get("other") else \
+            "Not offered: its link file brought no CA" if off and c.get("missing") else "Not offered" if off else \
+            "New since %s: import it again" % _day(c["since"]) if c and c.get("since") else "%s's pages open without a warning" % n
+        why = "" if not c or c.get("other") else "Take their link file again to bring it." if c.get("missing") else c["why"] if off else \
+            "Where the old one is imported." if c.get("since") else ""
         # (no CA in its link file: theirs taken again brings it, under Link a network on this same place)
-        ca = row("CA certificate", said, info=info_of("Take their link file again to bring it." if c and c.get("missing") else c["why"] if c and not c["offered"] else "", "Fingerprint %s" % c["mark"] if c and c.get("mark") else ""),
-                 buttons=[button("Save…", "partner-ca:" + n)] if not c or c["offered"] else
-                 [button("Their link file…", "link")] if c.get("missing") else [], mark=("ca", n))
+        ca = row("CA certificate", said, info=info_of(why, "Fingerprint %s" % c["mark"] if c and c.get("mark") else ""),
+                 buttons=[button("Save…", "partner-ca:" + n)] if not c or c["offered"] and not c.get("other") else
+                 [button("Their link file…", "link")] if c.get("missing") or c.get("other") else [], mark=("ca", n))
         inner.append(group(n, [
             field("Shared here", "share." + n, "entry", " ".join(p.get("share") or []), hint="e.g. cloud.papaya",
                   info="What %s may reach of this network: the same as its row under Access rules." % n),
@@ -3616,6 +3620,9 @@ def rotate_job(rest):
                 "busy": "Rotating Tang keys…"} if len(arg) == 1 else None
     if what == "ca":
         step = arg[0] if arg else ""
+        if step == "skip" and len(arg) == 2:        # a linked network its finish does not wait for
+            return {"fields": {"action": "rotate-ca", "at": "skip:" + arg[1]}, "argv": ["ca", "--skip=" + arg[1]],
+                    "busy": "Skipping %s…" % arg[1]}
         if step in ("finish", "undo"):
             return {"fields": {"action": "rotate-ca", "at": step}, "argv": ["ca", "--" + step],
                     "busy": "Finishing the CA's rotation…" if step == "finish" else "Back to the old CA…"}
@@ -3718,7 +3725,10 @@ def rotate_keys(net, rot):
                         info=info_of("Finish waits for %s" % _who_why(ca["waits"])) if ca.get("waits") else "",
                         menu=[{"label": "Undo…", "line": "The old CA signs again", "do": "rotate:ca:undo",
                                "ask": ["Undo the CA's rotation?", "The old CA signs again, and the new one is no longer "
-                                                                  "trusted.", "Undo"]}])]
+                                                                  "trusted.", "Undo"]}] + [
+                             {"label": "Skip %s…" % n, "line": "The finish does not wait for it", "do": "rotate:ca:skip:%s" % n,
+                              "ask": ["Skip %s?" % n, "It knows only the old CA until it takes your new link file.", "Skip"]}
+                             for n in ca.get("linked") or []])]
             if ca.get("waits"):
                 rows.append(row("Finish", "Waits for %s" % _waiting(ca["waits"]), off=True))
             else:
@@ -3729,7 +3739,7 @@ def rotate_keys(net, rot):
                                                  "device with only the old CA certificate no longer reaches the machines.",
                                                  "Finish"])]))
             rows.append(row("kiwiCA.pem", "Both CA certificates", buttons=[button("Download", "/api/client/ca", "flat")],
-                            info="For phones and computers where it was imported by hand, and for linked networks.",
+                            info="For phones and computers where it was imported by hand. Linked networks learn it over the link.",
                             where="page"))
         else:
             rows = [row("CA certificate", " · ".join(x for x in (kind, ("last rotated %s" % _day(ca.get("last"))) if ca.get("last") else "") if x),

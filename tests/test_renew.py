@@ -1,10 +1,12 @@
 """A newer OS image for a master in RAM (renew.py, backlog 332): from its provider's storage to a machine that is well on it, and
 back when it is not. A provider and a machine are played here; the process that does it is ended at every single step."""
 import argparse
+import ast
 import contextlib
 import functools
 import io
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -14,7 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from kiwiserver import careful, cli, connect, facts, iso, jobsummary, osimage, remote, renew, thin, util  # noqa: E402
+from kiwiserver import careful, cli, connect, facts, iso, jobsummary, osimage, remote, renew, thin, ui, util  # noqa: E402
 from kiwiserver.targets import ram  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 import test_kiwiserver as tk  # noqa: E402
@@ -588,12 +590,34 @@ class TestUpdateNetwork(tk.Base):
         self.assertNotIn(renew.KEY, cli.fleet_state(self.f))
         self.assertFalse([x for x in self.log if x.startswith("gate-b")])
 
+    def test_new_install_media_take_the_place_of_one_that_broke_off(self):
+        """`vps install` from media made by hand: what the change left at the provider goes with it."""
+        self.broken_off()
+        w = self.w["gate"]
+        media = os.path.join(self.tmp, "media", "gate", "gate.iso")
+        tk.write(media, "its image")
+        a = argparse.Namespace(output_dir=None, media_dir=None, yes=True, dry_run=False)
+        with mock.patch.object(cli, "media_dir_for", lambda *_a: os.path.join(self.tmp, "media")), \
+                mock.patch.object(cli, "vps_only_say", lambda *_a: False):
+            _rc, _out, err = self.run_cli(call=lambda: cli.vps_boot_ram(a, self.f, self.client(), {"id": 7, "name": "v1"}, self.f.hosts["gate"]))
+        self.assertEqual((w.power_on, len(w.store), w.attached in w.store), (True, 1, True), err)
+        self.assertNotIn("new-gate.iso", w.store)
+        self.assertNotIn(renew.KEY, cli.fleet_state(self.f))
+
     def test_another_controllers_change_is_left_alone(self):
         self.broken_off()
         cli.change_state(self.f, lambda st: st[renew.KEY]["gate"].update(by="another", at=int(__import__("time").time())))
         rc, _out, err = self.update("gate")
         self.assertEqual((rc, self.log), (1, []))
         self.assertIn("gate: skipped: another controller changes the OS image of gate now", err)
+
+
+class TestTheApp(unittest.TestCase):
+    def test_it_can_mute_what_the_page_can(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gui", "kiwi-server-gui"), encoding="utf-8") as fh:
+            told = re.search(r"^QUIETABLE = (\(.*?\))$", fh.read(), re.M | re.S).group(1)
+        self.assertEqual(ast.literal_eval(told), ui.QUIETABLE)
+        self.assertLessEqual(set(ui.QUIETABLE), set(facts.QUIETABLE))
 
 
 class TestTheRestart(unittest.TestCase):

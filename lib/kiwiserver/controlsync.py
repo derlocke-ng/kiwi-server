@@ -1640,13 +1640,20 @@ def trade_state(fleet_dir, api):
 
 def recovery_api(fleet_dir, fleet_name, password, recovery, key=None):
     """A new recovery key through the control node: it gets the public half, the copy key and the network password, never the
-    recovery key itself. Then this copy takes the node's."""
+    recovery key itself. Then this copy takes the node's. NamedError "recovery-not-sent": both keys are to be kept for now."""
     api, key = api_for(fleet_dir, key)
-    status, out = api.call("POST", "/api/store/recovery", {"password": password or "", "recovery": storemod.public_of(recovery),
-                                                            "copy_key": storemod.copy_key_from(recovery)})
+    try:
+        status, out = api.call("POST", "/api/store/recovery", {"password": password or "", "recovery": storemod.public_of(recovery),
+                                                                "copy_key": storemod.copy_key_from(recovery)})
+    except (KiwiError, OSError) as e:       # (it may have the new one: only its answer is missing)
+        raise util.NamedError("recovery-not-sent", "keep both recovery keys: the control node did not say whether it took the new one (%s)" % e)
     if status != 200:
         raise KiwiError("%s: the old recovery key is still the one" % _said(status, out))
-    pull_api(fleet_dir, fleet_name, key=key)
+    try:
+        pull_api(fleet_dir, fleet_name, key=key)
+    except (KiwiError, OSError) as e:
+        raise util.NamedError("recovery-not-sent", "keep both recovery keys: the control node opens with the new one, and the secret store of this "
+                              "controller still opens with the old one, until a sync with it has gone through (%s)" % e)
 
 
 def push_api(fleet_dir, fleet_name, force=False, key=None, keep=None):

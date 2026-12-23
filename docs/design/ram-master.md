@@ -68,8 +68,8 @@ is `ram.copy_to_ram`, off by default.
 |---|---|---|
 | `ram.copy_to_ram` | `false` | on: the live image into RAM too, 3 GiB at least, the medium may go |
 
-`updates:` is the containers' maintenance window as everywhere; an OS update is a new live
-image, booted. Backups are the `backup` app's settings. `coreos.stream`, `kernel_arguments` and
+`updates:` is the maintenance window as everywhere, for the containers and for a newer OS
+image (`renew.py`, below). Backups are the `backup` app's settings. `coreos.stream`, `kernel_arguments` and
 `console` apply. `disk:` and `unlock:` do not.
 
 ## Built since the prototype
@@ -90,6 +90,17 @@ image, booted. Backups are the `backup` app's settings. `coreos.stream`, `kernel
 - **The OS image's age** (`osimage.py`, 23 December 2026): Zincati leaves live systems alone and
   nothing is ever staged, so a master stood three weeks on an image with a known kernel hole and
   every surface called it up to date. The machine asks Fedora's stream file itself, once a day.
+
+- **A newer OS image** (`renew.py`, 23 December 2026): Update network makes it, uploads it and
+  restarts the master from it. The image is made and uploaded while the master runs, so a full
+  disk, a broken download or a provider that does not answer changes nothing. What follows is a
+  row of steps (`switch`, `boot`, then `clean`, or `back` and `return`), each noted in the
+  network's state before it is done, so that any process can go on with it: the control node's
+  look every minute, or the next update. The provider keeps the image before until the new one
+  has proven itself, which is the way back. Every image carries the SSH host key, so there are
+  two of them only in between: no new one is uploaded while an old one cannot be deleted.
+  The master restarts itself first (its goodbye to the control node and, of two masters, to its
+  peers) and is powered off at the provider while it starts; nothing of it is on a disk.
 
 ## Later
 

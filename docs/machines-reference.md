@@ -158,7 +158,7 @@ machines).
 | coreos whose disk opens through Tang servers | `rpm-ostreed-automatic.timer` stages them; Zincati is off | as ucore: in the maintenance window, and only while its Tang servers answer |
 | ucore | `rpm-ostreed-automatic.timer` stages them (the OS image's default) | `kiwi-staged-reboot.timer` reboots into a staged deployment in the maintenance window |
 | debian | unattended-upgrades, daily | `kiwi-reboot-if-required.timer` reboots in the maintenance window when `/var/run/reboot-required` exists |
-| coreos-ram | a new ISO from `kiwi-server build`, booted (by hand for now) | the boot from it is the update, `watch` applies the role again; containers update in the maintenance window as everywhere |
+| coreos-ram | the control node makes a new OS image and puts it into the hosting provider's storage ([below](#a-newer-os-image)) | the same job restarts the master from it in the maintenance window and applies its role again; **Update network** does it at once |
 
 `updates.days: []` means any day; `updates.enabled: false` turns all of it
 off. Every apply brings a changed window to the machine: its reboot timer (or
@@ -321,6 +321,55 @@ fetches Fedora's stream file (`builds.coreos.fedoraproject.org`) and says when a
 newer release is out. After 14 days that is the warning *Update overdue*, as
 *Reboot overdue* is for a machine whose update waits for its reboot.
 Compliance counts both under *Update windows*.
+
+### A newer OS image
+
+The control node brings it one in the master's maintenance window, when a newer
+release is out (`updates.enabled`, on by default). It does so only where its
+secret store [opens without a login](control-reference.md#secrets) after a
+restart: a control node that restarts in the same window has to be able to
+finish the change. Outside of the window, **Update network** or **Update** on
+the master's page does it at once. The master gets its role first, then the OS
+image:
+
+1. The control node downloads Fedora's live ISO, checks its signature and adds
+   the master's live Ignition. Its disk needs 2.4 GB free for that; with less,
+   the job says so and the master stays as it is. The files are deleted
+   afterwards.
+2. The new image goes into the hosting provider's storage, beside the one the
+   master runs from. The master runs meanwhile.
+3. The master reboots into the new image and gets its role and what the network
+   keeps of it. It is away for a few minutes. Its address and its SSH host key
+   stay the same.
+4. When it runs the new release, its containers are healthy, and its VPN server
+   and its Pi-hole answer, the image before is deleted at the provider.
+
+If the master does not answer within 15 minutes, or its containers, its VPN
+server or its Pi-hole do not come up on the new image, it reboots from the
+image before and gets its role, the new one is deleted, and the job ends there.
+Its page then says *OS update failed*. The control node leaves that release
+alone for 8 days; an update that you start tries it at once. When the image
+before cannot be started any more (somebody deleted it at the provider), the
+master starts from the new one again and stays on it. Without an image before
+at the provider, only an update that you start goes ahead.
+
+Of two masters the second has its turn when the first is back. While the other
+one is away, a master does not go down. When the maintenance window ends before
+the new image is ready, the master stays up until the next window: on a slow
+line, make the window longer (`updates.length_minutes`) or start the update
+yourself.
+
+If the job breaks off (the control node restarts, a power cut), the control
+node goes on with it within a minute or two. Without a control node, `watch`
+or the next `kiwi-server update` does.
+
+One case needs you: the control node restarts while the only master is off for
+the change, and its secret store opens through a Tang server that it reaches
+over that master's VPN. Log in to the control page, and the change goes on.
+
+The provider has to be netcup, and its API token has to be in the network
+(`kiwi-server vps login`). For any other provider, or for a machine that boots
+from a USB stick, make its install media again and boot it from them.
 
 ## Running machines
 

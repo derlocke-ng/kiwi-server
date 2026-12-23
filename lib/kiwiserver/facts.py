@@ -831,6 +831,7 @@ HINTS = {
                "It takes OS updates again on that day.",
     "reboot-waits": "Its maintenance window did not reboot it. Reboot it when it suits; its Details say what held it.",
     "image-waits": "It starts from the same OS image every time. Make its install media again and start it from them.",
+    "image-failed": "It went back to its OS image from before. Update tries the newer one again.",
     "failed-units": "Their log and a restart are with the machine's systemd units.",
     "update-missed": "Its containers keep running on the images they have. The machine tries again by itself; "
                      "Update network does it now.",
@@ -908,6 +909,7 @@ ACTIONS = {
     "restart-held": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "restart-held-backup": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "reboot-waits": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
+    "image-failed": [{"label": "Update…", "do": "machine:update:{host}"}],     # (image-waits too, where Update can: renew.told)
     "kernel-stuck": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "locked": [_UNLOCK, _RINGS, _BREAKS],
     "boot-key": [_BREAKS],
@@ -936,7 +938,8 @@ QUIETABLE = {"disk-plain": "Disk not encrypted", "data-disk-plain": "A data disk
              "clock": "The clock", "memory": "Little free memory", "failed-units": "Failed systemd units",
              "update-missed": "Apps not updated", "crash-loop": "A container that does not stay up",
              "unhealthy": "A container reports unhealthy", "not-applied": "No role applied yet",
-             "reboot-waits": "An update waits for a reboot", "image-waits": "A newer OS image is out"}
+             "reboot-waits": "An update waits for a reboot", "image-waits": "A newer OS image is out",
+             "image-failed": "An OS image did not work"}
 
 
 CRASH_LOOP = 3       # restarts in ten minutes that make a crash loop
@@ -974,6 +977,7 @@ WORDS = {
     "os-held": ("OS update failed", ""),
     "reboot-waits": ("Reboot overdue", ""),
     "image-waits": ("Update overdue", ""),
+    "image-failed": ("OS update failed", ""),
     "restore-broke": ("{who} stays down", "Its restore broke off"),
     "backups-held": ("Backups on hold", "Restore, or back up without restoring"),
     "backup-none": ("No backup yet", "None has succeeded so far"),

@@ -2433,6 +2433,46 @@ class Control:
         self.audit("control", "kiwi-server %s is out: the network's update, by itself" % state["newest"])
         return jid
 
+    IMAGE_AGAIN = 1800      # an update of a master in RAM that did not work is tried again after this, then after twice as long
+
+    def image_tick(self, now=None):
+        """A newer OS image for a master in RAM, in its maintenance window: nothing on such a machine installs one (osimage.py),
+        so the control node starts what Update on its page does (renew.py). One master at a time, only while the other one is
+        well; a release that did not work there is left alone for eight days (renew.held). Not while the secret store would
+        stay closed after a restart of this node, in the same window maybe: nobody would go on with a master that is off
+        then, and the login is behind its VPN. The job, or None."""
+        from . import cli, config, pieces, renew
+        if self.locked() or self.restored() is not None or self._busy or self._queue:       # (it can wait for a job)
+            return None
+        now = self.clock() if now is None else now
+        if not self.auto_state() and storemod.Store.for_fleet(self.fleet_path).exists():
+            return None
+        rows = {h.get("host"): h for h in (self.status() or {}).get("hosts") or []}
+        waits = {n: ((r.get("facts") or {}).get("image") or {}).get("newer") for n, r in rows.items()}
+        waits = {n: v for n, v in waits.items() if v and rows[n].get("state") in ("ok", "warn", "bad")}
+        if not waits:
+            return None
+        fleet = config.Fleet.load(self.fleet_path)
+        state, masters, tried = cli.fleet_state(fleet), self._masters(), self.__dict__.setdefault("_image_tried", {})
+        for name, version in sorted(waits.items()):
+            h = fleet.hosts.get(name)
+            if h is None or not renew.can(fleet, h) or h.provider() != "netcup" or renew.record(state, name) or renew.held(state, name, version, now):
+                continue
+            if name in masters and any((rows.get(m) or {}).get("state") not in ("ok", "warn") for m in masters if m != name):
+                continue                    # it carries everyone now
+            ends = pieces.window_ends(pieces.window_of(h.updates()), now, h.cfg.get("timezone") or "UTC")
+            of, at, times = tried.get(name) or ("", 0, 0)
+            times = times if of == version else 0
+            if ends is None or times and now - at < min(86400, self.IMAGE_AGAIN * 2 ** (times - 1)):
+                continue
+            tried[name] = (version, now, times + 1)
+            try:
+                return self.start("update", [name], user="control", self_first=False, until=ends)
+            except KiwiError as e:          # (a later look tries it again)
+                util.warn("control: the OS image of %s: %s" % (name, e))
+                return None
+        return None
+
     def handed_tick(self, now=None):
         """The network's update its self-update handed over (selfupdate.py): started once this node runs the newer
         release, or FALLBACK seconds after a self-update that brought no restart. The job's id, or None."""
@@ -4528,13 +4568,14 @@ class Control:
     AUTOMATIC = ("control", "riseup", "certificate", "runbook")     # who starts a job without a person
 
     def start(self, action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None, why="",
-              self_first=True, job=None, step=False):
+              self_first=True, job=None, step=False, until=0):
         """A job in a thread; its id. The jobs wait for each other. `secret`: given to the command on
         its stdin and kept nowhere (a machine's login password for adopt). `why`: a step of a rotation
         the control node takes by itself (rotation_tick). Update network with a newer release out: this node
         updates itself first and the network's update follows after its restart (selfupdate.py; `self_first`
         False: the update itself, as handed over). `job`: its id, made beforehand (job_id) by who names it
-        somewhere before it can end. `step`: of an offboarding, which goes on also without who began it (_may_no_more)."""
+        somewhere before it can end. `step`: of an offboarding, which goes on also without who began it (_may_no_more).
+        `until`: when the maintenance window it was started in ends (image_tick)."""
         # a copy pushed over SSH a moment ago is the one this job works with, not the one still open
         # here (lab, 8 Dec 2026: an apply right after a push rendered the machine without its new part)
         self.reload_if_pushed(wait=False)
@@ -4567,6 +4608,8 @@ class Control:
             meta["step"] = True
         if any(n == user for n, _k in self.controllers()):
             meta["controller"] = True           # (gone from the list when the job's turn comes: _may_no_more)
+        if until:
+            meta["until"] = int(until)
         if action in ("netboot", "old-data"):   # reinstall (restart: now) or cancel; the part: what its state and History say
             meta["module"] = module.strip()
         self._write(meta)
@@ -4888,6 +4931,8 @@ class Control:
                                 env["KIWI_CONTROL_OWN"] = "1"   # in it (careful.py: the other master is looked at)
                             if meta.get("waited_for"):      # the master its restart waited for: asked before it goes (cmd_power)
                                 env["KIWI_WAITED_FOR"] = " ".join(meta["waited_for"])
+                            if meta.get("until"):           # no restart of a master in RAM after it (renew.in_time)
+                                env["KIWI_UNTIL"] = str(meta["until"])
                             # its own process group: Stop ends it and whatever it started (ssh, age), not this node
                             proc = subprocess.Popen(argv, stdout=fh, stderr=subprocess.STDOUT, env=env, cwd=self.fleet_dir,
                                                     stdin=subprocess.PIPE if secret is not None else subprocess.DEVNULL,
@@ -10785,6 +10830,10 @@ class Control:
                     self.release_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the newest release: %s" % e)
+                try:                            # a newer OS image for a master in RAM, in its maintenance window
+                    self.image_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: the OS image of a master in RAM: %s" % e)
                 try:                            # a new master's disk, once the Tang server at home runs
                     self.bind_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

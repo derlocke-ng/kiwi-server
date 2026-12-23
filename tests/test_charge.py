@@ -25,6 +25,7 @@ class World:
         self.now, self.cut, self.on = 1000.0, set(), {"papaya": True, "quince": True}
         self.register = {m: None for m in masters}
         self.gone = set()                       # masters that are off
+        self.glances = False
         self.node = {}
         for n in self.on:
             os.makedirs(os.path.join(self.dir(n), "control"))
@@ -41,7 +42,7 @@ class World:
 
     def start(self, n):
         """A process of that machine, new: it remembers its disk only."""
-        def ask(urls, at, ca_file):
+        def ask(urls, at, ca_file, timeout=8):
             other = at[0]
             if not self.linked(n, other):
                 return None
@@ -84,11 +85,47 @@ class World:
             for n in self.node:
                 if self.on[n] and self.now % 60 == (0 if n == "papaya" else 30):
                     self.node[n].tick(None)
+                elif self.on[n] and self.glances:
+                    self.node[n].glance(None)
             if each:
                 each()
 
 
 class TestTwoMachines(unittest.TestCase):
+    def test_a_line_that_comes_back_is_seen_within_seconds(self):
+        """papaya ran on, cut off, while quince took over."""
+        w = World(self)
+        w.glances = True
+        w.pass_(60)
+        w.cut = {frozenset(("papaya", x)) for x in ("quince", "gate", "fig")}
+        w.pass_(10)
+        self.assertTrue(w.take("quince"))
+        w.cut.clear()
+        w.pass_(10)
+        self.assertEqual(charge.read(w.dir("papaya"))["role"], charge.SPARE)
+        self.assertEqual(charge.read(w.dir("quince"))["role"], charge.ACTING)
+
+    def test_a_glance_confirms_nothing(self):
+        w = World(self)
+        w.node["papaya"].glance(None)
+        self.assertFalse(w.acts("papaya"))
+
+    def test_the_one_in_charge_is_at_the_other_name(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        self.assertEqual(charge.pages(tmp), ("", ""))
+        charge.note_holder(tmp, "quince", ["https://control-spare.kiwi", "https://control.kiwi"], ["10.8.0.40"])
+        known = charge.pages(tmp)
+        self.assertEqual(known, ("https://control.kiwi", "https://control-spare.kiwi"))
+        for host, there in (("control.kiwi", known[1]), ("control.kiwi:443", known[1]), ("CONTROL.kiwi", known[1]), ("control-spare.kiwi", known[0]),
+                            ("10.8.0.30", known[0]), ("", known[0]), (None, known[0])):
+            self.assertEqual(charge.refusal("quince", known, host), {"error": "not-in-charge", "charge": "quince", "url": there}, host)
+        charge.note_holder(tmp, "quince", ["https://control.kiwi"], [])
+        # the spare's name is not known: nothing, and not the name that leads here
+        self.assertEqual(charge.other(charge.pages(tmp), "control.kiwi"), "")
+        self.assertEqual(charge.refusal("quince", charge.pages(tmp), "control.kiwi"), {"error": "not-in-charge", "charge": "quince"})
+        self.assertEqual(charge.refusal("quince", ("", ""), "control.kiwi"), {"error": "not-in-charge", "charge": "quince"})
+
     def test_nothing_is_asked_without_a_spare(self):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, True)
@@ -278,6 +315,7 @@ class TestTwoMachines(unittest.TestCase):
         for seed in range(int(os.environ.get("KIWI_SEEDS") or 150)):
             rnd = random.Random(seed)
             w = World(self, masters=("gate", "fig")[:seed % 3])
+            w.glances = seed % 2 == 1           # (with the look between two ticks, and without it: it may only end a charge)
             log, off = [], set()
 
             def both():

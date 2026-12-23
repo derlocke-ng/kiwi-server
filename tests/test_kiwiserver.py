@@ -1490,7 +1490,10 @@ class TestAdopt(Base):
         """22 Nov 2026: the comparison never matched (a last newline), so every apply of a Debian or
         Armbian machine rebuilt its initramfs and said so."""
         part = unlock.PREPARE_DEBIAN.split("h=/etc/initramfs-tools/hooks/kiwi-ring-timeouts")[1].split('if [ -n "$changed" ]')[0]
-        hook = os.path.join(self.tmp, "hook")
+        hook, word = os.path.join(self.tmp, "hook"), "/etc/initramfs-tools/hooks/kiwi-clevis-word"      # (the second hook is in it too)
+        self.assertIn(word, part)
+        part = part.replace(word, os.path.join(self.tmp, "word"))
+        self.assertNotIn("/etc/initramfs-tools", part)
         script = 'changed=\nh=%s%s\necho "changed=$changed"\n' % (hook, part.replace("%%", "%"))
         first = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
         second = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
@@ -19235,7 +19238,7 @@ class TestWeb(WebBase):
         self.wait_look()
         info = {"hosts": [{"name": "a", "hostname": "a.home", "role": "node", "phase": "applied", "modules": [], "sites": []}]}
         util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps(info))
-        self.assertEqual(call("/machines", token=None)[0], 303)                     # nobody: the login, as before
+        self.assertEqual(call("/machines", token=None)[0], 401)                     # nobody: as the API says it
         saved = []
         with mock.patch.object(self.c, "controller", lambda t: "pixel" if t == "tok" else None):
             for path, key in (("/machines", "machines"), ("/services", "services"), ("/", "home"), ("/backups", "backups")):
@@ -25436,7 +25439,8 @@ class TestFirstRunPage(StoreBase):
         clientagent.keep(self.c.reports_dir, "pentest-1", body + b"agent %d\nkillswitch aside 1000\n" % clientagent.ENFORCES)
         for path in ("/desktops/pentest-1", "/devices"):
             self.assertIn("Enforce again", self.ask(path, cookie=cookie)[1], path)
-        self.assertIn("enforces the kill switch within a minute", self.ask("/desktops/pentest-1/enforce", {"csrf": csrf_m}, cookie=cookie)[1])
+        _s, where, _ = self.ask("/desktops/pentest-1/enforce", {"csrf": csrf_m}, cookie=cookie)
+        self.assertIn("enforces the kill switch within a minute", self.ask(where, cookie=cookie)[1])
         self.assertEqual(self.c.orders("pentest-1")[-1]["what"], "enforce")
         self.ask("/desktops/pentest-1/managed", {"csrf": csrf_m}, cookie=cookie)
         self.assertNotIn("Enforce again", self.ask("/desktops/pentest-1", cookie=cookie)[1])
@@ -26471,11 +26475,22 @@ class TestFirstRunPage(StoreBase):
             self.assertRegex(body, r'name="action" value="unlock"><input type="hidden" name="host" value="%s">\s*<button class="primary">Unlock disk' % node)
 
     def test_a_machine_restarts_or_switches_off_from_its_page(self):
+        from kiwiserver import fleetstate
         cookie, _csrf = self.made()
         node = self.node()
-        body = self.ask("/hosts/%s" % node, cookie=cookie)[1]
-        for words in ('name="action" value="reboot"', 'name="action" value="poweroff"', "Power off", "Reboot"):
-            self.assertIn(words, body)
+        fleetstate._write(self.dir, {"applied": {node: 1700000000}})
+        fleet, wrong = os.path.join(self.dir, "fleet.yaml"), []
+        for bad in (False, True):               # installed, and it does not answer; also with a wrong setting since
+            if bad:
+                data = yaml.safe_load(util.read_text(fleet))
+                data["hosts"][node]["ssh_port"] = 99999
+                util.write_text(fleet, yaml.safe_dump(data, sort_keys=False))
+            info = self.c.fleet_info(fresh=True)
+            wrong.append(next(h["phase"] for h in info["hosts"] if h["name"] == node))
+            body = self.ask("/hosts/%s" % node, cookie=cookie)[1]
+            for words in ('name="action" value="reboot"', 'name="action" value="poweroff"', "Power off", "Reboot"):
+                self.assertIn(words, body)
+        self.assertEqual(wrong[1], "invalid")
         self.assertEqual(self.c.argv("poweroff", [node])[-3:], [node, "off", "--yes"])
         self.assertEqual(self.c.argv("reboot", [node])[-3:], [node, "restart", "--yes"])
         with self.assertRaises(KiwiError):
@@ -26501,6 +26516,16 @@ class TestFirstRunPage(StoreBase):
             self.assertIn('href="%s"' % href, menu)
         self.assertIn('href="/hosts/%s/settings#s-role"' % node, menu)        # App: which machine, then its apps
         self.assertEqual(home.count('data-menu="add"'), 2)                   # the sidebar's, and a phone's header
+        body = self.ask("/hosts/%s" % node, cookie=cookie)[1]                 # not installed yet: nothing there to reboot
+        self.assertIn('href="#remove"', body)
+        self.assertNotIn('value="reboot"', body)
+        util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time(), "hosts": [
+            {"host": node, "ok": False, "state": "down", "seen": time.time(), "answered": 0, "notes": [], "facts": {}, "problems": []}]}))
+        body = self.ask("/hosts/%s" % node, cookie=cookie)[1]                 # the first check asked it, and nothing answered
+        self.assertIn('href="#remove"', body)
+        self.assertNotIn('value="reboot"', body)
+        util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time(), "hosts": [
+            {"host": node, "ok": True, "state": "ok", "notes": [], "facts": {}, "problems": []}]}))
         body = self.ask("/hosts/%s" % node, cookie=cookie)[1]
         top, actions = body.split("<h2>Actions</h2>", 1)
         mine = top[top.index('data-menu="machine"'):]
@@ -26536,6 +26561,7 @@ class TestFirstRunPage(StoreBase):
         """The owner, 8 Dec 2026: "the webui should look and work like an app and not like a website: '<- Home' looks
         like from a website". Every place has Kiwi Server's header bar: back to the place above and Check now as icons on
         the left, the place's name and one line in the middle, its ⋮ on the right; no "← X" link, no second heading."""
+        from kiwiserver import fleetstate
         cookie, _csrf = self.made()
         node = self.node()
 
@@ -26547,6 +26573,8 @@ class TestFirstRunPage(StoreBase):
             self.assertNotIn("<h1", main, path)                          # the bar's title is the page's one heading
             return body[at:body.index("</header>", at)], main
         util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time() - 120, "hosts": []}))
+        fleetstate._write(self.dir, {"applied": {node: 1700000000}})
+        self.c.fleet_info(fresh=True)
         head, _ = bar("/")
         for words in ("<h1>Overview</h1>", '<small title="Checked 2 minutes ago. A status check runs every ten minutes by itself.">checked ',
                       'action="/refresh"', 'name="back" value="/"', 'title="Check now"'):

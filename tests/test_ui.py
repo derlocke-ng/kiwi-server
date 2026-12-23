@@ -349,6 +349,32 @@ class PlacesTest(unittest.TestCase):
         m["luks_kept"] = False
         self.assertNotIn("machine:luks:%s" % m["name"], [e["do"] for e in ui.machine_place(net, m["name"])["menu"]])
 
+    def test_a_machine_that_is_not_installed_has_nothing_to_reboot(self):
+        """Its ⋮ offered Reboot, Power off, Apply again and Update, and each ended in a failed job (a review, 22 Dec 2026)."""
+        net = made_up_net(checked=1)
+        runs = ["reboot", "poweroff", "apply", "update", "mtu"]
+        installed = net["machines"][1]
+        for m, has in ((installed, True), (dict(installed, new=True, state="new", ok=False, answered=False, phase="install", pending=""), False)):
+            m["role"] = "node"
+            place = ui.machine_place(dict(net, machines=[m]), m["name"])
+            keys = [e["do"].split(":")[1] for e in place["menu"]]
+            self.assertEqual([k for k in runs if k in keys], runs if has else [])
+            for k in ("media", "inspect", "netboot", "rebuild", "remove"):
+                self.assertIn(k, keys)
+            rows = [r for p in place["parts"] if p.get("title") == "Actions" for r in p["rows"]]
+            why = [r["sub"] for r in rows if r["title"].startswith("Reboot")]
+            self.assertEqual(why, [] if has else ["Not installed yet: its Next step comes first"])
+            note = next(p["text"] for p in place["parts"] if p["kind"] == "note")
+            self.assertEqual(note.startswith("Reboot, Power off and more"), has, note)
+
+    def test_never_installed_is_one_that_never_answered(self):
+        """A look it did not answer is no answer; a machine that waits for its LUKS password is installed."""
+        for said, seen, applied, new in ((None, 0, 0, True), ({"ok": False, "state": "down"}, 0, 0, True), ({"ok": True}, 0, 0, False),
+                                         ({"ok": False}, 5, 0, False), ({"ok": False}, 0, 5, False), ({"ok": False, "locked": True}, 0, 0, False),
+                                         ({"ok": False, "stage": "waits"}, 0, 0, False)):
+            self.assertEqual(ui.not_installed("install", said, seen, applied), new, (said, seen, applied))
+        self.assertFalse(ui.not_installed("applied", None, 0, 0))
+
     def test_power_on_apply_over_ip_and_reboot_now_are_shared_rows(self):
         """The research of 13 Dec 2026 (D7): Power on, Apply over IP address and Install and reboot now were the page's
         own HTML; Kiwi had none of them. Shared rows now; Apply over IP address a form with its `at` on the page's side."""
@@ -1389,6 +1415,44 @@ class PlacesTest(unittest.TestCase):
                     self.assertTrue(verb in ("run", "machine") or '"%s"' % verb in page,
                                     "the page has no way for %r" % do)
         self.assertGreater(len(seen), 10)
+
+    def test_what_a_side_draws_by_hand_is_all_of_it(self):
+        """A way for a `do` is no button for it: Kiwi Server knew ticked:update and drew a bar of its own without it
+        (22 Dec 2026). It draws the Machines table by hand (a table without widths, build_machines_page), so each field of
+        the table that has actions is read from the model there, or its actions are on it under these window actions."""
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
+            app = fh.read()
+        by_hand = app[app.index("    def build_machines_page(self"):app.index("    def render_machines_classic(self")]
+        own = {"update-all": '"win.update-all"', "add:machine": '"win.add-host"', "render-all": '"win.render-all"', "build-all": '"win.build-all"',
+               "/settings": ""}                 # (Defaults is a place of its sidebar)
+        tables = [p for place, sides in places() if "app" in sides for p in every(place["parts"]) if p["kind"] == "table" and not p.get("widths")]
+        self.assertTrue(tables)
+        for t in tables:
+            for field, holds in t.items():
+                todo = dos({"parts": [dict({"kind": "table"}, **{field: holds})]}) if field not in ("kind", "rows") else []
+                if not todo or 't["%s"]' % field in by_hand or (field == "bar" and "uimod.ticked_bar()" in by_hand):
+                    continue
+                for do in todo:
+                    self.assertIn(do, own, "Kiwi Server's Machines does not draw %r of the table's %s" % (do, field))
+                    self.assertIn(own[do], by_hand, "Kiwi Server's Machines has no button for %r" % do)
+
+    def test_the_bar_for_the_ticked_ones(self):
+        """Each button of it does something on each side, and asks the model's question on the page too (Update and a
+        desktop's Restart ran at once there)."""
+        from kiwiserver import control
+        bar = ui.ticked_bar()
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
+            app = re.search(r'"ticked": lambda: \{.*?\}\[rest\]', fh.read(), re.S).group(0)
+        with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py")) as fh:
+            page = fh.read()
+        page = page[page.index("    async def run_many("):page.index('    @app.get("/jobs/{jid}")')]
+        html = str(uihtml.draw(ui.machines(made_up_net())["parts"], SheetCtx()))
+        for b in bar["machines"] + bar["desktops"]:
+            what = b["do"].split(":", 1)[1]
+            self.assertIn('"%s":' % what, app)
+            self.assertTrue(what in control.MANY or '"%s"' % what in page, what)
+            drawn = re.search(r'<button[^>]*name="action" value="%s"[^>]*>' % what, html).group(0)
+            self.assertEqual("data-ask=" in drawn, bool(b.get("ask")), drawn)
 
     def test_find_ranks_as_kiwi_server_did(self):
         net = made_up_net()

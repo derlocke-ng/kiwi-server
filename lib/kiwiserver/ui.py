@@ -50,7 +50,7 @@ import re
 import time
 import urllib.parse
 
-from . import areas, facts, health, machtable, timeline, util
+from . import areas, bootopen, facts, health, machtable, timeline, util
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
@@ -177,6 +177,15 @@ def for_side(parts, side):
 
 
 # ---- a machine, as both sides know it ----
+def not_installed(phase, said, seen, applied):
+    """Never set up yet: nothing was applied to it and it never answered (`said`: the last look at it, `seen`: its last
+    answer; a look it did not answer is none). A wrong setting (phase invalid) does not make an installed machine one, nor
+    is it one that waits at its first start for its LUKS password."""
+    said = said or {}
+    waits = bool(said.get("locked")) or said.get("stage") == "waits" or any(p.get("key") == "boot-key" for p in said.get("problems") or [])
+    return not said.get("ok") and not waits and not seen and not applied and phase in FRESH + ("invalid",)
+
+
 def machine(name, listed, said, now=None, saved_after=False, changed=(), last_seen=0, locked=False):
     """One machine from the listing (`list --porcelain`: role, modules, phase, applied …) and the last look at it
     (`status --porcelain`: state, ok, facts, problems …): the fields every place reads."""
@@ -187,9 +196,7 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
     except (TypeError, ValueError):
         applied = 0
     ok = bool(said.get("ok")) if said else False
-    # never installed: nothing answered, ever. Not one that waits at its first start for its LUKS password: that is said
-    waits = bool(said.get("locked")) or said.get("stage") == "waits" or any(p.get("key") == "boot-key" for p in said.get("problems") or [])
-    new = not ok and not waits and not last_seen and not applied and phase in FRESH + ("invalid",)
+    new = not_installed(phase, said, last_seen, applied)
     whole = any(((src.get("engine") or {}).get("whole")) for src in (listed, said))
     state = "new" if new else "bad" if phase == "invalid" else (said.get("state") or "unknown") if said else "unknown"
     problems = [dict(p, text=e) for e in listed.get("errors") or [] for p in (settings_problem(name),)][:1] if phase == "invalid" and not new else []
@@ -211,6 +218,7 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "table_state": "unknown" if locked else "bad" if phase == "invalid" and not new else said.get("state") or "unknown", "answered": bool(said), "new": new, "problems": problems,
             "notes": said.get("notes") or [], "details": said.get("details") or [], "facts": said.get("facts") or {}, "story": said.get("story") or "",
             "locked": bool(said.get("locked")), "output": said.get("output") or "", "pending": pending,
+            "opened": said.get("opened") if isinstance(said.get("opened"), dict) else None,       # (the control node's: opened_row)
             "firmware": None, "last_seen": last_seen or 0, "wol": bool(listed.get("wol")),
             "luks_kept": bool(listed.get("luks_kept")),           # its LUKS password is on record: Show, logged
             "opens": listed.get("opens") or "",                   # how its disk opens at boot (cli.disk_opens)
@@ -642,6 +650,14 @@ def as_line(bits, most=TEXT_LIMITS["line"]):
     return " · ".join(out)
 
 
+def machine_menu(m):
+    """The entries of areas.MACHINE_MENU this machine has: an app's side and the page's offer the same ones."""
+    return [e for e in areas.MACHINE_MENU
+            if (e[0] != "mtu" or m["role"] == "node") and (e[0] not in ("vps-restart", "vps-server") or m.get("provider"))
+            and (e[0] not in ("luks", "luks-new") or m.get("luks_kept"))
+            and not (m["new"] and e[0] in areas.MACHINE_MENU_INSTALLED)]
+
+
 def machine_place(net, name, tab="overview"):
     m = next(x for x in net["machines"] if x["name"] == name)
     locked = net.get("locked")
@@ -658,9 +674,7 @@ def machine_place(net, name, tab="overview"):
                       for key, label, line, sec, _entries in areas.MACHINE_SUBMENUS] +
                      [dict({"label": label, "line": line, "do": "machine:%s:%s" % (key, name), "section": sec},
                            **(netboot_entry(m) if key == "netboot" else {}))
-                      for key, label, line, sec in areas.MACHINE_MENU
-                      if (key != "mtu" or m["role"] == "node") and (key not in ("vps-restart", "vps-server") or m.get("provider"))
-                      and (key not in ("luks", "luks-new") or m.get("luks_kept"))],
+                      for key, label, line, sec in machine_menu(m)],
              "hero": hero, "tab": tab,
              "tabs": [{"key": k, "title": t, "icon": i, "to": "/hosts/%s?tab=%s" % (name, k)} for k, t, i in TABS],
              "parts": machine_overview(m, first) if tab == "overview" else machine_services(m, net) if tab == "services" else
@@ -770,6 +784,18 @@ def note_row(n):
     return row(n["title"], n.get("line") or "", info=n.get("info") or "")
 
 
+def opened_row(m, now=None):
+    """Who opened its disk at its last start (the owner, 20 Dec 2026: "was that a TPM, or a Tang server I don't know?")."""
+    o = m.get("opened") or {}
+    if not o.get("at"):
+        return None
+    title, how = bootopen.words(o)
+    fits = len(title) <= TEXT_LIMITS["title"]       # (several long names: all of them behind the ⓘ)
+    return row(title if fits else "Unlocked at boot", " · ".join(x for x in (how, "%s ago" % short((now or time.time()) - o["at"])) if x), lines=0,
+               dot="warn" if o.get("stranger") or o.get("full") else None,
+               info=info_of("SSH key %s" % o["key"] if o.get("key") else "", "From %s" % o["from"] if o.get("from") else "", "" if fits else title))
+
+
 def silenced_row(s):
     """A message kiwi-stack keeps out of the machine's log (its ks_silence; the owner, 18 Dec 2026: "silence both, but
     make that visible"): its program in the title, the message behind the ⓘ."""
@@ -830,7 +856,8 @@ def machine_overview(m, first=""):
                                   "pattern": r"[0-9]{1,3}(\.[0-9]{1,3}){3}"}]})
     # its LUKS password: under ⋮ (machine:luks), shown on asking, each time in the audit log (the owner, 13 Dec 2026:
     # not in its Overview); a controller keeps it in no place (Kiwi asks /api/hosts/NAME/luks-password)
-    details = [note_row(n) for n in ([] if m["state"] in machtable.RESTS else m["details"])] + [silenced_row(s) for s in (f or {}).get("silenced") or [] if s.get("name")]
+    details = [x for x in [opened_row(m) if m["ok"] else None] if x] + [note_row(n) for n in ([] if m["state"] in machtable.RESTS else m["details"])] \
+        + [silenced_row(s) for s in (f or {}).get("silenced") or [] if s.get("name")]
     if details:
         parts.append(group("Details", details))
     moved = site_row(m)
@@ -869,8 +896,10 @@ def machine_overview(m, first=""):
         if fw.get("needs_restart"):     # the same, and it reboots at once to finish them
             rows.append(row("Install and reboot now…", "Finishes them, its apps stop meanwhile",
                             go="firmware-now:%s" % name, act=True))
+    if m["new"]:
+        rows.append(row("Reboot, Power off, Update", "Not installed yet: its Next step comes first", off=True))
     parts.append(group("Actions", rows))
-    menu = [label.rstrip("…") for _k, label, _l, _s in areas.MACHINE_MENU]
+    menu = [label.rstrip("…") for _k, label, _l, _s in machine_menu(m)]
     parts.append({"kind": "note", "text": "%s and more: under ⋮ at the top." % ", ".join(menu[:2])})
     parts.append({"kind": "fold", "title": "System",
                   "parts": [{"kind": "slot", "name": "details"}]})
@@ -989,6 +1018,32 @@ def counts(net):
             "reachable": sum(by.get(k, 0) for k in ("ok", "warn", "bad", "unlock"))}
 
 
+def ticked_bar():
+    """The bar for what is ticked on Machines: what can be done with several machines, and with several desktops. Both
+    sides draw every button of it (Kiwi Server had a list of its own, without Update and Restart: 22 Dec 2026)."""
+    return {"hint": "Select several to act on:",
+            "machines": [dict(button("Check now", "ticked:status"), tip="A status check of the ticked machines"),
+                         dict(button("Preview", "ticked:plan"),
+                              tip="Shows what Apply would change on the ticked machines. Changes nothing."),
+                         dict(button("Apply", "ticked:apply", ask=["Apply to the ticked machines now?",
+                                                                   "Apps that changed restart for a moment.", "Apply"]),
+                              tip="Sets the ticked machines up the way the settings say now"),
+                         # (one machine or a few, the control node too: Update network for just these, 13 Dec 2026)
+                         dict(button("Update", "ticked:update", ask=["Update the ticked machines?", "OS and apps, one after the other; a reboot "
+                                                                     "where an update needs it.", "Update"]),
+                              tip="OS and app updates of the ticked machines, one after the other"),
+                         # (the page's script puts the ticked machines' names into its question: power.several)
+                         dict(button("Reboot", "ticked:reboot", ask=["Reboot the ticked machines?", "One after the other, the next "
+                                                                     "when the one before is back.", "Reboot"]),
+                              tip="The ticked machines restart one after the other")],
+            "desktops": [dict(button("Update OS", "ticked:desk-update"), tip="The ticked desktops' OS update, now"),
+                         dict(button("Restart", "ticked:desk-restart", ask=["Restart the ticked desktops?", "Whoever is logged in has 5 "
+                                                                            "minutes to save. Only managed desktops restart.", "Restart"]),
+                              tip="The ticked managed desktops restart: a new system image starts with it"),
+                         dict(button("Apply profile", "ticked:desk-profile"),
+                              tip="The network's CA and VPN set up again on the ticked desktops")]}
+
+
 def machines(net, q="", now=None):
     """Machines: the counts (each a filter), the filter, what to do for every machine, the bar for the ticked ones, and
     the table: the masters, then each site with its machines and the people's desktops that stand there (machtable)."""
@@ -1038,27 +1093,7 @@ def machines(net, q="", now=None):
                       {"label": "Network settings", "line": "What every machine takes unless it sets its own",
                        "do": "/settings"}],
              # (nothing to tick, before the first machine is installed: no bar)
-             "bar": {"hint": "Select several to act on:",
-                     "machines": [dict(button("Check now", "ticked:status"), tip="A status check of the ticked machines"),
-                                  dict(button("Preview", "ticked:plan"),
-                                       tip="Shows what Apply would change on the ticked machines. Changes nothing."),
-                                  dict(button("Apply", "ticked:apply"), tip="Sets the ticked machines up the way the settings say now"),
-                                  # (one machine or a few, the control node too: Update network for just these, 13 Dec 2026)
-                                  dict(button("Update", "ticked:update", ask=["Update the ticked machines?",
-                                                                              "OS and apps, one after the other; a reboot "
-                                                                              "where an update needs it.", "Update"]),
-                                       tip="OS and app updates of the ticked machines, one after the other"),
-                                  # (the page's script puts the ticked machines' names into its question: power.several)
-                                  dict(button("Reboot", "ticked:reboot", ask=["Reboot the ticked machines?", "One after the other, the next "
-                                                                              "when the one before is back.", "Reboot"]),
-                                       tip="The ticked machines restart one after the other")],
-                     "desktops": [dict(button("Update OS", "ticked:desk-update"), tip="The ticked desktops' OS update, now"),
-                                  dict(button("Restart", "ticked:desk-restart", ask=["Restart the ticked desktops?", "Whoever is logged in has 5 "
-                                                                                     "minutes to save. Only managed desktops restart.", "Restart"]),
-                                       tip="The ticked managed desktops restart: a new system image starts with it"),
-                                  dict(button("Apply profile", "ticked:desk-profile"),
-                                       tip="The network's CA and VPN set up again on the ticked desktops")]}
-             if any(r["tick"] for g in groups for r in g["rows"]) else None}
+             "bar": ticked_bar() if any(r["tick"] for g in groups for r in g["rows"]) else None}
     parts = [table]
     if t["filtered"] and (t["shown"] or t["desks"]):
         parts.append({"kind": "note", "text": "%d of %d shown. This view has its own address: bookmark it." % (t["shown"], t["all"]),

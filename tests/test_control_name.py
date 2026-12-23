@@ -89,6 +89,53 @@ class TestName(Net):
             self.assertEqual(got["names"], {"control.kiwi": {"allow": allow, "deny": ["10.10.0.0/16"]}})
 
 
+class TestAskingAServer(unittest.TestCase):
+    """names.asked: one question to one DNS server, over real UDP."""
+
+    def ask(self, answer):
+        import socket
+        import threading
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(s.close)
+        s.bind(("127.0.0.1", 0))
+        s.settimeout(5)
+        got = []
+
+        def serve():
+            data, who = s.recvfrom(512)
+            got.append(data)
+            said = answer(data)
+            if said is not None:
+                s.sendto(said, who)
+        t = threading.Thread(target=serve, daemon=True)
+        t.start()
+        out = names.asked("127.0.0.1", "control.kiwi", 0.5, s.getsockname()[1])
+        t.join(5)
+        self.assertEqual(got[0][2:], b"\x01\0\0\x01\0\0\0\0\0\0\x07control\x04kiwi\0\0\x01\0\x01")
+        return out
+
+    @staticmethod
+    def records(*rows):
+        import struct
+        return lambda q: q[:2] + struct.pack(">HHHHH", 0x8580, 1, len(rows), 0, 0) + q[12:] + b"".join(
+            name + struct.pack(">HHIH", kind, 1, 30, len(data)) + data for name, kind, data in rows)
+
+    def test_its_addresses(self):
+        here = b"\xc0\x0c"
+        self.assertEqual(self.ask(self.records((here, 1, bytes([10, 8, 0, 40])))), ["10.8.0.40"])
+        self.assertEqual(self.ask(self.records((here, 5, b"\x01x\0"), (b"\x01x\x04kiwi\0", 1, bytes([10, 8, 0, 40])), (here, 1, bytes([10, 9, 0, 40])))),
+                         ["10.8.0.40", "10.9.0.40"])
+        self.assertEqual(self.ask(self.records()), [])                      # it does not know the name
+
+    def test_no_answer_and_a_broken_one(self):
+        self.assertIsNone(self.ask(lambda q: None))
+        self.assertIsNone(self.ask(lambda q: b"xx" + self.records()(q)[2:]))        # to another question
+        self.assertIsNone(self.ask(lambda q: q))
+        whole = self.records((b"\xc0\x0c", 1, bytes([10, 8, 0, 40])))
+        for n in (0, 1, 5, 11, 30, 35):
+            self.assertIn(self.ask(lambda q, n=n: whole(q)[:n]), (None, []), n)
+
+
 class TestAddresses(Net):
     def test_who_asks_the_control_node_where(self):
         f = self.net(lychee={"role": "node", "network": {"dhcp": False, "address": "192.168.1.31/24"}, "node": self.node("10.8.0.31")},

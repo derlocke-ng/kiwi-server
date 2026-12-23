@@ -15,7 +15,7 @@ from test_control_name import Net  # noqa: E402
 from test_kiwiserver import ROOT, have, write  # noqa: E402
 from test_takeover import Two  # noqa: E402
 
-from kiwiserver import cli, clientagent, control as controlmod, fleetstate, modules as modmod, names, util, zone  # noqa: E402
+from kiwiserver import cli, clientagent, control as controlmod, fleetstate, modules as modmod, names, ui, util, zone  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 OLD, NEW = "control.papaya.kiwi", "control.kiwi"
@@ -113,7 +113,7 @@ class TestServed(Net):
         self.assertEqual(site[OLD], site[NEW])                                  # the same rules, the reports' path with them
         self.assertIn("/api/client/", site[OLD])
         self.assertIn(OLD, r._names[host.hostname])                               # its certificate
-        self.assertIn(OLD, r._admin)                                            # closed to who may not open the page
+        self.assertIn(OLD, r._admin[host.hostname])                                          # closed to who may not open the page
         self.assertIn(OLD, r.aliases)                                           # no service of its own in the lists
         self.assertEqual(names.words(f, self.ms)[OLD], "control")
 
@@ -167,8 +167,11 @@ class TestControlNode(Net):
     def test_a_person_ends_it(self):
         with self.assertRaisesRegex(KiwiError, "no former name"):
             self.c.end_former("other.kiwi")
+        shown = ui.spare_parts(self.c.spare_state())[0]
+        self.assertEqual((shown["title"], shown["rows"][0]["title"], shown["rows"][0]["buttons"][0]["do"]), ("Former address", OLD, "former-end:" + OLD))
         self.c.end_former(OLD)
         self.assertEqual(self.c.former_names(), [])
+        self.assertEqual([p for p in ui.spare_parts(self.c.spare_state()) if p.get("title") == "Former address"], [])
         self.assertEqual(names.former(self.f, NEW), [])
         fleetstate.change(self.f.dir, lambda st: st.update(control_url="https://" + OLD))       # (its machine is not applied yet)
         with self.assertRaisesRegex(KiwiError, "until its machine is applied"):

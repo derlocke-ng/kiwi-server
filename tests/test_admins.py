@@ -72,7 +72,7 @@ class AdminsPageTest(WebBase):
         self.assertIn(">carla<", body)
         self.assertNotIn(">anna<", body)
         status, where = self.ask("/controllers/password-mode", {"emergency_only": "on", "csrf": self.csrf()})
-        self.assertEqual((status, where), (303, "/controllers"))
+        self.assertEqual((status, where.partition("?answer=")[0]), (303, "/controllers"))
         self.assertTrue(self.c.password_emergency())
         self.assertIn("network password: emergency only", [e.get("what") for e in self.c.audit_tail(5)])
         # without the accounts app: one row that says so; with the store closed: nothing of the people

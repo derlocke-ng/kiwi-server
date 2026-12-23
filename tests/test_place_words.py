@@ -253,7 +253,7 @@ class NetworksTest(unittest.TestCase):
                     ("/controllers/password", {"old": "x", "new": "a", "again": "b"}, "", 0),
                     ("/devices/computer-add", {"name": "anna-laptop"}, "", 0),          # (no control page address yet)
                     ("/devices/add", {"name": "anna-phone"}, "anna-phone", 1),
-                    ("/devices/remove", {"name": "anna-phone"}, "anna-phone is off the VPN.", 0),
+                    ("/devices/remove", {"name": "anna-phone"}, "anna-phone is off the VPN: its WireGuard config no longer connects.", 0),
                     ("/devices/computer-restart", {"name": "nobody"}, "", 0),
                     ("/run", {"action": "backup"}, "", 0),
                     ("/run-many", {"action": "desk-restart", "desk": ["anna-laptop", "nobody"]}, "", 0)):

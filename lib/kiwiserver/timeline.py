@@ -14,7 +14,7 @@ import re
 import time
 from datetime import datetime, timedelta
 
-from . import auditwords
+from . import auditwords, util
 
 # what the control node's actions are called, as the page and the app say them (done, not doing)
 VERBS = {"disk unlocked": "Unlocked the disk", "disk password refused": "LUKS password refused at boot",
@@ -83,7 +83,7 @@ SAME = 900          # seconds: the control node's record and the machine's own o
 
 
 def _ts(s):
-    """Epoch seconds of an ISO time, with or without its offset (without: this computer's time)."""
+    """Epoch seconds of an ISO time, with or without its offset (without one, as an old journalctl's list of starts has it: the network's time)."""
     s = str(s or "").strip()
     if not s:
         return 0.0
@@ -98,7 +98,13 @@ def _ts(s):
             return float(s)
         except ValueError:
             return 0.0
-    return d.timestamp()
+    return (d if d.tzinfo else d.replace(tzinfo=util.zone())).timestamp()
+
+
+def said_at(iso, form="%Y-%m-%d %H:%M"):
+    """A stored ISO time as people read it (util.at)."""
+    t = _ts(iso)
+    return util.at(t, form) if t else str(iso or "")
 
 
 def _own(e):
@@ -272,10 +278,10 @@ def keep(items, which):
 
 def by_day(items, now=None):
     """[(day's name, [entries])]: Today, Yesterday, then the weekday and the date."""
-    now = datetime.fromtimestamp(now if now is not None else time.time())
+    now = util.local(now if now is not None else time.time())
     out = []
     for i in items:
-        d = datetime.fromtimestamp(i["ts"]).date() if i["ts"] else None
+        d = util.local(i["ts"]).date() if i["ts"] else None
         name = ("Today" if d == now.date() else "Yesterday" if d == (now - timedelta(days=1)).date()
                 else d.strftime("%A, %d %B") if d else "Earlier")
         if not out or out[-1][0] != name:
@@ -285,8 +291,8 @@ def by_day(items, now=None):
 
 
 def clock(i):
-    """The time of day of an entry, HH:MM, in this computer's time."""
-    return datetime.fromtimestamp(i["ts"]).strftime("%H:%M") if i["ts"] else ""
+    """The time of day of an entry, HH:MM."""
+    return util.at(i["ts"]) if i["ts"] else ""
 
 
 STATE_WORDS = {"failed": "did not work", "running": "running", "waiting": "waiting",

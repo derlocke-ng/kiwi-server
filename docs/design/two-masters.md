@@ -278,6 +278,58 @@ Machine agent 43, after kiwi-killswitch's own drills against agent 39:
   certificate, no answer at all (the record ends the second time in a row), and an answer
   without the network's certificate (the record ends at once).
 
+### The full test on a managed desktop (22 December 2026)
+
+Machine agent 44, after every way to break the kill switch was tried on a managed desktop with two
+masters. What the sections above say about Auto-connect off no longer holds:
+
+- **The watch always runs.** Auto-connect only decides whether the VPN is moved, to the other
+  master or to the network's gateway. Off, the first master carries the Internet on every LAN and
+  no LAN is checked. The kill switch's mode is followed at once in both cases.
+- **A connection that is not as its profile made it** is made again at the next whole look. The
+  agent keeps a checksum of what makes the connection the profile's (`vpn.made`, `vpn-b.made`:
+  the keys, the master's server, the ranges, the pre-shared key, the kill switch's mark) and
+  compares NetworkManager's file with it. Why: with the server set to another address, WireGuard
+  packets went there, and the kill switch, which reads the server from the connection, said
+  `protected`. `autoconnect` is read from the file as well, not from what the agent set last.
+- **In `off` every master's connection goes down.** The kill switch's status names the first
+  master's connection as `vpn` in `off` too, and the agent took it for the one its person protects.
+- **A panic is root's way out and stays.** `kiwi-killswitch panic` sets the network's file aside by
+  the SHA-256 of its bytes (`network_aside` in the status), so any write ends it, also one that
+  changes only the agent's own part (`prefer`, `verified`). While it is set aside, the agent keeps
+  the file byte for byte until the network's part of it changes, and reports `killswitch aside
+  SINCE`. A file that somebody else changed is still put back.
+- **A stopped `kiwi-killswitchd`** is reported (`killswitch stopped`) and, on a managed desktop,
+  started with the report after that, while its table `inet kiwi_ks` is loaded. A plain stop leaves
+  the table, `panic` removes it: a panic that cannot be saved on a full or read-only disk leaves
+  the service stopped, and it stays so. Not at once, because `panic` stops the service before it
+  removes the table.
+- **Neither master answers:** the count of missed echoes starts again. It ran on while the network
+  card was off, and the first master was left 1.4 s after the link was back.
+- **Tailscale** is stopped and masked on a managed desktop. `tailscaled` was what sent traffic
+  from the LAN address whenever the firewall was open.
+
+### A managed desktop's kill switch is installed by its agent (22 December 2026)
+
+Machine agent 45. A freshly installed managed desktop had the network's locked file and no
+kiwi-killswitch, so nothing enforced it.
+
+- **`kiwi-client-agent ks-install`**, as root, on a managed desktop only. The minute's report
+  starts it through `systemd-run` while the kill switch is missing or older than the agent needs
+  (`ks_job`), so a download holds up neither the report nor the VPN.
+- **kiwi-updater comes first**, for root and in its timer mode: nothing that a user's process
+  starts makes root run it. The agent takes the copy in the OS image, or clones the repository and
+  checks the newest release's tag against the release key that the agent carries.
+- **The kill switch's release key is pinned** in `/etc/kiwi-updater/signers/` before the first
+  install, and kiwi-updater runs with `--signed-only`. A key that root pinned already stays.
+- **It arms itself** from the network's file, which is there before it.
+- **Its app and Quick Settings switch are for the whole computer.** The people on a managed desktop
+  run no scripts from their own folders (the roles' fapolicyd rules), so a copy in each home does not
+  work. The agent makes `/etc/kiwi-killswitch/gui-for-all` before it installs, and kiwi-killswitch
+  (0.5.0 or later) then keeps one copy under `/usr/local`. The agent adds the extension to GNOME's
+  default list in dconf's system database.
+- **`leave` removes neither**: the kill switch may be in use with the person's own connection.
+
 ### The exit per group (8 December 2026)
 
 A group names the master its Internet goes through; without it, the network's first master:

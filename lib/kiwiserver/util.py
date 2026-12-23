@@ -188,6 +188,36 @@ def tmp_name(path):
     return "%s.%d-%d.tmp" % (path, os.getpid(), threading.get_ident())
 
 
+def being_written(name):
+    """Is `name` a tmp_name (kiwimodules' too)? It is gone a moment later, or a crash left it: nobody's file, and who walks a folder
+    that others write into passes it by."""
+    return re.search(r"\.\d+-\d+\.tmp$", name) is not None
+
+
+def names(folder):
+    """The names in `folder` while others put files in their place there (write_text: a next file, renamed). One look can miss such a
+    file: its new entry lands where the look has been already (23 Dec 2026: one look in ten on a disk that is written all the time,
+    none in RAM). So it looks until three looks in a row say nothing new, and takes a next file's own name too."""
+    seen, same = set(), 0
+    while same < 3:
+        now = {re.sub(r"\.\d+-\d+\.tmp$", "", n) for n in os.listdir(folder)}
+        same = same + 1 if now <= seen else 1
+        seen |= now
+    return sorted(n for n in seen if os.path.lexists(os.path.join(folder, n)))
+
+
+def walk(root):
+    """os.walk(root) with names(): without the writers' next files, and with every other one."""
+    if not os.path.isdir(root):
+        return
+    here = names(root)
+    dirs = [n for n in here if os.path.isdir(os.path.join(root, n))]
+    yield root, dirs, [n for n in here if n not in dirs]
+    for d in dirs:
+        if not os.path.islink(os.path.join(root, d)):
+            yield from walk(os.path.join(root, d))
+
+
 def settle(tmp, path):
     """`tmp` becomes `path`, and stays so through a power cut: its bytes are forced to the
     disk before the name changes, and the folder after. Without this a file written and

@@ -532,7 +532,7 @@ def open_summary(here, there):
 def read_tree(root):
     """{relative path: bytes} of every file below root (links are not followed)."""
     out = {}
-    for dp, _dn, fns in os.walk(root):
+    for dp, _dn, fns in util.walk(root):
         for fn in fns:
             p = os.path.join(dp, fn)
             if fn != ".kiwi-lock" and os.path.isfile(p) and not os.path.islink(p):     # (a writer's lock)

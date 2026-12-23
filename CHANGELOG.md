@@ -13,6 +13,7 @@
 - **The proxy's log has no queries** (reverse-proxy 1.5.8): a password's reset link or a share's token is not in there any more.
 - **Kiwi Server:** the switches in the rows of NBDE, Controllers and an account's groups work again.
 - **Audit log:** each time a secret is shown or downloaded, with the account's name.
+- **Secret store:** saving it no longer stops when another job writes a secret at the same moment.
 
 ## 2.419.0 — Access that ends with a person, machine keys that rotate, a restore that loses nothing
 

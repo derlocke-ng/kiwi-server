@@ -13271,6 +13271,61 @@ class TestStore(StoreBase):
         self.assertEqual(mod(["rsa", "-noout", "-modulus", "-in", key]),
                          mod(["x509", "-noout", "-modulus", "-in", os.path.join(os.path.dirname(full), "cert.pem")]))
 
+    def test_the_store_is_packed_whole_while_others_write_into_it(self):
+        """Seen on 23 Dec 2026: a desktop's report wrote the pins while the store was saved, and its next file was gone before it
+        was packed. What is packed is every file, the old one or the new one, and never a writer's next file."""
+        import tarfile
+        from kiwiserver import merge
+        tree = os.path.join(self.tmp, "tree")
+        os.makedirs(os.path.join(tree, "ca"))
+        for name, text in (("pins.json", "{}\n"), ("seed", "a seed\n"), ("ca/a.key", "a key\n"), ("notes.tmp", "a file of that name\n")):
+            util.write_text(os.path.join(tree, name), text, 0o600)
+        still = store.snapshot(tree)
+        write(os.path.join(tree, os.path.basename(util.tmp_name("pins.json"))), "{ha")      # (a crash left it, or it is written now)
+        self.assertEqual(store.snapshot(tree), still)
+        self.assertEqual(sorted(merge.read_tree(tree)), ["ca/a.key", "notes.tmp", "pins.json", "seed"])
+
+        def held(data):
+            with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+                return {m.name: tar.extractfile(m).read() for m in tar.getmembers() if m.isfile()}
+        pins, read = os.path.join(tree, "pins.json"), util.read_bytes
+        for new in ("{}", json.dumps({"k%d" % n: "v" * 64 for n in range(200)})):       # shorter, longer than when it was looked at
+
+            def replaced(path):
+                if path == pins:
+                    util.write_text(pins, new, 0o600)
+                return read(path)
+            with mock.patch.object(util, "read_bytes", replaced):
+                got = held(store.snapshot(tree))
+            self.assertEqual((got["pins.json"], got["seed"], len(got)), (new.encode(), b"a seed\n", 4))
+        with mock.patch.object(util, "read_bytes", lambda p: (os.remove(p) if p == pins else None, read(p))[1]):
+            self.assertRaises(FileNotFoundError, store.snapshot, tree)      # (one that goes away: never a store without it)
+
+        # the open store lies in RAM (on a disk that is written without a pause even three looks miss a file now and then)
+        if not (os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK)):
+            self.skipTest("no RAM to write to")
+        ram = tempfile.mkdtemp(dir="/dev/shm")
+        self.addCleanup(shutil.rmtree, ram, True)
+        store.extract(still, ram)
+        pins = os.path.join(ram, "pins.json")
+        stop = threading.Event()
+
+        def writer():
+            n = 0
+            while not stop.is_set():
+                n += 1
+                util.write_text(pins, json.dumps({"n": "x" * (n % 5000)}), 0o600)
+        t = threading.Thread(target=writer)
+        t.start()
+        try:
+            for _ in range(150):
+                got = held(store.snapshot(ram))
+                self.assertEqual((sorted(got), set(json.loads(got["pins.json"])) <= {"n"}), (sorted(held(still)), True))
+                self.assertEqual(sorted(merge.read_tree(ram)), sorted(got))
+        finally:
+            stop.set()
+            t.join()
+
     def test_writers_at_the_same_moment_never_break_the_store(self):
         """Two commands that save the store at once (a backup, and the control node's own look) used
         one shared temporary file: the store could end up half of each, and the recovery key no
@@ -23081,10 +23136,11 @@ class TestRotate(Base):
         first, second = f.seed_from(), f.seed_id()
         self.rotate.seed_begin(f, self.ms)
         f = config.Fleet.load(f.path)
-        self.assertIn("KS_SEED_FROM='%s %s'" % (first, second), self.stack_vars(f, "sh3"))         # while it is under way
+        both = " ".join(sorted((first, second)))        # (two of one day: by their ids, and a machine takes either)
+        self.assertIn("KS_SEED_FROM='%s'" % both, self.stack_vars(f, "sh3"))         # while it is under way
         self.rotate.seed(f, self.ms, lambda n: 0, say=lambda _x: None)
         f = config.Fleet.load(f.path)
-        self.assertEqual(f.seed_from(), "%s %s" % (first, second))                                  # and after it
+        self.assertEqual(f.seed_from(), both)                                  # and after it
 
     def test_the_seed_command_tells_the_others_and_applies_each_machine(self):
         f = self.seed_fleet()

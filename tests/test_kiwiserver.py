@@ -13530,8 +13530,8 @@ class TestEraseCommand(Base):
               b"KIWI-PART signup\nKIWI-NONE\nKIWI-RC 0\n"
               b"KIWI-PART cloud\nKIWI-USER 7c9e6679-7425-40de-944b-e07fc1f90ae7 {\"user_id\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\", "
               b"\"backend\": \"user_oidc\"}\nKIWI-END\nKIWI-RC 0\n"
-              b"KIWI-PART paperless\nKIWI {\"id\": 4, \"theirs\": true, \"documents\": 2}\nKIWI-RC 0\n"
-              b"KIWI-PART git\nKIWI-USER dora dora@id.lychee.kiwi\nKIWI-END\nKIWI-RC 0\n")
+              b"KIWI-PART paperless\nKIWI [{\"id\": 4, \"uids\": [\"7c9e6679-7425-40de-944b-e07fc1f90ae7\"], \"documents\": 2}]\nKIWI-RC 0\n"
+              b"KIWI-PART git\nKIWI-GIT {\"id\": 5, \"login\": \"dora\", \"login_name\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\", \"source_id\": 2}\nKIWI-END\nKIWI-RC 0\n")
 
     def run_cli(self, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -13560,9 +13560,9 @@ class TestEraseCommand(Base):
             self.assertEqual(rc, 0, err)
             got = json.loads(out)
             rows = {r["key"]: r for r in got["parts"]}
-            self.assertEqual(sorted(rows), ["accounts@lychee", "cloud@lychee", "git@lychee", "paperless@lychee"])
-            self.assertEqual((rows["paperless@lychee"]["tick"], rows["paperless@lychee"]["why"]), (False, "retention"))
-            self.assertTrue(rows["git@lychee"]["tick"])                    # its address is the accounts' one
+            self.assertEqual(sorted(rows), ["accounts@lychee", "cloud:7c9e6679@lychee", "git:7c9e6679@lychee", "paperless:7c9e6679@lychee"])
+            self.assertEqual((rows["paperless:7c9e6679@lychee"]["tick"], rows["paperless:7c9e6679@lychee"]["why"]), (False, "retention"))
+            self.assertTrue(rows["git:7c9e6679@lychee"]["tick"])           # its sign-in has her id
             self.assertEqual(got["backups"]["text"], "up to 3 months")
             self.assertEqual([t for t, _s in sent], ["core@lychee"])        # one look at the one machine with parts
             sent.clear()
@@ -13574,13 +13574,13 @@ class TestEraseCommand(Base):
             rc, out, err = self.run_cli("accounts", f.path, "erase", "dora", "--yes")
             self.assertEqual(rc, 0, err)
             done = json.loads(out.strip().splitlines()[-1])
-            self.assertEqual(done, {"erase": "dora", "erased": ["cloud@lychee", "git@lychee", "accounts@lychee"],
-                                    "kept": ["paperless@lychee"], "failed": [], "by_hand": []})
+            self.assertEqual(done, {"erase": "dora", "erased": ["cloud:7c9e6679@lychee", "git:7c9e6679@lychee", "accounts@lychee"],
+                                    "kept": ["paperless:7c9e6679@lychee"], "failed": [], "by_hand": []})
             erased = [s for _t, s in sent if "KIWI-PART" not in s]
             self.assertIn("occ user:delete 7c9e6679-7425-40de-944b-e07fc1f90ae7", erased[0])
-            self.assertIn("forgejo admin user delete --username dora --purge", erased[1])
+            self.assertIn("forgejo admin user delete --id 5 --username dora --purge", erased[1])
             self.assertIn('sh "$S" delete "$name"', erased[2])              # the account last
-            self.assertIn('sh "$S" forget "$name"', erased[3])              # nothing kept of them any more: the name is free
+            self.assertEqual(len(erased), 3)                                # Paperless keeps hers: her id stays noted
             sent.clear()
             rc, out, err = self.run_cli("accounts", f.path, "erase", "dora", "--yes", "--only", "paperless@lychee")
             self.assertEqual(rc, 0, err)
@@ -13628,9 +13628,10 @@ class TestExportCommand(Base):
         """remote.run: the accounts machine's answers."""
         self.sent.append(script)
         if "KIWI-LIST" in script:
-            return b'KIWI-LIST [{"name": ["dora"], "memberof": ["admins@id.lychee.kiwi"]}]\nKIWI-END\n'
+            return b'KIWI-LIST [{"name": ["dora"], "uuid": ["7c9e6679-7425-40de-944b-e07fc1f90ae7"], "memberof": ["admins@id.lychee.kiwi"]}]\n' \
+                b'KIWI-END\nKIWI-EARLIER {"earlier": []}\n'
         if "occ user:info" in script:           # Nextcloud runs and does not know dora
-            return b"KIWI {}\n"
+            return b"KIWI-END\n"
         return b'KIWI-REQUESTS [{"name": "dora", "why": "made-up words", "state": "accepted"}]\n'
 
     def run_cli(self, *args, stdin=""):
@@ -13669,7 +13670,7 @@ class TestExportCommand(Base):
         self.assertEqual(said.count(pw), 1)
         self.assertEqual(done, {"export": "dora", "exported": ["accounts@lychee", "signup@lychee"], "empty": ["cloud@lychee"],
                                 "failed": [], "left": ["audit@lychee"], "file": out})          # the audit log is on the control node
-        self.assertEqual(len(self.sent), 3)
+        self.assertEqual(len(self.sent), 4)              # (the ids first)
         with pyzipper.AESZipFile(out) as z:
             z.setpassword(pw.encode())
             self.assertRegex(" ".join(z.namelist()), r"^kiwi-export-\d{4}-\d\d-\d\d/README.txt kiwi-export-\d{4}-\d\d-\d\d/accounts/"

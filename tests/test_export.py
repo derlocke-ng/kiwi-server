@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 sys.path.insert(0, HERE)
 from kiwiserver import export as exportmod          # noqa: E402
 from kiwiserver.util import KiwiError               # noqa: E402
-from test_erase import ACCOUNTS_SH, DORA, FAKE_RT         # noqa: E402
+from test_erase import ACCOUNTS_SH, BEFORE, DORA, FAKE_CURL, FAKE_RT, forgejo         # noqa: E402
 
 try:
     import pyzipper
@@ -41,13 +41,13 @@ class ExportBase(unittest.TestCase):
         self.state = os.path.join(self.tmp, "machine")
         os.makedirs(os.path.join(self.state, "bin"))
         self.rt, self.sh = os.path.join(self.state, "rt"), os.path.join(self.state, "accounts.sh")
-        for path, text in ((self.rt, FAKE_RT), (self.sh, ACCOUNTS_SH)):
+        for path, text in ((self.rt, FAKE_RT), (self.sh, ACCOUNTS_SH), (os.path.join(self.state, "bin", "curl"), FAKE_CURL)):
             with open(path, "w") as fh:
                 fh.write(text.replace("@PY@", sys.executable))
             os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
         # (Nextcloud and Immich on lychee and Paperless on quince run and do not know dora: their own data is TestCloud's,
         # TestImmich's and TestPaperless's)
-        self.parts = {"running": ["kn-signup", "nextcloud-aio-nextcloud", "kn-immich-db", "kn-paperless"], "cloud": {}, "paperless": {}, "immich": {}, "git": {},
+        self.parts = {"running": ["kn-signup", "nextcloud-aio-nextcloud", "kn-immich-db", "kn-paperless"], "cloud": {}, "paperless": [], "immich": {}, "git": [],
                       "xmpp": {}}
         self.people = [{"name": ["dora"], "uuid": [DORA], "displayname": ["Dora"], "mail": ["dora@id.lychee.kiwi"],
                         "memberof": ["admins@id.lychee.kiwi", "idm_all_persons@id.lychee.kiwi", "admins@id.lychee.kiwi"]},
@@ -98,6 +98,11 @@ class ExportBase(unittest.TestCase):
         acc = host("lychee", ["accounts", "cloud", "immich", "xmpp"])
         ms = [erasemod.machine(h, "kn", acc) for h in (acc, host("quince", ["backup-server", "paperless"]))]
         return ms, ms[0]
+
+    def known(self, *ids, **names):
+        """The machines as they are once the accounts said the ids: (id, until) each, dora's alone without."""
+        ms, _acc = self.machines()
+        return [dict(m, ids=[{"id": i, "until": u} for i, u in ids or ((DORA, ""),)], names=names) for m in ms]
 
     def collect(self, name="dora", audit=True, **kw):
         ms, acc = self.machines()
@@ -211,8 +216,8 @@ class TestCollect(ExportBase):
         got = self.collect(only=["signup@lychee"])
         rows = {p["key"]: p for p in got["parts"]}
         self.assertEqual((rows["accounts@lychee"]["left"], rows["audit@kiwi2"]["left"]), ("not chosen", "not chosen"))
-        self.assertEqual(len(self.scripts), 1)
-        self.assertIn("' show || exit 1", self.scripts[0][1])
+        self.assertEqual(len(self.scripts), 2)                                # (the ids first)
+        self.assertIn("' show || exit 1", self.scripts[1][1])
         for only, why in ((["cloud@quince"], "none of what this export takes"), (["cloud"], "not an app on a machine")):
             with self.assertRaisesRegex(KiwiError, why):
                 self.collect(only=only)
@@ -256,7 +261,7 @@ class TestCollect(ExportBase):
         got["later"] = [{"part": "vault", "label": "Passwords (Vaultwarden)", "machine": "quince"}]
         self.assertIn("- Passwords (Vaultwarden) on quince: encrypted end to end, so only they can export it (in the app: Tools, "
                       "Export vault)", exportmod.readme(got, WHEN))
-        self.assertIn("- Documents (Paperless) on quince: not taken: Paperless does not run there.\n", text)
+        self.assertIn("- Documents (Paperless) on quince: not taken: Documents (Paperless) does not run there.\n", text)
         self.assertIn("7-Zip, WinRAR, Keka and The Unarchiver", text)
         self.assertIn("The tools built into Windows and macOS cannot.", text)
         self.assertLess(len(text.splitlines()), 20)
@@ -292,6 +297,44 @@ class TestCollect(ExportBase):
 
 
 @unittest.skipUnless(pyzipper, "pyzipper is not here (the control image has it from the release after 2.357.1 on)")
+class TestWhose(ExportBase):
+    """Only what has the id of the account (erase.whose): what has no id goes in when it cannot be another's."""
+    def test_a_name_that_an_earlier_account_had(self):
+        with open(os.path.join(self.state, "earlier.json"), "w") as fh:
+            json.dump([{"until": "2026-12-01", "id": BEFORE}], fh)
+        self.parts["cloud"] = {BEFORE: {"user_id": BEFORE}, "dora": {"user_id": "dora"}}
+        self.save()
+        rows = {p["key"]: p for p in self.collect()["parts"]}
+        self.assertEqual((rows["cloud@lychee"]["found"], rows["cloud@lychee"]["left"]),
+                         (False, "not taken: a user of its own with the same name, an earlier account of that name"))
+        self.assertEqual((rows["signup@lychee"]["files"], rows["signup@lychee"]["left"]), ([], "not taken: several accounts had that name"))
+        self.assertEqual(rows["audit@kiwi2"]["what"], "1 line")                     # hers only: after the earlier one's last day
+        self.assertTrue(rows["accounts@lychee"]["found"])
+
+    def test_a_request_that_waits_is_handed_to_nobody(self):
+        """Dora is deleted, a newcomer asks for the name: their own words are not hers."""
+        self.people = [p for p in self.people if p["name"] != ["dora"]]
+        with open(os.path.join(self.state, "earlier.json"), "w") as fh:
+            json.dump([{"until": "2026-12-01", "id": DORA}], fh)
+        self.signup["kn-signup"][0]["state"] = "waiting"
+        self.save()
+        row = {p["key"]: p for p in self.collect()["parts"]}["signup@lychee"]
+        self.assertEqual((row["found"], row["files"]), (False, []))
+
+    def test_the_log_is_left_out_where_people_change_their_user_names(self):
+        ms, acc = self.machines()
+        acc["host"].module_settings["accounts"]["self_rename"] = True
+        with mock.patch.object(self, "machines", lambda: (ms, acc)):
+            row = {p["key"]: p for p in self.collect()["parts"]}["audit@kiwi2"]
+        self.assertEqual((row["found"], row["files"]), (False, []))
+        self.assertIn("may change their user name", row["left"])
+
+    def test_the_log_begins_with_the_making_of_the_account(self):
+        with open(self.audit, "a") as fh:
+            fh.write("\n" + json.dumps({"time": "2026-12-05T10:00:00+0000", "user": "admin", "what": "accounts: create", "name": "dora Dora"}) + "\n")
+        self.assertEqual([x["time"][:10] for x in exportmod.audit_lines(self.audit, "dora")], ["2026-12-05"])
+
+
 class TestArchive(ExportBase):
     def export(self, out, pw, **kw):
         ms, acc = self.machines()
@@ -409,8 +452,7 @@ class TestCloud(ExportBase):
         return ("KIWI-DAV %s\n%sKIWI-END\n" % (json.dumps(self.dav), "".join("KIWI-DIR %s %d\n" % kv for kv in self.dirs.items()))).encode()
 
     def part(self, room=10 << 30):
-        ms, acc = self.machines()
-        ms[0]["ids"] = [{"id": DORA, "until": ""}]
+        ms = self.known()
         return exportmod.cloud_part(ms[0], "dora", self.run_cloud, lambda h, o=None: "core@" + h.name, None, room)
 
     def test_its_details_calendars_contacts_and_files(self):
@@ -447,7 +489,7 @@ class TestCloud(ExportBase):
         ms, _acc = self.machines()
 
         def of(*ids):
-            m = dict(ms[0], ids=[{"id": i * 8 + "-0000-4000-8000-" + i * 12, "until": u} for i, u in ids])
+            m = dict(ms[0], ids=[{"id": i * 8 + "-0000-4000-8000-" + i * 12, "until": u} for i, u in ids], names={})
             run = lambda tgt, script, **kw: ("".join('KIWI-USER %s {"user_id": "%s"}\n' % (x["id"], x["id"]) for x in m["ids"]) + "KIWI-END\n").encode() \
                 if "occ user:info" in script else self.run_cloud(tgt, script)       # noqa: E731
             got = exportmod.cloud_part(m, "dora", run, lambda h, o=None: h.name, None, None)
@@ -455,12 +497,11 @@ class TestCloud(ExportBase):
         self.assertEqual(of(("a", ""), ("b", "2026-11-02")), "a")               # the account of now
         self.assertEqual(of(("b", "2026-11-02")), "b")                          # deleted: still theirs
         self.assertIsNone(of())
-        with self.assertRaisesRegex(KiwiError, "2 deleted accounts had the name dora"):
-            of(("b", "2026-11-02"), ("c", "2026-12-20"))
+        self.assertIsNone(of(("b", "2026-11-02"), ("c", "2026-12-20")))         # nobody can say which is meant
 
     def test_not_running_unknown_and_strange_names(self):
         self.down = True
-        with self.assertRaisesRegex(KiwiError, "Nextcloud does not run there"):
+        with self.assertRaisesRegex(KiwiError, "Nextcloud. does not run there"):
             self.part()
         ms, _acc = self.machines()
         for uid in ("../root", "a b", ""):
@@ -527,7 +568,7 @@ class TestImmich(ExportBase):
 
     def setUp(self):
         super().setUp()
-        self.found = {"count": 1, "user": {"id": self.UID, "assets": 2, "theirs": True}}
+        self.found = [{"id": self.UID, "assets": 2, "oauth": DORA}]
         self.size, self.down, self.asked = "4096", False, []
 
     def run_immich(self, tgt, script, data=None, timeout=None):
@@ -545,7 +586,7 @@ class TestImmich(ExportBase):
         return b"[]\n"
 
     def part(self, room=10 << 30):
-        ms, _acc = self.machines()
+        ms = self.known()
         return exportmod.immich_part(ms[0], "dora", self.run_immich, lambda h, o=None: "core@" + h.name, None, room)
 
     def test_its_records_and_its_photos(self):
@@ -571,18 +612,20 @@ class TestImmich(ExportBase):
         self.assertIn("f.type = 'sidecar'", streamed[1])
 
     def test_no_user_two_users_no_room_not_running(self):
-        self.found = {"count": 0, "user": None}
-        self.assertEqual(self.part(), {"found": False, "files": [], "what": ""})
-        self.found = {"count": 2, "user": {"id": self.UID}}
-        with self.assertRaisesRegex(KiwiError, "2 Immich users have the address dora@"):
-            self.part()
-        self.found = {"count": 1, "user": {"id": self.UID, "assets": 2}}
+        self.found = []
+        self.assertEqual(self.part(), {"found": False, "files": [], "what": "", "left": ""})
+        for oauth, why in (("", "a user of its own with the same name"), (self.UID, "another account's")):       # her address, not her id
+            self.found = [{"id": self.UID, "assets": 2, "oauth": oauth}]
+            self.asked = []
+            self.assertEqual(self.part(), {"found": False, "files": [], "what": "", "left": "not taken: " + why})
+            self.assertEqual(len(self.asked), 1)                                # nothing of theirs is even read
+        self.found = [{"id": self.UID, "assets": 2, "oauth": DORA}]
         with self.assertRaisesRegex(KiwiError, "not enough room for their photos where the export goes"):
             self.part(room=1 << 20)
-        self.found = {"count": 1, "user": {"id": self.UID, "assets": 0}}
+        self.found = [{"id": self.UID, "assets": 0, "oauth": DORA}]
         self.assertNotIn("photos.tar", [f for f, _d in self.part(room=1 << 20)["files"]])     # none: no tar, no room needed
         self.down = True
-        with self.assertRaisesRegex(KiwiError, "Immich does not run there"):
+        with self.assertRaisesRegex(KiwiError, "Immich. does not run there"):
             self.part()
         ms, _acc = self.machines()
         for uid in ("dora", "'; drop table asset; --", ""):
@@ -596,7 +639,7 @@ class TestPaperless(ExportBase):
 
     def setUp(self):
         super().setUp()
-        self.found, self.said, self.down, self.asked = {"id": 3, "theirs": True, "documents": 2}, "KIWI-USER %s\nKIWI-SIZE 2 4096\n", False, []
+        self.found, self.said, self.down, self.asked = [{"id": 3, "uids": [DORA], "documents": 2}], "KIWI-USER %s\nKIWI-SIZE 2 4096\n", False, []
 
     def run_paperless(self, tgt, script, data=None, timeout=None):
         self.asked.append(script)
@@ -607,7 +650,7 @@ class TestPaperless(ExportBase):
         return (self.said % json.dumps({"username": "dora", "email": "dora@id.lychee.kiwi", "first_name": WORDS})).encode()
 
     def part(self, room=10 << 30):
-        ms, _acc = self.machines()
+        ms = self.known()
         return exportmod.paperless_part(ms[1], "dora", self.run_paperless, lambda h, o=None: "core@" + h.name, None, room)
 
     def test_its_records_and_its_documents(self):
@@ -629,12 +672,14 @@ class TestPaperless(ExportBase):
         self.assertIn("tar -cf - --ignore-failed-read --verbatim-files-from -T -", streamed[1])
 
     def test_none_several_no_room_not_running_and_strange_ids(self):
-        self.found = {}
-        self.assertEqual(self.part(), {"found": False, "files": [], "what": ""})
-        self.found = {"several": 2}
-        with self.assertRaisesRegex(KiwiError, "2 Paperless users fit dora"):
+        self.found = []
+        self.assertEqual(self.part(), {"found": False, "files": [], "what": "", "left": ""})
+        self.found = [{"id": 3, "uids": []}, {"id": 4, "uids": [TestImmich.UID]}]
+        self.assertEqual(self.part()["left"], "not taken: a user of its own with the same name, another account's")
+        self.found = [{"id": 3, "uids": [DORA]}, {"id": 4, "uids": [DORA]}]
+        with self.assertRaisesRegex(KiwiError, "2 users there have the id of dora"):
             self.part()
-        self.found = {"id": 3}
+        self.found = [{"id": 3, "uids": [DORA]}]
         with self.assertRaisesRegex(KiwiError, "not enough room for their documents where the export goes"):
             self.part(room=1 << 20)
         self.said = "KIWI-USER %s\nKIWI-SIZE 0 0\n"
@@ -643,7 +688,7 @@ class TestPaperless(ExportBase):
         with self.assertRaisesRegex(KiwiError, "Paperless did not say what it keeps"):
             self.part()
         self.down = True
-        with self.assertRaisesRegex(KiwiError, "Paperless does not run there"):
+        with self.assertRaisesRegex(KiwiError, "Paperless. does not run there"):
             self.part()
         ms, _acc = self.machines()
         for uid in ("3; rm -rf /", "", "x"):
@@ -657,15 +702,15 @@ class TestForgejo(ExportBase):
 
     def setUp(self):
         super().setUp()
-        self.find = "KIWI-USER Dora dora@id.lychee.kiwi\nKIWI-ORG acme\nKIWI-END\n"
+        self.find = "KIWI-GIT %s\nKIWI-GIT []\nKIWI-ORG Dora acme\nKIWI-END\n" % json.dumps(forgejo(5, "Dora", DORA, "dora@id.lychee.kiwi"))
         self.sizes, self.asked = "KIWI-DIR dora 200\nKIWI-DIR acme 100\nKIWI-END\n", []
 
     def run_git(self, tgt, script, data=None, timeout=None):
         self.asked.append(script)
-        return (self.find if "admin user list" in script else self.sizes).encode()
+        return (self.find if "admin/users" in script else self.sizes).encode()
 
     def part(self, room=10 << 30):
-        ms, _acc = self.machines()
+        ms = self.known()
         return exportmod.forgejo_part(ms[0], "dora", self.run_git, lambda h, o=None: "core@" + h.name, None, room)
 
     def test_their_details_and_repositories(self):
@@ -685,14 +730,16 @@ class TestForgejo(ExportBase):
 
     def test_none_no_room_not_running_and_strange_names(self):
         self.find = "KIWI-END\n"
-        self.assertEqual(self.part(), {"found": False, "files": [], "what": ""})
-        self.find = "KIWI-USER dora dora@id.lychee.kiwi\nKIWI-END\n"
+        self.assertEqual(self.part(), {"found": False, "files": [], "what": "", "left": ""})
+        self.find = "KIWI-GIT %s\nKIWI-END\n" % json.dumps(forgejo(5, "dora", TestImmich.UID))
+        self.assertEqual(self.part()["left"], "not taken: another account's")
+        self.find = "KIWI-GIT %s\nKIWI-END\n" % json.dumps(forgejo(5, "dora", DORA))
         with self.assertRaisesRegex(KiwiError, "not enough room for their repositories where the export goes"):
             self.part(room=1 << 10)
         self.sizes = "KIWI-END\n"
         self.assertEqual([f for f, _d in self.part(room=1)["files"]], ["user.json"])       # no repositories: no tar
         self.find = "KIWI-DOWN\n"
-        with self.assertRaisesRegex(KiwiError, "Forgejo does not run there"):
+        with self.assertRaisesRegex(KiwiError, "Forgejo. does not run there"):
             self.part()
         ms, _acc = self.machines()
         for bad in (("dora; rm -rf /", []), ("dora", ["../x"]), ("", [])):
@@ -718,9 +765,9 @@ class TestXmpp(ExportBase):
                 "KIWI-ROOMS\nteam@conference.jabber.lychee.kiwi\nKIWI-END-ROOMS\n"
                 "KIWI-LAST 2026-12-17T09:51:47Z\tOnline\nKIWI-OFFLINE 3\nKIWI-END\n" % WORDS).encode()
 
-    def part(self):
+    def part(self, chosen=True):
         ms, _acc = self.machines()
-        return exportmod.xmpp_part(ms[0], "dora", self.run_xmpp, lambda h, o=None: "core@" + h.name, None, None)
+        return exportmod.xmpp_part(ms[0], "dora", self.run_xmpp, lambda h, o=None: "core@" + h.name, None, chosen)
 
     def test_each_address_with_its_contacts_vcard_rooms_and_status(self):
         got = self.part()
@@ -738,6 +785,11 @@ class TestXmpp(ExportBase):
                          {"last_seen": "2026-12-17T09:51:47Z", "last_status": "Online", "waiting_messages": 3})
         self.assertIn("su ejabberd -s /bin/sh -c", self.asked[1])
         self.assertTrue(self.asked[1].rstrip().endswith('"$name" jabber.lychee.kiwi'))   # account and host as arguments
+
+    def test_an_address_is_taken_only_when_somebody_chose_it(self):
+        self.assertEqual(self.part(chosen=False), {"found": False, "files": [], "what": "",
+                                                   "left": "not taken: an XMPP address with this name, which may be somebody else's"})
+        self.assertEqual(len(self.asked), 1)
 
     def test_none_stopped_and_strange_services(self):
         self.find = "KIWI-END\n"

@@ -4007,9 +4007,13 @@ class EraseDialog(Adw.Dialog):
     keep its documents, and a user of a part's own with the same name, are not ticked by themselves."""
     WHY = {"retention": ("kept: retention duty", "A legal duty to keep these documents comes first (GDPR Art. 17(3)(b)). "
                                                  "Tick it to erase them anyway."),
-           "own": ("kept: its own user", "Not made by the accounts, only the same name: it may be someone else. "
-                                         "Tick it if it is them."),
+           "own": ("kept: its own user", "No id of an account there, so whose it is, is not known: it may be "
+                                         "someone else. Tick it if it is them."),
+           "denied": ("kept: denied", "No account came of this request, so whose it is, is not known. Tick it to delete it."),
            "earlier": ("kept: earlier account", "A deleted account had this name. Tick only this to erase its files and keep the account of today."),
+           "other": ("kept: another account", "Its sign-in is another account's. Only the name or the address is the "
+                                              "same. Ticked, it is erased and today's account stays."),
+           "shared": ("kept: name used before", "A request says only a name, and several accounts had this one. Tick it if it is theirs."),
            "orgs": ("kept: owns organisations", "Erasing them in Forgejo deletes the organisations they own alone, with all "
                                                 "their repositories. Hand them over to someone else in Forgejo first, or "
                                                 "tick it to delete them too.")}

@@ -152,13 +152,15 @@ class TestAddresses(Net):
                       clientagent.install_script(f, "desk", agent.url(f, self.ms), "CA\n"))
 
 
-class TestAgent(unittest.TestCase):
+class TestAgent(unittest.TestCase):          # (another name of the page than control.kiwi: "NAME/WAY" in `served` and in what it asked)
     """The agents' shell for real, against a stand-in of curl: `served` holds which way ("name" or an address) answers with what."""
     CURL = r'''#!/bin/bash
-w=name; o=
-while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift ;; --resolve) [ "${2%:*}" = control.kiwi:443 ] || exit 9; w=${2##*:}; shift ;; esac; shift; done
+w=name; o=; r=; n=
+while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift ;; --resolve) r=${2%:*}; w=${2##*:}; shift ;; https://*) n=${1#https://}; n=${n%%/*} ;; esac; shift; done
+[ -z "$r" ] || [ "$r" = "$n:443" ] || exit 9
+[ "$n" = control.kiwi ] || w=$n/$w
 echo "$w" >> T/asked
-c=$(sed -n "s/^$w //p" T/served)
+c=$(sed -n "s|^$w ||p" T/served)
 [ -n "$o" ] && echo "said $c" > "$o"
 printf '%s' "${c:-000}"
 [ -n "$c" ]
@@ -179,8 +181,8 @@ printf '%s' "${c:-000}"
                 os.chmod(os.path.join(self.t, name), 0o755)
         self.conf("%s %s" % (self.LAN, self.VPN))
 
-    def conf(self, at):
-        write(os.path.join(self.t, "agent/conf"), 'URL=https://control.kiwi\nNAME=quince\nAT="%s"\n' % at)
+    def conf(self, at, name="control.kiwi"):
+        write(os.path.join(self.t, "agent/conf"), 'URL=https://%s\nNAME=quince\nAT="%s"\n' % (name, at))
 
     def report(self, served, *args):
         """One run while {way: code} answers -> the ways it asked, in order."""
@@ -221,6 +223,35 @@ printf '%s' "${c:-000}"
     def test_without_addresses_only_the_name(self):
         self.conf("")
         self.assertEqual(self.report({}), ["name"])
+
+    def test_a_new_name_counts_once_it_took_a_report(self):
+        """The control page's name changed, and the control node, applied last, does not serve it yet (22 Dec 2026)."""
+        url = lambda: util.read_text(os.path.join(self.t, "state", "url")).strip()       # noqa: E731
+        self.conf(self.LAN)
+        self.report({"name": 200})
+        self.assertEqual(url(), "https://control.kiwi")
+        self.conf(self.LAN, "page.kiwi")
+        new, new_lan = "page.kiwi/name", "page.kiwi/" + self.LAN
+        self.assertEqual(self.report({"name": 200}), [new, new_lan, "name"])            # the new one first, each time
+        self.assertEqual(self.report({self.LAN: 200}), [new, new_lan, "name", self.LAN])         # its name is gone from the DNS
+        self.assertEqual(self.report({self.LAN: 200, new: 403}), [new_lan, new, "name", self.LAN])      # an answer that takes no report
+        self.assertEqual(url(), "https://control.kiwi")
+        self.assertIn("report to https://control.kiwi: 200", util.read_text(os.path.join(self.t, "logged")))
+        # the way that answered the one before is asked of the new one too
+        self.assertEqual(self.report({new_lan: 200, self.LAN: 200}), [new_lan])
+        self.assertEqual(url(), "https://page.kiwi")
+        self.assertEqual(self.report({}), [new_lan, new])                               # the one before is forgotten
+        self.assertIn("report to https://page.kiwi: 000", util.read_text(os.path.join(self.t, "logged")))
+
+    def test_neither_name_takes_it(self):
+        self.report({"name": 200})
+        self.conf("", "page.kiwi")
+        self.assertEqual(self.report({}), ["page.kiwi/name", "name"])
+        self.assertIn("report to https://page.kiwi: 000", util.read_text(os.path.join(self.t, "logged")))       # what the new one said
+        self.assertEqual(self.report({"name": 200}, "last"), ["name"])                  # going down: the one that took the last one
+        for bad in ("http://control.kiwi", "https://x y", "https://", "-o /etc/x"):      # (what is no address is not asked)
+            write(os.path.join(self.t, "state", "url"), bad + "\n")
+            self.assertEqual(self.report({}), ["page.kiwi/name"], bad)
 
     def test_the_last_report_asks_twice_at_most(self):
         self.assertEqual(self.report({self.VPN: 200}, "last"), ["name", self.LAN])

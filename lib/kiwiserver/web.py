@@ -6579,6 +6579,8 @@ def make_app(control: Control):
         h = request.headers
         why = control.report(h.get("x-kiwi-host") or "", h.get("x-kiwi-time") or "", h.get("x-kiwi-boot") or "",
                              h.get("x-kiwi-sign") or "", body)
+        if not why:
+            control.reported_to(h.get("x-kiwi-host") or "", h.get("host"))
         if why:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
         if control.charge.holds():              # another machine may be the control node: it is taken, and nothing is told to do

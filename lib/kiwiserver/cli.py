@@ -2461,6 +2461,27 @@ def record_applied(fleet, *names, only_new=False):
             raise
 
 
+def record_control_url(fleet, ms, name):
+    """The control page's address as its machine was applied with it (control_url_moves)."""
+    c = agentmod.control_host(fleet)
+    if c is not None and c.name == name:
+        try:
+            change_state(fleet, lambda state: state.update(control_url=agentmod.url(fleet, ms)))
+        except OSError:
+            pass
+
+
+def control_url_moves(fleet, ms, names):
+    """What an apply of `names` says when the control page has another address than its machine was applied with: the machines
+    report to the one before until that machine is applied (machineagent.py). "" for no change."""
+    c, was = agentmod.control_host(fleet), fleet_state(fleet).get("control_url")
+    now = agentmod.url(fleet, ms) if c is not None else None
+    if not was or not now or was == now:
+        return ""
+    return "the control page's address changes from %s to %s: the machines report to the one before until %s is applied%s" % (
+        was, now, c.name, "" if c.name in names else ", which this run does not do")
+
+
 def _modules_of(host):
     """The resolved module list, or the written one before the settings are resolved."""
     return host.modules or list(host.role_settings_raw.get("modules") or [])
@@ -2628,7 +2649,7 @@ def record_rendered(fleet, name, script):
         pass
 
 
-RENDERED_NOTES = ("applied", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed")     # notes of applies and renders: no input of one
+RENDERED_NOTES = ("applied", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "control_url")     # notes of applies and renders: no input of one
 
 
 def inputs_key(fleet, ms, hosts=True):
@@ -5511,6 +5532,7 @@ def cmd_apply(args):
                     record_applied(fleet, h.name)
                     record_backup_clients(fleet, h)
                     record_rendered(fleet, h.name, script)
+                    record_control_url(fleet, ms, h.name)
                 return
             # only the stack changed since its last apply (a part's settings, the network's names): only
             # the stack's steps run there, its files and a restart of what changed (the owner, 22 Nov
@@ -5589,6 +5611,7 @@ def cmd_apply(args):
                 record_backup_clients(fleet, h)
                 if not args.no_run:
                     record_rendered(fleet, h.name, script)
+                    record_control_url(fleet, ms, h.name)
             # the very last step: it may switch off the tunnel this session runs over
             if joinmod.joined_at(fleet, h):  # its first apply came over its one-time way onto the VPN
                 try:
@@ -5601,6 +5624,9 @@ def cmd_apply(args):
                 failed.append(h.name)
             util.error(e, h.name + ": ")
 
+    moves = control_url_moves(fleet, ms, scripts) if not args.no_run else ""
+    if moves:
+        util.say(moves)
     away, alone = [], []
     if getattr(args, "careful", False) and not args.ssh and not args.no_run:
         # one machine after the other, the least important first, each asked before the next; the first

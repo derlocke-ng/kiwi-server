@@ -25654,6 +25654,19 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(util.read_text(os.path.join(self.c.reports_dir, b + ".txt")).encode(), body)
         self.assertEqual(state(), {a: "ok", b: "ok"})
         self.assertEqual(list(self.c.reported()), [b])
+        # the page has another name, and this machine goes on reporting to the one before (machineagent.py): said once it
+        # lasts longer than the run that changes it, on its page and in the audit log, until it reports to the new one
+        self.assertEqual(self.c._reported_to[b][0], "127.0.0.1")
+        notes = lambda: {h["host"]: h["notes"] for h in self.c.status()["hosts"]}        # noqa: E731
+        still = [e for e in self.c.audit_tail(50) if "address before" in e["what"]]
+        self.assertEqual(still, [])
+        said, page = "reports to 127.0.0.1, the control page's address before", {"hosts": [{"name": a, "control_url": "https://page.home"}, {"name": b}]}
+        with mock.patch.object(self.c, "fleet_info", lambda fresh=False: page):
+            for since, name, want in ((60, "127.0.0.1", []), (3600, "127.0.0.1", [said]), (3600, "127.0.0.1", [said]), (3600, "page.home", [])):
+                self.c._reported_to[b] = (name, time.time() - since)
+                self.c.refresh_status()
+                self.assertEqual(notes(), {a: [], b: want}, (since, name))
+        self.assertEqual([e["what"] for e in self.c.audit_tail(50) if "address before" in e["what"]], ["still " + said])
         # every /api/NAME answers at /api/v1/NAME too, and the tasks and one machine have their own (ui.md step 5)
         self.c.start("plan", [b], wait=True)
         st, _h, got = self.fetch("/api/v1/jobs", cookie)

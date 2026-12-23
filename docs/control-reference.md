@@ -1185,6 +1185,17 @@ from. `privacy: { audit_days: N }` drops the lines older than N days
 there changes (a status check, a job, the audit log), until the stream ends. Kiwi
 Server follows it: it refreshes at once instead of once a minute.
 
+## When the control page's name changes
+
+A new `control_hostname` reaches each machine with its apply, and the control node is often applied last: until then its
+web server does not serve the new name. The machine agent (version 9 and later) keeps the address that took its last report.
+It asks at the new one first, every minute, and reports to the one before while the new one does not take a report. The CA and
+the signatures are checked the same way at both. An apply says when the address changes. A machine that still reports to the
+address before after 15 minutes says so on its page and in the audit log.
+
+This is the machine agent of servers. The one on desktops has only the address that its installation
+or its last own update brought: after the change a desktop needs a new enrolment code.
+
 ## Jobs for the machine agent
 
 The machine agent of every machine reports to the control node once a minute. The control

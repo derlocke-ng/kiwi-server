@@ -3,6 +3,8 @@
 ## Unreleased
 
 - **Keys of the secret store:** when both sides changed who opens it, a sync makes the two lists one, key by key. It asks only when both gave one name another key. `control push` and `control pull` over SSH keep what another controller pushed in between.
+- **A first sync loses nothing:** a controller's first sync with a control node or a folder keeps everything of both copies and names what only one had. An answer to *Which side counts?* counts for what differs only; devices and settings that only one side has stay. A network with a synced folder and a control node no longer loses a change that went to the folder first.
+- **A push that removes the last linked network** no longer stops the control node's jobs.
 - **`kiwi-server secrets remove`** no longer removes the recovery key, nor the network password's key while there is a control node.
 - **Linked networks, a rotated CA:** the control nodes of two linked networks tell each other over the link: the new CA, and the certificates each signed for the other's machines. Finishing the rotation waits for them; *Skip* leaves one out. No new link file.
 - **A master in RAM says how old its OS image is:** its page, Kiwi Server and `status` name the image and its age, and warn when a newer one has been out for two weeks. Compliance counts OS updates that wait that long.

@@ -1914,7 +1914,7 @@ class Control:
                                                  if not e.get("new") or e["new"] not in phones.get(d, [])]},
                                     **((steps.get("wireguard") or {}).get(m) or {})))
         return {"pending": waits("ssh"), "last": last.get("ssh"), "seed_pending": waits("seed"), "seed_last": last.get("seed"),
-                "seed_desktops": self._seed_desktops(), "seed_left": self._seed_left_or_none(),
+                "seed_desktops": self._seed_desktops(), "seed_left": self._seed_left_or_none(), "seed_off": self._seed_off(),
                 "rings": rings, "ca": ca, "wireguard": masters}
 
     def with_apps(self):
@@ -1935,6 +1935,16 @@ class Control:
             return []
         try:
             return self._read_once("seed-left", self.seed_left)
+        except (KiwiError, OSError, ValueError, KeyError):
+            return []
+
+    def _seed_off(self):
+        """What no rotation reaches now (rotate.left_behind), for a page's row, read once; [] while the data cannot be read."""
+        from . import rotate as rotatemod
+        if self.locked():
+            return []
+        try:
+            return self._read_once("seed-off", lambda: rotatemod.left_behind(*self.with_apps()))
         except (KiwiError, OSError, ValueError, KeyError):
             return []
 
@@ -7161,15 +7171,14 @@ class Control:
             util.warn("control: the old keys of %s: %s" % (name, e))
 
     def _had_disk(self, name):
-        """This desktop's disk takes a LUKS password of the network's: noted once. It stays true when its person keeps the
-        password later: the one from before is not taken off the disk (rotate.left_behind)."""
+        """This desktop reported that its disk takes a LUKS password of the network's: noted once (clientagent.note_disk)."""
         from . import clientagent, config
         pin = clientagent.HAD_DISK % name
         try:
             if pin in self._read_once("had-disk", lambda: [k for k in config.Fleet.load(self.fleet_path).pins()
                                                            if k.startswith(clientagent.HAD_DISK % "")]):
                 return
-            config.Fleet.load(self.fleet_path).change_pins(lambda pins: pins.update({pin: "1"}))
+            clientagent.note_disk(config.Fleet.load(self.fleet_path), name)
             self.store.sync()
         except (KiwiError, OSError, ValueError) as e:       # (its next report notes it)
             util.warn("control: the note about the disk of %s: %s" % (name, e))

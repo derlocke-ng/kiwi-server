@@ -783,6 +783,9 @@ def change_pins(path, change):
     return pins
 
 
+MOVED = ".moved/"       # + pin, in the pins: what an app that was moved had on the machine it left (partmove.leave_secrets)
+
+
 def pin_aside(pins, key, value):
     """A secret that nothing should need any more, kept under removed/ with the date and never deleted: another value that was
     set aside for the same thing on the same day stays beside it."""
@@ -1188,7 +1191,8 @@ class Fleet:
         the derivation lives in kiwimodules.machine, shared with the
         standalone render. A pinned one keeps its value."""
         from kiwimodules.machine import derive_secret
-        pin = self.pins().get("/".join(str(x) for x in parts))
+        key = "/".join(str(x) for x in parts)
+        pin = self.pins().get(key) or self.pins().get(MOVED + key)      # (back on a machine it was moved from: its old data)
         return pin[:length] if pin else derive_secret(self.seed(), *parts, length=length)
 
     def name_mark(self, kind, name):

@@ -5870,7 +5870,7 @@ class TestSetup(Base):
         # the secrets its data was made with stay, under the new machine's name
         keys = p["pins"] or ["some_key"]             # (the pastebin has none of its own: any key shows the pin)
         was = {k: fleet.derive_secret("quince.home", "paste", k) for k in keys}
-        self.assertEqual(partmove.pin_secrets(fleet, "paste", fleet.hosts["quince"], fleet.hosts["fig"], keys), len(keys))
+        self.assertEqual(partmove.pin_secrets(fleet, "paste", fleet.hosts["quince"], fleet.hosts["fig"], keys)[0], len(keys))
         again = config.Fleet.load(dest)
         self.assertEqual({k: again.derive_secret("fig.home", "paste", k) for k in keys}, was)
         self.assertEqual(os.stat(again.resolve_path("secrets/pins.json")).st_mode & 0o777, 0o600)
@@ -17153,12 +17153,13 @@ class TestControl(StoreBase):
         self.assertTrue(c.login("another long password", "1.1.1.2"))
         self.assertFalse(c.locked())
         self.assertEqual(c.rotation(), {"pending": [], "last": None, "seed_pending": [], "seed_last": None, "seed_desktops": [],
-                                        "seed_left": [], "rings": [], "ca": None, "wireguard": []})
+                                        "seed_left": [], "seed_off": [], "rings": [], "ca": None, "wireguard": []})
         write(os.path.join(self.tmp, "secrets", "rotation.json"),
               json.dumps({"ssh": {"done": ["a"]}, "seed": {"done": []}, "last": {"seed": "2026-11-13T10:00:00"}}))
         with mock.patch.object(c, "fleet_info", lambda **_k: {"hosts": [{"name": "a"}, {"name": "b"}]}):
             rot = c.rotation()
             self.assertEqual(rot.pop("seed_left"), [])           # (while one is under way, seed_pending is the list)
+            self.assertEqual(rot.pop("seed_off"), [])
             self.assertEqual(rot, {"pending": ["b"], "last": None, "seed_pending": ["a", "b"],
                                             "seed_last": "2026-11-13T10:00:00", "seed_desktops": [], "rings": [], "ca": None, "wireguard": []})
         self.assertEqual(c.argv("rotate-seed", ["b"])[-7:], ["rotate", self.f.path, "seed", "--asked", config.Fleet.load(self.f.path).seed_id(), "--waive", "b"])

@@ -1831,6 +1831,7 @@ admin passwords change too where the app has a way for it. A password you gave a
 Desktops with keys from before: {{ rot.seed_desktops|join(", ") }}. Each takes the new ones while it is on.{% endif %}</p>
 {% if rot.seed_left %}<form method="post" action="/run">{{ tok }}<p class="muted small">Still the old value: {{ rot.seed_left|join(", ") }}</p>
 <input type="hidden" name="action" value="rotate-seed"><input type="hidden" name="at" value="again"><button>Retry</button></form>{% endif %}
+{% if rot.seed_off %}<p class="muted small">From before, and no rotation reaches them: {{ rot.seed_off|join(", ") }}. An app: switch it on, then press Retry here. A desktop: its person changes the LUKS password.</p>{% endif %}
 <form method="post" action="/run" onsubmit="return confirm('Rotate the service secrets on every machine now? Some apps restart.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-seed"><button class="primary">Rotate service secrets</button></form>
 {% for n in rot.seed_pending %}<form class="inline" method="post" action="/run"
@@ -7850,6 +7851,7 @@ def make_app(control: Control):
                 "rotation": {"pending": list(rot.get("pending") or []), "last": rot.get("last"),
                              "seed_pending": list(rot.get("seed_pending") or []), "seed_last": rot.get("seed_last"),
                              "seed_desktops": list(rot.get("seed_desktops") or []), "seed_left": list(rot.get("seed_left") or []),
+                             "seed_off": list(rot.get("seed_off") or []),
                              "rings": [{"name": r.get("name"), "pending": list(r.get("pending") or []),
                                         "under_way": bool(r.get("under_way")), "last": r.get("last")}
                                        for r in rot.get("rings") or []],

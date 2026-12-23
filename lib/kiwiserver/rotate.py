@@ -384,10 +384,24 @@ def _desks(fleet, pins):
     return sorted(set(clientagent.names(fleet)) | {k[len(at):] for k in pins if k.startswith(at)})
 
 
+def _moved_back(fleet, hosts):
+    """An app is on a machine again that it was moved from (config.MOVED): its old data there opens with what it had, which
+    counts as from before (stuck)."""
+    on = {"%s/%s" % (h.hostname, m) for h in hosts for m in h.modules}
+    back = [k for k in fleet.pins() if k.startswith(config.MOVED) and "/".join(k.split("/")[1:3]) in on]
+
+    def pin(pins):
+        for k in [k for k in back if k in pins]:
+            pins.setdefault(k[len(config.MOVED):], pins.pop(k))
+    if back:
+        fleet.change_pins(pin)
+
+
 def note_given(fleet, ms, hosts):
     """What these machines are about to get and keep when their files change (_kept_of), noted in the pins: an app that is
     switched off or a data disk that is taken out of the fleet file still has it, and a new seed pins it all the same."""
     if hosts and fleet.has_seed():
+        _moved_back(fleet, hosts)
         have = {GIVEN + k: v for k, v in _kept_of(fleet, ms, hosts).items()}
         fleet.change_pins(lambda pins: pins.update(have))
 
@@ -409,6 +423,8 @@ def set_aside(fleet, ms, host):
             have[k] = pins.pop(k)
         for k in [k for k in pins if k.startswith(THEIRS + own)]:
             del pins[k]
+        for k in [k for k in pins if k.startswith(config.MOVED + own)]:
+            have.setdefault(k[len(config.MOVED):], pins.pop(k))
         for k, v in have.items():
             config.pin_aside(pins, k, v)
     fleet.change_pins(aside)
@@ -451,6 +467,7 @@ def _seed_begin(fleet, ms, why, asked):
         return state            # replaced since it was asked for
     if not begun or fleet.seed_id() == begun["from"]:
         old = util.read_bytes(path)
+        _moved_back(fleet, list(fleet.hosts.values()))
         kept, signed = _kept(fleet, ms), auditchain.key_of(old).hex()
         follow = ["%s/%s/%s" % (h, m, s.key) for h, m, s in generated(fleet, ms) if getattr(s, "rotate", "") == "restart"]
 
@@ -576,7 +593,8 @@ def in_place(fleet, h, tgt, roles, ms, say=util.say, run=None, keep=lambda: None
                 continue
             say("%s: %s.%s keeps its value (not changed: %s)" % (h.name, module, s.key, str(e)[-160:]))
             continue
-        fleet.change_pins(lambda p, key=key: (p.pop(key, None), p.pop(TRIED + key, None), p.pop(THEIRS + key, None), p.update({GIVEN + key: new})))     # (its database has it now, applied or not)
+        fleet.change_pins(lambda p, key=key: ([p.pop(x + key, None) for x in ("", TRIED, THEIRS, config.MOVED)],
+                                              p.update({GIVEN + key: new})))     # (its database has it now, applied or not)
         keep()
         changed.append("%s.%s" % (module, s.key))
         say("%s: %s.%s is changed where it lives" % (h.name, module, s.key))
@@ -956,6 +974,7 @@ def overview(fleet, ms=None, unknown=()):
     return {"pending": pending(fleet, state), "last": last.get("ssh"), "seed_pending": seed_pending(fleet, state),
             "seed_last": last.get("seed"), "seed_desktops": seed_desktops(fleet.pins(), clientagent.names(fleet)),
             "seed_left": lacking_words(lacking(fleet, ms, unknown)) if ms is not None else [],
+            "seed_off": left_behind(fleet, ms, unknown) if ms is not None else [],
             "rings": [{"name": r, "pending": ring_pending(fleet, r, state), "under_way": bool((state.get("rings") or {}).get(r)),
                        "last": last.get("ring:" + r)} for r in named],
             "ca": ca, "wireguard": masters}
@@ -1421,6 +1440,10 @@ def plan(fleet, control_ways=(), ms=None, unknown=()):
         left = lacking_words(lacking(fleet, ms, unknown))
         if left:
             rows.append(("Service secrets from before the rotation", ", ".join(left), "rotate seed --again"))
+        off = left_behind(fleet, ms, unknown)
+        if off:
+            rows.append(("Passwords that no rotation reaches", ", ".join(off),
+                         "an app: switch it on, then rotate seed --again; a desktop: its person changes it"))
         desks = seed_desktops(fleet.pins(), clientagent.names(fleet))
         if desks:
             rows.append(("LUKS passwords of the desktops", "from before the rotation: %s" % ", ".join(desks),

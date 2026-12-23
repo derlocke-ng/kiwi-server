@@ -2696,7 +2696,15 @@ def disk_renew(fleet, name):
     fleet.change_pins(lambda pins: pins.update({k: v for k, v in kept.items() if k not in pins}, **{".luks/desktop/%s" % name: step}))
 
 
-HAD_DISK = ".had-disk/desktop/%s"        # in secrets/pins.json: its disk took a LUKS password of the network's (its report said so)
+HAD_DISK = ".had-disk/desktop/%s"        # in secrets/pins.json: its disk takes a LUKS password of the network's (note_disk)
+
+
+def note_disk(fleet, name):
+    """This desktop's disk takes a LUKS password of the network's: with its install media, or its report said so. The note stays
+    when its person keeps the password later: the one from before is not taken off the disk (rotate.left_behind)."""
+    pin = HAD_DISK % name
+    if pin not in fleet.pins():
+        fleet.change_pins(lambda pins: pins.update({pin: "1"}))
 
 
 def disk_by_network(block):

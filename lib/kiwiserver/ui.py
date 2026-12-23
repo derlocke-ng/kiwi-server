@@ -3678,7 +3678,10 @@ def rotate_keys(net, rot):
                 info="Each takes the new ones while it is on.")] if rot.get("seed_desktops") else [])
         + ([row("Old secrets", facts.listed(rot["seed_left"], TEXT_LIMITS["sub"]), buttons=[button("Retry", "rotate:seed:again")],
                 info="They kept their value when the service secrets were rotated: an app did not answer, or its machine was off.")]
-           if rot.get("seed_left") else []),
+           if rot.get("seed_left") else [])
+        + ([row("Not reached", facts.listed(rot["seed_off"], TEXT_LIMITS["sub"]),
+                info="Passwords from before. An app: switch it on, then press Retry here. A desktop: its person changes the LUKS password.")]
+           if rot.get("seed_off") else []),
         info="Inter-app passwords, Pi-hole and wg-easy admin passwords. Some apps restart. A password you gave an app admin stays."))
     rings = rot.get("rings") or []
     if rings:

@@ -569,6 +569,50 @@ class OffboardTest(WebBase):
         o.tick()
         self.assertEqual(self.states()["seed"], "ok")
 
+    def test_1_a_skipped_machine_beside_an_app_that_is_off(self):
+        self.disks()
+        host = self.apps()
+        with open(self.c.fleet_path) as fh:
+            data = yaml.safe_load(fh)
+        data["hosts"]["plum"] = {"role": "node", "node": dict(data["hosts"]["fig"]["node"], modules=["vpn-client"], vpn_ip="10.8.0.78")}
+        with open(self.c.fleet_path, "w") as fh:
+            yaml.safe_dump(data, fh)
+        from kiwiserver import config, util
+        plum = config.Fleet.load(self.c.fleet_path).hosts["plum"].hostname
+        util.write_text(os.path.join(self.c.fleet_dir, "secrets", "fig.conf"), "[Interface]\nPrivateKey = x\n", 0o600)
+        self.assertEqual(self.call("annas-pixel", {"rotate": ["seed"]})[0], 200)
+        self.c._note_seen(["fig"])
+        o = offboard.Offboarding(self.c)
+        off = {plum + "__immich__db_password": "from before"}
+        self.pins(**off, **{".old-key__machine__%s__aaaa" % host: "fig was skipped"})
+        self.done("j1")
+        o.tick()
+        step = lambda: next(s for s in o.under_way("carla")["steps"] if s["key"] == "seed")     # noqa: E731
+        self.assertEqual((step()["state"], step()["error"]),
+                         ("failed", "Still the old value: plum immich (switched off). No report since: fig"))
+        self.assertEqual(self.call("annas-pixel", {"key": "seed", "what": "retry"})[0], 200)
+        self.assertEqual((self.jobs["j2"]["action"], self.jobs["j2"]["hosts"]), ("apply", ["fig"]))     # (--again changes nothing here)
+        self.done("j2")
+        o.tick()
+        self.pins(**off)                                    # fig reported
+        o.tick()
+        self.assertEqual((step()["state"], step()["error"]), ("failed", "Still the old value: plum immich (switched off)"))
+
+    def test_1_another_ones_new_seed_while_the_reports_are_waited_for(self):
+        """Carla's is made; Dave's begins before every machine reported: hers waits on, nobody took it back."""
+        self.disks()
+        host = self.apps()
+        self.assertEqual(self.call("annas-pixel", {"rotate": ["seed"]})[0], 200)
+        self.c._note_seen(["fig"])
+        o = offboard.Offboarding(self.c)
+        self.pins(**{".old-key__machine__%s__aaaa" % host: "not yet"})
+        self.done("j1")
+        o.tick()
+        self.assertEqual(self.states()["seed"], "begun")
+        self.enterContext(mock.patch.object(o, "_since", lambda *_a: (True, False, False)))
+        o.tick()
+        self.assertEqual(self.states()["seed"], "begun")
+
     def test_1_one_whose_settings_do_not_resolve_is_no_end_either(self):
         """A machine whose settings are wrong just now: its pins say it; and the others are looked at all the same."""
         self.disks()

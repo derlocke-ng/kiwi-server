@@ -622,6 +622,12 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
         super().setUp()
         from kiwiserver import web
         self.needs_pq()
+        # two machines, two memories: the control node's open store lies in another folder than the controller's
+        home, node = store.Store._home_runtime, os.path.realpath(self.tmp)
+        patch = mock.patch.object(store.Store, "_home_runtime",
+                                  lambda st: home(st) + ("-node" if os.path.realpath(st.dir) == node else ""))
+        patch.start()
+        self.addCleanup(patch.stop)
         self.recovery = self.init()                         # "desktop": the computer, its key in the keyring
         self.control().set_password(PW)
         st = store.Store.for_fleet(self.f.path)
@@ -682,6 +688,97 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
         self.c.lock_store()
         self.assertIsNone(self.c.reset_password(self.recovery, "a password after the reset"))
         self.assertTrue(self.c.reset_password(key, "a password after the reset"))
+
+    def synced_after(self, change, before=lambda: None):
+        """Both copies change: the list of keys at the control node (`change`), a setting at the controller, whose store is closed
+        in one round and open in the other; then the controller syncs. After each: the files both have now, read by (`way`)."""
+        def cli_ok(*args):
+            rc, out, err = self.cli_in("", *args)
+            self.assertEqual(rc, 0, out + err)
+        before()
+        for way in ("lock", "open"):
+            cli_ok("control", "pull", self.pc_fleet)
+            with open(self.pc_fleet, "a") as f:
+                f.write("# before: %s\n" % way)
+            cli_ok("control", "push", self.pc_fleet)            # (what both have now is what they compare with next)
+            self.c.reload_if_pushed()
+            self.assertTrue(self.c.login(PW))
+            change(way)
+            cli_ok("secrets", way, self.pc_fleet)
+            with open(self.pc_fleet, "a") as f:
+                f.write("# after: %s\n" % way)
+            cli_ok("control", "push", self.pc_fleet)
+            pc = store.Store.for_fleet(self.pc_fleet)
+            self.assertEqual((pc.is_open(), os.path.exists(pc.changing)), (way == "open", False))
+            files = [os.path.join(self.tmp, "secrets.age"), os.path.join(self.tmp, "fleet.yaml.age"), pc.file]
+            for f in files:
+                store.decrypt_file(self.held, f)
+            self.assertIn(b"# after: %s" % way.encode(), store.decrypt_file(self.held, files[1]))
+            self.assertEqual(util.read_bytes(pc.recipients), util.read_bytes(self.c.store.recipients))
+            self.c.reload_if_pushed()
+            self.assertFalse(self.c.locked())
+            yield way, files
+
+    def opens(self, key, files):
+        out = []
+        for f in files:
+            with contextlib.suppress(KiwiError):
+                store.decrypt_file(key, f)
+                out.append(f)
+        return out
+
+    def test_a_sync_encrypts_for_the_merged_list_a_new_recovery_key(self):
+        keys = [self.recovery]
+
+        def change(_way):
+            keys.append(self.c.recovery_key())
+            self.assertTrue(self.c.recovery_set(PW, typed=keys[-1][-8:]))
+        for way, files in self.synced_after(change):
+            with self.subTest(way):
+                self.assertEqual((self.opens(keys[-1], files), self.opens(keys[-2], files)), (files, []))
+
+    def test_a_sync_encrypts_for_the_merged_list_a_controller_that_is_removed(self):
+        keys = {way: store.keygen(False) for way in ("lock", "open")}
+
+        def before():
+            for way, (_secret, public) in keys.items():
+                self.c.store.add("was-" + way, public)
+            self.c._for_the_keys_now()
+        for way, files in self.synced_after(lambda way: self.c.remove("was-" + way), before):
+            with self.subTest(way):
+                self.assertEqual(self.opens(keys[way][0], files), [])
+
+    def test_a_sync_encrypts_for_the_merged_list_a_person_who_is_offboarded(self):
+        from kiwiserver import offboard
+        keys = {way: store.keygen(False) for way in ("lock", "open")}
+        people = [{"name": [n], "displayname": [n], "memberof": ["admins@id.x"]} for n in ("anna", "carla-lock", "carla-open")]
+        self.c.has_accounts, self.c.accounts_read = (lambda: True), (lambda *a: people if a == ("list",) else [])
+        self.c.accounts, self.c.set_unlock_key = (lambda *a, **k: None), (lambda *a, **k: None)
+
+        def before():
+            for way, (_secret, public) in keys.items():
+                self.c.store.add("pc-" + way, public)
+                self.c.set_person("pc-" + way, "carla-" + way)
+            self.c._for_the_keys_now()
+
+        def change(way):
+            o = offboard.Offboarding(self.c)
+            o.begin("carla-" + way, [])
+            o.tick()
+            self.assertNotIn("pc-" + way, dict(self.c.controllers()))
+        for way, files in self.synced_after(change, before):
+            with self.subTest(way):
+                self.assertEqual(self.opens(keys[way][0], files), [])
+
+    def test_a_sync_encrypts_for_the_merged_list_a_controller_that_joined(self):
+        keys = {way: store.keygen(False) for way in ("lock", "open")}
+
+        def change(way):
+            code = self.c.new_invite("https://control.p.example", "admin").split("#join=")[1]
+            self.assertEqual(self.c.join(code, "new-" + way, keys[way][1]), "new-" + way)
+        for way, files in self.synced_after(change):
+            with self.subTest(way):
+                self.assertEqual(self.opens(keys[way][0], files), files)
 
     def test_a_new_recovery_key_made_while_the_control_node_does_not_answer(self):
         with mock.patch.object(controlsync, "push_api", side_effect=KiwiError("no answer")):

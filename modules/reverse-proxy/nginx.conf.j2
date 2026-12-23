@@ -19,7 +19,7 @@
 {% for c in ((fn.deny or []) + (fn.allow or []) + (fed.deny or [])) | unique %}{% if loc.admin or c not in (fn.allow or []) %}
             deny {{ c }};
 {% endif %}{% endfor %}
-{% for c in ((access or {}).names or {}).get(s.server_name, (access or {}).others or []) %}{% for p in c | parallel(mesh_subnets) %}
+{% for c in ((access or {}).names or {}).get(s.same_as or s.server_name, (access or {}).others or []) %}{% for p in c | parallel(mesh_subnets) %}
             deny {{ p }};
 {% endfor %}{% endfor %}
 {% endif %}
@@ -72,7 +72,7 @@
             deny {{ c }};
 {% endfor %}
 {% set acc = access or {} %}
-{% for c in (acc.names or {}).get(s.server_name, acc.others or []) %}{% for p in c | parallel(mesh_subnets) %}
+{% for c in (acc.names or {}).get(s.same_as or s.server_name, acc.others or []) %}{% for p in c | parallel(mesh_subnets) %}
             deny {{ p }};
 {% endfor %}{% endfor %}
 {% endif %}
@@ -420,7 +420,7 @@ http {
 {% endfor %}
 {% endif %}
 {% set acc = access or {} %}
-{% for c in (acc.names or {}).get(s.server_name, acc.others or []) %}{% for p in c | parallel(mesh_subnets) %}
+{% for c in (acc.names or {}).get(s.same_as or s.server_name, acc.others or []) %}{% for p in c | parallel(mesh_subnets) %}
         deny {{ p }};      # a VPN group that reaches this machine for other services only
 {% endfor %}{% endfor %}
 {% if s.public and v == 'site' %}

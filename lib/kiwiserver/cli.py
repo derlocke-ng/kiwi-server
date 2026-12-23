@@ -12176,8 +12176,12 @@ rt=${STACK_RUNTIME:-podman}
 """
 
 
-def device_public_key(fleet, name):
-    """A device's WireGuard public key: its .pub (a key made on the phone), else from its config's private key."""
+def device_public_key(fleet, name, master=None):
+    """A device's WireGuard public key: its .pub (a key made on the phone), else from its config's private key. `master`: the
+    one it has there (a desktop of the network has a key of its own on each master in use, conf_stem)."""
+    stem = conf_stem(fleet, master, name) if master is not None else name
+    if stem != name and any(os.path.isfile(fleet.resolve_path("secrets/devices/%s.%s" % (stem, x))) for x in ("pub", "conf")):
+        name = stem
     pub = fleet.resolve_path("secrets/devices/%s.pub" % name)
     if os.path.isfile(pub):
         return util.read_text(pub).strip()
@@ -12194,9 +12198,9 @@ def device_seen(fleet, name, run=None):
     """{master: when the device last shook hands with its VPN server (seconds since the epoch), 0: never, None: the
     master did not answer}. The add-a-device page's live row asks this until the phone is on (backlog 83)."""
     run = run or remote.run
-    key = device_public_key(fleet, name)
     out = {}
     for m in fleet.masters():
+        key = device_public_key(fleet, name, m)
         try:
             said = run(remote.reach(m), SEEN_SH % shlex.quote(key), timeout=30).decode(errors="replace").split()
         except KiwiError:
@@ -12206,26 +12210,40 @@ def device_seen(fleet, name, run=None):
     return out
 
 
-CUT_SH = """[ -f /etc/kiwi-server/stack.env ] && . /etc/kiwi-server/stack.env
-rt=${STACK_RUNTIME:-podman}
-"$rt" exec "${STACK_PREFIX:-km}-vpn-server" wg set wg0 peer %s remove
+_VPN_SERVER_SH = """[ -f /etc/kiwi-server/stack.env ] && . /etc/kiwi-server/stack.env
+rt=${STACK_RUNTIME:-podman} c=${STACK_PREFIX:-km}-vpn-server bad= k=@KEY@
+f=${STACK_DIR:-/home/user/docker}/$c/wg0.conf
+"""
+# the list first, then the interface: what the VPN server loads in between is without the key too
+CUT_SH = _VPN_SERVER_SH + wgplain.NEVER_LOAD_SH + """"$rt" exec "$c" wg set wg0 peer "$k" remove || bad=1
+[ -z "$bad" ]
+"""
+# plain WireGuard sees the shorter list within ten seconds and loads the key; wg-easy is told to
+UNCUT_SH = _VPN_SERVER_SH + wgplain.LOAD_AGAIN_SH + """"$rt" exec "$c" bash -c '[ "${KIWI_WG:-}" = plain ] || wg syncconf wg0 <(wg-quick strip wg0)' || bad=1
+[ -z "$bad" ]
 """
 
 
-def device_cut(fleet, name, run=None):
-    """A device off every master's VPN server now: {master: whether it took the key off}. Only what runs there: no file
-    of the network changes, so this waits for no job. `device remove` then takes it out of the network's data; until
-    that, a VPN server that starts anew knows the key again."""
+def device_cut(fleet, name, run=None, undo=False):
+    """A device off every master's VPN server now, and not loaded there again (wgplain.NEVER_LOAD_SH): {master: whether that is
+    done}. Only what is on the masters: no file of the network changes, so this waits for no job. `device remove` then takes it
+    out of the network's data. `undo`: it stays after all, its key is loaded again. The standby masters carry the same peers and
+    get the same list, for the day one takes over; they are not in the answer (a standby's VPN server does not run)."""
     run = run or remote.run
-    key = device_public_key(fleet, name)
-    out = {}
-    for m in fleet.masters():
+
+    def one(m, of):
         try:
-            run(remote.reach(m), CUT_SH % shlex.quote(key), timeout=30)
-            out[m.name] = True
+            key = shlex.quote(device_public_key(fleet, name, of))
+            run(remote.reach(m), (UNCUT_SH if undo else CUT_SH).replace("@KEY@", key), timeout=30)
+            return True
         except KiwiError:
-            out[m.name] = False
-    return out
+            return False
+    device_public_key(fleet, name)              # (no such device: said before anybody is asked)
+    masters = fleet.masters()
+    asked = [(m, m) for m in masters] + [(b, m) for m in masters for b in fleet.standbys(m.name)]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(asked))) as pool:     # (at once: one that is off takes its time)
+        done = list(pool.map(lambda x: one(*x), asked))
+    return {m.name: ok for (m, _of), ok in zip(asked, done[:len(masters)])}
 
 
 def cmd_update(args):
@@ -12352,12 +12370,13 @@ def cmd_device(args):
         if not args.name:
             raise util.Worded("which device? kiwi-server device cut <network> <name>", "Which device?")
         fleet, _roles, _ms = load(args)
-        cut = device_cut(fleet, args.name.strip().lower())
+        cut = device_cut(fleet, args.name.strip().lower(), undo=args.undo)
         if args.porcelain:
             print(json.dumps({"name": args.name, "masters": cut}))
         else:
             for m, done in cut.items():
-                util.say("%s on %s: %s" % (args.name, m, "off its VPN server" if done else "no answer: still on it"))
+                util.say("%s on %s: %s" % (args.name, m, ("on its VPN server again" if args.undo else "off its VPN server") if done
+                                           else "no answer: still %s it" % ("off" if args.undo else "on")))
         return 0 if all(cut.values()) else 1
     if args.action == "qr":
         args.file, args.fleet = args.fleet, None        # no fleet: nothing for save_store to write
@@ -13014,12 +13033,13 @@ def build_parser():
                    help="add, remove: a device on the VPN (old name: enroll, enroll --remove); list: the devices on the VPN; "
                         "qr: a WireGuard config as a QR code (old name: qr); "
                         "seen: when it last shook hands with each master's VPN server; cut: off the VPN servers now, "
-                        "before remove takes it out of the network's data")
+                        "and not loaded there again, before remove takes it out of the network's data")
     s.add_argument("fleet", metavar="network", help="the fleet file; qr: the device's WireGuard config")
     s.add_argument("name", nargs="?", help="add, remove: a machine of the network, or a device's name")
     peer_options(s, True)
     s.add_argument("--png", action="store_true", help="qr: a PNG image on standard output")
     s.add_argument("--svg", action="store_true", help="qr: an SVG image on standard output")
+    s.add_argument("--undo", action="store_true", help="cut: the device stays: its key works again")
     s.add_argument("--this-computer", action="store_true", help="add, remove: this computer, as connect does (connect --remove)")
     s = sub("enroll", cmd_enroll); s.add_argument("fleet", metavar="network"); s.add_argument("name", help="a machine of the network, or a device's name")
     peer_options(s, False)

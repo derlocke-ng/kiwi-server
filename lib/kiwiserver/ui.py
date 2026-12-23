@@ -3191,7 +3191,9 @@ def _offboard_state(name, rec):
         said, kind = OFFBOARD_STATES[s["state"]]
         kindof, tag, rest, buttons, menu = s["key"].partition(":")[0], "%s:%s" % (name, s["key"]), "", [], []
         sub = {"account": "Disabled", "controller": "Controller: removed", "device": "VPN device: removed"}.get(kindof) or s.get("why") or ""
-        if kindof == "device" and s["state"] != "ok" and "cut" in s:       # (what the last look found on the masters)
+        if kindof == "device" and s["state"] == "skipped":
+            sub = "It stays on the VPN" if s.get("back") is not False else "Still off the VPN: a master did not answer"
+        elif kindof == "device" and s["state"] != "ok" and "cut" in s:     # (what the last look found on the masters)
             sub = "Off the VPN. Removed after the job that runs" if s["cut"] else "Still on the VPN: a master did not answer"
         elif kindof == "controller" and s["state"] == "waiting":
             sub = "Refused. Removed after the job that runs"

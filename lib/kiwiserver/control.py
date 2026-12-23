@@ -533,6 +533,7 @@ class Control:
         self._shown = set()                  # secrets shown since this node started (shown): one entry each
         self.offboard_lock = threading.RLock()  # an offboarding's record, read and written in one piece (offboard.py)
         self.offboard_work = threading.Lock()   # its removals and jobs, one at a time: a machine's job may hold them up
+        self.offboard_cuts = threading.Lock()   # its VPN devices off the masters' VPN servers and on again, one after the other
         self._barred = None                   # (controllers, accounts) of who is being offboarded: refused (barred)
         self._ssh_seen = {}                   # machine -> the SSH logins its reports wrote in the last hour (ssh_logins)
         self._ssh_said = {}                   # (machine, what) -> when "ssh logins left out" was written for it
@@ -10309,14 +10310,14 @@ class Control:
             self._seen = dict(getattr(self, "_seen", {}), **{name: (self.clock(), got)})
         return got
 
-    def device_cut(self, name):
+    def device_cut(self, name, undo=False):
         """A device off every master's VPN server now (`kiwi-server device cut`): {master: done}, None when the masters
-        could not be asked. No file of the network changes, so no job is waited for: remove_device follows."""
+        could not be asked. No file of the network changes, so no job is waited for: remove_device follows. `undo`: it stays."""
         if self.locked() or not HOST.match(name or "") or name not in self.devices():
             return None
         try:
-            r = subprocess.run(list(self.kiwi) + ["device", "cut", self.fleet_path, name, "--porcelain"], capture_output=True,
-                               text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=90)
+            r = subprocess.run(list(self.kiwi) + ["device", "cut", self.fleet_path, name, "--porcelain"] + (["--undo"] if undo else []),
+                               capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=90)
             return json.loads(r.stdout.strip().splitlines()[-1])["masters"] if r.stdout.strip() else None
         except (subprocess.TimeoutExpired, ValueError, IndexError, KeyError, TypeError):
             return None

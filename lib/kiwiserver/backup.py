@@ -1056,12 +1056,13 @@ def end_key_at(host, tgt, client, public, until, runner=subprocess.run, now=Fals
                     "ex() { if command -v docker >/dev/null 2>&1 && docker inspect km-vpn-server >/dev/null 2>&1; then docker exec -i "
                     "km-vpn-server \"$@\"; else podman exec -i km-vpn-server \"$@\"; fi; }\n"
                     "n=0\nuntil ex true >/dev/null 2>&1; do n=$((n + 1)); [ \"$n\" -ge 60 ] && exit 1; sleep 10; done\n"
-                    "ex wg set wg0 peer %s remove || exit 1\n"
-                    "f=%s\n[ -f \"$f\" ] && awk -v k=%s 'BEGIN{RS=\"\";ORS=\"\\n\\n\"} index($0, \"PublicKey = \" k \"\\n\") == 0' "
+                    "k=%s\nf=%s\n%s"      # (the list of what is not loaded: wg0.conf may come back as it was until the control node knows)
+                    "ex wg set wg0 peer \"$k\" remove || exit 1\n"
+                    "[ -f \"$f\" ] && awk -v k=%s 'BEGIN{RS=\"\";ORS=\"\\n\\n\"} index($0, \"PublicKey = \" k \"\\n\") == 0' "
                     "\"$f\" > \"$f.new\" && mv \"$f.new\" \"$f\"\n"
                     "systemctl stop %s.timer 2>/dev/null\nsystemctl disable %s.timer 2>/dev/null\n"
                     "rm -f /etc/systemd/system/%s.timer /etc/systemd/system/%s.service /etc/kiwi/join-end/%s.sh\nsystemctl daemon-reload\n"
-                    % (client, shlex.quote(public), conf, shlex.quote(public), unit, unit, unit, unit, client))
+                    % (client, shlex.quote(public), conf, wgplain.NEVER_LOAD_SH, shlex.quote(public), unit, unit, unit, unit, client))
     script = plain_script if plain else ("#!/bin/sh\n# kiwi-server: the one-time place %s on this machine's VPN ends (docs/design/phone-vpn.md)\n"
               "ex() { if command -v docker >/dev/null 2>&1 && docker inspect km-vpn-server >/dev/null 2>&1; then docker exec -i "
               "km-vpn-server \"$@\"; else podman exec -i km-vpn-server \"$@\"; fi; }\n"

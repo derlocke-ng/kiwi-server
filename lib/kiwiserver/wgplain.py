@@ -238,6 +238,23 @@ def write_confs(fleet, master, state=None):
     return changed
 
 
+# A peer that is cut off stands in the VPN server's wg0.conf until the network's data is without it, and the server loads that file
+# again when it changes or starts anew. cut-keys beside it names the peers it never loads (kiwi-modules' vpn-server, run.sh), a
+# line "ID KEY" with the ID of the comment above the [Peer]: the same key added again has another ID and works. In both: $f the
+# wg0.conf, $k the public key; $bad is set when the list was not written. Appended behind a line end of its own: a line that a power
+# cut left half written spoils no other
+_PEER_ID_SH = """id=$(awk -v k="$k" '/^# .* \\([0-9A-Za-z-]+\\)$/ {id = substr($NF, 2, length($NF) - 2)} $1 == "PublicKey" && $3 == k {print id; exit}' "$f" 2>/dev/null)
+l=${f%/*}/cut-keys
+"""
+NEVER_LOAD_SH = _PEER_ID_SH + """[ -z "$id" ] || grep -qxF "$id $k" "$l" 2>/dev/null || (umask 077; printf '\\n%s %s\\n' "$id" "$k" >> "$l") || bad=1
+sync "$l" 2>/dev/null
+"""
+LOAD_AGAIN_SH = _PEER_ID_SH + """[ -z "$id" ] || ! grep -qxF "$id $k" "$l" 2>/dev/null || {
+    (umask 077; sed "\\\\#^$id $k\\$#d" "$l" > "$l.new") && mv "$l.new" "$l" || bad=1
+}
+"""
+
+
 def _conf_on(host):
     return "%s/km-vpn-server/wg0.conf" % ((getattr(host, "role_settings", None) or {}).get("docker_dir") or "/home/user/docker")
 

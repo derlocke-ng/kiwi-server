@@ -102,8 +102,11 @@ def made_up_recovery(with_do=False):
         (("Disk unlock settings", "/hosts/quince?tab=settings&section=base:Disk+unlock"), ("Unlock disk", "run:unlock:quince")))] if with_do else []
     return {"looked": 1, "checks": gaps + [
                                     {"id": "copy", "ok": False, "title": "Network backup", "line": "None made yet", "fix": "Back up the network."},
-                                    {"id": "key", "ok": None, "title": "Recovery key", "line": "Check that you can find it", "fix": "Find it."},
+                                    {"id": "key", "ok": None, "title": "Recovery key", "line": "Never tried", "fix": "Find it.",
+                                     "do": [{"label": "Try…", "do": "recovery-try"}]},
                                     {"id": "data", "ok": True, "title": "Backup of quince", "line": "5 hours ago, to lychee", "fix": ""}],
+            "ways": [{"id": "recovery", "title": "Recovery key", "line": "The network data and every network backup", "info": "On paper."},
+                     {"id": "logins", "title": "Logins", "line": "On each machine's Services tab", "info": ""}],
             "cases": [{"id": "network", "title": "Network data lost", "auto": "Machines keep running",
                        "how": [{"label": "Restore network", "command": "x", "page": None, "app": "restore-copy"},
                                {"label": "Backup to file", "command": "x", "page": "/backups/network.tar", "app": "copy"}]},
@@ -790,8 +793,10 @@ class PlacesTest(unittest.TestCase):
 
     def test_recovery_as_kiwi_server(self):
         place = ui.recovery(made_up_recovery(), now=121)
-        ready, cases = [p for p in place["parts"] if p["kind"] == "group"]
-        self.assertEqual(ready["title"], "Readiness")
+        ready, cases, ways = [p for p in place["parts"] if p["kind"] == "group"]
+        self.assertEqual([p["title"] for p in (ready, cases, ways)], ["Readiness", "Scenarios", "Ways in"])
+        self.assertEqual([(r["title"], r["sub"]) for r in ways["rows"]][0], ("Recovery key", "The network data and every network backup"))
+        self.assertEqual([b["do"] for b in ready["rows"][1]["buttons"]], ["recovery-try"])
         self.assertTrue(ready["desc"].startswith("1 gap, with what to do"))
         self.assertIn("checked 2 min ago", ready["desc"])
         self.assertEqual([r["icon"][:2] for r in ready["rows"]], [["dialog-warning-symbolic", "warn"],

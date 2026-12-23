@@ -8776,6 +8776,44 @@ def make_app(control: Control):
             return shared_place(request, "/recovery", uimod.recovery(rep, error or ""))
         return page("breaks.html", request, "/recovery", rep=rep, error=error)
 
+    def try_page(request, status=200, **kw):
+        r = shared_place(request, "/recovery", uimod.recovery_try(**kw))
+        r.status_code = status
+        r.headers["Cache-Control"] = "no-store"
+        return r
+
+    @app.get("/recovery/try")
+    def recovery_try_get(request: Request):
+        """The Recovery plan's Try… (kiwiserver.ui.recovery_try): is the recovery key somebody kept this network's?"""
+        return try_page(request) if user(request) else login_page()
+
+    WRONG_KEY = "That is not this network's recovery key. After five wrong tries, wait ten minutes."
+
+    @app.post("/recovery/try")
+    def recovery_try_do(request: Request, recovery: str = Form(""), csrf: str = Form("")):
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        if control.try_recovery(recovery, u, address(request)):
+            return try_page(request, good=True)
+        time.sleep(1)
+        return try_page(request, error=WRONG_KEY)
+
+    @app.post("/api/recovery/try")
+    async def api_recovery_try(request: Request):
+        """{recovery} -> {good: true}: is it this network's recovery key? Compared only; the day is kept for the Recovery
+        plan. It goes into no log and no answer. 400: it is not, or five wrong tries in ten minutes."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None or not isinstance(body.get("recovery"), str):
+            return JSONResponse({"error": "a JSON object: {recovery}"}, status_code=400)
+        if await run_in_threadpool(control.try_recovery, body["recovery"], who, address(request)):
+            return {"good": True}
+        await run_in_threadpool(time.sleep, 1)
+        return JSONResponse({"error": WRONG_KEY}, status_code=400)
+
     @app.get("/compliance/incident")
     def incident_page(request: Request):
         if not user(request):
@@ -9153,7 +9191,8 @@ def make_app(control: Control):
                 "restore-app": run("restore", module=rest.split(":")[0]), "start-anyway": run("start-anyway", module=rest.split(":")[0]),
                 "backup-to": {"post": "/run", "fields": {"action": "backup-to", "host": host, "module": rest.split(":")[0]}},
                 "revoke-invite": {"post": "/controllers/withdraw", "fields": {"name": rest}}, "rekey": {"href": "/controllers/move"},
-                "delete-old-store": {"post": "/controllers/delete-old"}, "lost": {"href": "/controllers/lost"}, "page-password": {"post": "/controllers/password"},
+                "delete-old-store": {"post": "/controllers/delete-old"}, "lost": {"href": "/controllers/lost"}, "recovery-try": {"href": "/recovery/try"},
+                "recovery-try-go": {"post": "/recovery/try"}, "page-password": {"post": "/controllers/password"},
                 "rebuild": {"href": "/hosts/%s#rebuild" % host},
                 "device-qr": {"post": "/devices/show", "fields": {"name": host}},
                 "source-add": {"post": "/modules/add"}, "sources-check": {"href": "/modules?check=1"},

@@ -17,8 +17,10 @@ Two parts:
   gui/kiwi-server-gui): snapshots:<host>, rebuild:<host>, unlock:<host>, copy, restore-copy,
   rotate or device.
 """
+import getpass
 import json
 import os
+import sys
 import textwrap
 import time
 import urllib.parse
@@ -817,10 +819,67 @@ def ways_check(fleet, fleet_arg):
     return _check("keys", True, ("Secret store", said), "%s open the secret store." % said, fix, info=whose)
 
 
-def key_check():
-    return _check("recovery-key", None, ("Recovery key", "Check that you can find it"), "Recovery key unverified: required to open network backups.",
-                  "Make sure you can find it: on paper or in a password manager, not on your machines. It starts "
-                  "with AGE-SECRET-KEY-.")
+TRIED_FOR = 365 * 86400         # after a year the recovery key is asked for again: paper gets lost, managers change
+
+
+def key_tried(fleet, state):
+    """When this recovery key was last typed in to try it (try_key), 0 = never: a new one has not been tried yet."""
+    t = state.get("recovery_tried")
+    st = storemod.Store.for_fleet(fleet.path)
+    if not isinstance(t, dict) or not isinstance(t.get("at"), int) or not st.exists():
+        return 0
+    return t["at"] if t.get("key") and t["key"] == dict(st.ways()).get("recovery") else 0
+
+
+def try_key(fleet_dir, store, typed, now=None):
+    """The recovery key typed in to try it: True and the day is kept (its public half with it, nothing secret), or
+    False. Nothing is opened and nothing else changes (docs/design/ways-in.md)."""
+    from . import fleetstate
+    if not store.is_recovery(typed):
+        return False
+    public = dict(store.ways())["recovery"]
+    fleetstate.change(fleet_dir, lambda state: state.update(recovery_tried={"key": public, "at": int(now or time.time())}))
+    return True
+
+
+def key_check(fleet, state, now):
+    if not storemod.Store.for_fleet(fleet.path).exists():      # (ways_check says it: no secret store, no recovery key)
+        return []
+    at = key_tried(fleet, state)
+    day = util.at(at, "%d %b %Y").lstrip("0") if at else ""
+    if at and now - at < TRIED_FOR:
+        return [_check("recovery-key", True, ("Recovery key", "Tried on %s" % day), "The recovery key was tried on %s." % day)]
+    return [_check("recovery-key", None, ("Recovery key", "Last tried on %s" % day if at else "Never tried"),
+                   "The recovery key was last tried on %s." % day if at else "The recovery key was never tried.",
+                   "Find it on paper or in your password manager and type it in once. That changes nothing.", (("Try…", "recovery-try"),))]
+
+
+def ways_in(fleet, roles, hosts):
+    """Every key and password that opens something, what it opens and where it is looked up: [{id, title, line, info}].
+    No secret in it, only names and counts (docs/design/ways-in.md)."""
+    from . import luks
+    st = storemod.Store.for_fleet(fleet.path)
+    out = []
+    if st.exists():
+        out.append({"id": "recovery", "title": "Recovery key", "line": "The network data and every network backup",
+                    "info": "Keep it on paper or in a password manager that does not run on this network."})
+        names_ = [n for n, _k in st.ways() if n not in ("recovery", "control")]
+        if any(n == "control" for n, _k in st.ways()):
+            out.append({"id": "password", "title": "Network password", "line": "The control page and its secret store",
+                        "info": "Forgotten: the recovery key sets a new one."})
+        if names_:
+            out.append({"id": "controllers", "title": "Controllers", "line": "The network data, each with its own key",
+                        "info": "%s." % names(names_)})
+    here = [h for h in hosts.values() if unlockmod._way(h) not in ("not encrypted", "in RAM")]
+    kept = [h.name for h in here if luks.shown_key(h)]
+    gone = [h.name for h in here if h.name not in kept]
+    if here:
+        out.append({"id": "luks", "title": "LUKS passwords", "line": "The disks of %s" % util.count(len(here), "machine"),
+                    "info": ("In each machine's ⋮: Show LUKS password." if kept else "")
+                    + ((" Not on record: %s." % names(gone)) if gone else "")})
+    out.append({"id": "logins", "title": "Logins", "line": "On each machine's Services tab",
+                "info": "The machines' admin user and the first admin of each app."})
+    return out
 
 
 # ---- the cases --------------------------------------------------------------------------
@@ -1132,9 +1191,9 @@ def report(fleet, roles, ms, status=None, fleet_arg=None, now=None, new=()):
               + power_cut_checks(fleet, hosts, fleet_arg, new)
               + master_checks(fleet, roles, hosts, applied, fleet_arg, new)
               + control_checks(fleet, there)
-              + [ways_check(fleet, fleet_arg), key_check()])
+              + [ways_check(fleet, fleet_arg)] + key_check(fleet, state, now))
     checks.sort(key=lambda c: ORDER[c["ok"]])
-    return {"fleet": fleet.path, "looked": looked, "checks": checks,
+    return {"fleet": fleet.path, "looked": looked, "checks": checks, "ways": ways_in(fleet, roles, there),
             "cases": cases(fleet, roles, ms, hosts, state, fleet_arg, new)}
 
 
@@ -1181,9 +1240,15 @@ def read_status(path):
 
 
 def cmd(args):
-    """`kiwi-server recovery <fleet> [--status FILE] [--porcelain]`."""
+    """`kiwi-server recovery <fleet> [--status FILE] [--porcelain] [--try]`."""
     from . import cli
     fleet, roles, ms = cli.load(args)
+    if args.try_key:
+        typed = getpass.getpass("recovery key: ") if sys.stdin.isatty() else sys.stdin.readline()
+        if not try_key(fleet.dir, storemod.Store.for_fleet(fleet.path), typed):
+            raise util.NamedError("not-the-recovery-key", "that is not this network's recovery key")
+        util.say("this is the network's recovery key: nothing was changed")
+        return
     status = read_status(args.status) if args.status else None
     rep = report(fleet, roles, ms, status, args.fleet, new=cli.not_installed(fleet, status))
     if args.porcelain:

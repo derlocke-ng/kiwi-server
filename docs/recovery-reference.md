@@ -35,7 +35,17 @@ what to do, a grey line is something the report cannot tell from there.
 | The master's public endpoint | it is an IP address, and the network has only this master or a machine at another site. With another IP address later, no machine and no device finds the master. Point a DNS name at it, set the name as the master's *Public endpoint* and apply every machine while the master still answers. |
 | The control node | two masters are in use and it is on the VPN of one of them only (`vpn-client` instead of the `mesh` app). When that master is Unreachable, desktops, phones and people's browsers lose the control page. With the mesh app it is on the VPN of both. |
 | The secret store | besides the recovery key, only one controller or control node can open it. |
-| The recovery key | never checked: a reminder to keep it where you can find it. |
+| The recovery key | never a gap, a question mark until you tried it, and again a year later. **Try…** takes the key you kept and says whether it is this network's. |
+
+**Try…** only compares: it opens nothing and changes nothing but the day it says from then on. A new recovery key counts as
+not tried. In a terminal, the key is asked for:
+
+```bash
+kiwi-server recovery ~/kiwi/fleet.yaml --try
+```
+
+Under the scenarios, *Ways in* lists each key and password, what it opens and where to look it up: the recovery key, the
+network password, the controllers, the LUKS passwords, and the logins of machines and apps. It shows none of them.
 
 A machine keeps data when one of its apps declares something to back up:
 Nextcloud, Vaultwarden, Immich, Paperless and the others. The VPN state of

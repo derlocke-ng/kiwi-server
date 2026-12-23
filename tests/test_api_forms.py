@@ -301,6 +301,42 @@ class TestApiForms(WebBase):
         for own, there in ((None, []), ("", []), ("recovery", []), ("recover", ["/recover"]), ("move, recover", ["/recover"])):
             self.assertEqual(rows(own), there, own)
 
+    def test_the_recovery_key_is_tried_and_nothing_else_happens(self):
+        """The Recovery plan's Try…, on the page and as Kiwi asks: compared only, the store as it was, the day kept until the
+        network has another recovery key."""
+        everything = self.caught()
+        self.log_in()
+        self.enterContext(mock.patch.object(self.c, "kiwi", [sys.executable, "-m", "kiwiserver"]))
+        self.enterContext(mock.patch.dict(os.environ, KIWI_UI="shared"))
+        said = lambda: next(c for c in self.c.recovery()["checks"] if c["id"] == "recovery-key")    # noqa: E731
+        self.assertEqual((said()["ok"], said()["line"], [d["do"] for d in said()["do"]]), (None, "Never tried", ["recovery-try"]))
+        self.assertIn("/recovery/try", self.ask("/recovery")[1])
+        self.assertEqual(self.call("POST", "/api/recovery/try", {"recovery": self.recovery}, token=None)[0], 401)
+        for body in ({"recovery": self.PW}, {"recovery": "AGE-SECRET-KEY-1NOTTHEONE"}, {}):
+            self.assertEqual(self.call("POST", "/api/recovery/try", body)[0], 400, body)
+        self.assertIsNone(said()["ok"])
+        page = self.ask("/recovery/try")[1]
+        self.assertIn('name="recovery"', page)
+        wrong = self.ask("/recovery/try", {"csrf": self.c.csrf(self.cookie.split("=", 1)[1]), "recovery": NEW_PW})[1]
+        self.assertIn("not this network", html.unescape(wrong))
+        self.assertNotIn(NEW_PW, wrong)
+        self.c.lock_store()                     # (the store closed: it stays closed)
+        st, out, _h = self.call("POST", "/api/recovery/try", {"recovery": " ".join((self.recovery[:20], self.recovery[20:])).lower()})
+        self.assertEqual((st, out, self.c.locked()), (200, {"good": True}, True))
+        self.log_in()
+        self.assertEqual((said()["ok"], said()["line"].split(" on ")[0], said()["do"]), (True, "Tried", []))
+        everybody = everything()
+        for secret in (self.recovery, self.recovery.lower(), NEW_PW):
+            self.assertNotIn(secret, everybody)
+        from kiwiserver import fleetstate
+        fleetstate.change(self.c.fleet_dir, lambda s: s["recovery_tried"].update(at=int(time.time()) - 400 * 86400))
+        self.c._reads.clear()
+        self.assertIsNone(said()["ok"])         # over a year ago: asked for again
+        self.assertIn("Last tried on", said()["line"])
+        fleetstate.change(self.c.fleet_dir, lambda s: s["recovery_tried"].update(at=int(time.time()), key="age1another"))
+        self.c._reads.clear()
+        self.assertEqual(said()["line"], "Never tried")         # another key since: this one was never tried
+
     def test_a_wrong_recovery_key_is_taken_five_times(self):
         self.closed_again()
         for _ in range(5):

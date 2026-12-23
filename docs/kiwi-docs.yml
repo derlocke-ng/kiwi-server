@@ -79,6 +79,7 @@ pages:
   - design/unlock.md: "Design: disk unlock (NBDE)"
   - design/security-key.md: "Design: a security key opens the secret store (a proposal)"
   - design/unlock-kit.md: "Design: unlock from Kiwi"
+  - design/ways-in.md: "Design: ways in"
   - design/one-address.md: "Design: one address per machine, and a name while it waits at boot"
   - design/ipv6.md: "Design: IPv6 in the network (a proposal)"
   - design/control-twice.md: "Design: a spare control node that a person starts"

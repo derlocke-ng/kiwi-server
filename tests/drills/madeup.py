@@ -504,7 +504,9 @@ def recovery(status_file):
     import contextlib
     import io
     import tempfile
-    from kiwiserver import cli, fleetstate
+    import types
+    from unittest import mock
+    from kiwiserver import cli, fleetstate, luks, recovery as recoverymod
     to = {"sorbet": "lychee", "papaya": "lychee", "lychee": "papaya", "quince": "lychee", "kumquat": "papaya", "lime": "lychee"}
     lines = ["defaults:", "  domain: example", "hosts:"]
     for name, role, modules, _sites, _state, _problems, _f in MACHINES:
@@ -523,7 +525,13 @@ def recovery(status_file):
         now = time.time()
         fleetstate.change(d, lambda st: st.update(applied={m[0]: now - 40 * 86400 for m in MACHINES}, copy={"hosts": {"lychee": now - 7 * 3600}}))
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
+        # its secret store: who opens it, and a recovery key nobody tried yet (no key is made: the report asks for no more)
+        class Kept:
+            for_fleet = classmethod(lambda cls, _path: cls())
+            exists = lambda self: True          # noqa: E731
+            ways = lambda self: [("control", "age1a"), ("desktop", "age1b"), ("office-laptop", "age1c"), ("recovery", "age1r")]  # noqa: E731
+        with mock.patch.object(recoverymod, "storemod", types.SimpleNamespace(Store=Kept)), \
+                mock.patch.object(luks, "shown_key", lambda h: "on record"), contextlib.redirect_stdout(out):
             cli.main(["recovery", path, "--porcelain", "--status", status_file])
         return json.loads(out.getvalue())
 

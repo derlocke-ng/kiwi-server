@@ -11348,7 +11348,7 @@ class Window(Adw.ApplicationWindow):
             "spare-take": lambda typed: (self.spawn(["control", "take-over", path], "The spare control node takes over…",
                                                     secret=str((typed or {}).get("password") or "")),
                                          setattr(self, "_controllers_asked", False)),
-            "network-password": lambda: self.new_network_password(),
+            "network-password": lambda: self.new_network_password(), "recovery-try": self.try_recovery_key,
             "admins-login": lambda: self.spawn(["accounts", path, "connect", (getattr(self, "_admins", None) or ("", {}))[1].get("control_host") or "",
                                                 "control-page"], "Turning on account login…"),
             "desk-luks-new": lambda: self.spawn(["rotate", path, "luks", host], "Giving a new LUKS password to %s…" % host),
@@ -11477,6 +11477,43 @@ class Window(Adw.ApplicationWindow):
                 said = ((err or out).strip().replace("error: ", "").replace(":: ", "").splitlines() or [""])[-1]
                 GLib.idle_add(lambda: (self.toast("The new network password is set") if rc == 0 else self.alert(
                     "Password not changed", said[:1].upper() + said[1:]), self.poll(), False)[-1])
+            threading.Thread(target=work, daemon=True).start()
+        dlg.connect("response", answer)
+        dlg.present(self)
+
+    def try_recovery_key(self):
+        """The Recovery plan's Try…: the recovery key typed in once, compared on this controller (`recovery --try`)."""
+        dlg = Adw.AlertDialog(heading="Try recovery key", body="It is only compared: nothing is opened or changed.")
+        entry = Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="Recovery key", activates_default=True)
+        entry.connect("changed", lambda *_: dlg.set_response_enabled("go", bool(entry.get_text().strip())))
+        dlg.set_extra_child(entry)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", "Try")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_response_enabled("go", False)
+        dlg.set_default_response("go")
+        dlg.set_close_response("cancel")
+        path = self.doc.path
+
+        def answer(_d, r):
+            given = entry.get_text().strip() + "\n"         # on stdin, never among the arguments
+            entry.set_text("")
+            if r != "go":
+                return
+
+            def work():
+                rc, _out, err = run_cli(self.cli, ["recovery", path, "--try"], input=given, timeout=60)
+                GLib.idle_add(done, rc, err)
+
+            def done(rc, err):
+                said = ((err or "").strip().replace("error: ", "").splitlines() or ["No answer"])[-1]
+                if rc:
+                    self.alert("Not your recovery key" if "not this network" in said else "Not tried", said[:1].upper() + said[1:])
+                else:
+                    self.toast("This is your recovery key")
+                    if isinstance(self.get_visible_dialog(), RecoveryDialog):       # (its row says the day)
+                        threading.Thread(target=self.get_visible_dialog().load, daemon=True).start()
+                return False
             threading.Thread(target=work, daemon=True).start()
         dlg.connect("response", answer)
         dlg.present(self)

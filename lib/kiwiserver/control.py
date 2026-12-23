@@ -1643,7 +1643,7 @@ class Control:
             return None
         recovery = "".join((recovery or "").split()).upper()
         try:
-            if not storemod.is_identity(recovery) or storemod.public_of(recovery) != dict(self.store.ways()).get("recovery"):
+            if not self.store.is_recovery(recovery):
                 raise KiwiError("not the recovery key")
         except KiwiError:
             recent.append(now)
@@ -1661,6 +1661,25 @@ class Control:
         self.audit("admin", "the recovery key set a new control password", address=address)
         self.arm_auto()
         return self.login(new, address)
+
+    def try_recovery(self, typed, user="admin", address="?"):
+        """The recovery key typed in to see that the one kept is this network's (docs/design/ways-in.md): True and the day
+        is kept, else False. The store stays open or closed as it is. Counted with a forgotten password's five tries."""
+        from . import recovery
+        now = self.clock()
+        recent = [t for t in self.failures.get(address, []) if now - t < 600]
+        self.failures[address] = recent
+        if len(recent) >= 5 or not self.ready():
+            return False
+        try:
+            good = recovery.try_key(self.fleet_dir, self.store, typed)
+        except KiwiError:
+            good = False
+        if not good:
+            recent.append(now)
+        self._reads.pop("recovery", None)       # (the plan says the day)
+        self.audit(user, "the recovery key was tried" if good else "a wrong recovery key was tried", address=address)
+        return good
 
     # ---- the store moved to combined keys (store.move_pq; docs/control-reference.md) -------------------
     # A choice per network, never asked for. The page shows a new recovery key first and takes it

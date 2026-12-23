@@ -441,7 +441,7 @@ class TestMasters(Base):
         now, then = ui.master_rows(would)
         self.assertEqual([r["title"] for r in now[:5]], ["Second master", "No standby master", "Public endpoint", "VPN address", "Phone range"])
         self.assertEqual([r["title"] for r in then], ["Apply crumble-b", "Apply crumble", "Give addresses", "Apply the nodes", "New QR codes"])
-        self.assertIn("1 machine, 1 device", then[1]["sub"])
+        self.assertIn("1 machine, 1 device", then[2]["sub"])
 
     def test_the_command_says_what_comes_next(self):
         f = self.network()

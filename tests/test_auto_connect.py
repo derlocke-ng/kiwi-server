@@ -127,13 +127,26 @@ class TestTheProfile(unittest.TestCase):
         split = CONF_A.replace("0.0.0.0/0, ::/0", "10.10.0.0/16")
         one = [("crumble", "kiwi-home", split, "10.10.0.0/16")]
         self.assertEqual(clientagent.killswitch_masters("home", {}, one, [])["default"], "network")     # added without --full
-        m = clientagent.killswitch_masters("home", {"kind": "managed", "killswitch_mode": "network"}, one, [])
-        self.assertEqual((m["modes"], m["default"], m["locked"]), (["network"], "network", True))
-        with self.assertRaisesRegex(KiwiError, "killswitch_mode"):
-            clientagent.killswitch_masters("home", {"kind": "managed", "killswitch_mode": "split"}, one, [])
-        # a person's own computer is never restricted (killswitch_modes, read until 2 Dec 2026, is not)
-        got = clientagent.killswitch_masters("home", {"killswitch_modes": ["off"], "killswitch_mode": "off"}, one, [])
-        self.assertEqual((got["modes"], got["locked"]), (["full", "network", "off"], False))
+        # a managed one (the owner, 22 Dec 2026): full or split as an admin set it, locked; with the choice its person picks
+        # between the two and nothing else (`choice`: kiwi-killswitch 0.5.0). The gateways stay in every case
+        for block, modes, default, choice in (({}, ["full"], "full", None), ({"tunnel": "split"}, ["network"], "network", None),
+                                              ({"tunnel": "off"}, ["off"], "off", None), ({"tunnel": False}, ["off"], "off", None),
+                                              ({"tunnel_choice": True}, ["full", "network"], "full", True),
+                                              ({"tunnel": "split", "tunnel_choice": True}, ["full", "network"], "network", True),
+                                              ({"tunnel": "off", "tunnel_choice": True}, ["off"], "off", None)):
+            m = clientagent.killswitch_masters("home", dict(block, kind="managed"), one, [MANGO])
+            self.assertEqual((m["modes"], m["default"], m["locked"], m.get("choice")), (modes, default, True, choice), block)
+            self.assertEqual([g["name"] for g in m["gateways"]], ["mango"])
+        for bad in ({"tunnel": "network"}, {"tunnel_choice": "maybe"}):
+            with self.assertRaisesRegex(KiwiError, "tunnel"):
+                clientagent.killswitch_masters("home", dict(bad, kind="managed"), one, [])
+        # a person's own computer is never restricted
+        got = clientagent.killswitch_masters("home", {"tunnel": "off", "tunnel_choice": True}, one, [])
+        self.assertEqual((got["modes"], got["locked"], "choice" in got), (["full", "network", "off"], False, False))
+        # without a kill switch there yet, its agent goes by the profile: the network's setting, not how its config was made
+        for block, mode in (({}, "full"), ({"tunnel": "split"}, "split"), ({"tunnel": "off"}, "off")):
+            f = network_folder(clients={"desk": dict(block, kind="managed")})
+            self.assertEqual(lines_of(clientagent.profile(f, "desk", gateways=[MANGO]), "vpn_mode"), [mode])
 
     def test_the_file_keeps_to_kiwi_killswitchs_rules(self):
         """docs/network-masters.md there: no range, connection, name or domain twice; resolvers inside their master's
@@ -359,6 +372,43 @@ class TestTheSetting(unittest.TestCase):
         self.assertIn('Adw.SwitchRow(title="Auto-connect", active=auto_on, subtitle="Its VPN follows where it is")', gui)
         self.assertIn("lambda r, _p: change(auto=r.get_active())", gui)
         self.assertIn("info_button(uimod.AUTO_CONNECT_INFO)", gui)
+
+    def test_the_tunnel_in_force_shows_on_the_desktops_page(self):
+        """What the kill switch's status says (network_mode, network_choice), beside what the network set."""
+        got = clientagent.parse("network_mode network\nnetwork_choice true\n")
+        self.assertEqual((got["network_mode"], got["network_choice"]), ("network", True))
+        self.assertEqual(clientagent.parse("network_mode loud\nnetwork_choice yes\n"), {"vpn": []})
+        may = {"kind": "managed", "tunnel_choice": True}
+        for facts, block, words in (
+                ({}, may, None), ({"network_mode": "full"}, {}, "Full tunnel, set by its person"),
+                ({"network_mode": "full", "network_choice": False}, {"kind": "managed"}, "Full tunnel, set by the network"),
+                ({"network_mode": "network", "network_choice": True}, may, "Split tunnel, its person may change it"),
+                ({"network_mode": "off", "killswitch": "aside 1000"}, {"kind": "managed"}, "Off on the computer itself, the network set full tunnel"),
+                ({"network_mode": "off", "killswitch": "aside 1000"}, may, "Off on the computer itself, the network set full tunnel"),
+                ({"network_mode": "full"}, {"kind": "managed", "tunnel": "split"}, "Full tunnel, the network set split tunnel"),
+                ({"network_mode": "off"}, {"kind": "managed", "tunnel": "off"}, "Off, set by the network"),
+                ({"network_mode": "full"}, {"kind": "managed", "tunnel": "loud"}, "Full tunnel, set by the network"),
+                ({"network_mode": "full", "network_choice": False}, may, "Full tunnel, its person may change it once its profile is applied"),
+                ({"network_mode": "full"}, may, "Full tunnel, its person may change it after the desktop's next kill switch update")):
+            v = {"name": "desk", "block": block, "report": {"facts": facts, "seen": 0}, "row": {}}
+            rows = [r for g in ui.desktop_overview(v, {"takes": True, "disk": "", "updates": "", "agent": ""}, 0)
+                    if g.get("title") == "Status" for r in g["rows"]]
+            self.assertEqual([r.get("subtitle") or r.get("sub") or r.get("value") for r in rows if r.get("title") == "Tunnel"],
+                             [words] if words else [])
+
+    def test_a_tunnel_nobody_knows_is_refused_and_can_be_repaired(self):
+        """Written by hand: `validate` names it, the profile is not made with it, and the desktop's Settings still open and
+        replace it (they could not be drawn; the review of 22 Dec 2026)."""
+        self.assertEqual(clientagent.tunnel_problems({"a": {"kind": "managed", "tunnel": "network"}, "b": {"kind": "managed", "tunnel_choice": "on"},
+                                                      "c": {"kind": "managed", "tunnel": "split"}, "d": None, "e": {"tunnel": "loud"}}),
+                         ["clients.a.tunnel: one of full, split, off", "clients.b.tunnel_choice: true or false"])
+        self.assertEqual(clientagent.tunnel_problems(["a"]), [])
+        for bad in ({"tunnel": "network"}, {"tunnel_choice": "on"}):
+            block = dict(bad, kind="managed")
+            parts = ui.desktop_place({"name": "desk", "block": block, "row": {}, "install": {}}, "settings")["parts"]
+            self.assertIn("Tunnel", [g.get("title") for p in parts for g in p.get("parts") or []])
+            got, _install = ui.desktop_changes(block, {}, {"managed": "yes", "tunnel": "full"})
+            self.assertEqual(machtable.desk_settings(block, **got), {"kind": "managed"})
 
     def test_a_kill_switch_that_is_too_old_shows_on_the_desktops_page(self):
         v = {"name": "desk", "block": {}, "report": {"facts": {"killswitch": "old"}, "seen": 0}, "row": {}}
@@ -1829,6 +1879,58 @@ class TestTheAgent(Harness):
         self.apply()
         self.assertIsNone(said())
 
+    def test_the_tunnel_in_force_is_in_its_report(self):
+        def said():
+            facts = (clientagent.FACTS % {"version": clientagent.VERSION}).replace("/var/lib/kiwi-client", self.t + "/state") \
+                .replace("/usr/local/sbin/kiwi-killswitchd", self.t + "/bin/kiwi-killswitchd")
+            r = subprocess.run(["bash", "-c", facts], env=dict(self.env(), d=self.t + "/agent"), capture_output=True, text=True, timeout=30)
+            got = clientagent.parse(r.stdout)
+            return got.get("network_mode"), got.get("network_choice")
+        self.apply()
+        self.assertEqual(said(), ("full", None))                                # (before 0.5.0: no word of a choice)
+        os.remove(os.path.join(self.t, "ks-status.sh")) if self.there("ks-status.sh") else None
+        self.w("ks-status", FULL.replace("= full", "= network") + "network_choice = True\n")
+        self.look(1000)
+        self.assertEqual(said(), ("network", True))
+        self.assertEqual(self.nd(), ("yes", "yes"))                             # its person's pick is followed: split tunnel
+        self.w("state/ks.stopped", "")                                          # (not of one that does not run)
+        self.assertEqual(said(), (None, None))
+        os.remove(os.path.join(self.t, "state", "ks.stopped"))
+        os.remove(os.path.join(self.t, "bin", "kiwi-killswitchd"))
+        self.look(1015)
+        self.assertEqual(said(), (None, None))
+        self.assertNotEqual(self.read("active"), "")
+        self.w("state/vpn.mode", "off\n")                                       # set to off, no kill switch there yet: no VPN either
+        self.look(1030)
+        self.assertEqual(self.read("active"), "")
+
+    def test_the_choice_taken_back_and_allowed_again(self):
+        """The kill switch keeps a person's pick (a stand-in for 0.5.0's rule: the pick counts while the file has the choice and
+        lists it, else the default). The file for each state, the VPN that follows, and the mode in force in the report."""
+        self.w("ks-status.sh", ("#!/bin/bash\necho 'version = 0.5.0'; echo 'network = home'; echo 'network_version = 2'; echo 'vpn = '\n"
+                                "f=T/sys/kiwi-killswitch/network.json; d=$(sed 's/.*\"default\": \"\\([a-z]*\\)\".*/\\1/' $f); c=False\n"
+                                "grep -q '\"choice\": true' $f && { c=True; [ -s T/pick ] && d=$(cat T/pick); }\n"
+                                "echo \"network_mode = $d\"; echo \"network_choice = $c\"\n").replace("T/", self.t + "/"), 0o755)
+        facts = (clientagent.FACTS % {"version": clientagent.VERSION}).replace("/var/lib/kiwi-client", self.t + "/state") \
+            .replace("/usr/local/sbin/kiwi-killswitchd", self.t + "/bin/kiwi-killswitchd")
+        both = ["full", "network"]
+        for n, (block, pick, file, mode, nd) in enumerate((
+                ({"tunnel_choice": True}, "", (both, "full", True), ("full", True), ("no", "yes")),
+                ({"tunnel_choice": True}, "network", (both, "full", True), ("network", True), ("yes", "yes")),     # the person picks split
+                ({}, "network", (["full"], "full", None), ("full", False), ("no", "yes")),                # taken back: the admin's, at once
+                ({"tunnel_choice": True}, "network", (both, "full", True), ("network", True), ("yes", "yes")))):   # allowed again: the pick
+            self.w("pick", pick)
+            self.give(clientagent.profile(network_folder(clients={"desk": dict(block, kind="managed")}), "desk", gateways=[MANGO]))
+            self.apply(fresh=True)
+            self.look(1000 + 15 * n)
+            p = self.policy()
+            self.assertEqual((p["modes"], p["default"], p.get("choice"), p["locked"]), file + (True,), n)
+            self.assertEqual([g["name"] for g in p["gateways"]], ["mango"])
+            r = subprocess.run(["bash", "-c", facts], env=dict(self.env(), d=self.t + "/agent"), capture_output=True, text=True, timeout=30)
+            got = clientagent.parse(r.stdout)
+            self.assertEqual((got.get("network_mode"), got.get("network_choice")), mode, n)
+            self.assertEqual(self.nd(), nd, n)
+
     def test_a_kill_switch_set_aside_is_said_and_not_undone_by_a_look(self):
         """`kiwi-killswitch panic` is root's way out of a file that locks a computer out: no protection until the network
         sends other settings (its status: network_aside). The agent does not end it: any other file would, also one that
@@ -1866,13 +1968,90 @@ class TestTheAgent(Harness):
         # the network sends changed settings: written, which ends it on the kill switch's side
         self.w("sys/kiwi-killswitch/network.json", before)
         self.w("state/killswitch.sum", hashlib.sha256(before.rstrip("\n").encode()).hexdigest() + "\n")
-        f = network_folder(clients={"desk": {"kind": "managed", "killswitch_mode": "network"}})
+        f = network_folder(clients={"desk": {"kind": "managed", "tunnel": "split"}})
         self.give(clientagent.profile(f, "desk", gateways=[MANGO]))
         self.apply()
         self.assertEqual(self.policy()["default"], "network")
         self.w("ks-status", FULL)                                               # it applies again: nothing more is said of it
         self.look(1060)
         self.assertFalse(self.there("state/ks.aside"))
+
+    def test_enforce_again_ends_a_set_aside_on_a_managed_desktop(self):
+        """The control page's Enforce again: an order that picks the network's mode in the kill switch, which ends its
+        set-aside. Signed like every order, only on a managed desktop, and its answer says what came of it."""
+        import time
+        self.w("bin/kiwi-killswitch", ('''#!/bin/bash
+echo "$*" >> T/ks-ran
+if [ "$1" = mode ]; then [ -e T/ks-stays ] && { echo "error: set by your network"; exit 1; }; cp T/ks-back T/ks-status; exit 0; fi
+cat T/ks-status
+''').replace("T/", self.t + "/"), 0o755)
+        back = FULL + "network_default = full\n"
+        self.w("ks-back", back)
+        aside = back.replace("network_mode = full", "network_mode = off") + "network_aside = True\n"
+
+        def order(oid):
+            at = int(self.read("now") or time.time())
+            self.w("answer", "profile %s\norder %s enforce - %d %s\n" % (hashlib.sha256(self.body).hexdigest(), oid, at,
+                                                                     clientagent.order_signature(KEY, "desk", oid, "enforce", "-", at)))
+            self.w("ks-ran", "")
+            self.w("logged", "")
+            self.run_agent()
+            return self.read("logged")
+        self.apply()
+        self.w("now", "%d\n" % time.time())
+        self.w("ks-status", aside)
+        self.look(int(time.time()))
+        self.assertTrue(self.there("state/ks.aside"))
+        self.assertIn("enforce: exit 2", order("e1"))                           # a person's own: theirs
+        self.assertNotIn("mode ", self.read("ks-ran"))
+        self.w("state/kind", "managed\n")
+        self.w("ks-stays", "")
+        self.assertIn("enforce: exit 1", order("e2"))                           # it did not take it: said, and still set aside
+        self.assertTrue(self.there("state/ks.aside"))
+        os.remove(os.path.join(self.t, "ks-stays"))
+        before = self.read("sys/kiwi-killswitch/network.json")
+        self.assertIn("enforce: exit 0", order("e3"))
+        self.assertIn("mode full\n", self.read("ks-ran"))
+        self.assertFalse(self.there("state/ks.aside"))
+        self.assertEqual(self.read("sys/kiwi-killswitch/network.json"), before)
+        # one that is only stopped, its firewall table gone (its report leaves it stopped): started, and its person's pick stays
+        self.w("ks-status", back.replace("network_mode = full", "network_mode = network") + "network_choice = True\n")
+        self.w("systemctl", "")
+        self.w("state/ks.stopped", "")
+        os.remove(os.path.join(self.t, "enabled.kiwi-killswitchd.service"))
+        self.assertIn("enforce: exit 0", order("e4"))
+        self.assertIn("systemctl start kiwi-killswitchd.service", self.read("systemctl"))
+        self.assertNotIn("mode ", self.read("ks-ran"))
+        self.assertFalse(self.there("state/ks.stopped"))
+        self.w("enabled.kiwi-killswitchd.service", "")
+        self.w("ks-status", "")                                                 # one that says nothing
+        self.assertIn("enforce: exit 1", order("e5"))
+        self.assertNotIn("mode ", self.read("ks-ran"))
+
+    def test_enforce_again_is_offered_where_it_ends_something(self):
+        from kiwiserver import ui
+        from test_ui import made_up_desktop
+
+        def place(kind="managed", said="aside 1000", agent=str(clientagent.ENFORCES)):
+            v = made_up_desktop()
+            v["block"] = {"kind": kind} if kind else {}
+            v["report"]["facts"].update(killswitch=said, agent=agent)
+            parts = ui.desktop_place(v, now=1000 + 3 * 3600)["parts"]
+            return next((r for p in parts for r in p.get("rows") or [] if r["title"] == "Kill switch"), None)
+        got = place()
+        self.assertEqual((got["sub"], got["buttons"][0]["label"], got["buttons"][0]["do"], got["buttons"][0]["ask"][2]),
+                         ("Set aside 3 h ago", "Enforce again", "desk-order:enforce:annas-laptop", "Enforce again"))
+        for more in ({"kind": ""}, {"said": "old"}, {"agent": str(clientagent.ENFORCES - 1)}):
+            self.assertNotIn("buttons", place(**more), more)
+        got = place(said="stopped")                                             # stopped, which its agent alone may leave so
+        self.assertEqual((got["sub"], got["buttons"][0]["do"]), ("Not running", "desk-order:enforce:annas-laptop"))
+        self.assertIn("It was stopped there", got["buttons"][0]["ask"][1])
+        for said in ("stopped", "aside 1000"):                                  # its ⓘ names the button only where it is
+            self.assertIn("Enforce again", place(said=said)["info"])
+            self.assertNotIn("Enforce again", place(kind="", said=said)["info"])
+            self.assertLessEqual(max(len(place(kind=k, said=said)["info"]) for k in ("", "managed")), 140)
+        self.assertEqual(place(said="aside")["sub"], "Set aside")               # (a report that does not say since when)
+        self.assertIsNone(clientagent.killswitch_aside({"facts": {"killswitch": "old"}}))
 
     def test_a_managed_desktop_runs_no_tailscale(self):
         """Bluefin brings tailscaled. It tries its servers and asks the router for a port from the LAN address every few

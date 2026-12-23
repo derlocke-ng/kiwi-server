@@ -188,7 +188,7 @@ class WhatAStrangerMaySend(WebBase):
         from kiwiserver import controlsync, util
         answers = [(429, {}), (429, {}), (404, {"error": "unknown"})]
         api = controlsync.Api.__new__(controlsync.Api)
-        api.u, api.call, api.token = mock.Mock(netloc="control.x"), lambda *a, **k: answers.pop(0), None
+        api.u, api.call, api.token, api.again = mock.Mock(netloc="control.x"), lambda *a, **k: answers.pop(0), None, False
         with mock.patch.object(controlsync.time, "sleep"):
             with self.assertRaises(util.NamedError) as e:
                 api.login("lime", "key", self.tmp)

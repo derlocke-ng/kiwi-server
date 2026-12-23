@@ -17,6 +17,8 @@ import urllib.error
 import urllib.request
 from unittest import mock
 
+import yaml
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
@@ -380,7 +382,7 @@ class OffboardTest(WebBase):
         self.assertEqual(self.call("annas-pixel", {}, name="dora")[0], 404)
         self.c.charge.over = (1, "quince")                  # (another machine took over: refused, not "no such account")
         code, said = self.call("annas-pixel", {"rotate": []})
-        self.assertEqual((code, said["error"]), (400, "quince is the control node now"))
+        self.assertEqual((code, said["error"]), (409, "not-in-charge"))
         self.c.charge.over = None
         self.assertIn("nothing to rotate", self.call("annas-pixel", {"rotate": ["everything"]})[1]["error"])
         self.assertEqual((self.asked, self.states()), ([], None))
@@ -533,6 +535,87 @@ class OffboardTest(WebBase):
         self.jobs["j3"]["state"] = "ok"
         o.tick()
         self.assertEqual(self.states()["seed"], "ok")
+
+    def apps(self):
+        """fig runs Immich and Paperless in the network's data, as it is on a control node: nothing worked out beforehand."""
+        with open(self.c.fleet_path) as fh:
+            data = yaml.safe_load(fh)
+        data["hosts"]["fig"] = {"role": "node", "node": {"modules": ["vpn-client", "immich", "paperless"], "vpn_ip": "10.8.0.77",
+                                                         "vpn-client": {"wireguard_config": "secrets/fig.conf"}}}
+        with open(self.c.fleet_path, "w") as fh:
+            yaml.safe_dump(data, fh)
+        from kiwiserver import config
+        return config.Fleet.load(self.c.fleet_path).hosts["fig"].hostname
+
+    def pins(self, **more):
+        from kiwiserver import config
+        config.Fleet.load(self.c.fleet_path).change_pins(lambda pins: (pins.clear(), pins.update({k.replace("__", "/"): v for k, v in more.items()})))
+
+    def test_1_a_secret_that_kept_its_value_in_the_networks_own_data(self):
+        """Nothing stands in for the rotation here: Immich's database kept its password (its pin), and the step said Done."""
+        self.disks()
+        host = self.apps()
+        self.assertEqual(self.call("annas-pixel", {"rotate": ["seed"]})[0], 200)
+        o = offboard.Offboarding(self.c)
+        self.pins(**{host + "__immich__db_password": "the one they knew"})
+        self.done("j1")
+        o.tick()
+        step = lambda: next(s for s in o.under_way("carla")["steps"] if s["key"] == "seed")     # noqa: E731
+        self.assertEqual((step()["state"], step()["error"]), ("failed", "Still the old value: fig immich"))
+        self.assertEqual(self.call("annas-pixel", {"key": "seed", "what": "retry"})[0], 200)
+        self.assertEqual((self.jobs["j2"]["action"], self.jobs["j2"]["at"]), ("rotate-seed", "again"))
+        self.pins()
+        self.jobs["j2"]["state"] = "ok"
+        o.tick()
+        self.assertEqual(self.states()["seed"], "ok")
+
+    def test_1_one_whose_settings_do_not_resolve_is_no_end_either(self):
+        """A machine whose settings are wrong just now: its pins say it; and the others are looked at all the same."""
+        self.disks()
+        host = self.apps()
+        with open(self.c.fleet_path) as fh:
+            data = yaml.safe_load(fh)
+        data["hosts"]["bad"] = {"role": "node", "node": dict(data["hosts"]["fig"]["node"], vpn_ip="10.8.0.78", immich={"no_such": 1})}
+        with open(self.c.fleet_path, "w") as fh:
+            yaml.safe_dump(data, fh)
+        self.pins(**{host + "__paperless__db_password": "x", host.replace("fig", "bad") + "__immich__db_password": "y"})
+        self.assertEqual(sorted(offboard.Offboarding(self.c)._stuck()), ["bad immich", "fig paperless"])
+
+    def test_1_the_apps_own_admin_logins_come_from_the_networks_data(self):
+        self.apps()
+        apps, _rest = offboard.Offboarding(self.c)._kept()
+        self.assertEqual(sorted(apps), ["immich", "paperless"])
+
+    def test_1_a_machine_that_was_skipped_has_the_values_from_before(self):
+        """Skip under Rotate keys ends the rotation without a machine. It takes the new secrets with its next apply, and its
+        agent then reports with the new key: until that report the step is not done."""
+        self.disks()
+        host = self.apps()
+        self.assertEqual(self.call("annas-pixel", {"rotate": ["seed", "luks"]})[0], 200)
+        self.c._note_seen(["fig"])
+        o = offboard.Offboarding(self.c)
+        self.pins(**{".old-key__machine__%s__aaaa" % host: "the key from before"})
+        self.done("j1")
+        o.tick()
+        step = lambda: next(s for s in o.under_way("carla")["steps"] if s["key"] == "seed")     # noqa: E731
+        self.assertEqual((step()["state"], step().get("waits")), ("begun", ["fig"]))
+        self.assertEqual(self.states()["luks"], "running")          # the seed is new: what derives from it goes on
+        row = lambda: next(r for p in ui.offboard_place(o.view("carla"))["parts"] for r in p["rows"] if r["title"] == "Service secrets")   # noqa: E731
+        self.assertEqual((row()["sub"], [m["label"] for m in row()["menu"]]), ("Waits for a report of: fig", ["Skip"]))
+        self.done("j2")
+        self.behind = []
+        real = self.c.clock
+        self.c.clock = lambda: real() + offboard.REPORT_WAIT + 60
+        o.tick()
+        self.assertEqual((step()["state"], step()["error"], row()["sub"]), ("failed", "No report since: fig", "No report since: fig"))
+        self.assertEqual(self.call("annas-pixel", {"key": "seed", "what": "retry"})[0], 200)
+        self.assertEqual((self.jobs["j3"]["action"], self.jobs["j3"]["hosts"], self.jobs["j3"]["at"]), ("apply", ["fig"], ""))
+        self.jobs["j3"]["state"] = "ok"
+        o.tick()
+        self.assertEqual(step()["state"], "begun")
+        self.pins()                                                 # its report came, signed with the new key
+        o.tick()
+        self.assertEqual((step()["state"], step()["error"]), ("ok", ""))
 
     def test_1_an_app_that_is_gone_for_good_can_be_left_out(self):
         self.disks()

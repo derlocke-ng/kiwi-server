@@ -57,7 +57,7 @@ WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable"
          "off": "Switched off"}
 FRESH = ("enroll", "build", "install", "bare")          # `list --porcelain`'s phases before a first apply
 QUIETABLE = ("disk-plain", "data-disk-plain", "swap-plain", "clock", "memory", "failed-units", "unhealthy", "not-applied",
-             "reboot-waits", "image-waits", "image-failed")
+             "reboot-waits", "image-waits", "image-failed", "master-away")
 
 
 def word(state):
@@ -458,7 +458,7 @@ def home(net):
     parts += [dict(summary(net, n), key="summary"), {"kind": "tiles", "tiles": tiles, "most": len(tiles)}]
     two, carries = machtable.masters_now(machtable.masters_in_use(net.get("info") or {}), [] if locked else ms)
     if two:
-        parts.append(group("Masters", [row(x["name"], x.get("address") or x.get("mesh") or "", pills=[(x["words"], x["level"] if x["level"] in ("ok", "warn", "bad") else "dim")],
+        parts.append(group("Masters", [row(x["name"], " · ".join(w for w in (x.get("address") or x.get("mesh") or "", x["away_from"]) if w), pills=[(x["words"], x["level"] if x["level"] in ("ok", "warn", "bad") else "dim")],
                                            go="/hosts/%s" % x["name"]) for x in two],
                            desc=(carries + ".") if carries else "", key="masters",
                            info="Every machine and device has the same VPN address on both masters. When one is unreachable, the other carries the network."))

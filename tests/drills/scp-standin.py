@@ -189,6 +189,8 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.send(200, [server])
         if path == API + "/servers/7":
             return self.send(200, server)
+        if path == API + "/users/1/isos":
+            return self.send(200, [{"key": n, "type": "MANUAL"} for n in sorted(os.listdir(ISOS)) if KEY.match(n)])
         if path == API + "/servers/7/iso":
             return self.send(200, {"isoAttached": bool(read("attached")), "iso": read("attached") or None})
         if path == API + "/tasks/t":

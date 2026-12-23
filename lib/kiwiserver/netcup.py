@@ -234,6 +234,10 @@ class Netcup:
     def delete_iso(self, key):
         self.api("DELETE", "/users/%s/isos/%s" % (self.user_id(), urllib.parse.quote(key)))
 
+    def stored_isos(self):
+        """The names of the images in the account's storage."""
+        return [str(x.get("key") or "") for x in self.api("GET", "/users/%s/isos" % self.user_id()) or [] if isinstance(x, dict)]
+
     def attach_iso(self, sid, key):
         self.wait(self.api("POST", "/servers/%d/iso" % sid, {"userIsoName": key, "changeBootDeviceToCdrom": True}), "attaching the ISO")
 

@@ -191,6 +191,7 @@ class Renewal:
         self.outcome = ""           # "done", "back" once it is over
         self.why = ""
         self.started = False        # ...did it start from the new image at all
+        self.left = []              # what is not well on the new image, and was not before it either
 
     def say(self, text):
         self._say("%s: %s" % (self.host.name, text))
@@ -213,15 +214,26 @@ class Renewal:
             raise KiwiError("an OS image of %s from before is still in the provider's storage, with its SSH host key, and cannot be "
                             "deleted now: no new one is uploaded. Nothing was changed" % self.host.name)
         old = self.client.attached_iso(server)
+        # (netcup, 23 Dec 2026: the image a server ran from for ten days was attached, and no longer in the storage: 404)
+        if old and old not in self.client.stored_isos():
+            self.say("the OS image it runs from is not in the provider's storage any more")
+            old = None
         own = os.environ.get("KIWI_CONTROL_OWN") == "1"
         if not old and own:                 # (at night nobody reads that, and nobody is there when it does not start)
-            raise KiwiError("no image is attached at its provider now, so there is no way back if the new one does not start: not by "
-                            "itself. Update on its page does it")
+            raise KiwiError("its provider does not have the image it runs from, so there is no way back if the new one does not start: "
+                            "not by itself. Update on its page does it")
         if not old:
-            self.say("no image is attached at the provider now: if the new one does not start, there is no way back to an earlier one")
+            self.say("the provider does not have the image it runs from: if the new one does not start, there is no way back to an earlier one")
+        from . import careful
+        before = self.well()                # (one app that is not well is no fault of the new image: nothing goes back for it)
+        if not all(careful.one_part(x) for x in before):    # (its VPN server is, or nobody could ask: no telling then what the image broke)
+            raise KiwiError("%s is not well now (%s): apply it first. Nothing was changed" % (self.host.name, ", ".join(before)))
+        if before:
+            self.say("not well before the new OS image, and not counted against it: %s" % ", ".join(before))
         # noted before the first byte goes out: a run that ends here leaves the next one the name to delete
         until = os.environ.get("KIWI_UNTIL") or ""      # (kept with it: also for whoever goes on with it later)
         self.note(phase="upload", server=server, new=key, old=old or "", version=version, had=had, drop=[], tries=0, since=int(self.clock()),
+                  before=[careful.which(x) for x in before],
                   **({"until": int(until)} if own and until.isdigit() else {}))
         try:
             self.say("uploading its new OS image %s (%d MB); it runs meanwhile" % (version, thin.size(media) >> 20))
@@ -295,7 +307,10 @@ class Renewal:
         try:
             if state == "blank":
                 self.role()
-            return ", ".join(self.well())
+            from . import careful
+            before, now = self.rec().get("before") or [], self.well()
+            self.left = [x for x in now if careful.which(x) in before]
+            return ", ".join(x for x in now if x not in self.left)
         except (KiwiError, OSError) as e:
             return (str(e).splitlines() or ["its role failed"])[-1][:160]
 

@@ -520,13 +520,15 @@ class TestStoreMove(Moves, StoreBase):
         os.makedirs(folder)
         controlsync.push_dir(self.tmp, "fleet.yaml", folder)
         changed = util.read_bytes(self.f.path) + b"# changed on another computer\n"    # saved there since
+        keys, _copy = controlsync._signing_keys(self.tmp, st, None)         # (which it has too)
 
         def save_there(name, data):
             had = controlsync.folder_state(folder)
             util.write_bytes(os.path.join(folder, name), data, 0o600)
             got = controlsync._folder_files(folder)
-            util.write_text(os.path.join(folder, controlsync.MANIFEST), json.dumps({"revision": controlsync.blobs_digest(got), "before": [had],
-                            "files": {n: hashlib.sha256(b).hexdigest() for n, b in got.items()}}), 0o644)
+            says = {"revision": controlsync.blobs_digest(got), "before": [had], "files": {n: hashlib.sha256(b).hexdigest() for n, b in got.items()}}
+            util.write_text(os.path.join(folder, controlsync.MANIFEST), json.dumps(dict(says, signed={
+                n: controlsync._signature(k, says) for n, k in keys.items()})), 0o644)
         save_there("fleet.yaml.age", store.encrypt_bytes(st.recipients, changed))
         self.assertEqual(json.loads(self.run_cli("secrets", "move-pq", self.f.path, "--porcelain")[1])["sync"], "folder")
         rec = store.keygen(True)[0]
@@ -549,12 +551,15 @@ class TestStoreMove(Moves, StoreBase):
         self.assertIn("the rekey is done here, but the synced folder still has the network data with the classic keys", out)
         self.assertIn("Read-only file system", out)
         self.assertTrue(st.pq() and st.before_kept())
-        # meanwhile another computer saves there, in the classic copy: the next sync reads it with the key of before
+        # meanwhile another computer saves there, in the classic copy: it does not know of the rekey, so a person says that its
+        # changes count, and the sync reads them with the key of before
         there = util.read_bytes(self.f.path) + b"# and once more there\n"
         classic = os.path.join(folder, "secrets.recipients")
         save_there("fleet.yaml.age", store.encrypt_bytes(classic, there))
-        self.assertGreater(real_push(self.tmp, "fleet.yaml", folder), 0)
-        self.assertEqual(util.read_bytes(self.f.path), there)       # merged, not refused
+        with self.assertRaisesRegex(KiwiError, "who can open the secret store"):
+            real_push(self.tmp, "fleet.yaml", folder)
+        self.assertGreater(real_push(self.tmp, "fleet.yaml", folder, keep="there"), 0)
+        self.assertEqual(util.read_bytes(self.f.path), there)
         self.assertTrue(st.pq())
         self.assertTrue(store.is_pq(util.read_text(os.path.join(folder, "secrets.recipients")).splitlines()[-1]))
         self.assertEqual(store.decrypt_file(rec, os.path.join(folder, "secrets.age")), store.snapshot(st._tree()))

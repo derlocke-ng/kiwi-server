@@ -52,7 +52,7 @@ class TestOneSwitch(unittest.TestCase):
         place = ui.nbde(self.rows(True), ("ok", ""))
         self.assertEqual([p.get("title") for p in place["parts"][:3]], ["", "Network unlock (NBDE)", "Each machine"])
         row = place["parts"][1]["rows"][0]
-        self.assertEqual((row["title"], row["sub"], row["switch"]["on"], row["switch"]["do"]), ("crumble", "Unlocks damson and kumquat", True, "ring:off:away"))
+        self.assertEqual((row["title"], row["sub"], row["switch"]["on"], row["switch"]["do"]), ("crumble", "Unlocks damson and kumquat. Its provider could too", True, "ring:off:away"))
         self.assertEqual(row["switch"]["ask"][:2], ["Turn off the Tang server on crumble?",
                                                     "Damson and kumquat then wait for a person after a restart. The machines go on running."])
         self.assertIn("its provider too needs no password", row["info"])

@@ -8946,7 +8946,7 @@ def auto_backup(fleet):
         return
     try:
         data = backupmod.create_copy(fleet) if stored else backupmod.create(fleet, backupmod.passphrase(fleet))
-    except KiwiError as e:
+    except (KiwiError, OSError) as e:
         util.warn("network backup skipped: %s" % e)
         return
     for said in backupmod.shortfalls(fleet, data):

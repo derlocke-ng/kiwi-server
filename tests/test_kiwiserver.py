@@ -6919,10 +6919,10 @@ class TestAccess(Base):
         self.assertNotIn("-s %s -d 10.8.0.25 -j ACCEPT" % subnet, start)
         self.assertNotIn("reach control.papaya: no such name", start)
         node = fleet.hosts["papaya"]
-        r.prepare(node)
-        rules = node.module_settings["reverse-proxy"]["access"]
-        self.assertNotIn(subnet, rules["names"]["control.home"])
-        self.assertIn(subnet, rules["others"])
+        nginx = r.bundle(node, r.prepare(node)).files["kn-nginx/nginx.conf"][0]
+        page, cloud = (nginx.split("server_name %s;" % n, 1)[1].split("server {", 1)[0] for n in ("control.home", "cloud.papaya.home"))
+        self.assertNotIn("deny %s;" % subnet, page)
+        self.assertIn("deny %s;" % subnet, cloud)
 
     def test_every_app_is_the_pages_without_the_admin_pages_and_without_ssh(self):
         f = self.fleet({"defaults": self.base_defaults(domain="home"), "hosts": {

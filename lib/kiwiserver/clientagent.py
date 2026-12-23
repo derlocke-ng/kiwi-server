@@ -51,8 +51,8 @@ LIMIT = 64 * 1024
 # 47: a managed desktop takes "enforce": its kill switch, set aside by root's panic or stopped, runs and applies the network's
 # settings again
 # 49: its profile names the control page's address: a new one is asked first and counts once it took a report
-# 50: when the page's address is silent, the one it had before is asked too (a network backup from before a change of the name)
-VERSION = 50        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 52: when the page's address is silent, the one it had before is asked too (a network backup from before a change of the name)
+VERSION = 52        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)

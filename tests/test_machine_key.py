@@ -564,7 +564,7 @@ class TextTest(unittest.TestCase):
         self.assertEqual(wgeasy.config_public(conf), public)
         got = wgeasy.with_own_key(conf, own, "p2")
         self.assertEqual(got, (self.CONF % ("", server)).replace("PrivateKey = \n", "# PublicKey = %s\nPrivateKey = \n" % own)
-                         .replace("p1", "p2"))
+                         .replace("PresharedKey = p1\n", "PresharedKey = p2\n"))
         self.assertEqual((wgeasy.config_public(got), wgeasy.own_key(got)), (own, True))
         again = wgeasy.with_own_key(got, public, "p3", private)         # one made here: with its private half
         self.assertEqual(again, (self.CONF % (private, server)).replace("PrivateKey", "# PublicKey = %s\nPrivateKey" % public)

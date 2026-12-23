@@ -222,6 +222,57 @@ class TestDiskFull(MachineBase):
         self.assertEqual(runbook.machine_lines(f.hosts["medlar"], {"kn-git": "git"}), [("-", "disk-full", "prune-images", 85, 0)])
 
 
+class TestKernelStuck(unittest.TestCase):
+    """A CPU stuck in the kernel (damson, 23 Dec 2026: half an hour, and the page called the machine healthy)."""
+
+    LOCKUP = "watchdog: BUG: soft lockup - CPU#0 stuck for %ds! [ping:2612756]"
+    STALL = "rcu: INFO: rcu_preempt self-detected stall on CPU"
+
+    def probe(self, *lines):
+        """What the machine reports of a kernel log: (seconds ago, line) each."""
+        import shutil
+        import subprocess
+        import tempfile
+        from kiwiserver import facts
+        if not shutil.which("bash") or not os.path.exists("/proc/uptime"):
+            self.skipTest("bash and /proc needed")
+        part = facts.SCRIPT[facts.SCRIPT.index('kv kernel_stuck "'):].split("# Packets cut into pieces")[0]
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        with open("/proc/uptime") as fh:
+            up = float(fh.read().split()[0])
+        with open(os.path.join(d, "log"), "w") as fh:
+            fh.write("".join("[%12.6f] %s\n" % (up - ago, line) for ago, line in lines))
+        with open(os.path.join(d, "dmesg"), "w") as fh:
+            fh.write('#!/bin/bash\ncat "$D/log"\n')
+        os.chmod(os.path.join(d, "dmesg"), 0o755)
+        out = subprocess.run(["bash", "-c", 'kv() { [ -n "$2" ] && echo "$1=$2"; }\n' + part], capture_output=True, text=True,
+                             env=dict(os.environ, D=d, PATH=d + ":" + os.environ["PATH"]))
+        self.assertEqual(out.stderr, "")
+        return facts.parse("now=10000\nos=Debian\nclock=yes\n" + out.stdout, local_now=10000)["kernel_stuck"]
+
+    def test_the_probe_tells_a_stuck_cpu_from_a_pause(self):
+        got = self.probe((300, self.LOCKUP % 900), (240, self.STALL), (180, "eth0: link up"), (120, self.LOCKUP % 1080))
+        self.assertEqual(got["count"], 3)
+        self.assertAlmostEqual(got["at"], 9880, delta=3)
+        # a virtual machine that was paused: every CPU says it once, at the same time
+        self.assertIsNone(self.probe((60, self.LOCKUP % 40), (59.9, self.LOCKUP % 40), (59.8, self.STALL)))
+        self.assertIsNone(self.probe((5000, self.LOCKUP % 40), (4000, self.LOCKUP % 80)))        # long over
+        self.assertIsNone(self.probe((10, "eth0: link up")))
+
+    def test_it_is_a_fault_until_the_kernel_is_quiet_again(self):
+        from kiwiserver import facts
+        f = facts.parse("now=10000\nos=Debian\nclock=yes\nkernel_stuck=60 21\n", local_now=10000)
+        state, problems, _notes = facts.assess(f, now=10000)
+        got = [p for p in problems if p["key"] == "kernel-stuck"]
+        self.assertEqual((state, len(got), got[0]["level"]), ("bad", 1, "bad"))
+        self.assertEqual(got[0]["title"], "Kernel stuck")
+        self.assertIn("Reboot", got[0]["hint"])
+        self.assertEqual([a["label"] for a in facts.actions("kernel-stuck")], ["Reboot…"])
+        _state, problems, _notes = facts.assess(f, now=9940 + facts.STUCK_SHOWN + 1)
+        self.assertFalse([p for p in problems if p["key"] == "kernel-stuck"])
+
+
 class TestCrashLoop(unittest.TestCase):
     def test_a_container_restarted_again_and_again_is_told(self):
         from kiwiserver import facts

@@ -12,7 +12,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_kiwiserver import Base, write  # noqa: E402
 
-from kiwiserver import access, cli, clientagent, controlsync, federation, machineagent as agent, names, util, zone  # noqa: E402
+from kiwiserver import access, cli, clientagent, control, controlsync, federation, machineagent as agent, names, pieces, util, zone  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 
@@ -261,6 +261,54 @@ printf '%s' "${c:-000}"
         self.assertIn(agent.WAYS.strip("\n"), script)
         r = subprocess.run(["bash", "-n"], input=script, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
+
+
+class TestTheNodesSide(Net):
+    def node_of(self, f):
+        now = [1000000.0]
+        c = control.Control(f.path, run_dir=os.path.join(self.tmp, "ram"))
+        c.clock = lambda: now[0]
+        return c, now
+
+    def test_a_new_name_is_old_news_after_fifteen_minutes_only(self):
+        """Days of reports to the name of now, then another name is saved: every machine was said to be late at once, before
+        anything was applied (a review, 23 Dec 2026)."""
+        c, now = self.node_of(self.net())
+        page = {"hosts": [{"name": "papaya", "control_url": "https://control.kiwi"}, {"name": "quince"}]}
+
+        def minutes(n, at):
+            for _ in range(n):
+                now[0] += 60
+                c.reported_to("quince", at)
+                said.append(c.old_address("quince"))
+            return said[-1]
+        said = []
+        with mock.patch.object(c, "fleet_info", lambda fresh=False: page):
+            self.assertEqual(minutes(3 * 1440, "control.kiwi"), "")
+            page["hosts"][0]["control_url"] = "https://page.kiwi"
+            self.assertEqual(minutes(15, "control.kiwi"), "")
+            self.assertEqual(set(said), {""})
+            self.assertEqual(minutes(1, "control.kiwi"), "control.kiwi")
+            self.assertEqual(minutes(1, "page.kiwi"), "")
+            # back at the one before, long after the name changed: from then on
+            self.assertEqual(minutes(60, "page.kiwi"), "")
+            self.assertEqual(minutes(15, "control.kiwi"), "")
+            self.assertEqual(minutes(1, "control.kiwi"), "control.kiwi")
+
+    def test_the_control_node_that_takes_its_pieces_itself_has_the_new_address(self):
+        f = self.net()
+        cli.record_control_url(f, self.ms, "papaya")
+        f = self.net({"control": {"control_hostname": "page.kiwi"}})
+        moves = lambda: cli.control_url_moves(f, self.ms, ["quince"])       # noqa: E731
+        self.assertIn("from https://control.kiwi to https://page.kiwi", moves())
+        c, _now = self.node_of(f)
+        sums = {"plain": "p", "secret": "s", "print": "P", "system": "S", "data": "D"}
+        with mock.patch.object(pieces, "read_sums", lambda *a: sums), mock.patch.object(c, "_modules", lambda: self.ms):
+            c._note_runs("quince", {"runs": ("p", "s"), "agent": 9})        # another machine's pieces say nothing of the page
+            self.assertIn("until papaya is applied, which this run does not do", moves())
+            c._note_runs("papaya", {"runs": ("p", "s"), "agent": 9})
+        self.assertEqual(moves(), "")
+        self.assertEqual(cli.fleet_state(f)["rendered"]["papaya"], "P")
 
 
 class TestControllers(Net):

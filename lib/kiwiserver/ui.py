@@ -31,7 +31,7 @@ A place is plain data (dicts and lists, JSON as it is: the Kiwi app could draw i
            table whose rows say their cells (Devices, Desktops)
            {kind: "filters", items: [{label, on, do}], info}  linked toggle buttons, one of them on (the audit log's)
            {kind: "status", icon, title, desc, buttons}  AdwStatusPage: a place with nothing in it yet, and what to do
-           {kind: "sheet", do, parts, buttons, note}  groups of setting rows (`field()`) saved with one Save at their foot
+           {kind: "sheet", do, parts, buttons, note, controller}  groups of setting rows (`field()`) saved with one Save at their foot
            (Access rules, Linked networks); Settings' sections are drawn in one the same way ({kind: "pages"})
     group  {…, key, fold}  fold: the group opens to its rows (Kiwi Server: a toggle in its heading; the page: <details>)
     field  row {…, field: {name, kind (switch, entry, choice, text, hidden), value, hint, options, help}}: a setting
@@ -50,7 +50,7 @@ import re
 import time
 import urllib.parse
 
-from . import areas, bootopen, facts, health, machtable, may, scim, timeline, util
+from . import addflow, addone, areas, bootopen, facts, health, machtable, may, scim, timeline, util
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
@@ -3082,6 +3082,79 @@ def _invite_form(kind):
 
 
 BACK_TO_ACCOUNTS = {"to": "/accounts", "label": "Accounts"}
+
+
+# ---- Add machine, Add device: a place per step -----------------------------------------------------------
+# What it is, how it gets its system (a computer: how it is managed), then its form: the choices are addflow's and
+# addone's, and so are the forms' fields. The page posts a form to its ROUTES; Kiwi Server runs kiwi-server.
+def add_rows(f, value=None):
+    """One field of addflow.fields or addone.fields as a setting row (`field()`)."""
+    kind = {"check": "switch", "password": "password", "choice": "choice"}.get(f["type"], "entry")
+    value = f.get("default") if value is None else value
+    r = field(f["label"], f["name"], kind, value if kind == "switch" else "" if value is None else str(value),
+              sub=f.get("sub") or "", hint=f.get("placeholder") or "", info=f.get("info") or f.get("help") or "")
+    r["field"].update({k: f[k] for k in ("required", "pattern", "most", "suggestions") if f.get(k)})
+    if kind == "choice":
+        r["field"]["options"] = [dict(o) for o in f.get("choices") or []]
+    return r
+
+
+def add_choice(xs, where):
+    return [row(t, x, go=where + k) for k, t, x in xs]
+
+
+def add_machine_place(kind="", way=None, alone=False, master="", fields=(), catalogue=(), given=None):
+    """A step of Add machine: its kinds, a kind's ways, or a way's form (`way`: addflow.way's, `fields`: its
+    addflow.fields, `catalogue`: the modules its apps are picked from, `given`: {field: value} known already)."""
+    title = next((t for k, t, _x in addflow.KINDS if k == kind), "")
+    place = {"key": "add-machine", "title": "Add machine", "sub": title, "back": {"to": "/machines", "label": "Machines"}}
+    if not title:
+        return dict(place, parts=[group(addflow.ASK["kind"], add_choice(addflow.KINDS, "/machines/add?kind="))])
+    here = "/machines/add?kind=" + kind
+    if not way:
+        return dict(place, back={"to": "/machines/add", "label": addflow.ASK["kind"]}, parts=[group(addflow.ASK["way"], add_choice(
+            [(w["key"], w["title"], w["text"]) for w in addflow.ways(kind, alone, master)], here + "&way="))])
+    form, given = way["form"], given or {}
+    preset = next((f for f in fields if f["name"] == "preset"), None)
+    own = [f for f in fields if f["type"] not in ("apps", "sign-in", "server") and f is not preset]
+    parts = [group("", [add_rows(f, given.get(f["name"])) for f in own if not f.get("advanced")])]
+    if any(f["type"] == "sign-in" for f in fields):         # (a login in the browser, then the server picked: each side's own)
+        parts.insert(0, {"kind": "slot", "name": "hoster", "title": "Your server", "desc": "Pick it after the login. It is erased."})
+    if any(f.get("advanced") for f in own):
+        parts.append(group("More settings", [add_rows(f, given.get(f["name"])) for f in own if f.get("advanced")]))
+    if preset:
+        if preset["choices"] and preset["default"] not in [o["value"] for o in preset["choices"]]:
+            preset = dict(preset, default=preset["choices"][0]["value"])
+        ticked = next((o["apps"] for o in preset["choices"] if o["value"] == preset["default"]), [])
+        parts += [group("Apps", [add_rows(preset)], desc="A preset, then what else it runs"),
+                  {"kind": "apps", "name": "modules", "post": "modules", "fold": True, "title": "", "desc": "", "on": ticked, "categories": [
+                      {"title": g, "apps": [{"value": x["name"], "label": x["title"], "help": x["text"]} for x in xs]}
+                      for g, xs in addflow.parts(catalogue)]}]
+    return dict(place, sub="%s · %s" % (title, way["title"]), back={"to": here, "label": addflow.ASK["way"]}, parts=[
+        sheet(parts, "add-machine:%s:%s:%s" % (form, kind, way["key"]), addflow.GO.get(form, "Add machine"), addflow.NEXT.get(form, ""))])
+
+
+def add_device_place(kind="", way="", groups=(), pick="", name="", missing="", alone=False):
+    """A step of Add device: smartphone or PC, how a PC is managed, or the form (addone.fields). `missing`: what the network
+    lacks for it (addone.missing), `alone`: it has no master yet."""
+    title = next((t for k, t, _x in addone.KINDS if k == kind), "")
+    place = {"key": "add-device", "title": "Add device", "sub": title, "back": {"to": "/devices", "label": "Devices"}}
+    if not title:
+        return dict(place, parts=[group(addone.ASK["kind"], add_choice(addone.KINDS, "/add?kind=")),
+                                  {"kind": "note", "text": "A server, a board or a router:", "links": [("Add machine", "/machines/add")]},
+                                  {"kind": "note", "text": "A PC on your VPN already:", "links": [("Add controller", "/controllers")]}])
+    if kind == "pc" and not way:
+        return dict(place, back={"to": "/add", "label": addone.ASK["kind"]}, parts=[
+            group(addone.ASK["way"], add_choice(addone.PC_WAYS, "/add?kind=pc&way="))])
+    what, title = way or kind, next((t for k, t, _x in addone.PC_WAYS if k == way), title)
+    parts = [group(title, [add_rows(f) for f in addone.fields(what, groups, pick, name)])]
+    if missing:
+        lacks, _dot, then = missing.partition(". ")
+        parts.insert(0, group("", [row(lacks, then.rstrip("."), icon=["dialog-warning-symbolic", "warn", ""], go="/machines")]))
+    after = "No master yet: it joins on your Wi-Fi." if alone and kind == "phone" else addone.NEXT.get(what, "")
+    form = sheet(parts, "add-device:" + what, addone.GO.get(what, "Add device"), after)
+    return dict(place, sub=title, back={"to": "/add?kind=pc", "label": addone.ASK["way"]} if way else {"to": "/add", "label": addone.ASK["kind"]},
+                parts=[dict(form, controller="auto" if kind == "phone" else "")])
 
 
 def account_new_place(kind=""):

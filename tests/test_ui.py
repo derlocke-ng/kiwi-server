@@ -269,6 +269,24 @@ def made_up_limits():
     return [{k: x[k] for k in ("title", "line", "info")} for x in rows]
 
 
+def add_places():
+    """Every step of Add machine and of Add device."""
+    catalogue = [{"name": "git", "title": "Forgejo", "category": "productivity", "summary": "Git server"},
+                 {"name": "dns", "title": "AdGuard Home", "category": "network", "summary": "DNS and blocklists"}]
+    presets = [("minimal", "VPN only", []), ("cloud", "Home cloud", ["git"])]
+    yield ui.add_machine_place()
+    for kind in [k for k, _t, _x in ui.addflow.KINDS if k != "desktop"]:        # (a desktop: Add device's)
+        for alone, master in ((True, ""), (False, "sorbet")):
+            yield ui.add_machine_place(kind, None, alone, master)
+            for w in ui.addflow.ways(kind, alone, master):
+                at = ("netcup", "netcup") if w["key"] == "netcup" else None
+                yield ui.add_machine_place(kind, w, alone, master, ui.addflow.fields(w["form"], "", presets, made_up_choices(), "family", at), catalogue)
+    yield ui.add_device_place()
+    yield ui.add_device_place("pc")
+    for way in ("", "desktop", "managed", "vpn"):
+        yield ui.add_device_place("pc" if way else "phone", way, made_up_choices(), "family", "", ui.addone.missing(way, []), alone=not way)
+
+
 def places():
     net = made_up_net()
     yield ui.home(dict(net, info=dict(net["info"], limits=made_up_limits()))), ("app", "page")
@@ -331,6 +349,8 @@ def places():
         for tab in ("services", "backups"):
             yield ui.machine_place(made_up_tabs(net, m["name"]), m["name"], tab), ("app", "page")
     yield ui.backups(net), ("app", "page")
+    for place in add_places():
+        yield place, ("app", "page")
     # a machine's Install media and Inspect: the page's places (Kiwi Server has them as its submenus)
     yield ui.media_place("quince", {"state": "ready", "size": 900 << 20, "file": "quince.iso"}, disk="/dev/sda", target="ucore"), ("page",)
     yield ui.inspect_place("quince", "status", {"status": {"host": "quince", "target": "10.8.0.5", "ok": True, "output": "uptime: 3 days",
@@ -1496,6 +1516,8 @@ class PlacesTest(unittest.TestCase):
                     "kept-on", "render-all", "build-all", "restore", "link-fleet"}
         # (Settings' rows Kiwi Server's form draws with its own: the test message, Disks it has… beside Data disks)
         app += '"tell-test": "disks":' if "def model_row(self, r)" in whole_app and "DisksDialog(self.win, self.scope" in whole_app else ""
+        # (Add machine's and Add device's forms: their own dialogs run kiwi-server for them)
+        app += '"add-machine": "add-device":' if "class AddForm" in whole_app and "addflow.command(" in whole_app else ""
         seen = set()
         for place, sides in places():
             for do in dos(dict(place, parts=[dict(p, rows=[r for r in p.get("rows") or [] if r.get("where") in (None,) + sides])

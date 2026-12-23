@@ -229,7 +229,8 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "ai": listed.get("ai") if isinstance(listed.get("ai"), dict) else None,
             # a backup server's offsite copy: {place, time} (`list`'s offsite); None: it is no backup server
             "offsite": listed.get("offsite") if isinstance(listed.get("offsite"), dict) else None,
-            "engine": listed.get("engine") if (listed.get("engine") or {}).get("state") else None}     # (the control node's: engine_words)
+            # the control node's (engine_words): in the page's listing, in the last look it gives Kiwi Server
+            "engine": next((x["engine"] for x in (listed, said) if (x.get("engine") or {}).get("state")), None)}
 
 
 def engine_words(e):
@@ -496,7 +497,7 @@ def home(net):
     # its maintenance window is on the machine's page: nothing is wrong and nobody is needed (the owner, 19 Dec 2026)
     behind = [m for m in net.get("machines") or [] if m.get("engine") and m["engine"]["state"] not in ("current", "held")]
     if behind:
-        parts.append(group("Changes", [engine_row(m) for m in behind], key="changes", where="page"))
+        parts.append(group("Changes", [engine_row(m) for m in behind], key="changes"))
     rel = net.get("release") or {}
     if rel.get("newer"):            # a newer kiwi-server release is out (control.release_tick): said, with its button
         parts.append(group("Update", [row("kiwi-server %s is out" % rel["newest"], "This network runs %s" % rel["running"],

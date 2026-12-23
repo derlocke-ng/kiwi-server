@@ -175,9 +175,16 @@ class TestRestartInSteps(unittest.TestCase):
         tool("podman", 'case "$1 $*" in ps*) echo km-vpn-server ;; exec*km-vpn-server*wget*:7501/adv) exit 0 ;; *) exit 1 ;; esac\n')
         tool("curl", 'case "$*" in *:7500/adv) exit 0 ;; *) exit 28 ;; esac\n')
         for ports, bad in (("7501", "bad"), ("7500 7501", "bad"), ("7502 7501", "bad ring:7502")):
-            out = subprocess.run(["/bin/bash"], input="PORTS='%s'\n%s" % (ports, careful.RINGS_SCRIPT), capture_output=True, text=True,
-                                 env={"PATH": d + ":" + os.environ.get("PATH", "/usr/bin:/bin")})
-            self.assertEqual(out.stdout.strip(), bad, out.stderr)
+            h = types.SimpleNamespace(name="quince", modules=["tang"],
+                                      role_settings_raw={"tang": {"rings": {"r%d" % i: p for i, p in enumerate(ports.split())}}})
+
+            def run(_tgt, script):
+                if "NAMES=''" in script and "PORTS=" not in script:
+                    return b"bad\nbusy\n"
+                return subprocess.run(["/bin/bash", "-c", script], capture_output=True, stdin=subprocess.DEVNULL,
+                                      env={"PATH": d + ":" + os.environ.get("PATH", "/usr/bin:/bin")}).stdout
+            # (through `unwell`: with two rings its script asked none of them: a review, 23 Dec 2026)
+            self.assertEqual(careful.unwell(h, "core@quince", [], wait=0, run=run), bad.split()[1:])
 
 
 class StandbyTest(unittest.TestCase):

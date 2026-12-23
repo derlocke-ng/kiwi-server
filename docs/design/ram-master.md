@@ -99,8 +99,9 @@ image (`renew.py`, below). Backups are the `backup` app's settings. `coreos.stre
   look every minute, or the next update. The provider keeps the image before until the new one
   has proven itself, which is the way back. Whether the provider still has it is asked before the
   upload: an image can be attached and no longer in the storage (seen on 23 December 2026), and
-  then the control node does not start the change in a maintenance window. What was not well
-  before the change is not counted against the new image. Every image carries the SSH host key, so there are
+  then the control node does not start the change in a maintenance window. A site, a container
+  or a Tang server that was not well before is not counted against the new image; a master whose
+  VPN server or Pi-hole is not well gets no new image. Every image carries the SSH host key, so there are
   two of them only in between: no new one is uploaded while an old one cannot be deleted.
   The master restarts itself first (its goodbye to the control node and, of two masters, to its
   peers) and is powered off at the provider while it starts; nothing of it is on a disk.

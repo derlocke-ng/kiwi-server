@@ -427,7 +427,7 @@ def unwell(host, tgt, asked, every=(), peers=("", ()), wait=WAIT, **how):
     master = "vpn-server" in (host.modules or []) and not getattr(host, "standby_of", None)
     return list(dict.fromkeys(
         answers(host, tgt, asked, wait=wait, **how)
-        + (answers(host, tgt, [], wait=wait, script="PORTS=%s\n%s" % (" ".join(ports), RINGS_SCRIPT), **how) if ports else [])
+        + (answers(host, tgt, [], wait=wait, script="PORTS=%s\n%s" % (shlex.quote(" ".join(ports)), RINGS_SCRIPT), **how) if ports else [])
         + (master_back(host, tgt, peers, wait=wait, **how) if master else [])
         + (answers(host, tgt, list(every), wait=wait, script=MESH_SCRIPT, **how) if every else [])))
 
@@ -440,9 +440,15 @@ OWN = "the control page is back with it"
 TOLD = 8            # seconds between saying that the control node itself goes and its reboot (Control.TOLD_BEFORE)
 
 
-def _which(bad):
+def which(bad):
     """The site, container or Tang server of an entry of `unwell` ("vault.quince.home:502", "kn-vault:unhealthy", "ring:7500")."""
     return bad if bad.startswith("ring:") else bad.rsplit(":", 1)[0]
+
+
+def one_part(bad):
+    """Is this entry of `unwell` about one site, container or Tang server? Otherwise the master itself is not well (its VPN
+    server, its Pi-hole), or nobody could ask it."""
+    return ":" in bad and not any(c.isspace() for c in bad)
 
 
 def _not_waited(host, run, reach):
@@ -557,7 +563,7 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.
         # what was not well before it does not stop the ones after it
         asked, master = to_ask(renderer, roles, h)
         every = network_names(renderer) if master else []
-        before = {_which(b) for b in unwell(h, tgt, asked, every, wait=0, **how)}
+        before = {which(b) for b in unwell(h, tgt, asked, every, wait=0, **how)}
         asked, every = [n for n in asked if n not in before], [n for n in every if n not in before]
         boot, in_use = needs_restart(h, tgt, run=run)[1], h.name in [m.name for m in masters]
         peers, began = heard(h, tgt, run) if in_use else ("", ()), time.time()
@@ -566,7 +572,7 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.
             restart_and_wait(h, lambda h=h: reach(h), boot, script=reason + REBOOT_SCRIPT, **how)
         except KiwiError as e:
             raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (h.name, e, left))
-        bad = [b for b in unwell(h, reach(h), asked, every, peers, **how) if _which(b) not in before]
+        bad = [b for b in unwell(h, reach(h), asked, every, peers, **how) if which(b) not in before]
         if in_use and not bad and not reported_since(os.environ.get("KIWI_AGENT_REPORTS"), h.name, began, sleep=sleep):
             bad = ["it has not reported to the control node since"]
         if bad:

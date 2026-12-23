@@ -3744,7 +3744,8 @@ def _renew_image(args, fleet, roles, ms, r, h, role, well, ready, controller):
                                 % (h.name, had, version, renewal.why))
             raise KiwiError("%s is back from its reboot, and on the OS image before (%s): %s did not work there (%s)."
                             % (h.name, had, version, renewal.why))
-    util.say("%s: back from its reboot, on OS image %s (before: %s), its services and containers well" % (h.name, version, had))
+    util.say("%s: back from its reboot, on OS image %s (before: %s), its services and containers well%s"
+             % (h.name, version, had, ", except what was not before: %s" % ", ".join(renewal.left) if renewal.left else ""))
     return True
 
 
@@ -6015,7 +6016,7 @@ def cmd_apply(args):
                     if renew_image(args, fleet, roles, ms, r, h, send, well, lambda h=h: others_carry(h)):
                         began = time.time()
                         bad = [x for x in carefulmod.unwell(h, remote.reach(h), own, [n for n in every if n not in silent] if master else [])
-                               if x not in looks[0]]
+                               if carefulmod.which(x) not in [carefulmod.which(b) for b in looks[0]]]
                         if bad:
                             raise KiwiError("%s is back from its reboot, and not well: %s. Stopped here. Not touched: %s"
                                             % (h.name, ", ".join(bad), left))

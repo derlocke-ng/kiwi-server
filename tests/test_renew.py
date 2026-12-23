@@ -353,13 +353,28 @@ class TestTheChange(Base):
         w.sick = ["ring:7501"]
         r = w.begin()
         self.assertIn("not counted against it: ring:7501", " ".join(r.said))
-        self.assertEqual(r.through(), "done")
+        w.sick = ["ring:7501"]
+        self.assertEqual((r.through(), r.left), ("done", ["ring:7501"]))
         self.settled(w, NEW)
+        w = World(self.tmp)                 # (the same container, by another word)
+        w.sick = ["km-chat:unhealthy"]
+        r = w.begin()
+        w.sick = ["km-chat:starting"]
+        self.assertEqual(r.through(), "done")
         w = World(self.tmp)                 # (and one more thing is its fault)
         w.sick = ["ring:7501"]
         r = w.begin()
         w.sick = ["ring:7501", "dns:down"]
         self.assertEqual((r.through(), r.why), ("back", "dns:down"))
+
+    def test_a_master_that_is_not_well_gets_no_new_image(self):
+        """Its VPN server was down before and after: that passed as well, and the image before was deleted (a review, 23 Dec 2026)."""
+        for bad in ("its VPN server is not up", "its Pi-hole does not answer", "trifle does not answer (ssh: no route: 1)", "trifle (exit 255)", "?"):
+            with self.subTest(bad=bad):
+                w = World(self.tmp)
+                w.sick = ["km-chat:unhealthy", bad]
+                self.assertRaisesRegex(KiwiError, "is not well now", w.begin)
+                self.assertEqual((w.done(), w.state), ([], {}))
 
     def test_no_image_before_no_way_back(self):
         w = self.w

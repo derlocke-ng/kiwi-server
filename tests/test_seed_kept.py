@@ -14,7 +14,7 @@ import yaml
 
 import test_kiwiserver as tk
 import test_new_seed as tn
-from kiwiserver import cli, clientagent, config, fleettext, partmove, roles as rolesmod, rotate, util
+from kiwiserver import cli, clientagent, config, fleettext, onion, partmove, roles as rolesmod, rotate, util
 from kiwiserver.util import KiwiError
 
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "roles", "common", "lib.sh")
@@ -449,14 +449,24 @@ class TestSeedKept(Seeds):
         self.one(["immich"], mounts=["LABEL=data /srv/data xfs"])
         d = yaml.safe_load(util.read_text(self.f.path))
         d["hosts"]["plum"] = {"role": "bare"}
+        d["hosts"]["fig"]["node"]["onion"] = {"services": {"immich": {"clients": ["anna"], "round": 2}}}
         util.write_text(self.f.path, yaml.safe_dump(d), 0o600)
+        # its onion service's first address is on record since a new seed; it has the second one now. A machine whose name begins
+        # with its name keeps its own
+        self.now().change_pins(lambda pins: pins.update({"onion/fig/immich": "aa" * 32, ".given/onion/fig/old": "bb" * 32,
+                                                         "onion/fig-b/immich": "cc" * 32}))
         disk, db = self.now().derive_secret("fig.kiwi", "disk", "/srv/data"), self.password()
+        onions = onion.kept(self.now(), self.now().hosts["fig"])
+        self.assertEqual(sorted(onions), ["onion/fig/immich/anna", "onion/fig/immich/round2"])
         rc, out, err = self.run_cli("remove", self.f.path, "fig", "--yes")
         self.assertEqual(rc, 0, out + err)
         pins = config.Fleet.load(self.f.path).pins()
         aside = {k.split("/", 2)[2]: v for k, v in pins.items() if k.startswith("removed/")}
         self.assertEqual((aside["fig.kiwi/disk//srv/data"], aside["fig.kiwi/immich/db_password"]), (disk, db))
-        self.assertEqual([k for k in pins if k.startswith(("fig.kiwi/", ".given/"))], [])
+        self.assertEqual({k: v for k, v in aside.items() if k.startswith("onion/")},
+                         dict(onions, **{"onion/fig/immich": "aa" * 32, "onion/fig/old": "bb" * 32}))
+        self.assertEqual([k for k in pins if k.startswith(("fig.kiwi/", ".given/", "onion/fig/"))], [])
+        self.assertEqual(pins["onion/fig-b/immich"], "cc" * 32)
 
     def test_set_aside_twice_on_one_day(self):
         pins = {}

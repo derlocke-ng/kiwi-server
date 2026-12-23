@@ -3,8 +3,11 @@
 
 {{ w.draft(f) }}
 
-Zwei Dinge werden gesichert: die Daten jeder Maschine, jede Nacht, und das Netzwerk selbst
-(seine Fleet-Datei und seine Schlüssel), nach jeder Änderung.
+Zwei Dinge werden gesichert: die Daten der Maschinen in der Tabelle unten, jede Nacht, und das
+Netzwerk selbst (seine Fleet-Datei und seine Schlüssel){{ ", nach jeder Änderung" if f.netcopy.hosts else ", wenn jemand eine Kopie des Netzwerks erstellt" }}.
+{% if f.proof.date %}Was die Maschinen bei der letzten Abfrage am {{ f.proof.date }} gemeldet haben, steht dabei.
+{% else %}Diesem Entwurf liegt keine Abfrage der Maschinen zugrunde: er sagt, was eingerichtet ist, nicht, was gelaufen ist.
+{% endif %}
 
 ## Die Daten der Maschinen
 
@@ -45,8 +48,28 @@ So geschieht es:
 **Lücke:** {{ itself|names("und") }} {{ "hält ihre" if itself|length == 1 else "halten ihre" }} Sicherungen nur auf sich selbst. Geht eine solche Maschine verloren, sind ihre Sicherungen darauf mit verloren.
 
 {% endif %}
-Drei Kopien, eine davon an einem anderen Ort (3-2-1):
-{{ "jede Maschine mit Daten hat eine Kopie an einem anderen Standort oder an einem anderen Ort." if not home else "**Lücke:** jede Kopie von " ~ home|names("und") ~ " liegt am selben Standort wie die Maschine. Ein Brand oder ein Diebstahl dort nimmt beide." }}
+Eine Kopie an einem anderen Standort oder an einem anderen Ort (3-2-1):
+
+{% set withdata = f.backups|selectattr("parts")|list %}
+{% set unsaved = withdata|rejectattr("servers")|map(attribute="machine")|list %}
+{% if not withdata %}
+- Noch keine Maschine hält Daten.
+{% endif %}
+{% if unsaved %}
+- **Lücke:** {{ unsaved|names("und") }} {{ "hat" if unsaved|length == 1 else "haben" }} gar keine Sicherung.
+{% endif %}
+{% if home %}
+- **Lücke:** jede Kopie von {{ home|names("und") }} liegt am selben Standort wie die Maschine. Ein Brand oder ein Diebstahl dort nimmt beide.
+{% endif %}
+{% if f.proof.away %}
+- Bei der letzten Abfrage gesehen, nicht älter als 36 Stunden: {{ f.proof.away|names("und") }}.
+{% endif %}
+{% if f.proof.away_late %}
+- **Lücke:** eingerichtet, fehlt aber oder ist älter als 36 Stunden: {{ f.proof.away_late|names("und") }}.
+{% endif %}
+{% if f.proof.away_unseen %}
+- Eingerichtet, von keiner Abfrage bestätigt: {{ f.proof.away_unseen|names("und") }}.
+{% endif %}
 
 ## Das Netzwerk selbst
 
@@ -76,9 +99,9 @@ Drei Kopien, eine davon an einem anderen Ort (3-2-1):
 {% else %}- Auf dem Computer, der dies geschrieben hat, ist ein Timer zum Ausdünnen {{ "eingerichtet" if f.prune.timer else "**nicht** eingerichtet" }}. Das letzte hier vermerkte Ausdünnen: {{ f.prune.last or "keines" }}.
 - Wie oft ausgedünnt wird: {{ w.OPEN }}
 {% endif %}
-- **Die Sicherungen sind kein Archiv.** Sie halten Monate, nicht die 6, 8 oder 10 Jahre nach
-  § 147 AO, und sie können ausgedünnt werden. Unterlagen, die so lange aufzubewahren sind:
-  {{ w.BLANK }}
+- **Die Sicherungen sind kein Archiv.** Sie können ausgedünnt werden, und was zwischen zwei
+  behaltenen Ständen entstand und gelöscht wurde, steht in keinem. Unterlagen, die nach § 147 AO
+  6, 8 oder 10 Jahre aufzubewahren sind: {{ w.BLANK }}
 
 ## Zweite Maschinen
 
@@ -116,8 +139,29 @@ Keine. Eine verlorene Maschine kommt aus ihren Sicherungen zurück, sobald sie n
 
 ## Tests
 
-**Lücke:** kiwi-server testet eine Wiederherstellung noch nicht von selbst. Von Hand
-versuchte Wiederherstellungen:
+{% set testing = withdata|selectattr("servers")|selectattr("tested")|map(attribute="machine")|list %}
+{% set untested = withdata|selectattr("servers")|rejectattr("tested")|map(attribute="machine")|list %}
+{% if testing %}
+- **Einmal in der Woche** {{ "testet" if testing|length == 1 else "testen" }} {{ testing|names("und") }} je eine App, reihum: ihre neueste Sicherung wird in einen
+  eigenen Ordner zurückgeholt, oder ganz gelesen, wo der Platz fehlt, und mit dem verglichen, was die Sicherung enthält. Ein Datenbank-Dump
+  wird auf Vollständigkeit geprüft.
+- **Nicht getestet wird dabei**, ob die App mit den zurückgeholten Daten startet, und keine ganze Maschine und kein ganzer Standort.
+{% endif %}
+{% if untested %}
+- **Lücke:** auf {{ untested|names("und") }} ist kein Test der Wiederherstellung eingerichtet.
+{% endif %}
+
+{% if testing %}
+| Maschine | App | Letzter Test | Ergebnis |
+|---|---|---|---|
+{% for t in f.proof.results %}
+| {{ t.machine }} | {{ t.part }} | {{ t.date or "–" }} | {{ {"ok": "bestanden" ~ (", Datenbank-Dump vollständig" if t.dump else ""), "failed": "**gescheitert**", "untested": "konnte nicht getestet werden"}[t.result] }} |
+{% else %}
+| Noch kein Ergebnis gemeldet | | | |
+{% endfor %}
+
+{% endif %}
+Von Hand versuchte Wiederherstellungen, nach denen die App benutzt wurde:
 
 | Datum | Was wiederhergestellt wurde | Ergebnis | Von |
 |---|---|---|---|

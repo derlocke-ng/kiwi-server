@@ -514,6 +514,10 @@ def home(net):
                            desc="Sent on every channel, every 15 minutes until acknowledged"))
     if n["attention"]:
         parts.append(group("Problems", problem_rows(n["attention"], True), key="problems"))
+    limits = (net.get("info") or {}).get("limits") or []        # (of the network, not of one machine: clientagent.killswitch_over)
+    if limits:
+        parts.append(group("Kill switch limits", [row(x["title"], x["line"], dot="warn", lines=0, info=x["info"]) for x in limits],
+                           desc="For this network's desktops", key="limits"))
     parts.append({"kind": "slot", "name": "next"})          # Getting started / What next: each side's own guide
     parts.append({"kind": "slot", "name": "picture", "title": "Network map",
                   "desc": "Green: up. Grey: down or not installed. Dashed: remote site."})
@@ -1251,6 +1255,7 @@ def home_json(net, picture=None):
             "carries": (by.get("masters") or {}).get("desc") or "",
             "down": [{"title": r["title"], "text": r["sub"], "machine": r["machine"], "url": r["url"]} for r in rows("down")],
             "problems": problems,
+            "limits": [{"title": r["title"], "text": r["sub"], "hint": r["info"]} for r in rows("limits")],
             "facts": [{"label": r["title"], "value": r["value"]} for r in rows("network")],
             "shortcuts": [{"to": r["go"], "title": r["title"], "text": r["sub"]} for r in rows("shortcuts")],
             "map": picture}
@@ -3454,11 +3459,12 @@ def spare_parts(s):
     its spare does (cli.control_spare): Take over."""
     if not s or not (s.get("machine") or s.get("choices")):
         return former_parts((s or {}).get("former") or [])
-    held = former_parts(s.get("former") or []) + [group("Automatic jobs", [row("Paused", s["holds"], lines=0, dot="warn", mark=("spare", "paused"),
-                                         buttons=[button("Other is off…", "spare-gone", "", GONE_ASK)])])] if s.get("holds") else []
+    was = former_parts(s.get("former") or [])
+    held = was + ([group("Automatic jobs", [row("Paused", s["holds"], lines=0, dot="warn", mark=("spare", "paused"),
+                                         buttons=[button("Other is off…", "spare-gone", "", GONE_ASK)])])] if s.get("holds") else [])
     if s.get("silent"):
         fields = [{"kind": "password", "name": "password", "label": "Control page password", "required": True, "autocomplete": "current-password"}]
-        return [group("Spare control node", [row(s["machine"], s.get("words") or "", lines=0, dot=s.get("level") or "", mark=("spare", s["machine"]),
+        return was + [group("Spare control node", [row(s["machine"], s.get("words") or "", lines=0, dot=s.get("level") or "", mark=("spare", s["machine"]),
                                                  buttons=[button("Open its page", s["url"])] if s.get("url") else [])], info=SPARE_INFO)] + (
             [{"kind": "form", "title": "Take over", "key": "take-over", "do": "spare-take", "info": TAKE_INFO,
               "submit": button("Take over", "spare-take", "suggested"), "fields": fields}] if s.get("ready") else [])

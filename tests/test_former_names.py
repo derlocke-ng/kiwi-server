@@ -141,6 +141,63 @@ class TestServed(Net):
         names.settle(f)
         self.assertNotEqual(cli.inputs_key(f, self.ms), key)
 
+    def needed(self, f=None):
+        """The page is control.kiwi, both desktops know it, and it becomes page.kiwi."""
+        f = f or self.with_desks(NEW)
+        self.apply(f)
+        self.note(f, desktop_at={"desk": NEW, "desk2": NEW})
+
+    def test_nothing_else_takes_a_name_a_desktop_still_needs(self):
+        self.needed()
+        machine = {"control": {"role": "node", "network": {"dhcp": True}, "node": self.node("10.8.0.50")}}
+        app = {"quince": {"role": "node", "network": {"dhcp": True}, "node": self.node("10.8.0.40", "vault", vault={"vault_domain": "https://control.kiwi"})}}
+        for more, who in ((machine, "the machine control"), (app, "vault on quince")):
+            f = self.with_desks("page.kiwi", **more)
+            with self.assertRaisesRegex(KiwiError, "control.kiwi is wanted twice: by %s and as the control page's former name, which desk, desk2 still use" % who):
+                names.assign(f, self.ms)
+        # beside the page on its own machine too
+        f = self.with_desks("page.kiwi")
+        f.hosts["papaya"].role_settings_raw["modules"].append("vault")
+        f.hosts["papaya"].role_settings_raw["vault"] = {"vault_domain": "https://control.kiwi"}
+        self.assertIn("by vault on papaya and as the control page's former name", "".join(names.errors(f, self.ms)))
+        # no desktop uses it any more: it is free at once, also before a whole apply took it out
+        self.apply(self.with_desks("page.kiwi"))
+        self.note(f, desktop_at={"desk": "page.kiwi", "desk2": "page.kiwi"})
+        self.assertEqual(names.former(self.with_desks("page.kiwi"), "page.kiwi"), [NEW])
+        f = self.with_desks("page.kiwi", **app)
+        names.assign(f, self.ms)
+        self.assertEqual(f.hosts["papaya"].role_settings_raw["control"].get(names.FORMER, ""), "")
+        self.assertEqual(names.words(f, self.ms)[NEW], "vault")
+
+    def test_a_name_outside_the_networks_domain_is_not_kept(self):
+        """No record, no certificate (its CA is limited to the domain): not listed as served, never handed on to the Internet."""
+        for public in (False, True):
+            write(os.path.join(self.tmp, ".kiwi-state.json"), "{}")
+            self.needed()
+            real = self.base_defaults
+            with mock.patch.object(self, "base_defaults", lambda **o: dict(real(**o), domain="corp")):
+                f = self.net(papaya={"reverse-proxy": {"public": public}})
+            f.raw["clients"] = {"desk": {"kind": "managed"}, "desk2": {"kind": "managed"}}
+            self.assertEqual(names.former(f, "control.corp"), [])
+            said = cli.control_url_moves(f, self.ms, ["papaya"])
+            self.assertIn("control.kiwi is outside the network's domain", said)
+            self.assertIn("desk, desk2", said)
+            names.assign(f, self.ms)
+            r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
+            r.scan()
+            self.assertNotIn(NEW, r._exposed["names"])
+            self.assertNotIn(NEW, r._names["papaya.corp"])
+
+    def test_the_internet_is_never_told_of_a_former_name(self):
+        self.needed()
+        f = self.with_desks("page.kiwi")
+        f.hosts["papaya"].role_settings_raw["reverse-proxy"] = {"public": True}
+        names.assign(f, self.ms)
+        r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
+        r.scan()
+        self.assertIn(NEW, r._names["papaya.kiwi"])
+        self.assertNotIn(NEW, r._exposed["names"])
+
     def test_only_host_names_get_in(self):
         self.assertEqual(names.host_in("https://Control.kiwi:443/x"), NEW)
         self.assertEqual(names.host_in("control.kiwi:8443"), NEW)
@@ -181,6 +238,13 @@ class TestControlNode(Net):
             self.c.end_former("other.kiwi")
         shown = ui.spare_parts(self.c.spare_state())[0]
         self.assertEqual((shown["title"], shown["rows"][0]["title"], shown["rows"][0]["buttons"][0]["do"]), ("Former address", OLD, "former-end:" + OLD))
+        # the same with a second machine: one that can be the spare, one that is, one that takes over, jobs that are held
+        state = self.c.spare_state()
+        for more in ({"choices": ["quince"]}, {"machine": "quince"}, {"machine": "quince", "holds": "paused"},
+                     {"machine": "quince", "silent": True, "ready": True}):
+            parts = ui.spare_parts(dict(state, **more))
+            self.assertEqual([p["title"] for p in parts].count("Former address"), 1, more)
+            self.assertIn("Spare control node", [p["title"] for p in parts], more)
         self.c.end_former(OLD)
         self.assertEqual(self.c.former_names(), [])
         self.assertEqual([p for p in ui.spare_parts(self.c.spare_state()) if p.get("title") == "Former address"], [])
@@ -188,6 +252,20 @@ class TestControlNode(Net):
         fleetstate.change(self.f.dir, lambda st: st.update(control_url="https://" + OLD))       # (its machine is not applied yet)
         with self.assertRaisesRegex(KiwiError, "until its machine is applied"):
             self.c.end_former(OLD)
+
+
+class TestCommand(unittest.TestCase):
+    def test_who_is_locked_out_is_said_before(self):
+        did = []
+
+        def api(folder, remove=None, key=None):
+            did.append("end " + remove if remove else "read")
+            return [{"name": OLD, "desktops": ["desk", "desk2"]}, {"name": "first.kiwi", "desktops": []}] if not remove else []
+        args = mock.Mock(remove=OLD, porcelain=False)
+        with mock.patch.object(cli, "to_control_node", lambda d: True), mock.patch("kiwiserver.controlsync.former_api", api), \
+                mock.patch.object(cli.util, "say", lambda text: did.append(text)):
+            cli.control_former(args, "/x", None)
+        self.assertEqual(did[:3], ["read", "desk, desk2 still use %s: each needs a new enrolment code then" % OLD, "end " + OLD])
 
 
 class TestAfterATakeover(Two):
@@ -284,6 +362,17 @@ class TestAgent(test_auto_connect.Harness):
         ways = {n: [x.replace(n, "PAGE").split(" -o ")[0] for x in calls if n in x] for n in (OLD, NEW)}
         self.assertTrue(ways[OLD] and ways[NEW])
         self.assertEqual(ways[OLD][0], ways[NEW][0])
+
+    def test_the_check_of_a_lan_asks_by_the_address_it_has_now(self):
+        """The watch runs on while a report moves the address: gw_answers takes it from the settings."""
+        src = self.script[self.script.index("gw_answers() {"):]
+        src = src[:src.index("\n}\n") + 3]
+        self.w("agent/conf", "URL=https://%s\nNAME=desk\n" % NEW)
+        self.w("home-answers", "")
+        r = test_auto_connect.subprocess.run(["bash", "-c", "d=%s/agent; URL=https://%s; %s gw_answers enp1s0 10.9.0.30:443" % (self.t, OLD, src)],
+                                             env=self.env(), capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--resolve %s:443:10.9.0.30" % NEW, self.read("curl-check"))
 
     def test_a_newer_agent_keeps_the_address_an_enrolment_brings_its_own(self):
         text = clientagent.INSTALL

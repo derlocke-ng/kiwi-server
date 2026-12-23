@@ -836,10 +836,7 @@ class Fleet:
         if data.get("clients"):         # (desktops: what the network has more of than their kill switch takes in its file)
             from . import clientagent
             self.errors += clientagent.tunnel_problems(data["clients"])
-            try:
-                self.warnings += clientagent.killswitch_problems(self)
-            except (AttributeError, KeyError, TypeError, ValueError):
-                pass
+            self.warnings += clientagent.killswitch_problems(self)
         b = self.defaults.get("backup") or {}
         if not isinstance(b.get("hosts") or [], list):
             self.errors.append("backup.hosts must be a list of machine names")

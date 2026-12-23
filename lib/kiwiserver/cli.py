@@ -6279,15 +6279,20 @@ def control_spare(args, fleet_dir, key):
 
 
 def control_former(args, fleet_dir, key):
-    """control former NETWORK [--remove NAME]: the names the control page is still served at for desktops that know no other."""
+    """control former NETWORK [--remove NAME [--yes]]: the names the control page is still served at for desktops that know no
+    other. One that a desktop still uses ends only after a yes, as on the page."""
     from . import controlsync
     if not to_control_node(fleet_dir):
         raise KiwiError("this network has no control node to ask")
     rows = controlsync.former_api(fleet_dir, None, key)
     if args.remove:
         out = next((x["desktops"] for x in rows if x["name"] == args.remove), [])
-        if out and not args.porcelain:
-            util.say("%s still use%s %s: each needs a new enrolment code then" % (", ".join(out), "" if len(out) > 1 else "s", args.remove))
+        if out and not args.yes:
+            uses = "%s still use%s %s" % (", ".join(out), "" if len(out) > 1 else "s", args.remove)
+            if not sys.stdin.isatty():
+                raise KiwiError("%s: each needs a new enrolment code once it ends. End it anyway: --yes" % uses)
+            if input("%s: each needs a new enrolment code once it ends. End it? [y/N] " % uses).strip().lower() not in ("y", "yes"):
+                raise KiwiError("not confirmed, nothing changed")
         rows = controlsync.former_api(fleet_dir, args.remove, key)
     if args.porcelain:
         print(json.dumps({"former": rows}))
@@ -12885,7 +12890,7 @@ def build_parser():
     s.add_argument("--roles", choices=["on", "off"], help="admins: a controller has its person's role (on), or every one is an admin (off)")
     s.add_argument("--remove", metavar="NAME", help="former: end this name; controllers: remove this one (not the one asking); "
                                                     "publish: remove these first (NAME,NAME)")
-    s.add_argument("--yes", action="store_true", help="offboard, publish: do it (without: only listed)")
+    s.add_argument("--yes", action="store_true", help="offboard, publish: do it (without: only listed); former: do not ask")
     s.add_argument("--dry-run", action="store_true", help="offboard: only listed, also with --yes")
     s.add_argument("--only", metavar="KEYS", help="offboard: rotate only these, as listed (ssh,seed,luks …); empty: none")
     s.add_argument("--mark", metavar="WHAT=KEY", help="offboard, under way: retry=KEY, skip=KEY or done=KEY of one line")

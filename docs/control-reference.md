@@ -1331,7 +1331,7 @@ apply names the desktops, and one that was off until then needs a new enrolment 
 
 ```bash
 kiwi-server control former ~/kiwi/fleet.yaml                                  # the former names, and who uses them
-kiwi-server control former ~/kiwi/fleet.yaml --remove control.old.example     # ends one
+kiwi-server control former ~/kiwi/fleet.yaml --remove control.old.example     # ends one; asks when a desktop still uses it (--yes: no question)
 ```
 
 A computer with Kiwi Server and a phone with Kiwi keep the address they joined with. After the change they join again.

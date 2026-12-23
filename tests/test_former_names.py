@@ -255,17 +255,31 @@ class TestControlNode(Net):
 
 
 class TestCommand(unittest.TestCase):
-    def test_who_is_locked_out_is_said_before(self):
-        did = []
+    def end(self, name=OLD, yes=False, terminal=True, answer=""):
+        """`control former NETWORK --remove NAME` → ([what the control node was asked], the question, the error)."""
+        did, asked = [], []
 
         def api(folder, remove=None, key=None):
             did.append("end " + remove if remove else "read")
             return [{"name": OLD, "desktops": ["desk", "desk2"]}, {"name": "first.kiwi", "desktops": []}] if not remove else []
-        args = mock.Mock(remove=OLD, porcelain=False)
+        args = mock.Mock(remove=name, porcelain=False, yes=yes)
         with mock.patch.object(cli, "to_control_node", lambda d: True), mock.patch("kiwiserver.controlsync.former_api", api), \
-                mock.patch.object(cli.util, "say", lambda text: did.append(text)):
-            cli.control_former(args, "/x", None)
-        self.assertEqual(did[:3], ["read", "desk, desk2 still use %s: each needs a new enrolment code then" % OLD, "end " + OLD])
+                mock.patch.object(cli.util, "say"), mock.patch.object(cli.sys, "stdin", mock.Mock(isatty=lambda: terminal)), \
+                mock.patch("builtins.input", lambda text: asked.append(text) or answer):
+            try:
+                cli.control_former(args, "/x", None)
+            except KiwiError as e:
+                return did, asked, str(e)
+        return did, asked, ""
+
+    def test_a_name_a_desktop_still_uses_ends_only_after_a_yes(self):
+        """Backlog 329: the command named the desktops and ended the name in the same moment; the page asks first."""
+        uses = "desk, desk2 still use %s: each needs a new enrolment code once it ends." % OLD
+        self.assertEqual(self.end(), (["read"], [uses + " End it? [y/N] "], "not confirmed, nothing changed"))
+        self.assertEqual(self.end(answer="y"), (["read", "end " + OLD], [uses + " End it? [y/N] "], ""))
+        self.assertEqual(self.end(terminal=False), (["read"], [], uses + " End it anyway: --yes"))      # (a script: nobody to ask)
+        self.assertEqual(self.end(terminal=False, yes=True), (["read", "end " + OLD], [], ""))          # (Kiwi Server asked in its window)
+        self.assertEqual(self.end("first.kiwi", terminal=False), (["read", "end first.kiwi"], [], ""))  # no desktop needs it
 
 
 class TestAfterATakeover(Two):

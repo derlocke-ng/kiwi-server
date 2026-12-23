@@ -340,7 +340,7 @@ def take(fleet, name, got, now=None):
                 refused.append(OTHER % name)
         elif (mark(new[0]), mark(new[1])) != (mark(ca), mark(entry.get("ca_was"))):
             changed = mark(new[0]) != mark(ca)
-            federation.set_ca(fleet.dir, name, new[0], new[1], time.strftime("%Y-%m-%d", time.localtime(now)) if changed else None)
+            federation.set_ca(fleet.dir, name, new[0], new[1], util.at(now, "%Y-%m-%d") if changed else None)
             ca = new[0]
             if changed:
                 done.append("the new CA of %s is known here, and the one before until its rotation ends" % name if new[1] else

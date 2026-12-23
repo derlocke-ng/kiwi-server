@@ -54,7 +54,43 @@ it should the app come back, and no rotation waits for it.
 
 A machine that was off or skipped has an older seed. It takes an apply from any seed that the
 network had before (`KS_SEED_FROM`). A machine whose seed the network does not know refuses the
-apply; kiwi-server asks for the seed first and changes nothing in its databases then.
+apply; kiwi-server asks for the seed first and changes nothing in its databases then, unless the
+seed is a later one of the same network:
+
+## A network that is older than its machines
+
+A network backup made between two rotations was restored, or a spare control node took over in the
+middle of one. The machines have secrets of a seed that this network never had.
+
+Each machine keeps what it takes to go on from there, in `kiwi/env/given` of its stack (root's
+alone, on its encrypted disk): the id of its seed, the ids of the seeds that led to it, and those of
+its own secrets that a new seed does not change by itself, such as its database passwords, admin
+passwords, encryption keys and the LUKS keys of its data disks. The network keeps the same line of
+ids (`.seed-from/` in `secrets/pins.json`: which seed each new one replaced).
+
+- **An apply** is refused before anything is sent, and says that the service secrets have to be
+  rotated. The machine's row says the same: *Newer service secrets*, with **Rotate keys**.
+- **Rotate service secrets** looks at each machine first. Its seed is a later one of this network when
+  the network's own line and the machine's have a seed in common. Then the network takes over that
+  machine's secrets as its databases and disks have them, only those of that machine, and notes the
+  seed as known for it (`.seed-had/`). From there the rotation goes on as always: every machine ends
+  with secrets of the new seed. A machine that is off or skipped is taken in by its next apply.
+- **The network's own seed is one that the machine had and left since** (a rotation that was under way
+  came with the network backup): that rotation ends, and another new seed is made for every machine.
+  `--again` changes nothing then and says to rotate.
+- **No seed in common**: refused as before. The usual reason is that `secrets/seed` was lost and made
+  anew; restore the file from a network backup.
+
+What a person has to do after it:
+
+| What | Where it is named | What to do |
+|---|---|---|
+| A desktop enrolled before that network backup, with keys from a later rotation | its row and page, in Kiwi Server and `kiwi-server desktop list`: *Enrol it again* | make an enrolment code. Until then the LUKS password shown may not open its disk; the disk keeps the one it has |
+| An app added since that network backup | *Not reached*, as switched off | add it again: its database, admin and data disk open with what they had |
+| An app that did not take the secrets after a restore of its data | its machine's row: *older secrets* | nothing, or **Back up now**: each backup and each start of the stack tries again |
+| An onion service added since that network backup | - | add it again under the same name: it keeps its address |
+| An app admin's password that a person set in the app | the rotation's last lines | it stays: look in the app |
+| Install media and network backups made before | *Outdated* at the media | make new ones |
 
 ## The order of steps, and a power cut between them
 
@@ -129,6 +165,11 @@ have not taken the new ones. A desktop that will not come back is removed: nothi
 from then on.
 
 ## Tried
+
+`tests/test_restored_seed.py` runs the real `rotate` and `apply` against stand-in machines that ask
+the real `lib.sh` whether they take the seed: a network backup from between two rotations and from
+the middle of one, a spare that takes over, a machine that was off, an app and a data disk added
+since, a power cut at every third step, a seed that was lost and made anew.
 
 `tests/test_new_seed.py` runs the agent's real script against the control page over HTTP: a
 desktop that is on, one that is off for a week and through two rotations, the rotation killed at

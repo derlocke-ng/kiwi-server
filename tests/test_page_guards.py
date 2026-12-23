@@ -321,6 +321,28 @@ class WhatARestoreLeft(unittest.TestCase):
         self.assertEqual([(p["level"], p["text"]) for p in said], [("bad", "%s stays down: its restore broke off" % n) for n in ("paperless", "cloud")])
         self.assertTrue(all(p["hint"] and "backup.sh" not in p["hint"] for p in said))
 
+    def test_a_restored_app_that_keeps_the_secrets_of_its_backup_is_named(self):
+        from kiwiserver import facts, ui
+        got = facts.parse("kiwi-facts=1\nnow=100000\nbackup=99000\nbackup_not_set=paperless ../x \n", local_now=100000)
+        self.assertEqual(got["backup"]["not_set"], ["paperless"])
+        (p,) = [p for p in facts.assess(got)[1] if p["key"] == "restore-secrets"]
+        (row,) = ui.problem_rows([("papaya", p)], False)
+        self.assertEqual((p["level"], row["title"], [b["do"] for b in row["buttons"]]),
+                         ("warn", "paperless: older secrets", ["backup-now:papaya"]))
+        self.assertIn("next backup", row["info"])
+
+    def test_a_machine_with_newer_secrets_than_a_restored_network_is_named(self):
+        from kiwiserver import facts, ui
+        raw = "kiwi-facts=1\nnow=100000\nseeds=%s\n"
+        self.assertEqual(facts.parse(raw % "seed cccccccccccc aaaaaaaaaaaa", local_now=100000)["seeds"], ["cccccccccccc", "aaaaaaaaaaaa"])
+        for odd in ("", "nothing", "seed ../x", "seed"):
+            self.assertNotIn("seeds", facts.parse(raw % odd, local_now=100000), odd)
+        (p,) = [p for p in facts.assess(dict(facts.parse(raw % "", local_now=100000), newer_secrets=True))[1] if p["key"] == "newer-secrets"]
+        (row,) = ui.problem_rows([("papaya", p)], False)
+        self.assertEqual((p["key"], p["level"], row["title"], [(b["label"], b["do"]) for b in row["buttons"]]),
+                         ("newer-secrets", "bad", "Newer service secrets", [("Rotate keys", "lost")]))
+        self.assertIn("older backup", row["info"])
+
     def test_its_services_are_down_on_purpose_and_said_once(self):
         """Home named each container of the app as a fault of its own, with a Restart that systemd refuses (masked)."""
         from kiwiserver import facts

@@ -331,6 +331,11 @@ repositories, then the other machines.
 The repository passwords derive from the seed, so with the seed the backups
 can be restored.
 
+A backup can be older than the last rotation of the service secrets. After the restore the machine
+sets the database and admin passwords in force in the app, before it counts as restored. An
+app that does not take them yet runs with its data, its machine's row says *older secrets*, and the
+next backup or start of the stack tries again.
+
 From your controller, `kiwi-server backups <fleet> <host>` lists what the
 backup servers keep of a machine; `--now` backs it up, `--restore MODULE... [--at
 TIME]` restores apps, and `--new` backs up a rebuilt machine without

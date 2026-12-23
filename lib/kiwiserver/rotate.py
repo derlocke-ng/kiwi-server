@@ -23,7 +23,7 @@ import shlex
 import subprocess
 import time
 
-from . import certs, config, remote, sshca, timeline, util
+from . import certs, config, remote, seedline, sshca, timeline, util
 from .util import KiwiError
 
 STATE = "secrets/rotation.json"
@@ -484,7 +484,7 @@ def set_aside(fleet, ms, host):
             have.setdefault(k[len(GIVEN):], pins.pop(k))
         for k in of(pins) + of(pins, TRIED):
             have[k] = pins.pop(k)
-        for k in of(pins, THEIRS):
+        for k in of(pins, THEIRS) + of(pins, seedline.HAD):
             del pins[k]
         for k in of(pins, config.MOVED):
             have.setdefault(k[len(config.MOVED):], pins.pop(k))
@@ -528,7 +528,7 @@ def _seed_begin(fleet, ms, why, asked):
     if not begun and asked and fleet.seed_id() != asked:
         return state            # replaced since it was asked for
     if not begun or fleet.seed_id() == begun["from"]:
-        old = util.read_bytes(path)
+        old, new = util.read_bytes(path), os.urandom(32)
         _moved_back(fleet, list(fleet.hosts.values()))
         kept, signed = _kept(fleet, ms), auditchain.key_of(old).hex()
         follow = ["%s/%s/%s" % (h, m, s.key) for h, m, s in generated(fleet, ms) if getattr(s, "rotate", "") == "restart"]
@@ -548,6 +548,7 @@ def _seed_begin(fleet, ms, why, asked):
                 pins.setdefault(k, v)
             if not any(k.startswith("removed/") and k.endswith("/seed/" + seed_id(old)) for k in pins):
                 config.pin_aside(pins, "seed/" + seed_id(old), old.hex())
+            seedline.link(pins, seed_id(new), seed_id(old))
             log = [k for k in pins if k.startswith(".audit/")]
             if signed not in [pins[k] for k in log]:
                 pins[".audit/%03d" % len(log)] = signed     # what the audit log's lines until now are signed with
@@ -557,7 +558,7 @@ def _seed_begin(fleet, ms, why, asked):
             state["seed"] = {"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "why": why, "from": was, "done": []}
             _save(fleet, state)
         util.write_bytes(path + OLD, old, 0o600)
-        util.write_bytes(path, os.urandom(32), 0o600)       # at no moment none: the next command would make one
+        util.write_bytes(path, new, 0o600)                  # at no moment none: the next command would make one
     now = fleet.seed_id()
 
     def desktops(pins):             # each its next LUKS password, from the new seed: the step and the seed it is of in one
@@ -569,16 +570,6 @@ def _seed_begin(fleet, ms, why, asked):
             pins[".luks/seed"] = now
     fleet.change_pins(desktops)
     return state
-
-
-def seed_refused(fleet, tgt, run=None):
-    """Why this machine would refuse an apply for its seed (kiwi-stack's lib.sh, ks_seed_before), or "": asked before anything is
-    changed in its databases. It takes one from this seed or any before it."""
-    out = (run or remote.run)(tgt, "sed -n 's/^STACK_SEED_ID=//p' /etc/kiwi-server/stack.env 2>/dev/null || true")
-    has = (out or b"").decode(errors="replace").strip()
-    if not has or has in [fleet.seed_id()] + fleet.seed_from().split():
-        return ""
-    return "its service secrets are of a seed this network does not know (%s): nothing changed on it" % has[:20]
 
 
 def _half(fleet, state, name, ms):
@@ -830,10 +821,22 @@ def seed_kept_words(fleet, ms):
     return out
 
 
-def seed(fleet, ms, apply, names=(), waive=(), why="", say=util.say, before=None, keep=lambda: None, asked=""):
+def seed(fleet, ms, apply, names=(), waive=(), why="", say=util.say, before=None, keep=lambda: None, asked="", ask=None):
     """The machines take the new seed: `apply(name)` is an apply of that machine, 0 when it
     worked; `before(name)` runs ahead of it, False when there is to be none; `keep` writes the open secret store to the disk, first of all before
-    a machine or desktop hears of the new seed. Returns the machines that still wait."""
+    a machine or desktop hears of the new seed. Returns the machines that still wait. A rotation that came with an older network
+    backup, or with a spare control node: its new seed may be one the machines had and left since (seedline.Older, from
+    `before` or, for a machine that is done, from `ask(name)`). It ends there, and one with another new seed begins."""
+    try:
+        return _seed(fleet, ms, apply, names, waive, why, say, before, keep, asked, ask)
+    except seedline.Older as e:
+        say("%s has newer service secrets than this network: another rotation begins, for every machine" % e)
+        _change(fleet, lambda s: s.update(seed=None))
+        seed_begin(fleet, ms, why)
+        return _seed(fleet, ms, apply, names, waive, why, say, before, keep, "", None)
+
+
+def _seed(fleet, ms, apply, names, waive, why, say, before, keep, asked, ask):
     state = seed_begin(fleet, ms, why, asked)
     if not state.get("seed"):
         say("the service secrets were rotated since this was asked for: no second new seed")
@@ -856,6 +859,9 @@ def seed(fleet, ms, apply, names=(), waive=(), why="", say=util.say, before=None
             state = done(n, applied=False)
             say("%s: skipped (its next apply brings the new service secrets)" % n)
     keep()
+    for n in [n for n in state["seed"]["done"] if ask and n in fleet.hosts and n not in (state["seed"].get("skipped") or [])]:
+        if ask(n):
+            raise seedline.Older(n)
     todo = [n for n in (names or seed_pending(fleet, state)) if n not in state["seed"]["done"]]
     me = os.environ.get("KIWI_CONTROL_HOST")        # this node last: its apply may restart what runs this
     for n in [x for x in todo if x != me] + [x for x in todo if x == me]:

@@ -2245,7 +2245,10 @@ def desktop_row(d, masters=(), now=None):
         state = cell(words, pill=level, tip="Last report %s ago" % duration(now - rep["seen"]) if rep.get("seen") else "")
         from . import clientagent
         clock, ks = clientagent.clock_words(rep), clientagent.killswitch_words(rep)
-        if clock:
+        enrol = clientagent.enrol_words(rep)
+        if enrol:
+            state = cell(enrol[0], pill=enrol[1], tip=enrol[2])
+        elif clock:
             state = cell(clock[0], pill=clock[1], tip="Set its date and time to automatic" + (
                 ": its reports are refused while its clock is off." if rep.get("clock_off") else "."))
         elif ks:        # (its kill switch: missing on a managed desktop, a file it refused, too old)
@@ -2508,7 +2511,9 @@ def desktop_overview(v, said, now):
     if v.get("exit"):
         rows.append(row("Exit", "through %s" % v["exit"], property=True, lines=0, info=DESK_EXIT_INFO))
     from . import clientagent
-    clock = clientagent.clock_words(rep)
+    enrol, clock = clientagent.enrol_words(rep), clientagent.clock_words(rep)
+    if enrol:
+        rows.append(row("Enrolment", enrol[0], lines=0, dot=enrol[1], info=enrol[2], buttons=[button("Enrolment code…", "desk-code:" + name)]))
     if clock:
         rows.append(row("Clock", clock[0] + ". Set its date and time to automatic.", property=True, lines=0, dot=clock[1]))
     tunnel = clientagent.tunnel_words(rep, v.get("block"))
@@ -2534,7 +2539,7 @@ def desktop_overview(v, said, now):
         shown = row("Show", go="/desktops/%s?show=luks" % name, mark=("luks", name)) if v["luks"] is True \
             else row(v["luks"], copy=True, lines=0, mark=("luks", name))
         parts.append(group("LUKS password", [shown],
-                           desc=DESK_LUKS_WAITS if v.get("luks_waits") else "",
+                           desc=enrol[2] if enrol else DESK_LUKS_WAITS if v.get("luks_waits") else "",
                            info=DESK_LUKS_INFO, where="page", secret="/api/hosts/%s/luks-password" % name))
     return parts
 

@@ -63,11 +63,19 @@ def names_lines(bundle):
     return [x for x in (names_view_line(bundle), names_ask_line(bundle)) if x]
 
 
+def seed_lines(host):
+    """KS_SEED_FROM for a machine that had a seed which only it knew of (seedline.take): the ones before this one, and that one.
+    After kiwi-modules' line, whose place it takes. None for every other machine."""
+    from . import seedline
+    had = seedline.had(host.secrets, host.hostname) if host.secrets.has_seed() else []
+    return [_bash_var("KS_SEED_FROM", " ".join(dict.fromkeys(host.secrets.seed_from().split() + had)))] if had else []
+
+
 def stack_manifest(host, profile, version, bundle):
-    """kiwi-modules' stack.sh (`kiwi-stack apply DIR`), with how its Pi-hole answers the network's names and whom its
-    machine asks for them (names_lines)."""
+    """kiwi-modules' stack.sh (`kiwi-stack apply DIR`), with how its Pi-hole answers the network's names, whom its
+    machine asks for them (names_lines), and a seed only this machine had (seed_lines)."""
     text = _manifest.stack_manifest(host, profile, version, bundle)
-    return text + "".join(x + "\n" for x in names_lines(bundle))
+    return text + "".join(x + "\n" for x in names_lines(bundle) + seed_lines(host))
 
 
 def resolve_settings(role, host, modset=None):
@@ -850,7 +858,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
             # (one image by two names would be two in the list, and one after `same`)
             data.append(_bash_var("KS_STACK_IMAGES", sorted({same(str(i)) for i in getattr(bundle, "images", [])}))
                         if line.startswith("KS_STACK_IMAGES=") else same(line))
-        for line in names_lines(bundle):
+        for line in names_lines(bundle) + seed_lines(host):
             lines.append(line)
             data.append(line)
     if bundle is not None and not folder:

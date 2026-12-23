@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import yaml  # noqa: E402
 
 from test_kiwiserver import KEY, Base, StoreBase, _have_web, have, serve_app, write  # noqa: E402
-from kiwiserver import backup, careful, cli, config, facts, masters, setup as setupmod, util  # noqa: E402
+from kiwiserver import backup, careful, cli, config, facts, masters, rotate, setup as setupmod, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 
@@ -97,8 +97,8 @@ class TestMasters(Base):
 
     # ---- what is asked through a master after its apply (backlog 363) ---------------------------------------------------
     def test_the_other_masters_own_sites_are_not_asked_through_a_master(self):
-        """The masters have no tunnel to each other: the other one's own sites are silent through this one by design, and were
-        named in every update. Each master is asked for its own; one master alone for all."""
+        """They come over the link between the masters, which is down until both have a new seed: an apply of one must not fail
+        by it. Each master is asked for its own; one master alone for all."""
         f = self.network()
         r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
         every = careful.network_names(r)
@@ -163,6 +163,69 @@ class TestMasters(Base):
             got = status(line, up)
             self.assertEqual((got["problems"], got["state"], got["facts"].get("masters_away")), ([], "ok", None), line)
         self.assertEqual(asked.count("crumble-b"), 1)               # asked only when a machine says so
+
+    # ---- the link between the two (backlog 363) -------------------------------------------------------------------------
+    def of_link(self, f, name):
+        """What the render gives the VPN server of master `name` about the other one: (other_master, other_master_psk)."""
+        host = f.hosts[name]
+        cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms).prepare(host)
+        vs = host.module_settings["vpn-server"]
+        return vs.get("other_master") or None, vs.get("other_master_psk") or None
+
+    def test_two_masters_in_use_know_each_other(self):
+        f = self.network()
+        self.assertEqual(self.of_link(f, "crumble"), (None, None))                      # one master and a standby: no link
+        masters.in_use(f, "crumble-b")
+        f = config.Fleet.load(f.path)
+        keys = {"crumble": wg_key(1), "crumble-b": wg_key(2)}
+        write(f.resolve_path("secrets/wg-easy/crumble.json"), json.dumps({"server": {"privateKey": "P", "publicKey": keys["crumble"], "address": "10.10.0.1"}, "clients": {}}))
+        self.assertEqual(self.of_link(f, "crumble"), (None, None))                      # the second one made no key yet
+        write(f.resolve_path("secrets/wg-easy/crumble-b.json"), json.dumps({"server": {"privateKey": "Q", "publicKey": keys["crumble-b"], "address": "10.10.0.2"}, "clients": {}}))
+        f = config.Fleet.load(f.path)
+        (a, psk), (b, same) = self.of_link(f, "crumble"), self.of_link(f, "crumble-b")
+        self.assertEqual((a["name"], a["address"], a["public_key"], a["next_key"]), ("crumble-b", "10.10.0.2", keys["crumble-b"], ""))
+        self.assertEqual((b["name"], b["address"], b["public_key"], b["next_key"]), ("crumble", "10.10.0.1", keys["crumble"], ""))
+        self.assertTrue(a["endpoint"].endswith(":51823") and b["endpoint"].endswith(":51823"), (a, b))
+        self.assertRegex(psk, r"^[A-Za-z0-9+/]{43}=$")
+        self.assertEqual(psk, same)
+        self.assertNotIn(psk, util.read_text(f.path))
+        # while the other one's key is rotated: both of its keys
+        new = "B" * 42 + "A="
+        with mock.patch.object(rotate, "wireguard_under_way", lambda fleet: {"crumble-b": {"old": keys["crumble-b"], "new": new}}):
+            f = config.Fleet.load(f.path)
+            self.assertEqual((self.of_link(f, "crumble")[0]["next_key"], self.of_link(f, "crumble-b")[0]["next_key"]), (new, ""))
+
+    def test_a_master_without_the_link_says_so(self):
+        """The VPN server notes when the link is down (kiwi-modules' masters.sh): the master's row says so after five minutes,
+        with the port, and only when the other one answers."""
+        part = facts.SCRIPT[facts.SCRIPT.index("    sed -n 's/^down "):].split("\nfi\n")[0]
+        os.makedirs(os.path.join(self.tmp, "km-vpn-server"))
+
+        def look(text):
+            write(os.path.join(self.tmp, "km-vpn-server", "masters.state"), text)
+            r = subprocess.run(["bash", "-c", "kv() { printf '%s=%s\\n' \"$1\" \"$2\"; }\n" + part], capture_output=True, text=True,
+                               env=dict(os.environ, STACK_DIR=self.tmp, STACK_PREFIX="km"))
+            self.assertEqual((r.returncode, r.stderr), (0, ""))
+            return r.stdout
+        self.assertRegex(look("down %d 51823 crumble-b\n" % (time.time() - 3600)), r"^masters_link=36\d\d 51823 crumble-b\n$")
+        for text in ("up 1766000000 51823 crumble-b\n", "down soon 51823 crumble-b\n", "down 5 51823 $(id)\n", ""):
+            self.assertEqual(look(text), "", text)
+        self.assertNotIn("masters_link", facts.parse("masters_link=5 x crumble-b\nmasters_link=nonsense\n"))
+        f = self.network()
+        masters.in_use(f, "crumble-b")
+
+        def status(line, up=True):
+            with mock.patch.object(cli.remote, "answering", lambda h: "core@" + h.name if h.name == "crumble" or up else None), \
+                    mock.patch.object(cli.remote, "run", lambda *a, **k: (facts.MARK + "\napplied=2026-12-18T10:00:00\nos=Debian\nclock=yes\n" + line).encode()):
+                rc, out, err = self.run_cli("status", f.path, "crumble", "--porcelain")
+            self.assertEqual(rc, 0, err)
+            return [p for p in json.loads(out)["hosts"][0]["problems"] if p["key"] == "master-link"]
+        got = status("masters_link=86400 51823 crumble-b\n")
+        self.assertEqual([(p["title"], p["line"], p["level"]) for p in got], [("Master link down", "UDP 51823 has to be open here or at crumble-b", "warn")])
+        self.assertRegex(got[0]["text"], r"^no link to the master crumble-b since \d\d \w+ \d\d:\d\d: UDP 51823 has to be open at one of the two masters$")
+        for line, up in (("masters_link=60 51823 crumble-b\n", True), ("masters_link=86400 51823 crumble-b\n", False),
+                         ("masters_link=86400 51823 papaya\n", True), ("", True)):
+            self.assertEqual(status(line, up), [], line)
 
     # ---- the change -------------------------------------------------------------------------------------------------
     def test_a_standby_master_becomes_the_second_master_in_use(self):

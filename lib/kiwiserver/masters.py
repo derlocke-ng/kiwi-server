@@ -27,6 +27,7 @@ from .util import KiwiError
 NOT_TAKEN = ("federation", "local_rings", "public_ip")
 # the most masters in use the design is for
 MOST = 2
+LINK_PORT = 51823       # where each of them listens for the other one (vpn-server.masters_port)
 # the ranges of LANs: a VPN server there is reached from that LAN only
 LANS = [ipaddress.ip_network(x) for x in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16",
                                           "fc00::/7", "fe80::/10")]
@@ -368,6 +369,35 @@ def in_use(fleet, name, subnet=""):
 
 
 # ---- what comes next ------------------------------------------------------------------------------------------------
+def link(fleet, host):
+    """The link between two masters in use (docs/design/two-masters.md): what this one's VPN server knows of the other
+    (vpn-server.other_master): its name, VPN address, endpoint and WireGuard public key, and the second key it answers
+    with while that one is rotated; and the pair's pre-shared key, from the seed. Over it goes what only the other one
+    hears. Nothing with one master, for a standby master (it has its master's key: the two would take the session from
+    each other), and until the network has the other one's key. What its own block says wins."""
+    from . import cli, near, rotate, wgeasy
+    every = fleet.masters()
+    vs = (getattr(host, "module_settings", None) or {}).get("vpn-server")
+    if len(every) != MOST or host.standby_of or host.name not in [m.name for m in every] or not isinstance(vs, dict):
+        return
+    if "other_master" in ((host.overrides.get(host.role) or {}).get("vpn-server") or {}):
+        return
+    other = next(m for m in every if m.name != host.name)
+    seen = next(x for x in cli.masters_seen(fleet) if x["name"] == other.name)
+    try:
+        key = json.loads(util.read_text(fleet.resolve_path("secrets/wg-easy/%s.json" % other.name)))["server"]["publicKey"]
+    except (OSError, ValueError, KeyError, TypeError, KiwiError):
+        return
+    if not wgeasy.is_public_key(key) or not seen["address"] or not seen["wg_host"]:
+        return
+    turn = rotate.wireguard_under_way(fleet).get(other.name) or {}
+    theirs = (getattr(other, "module_settings", None) or {}).get("vpn-server") or (other.role_settings_raw or {}).get("vpn-server") or {}
+    vs["other_master"] = {"name": other.name, "address": seen["address"], "public_key": key,
+                          "endpoint": "%s:%d" % (seen["wg_host"], int(theirs.get("masters_port") or LINK_PORT)),
+                          "next_key": next((k for k in (turn.get("new"), turn.get("old")) if k and k != key), "")}
+    vs["other_master_psk"] = near.psk(fleet, host, other)
+
+
 def places_wanted(fleet, master):
     """What needs a place on `master` (a new second master in use): {machines, desktops, devices}, by name, those that
     have none there yet (no NAME@MASTER.conf). A machine off the VPN (vpn: false), a master and a standby have none."""
@@ -484,7 +514,8 @@ def say(rep, path):
     for w in rep.get("warnings") or []:
         util.warn("%s: %s" % (w["machine"], w["text"]) if w["machine"] else w["text"])
         warned.add(w["machine"])
-    steps = ["kiwi-server apply %s %s      its own VPN server keys; the network's VPN subnet" % (net, rep["name"])]
+    steps = ["kiwi-server apply %s %s      its own VPN server keys; the network's VPN subnet" % (net, rep["name"]),
+             "kiwi-server apply %s %s      the link between the two (UDP %d open at one of them at least)" % (net, rep["first"], LINK_PORT)]
     places = rep.get("places") or {}
     named = ["%s (%s)" % (", ".join(v), k) for k, v in places.items() if v]
     if named:

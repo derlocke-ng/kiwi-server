@@ -245,7 +245,8 @@ rule before theirs.
 - **More peers and packets.** Ten machines at one site are nine more peers on each, and each machine
   sends one full-size packet a second to every neighbour and a small one to every master.
 - **A machine that reaches only one of two masters** is answered there. A connection another machine
-  opens to it still starts through the first master and waits.
+  opens to it through the other master goes over the link between the two ([two masters](two-masters.md)),
+  one hop more. Without that link (UDP 51823 closed at both) it waits.
 - **An open TCP connection** goes on with its next retransmission after the route moved: 3 to 4
   seconds, not at once.
 - **The last /20 of the VPN subnet** is the boot names' range: no group and no device has a place there.
@@ -262,4 +263,3 @@ rule before theirs.
   other node has the mesh app from its preset, also in a network with one master.
 - Kiwi's own move of the VPN subnet between the masters (kiwi-app), and a kill switch file in which
   two masters share a range (kiwi-killswitch).
-- A machine that reaches one master only, told to the others.

@@ -12,12 +12,14 @@ kiwi-server answers `list`, `status` and `access` from madeup.py, and the page l
 The pages in the page's own look (KIWI_UI=shared, as a control node serves them); -e KIWI_UI=classic for its
 former templates (the tests' default, which drew a machine's problems without their buttons: #761, 14 Dec 2026).
 -e KIWI_SHOTS_NET=first_run (or media_made): the pages of a network just made, nothing installed (tests/networks.py).
+post:/refresh?back=/machines: the form sent as the page's button sends it, and the page it leads to, with its answer on top.
 """
 import json
 import os
 import re
 import sys
 import time
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, "..", "..", "lib"), os.path.join(HERE, ".."), HERE]
@@ -58,6 +60,12 @@ def write(out, n, path, code, body):
     print("wrote %s (%d)" % (name, code), flush=True)
 
 
+def form_of(path):
+    """"post:/refresh?back=/machines" -> ("/refresh", {"back": "/machines"})."""
+    to, _q, fields = path[len("post:"):].partition("?")
+    return to, dict(urllib.parse.parse_qsl(fields))
+
+
 def main():
     os.environ.setdefault("KIWI_UI", "shared")
     out, paths = sys.argv[1], sys.argv[2:] or ["/status"]
@@ -66,7 +74,9 @@ def main():
         import networks
         with getattr(networks, os.environ["KIWI_SHOTS_NET"])() as net:
             for n, path in enumerate(paths, 1):
-                write(out, n, path, 200, net.html(path))
+                if path.startswith("post:"):
+                    to, fields = form_of(path)
+                write(out, n, path, 200, net.html(net.form(to, **fields)[2] if path.startswith("post:") else path))
         return
     from kiwiserver import control as controlmod
     controlmod.Control.settings = made_up_settings
@@ -84,8 +94,14 @@ def main():
         case.c.engine = lambda: {"lychee": {"state": "held", "held": ["reverse-proxy"], "window": "Sunday from 03:30", "whole": True}}
     with open(case.c.health_file, "w") as fh:                # what the status checks would have kept
         json.dump(madeup.health(time.time()), fh)
+    csrf = re.search(r'name="csrf" value="([^"]+)"', case.ask("/")[1]).group(1)
     for n, path in enumerate(paths, 1):
-        code, body = case.ask(path)
+        if path.startswith("post:"):
+            to, fields = form_of(path)
+            where = case.ask(to, dict(fields, csrf=csrf))[1]
+            code, body = case.ask(where) if where.startswith("/") else (0, where)
+        else:
+            code, body = case.ask(path)
         write(out, n, path, code, body)
     case.doCleanups()
     case.tearDown()

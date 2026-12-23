@@ -21,7 +21,9 @@ One more node of the network keeps the control node's work ready. A person start
    the same container. It takes no jobs, checks nothing and sends no notifications.
 2. **Its data is current.** After each change the control node sends it the network data as it sends it to a controller
    (`controlsync.py`): the secret store encrypted as it is, the network file encrypted for the store's recipients. The spare
-   cannot read either until somebody logs in with the control page's password.
+   cannot read either until somebody logs in with the control page's password. A job writes these files one after the other, so
+   while one runs the spare gets them as they were when it began, and with them what the control node keeps beside them (who is
+   being offboarded). A rotation tells the spare before it makes anything new.
 3. **Its page** has one screen: which control node it is the spare of, when that one was last heard, how old the network data
    is, and *Take over*.
 4. **Taking over** asks for the page's password. The spare then

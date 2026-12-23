@@ -251,7 +251,27 @@ def made_up_choices():
     return addone.groups(rows.get("who") or [], sorted(listed["groups"]), listed.get("default_group") or "")
 
 
+def made_up_limits():
+    """The five rows of a network with more of everything than a desktop's kill switch takes, as `list` gives them."""
+    import tempfile
+    import types
+    from kiwiserver import clientagent
+    host = lambda name, **node: types.SimpleNamespace(name=name, role="node", cfg={"network": {"address": "10.80.0.9/24"}, "node": node})      # noqa: E731
+    hosts = [host("g%d" % n, modules=["gateway"]) for n in range(clientagent.KS_GATEWAYS + 1)] \
+        + [host("v%d" % n, modules=["vip"], vip={"address": "10.80.0.1/24"}) for n in range(clientagent.KS_MACS + 1)]
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, "conf"), "w") as f:
+            f.write("DNS = %s\nAllowedIPs = %s\n" % (", ".join("10.8.0.%d" % n for n in range(clientagent.KS_RESOLVERS + 1)),
+                                                    ", ".join("10.9.%d.0/24" % n for n in range(clientagent.KS_RANGES + 1))))
+        rows = clientagent.killswitch_over(types.SimpleNamespace(
+            raw={"clients": {"desk": {}}}, defaults={}, hosts={h.name: h for h in hosts}, resolve_path=lambda p: os.path.join(d, "conf"),
+            masters=lambda: [types.SimpleNamespace(name="m%d" % n) for n in range(clientagent.KS_MASTERS + 1)], mesh_of=lambda m: "10.8.0.0/16"))
+    return [{k: x[k] for k in ("title", "line", "info")} for x in rows]
+
+
 def places():
+    net = made_up_net()
+    yield ui.home(dict(net, info=dict(net["info"], limits=made_up_limits()))), ("app", "page")
     yield ui.help_place("2.999.0", {"ring": "lime-tang", "server": "lime"}), ("app", "page")
     for tab in ("overview", "settings", "history"):
         yield ui.desktop_place(made_up_desktop(), tab), ("app", "page")
@@ -1371,6 +1391,18 @@ class PlacesTest(unittest.TestCase):
         # each do as each side runs it
         self.assertEqual(ui.rotate_job("ssh"), {"fields": {"action": "rotate"}, "argv": ["ssh"], "busy": "Rotating SSH keys…"})
         self.assertEqual(ui.rotate_job("seed:skip:lime")["fields"], {"action": "rotate-seed", "host": "lime"})
+        # what kept its value at the last rotation: said, and tried again without a new seed
+        self.assertNotIn("Old secrets", json.dumps(idle))
+        left = ui.rotate_keys(made_up_net(side="page"), dict(made_up_rotation(), seed_left=["fig immich", "lime (not applied)"],
+                                                                            seed_off=["fig paperless (switched off)"]))
+        shown = next(r for p in left["parts"] if p["kind"] == "group" for r in p["rows"] if r["title"] == "Old secrets")
+        self.assertEqual((shown["sub"], [(b["label"], b["do"]) for b in shown["buttons"]]),
+                         ("fig immich, lime (not applied)", [("Retry", "rotate:seed:again")]))
+        off = next(r for p in left["parts"] if p["kind"] == "group" for r in p["rows"] if r["title"] == "Not reached")
+        self.assertEqual((off["sub"], off.get("buttons") or []), ("fig paperless (switched off)", []))     # (no Retry could help it)
+        again = ui.rotate_job("seed:again")
+        self.assertEqual((again["fields"], again["argv"]), ({"action": "rotate-seed", "at": "again"}, ["seed", "--again"]))
+        self.assertIsNone(ui.rotate_job("ssh:again"))
         self.assertEqual(ui.rotate_job("ring:lime-tang:skip:fig")["argv"], ["ring", "lime-tang", "--waive", "fig"])
         self.assertEqual(ui.rotate_job("ca:ecdsa-p384")["argv"], ["ca", "--key-type", "ecdsa-p384"])
         self.assertEqual(ui.rotate_job("ca:undo")["fields"], {"action": "rotate-ca", "at": "undo"})

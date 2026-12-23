@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.423.0 — A phone joins from outside again, and two masters have a link
+
+- **Phones join from outside again:** a QR code works away from the LAN. Its one-time VPN key may reach the control page only, and the masters did not know that page by its own name. Apply the masters.
+- **Two masters in use have a link to each other** (UDP 51823, open at one of them at least): a machine or device that only one of them reaches is reached through the other one too, by the same VPN groups. Apply both masters, then the nodes. A master whose link is down says so, with the port.
+- **Access rules:** a VPN group or a linked network that is given a page with a name of its own, such as the control page, reaches it.
+- **Add a master:** a VPN provider that nodes used so far moves to the new master from the window too; page and window say what became of it.
+- **SSH port:** going back to port 22 over the VPN keeps both ports open until SSH itself is reached on 22.
+- **Restore a network:** a file that is no network backup is refused with a reason of its own (`copy`).
+- **Remove a master:** says which machines to apply next.
+- **Forgejo, when a person leaves:** its script no longer gives up when another temporary file goes at that moment.
+- **Docs:** restart, snapshots and rescue system of a rented server; *Erase deleted user*; what a master that was taken over can do.
+
 ## 2.422.0 — Your own LUKS password, a recovery key you can try, and a recovery without dead ends
 
 - **LUKS password:** type your own for a machine, or leave the field empty and one is generated, before its install and later. Letters, digits and signs of a US keyboard only: a boot screen cannot type others.

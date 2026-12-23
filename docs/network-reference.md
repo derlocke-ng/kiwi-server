@@ -533,6 +533,11 @@ translates. Its VPN server listens at its standby address (`vpn-server.wg_host`)
 The VPN groups are the same on both masters; groups in the first master's own block
 move to the defaults, so both have them.
 
+`--dry-run` says all of that and what comes next, and changes nothing. On the control
+page it is *Use as master…* in the ⋮ of the standby master, in Kiwi Server in the ⋮ of its
+first master: the same preview, then one question. Not while the first master is away: the
+standby master carries the VPN with that one's keys then, and in use it would make its own.
+
 It refuses a machine that is no standby master, a standby master without an
 address of its own, and a third master in use. The command then says what comes
 next:
@@ -542,7 +547,8 @@ next:
 2. Apply the first master: now it knows the second one's key, for the link between the two.
 3. Give every machine, desktop and device a place on its VPN, with the VPN address it has:
    `kiwi-server masters ~/kiwi/fleet.yaml crumble-b --places`. A machine gets a key of its
-   own for the second master; a phone keeps its one key.
+   own for the second master; a phone keeps its one key. In the apps: *Give addresses* on
+   the second master's *Overview*, once it is applied.
 4. Apply the nodes. Their `mesh` app connects them to both masters. A node with `vpn-client`
    reaches the first master only: see [Mesh app and VPN client](#mesh-app-and-vpn-client).
 5. Scan each phone's QR code again: its config names both masters.

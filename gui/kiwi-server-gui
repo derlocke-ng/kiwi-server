@@ -9231,7 +9231,7 @@ class Window(Adw.ApplicationWindow):
             rows.append(("Add your phone", "Then your files, photos and passwords open from anywhere.",
                          "Add your phone…", lambda: self.add_one_flow("phone")))
         backed = any("backup" in ((self.status.get(h) or {}).get("modules") or []) for h in self.doc.hosts())
-        if not backed:
+        if not backed and CLASSIC_UI:       # (Overview's own row, ui.unbacked_part)
             rows.append(("Nothing is backed up yet", "Give the machines with your data the backup app, and one "
                          "machine the backup-server app: they then back up every night.",
                          "Open the settings", lambda: self.select_scope("defaults")))
@@ -9310,7 +9310,8 @@ class Window(Adw.ApplicationWindow):
             return
         self.doc.set(host, ("quiet",), now + [key])
         self.undo_discard = None
-        said = "%s: that warning is muted from now on (its settings bring it back)" % host
+        said = ("%s stays without a backup (its setting Muted warnings brings the row back)" if key == "no-backup"
+                else "%s: that warning is muted from now on (its settings bring it back)") % host
         where, done = self.save_on_node(said)       # (the network has a control node: there, as a change)
         if where == "node" and not done and done is not SAVED_THERE:
             return
@@ -9320,6 +9321,8 @@ class Window(Adw.ApplicationWindow):
             except OSError as e:
                 self.alert("Save failed", str(e))
                 return
+        if key == "no-backup":              # (Overview's row, from the listing: gone until the next one says the same)
+            (self.status.get(host) or {})["unbacked"] = []
         live = self.live.get(host)
         if live:
             gone = [p for p in live.get("problems") or [] if p.get("key") == key and p.get("level") == "warn"]
@@ -11182,6 +11185,7 @@ class Window(Adw.ApplicationWindow):
             "made": ca[1] == 0, "fingerprint": (ca[2].splitlines()[0].split()[-1] if ca[2] else "") if ca[1] == 0 else ""}
         return {"side": "app", "invites": inv, "old_store": bool(s.get("old")), "rekey_pending": bool(s.get("move_pending")),
                 "keys": ("hybrid" if s.get("keys") == "post-quantum" else "classic") if s.get("store") else None,
+                "joined": bool(self.doc.path) and os.path.isfile(os.path.join(self.doc.dir, "control", "remote")),      # (to a control node)
                 "kept_on": self.kept_on() if self.doc.path else "", "synced": self.synced_when() if self.doc.path else "",
                 "machines": ms, "info": self.fleet_info or {}, "store": store, "locked": self.locked(), "checked": self.checked,
                 "asking": self.fleet_info.get("asking") or [], "restored": self.fleet_info.get("restored") if self.doc.path else None,
@@ -11280,7 +11284,8 @@ class Window(Adw.ApplicationWindow):
             "firmware": lambda: self.firmware_ask(host), "mute": lambda: self.leave_out(rest.split(":")[0], host),
             "take-site": lambda: self.take_site(host, rest.rpartition(":")[0]),
             "firmware-now": lambda: self.firmware_ask(host),        # (its question offers Install and reboot now)
-            "luks": lambda: self.show_luks(host),
+            "luks": lambda: self.show_luks(host), "master-use": lambda: self.master_use_ask(host),
+            "master-places": lambda: self.master_places(host),
             "ack": lambda: self.spawn(["control", "ack", path, rest], "Acknowledging the emergency…"),
             "protect": self.protect, "connect": self.connect_dialog, "store": self.toggle_store,
             "add-controller": self.move_dialog,
@@ -11343,6 +11348,7 @@ class Window(Adw.ApplicationWindow):
             "spare-take": lambda typed: (self.spawn(["control", "take-over", path], "The spare control node takes over…",
                                                     secret=str((typed or {}).get("password") or "")),
                                          setattr(self, "_controllers_asked", False)),
+            "network-password": lambda: self.new_network_password(), "recovery-try": self.try_recovery_key,
             "admins-login": lambda: self.spawn(["accounts", path, "connect", (getattr(self, "_admins", None) or ("", {}))[1].get("control_host") or "",
                                                 "control-page"], "Turning on account login…"),
             "desk-luks-new": lambda: self.spawn(["rotate", path, "luks", host], "Giving a new LUKS password to %s…" % host),
@@ -11438,6 +11444,79 @@ class Window(Adw.ApplicationWindow):
         if then is None or not ask or do in self.UI_ASKS_ITSELF or do.split(":")[0] in self.UI_ASKS_ITSELF:
             return then
         return lambda: self.ui_ask(ask, then)
+
+    def new_network_password(self):
+        """A forgotten network password (Controllers): the recovery key and a new one, for the control node (`control
+        new-password`); a wrong recovery key changes nothing there."""
+        dlg = Adw.AlertDialog(heading="New network password",
+                              body="For the control page and the store on the control node. 12 characters or more.")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        recovery, new, again = [Gtk.PasswordEntry(show_peek_icon=True, placeholder_text=t)
+                                for t in ("Recovery key", "New password", "New password again")]
+        for e in (recovery, new, again):
+            e.connect("changed", lambda *_: dlg.set_response_enabled("go", bool(recovery.get_text().strip()) and len(
+                new.get_text().strip()) >= 12 and new.get_text() == again.get_text()))
+            box.append(e)
+        dlg.set_extra_child(box)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", "Set password")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_response_enabled("go", False)
+        dlg.set_close_response("cancel")
+        path = self.doc.path
+
+        def answer(_d, r):
+            given = "%s\n%s\n" % (recovery.get_text().strip(), new.get_text())      # on stdin, never among the arguments
+            for e in (recovery, new, again):
+                e.set_text("")
+            if r != "go":
+                return
+
+            def work():
+                rc, out, err = run_cli(self.cli, ["control", "new-password", path], input=given, timeout=300)
+                said = ((err or out).strip().replace("error: ", "").replace(":: ", "").splitlines() or [""])[-1]
+                GLib.idle_add(lambda: (self.toast("The new network password is set") if rc == 0 else self.alert(
+                    "Password not changed", said[:1].upper() + said[1:]), self.poll(), False)[-1])
+            threading.Thread(target=work, daemon=True).start()
+        dlg.connect("response", answer)
+        dlg.present(self)
+
+    def try_recovery_key(self):
+        """The Recovery plan's Try…: the recovery key typed in once, compared on this controller (`recovery --try`)."""
+        dlg = Adw.AlertDialog(heading="Try recovery key", body="It is only compared: nothing is opened or changed.")
+        entry = Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="Recovery key", activates_default=True)
+        entry.connect("changed", lambda *_: dlg.set_response_enabled("go", bool(entry.get_text().strip())))
+        dlg.set_extra_child(entry)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", "Try")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_response_enabled("go", False)
+        dlg.set_default_response("go")
+        dlg.set_close_response("cancel")
+        path = self.doc.path
+
+        def answer(_d, r):
+            given = entry.get_text().strip() + "\n"         # on stdin, never among the arguments
+            entry.set_text("")
+            if r != "go":
+                return
+
+            def work():
+                rc, _out, err = run_cli(self.cli, ["recovery", path, "--try"], input=given, timeout=60)
+                GLib.idle_add(done, rc, err)
+
+            def done(rc, err):
+                said = ((err or "").strip().replace("error: ", "").splitlines() or ["No answer"])[-1]
+                if rc:
+                    self.alert("Not your recovery key" if "not this network" in said else "Not tried", said[:1].upper() + said[1:])
+                else:
+                    self.toast("This is your recovery key")
+                    if isinstance(self.get_visible_dialog(), RecoveryDialog):       # (its row says the day)
+                        threading.Thread(target=self.get_visible_dialog().load, daemon=True).start()
+                return False
+            threading.Thread(target=work, daemon=True).start()
+        dlg.connect("response", answer)
+        dlg.present(self)
 
     def controller_roles(self, on):
         """The controllers' roles on or off (Controllers, Admins): asked first, the model's words; Cancel draws the switch as it is."""
@@ -13117,6 +13196,7 @@ class Window(Adw.ApplicationWindow):
                 "update": lambda: self.update_ticked([name]),
                 "vps-restart": lambda: self.vps_restart_ask(name),
                 "vps-server": lambda: ServerDialog(self, name).present(self),
+                "in-use": lambda: self.master_use_ask(name),
                 "luks": lambda: self.show_luks(name),
                 "luks-new": (lambda: self.luks_new_ask(name)) if answers or m["new"] else None,
                 "rebuild": lambda: RebuildDialog(self, name).present(self),
@@ -13131,6 +13211,10 @@ class Window(Adw.ApplicationWindow):
                 for _key, name, line, sec, entries in areasmod.MACHINE_SUBMENUS]
         made += [(sec, (None, label, line if then[key] is not None else why.get(key) or "It does not answer now", then[key]))
                  for key, label, line, sec in uimod.machine_menu(m)]
+        # its standby masters have no page of their own here: put in use from this one's menu
+        use = next(e for e in areasmod.MACHINE_MENU if e[0] == "in-use")
+        made[:0] = [(use[3], (None, use[1], "%s, beside %s" % (h, name), lambda h=h: self.master_use_ask(h)))
+                    for h, st in sorted(self.status.items()) if st.get("standby_of") == name]      # (Remove… stays last)
         out, last = [], None
         for sec, entry in sorted(made, key=lambda x: x[0]):
             if last is not None and sec != last:
@@ -13915,6 +13999,38 @@ class Window(Adw.ApplicationWindow):
             GLib.idle_add(got, rc, out, err)
         threading.Thread(target=ask, daemon=True).start()
 
+    def master_use_ask(self, name):
+        """A standby master's Use as master…: what changes and what comes after (masters --in-use --dry-run), then the one
+        question. Its settings change here and go to the control node as a save does; nothing is applied."""
+        away = uimod.first_away(self.ui_net(), name)
+        if away:
+            self.toast(uimod.away_words(away, name)[1], "warn")
+            return
+        if self.doc.dirty and not self.save():
+            return
+
+        def got(rc, out, err):
+            try:
+                rep = json.loads(out) if rc == 0 else None
+            except ValueError:
+                rep = None
+            if not rep:
+                self.toast((err.strip().splitlines() or ["No answer"])[-1], "bad")
+                return
+            ask = uimod.master_ask(rep)
+            self.ui_ask([ask[0], uimod.master_preview_text(rep) + "\n\n" + ask[1], ask[2]], go)
+
+        def go():
+            self._after_spawn = lambda: self.open_path(path)        # the fleet file has it: shown, and sent to the control node
+            self.spawn(["masters", path, name, "--in-use"], "Putting %s in use as a master…" % name)
+        path = self.doc.path
+        run_cli_then(self.cli, ["masters", path, name, "--in-use", "--dry-run", "--porcelain"], got, timeout=60)
+
+    def master_places(self, name):
+        """A second master in use: every machine, desktop and device without a VPN address on it gets it."""
+        self._after_spawn = lambda: self.sync(False, True)      # (their VPN configs: the control node gets them)
+        self.spawn(["masters", self.doc.path, name, "--places"], "Giving addresses on %s…" % name)
+
     def vps_restart_ask(self, name):
         """A rented server that hangs: off and on at its hosting provider, as the control page's ⋮ does."""
         dlg = Adw.AlertDialog(heading="Restart %s at its provider?" % name,
@@ -13948,7 +14064,7 @@ class Window(Adw.ApplicationWindow):
         dlg.set_close_response("cancel")
 
         def looked(*_a):
-            new, again = (rows[k].get_text().strip() for k in ("new", "again"))
+            new, again = (rows[k].get_text() for k in ("new", "again"))
             why = (luksmod.own_problem(new) if new else "") or ("The two passwords are not the same." if again and new != again else "")
             wrong.set_text(why[:1].upper() + why[1:])
             wrong.set_visible(bool(why))
@@ -13957,12 +14073,9 @@ class Window(Adw.ApplicationWindow):
         def go(_d, r):
             if r != "new":
                 return
-            own = rows["new"].get_text().strip()
-            first = place["title"] != "New LUKS password"
-            if own or first:
-                self.spawn(["rotate", self.doc.path, "luks", name, "--own"], "Giving %s your LUKS password…" % name, secret=own)
-            else:
-                self.spawn(["rotate", self.doc.path, "luks", name], "Giving a new LUKS password to %s…" % name)
+            own = rows["new"].get_text()        # (empty is said too: one of their own that waits is dropped, a generated one follows)
+            self.spawn(["rotate", self.doc.path, "luks", name, "--own"], "Giving %s your LUKS password…" % name if own else
+                       "Giving a new LUKS password to %s…" % name, secret=own)
         for r in rows.values():
             r.connect("changed", looked)
         dlg.connect("response", go)

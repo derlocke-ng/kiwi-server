@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -20,7 +21,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import yaml  # noqa: E402
 
 from test_kiwiserver import KEY, Base, StoreBase, _have_web, have, serve_app, write  # noqa: E402
-from kiwiserver import backup, careful, cli, config, facts, masters, rotate, setup as setupmod, util  # noqa: E402
+from kiwiserver import backup, careful, cli, config, facts, masters, rotate, setup as setupmod, ui, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 
@@ -414,6 +415,34 @@ class TestMasters(Base):
         write(os.path.join(self.tmp, "secrets", "papaya.kiwi@crumble-b.conf"), "[Interface]\nAddress = 10.11.0.9/24\n")
         self.assertEqual(masters.places_wanted(config.Fleet.load(f.path), config.Fleet.load(f.path).hosts["crumble-b"])["machines"], [])
 
+    def test_a_dry_run_says_the_same_and_changes_nothing(self):
+        f = self.network()
+        write(os.path.join(self.tmp, "secrets", "devices", "anna.conf"), "[Interface]\nAddress = 10.10.5.2/24\n")
+        seen = lambda: {p: util.read_bytes(p) for d, _s, fs in os.walk(self.tmp) for p in (os.path.join(d, x) for x in fs)}   # noqa: E731
+        before = seen()
+        rc, out, err = self.run_cli("masters", f.path, "crumble-b", "--in-use", "--dry-run", "--porcelain")
+        self.assertEqual(rc, 0, err)
+        would = json.loads(out)
+        rc, out, err = self.run_cli("masters", f.path, "crumble-b", "--in-use", "--dry-run")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("nothing is changed", out)
+        self.assertNotIn("now, no longer", out)
+        self.assertEqual({p: b for p, b in seen().items() if before.get(p) != b}, {})
+        self.assertEqual([m.name for m in config.Fleet.load(f.path).masters()], ["crumble"])
+        # what cannot be is refused as it would be for real, and written nowhere
+        for bad in (["papaya", "--in-use", "--dry-run"], ["crumble-b", "--in-use", "--dry-run", "--vpn-subnet=10.10.0.0/16"],
+                    ["crumble-b", "--dry-run"]):
+            rc, _out, err = self.run_cli("masters", f.path, *bad)
+            self.assertNotEqual(rc, 0, bad)
+        self.assertEqual({p: b for p, b in seen().items() if before.get(p) != b}, {})
+        rc, out, err = self.run_cli("masters", f.path, "crumble-b", "--in-use", "--porcelain")
+        self.assertEqual(json.loads(out), would)
+        self.assertFalse(would["standby_left"])
+        now, then = ui.master_rows(would)
+        self.assertEqual([r["title"] for r in now[:5]], ["Second master", "No standby master", "Public endpoint", "VPN address", "Phone range"])
+        self.assertEqual([r["title"] for r in then], ["Apply crumble-b", "Apply crumble", "Give addresses", "Apply the nodes", "New QR codes"])
+        self.assertIn("1 machine, 1 device", then[1]["sub"])
+
     def test_the_command_says_what_comes_next(self):
         f = self.network()
         rc, out, err = self.run_cli("masters", f.path, "crumble-b", "--in-use")
@@ -585,6 +614,10 @@ class TestMastersApi(StoreBase):
         self.assertEqual(st, 400, out)
         self.assertIn("overlaps", out["error"])
         self.assertIn("standby", self.fleet_file()["hosts"][first])                 # nothing written
+        with mock.patch("kiwiserver.ui.first_away", lambda net, n: first if n == name else ""):     # it carries the VPN now
+            st, out = self.call({"name": name, "in_use": True, "vpn_subnet": "10.142.0.0/16"})
+        self.assertEqual((st, out["error"]), (409, "%s is away and %s carries the VPN: bring %s back first" % (first, name, first)))
+        self.assertIn("standby", self.fleet_file()["hosts"][first])
         st, out = self.call({"name": name, "in_use": True, "vpn_subnet": "10.142.0.0/16"})
         self.assertEqual(st, 200, out)
         self.assertEqual((out["name"], out["first"], out["subnet"], out["first_subnet"], out["wg_host"], out["address"]),
@@ -604,6 +637,42 @@ class TestMastersApi(StoreBase):
         self.assertEqual(st, 200, out)
         self.assertEqual(sorted(out), ["done", "failed"])
         self.assertEqual(self.call({"name": "lychee", "places": True})[0], 400)
+
+    def test_the_page_shows_what_changes_and_asks_once(self):
+        """A standby master's Use as master…: its place changes nothing; its button puts it in use, once."""
+        first = next(n for n, h in self.fleet_file()["hosts"].items() if h.get("role") == "master")
+        name = self.c.add_standby("45.0.0.8")
+        self.c.fleet_info(fresh=True)
+        browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
+
+        def ask(path, form=None):
+            with browser.open(self.url + path, None if form is None else urllib.parse.urlencode(form).encode(), timeout=60) as r:
+                return r.geturl(), r.read().decode()
+        with mock.patch.dict(os.environ, {"KIWI_UI": "shared"}), mock.patch.object(self.c, "look", lambda *a, **k: None):
+            self.assertIn("/login", ask("/hosts/%s/master" % name)[1])          # (not without a login)
+            ask("/login", {"password": self.PW})
+            self.assertIn("/hosts/%s/master" % name, ask("/hosts/%s" % name)[1])
+            self.assertNotIn("/hosts/%s/master" % first, ask("/hosts/%s" % first)[1])
+            before = self.fleet_file()
+            body = ask("/hosts/%s/master" % name)[1]
+            for said in ("What changes", "45.0.0.8", "No standby master", "Apply %s" % name, "There is no button for the way back"):
+                self.assertIn(said, body)
+            self.assertIn("is no standby master", ask("/hosts/%s/master" % next(n for n, h in before["hosts"].items() if h["role"] == "node"))[1])
+            self.assertEqual(self.fleet_file(), before)
+            tok = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
+            ask("/hosts/%s/master" % name, {"csrf": "wrong"})
+            self.assertEqual(self.fleet_file(), before)
+            # its first master is away: this one carries the network with its keys, and stays its standby master
+            with mock.patch.object(self.c, "status", lambda: {"hosts": [{"host": first, "state": "down", "ok": False}]}):
+                self.assertNotIn("Use as master…", ask("/hosts/%s/master" % name)[1])
+                self.assertIn("%s is away" % first, ask("/hosts/%s/master" % name, {"csrf": tok})[1])
+            self.assertEqual(self.fleet_file(), before)
+            _where, body = ask("/hosts/%s/master" % name, {"csrf": tok})
+            self.assertIn("%s is a master beside %s now" % (name, first), body)
+            data = self.fleet_file()
+            self.assertEqual((data["hosts"][name]["role"], "standby" in data["hosts"][first]), ("master", False))
+            self.assertIn("in use already", ask("/hosts/%s/master" % name, {"csrf": tok})[1])      # pressed twice
+            self.assertEqual(self.fleet_file(), data)
 
 
 if __name__ == "__main__":

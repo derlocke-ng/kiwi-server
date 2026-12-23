@@ -520,8 +520,9 @@ def form(p, ctx):
                             " checked" if f.get("value") else "", tie))
         elif kind == "password":        # (AdwPasswordEntryRow: nothing typed comes back into the page)
             rows.append('<label class="adw-row adw-entry"><span class="adw-elabel">%s</span><input type="password" name="%s" '
-                        'autocomplete="%s"%s%s></label>' % (
+                        'autocomplete="%s"%s%s%s></label>' % (
                             esc(f["label"]), esc(f["name"]), esc(f.get("autocomplete") or "new-password"),
+                            (' placeholder="%s"' % esc(f["hint"])) if f.get("hint") else "",
                             (' minlength="%d"' % int(f["minlength"])) if f.get("minlength") else "", " required" if f.get("required") else ""))
         else:
             rows.append('<label class="adw-row adw-entry"><span class="adw-elabel">%s</span><input name="%s" placeholder="%s" value="%s"%s%s%s></label>' % (

@@ -226,7 +226,8 @@ no Tang server yet) and removes the TPM: from then on the TPM unlocks nothing. A
 without a TPM is installed plain only after PLAIN at its console. A disk that unlocks only with
 its LUKS password (no Tang server) means the machine no longer reboots automatically for updates:
 they are fetched and take effect with the next reboot, which someone does, with the LUKS
-password at the console. A disk that is not encrypted is a Warning on the control page's Overview
+password at the console or sent by Kiwi over Boot SSH, which a machine alone on its site has
+from the start. A disk that is not encrypted is a Warning on the control page's Overview
 (under *Problems*), on the machine's page and in `status`.
 
 **kiwi-server's own install media** do the same for CoreOS and uCore machines: Tang servers

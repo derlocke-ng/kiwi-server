@@ -1,6 +1,8 @@
 """A machine's LUKS password of a person's own (the owner, 23 Dec 2026: "if we set one, it uses them. If it's empty, it
 generates one"): typed, kept in the secret store until the disk has it, given to the disk by New LUKS password, by the first
 apply, or by the next one. Whatever is cut off, the key of the disk is always in the store's file."""
+import contextlib
+import io
 import os
 import shutil
 import sys
@@ -10,8 +12,9 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
+from test_ui import SheetCtx  # noqa: E402
 from test_kiwiserver import Base, WebBase, _have_web, have, write  # noqa: E402
-from kiwiserver import luks, remote, ui, util  # noqa: E402
+from kiwiserver import cli, luks, remote, ui, uihtml, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 OWN = "correct horse 7 battery!"
@@ -52,17 +55,38 @@ class TestOwnLuks(Base):
     def test_what_a_password_of_ones_own_may_be(self):
         h = self.machine(key="old-old-old-1")
         for wrong, says in (("short", "12 characters at least"), ("x" * 513, "512 characters at most"), ("Straßenbahn 1234", "without accents"),
-                            ("two\nlines of it", "without accents"), ("a\ttab in it all", "without accents")):
+                            ("two\nlines of it", "without accents"), ("a\ttab in it all", "without accents"), (OWN + " ", "no space at its start or end"), (" " + OWN, "no space")):
             with self.assertRaisesRegex(KiwiError, says):
                 luks.choose(h, wrong)
         self.assertEqual(self.left(h), ["fig.key"])
-        luks.choose(h, "  %s \n" % OWN)
+        luks.choose(h, OWN)
         self.assertEqual((luks.chosen(h), oct(os.stat(luks.own_file(h)).st_mode & 0o777)), (OWN, "0o600"))
         self.assertEqual(luks.shown_key(h), "old-old-old-1")          # what opens the disk now, until it has the other
         luks.choose(h, "")                                          # none any more: the next one is generated
         self.assertEqual(self.left(h), ["fig.key"])
         luks.choose(h, "old-old-old-1")                              # the one it has: nothing to do
         self.assertEqual(self.left(h), ["fig.key"])
+
+    def test_the_one_the_disk_has_already_is_said_and_no_run_makes_another(self):
+        """Typed again by somebody who was not sure whether it had worked: the run went on and gave the disk a generated one."""
+        h = self.machine(key=OWN)
+        with self.assertRaisesRegex(KiwiError, "fig has this LUKS password already"):
+            luks.refuse_same(h, OWN)
+        for other in ("", "another one of mine"):
+            luks.refuse_same(h, other)
+        with mock.patch("sys.stdin", io.StringIO(OWN + "\n")), mock.patch.object(luks, "renew") as run, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(cli.main(["rotate", h.fleet.path, "luks", "fig", "--own"]), 1)
+        self.assertIn("fig has this LUKS password already", err.getvalue())
+        run.assert_not_called()
+        # a run that was cut off left one that the disk may have: the typed one is given to it then
+        write(os.path.join(os.path.dirname(luks.key_file(h)), "fig.renew"), "maybe-on-the-disk")
+        luks.refuse_same(h, OWN)
+        luks.choose(h, OWN)
+        disk = Disk("maybe-on-the-disk")
+        with mock.patch.object(remote, "run", disk.run):
+            luks.renew(h, "core@fig")
+        self.assertEqual((disk.key, luks.current_key(h), self.left(h)), (OWN, OWN, ["fig.key"]))
 
     def test_the_disk_gets_it(self):
         h, disk = self.machine(key="old-old-old-1"), Disk("old-old-old-1")
@@ -172,6 +196,7 @@ class TestOwnLuks(Base):
         form = ui.luks_new_place(m)["parts"][0]
         self.assertEqual(([f["name"] for f in form["fields"]], form["submit"]["label"]), (["new", "again"], "New LUKS password"))
         self.assertFalse(any(f.get("required") for f in form["fields"]))        # empty: generated
+        self.assertIn('placeholder="empty: generated"', str(uihtml.draw([form], SheetCtx())))      # (in sight on the page)
         self.assertEqual(ui.luks_new_place(dict(m, new=True))["title"], "LUKS password")
         self.assertIn(ui.LUKS_WAITS, [p.get("text") for p in ui.luks_new_place(dict(m, luks_waits=True))["parts"]])
 
@@ -189,6 +214,8 @@ class TestOwnLuksPage(WebBase):
             self.assertEqual(started, [("rotate-luks", [name])])
             with self.assertRaisesRegex(KiwiError, "12 characters"):
                 self.c.luks_new(name, "short", "admin")
+            with self.assertRaisesRegex(KiwiError, "has this LUKS password already"):
+                self.c.luks_new(name, "old-old-old-1", "admin")
             self.assertEqual(len(started), 1)
         said = self.c.audit_tail(1)[0]
         self.assertEqual((said["what"], said["hosts"]), ("own LUKS password set", [name]))

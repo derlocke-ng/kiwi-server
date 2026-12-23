@@ -132,7 +132,8 @@ ROUTES.update(_routes(
     "GET:/login POST:/login GET:/login/account GET:/login/back GET:/recover POST:/recover",
     "GET:/setup POST:/setup POST:/setup/fetch POST:/setup/hoster GET:/setup/hoster/{handle} POST:/setup/restore",
     "GET:/api/setup POST:/api/setup POST:/api/setup/code POST:/api/setup/restore POST:/api/setup/hoster GET:/api/setup/hoster/{handle}",
-    "POST:/api/join-me POST:/api/adopt",
+    # (store/open: a controller with the network password, an admin's login, also while nobody can say whose it is)
+    "POST:/api/join-me POST:/api/adopt POST:/api/recover POST:/api/store/open",
     # for everyone on the network, and for the Internet where the network says so
     "GET:/healthz GET:/status GET:/start GET:/status/public GET:/start/public GET:/api/registry GET:/api/registry/public",
     "GET:/api/ca GET:/api/client/ca GET:/ack GET:/audit",
@@ -184,7 +185,7 @@ ROUTES.update(_routes(
     # install media: what there is (?info=1); the file itself: secrets
     "GET:/api/machines/{name}/media GET:/api/desktops/{name}/media",
     # what a button does (it does nothing), a controller's own watch token, the store opened with the network password
-    "POST:/api/act POST:/api/watch DELETE:/api/watch POST:/api/store/open"))
+    "POST:/api/act POST:/api/watch DELETE:/api/watch"))
 ROUTES.update(_routes(
     "jobs", "POST:/refresh POST:/api/check POST:/ack POST:/api/v1/ack POST:/hosts/{name}/again",
     # a job's log: what a machine printed (kept in memory only for that reason). Its state and summary: read
@@ -203,6 +204,7 @@ ROUTES.update(_routes(
     "POST:/api/routers POST:/api/masters POST:/api/hosters/{provider}/login GET:/api/hosters/{provider}/login/{handle}",
     "GET:/hosts/{name}/disks POST:/hosts/{name}/disks GET:/hosts/{name}/move POST:/hosts/{name}/move",
     "POST:/hosts/{name}/switch POST:/hosts/{name}/keep-ready POST:/api/hosts/{name}/keep-ready",
+    "GET:/hosts/{name}/master POST:/hosts/{name}/master POST:/hosts/{name}/master/places",
     "POST:/api/machines/{name}/keep-ready POST:/hosts/{name}/netboot POST:/hosts/{name}/netboot/cancel",
     "POST:/api/hosts/{name}/netboot DELETE:/api/hosts/{name}/netboot POST:/api/machines/{name}/netboot",
     "DELETE:/api/machines/{name}/netboot POST:/hosts/{name}/media/{what} POST:/api/machines/{name}/media",
@@ -229,7 +231,7 @@ ROUTES.update(_routes(
     "controllers",
     # (the list of admins carries the first admin's password link for a day: the whole area)
     "GET:/controllers GET:/controllers/admins GET:/controllers/lost GET:/controllers/move GET:/controllers/recovery",
-    "POST:/recovery-kept",
+    "POST:/recovery-kept GET:/recovery/try POST:/recovery/try POST:/api/recovery/try",
     "GET:/hosts/{name}/luks-new POST:/hosts/{name}/luks-new",
     "GET:/controllers/{name}/person POST:/controllers/{what} POST:/controllers/password-mode GET:/api/controllers",
     "POST:/controllers/roles POST:/api/controllers/roles",

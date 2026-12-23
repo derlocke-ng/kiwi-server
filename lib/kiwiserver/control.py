@@ -533,6 +533,7 @@ class Control:
         self._shown = set()                  # secrets shown since this node started (shown): one entry each
         self.offboard_lock = threading.RLock()  # an offboarding's record, read and written in one piece (offboard.py)
         self.offboard_work = threading.Lock()   # its removals and jobs, one at a time: a machine's job may hold them up
+        self.offboard_cuts = threading.Lock()   # its VPN devices off the masters' VPN servers and on again, one after the other
         self._barred = None                   # (controllers, accounts) of who is being offboarded: refused (barred)
         self._ssh_seen = {}                   # machine -> the SSH logins its reports wrote in the last hour (ssh_logins)
         self._ssh_said = {}                   # (machine, what) -> when "ssh logins left out" was written for it
@@ -902,8 +903,10 @@ class Control:
         try:            # the network is back: whatever fails now, the new recovery key goes back (it is shown only this once)
             how = (" of the older kind (its backup passphrase opened it; this node made its secret store, with a new recovery key)"
                    if recovery else " without a signature" if unsigned and "signature" not in backupmod.read_copy(archive)[0] else "")
-            self.audit("admin", "the network was restored from a network backup%s on this machine's page%s" % (
-                how, "; %d of its files have no place on a control node and were left out" % len(left) if left else ""), address=address)
+            phone = next((n for n, k in self.controllers() if controller and k == str(controller[1] or "").strip()), "")
+            self.audit("admin", "the network was restored from a network backup%s on this machine's page%s%s" % (
+                how, "; %d of its files have no place on a control node and were left out" % len(left) if left else "",
+                "; %s asked for it and is a controller" % phone if phone else ""), address=address)
             session = self.login(password, address)
         except Exception as e:      # noqa: BLE001 - a full disk, say: logging in on the page works later
             util.warn("restore: the network is back, but %s" % e)
@@ -1090,6 +1093,8 @@ class Control:
         there) stays as it is. A name that the network has for another one is refused: it would take over whose that one is."""
         name, key = (str(x or "").strip() for x in controller)
         known = restored.controllers()
+        if any(k == key and n in FIRST_RESERVED for n, k in known):
+            raise util.NamedError("controller-refused", "that is one of the network's own keys, not a controller's")
         if any(k == key for _n, k in known):
             return
         for why in first_controller_problems((name, key), st.pq()).values():
@@ -1638,7 +1643,7 @@ class Control:
             return None
         recovery = "".join((recovery or "").split()).upper()
         try:
-            if not storemod.is_identity(recovery) or storemod.public_of(recovery) != dict(self.store.ways()).get("recovery"):
+            if not self.store.is_recovery(recovery):
                 raise KiwiError("not the recovery key")
         except KiwiError:
             recent.append(now)
@@ -1656,6 +1661,25 @@ class Control:
         self.audit("admin", "the recovery key set a new control password", address=address)
         self.arm_auto()
         return self.login(new, address)
+
+    def try_recovery(self, typed, user="admin", address="?"):
+        """The recovery key typed in to see that the one kept is this network's (docs/design/ways-in.md): True and the day
+        is kept, else False. The store stays open or closed as it is. Counted with a forgotten password's five tries."""
+        from . import recovery
+        now = self.clock()
+        recent = [t for t in self.failures.get(address, []) if now - t < 600]
+        self.failures[address] = recent
+        if len(recent) >= 5 or not self.ready():
+            return False
+        try:
+            good = recovery.try_key(self.fleet_dir, self.store, typed)
+        except KiwiError:
+            good = False
+        if not good:
+            recent.append(now)
+        self._reads.pop("recovery", None)       # (the plan says the day)
+        self.audit(user, "the recovery key was tried" if good else "a wrong recovery key was tried", address=address)
+        return good
 
     # ---- the store moved to combined keys (store.move_pq; docs/control-reference.md) -------------------
     # A choice per network, never asked for. The page shows a new recovery key first and takes it
@@ -3342,6 +3366,10 @@ class Control:
         whose = whose or self._whose()
         return whose is None or whose.get("roles") is True
 
+    def whose_unknown(self):
+        """Can it not be said now whose the controllers are (_whose: the store is closed and has no copy of it)?"""
+        return self._whose() is None
+
     def persons_gone(self):
         """Do roles count while not one controller has a person? After a restore from a network backup without them
         (backup.roles_restored), or with a record that cannot be read: an admin sets them again on the page."""
@@ -3838,7 +3866,7 @@ class Control:
         """Its key leaves the store: it reads nothing newer. What it read before, it knows
         (design/controllers.md, Rotation)."""
         if name == "control":
-            raise KiwiError("that is the control node's own key in the secret store: a new password replaces it (serve --set-password, then push)")
+            raise KiwiError("that is the control node's own key in the secret store: a new password replaces it (Controllers)")
         if name == "recovery":          # (the page hides it and /api refused it; the form's address took it: scan of 20 Dec 2026)
             raise KiwiError("the recovery key cannot be removed: make a new one, which replaces it")
         if self.locked():
@@ -5895,6 +5923,22 @@ class Control:
             return []
 
     # ---- two masters in use (docs/design/two-masters.md) ------------------------------------------------------------
+    def master_preview(self, name):
+        """What master_in_use would change for the standby master `name`, and what comes after it (`--in-use --dry-run`).
+        Nothing is changed. KiwiError: why it cannot be."""
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        if not HOST.match(name or ""):
+            raise KiwiError("which standby master?")
+        r = subprocess.run(list(self.kiwi) + ["masters", self.fleet_path, name, "--in-use", "--dry-run", "--porcelain"], capture_output=True,
+                           text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=120)
+        if r.returncode:
+            raise util.failed(r.stderr or r.stdout, "no answer")
+        try:
+            return json.loads(r.stdout)
+        except ValueError:
+            raise KiwiError("no answer")
+
     def master_in_use(self, name, vpn_subnet="", user="admin"):
         """The standby master `name` made a second master in use (`kiwi-server masters NAME --in-use`, masters.in_use,
         backlog 60): its own range for phones (`vpn_subnet`, else the next free /16), its own VPN server keys at its next apply.
@@ -6785,6 +6829,7 @@ class Control:
             luks.choose(h, password)
             if had or luks.chosen(h):
                 self.store.sync()
+            luks.refuse_same(h, password)
             chosen, fresh = bool(luks.chosen(h)), not luks.current_key(h) or luks.at_first_boot(h)
         if chosen:
             self.audit(user, "own LUKS password set", hosts=[name], address=address)
@@ -10396,14 +10441,14 @@ class Control:
             self._seen = dict(getattr(self, "_seen", {}), **{name: (self.clock(), got)})
         return got
 
-    def device_cut(self, name):
+    def device_cut(self, name, undo=False):
         """A device off every master's VPN server now (`kiwi-server device cut`): {master: done}, None when the masters
-        could not be asked. No file of the network changes, so no job is waited for: remove_device follows."""
+        could not be asked. No file of the network changes, so no job is waited for: remove_device follows. `undo`: it stays."""
         if self.locked() or not HOST.match(name or "") or name not in self.devices():
             return None
         try:
-            r = subprocess.run(list(self.kiwi) + ["device", "cut", self.fleet_path, name, "--porcelain"], capture_output=True,
-                               text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=90)
+            r = subprocess.run(list(self.kiwi) + ["device", "cut", self.fleet_path, name, "--porcelain"] + (["--undo"] if undo else []),
+                               capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=90)
             return json.loads(r.stdout.strip().splitlines()[-1])["masters"] if r.stdout.strip() else None
         except (subprocess.TimeoutExpired, ValueError, IndexError, KeyError, TypeError):
             return None

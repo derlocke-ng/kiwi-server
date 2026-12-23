@@ -962,7 +962,8 @@ QUIETABLE = {"disk-plain": "Disk not encrypted", "data-disk-plain": "A data disk
              "unhealthy": "A container reports unhealthy", "not-applied": "No role applied yet",
              "reboot-waits": "An update waits for a reboot", "image-waits": "A newer OS image is out",
              "image-failed": "An OS image did not work", "master-away": "A master it does not reach",
-             "master-link": "No link to the other master"}
+             "master-link": "No link to the other master",
+             "no-backup": "Its data is not backed up"}      # (Overview's row, no problem of the machine: ui.unbacked_part)
 MASTER_AWAY = 300              # seconds without an answer from one of two masters before it is said: longer than its restart
 
 

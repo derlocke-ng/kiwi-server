@@ -506,13 +506,12 @@ kiwi-server move ~/kiwi/fleet.yaml git medlar lychee --gone          # the plan
 kiwi-server move ~/kiwi/fleet.yaml git medlar lychee --gone --yes    # do it
 ```
 
-On the control page: the lost machine's page, section *Warm standby*, tick *… is lost*; in
-Kiwi Server, the same switch in *Move an app*. Recovery's case "A machine is lost or was
-replaced" leads there.
+On the control page and in Kiwi Server: the lost machine's page, **Backups**, *Move app*. While the
+machine does not answer, *Use last backup* is on. The Recovery plan's case *Machine lost* leads there.
 
 What came after that backup is lost: a person decides that. Steps 1 and 5 leave the lost
-machine out. A move refuses `--gone` while the machine answers, and refuses a plain move
-while it does not. Should the machine answer again, it still runs the app as before until it
+machine out. A move refuses `--gone` while the machine answers, or when its backups were only on
+that machine, and refuses a plain move while it does not answer. Should the machine answer again, it still runs the app as before until it
 is applied: apply it (`kiwi-server apply ~/kiwi/fleet.yaml medlar`), or install it
 anew.
 

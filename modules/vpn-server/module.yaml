@@ -4,7 +4,7 @@ module:
   name: vpn-server
   title: VPN server (WireGuard)
   summary: "The VPN your devices connect to"
-  version: 1.13.2
+  version: 1.14.1
   description: "WireGuard — the entry point for every device, desktop and node; its default route points at the VPN client for the multihop. Plain WireGuard, its peers from the network's data, or wg-easy (wg_easy on)"
   category: core
   node_types: [master]

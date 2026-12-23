@@ -589,7 +589,7 @@ TEMPLATES = {
 <div class="actions"><button{% if not folded %} class="primary"{% endif %}>{{ "Open and log in" if locked else "Log in" }}</button></div></form>
 {% if folded %}</details>{% endif %}
 <details><summary>Forgot the password?</summary><p><a href="/recover">Reset with the recovery key</a>.</p>
-<p class="muted">Or Kiwi Server on the first controller: <em>The control node</em>, new password.</p></details>{% endblock %}""",
+<p class="muted">Or in Kiwi Server: <em>Controllers</em>, <em>Network password</em>.</p></details>{% endblock %}""",
 
     "setup.html": """{% extends "base.html" %}{% set bar = {"title": "Start a new network"} %}{% block main %}
 {% macro field(q, name, value, err, preset="") %}{% if q.type == "choice" and q.options | length == 1 %}
@@ -1370,7 +1370,7 @@ disk: it is mounted before the containers start and never erased.</p>
 {% endfor %}</tbody></table></div>{% elif not error %}<p class="muted">It said nothing about its disks.</p>{% endif %}
 {% endblock %}""",
 
-    "move.html": """{% extends "base.html" %}{% set bar = {"title": "Move " ~ ptitle(plan.part), "back": "/hosts/" ~ src ~ "?tab=services#move", "to": src} %}{% block main %}
+    "move.html": """{% extends "base.html" %}{% set bar = {"title": "Move " ~ ptitle(plan.part), "back": "/hosts/" ~ src ~ ("?tab=backups#move" if adw_look() else "?tab=services#move"), "to": src} %}{% block main %}
 <p class="muted">From {{ src }}{% if gone %} (lost: from its last backup){% endif %} to {{ dst }}{% if plan.name %}. It stays <b>{{ plan.name }}</b>{% endif %}.</p>
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 {% if plan.stops %}<div class="banner warn">Move blocked</div>
@@ -3433,6 +3433,7 @@ def make_app(control: Control):
                         "waiting": h["name"] in waits,
                         "keep_ready": h.get("keep_ready") or {}, "applied": h.get("applied") or 0,
                         "offsite": h.get("offsite"),    # a backup server's copy at another place: {place, time}
+                        "unbacked": h.get("unbacked") or [],     # what it keeps while nobody turned its backups on
                         "ai": h.get("ai"),      # its local AI: engine, ai.model, whether it has Studio's key (backlog 41)
                         # what its stop does to its parts (policy.py): one sentence, and one per part
                         "stops": h.get("stops") or "", "stops_line": h.get("stops_line") or "", "parts_table": h.get("parts_table") or [],
@@ -4329,8 +4330,9 @@ def make_app(control: Control):
     @app.post("/api/setup/restore")
     async def api_setup_restore(request: Request):
         """The same for the Kiwi app: the form's fields (multipart: code, copy, recovery, password, again, unsigned) and
-        `controller_name`, `controller_key` of the phone -> {recovery_key, token, network, controller, role, error}, as
-        POST /api/setup answers. `recovery_key` only where this machine made a new one; `role` "": the network counts roles
+        `controller_name`, `controller_key` of the phone -> {recovery_key, token, network, controller, role, controllers, error},
+        as POST /api/setup answers; `controllers`: the others in the network backup, one removed since it was made among them.
+        `recovery_key` only where this machine made a new one; `role` "": the network counts roles
         and does not know whose this phone is, which an admin sets with the network password. Refused: {error, reason}."""
         closed = first_run_closed()
         if closed:
@@ -4346,17 +4348,18 @@ def make_app(control: Control):
         async def done(recovery, _token, key):
             control.look()
             network = token = name = None
-            role = ""
+            role, others = "", []
             try:            # (whatever fails from here on: the network is back, and a new recovery key is shown this once)
                 network = await run_in_threadpool(control.first_network)
                 name = next(n for n, k in control.controllers() if k == key)
                 token, role = control.controller_token(name), control.role_of(name, controller=True)
                 control.note_kind(name, "phone")
+                others = [n for n in control.restored_who() if n != name]
             except Exception as e:      # noqa: BLE001
                 util.warn("restore: the network is back, but not all of the answer for the phone: %s" % e)
             error = "" if network is not None and token is not None else "The network is back. Log in on the control page with the password."
             return JSONResponse({"recovery_key": recovery, "token": token, "network": network, "controller": name, "role": role,
-                                 "error": error}, headers={"Cache-Control": "no-store"})
+                                 "controllers": others, "error": error}, headers={"Cache-Control": "no-store"})
         return await restore_asked(request, again, done, phone=True)
 
     async def restore_asked(request, again, done, phone=False):
@@ -5773,14 +5776,14 @@ def make_app(control: Control):
         if not u:
             return login_page()
         here = "/hosts/%s/luks-new" % name
-        if new.strip() != again.strip():
+        if new != again:
             return went(request, here, error="The two passwords are not the same.")
         try:
             jid = control.luks_new(name, new, u, address(request))
         except KiwiError as e:
             return went(request, here, error=e, status=404 if util.named(e, "no-such-machine") else 400)
         if not jid:
-            return went(request, "/hosts/" + name, say="Saved: its first apply gives it to the disk." if new.strip() else
+            return went(request, "/hosts/" + name, say="Saved: its first apply gives it to the disk." if new else
                         "None of your own: its first apply gives it a generated one.")
         return RedirectResponse("/jobs/" + jid, status_code=303)
 
@@ -6303,6 +6306,11 @@ def make_app(control: Control):
                 h["state"] = "bad" if "bad" in levels else "warn" if "warn" in levels else "ok"
         if st:
             control._put(os.path.join(control.run, "status.json"), json.dumps(st))
+        if key == "no-backup":              # (Overview's row is from the listing, which the next look makes anew)
+            for h in info.get("hosts") or []:
+                if h["name"] == name:
+                    h["unbacked"] = []
+            control._put(os.path.join(control.run, "fleet.json"), json.dumps(info))
         return now
 
     @app.post("/hosts/{name}/quiet")
@@ -6315,6 +6323,8 @@ def make_app(control: Control):
             quiet_warning(name, key, u)
         except KiwiError as e:
             return went(request, "/hosts/" + name if HOST.match(name) else "/", error=e)
+        if key == "no-backup":
+            return went(request, "/", "%s stays without a backup: its setting Muted warnings brings the row back." % name)
         return went(request, "/hosts/" + name, "Muted: a note on %s from now on, no warning." % name)
 
     @app.post("/api/hosts/{name}/quiet")
@@ -8247,6 +8257,52 @@ def make_app(control: Control):
                                              "text": "root@ its address, in its provider's rescue system", "code": pw}]},
                             headers={"Cache-Control": "no-store"})
 
+    @app.get("/hosts/{name}/master")
+    def master_page(request: Request, name: str):
+        """A standby master's Use as master…: what changes and what comes after (kiwiserver.ui.master_place). Changes nothing."""
+        if not user(request):
+            return login_page()
+        if not HOST.fullmatch(name):
+            return RedirectResponse("/machines", status_code=303)
+        try:
+            rep = control.master_preview(name)
+        except (KiwiError, OSError, subprocess.TimeoutExpired) as e:
+            rep = {"error": "It took too long to answer." if isinstance(e, subprocess.TimeoutExpired) else str(e)}
+        return shared_place(request, "/machines", uimod.master_place(name, rep, uimod.first_away(page_net()[0], name)))
+
+    @app.post("/hosts/{name}/master")
+    def master_use_do(request: Request, name: str, csrf: str = Form("")):
+        """The standby master put in use beside its first master (control.master_in_use). Applies nothing. Not while the
+        first master is away (ui.first_away)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        away = uimod.first_away(page_net()[0], name)
+        if away:
+            return went(request, "/hosts/" + name, error=uimod.away_words(away, name)[1])
+        try:
+            done = control.master_in_use(name, user=u)
+        except (KiwiError, OSError) as e:
+            return went(request, "/hosts/%s" % name if HOST.fullmatch(name) else "/machines", error=e)
+        return went(request, "/hosts/" + name, "%s is a master beside %s now: apply it next" % (name, done.get("first") or "the first one"))
+
+    @app.post("/hosts/{name}/master/places")
+    def master_places_do(request: Request, name: str, csrf: str = Form("")):
+        """Every machine, desktop and device without a VPN address on this master in use gets it (control.master_places)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            got = control.master_places(name, u)
+        except (KiwiError, OSError, subprocess.TimeoutExpired) as e:
+            return went(request, "/hosts/%s" % name if HOST.fullmatch(name) else "/machines",
+                        error="It took too long: try again." if isinstance(e, subprocess.TimeoutExpired) else e)
+        failed = got.get("failed") or []
+        if failed:
+            return went(request, "/hosts/" + name, error="No address on %s yet: %s (%s)" % (
+                name, facts.listed([x["name"] for x in failed], 60), failed[0].get("error") or ""))
+        return went(request, "/hosts/" + name, "%d have a VPN address on %s now: apply the nodes next" % (len(got.get("done") or []), name))
+
     @app.get("/hosts/{name}/boot-key")
     def boot_key_page(request: Request, name: str):
         """A boot system that shows a key not on record (kiwiserver.ui.boot_key_place): its fingerprint, Accept…"""
@@ -8493,6 +8549,9 @@ def make_app(control: Control):
         if body.get("in_use") is not True:
             return JSONResponse({"error": "in_use: true makes a standby master a second master in use; places: true gives "
                                           "everything a place on a master in use; nothing else is built"}, status_code=400)
+        away = await run_in_threadpool(lambda: uimod.first_away(page_net()[0], body["name"].strip().lower()))
+        if away:            # (as on the page: its standby master carries the VPN with that one's keys)
+            return JSONResponse({"error": uimod.away_words(away, body["name"].strip().lower())[1]}, status_code=409)
         try:
             return await run_in_threadpool(control.master_in_use, body["name"].strip().lower(),
                                            str(body.get("vpn_subnet") or "").strip(), who)
@@ -8717,6 +8776,44 @@ def make_app(control: Control):
             return shared_place(request, "/recovery", uimod.recovery(rep, error or ""))
         return page("breaks.html", request, "/recovery", rep=rep, error=error)
 
+    def try_page(request, status=200, **kw):
+        r = shared_place(request, "/recovery", uimod.recovery_try(**kw))
+        r.status_code = status
+        r.headers["Cache-Control"] = "no-store"
+        return r
+
+    @app.get("/recovery/try")
+    def recovery_try_get(request: Request):
+        """The Recovery plan's Try… (kiwiserver.ui.recovery_try): is the recovery key somebody kept this network's?"""
+        return try_page(request) if user(request) else login_page()
+
+    WRONG_KEY = "That is not this network's recovery key. After five wrong tries, wait ten minutes."
+
+    @app.post("/recovery/try")
+    def recovery_try_do(request: Request, recovery: str = Form(""), csrf: str = Form("")):
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        if control.try_recovery(recovery, u, address(request)):
+            return try_page(request, good=True)
+        time.sleep(1)
+        return try_page(request, error=WRONG_KEY)
+
+    @app.post("/api/recovery/try")
+    async def api_recovery_try(request: Request):
+        """{recovery} -> {good: true}: is it this network's recovery key? Compared only; the day is kept for the Recovery
+        plan. It goes into no log and no answer. 400: it is not, or five wrong tries in ten minutes."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None or not isinstance(body.get("recovery"), str):
+            return JSONResponse({"error": "a JSON object: {recovery}"}, status_code=400)
+        if await run_in_threadpool(control.try_recovery, body["recovery"], who, address(request)):
+            return {"good": True}
+        await run_in_threadpool(time.sleep, 1)
+        return JSONResponse({"error": WRONG_KEY}, status_code=400)
+
     @app.get("/compliance/incident")
     def incident_page(request: Request):
         if not user(request):
@@ -8910,8 +9007,9 @@ def make_app(control: Control):
             if not m.get("role"):
                 continue                    # a look at a machine the fleet file no longer names
             listed = {k: m.get(k) for k in ("role", "standby_of", "hostname", "modules", "phase", "site", "reported", "vpn_ip", "applied",
-                                            "wol", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "provider", "ai", "offsite")}
+                                            "wol", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "provider", "ai", "offsite", "unbacked")}
             listed["netboot"] = reinstalls.get(m["name"])
+            listed["places"] = m.get("places")          # (two masters in use: its VPN address on each)
             x = uimod.machine(m["name"], listed, said.get(m["name"]), changed=changed, last_seen=m.get("seen") or 0, locked=locked)
             x["firmware"], x["page"], x["waiting"], x["moving"] = m.get("firmware"), m, bool(m.get("waiting")), m.get("moving")
             x["sites"] = {site: healthmod.label(site) for site in m.get("sites") or []}
@@ -9006,6 +9104,8 @@ def make_app(control: Control):
                     return {"href": "/hosts/%s#%s" % (host, key)}
                 if key == "boot-key":       # a boot key not on record: its fingerprint, Accept… (a place of its own)
                     return {"href": "/hosts/%s/boot-key" % host}
+                if key == "in-use":         # a standby master put in use: what changes first (a place of its own)
+                    return {"href": "/hosts/%s/master" % host}
                 if key == "vps-server":     # its server snapshots and rescue system: a place of their own
                     return {"href": "/hosts/%s/server" % host}
                 if key == "luks":           # shown on its page once, in the audit log
@@ -9091,7 +9191,8 @@ def make_app(control: Control):
                 "restore-app": run("restore", module=rest.split(":")[0]), "start-anyway": run("start-anyway", module=rest.split(":")[0]),
                 "backup-to": {"post": "/run", "fields": {"action": "backup-to", "host": host, "module": rest.split(":")[0]}},
                 "revoke-invite": {"post": "/controllers/withdraw", "fields": {"name": rest}}, "rekey": {"href": "/controllers/move"},
-                "delete-old-store": {"post": "/controllers/delete-old"}, "lost": {"href": "/controllers/lost"}, "page-password": {"post": "/controllers/password"},
+                "delete-old-store": {"post": "/controllers/delete-old"}, "lost": {"href": "/controllers/lost"}, "recovery-try": {"href": "/recovery/try"},
+                "recovery-try-go": {"post": "/recovery/try"}, "page-password": {"post": "/controllers/password"},
                 "rebuild": {"href": "/hosts/%s#rebuild" % host},
                 "device-qr": {"post": "/devices/show", "fields": {"name": host}},
                 "source-add": {"post": "/modules/add"}, "sources-check": {"href": "/modules?check=1"},
@@ -9116,6 +9217,7 @@ def make_app(control: Control):
                 else {"post": "/devices/computer-join", "fields": {"name": host}},
                 "desk-remove": {"post": "/desktops/%s/remove" % host}, "move-gone": {"href": "/hosts/%s?tab=backups#move" % host},
                 "desk-luks-new": run("rotate-luks"),
+                "master-use": {"post": "/hosts/%s/master" % host}, "master-places": {"post": "/hosts/%s/master/places" % host},
                 "add-admin": {"href": "/controllers/admins"},
                 "admins-login": {"post": "/accounts/connect", "fields": {"name": os.environ.get("KIWI_CONTROL_HOST") or "", "note": "control-page"}},
                 "controller-roles": {"post": "/controllers/roles", "fields": {"on": rest}},
@@ -9323,6 +9425,8 @@ def make_app(control: Control):
         net["session"] = control.session(request.cookies.get(COOKIE)) or ""
         if me:
             net["viewer"] = me
+            # what this Kiwi has a screen of its own for: words, separated by commas
+            net["viewer_own"] = [w.strip() for w in request.headers.get("x-kiwi-own", "")[:500].split(",")]
             for c in net["controllers"]:
                 c["me"] = c["name"] == me
         net["spare"] = control.spare_state()
@@ -9890,6 +9994,31 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=400)
         return {"changed": True}
 
+    @app.post("/api/recover")
+    async def api_recover(request: Request):
+        """{recovery, new, again?} -> {changed: true}: a forgotten network password, as /recover does it (its checks, its
+        words, its five tries), for a controller. The store may be closed: the recovery key opens it. Whose the controllers
+        are is in the store too, so no role is asked: the recovery key is what counts. Neither goes into a log or an answer."""
+        if not bearer(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None or not all(isinstance(body.get(k, ""), str) for k in ("recovery", "new", "again")):
+            return JSONResponse({"error": "a JSON object: {recovery, new}"}, status_code=400)
+        new = body.get("new") or ""
+        if "again" in body and body["again"].strip() != new.strip():
+            return JSONResponse({"error": "the two new passwords are not the same"}, status_code=400)
+        if len(new.strip()) < 12:           # (said before the key is tried: a short password costs no try)
+            return JSONResponse({"error": "the password needs 12 characters at least"}, status_code=400)
+        try:
+            token = await run_in_threadpool(control.reset_password, body.get("recovery") or "", new, address(request))
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        if not token:                       # (the login it gives is the page's: not handed on)
+            await run_in_threadpool(time.sleep, 1)
+            return JSONResponse({"error": "that is not this network's recovery key; after five wrong tries, wait ten minutes"}, status_code=400)
+        await run_in_threadpool(control.look)
+        return {"changed": True}
+
     @app.get("/api/sshca")
     def api_sshca(request: Request):
         """{made, fingerprint}: the network's SSH CA, as Controllers shows it (`made` false while the store is closed)."""
@@ -10010,14 +10139,17 @@ def make_app(control: Control):
         """{role, may, name, person}: who asks and what they can do. `role`: admin, operator, viewer or null (none: a
         controller that waits for its person, `may` is empty then); `may`: every word of may.MAY that role has, all that this person can do
         here (an app hides by it and keeps no table); `name`: the controller, or the page's login; `person`: the
-        account behind it, or "". 401 when nobody is logged in."""
+        account behind it, or "". `why`: "store-closed" when there is no role because whose the controllers are is in the
+        closed secret store and in no copy: POST /api/store/open first. 401 when nobody is logged in."""
         who = asking(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
         mine = role(request)
         name, controller = who[-1]
         person = control.person_of(name) if controller else name[8:] if name.startswith("account:") else ""
-        return JSONResponse({"role": mine or None, "may": maymod.may(mine), "name": name, "person": person},
+        closed = not mine and controller and control.locked() and control.whose_unknown()
+        return JSONResponse(dict({"role": mine or None, "may": maymod.may(mine), "name": name, "person": person},
+                                 **({"why": "store-closed"} if closed else {})),
                             headers={"Cache-Control": "no-store"})
 
     @app.get("/api/controllers/waiting")

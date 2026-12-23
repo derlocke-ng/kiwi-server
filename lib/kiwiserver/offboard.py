@@ -158,9 +158,9 @@ def by_hand(all_data, seen, admin, shared, jabber, token, keys=(), apps=(), kept
 class Offboarding:
     """The offboardings of one control node (`control`: its Control).
 
-    Two locks, both the control node's: `offboard_lock` for the record (read, changed and written in one piece, never
+    Three locks, all the control node's: `offboard_lock` for the record (read, changed and written in one piece, never
     held over anything slow), `offboard_work` for the removals and the jobs (one tick at a time; a removal waits for the
-    job that runs, and nobody's click waits for that)."""
+    job that runs, and nobody's click waits for that), `offboard_cuts` for what the masters' VPN servers are told (cut)."""
 
     def __init__(self, control):
         self.c = control
@@ -403,19 +403,27 @@ class Offboarding:
             self._write(rec)
 
     def cut(self, asked=False):
-        """The VPN devices that wait for their removal, taken off the masters' VPN servers once more (Control.device_cut).
-        With every look of the control node's loop: the device stays in the VPN server's own file until it is removed
-        from the network's data, and the server loads that file again when it changes or starts anew, which puts the key
-        back. Takes no lock, so no job is waited for. Each step says what the last cut found (`cut`)."""
+        """The VPN devices that wait for their removal, taken off the masters' VPN servers (Control.device_cut), and a skipped
+        one onto them again: it stays. With every look of the control node's loop, for a master that did not answer or was set
+        up anew. Waits for no job, only for the cut that runs. Each step says what the last look found: `cut`, and `back`
+        (False until every master has a skipped one again)."""
         if self.c.locked() or self._held(asked):
             return
-        for rec in self.under_way():
-            for s in [s for s in rec["steps"] if s["key"].startswith("device:") and s["state"] in ("waiting", "failed")]:
+        with self.c.offboard_cuts:
+            for name, key in [(rec["name"], s["key"]) for rec in self.under_way() for s in rec["steps"] if s["key"].startswith("device:")]:
+                s = next((s for s in (self.under_way(name) or {}).get("steps") or [] if s["key"] == key), {})     # (as it is now)
+                device, state = key.partition(":")[2], s.get("state")
+                undo = state == "skipped" and s.get("back") is False
+                if not undo and state not in ("waiting", "failed"):
+                    continue
                 found = None
                 with contextlib.suppress(KiwiError, OSError, ValueError):
-                    found = self.c.device_cut(s["key"].partition(":")[2])
-                self._step(rec["name"], s["key"], only=s["state"], cut=bool(found) and all(found.values()),
-                           cut_at=int(self.c.clock()))
+                    if undo and device not in self.c.devices():         # (removed by hand meanwhile)
+                        found = {device: True}
+                    else:
+                        found = self.c.device_cut(device, undo=True) if undo else self.c.device_cut(device)
+                done = bool(found) and all(found.values())
+                self._step(name, key, only=state, **({"back": done} if undo else {"cut": done, "cut_at": int(self.c.clock())}))
 
     def soon(self, wait=WAIT):
         """The next tick in a thread of its own, `wait` seconds waited for: a removal waits for the job that runs."""
@@ -661,10 +669,10 @@ class Offboarding:
         return None
 
     def _end(self, name):
-        """Everything done, skipped or ticked off: said in the audit log, once."""
+        """Everything done, skipped or ticked off: said in the audit log, once. A skipped VPN device is on every master again first."""
         with self.c.offboard_lock:
             rec = self.under_way(name)
-            if rec and all(s["state"] in SETTLED for s in rec["steps"]) and all(h["done"] for h in rec["hand"]):
+            if rec and all(s["state"] in SETTLED and s.get("back") is not False for s in rec["steps"]) and all(h["done"] for h in rec["hand"]):
                 rec["ended"] = int(self.c.clock())
                 self._write(rec)
                 skipped = [s["title"] for s in rec["steps"] if s["state"] == "skipped"]
@@ -701,6 +709,9 @@ class Offboarding:
                 if what == "retry":         # (who goes on with it: who began it may be no admin any more)
                     rec.update(by=user, person=self.c.person_of(user))
                 s.update(state="waiting" if what == "retry" else "skipped", error="", tries=0, again=0, older=False)
+                if key.startswith("device:"):           # (it was taken off the VPN: on again, or off again)
+                    s.pop("cut", None)
+                    s["back"] = None if what == "retry" else False
                 for t in rec["steps"] if what == "retry" else ():       # (and what it goes with, when that was left out)
                     if t.get("with") == key and t["state"] == "skipped":
                         t.update(state="waiting", error="", tries=0, again=0, older=False)

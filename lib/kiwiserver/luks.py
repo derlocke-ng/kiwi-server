@@ -207,6 +207,8 @@ def own_problem(password):
         return "a LUKS password needs %d characters at least" % OWN_LENGTH
     if len(password) > 512:                             # (cryptsetup reads that much from a terminal)
         return "a LUKS password has 512 characters at most"
+    if password != password.strip(" "):                  # (nobody sees one there: never cut off without a word)
+        return "a LUKS password has no space at its start or end"
     if not re.fullmatch(r"[ -~]+", password):
         return "a LUKS password has letters without accents, digits, spaces and the usual symbols: a boot screen cannot type others"
     return ""
@@ -221,15 +223,28 @@ def chosen(host):
     return _read(own_file(host))
 
 
+def has(host, password):
+    """Is this the LUKS password the machine's disk has already? Not said while one waits from a run that was cut off: the
+    disk may have that one."""
+    return bool(password) and password == current_key(host) and not _read(_path(host.fleet, host.name, "renew"))
+
+
+def refuse_same(host, password):
+    """Somebody typed the one its disk has, unsure whether it did: nothing is to do, and a run would generate another."""
+    if has(host, password):
+        raise util.NamedError("luks-password-same", "%s has this LUKS password already" % host.name)
+
+
 def choose(host, password):
     """The LUKS password a person wants for a machine's disk (the owner, 23 Dec 2026: "if we set one, it uses them. If it's
     empty, it generates one"): kept in the secret store until the disk has it, which the next renew, or its first apply,
-    gives it. "": none is wanted any more, the next one is generated."""
-    password = (password or "").strip()
+    gives it. "": none is wanted any more, the next one is generated. The one the disk has already: none waits any longer,
+    and who asked says so (refuse_same) in place of a run."""
+    password = password or ""
     why = own_problem(password) if password else ""
     if why:
         raise util.NamedError("luks-password", why)
-    if password and password != _read(key_file(host)):
+    if password and not has(host, password):
         _make(own_file(host), 0, password)
     elif os.path.isfile(own_file(host)):
         os.remove(own_file(host))

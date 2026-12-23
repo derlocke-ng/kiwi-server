@@ -19238,7 +19238,7 @@ class TestWeb(WebBase):
         self.wait_look()
         info = {"hosts": [{"name": "a", "hostname": "a.home", "role": "node", "phase": "applied", "modules": [], "sites": []}]}
         util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps(info))
-        self.assertEqual(call("/machines", token=None)[0], 303)                     # nobody: the login, as before
+        self.assertEqual(call("/machines", token=None)[0], 401)                     # nobody: as the API says it
         saved = []
         with mock.patch.object(self.c, "controller", lambda t: "pixel" if t == "tok" else None):
             for path, key in (("/machines", "machines"), ("/services", "services"), ("/", "home"), ("/backups", "backups")):

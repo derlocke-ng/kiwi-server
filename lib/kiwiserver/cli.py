@@ -5882,14 +5882,18 @@ def control_spare(args, fleet_dir, key):
             got = controlsync.spare_api(fleet_dir, want, key)
         except KiwiError as e:
             fleet, _roles, ms = load(args)
-            h = sparemod.machine(fleet)
-            if want is not None or h is None or not util.named(e, "control-node-silent", "does not answer"):
+            h, url = sparemod.machine(fleet), sparemod.url(fleet, ms)
+            if want is None and h is not None and util.named(e, "not-in-charge", "is the control node now"):
+                # it was replaced, and the one that did it does not answer here: a person who has looked may say that it is off
+                got = {"machine": h.name, "url": url, "choices": [], "level": "warn", "words": "", "holds": str(e)}
+            elif want is None and h is not None and util.named(e, "control-node-silent", "does not answer"):
+                # the control node is silent: its spare says how old its copy is, and can take over
+                at = controlsync.spare_says(controlsync.spare_way(fleet_dir, url, agentmod.places(h))).get("copy_at")
+                got = {"machine": h.name, "url": url, "silent": True, "ready": bool(at), "choices": [], "level": "warn",
+                       "words": "the control node does not answer. This spare %s" % (
+                           "last heard from it %s" % sparemod.heard(at) if at else "has no usable copy of the network data")}
+            else:
                 raise
-            # the control node is silent: its spare says how it is, and can take over
-            url = sparemod.url(fleet, ms)
-            said = controlsync.spare_says(controlsync.spare_way(fleet_dir, url, agentmod.places(h)))
-            got = {"machine": h.name, "url": url, "silent": True, "ready": bool(said.get("ready")) and not said.get("taking"), "choices": [],
-                   "level": "warn", "words": "the control node does not answer. This spare last heard from it %s" % (said.get("heard") or "?")}
     else:
         fleet, roles, ms = load(args)
         for h in fleet.hosts.values():
@@ -5949,7 +5953,7 @@ def control_take_over(args, fleet_dir, key):
         if time.monotonic() > until:
             raise KiwiError("%s does not say that it is the control node: look at its page, %s" % (h.name, sparemod.url(fleet, ms)))
         time.sleep(2)
-    util.say("%s is the control node now. Its page: %s" % (h.name, agentmod.url(fleet, ms)))
+    util.say("%s is the control node now. Its page: %s" % (h.name, said.get("url") or agentmod.url(fleet, ms)))
 
 
 def control_charge(args, fleet_dir):
@@ -6133,7 +6137,8 @@ def cmd_control(args):
         settings_errors(roles, ms, h)
         try:
             did = sparemod.send(h, remote.reach(h, args.ssh), args.dir, agentmod.url(fleet, ms) or "", agentmod.control_host(fleet).name,
-                                number=args.number or 0)
+                                number=args.number or 0, page=sparemod.url(fleet, ms),
+                                mark=shapemod.mark(os.path.join(fleet_dir, "control")))
             print(json.dumps({"machine": h.name, "did": did}))
         except (KiwiError, OSError) as e:
             print(json.dumps({"machine": h.name, "why": (str(e).strip().splitlines() or ["it does not answer"])[-1][:200]}))

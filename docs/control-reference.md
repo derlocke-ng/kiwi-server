@@ -716,16 +716,16 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/accounts` with `{op: erase, name, parts}` | *Erase everywhere*'s button: the apps by their `key` (`cloud@papaya`), then the account; gives `{done, job}` |
 | `GET /api/scim/token` | the SCIM API's tenant URL and its token's state: `{url, made}`, `made` being `{made, by}` or `null`. Never the token |
 | `POST /api/scim/token` | a new SCIM token: `{token, url}`, shown once; only its hash is kept. It replaces the token before; it opens `/scim/v2` and nothing else. In the audit log. `DELETE /api/scim/token` withdraws it (`{dropped}`). [SCIM](accounts.md#from-entra-id-or-okta-scim) |
-| `GET /api/spare` | on the control node: `{spare: false, machine, url, sent, words, level, why, choices}`, `sent` being when the spare last had the newest data and `choices` the machines that can be the spare. On the spare, without a token: `{spare: true, machine, control, url, at, heard, old, wrong, ready}` |
-| `POST /api/spare/take` | on the spare only, at `control-spare.<domain>`: `{password, anyway}` as `application/json`, the control page's password. 202 and it takes over; `GET /api/spare` there says `taking`, `step` and `error`. 403 wrong password, 429 too many tries, 409 it cannot now. `anyway`: without the newest changes |
-| `GET /api/charge` | no login: `{role, number, name, acts, unsent}`: `acting` or `spare`, and whether automatic jobs run there |
+| `GET /api/spare` | on the control node: `{spare: false, machine, url, sent, words, level, why, choices}`, `sent` being when the spare last had the newest data and `choices` the machines that can be the spare. On the spare, without a login: `{spare: true, name, copy_at}` and no more: its machine, and when its copy of the network data is from (seconds since 1970; `null`: it has none that it could take over with) |
+| `POST /api/spare/take` | on the spare only, at `control-spare.<domain>`: `{password, anyway}` as `application/json`, the control page's password. 202 `{taking: true, url, ticket}` and it takes over: `url` is where to go on, and `GET /api/spare` there with the ticket (`Authorization: Bearer …`) also says `taking`, `step`, `error` and `busy`. 403 wrong password, 429 too many tries, 409 it cannot now. `anyway`: without the newest changes |
+| `GET /api/charge` | no login: `{role, number, name, acts, unsent, url}`: `acting` or `spare`, and whether automatic jobs run there. `url`: where the control node's page answers now. After a takeover that is the spare's address first, then `https://control.<domain>`, once every master that answers leads that name to the new control node. A control node that was replaced and whose last jobs still end answers as the spare already, with the new control node's `number` and `name`; `ending` `{role, number, name}` is what it still is, for the machine that took over: its automatic jobs wait until this one stopped |
 | `POST /api/charge/again` | the other control node is off: automatic jobs start on this one. `{again: true}`, or `false` when they run already |
 | `POST /api/spare` | `{machine}`: the spare control node from now on, `""` for none. Gives the state and `job`, the apply it takes |
 | `GET /api/hosts/{name}/logins` | a machine's logins with their passwords (`label`, `module`, `address`, `user`, `password`, `note`), never cached; the audit log says which controller was shown them |
 | `GET /api/hosts/{name}/snapshots` | a machine's backups, as *Restore* shows them: `{host, parts, missed}`, with `parts` as `{part: [[time, [backup machines]]]}`, newest first, and `missed` the backup servers that did not answer. It asks the backup servers, so it takes a moment. An app is restored to one of these times by `POST /api/jobs` `{action: restore, hosts: [name], module, at}` |
 | `GET /api/hosts/{name}/move` | *Warm standby* on a machine's Services tab: `{parts, targets, standby}`. `parts`: the machine's apps; `targets`: the machines an app can move to (set up, of its kind; none while the machine itself is not set up); `standby`: its apps that have a warm standby on another machine, each with `part`, `ready_on` and `age` (the age of its replica in seconds, `null` while there is none). Only these rows are in the answer: `/api/machines` stays small |
 | `GET /api/hosts/{name}/move?part=P&to=M` | the preview of a move, as the Move page shows it, with nothing done: `{part, name, steps, notes, stops, targets, standby}`; `name` is the name the app keeps. `stops` not empty: it cannot be done as things are, and says why. `&gone=1`: the machine is lost, the app comes from its newest backup. The move itself: `POST /api/jobs` `{action: move or move-gone, hosts: [name, to], module: part}`; the switchover to its warm standby: `{action: switch, hosts: [name], module: part}` |
-| `GET` any place of the page, with `Accept: application/json` (or `?format=json`) | the place the page draws there, as data (`kiwiserver.ui`'s schema): `{place, said, here}`, with what is Kiwi Server's alone left out. Every area: `/`, `/machines`, `/services`, `/devices`, `/accounts`, `/access`, `/federation`, `/backups`, `/recovery`, `/unlock`, `/controllers`, `/controllers/lost`, `/activity`, `/settings`, `/hosts/{name}` (`?tab=`), `/hosts/{name}/settings`, `/modules`, `/help`, with their queries. A `slot` part names in `data` the API with what the page fills it from. 406 for a page that is no place |
+| `GET` any place of the page, with `Accept: application/json` (or `?format=json`) | the place the page draws there, as data (`kiwiserver.ui`'s schema): `{place, said, here}`, with what is Kiwi Server's alone left out. Every area: `/`, `/machines`, `/services`, `/devices`, `/accounts`, `/access`, `/federation`, `/backups`, `/recovery`, `/unlock`, `/controllers`, `/controllers/lost`, `/activity`, `/settings`, `/hosts/{name}` (`?tab=`), `/hosts/{name}/settings`, `/modules`, `/help`, with their queries. A `slot` part names in `data` the API with what the page fills it from. 406 for a page that is no place, 401 without a login |
 | `POST /api/act` | `{do, here}`: what a button's `do` does, as the page does it: `{href}` (a place to get), `{post, fields, confirm}` (a form to post there with the token: its 303 `Location` is a job or the place to show next), `{copy}` or `{get}`; 404 when the page has no way for it. The page's forms take a controller's token instead of a session |
 | `GET /api/unlock` | each machine's unlock path after a restart (`machines`, as the Disk unlock area), and for a controller `kit`: `{sum, key, ready, waits}`, how its unlock kit stands ([design](design/unlock-kit.md)) |
 | `GET /api/unlock/kit` | the unlock kit for the controller that asks: `{kit, sum}`, `kit` an age file for its key (base64); inside, per machine that takes its LUKS password over SSH: `name`, `addresses`, `port`, `host_key`, `password`, `ready`. Each fetch is in the audit log |
@@ -742,6 +742,13 @@ they do not keep a login alive. Kiwi reads its Overview, Machines and Services f
 them.
 `/api/v1/status`, `/api/v1/machines` and `/api/v1/activity` are the same answers
 under the API's first version number; the routes without it stay.
+
+**A machine that is not in charge,** the spare or a control node that was replaced, answers every route that reads or changes the network
+with 409 and `{error: "not-in-charge", charge, url}`: the control node's machine, and where its page answers (no `url` where the machine
+does not know it). So does each page when JSON is asked for or a token is shown. Not `GET /api/charge`,
+the spare's own `/api/spare`, and `POST /api/charge/again` with the `POST /api/controller/hello` for it, which then takes
+`{name, again: true}`. The machine agents get 421 and ask at their next address. A control node with a spare first asks after its start whether it was
+replaced: until it knows, 503 `{error: "starting"}`. While it runs it asks again every ten seconds.
 
 The page's own Overview, Machines, Services, Activity, Backups and a machine's page
 follow `/api/v1/events`: when something changes they take the new state without
@@ -989,6 +996,9 @@ Then the app *Spare control node* (`control-spare`) runs there. A network has on
 - **It waits:** it has no key and reads none of the data, starts no job, checks no machine and sends no notification.
 - **Its page,** `control-spare.<domain>`, shows whose spare it is, when it last heard from the control node, and whether its data
   is damaged. *Controllers* shows the same, and why when it does not get the data.
+- **The control node's release:** *Update network* brings a new kiwi-server release to the control node first, then to the spare. In
+  between, a spare that cannot read what the newer release wrote (`control/data-shape`) does not take over: it names the release,
+  and the control node goes on. An apply of the spare brings the release to it.
 
 ### Take over
 
@@ -1004,9 +1014,12 @@ It takes the control page's password also where that is set to emergencies only,
 
 1. If the control node still answers, it hands over its newest data and becomes the spare. This is also the way to change the
    control node on purpose. While a job runs there it does not hand over: wait, or go on without its newest changes.
-2. The spare becomes the control node. Its page answers at the same address a minute later.
-3. **Apply** what the page then shows as changed: both machines and the masters. The name `control.<domain>` leads to the new
-   control node only after that; until then use `control-spare.<domain>`. Machines and Kiwi Server find it without the name.
+2. The spare becomes the control node. Its page answers at the same address, `control-spare.<domain>`, a minute later.
+3. The two names change places: `control.<domain>` leads to the new control node, `control-spare.<domain>` to the machine before. The
+   masters take that over with their agents' next report once automatic jobs start on the new control node, within about two minutes.
+   Machines and Kiwi Server find it without the name.
+4. **Apply** what the page then still shows as changed. A master whose DNS server does not get its names from the control node
+   yet leads there only after that.
 
 If the old control node did not answer, automatic jobs (certificates, backups, repairs, updates) start six minutes later, when every master
 answers: it may still run somewhere. *Other is off…* under *Controllers* skips the wait, or `kiwi-server control spare NETWORK --gone`. Only say so

@@ -1322,7 +1322,7 @@ class Renderer:
                 # encrypted as every machine is: no ring yet, so the TPM until the first apply leaves the
                 # key for its screen instead (docs/design/encryption.md)
                 host.unlock_standin = True
-            # coreos-ram: the live system's Ignition, without the role (apply puts it on the state partition)
+            # coreos-ram: the live system's Ignition, without the role (watch or apply sends it after every boot)
             util.write_text(o.bu, ram_t.render(host) if host.target == "coreos-ram" else coreos_t.render(host, script), 0o600)
             produced.append(o.bu)
             how, why = self.tc.how("butane")
@@ -7253,11 +7253,11 @@ def cmd_status(args):
         if o["ok"]:
             for p in o["problems"]:
                 print("   ! %s" % p["text"])
+            for n in o["notes"]:
+                print("   - %s" % n)
         elif o.get("story"):
             print("   ! %s" % o["story"])
             print("     %s" % facts.HINTS["rebuilt"])
-            for n in o["notes"]:
-                print("   - %s" % n)
 
 
 def mesh_settings(fleet, host):

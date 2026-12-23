@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+{% raw %}# What this network tells a linked network over the link, and what that one tells this network (kiwi-server's
+# docs/design/federation.md, "What the masters tell each other"): its CA, the certificates it signed for the other one,
+# which CA of the other one it knows. Nothing secret. Each linked network gets its own part and no other: who asks is
+# told by the address, which WireGuard ties to that network's key. Python's standard library only.
+#
+#   fed-link.py serve [FILE]    answers on port 51824; start.sh lets only the link in there
+#   fed-link.py ask [FILE]      asks each linked network: a line "NAME BASE64" for each that answers
+#
+# FILE: [{"name": "kiwi2", "at": "10.10.0.1", "mesh": "10.10.0.0/16", "tell": {...}}, ...], read anew when it changes.
+import base64
+import http.client
+import http.server
+import ipaddress
+import json
+import os
+import queue
+import socket
+import sys
+import threading
+
+PORT = 51824
+MOST = 512 * 1024           # what another network says is read up to here
+WAIT = 4                    # seconds for a connection, and for each piece of what comes over it
+ANSWER = 8                  # seconds for a question or an answer as a whole, however it trickles in
+WORKERS = 8
+EACH = 2                    # of them for one linked network at a time, so the others are answered whatever it does
+
+
+def until(sock, seconds):
+    """Ends the connection after so many seconds: a timer (cancel it when all is said)."""
+    def end():
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+    t = threading.Timer(seconds, end)
+    t.daemon = True
+    t.start()
+    return t
+
+
+class Links:
+    def __init__(self, path):
+        self.path, self.seen, self.rows, self.lock = path, None, [], threading.Lock()
+        self.meshes, self.asking = [], {}
+
+    def now(self):
+        with self.lock:
+            s = os.stat(self.path)
+            if (s.st_mtime_ns, s.st_ino) != self.seen:
+                with open(self.path) as fh:
+                    self.rows = json.load(fh)
+                self.seen, meshes = (s.st_mtime_ns, s.st_ino), []
+                for r in self.rows:
+                    try:
+                        meshes.append((ipaddress.ip_network(r["mesh"], strict=False), r))
+                    except (KeyError, TypeError, ValueError) as e:
+                        print("fed-link: a linked network is left out: %s" % e, file=sys.stderr, flush=True)
+                self.meshes = meshes
+            return self.rows
+
+    def of(self, address):
+        """The linked network whose key WireGuard ties this address to: the narrowest mesh it is in, and the last of two
+        that are the same."""
+        ip, found = ipaddress.ip_address(address), None
+        self.now()
+        for net, r in self.meshes:
+            if ip in net and (found is None or net.prefixlen >= found[0].prefixlen):
+                found = net, r
+        return found and found[1]
+
+    def begins(self, address):
+        """Another question from this address is taken: not more than EACH at a time from one linked network."""
+        try:
+            who = (self.of(address) or {}).get("name", "")
+        except (OSError, ValueError):
+            who = ""
+        with self.lock:
+            if self.asking.get(who, 0) >= EACH:
+                return None
+            self.asking[who] = self.asking.get(who, 0) + 1
+        return who
+
+    def ends(self, who):
+        with self.lock:
+            self.asking[who] -= 1
+
+
+def handler(links):
+    class Answer(http.server.BaseHTTPRequestHandler):
+        timeout = WAIT
+        server_version, sys_version = "kiwi", ""
+
+        def handle(self):
+            who, t = links.begins(self.client_address[0]), until(self.connection, ANSWER)
+            try:
+                if who is not None:
+                    super().handle()
+            finally:
+                t.cancel()
+                if who is not None:
+                    links.ends(who)
+
+        def do_GET(self):
+            try:
+                row = links.of(self.client_address[0])
+            except (OSError, ValueError):
+                row = None
+            if row is None or self.path != "/link":
+                self.send_error(404 if row else 403)
+                return
+            body = json.dumps(row.get("tell") or {}, sort_keys=True).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_a):
+            pass
+    return Answer
+
+
+def serve(path, address=("0.0.0.0", PORT)):
+    class Server(http.server.HTTPServer):
+        request_queue_size = 16
+
+        def handle_error(self, request, client_address):        # (one that hangs up halfway is no news)
+            pass
+    server = Server(address, handler(Links(path)))
+
+    def work():
+        while True:
+            server.handle_request()
+    for _ in range(WORKERS - 1):
+        threading.Thread(target=work, daemon=True).start()
+    work()
+
+
+def ask(path, port=PORT):
+    """(name, what it said as base64) of each linked network that answers with JSON, as it answers. Asked at once: what one of
+    them does, or does not, costs no other its answer."""
+    said = queue.Queue()
+
+    def one(r):
+        c, t, out = http.client.HTTPConnection(str(r["at"]), port, timeout=WAIT), None, None
+        try:
+            c.connect()
+            t = until(c.sock, ANSWER)
+            c.request("GET", "/link")
+            got = c.getresponse()
+            body = got.read(MOST + 1)
+            if got.status == 200 and len(body) <= MOST and isinstance(json.loads(body), dict):
+                out = r["name"], base64.b64encode(body).decode()
+        except (OSError, ValueError, http.client.HTTPException):
+            pass
+        finally:
+            if t:
+                t.cancel()
+            c.close()
+            said.put(out)
+    rows = [r for r in Links(path).now() if r.get("at")]
+    for r in rows:
+        threading.Thread(target=one, args=(r,), daemon=True).start()
+    for _ in rows:
+        got = said.get()
+        if got:
+            yield got
+
+
+if __name__ == "__main__":
+    here = sys.argv[2] if len(sys.argv) > 2 else "/app/fed-link.json"
+    if sys.argv[1:2] == ["serve"]:
+        serve(here)
+    elif sys.argv[1:2] == ["ask"]:
+        for name, said in ask(here):
+            print(name, said, flush=True)
+    else:
+        sys.exit("fed-link.py serve|ask [FILE]")
+{% endraw %}

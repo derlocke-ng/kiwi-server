@@ -512,7 +512,8 @@ unreachable for everybody who goes through the other one, and a device whose tun
 serves itself (its Pi-hole). So the two masters have a WireGuard interface to each other, `wg-masters`, in the
 VPN server's container beside `wg0` and `wg-fed` (kiwi-modules' `masters.sh`, vpn-server 1.15.0).
 
-- **The interface.** One peer, the other master; AllowedIPs is the VPN subnet. It is no peer on `wg0`: there an
+- **The interface.** One peer, the other master; AllowedIPs is its own address and the address of each peer of this
+  master's own `wg0`: a device that is cut off here does not come in through the other master, which may not know it yet. It is no peer on `wg0`: there an
   address belongs to one peer, and a packet that comes through the other master keeps its real source. UDP 51823
   (`masters_port`), open in the master's own firewall; where a provider's firewall keeps it closed, one of the two
   masters reachable there is enough, because both dial and keep the session up. The Internet is not in AllowedIPs,
@@ -551,7 +552,10 @@ VPN server's container beside `wg0` and `wg-fed` (kiwi-modules' `masters.sh`, vp
 - **New trust.** A master that somebody has taken over can reach the other master's own ports with any address of
   the VPN as its source, an admin group's included. To the machines it could before. A source that this master hears
   itself is not refused there: a phone that both masters hear asks B's own address through A.
-- **Nothing waits for it.** `start.sh` starts it last and in the background; every look has a time limit. Without the
+  It can also say that it hears somebody: then it gets what the other master sends to a machine that one does not hear, and
+  to a phone that has been quiet for some seconds, and can answer in their place. TLS and SSH host keys still show it.
+- **Nothing waits for it.** `start.sh` starts it last and in the background, and again when it was killed (its routes go first);
+  every look has a time limit. Without the
   link (the port is closed at both, the other master is away or restarts) the masters are as they were before it.
   Without its firewall chain the link does not start. A master whose link is down for five minutes while the other master
   answers says so in its row, with the port. With one master there is no interface, no rule and no open port of it.

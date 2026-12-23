@@ -33,6 +33,11 @@ list of keys included. With a control node nothing changes: it knows each contro
 - **The recovery key.** The manifest has a second signature, with the key that signs network backups. The recovery key gives
   that key, so a new computer with nothing but the recovery key checks the folder as it checks a network backup. A computer
   that has neither asked to join nor the recovery key needs `--force`.
+- **A lost key.** A controller whose `folder-keys.json` is gone or damaged makes a new one with its next save. The signature
+  with the network-backup key still fits, so the other controller is asked once which side counts, and both have one key again.
+- **A folder that was never signed** is taken up by the controller that saved it last. Any other one refuses it, and `control push
+  --force` (in Kiwi Server: **This controller's**) puts its own data there. What only another controller has stays on that one
+  and comes with its next sync.
 - **A removed controller** is out once the removal is saved. Take away its access to the folder too: with it, it can still
   delete files there.
 

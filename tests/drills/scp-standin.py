@@ -13,6 +13,7 @@ FOLDER/hold        holds the name of a call: it is done, FOLDER/held appears, an
                    drill ends the process that asked meanwhile)
 FOLDER/spoil       the next image uploaded does not start: its first 64 KiB, where the boot loader is, are erased"""
 import argparse
+import contextlib
 import http.server
 import json
 import os
@@ -108,8 +109,9 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
+        with contextlib.suppress(ConnectionError):      # (who asked was killed meanwhile: the drill does that)
+            self.end_headers()
+            self.wfile.write(payload)
 
     def body(self):
         raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))

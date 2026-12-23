@@ -6538,7 +6538,9 @@ ACCOUNT_PAGE_OPS = ("invite", "invites", "revoke", "requests", "accept", "deny")
 ACCOUNT_OPS = ("create", "link", "list", "delete", "jabber", "desktop", "member", "members",
                # (the SCIM API's, scim.py: accounts module 1.4.1)
                "update", "disable", "enable", "groups", "group")
-ACCOUNT_KNOWN = ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "import", "connect")
+ACCOUNT_KNOWN = ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "import", "connect", "access")
+# what changes who may use the apps: they are told right after it (people.py)
+ACCOUNT_ACCESS = ("disable", "enable", "delete", "member", "group", "update")
 # the ones that only read: with --dry-run they run as they are (erase: its own look), every other one only says what
 # it would do; a word that is none of them is refused as without --dry-run
 ACCOUNT_READS = ("list", "invites", "requests", "groups", "members", "where")
@@ -6597,6 +6599,9 @@ def cmd_accounts(args):
         return
     if what in ("where", "erase") and not args.jabber:
         return accounts_erase(args, fleet, roles, h, what, rest)
+    if what == "access" and not args.jabber:
+        print(json.dumps(accounts_access(args, fleet, roles, h, every=not args.later)))
+        return
     if what == "export" and not args.jabber:
         return accounts_export(args, fleet, roles, h, rest)
     if what == "import" and not args.jabber:
@@ -6678,8 +6683,22 @@ def cmd_accounts(args):
         cmd = ("S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1); "
                "sudo sh \"$S\" %s" % " ".join(shlex.quote(x) for x in [name] + rest[:most]))
     else:
-        raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export")))
+        raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "access")))
     out = remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip()
+    if what in ACCOUNT_ACCESS:
+        off = rest[1:2] if what == "member" and rest[:1] == ["admins"] and rest[2:3] == ["off"] else \
+            rest[2:] if what == "group" and rest[:2] == ["admins", "remove"] else []
+        if off or what == "enable":
+            from . import people as peoplemod
+            change_state(fleet, lambda s: peoplemod.ask(s.setdefault("people", {}), on=rest[:1] if what == "enable" else (), noadmin=off))
+        if off or what in ("disable", "delete"):    # (their logins at the control page end with this, whatever the apps do)
+            change_state(fleet, lambda s: peoplemod.over(s.setdefault("people", {}), off or rest[:1], time.time()))
+            state_told(fleet)
+        if not args.later:
+            try:                    # (done already: what an app did not take is said, and is no failure of this)
+                accounts_access(args, fleet, roles, h)
+            except KiwiError as e:
+                util.warn("the apps do not have it yet: %s. Again: kiwi-server accounts %s access" % (e, args.fleet))
     if what == "create":
         from . import ui
         made = json.loads(out.splitlines()[-1])
@@ -6784,6 +6803,35 @@ def import_answer(people, out):
     return list(got.values())
 
 
+def state_told(fleet):
+    """What was just noted, told to the control node at once: its next sync may be a while away. Without an answer it goes
+    then."""
+    if not statemod.kept_elsewhere(_state_dir(fleet)):
+        return
+    from . import controlsync
+    try:
+        with controlsync.one_sync(_state_dir(fleet)):
+            told = controlsync.trade_state(_state_dir(fleet), controlsync.api_for(_state_dir(fleet), timeout=15))
+    except KiwiError:
+        told = False
+    if not told:
+        util.warn("the control node does not answer: a login at its page ends when it does, within ten minutes")
+
+
+def accounts_access(args, fleet, roles, acc, every=False, erased=None):
+    """What disabled and deleted accounts, and who left `admins`, may still do in the apps ends (people.py): said on
+    stderr, returned as people.status gives it. `every`: every app is asked, not only the ones that have to be."""
+    from . import people as peoplemod
+    hosts = [x for x in fleet.hosts.values() if x.role in roles and not x.validate(roles)]
+    if getattr(args, "dry_run", False):
+        return peoplemod.status(load_state(fleet).get("people") or {}, peoplemod.apps(hosts))
+    got = peoplemod.settle(lambda f: change_state(fleet, f), lambda: load_state(fleet), hosts, acc, ssh=args.ssh, every=every,
+                           erased=erased)
+    for line in peoplemod.words(got):
+        util.warn(line)
+    return got
+
+
 def accounts_erase(args, fleet, roles, acc, what, rest):
     """accounts where NAME: where the person has data, each part asked (JSON). accounts erase NAME
     --yes: erased there and their account deleted (erase.py); --only PART@MACHINE,…: these parts,
@@ -6807,6 +6855,10 @@ def accounts_erase(args, fleet, roles, acc, what, rest):
         print(json.dumps(erasemod.where(machines, accounts, name, ssh=args.ssh)))
         raise KiwiError("nothing was erased: that cannot be undone, so it needs --yes")
     done = erasemod.erase(machines, accounts, name, only=only, ssh=args.ssh)
+    try:
+        accounts_access(args, fleet, roles, acc, erased=name if not done["failed"] else None)
+    except KiwiError as e:
+        util.warn("the apps do not have it yet: %s" % e)
     print(json.dumps(done))
     if done["failed"]:
         raise KiwiError("not erased everywhere: %s" % ", ".join(done["failed"]))
@@ -12240,6 +12292,7 @@ def build_parser():
     s.add_argument("--only", metavar="APP@MACHINE,…",
                    help="erase: only these apps (as where lists them), else the ticked ones; the account always. export: only these, else all")
     s.add_argument("--yes", action="store_true", help="erase: it cannot be undone, so it asks for this")
+    s.add_argument("--later", action="store_true", help=argparse.SUPPRESS)      # the control node tells the apps itself, after its answer
     s.add_argument("--dry-run", action="store_true", help=DRY_RUN)
     s.add_argument("--out", metavar="FILE", help="export: the AES-256 zip to write (on the control node: into control/exports/)")
     s.add_argument("--password-stdin", action="store_true",

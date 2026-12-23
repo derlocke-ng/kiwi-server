@@ -50,7 +50,7 @@ import re
 import time
 import urllib.parse
 
-from . import areas, facts, health, machtable, timeline, util
+from . import areas, facts, health, machtable, scim, timeline, util
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
@@ -2867,7 +2867,7 @@ def account_people(raw, play_group=""):
         out.append({"name": name, "display": (p.get("displayname") or [name])[0], "jabber": any(g.startswith("jabber@") for g in groups),
                     "games": bool(play_group) and any(g.startswith(play_group + "@") for g in groups),
                     "admin": any(g.startswith("admins@") for g in groups), "computers": any(g.startswith("computers@") for g in groups),
-                    "tech": any(g.startswith("tech@") for g in groups)})
+                    "tech": any(g.startswith("tech@") for g in groups), "off": not scim.active(p, time.time())})
     return sorted(out, key=lambda p: p["name"])
 
 
@@ -3011,6 +3011,7 @@ def offboard_place(v):
     access = [row("Account", "Disabled, no admin any more" if v.get("admin") else "Disabled: no login anywhere")]
     if v.get("last_admin"):
         access.insert(0, row("Last admin", OFFBOARD_LAST, lines=0, dot="bad", go="/controllers"))
+    access.append(row("Apps", "Sessions, tokens and SSH keys end. Files stay", info=LOSES + " Public links of Immich and Paperless stay open."))
     access += [row(c["name"], "Controller: removed") for c in v["controllers"]]
     access += [row(d, "VPN device: removed") for d in v["devices"]]
     if not v["controllers"]:
@@ -3019,7 +3020,7 @@ def offboard_place(v):
     access += [row(c, "Controller without a person: it stays", lines=0, go="/controllers") for c in v.get("unset") or []]
     access += [row(c["name"], offboard_named(c), lines=0, go="/controllers") for c in v.get("named") or []]
     go = button("Offboard…", "account-offboard-go:" + name, "destructive", [
-        "Offboard %s?" % name, "Their access ends now. Then the control node rotates what is switched on.", "Offboard"])
+        "Offboard %s?" % name, "Their access ends now, in the apps too. " + LOSES + " Then the control node rotates what is switched on.", "Offboard"])
     parts = [group("Access", access, info=OFFBOARD_ACCESS_INFO)]
     if v["hand"]:
         parts.append(group("By hand", [row(h["title"], h["why"], lines=0, info=info_of(h.get("info"))) for h in v["hand"]],
@@ -3158,6 +3159,26 @@ def once_of(place, shown):
     return place
 
 
+LOSES = "What they shared in Nextcloud stops for colleagues too."
+OPEN_INFO = ("The account is off. What an app keeps apart from it stays until you end it there. Looked at once a day.")
+
+
+def access_rows(a):
+    """Accounts' group App access (people.status): the apps that were not told yet, what of a former account is still
+    open there, and an account that is active again although it was ended."""
+    rows = [row("%s: %s" % (w["title"], w["machine"]), beside(w["why"] or "No answer")[0], pills=[("waiting", "warn")], lines=0,
+                info=beside(w["why"])[1] if w["why"] else "") for w in (a or {}).get("waiting") or []]
+    for x in (a or {}).get("open") or []:
+        said = {"links": "%d public link%s: end %s there" % (x["n"], "" if x["n"] == 1 else "s", "it" if x["n"] == 1 else "them")}.get(
+            x["what"], "Master password still works: disable the user there" if x["app"] == "vault" else "Not ended: remove the user there")
+        rows.append(row(x["name"], "%s: %s" % (x["title"], said), pills=[("still open", "bad")], lines=0))
+    rows += [row(x["name"], "Active in the accounts, ended in the apps on %s" % x["day"], pills=[("check", "warn")], lines=0,
+                 buttons=[button("Enable", "account-enable:" + x["name"])],
+                 info="A restored older copy of the accounts app can say so. Enable opens the apps again; Disable… ends the login too.")
+             for x in (a or {}).get("again") or []]
+    return rows
+
+
 def accounts(v, now=None):
     """Accounts as both sides show them (docs/design/look.md; the owner, 12 Dec 2026: "the webui is dogshit … like
     accounts"): who waits for an answer (sign-up requests, XMPP's among them) when someone does, the accounts with New
@@ -3199,11 +3220,14 @@ def accounts(v, now=None):
     leaving = {r["name"] for r in v.get("offboarding") or []}
     if leaving:
         parts.append(group("Offboarding", offboard_rows(v["offboarding"])))
+    left = access_rows(v.get("access"))
+    if left:
+        parts.append(group("App access", left, info=OPEN_INFO))
     rows = []
     for p in people:
         rights = [x for x, on in (("admin", p["admin"]), ("tech", p.get("tech")), ("desktop login", p["computers"]), ("game page", p.get("games"))) if on]
         inside = [row("Admin", "Forgejo, Nextcloud, Immich, desktops",
-                      info="An admin of Forgejo, Nextcloud and Immich from the next login there; sudo on the managed desktops.",
+                      info="An admin of Forgejo, Nextcloud and Immich from the next login there; sudo on the managed desktops. Off: at once.",
                       switch={"on": p["admin"], "do": "account-group:admins:%s:%s" % ("off" if p["admin"] else "on", p["name"])}),
                   row("Desktop login", "Logs in to the managed desktops with this account",
                       switch={"on": p["computers"], "do": "account-group:computers:%s:%s" % ("off" if p["computers"] else "on", p["name"])}),
@@ -3214,15 +3238,19 @@ def accounts(v, now=None):
             inside.append(row("Game page", "Starts and stops the game servers at the game page",
                               switch={"on": bool(p.get("games")), "do": "account-group:games:%s:%s" % ("off" if p.get("games") else "on", p["name"])}))
         rows.append(row(p["name"], " · ".join(x for x in (p["display"] if p["display"] != p["name"] else "", "XMPP" if p["jabber"] else "") if x),
-                        pills=[(x, "dim") for x in rights], expand=inside, mark=("account", p["name"]),
-                        buttons=[button("Reset link", "account-link:" + p["name"])],
-                        menu=([] if p["name"] in leaving or not v.get("offboards", True) else [
+                        pills=([("disabled", "warn")] if p.get("off") else []) + [(x, "dim") for x in rights], expand=inside, mark=("account", p["name"]),
+                        buttons=[button("Enable", "account-enable:" + p["name"]) if p.get("off") else
+                                 button("Reset link", "account-link:" + p["name"])],
+                        menu=([] if p.get("off") else [
+                              {"label": "Disable…", "line": "No login, in the apps too. Enable undoes it", "do": "account-disable:" + p["name"],
+                               "ask": ["Disable the account %s?" % p["name"], "Its person is logged out everywhere. Their files stay. " + LOSES,
+                                       "Disable"]}]) + ([] if p["name"] in leaving or not v.get("offboards", True) else [
                               {"label": "Offboard…", "line": "Ends access, rotates what they knew", "do": "account-offboard:" + p["name"]}]) + [
                               {"label": "Erase everywhere…", "line": "All app data, then the account",
                                "do": "account-erase:" + p["name"], "apart": True},
                               {"label": "Delete…", "line": "The account only: their files stay in the apps", "do": "account-delete:" + p["name"], "apart": True,
                                "ask": ["Delete the account %s?" % p["name"], "Its person can no longer log in anywhere. Their files in "
-                                       "Nextcloud or Forgejo stay.", "Delete"]}]))
+                                       "Nextcloud or Forgejo stay. " + LOSES, "Delete"]}]))
     parts.append(group("Accounts", rows or [row("No accounts yet", "New account…, or an invite code for a person to sign up",
                                                 lines=0)],
                        # (one blue button: Accept where someone waits, else New account)

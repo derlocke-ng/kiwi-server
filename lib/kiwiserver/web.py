@@ -2055,7 +2055,7 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 <input type="hidden" name="name" value="{{ p.name }}"><input type="hidden" name="note" value="{{ 'off' if p.admin else 'on' }}">
 <button title="An admin of Forgejo, Nextcloud and Immich, from the next login there">{{ "Admin · Revoke" if p.admin else "Make admin" }}</button></form></td>
 <td style="white-space:nowrap"><form class="inline" method="post" action="/accounts/link">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Reset link</button></form>
-<form class="inline" method="post" action="/accounts/delete" onsubmit="return confirm('Delete the account {{ p.name }}? Its person can no longer log in anywhere.')">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Delete</button></form>
+<form class="inline" method="post" action="/accounts/delete" onsubmit="return confirm('Delete the account {{ p.name }}? Its person can no longer log in anywhere. What they shared in Nextcloud stops for colleagues too.')">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Delete</button></form>
 <form class="inline" method="post" action="/accounts/erase/list">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Erase everywhere…</button></form></td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p class="muted">No accounts yet.</p>{% endif %}
 <form class="row" method="post" action="/accounts/erase/list" style="justify-content:flex-start;align-items:flex-end">{{ tok }}
@@ -3634,7 +3634,7 @@ def make_app(control: Control):
         return await call_next(request)
 
     def play_person(request):
-        return playmod.who(control._session_key, request.cookies.get(playmod.COOKIE))
+        return playmod.who(control._session_key, request.cookies.get(playmod.COOKIE), ended=control.ended_since)
 
     def play_page(request, **kw):
         tok = request.cookies.get(playmod.COOKIE) or ""
@@ -7155,7 +7155,7 @@ def make_app(control: Control):
                 error = error or str(e)
         return {"available": available, "people": sorted(people, key=lambda p: p["name"]), "invites": invites,
                 "waiting": [r for r in requests if r.get("state") == "waiting"], "jabber": jabber, "error": error,
-                "offboarding": control.offboarding().under_way(), "waits": waits}
+                "offboarding": control.offboarding().under_way(), "waits": waits, "access": control.people_access()}
 
     def accounts_page(request, **kw):
         v = accounts_view()
@@ -7438,8 +7438,8 @@ def make_app(control: Control):
                     "value": answer["link"], "text": "Hand this reset link to its person: it sets the password or a passkey.",
                     "note": "It works for a day, once. Nobody else should see it.%s" % (
                         " " + uimod.used_text(answer["used"]) if answer.get("used") else "")}
-        if what == "delete":
-            control.accounts("delete", name.strip().lower(), user=u)
+        if what in ("delete", "disable", "enable"):
+            control.accounts(what, name.strip().lower(), user=u)
             return {}
         if what == "admins":                        # the network's admins: Forgejo, Nextcloud, Immich
             control.accounts("member", "admins", name.strip().lower(), "off" if note.strip() == "off" else "on", user=u)
@@ -7473,6 +7473,7 @@ def make_app(control: Control):
                 "revoke": "The invite code is revoked.", "jabber-accept": "The XMPP request is accepted.",
                 "jabber-deny": "The XMPP request is declined.", "jabber-revoke": "The XMPP invite code is revoked.",
                 "delete": "The account %s is deleted." % name,
+                "disable": "The account %s is disabled." % name, "enable": "The account %s is enabled." % name,
                 "admins": "%s is %s now." % (name, "no admin" if off else "an admin"),
                 "computers": "%s %s the managed desktops now." % (name, "is refused on" if off else "logs in on"),
                 "tech": "%s %s the role Tech now." % (name, "is without" if off else "has"),
@@ -8854,6 +8855,8 @@ def make_app(control: Control):
                 "invite-revoke": {"post": "/accounts/%srevoke" % xmpp, "fields": {"hint": host}},
                 "invite-make": {"post": "/accounts/%sinvite" % ("jabber-" if rest == "xmpp" else "")},
                 "account-new": {"post": "/accounts/create"}, "account-import": {"post": "/accounts/import"}, "account-link": {"post": "/accounts/link", "fields": {"name": host}},
+                "account-disable": {"post": "/accounts/disable", "fields": {"name": host}},
+                "account-enable": {"post": "/accounts/enable", "fields": {"name": host}},
                 "scim-make": {"post": "/accounts/scim"}, "scim-drop": {"post": "/accounts/scim/drop"},
                 "account-delete": {"post": "/accounts/delete", "fields": {"name": host}},
                 "account-offboard": {"href": "/accounts/offboard/%s" % host},

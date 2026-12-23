@@ -1602,8 +1602,9 @@ for `after` minutes, at most `tries` times a day (3 if not set); then it leaves 
 A container that a person stopped (`kiwi-server service … stop`, the page's Stop) or that
 stopped cleanly (an idle game server) is not down. What it did is in the machine's journal (`journalctl -t kiwi-runbook`) and,
 for an hour, in its notes on the page and in `status`. `disk-full` with `do: prune-images, at: 90`:
-when the disk of its container images is 90 % full or more, container images that no container
-uses and that are a day old are removed, once an hour at most; still full after that, it is left
+when the disk of its container images is 90 % full or more, the old images of its apps are
+removed, once an hour at most ([which ones](https://github.com/derlocke-ng/kiwi-stack/blob/main/docs/usage.md#old-images));
+an image of anything else on the machine is never touched. Still full after that, it is left
 to a person. Old backups are not: a machine cannot delete its backups
 (`kiwi-server prune` does, from where the secret store is).
 

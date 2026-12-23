@@ -6422,9 +6422,10 @@ class Control:
         if self.locked() or self.restored() is not None:
             return
 
-        def run(block):
+        def run(block, more=True):
             if not self._pieces_making.acquire(blocking=block):
                 return          # a run is under way; the next report asks again
+            noted = False
             try:
                 stamp = (self._gen, self._rev(), tuple(self.kiwi))
                 if self._pieces_stamp == stamp or self.locked():
@@ -6443,9 +6444,16 @@ class Control:
                         return
                 if self._pieces_stamp is making:
                     self._pieces_stamp = stamp
+                    noted = self._rev() != stamp[1]
                 self._know_names()
             finally:
                 self._pieces_making.release()
+            if noted and more:      # it noted what the machines get (rotate.note_given): on the disk, and settled before one comes for it
+                try:
+                    self.store.sync()
+                except (KiwiError, OSError) as e:
+                    util.warn("control: what the machines were given is not on the disk yet: %s" % e)
+                run(block, more=False)
         if wait:
             run(True)
         else:

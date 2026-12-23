@@ -105,7 +105,7 @@ class TestServed(Net):
         names.assign(f, self.ms)
         r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
         rec = {x.split("\t")[1]: x.split("\t")[2:] for x in zone.make(f, self.roles, self.ms, r).splitlines()[1:] if x.startswith("A\t")}
-        self.assertEqual(rec.get(OLD), ["192.168.1.30", "home", "-", "10.8.0.30"])
+        self.assertEqual(rec.get(OLD), ["-", "-", "-", "10.8.0.30"])        # its one address
         self.assertEqual(rec.get(NEW), rec.get(OLD))
         host = f.hosts["papaya"]
         r.prepare(host)

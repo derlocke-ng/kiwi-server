@@ -4,12 +4,14 @@ module:
   name: onion
   title: Onion services (Tor)
   summary: "Opens your apps over Tor, for people without the VPN"
-  version: 1.1.1
+  version: 1.1.2
   description: "Services of this machine as Tor onion services, for people who are not on the VPN. Tor leaves through the VPN client, never through the machine's own connection"
   category: security
   node_types: [master, node]
 
 dependencies:
+  # on a node it runs in the VPN client's network: the machine has that client and not the mesh app
+  in_vpn_client: true
   required: [reverse-proxy]
   optional: [vpn-client, vpn-server]
 

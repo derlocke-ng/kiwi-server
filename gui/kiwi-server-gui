@@ -1405,7 +1405,19 @@ class Form:
             out.append(m)
         for m in wanted:
             visit(m, set())
-        return out
+        return self.on_vpn(role, wanted, v is not None) or out
+
+    def on_vpn(self, role, wanted, listed):
+        """What a node with the list `wanted` runs, the mesh app or the VPN client, as the control page works it out
+        (kiwiserver.form.runs); None for a master."""
+        if role["name"] != "node":
+            return None
+        from kiwiserver import form as formmod
+        schemas = self.win.module_schemas
+        here = None if self.scope == "defaults" else self.scope
+        said = lambda path: (self.doc.get(self.scope, path) if here else None) or self.doc.get("defaults", path)       # noqa: E731
+        client = formmod.client_says(lambda m: said((role["name"], m)), "%s.%s.conf" % (here, said(("domain",)) or "home"), schemas)
+        return formmod.runs(wanted, {m: list(s.get("requires") or []) for m, s in schemas.items()}, client, listed)
 
     def open_group(self, role, name, m, schema):
         """Open to: per web site of the module on a node, Tor (a hidden service of the machine's onion
@@ -1507,11 +1519,17 @@ class Form:
                 visit(m, set())
             return out
 
+        def both(names, listed):
+            return self.on_vpn(role, names, listed) or resolve(names)
+
         def toggled(row, _p, m):
             if self.loading:
                 return
-            new = [x for x in wanted if x != m] + ([m] if row.get_active() and m not in wanted else [])
-            same = set(resolve(new)) == set(resolve(self.preset_modules(role)))
+            new = [x for x in wanted if x != m]
+            if row.get_active():        # (the mesh app and the VPN client: one in the other's place)
+                new = [x for x in wanted if not (m == "mesh" and x == "vpn-client")]
+                new += [] if m in new else [m]
+            same = set(both(new, True)) == set(both(self.preset_modules(role), False))
             self.write({"path": (name, "modules")}, None if same else new)
         find = Gtk.SearchEntry(placeholder_text="Find an app: files, photos, backup, vpn …", hexpand=True, margin_top=6)
         head = Adw.PreferencesGroup(
@@ -3571,12 +3589,19 @@ class AccountsDialog(Area):
                 listed = json.loads(out) if rc == 0 else {}
             except ValueError:
                 listed = {}
-            got["hosts"], got["play"] = listed.get("hosts") or [], listed.get("play")
+            got["hosts"], got["play"], got["listed"] = listed.get("hosts") or [], listed.get("play"), listed
+            if "accounts-public" in (listed.get("accounts_at") or {}):
+                got["public"] = {k: ask(k, "--public") for k in ("list", "requests", "invites")}
             rc, out, _err = run_cli(self.win.cli, ["control", "offboard", path, "--porcelain"], timeout=60)
             try:                            # (the control node's work: without one, or with an older one, not offered)
                 got["offboarding"] = json.loads(out)["open"] if rc == 0 else None
             except (ValueError, KeyError):
                 got["offboarding"] = None
+            rc, out, _err = run_cli(self.win.cli, ["control", "admins", path, "--porcelain"], timeout=60)
+            try:
+                got["emergency_only"] = bool((json.loads(out).get("admins") or {}).get("emergency_only")) if rc == 0 else False
+            except (ValueError, AttributeError):
+                got["emergency_only"] = False
             GLib.idle_add(lambda: self.build(got) and False)
         threading.Thread(target=work, daemon=True).start()
 
@@ -3585,7 +3610,7 @@ class AccountsDialog(Area):
         path = self.win.doc.path
 
         def work():
-            rc, out, err = run_cli(self.win.cli, ["accounts", path] + list(args), timeout=180)
+            rc, out, err = run_cli(self.win.cli, ["accounts", path] + list(args), timeout=600)     # (each app is told too)
             GLib.idle_add(lambda: self.after(rc, out, err, done_text, show) and False)
         threading.Thread(target=work, daemon=True).start()
 
@@ -3599,6 +3624,8 @@ class AccountsDialog(Area):
             except (ValueError, IndexError):
                 answer = {}
             title, key, note = show
+            if answer.get("used"):
+                note += "\n\n" + uimod.used_text(answer["used"])
             TextDialog(title, "%s\n\n%s" % (answer.get(key, ""), note), mono=False).present(self.win)
         self.win.toast(done_text)
         self.load()
@@ -3618,8 +3645,11 @@ class AccountsDialog(Area):
                 "jabber": None if jr is None and ji is None else {"waiting": [r for r in jr or [] if r.get("state") == "waiting"],
                                                                  "invites": ji or []},
                 "error": "The accounts could not be asked: %s" % (perr or "no answer") if people is None and has else "",
-                "id_host": uimod.accounts_host(hosts), "play": bool(self.play_group),
+                "id_host": uimod.accounts_host(got.get("listed")), "play": bool(self.play_group),
+                "public": self.public_view(got, titles, secrets_dir),
                 "offboards": got.get("offboarding") is not None, "offboarding": got.get("offboarding") or [],
+                "access": peoplemod.everybody(fleetstate.read(self.win.doc.dir), has, "public" in got),
+                "emergency_only": got.get("emergency_only"),
                 "connectable": [{"host": h["name"], "module": m, "label": label if m in ("control", "control-page") else titles.get(m) or label,
                                  "connected": os.path.isfile(os.path.join(secrets_dir, "%s-%s.json" % (h["name"], m)))}
                                 for h in hosts for m, label in self.CONNECTABLE
@@ -3629,8 +3659,9 @@ class AccountsDialog(Area):
         self.handlers = {
             "signup-accept": lambda rest: self.answer("accept", rest), "signup-deny": lambda rest: self.answer("deny", rest),
             "invite-revoke": lambda rest: self.answer("revoke", rest), "invite-make": self.make_invite,
-            "account-new": lambda _r, typed: self.create(typed.get("name", "")), "account-link": self.reset_link,
-            "account-delete": lambda name: self.act(["delete", name], "%s deleted" % name),
+            "account-new": lambda kind, typed: self.create(typed.get("name", ""), kind), "account-link": self.reset_link,
+            "account-delete": self.delete, "sso-public": lambda rest: self.single_sign_on(rest, ["--public"]),
+            "account-disable": lambda rest: self.switch("disable", rest), "account-enable": lambda rest: self.switch("enable", rest),
             "account-erase": lambda name, typed=None: self.erase(name or (typed or dict()).get("name", "")),
             "account-group": self.right, "sso": self.single_sign_on, "accounts": self.sub,
             "scim-make": lambda _r, *_t: self.scim("new"), "scim-drop": lambda _r, *_t: self.scim("withdraw"),
@@ -3660,11 +3691,26 @@ class AccountsDialog(Area):
         self.nav.add(Adw.NavigationPage(child=tb, title="Accounts"))
         self.set_child(self.nav)
 
+    def public_view(self, got, titles, secrets_dir):
+        """The accounts for people from outside, for uimod.accounts: None without the app accounts-public."""
+        pub = got.get("public")
+        if not pub:
+            return None
+        people, why = pub["list"]
+        return {"people": uimod.account_people(people or []), "invites": pub["invites"][0] or [],
+                "waiting": [r for r in pub["requests"][0] or [] if r.get("state") == "waiting"],
+                "id_host": uimod.accounts_host(got.get("listed"), "accounts-public"),
+                "error": "The public accounts could not be asked: %s" % (why or "no answer") if people is None else "",
+                "connectable": [{"host": h["name"], "module": m, "label": titles.get(m) or dict(self.CONNECTABLE)[m],
+                                 "connected": os.path.isfile(os.path.join(secrets_dir, "%s-%s-public.json" % (h["name"], m)))}
+                                for h in got.get("hosts") or [] for m in uimod.PUBLIC_SSO if m in (h.get("modules") or [])]}
+
     def sub(self, rest, *_):
         """One of Accounts' pages of its own (uimod.account_new_place, invite_place, account_erase_place), pushed."""
         if rest == "scim":                  # (the control node's: asked first)
             return self.scim()
-        make = {"new": uimod.account_new_place, "invite": uimod.invite_place, "invite-xmpp": lambda: uimod.invite_place(True),
+        make = {"new": uimod.account_new_place, "invite": uimod.invite_place, "invite-xmpp": lambda: uimod.invite_place("xmpp"),
+                "new-public": lambda: uimod.account_new_place("public"), "invite-public": lambda: uimod.invite_place("public"),
                 "erase": uimod.account_erase_place, "import": uimod.account_import_place}.get(rest)
         if make is None:
             return
@@ -3766,8 +3812,13 @@ class AccountsDialog(Area):
 
     # the ways of Accounts' buttons (kiwiserver.ui.accounts), as `kiwi-server accounts` takes them
     def answer(self, op, rest):
-        xmpp, _c, hint = rest.rpartition(":")
-        self.act([op, hint] + (["--jabber"] if xmpp else []), {"accept": "Accepted", "deny": "Denied", "revoke": "Code revoked"}[op])
+        kind, hint = uimod.account_kind(rest)
+        self.act([op, hint] + self.of(kind), {"accept": "Accepted", "deny": "Denied", "revoke": "Code revoked"}[op])
+
+    @staticmethod
+    def of(kind):
+        """The switch `kiwi-server accounts` takes for a kind beside the network's accounts (XMPP's, the public ones)."""
+        return [uimod.ACCOUNT_KINDS[kind]] if kind in uimod.ACCOUNT_KINDS else []
 
     def make_invite(self, rest, typed):
         def number(text, most, usual):
@@ -3775,11 +3826,11 @@ class AccountsDialog(Area):
                 return max(1, min(most, int(str(text).strip())))
             except ValueError:
                 return usual
-        extra = ["--jabber"] if rest == "xmpp" else []
+        extra = self.of(rest)
         uses, days = number(typed.get("uses", ""), 50, 1), number(typed.get("days", ""), 90, 14)
         self.act(["invite"] + extra + ["--uses", str(uses), "--days", str(days), "--note", typed.get("note", "").strip()[:80]],
                  "Invite code made", ("The invite code", "code", "Shown this once. It makes %d %s, for %d days." % (
-                     uses, "XMPP addresses" if extra else "accounts", days)))
+                     uses, {"xmpp": "XMPP addresses", "public": "public accounts"}.get(rest, "accounts"), days)))
 
     def import_csv(self, text):
         """Import CSV: the file as the control node's API takes it (`accounts import`), its reset links on a page of
@@ -3816,14 +3867,23 @@ class AccountsDialog(Area):
         self.push(Adw.NavigationPage(child=tb, title=place["title"]))
         self.load()
 
-    def create(self, name):
+    def create(self, name, kind=""):
         name = name.strip().lower()
         if name:
-            self.act(["create", name], "Account made", ("The account is made", "link", "Hand this reset link to its person: it sets "
+            self.act(["create", name] + self.of(kind), "Account made", ("The account is made", "link", "Hand this reset link to its person: it sets "
                                                         "the password or a passkey. It works for a day, once."))
 
-    def reset_link(self, name):
-        self.act(["link", name], "A reset link for %s" % name,
+    def delete(self, rest):
+        kind, name = uimod.account_kind(rest)
+        self.act(["delete", name] + self.of(kind), "%s deleted" % name)
+
+    def switch(self, what, rest):
+        kind, name = uimod.account_kind(rest)
+        self.act([what, name] + self.of(kind), "%s %sd" % (name, what))
+
+    def reset_link(self, rest):
+        kind, name = uimod.account_kind(rest)
+        self.act(["link", name] + self.of(kind), "A reset link for %s" % name,
                  ("Reset link for %s" % name, "link", "Hand it to its person. It works for a day, once."))
 
     def erase(self, name):
@@ -3845,9 +3905,9 @@ class AccountsDialog(Area):
             self.act(["member", "admins", name, state], "%s %s" % (name, "is an admin from the next login" if on else
                                                                    "is no admin from the next login (Immich keeps it: revoke it there)"))
 
-    def single_sign_on(self, rest):
+    def single_sign_on(self, rest, extra=()):
         module, _c, host = rest.partition(":")
-        self.act(["connect", host, module], "Single sign-on on %s, not applied yet on %s" % (host, host))
+        self.act(["connect", host, module] + list(extra), "Single sign-on on %s, not applied yet on %s" % (host, host))
 
     def build_classic(self, got):
         page = Adw.PreferencesPage()
@@ -4003,7 +4063,7 @@ class AccountsDialog(Area):
 
     def confirm_delete(self, name):
         d = Adw.AlertDialog(heading="Delete the account %s?" % name,
-                            body="Its person can no longer log in anywhere. Their files in Nextcloud or Forgejo stay.")
+                            body="Its person can no longer log in anywhere. Their files in Nextcloud or Forgejo stay. " + uimod.LOSES)
         d.add_response("cancel", "Cancel")
         d.add_response("delete", "Delete")
         d.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
@@ -4018,8 +4078,13 @@ class EraseDialog(Adw.Dialog):
     keep its documents, and a user of a part's own with the same name, are not ticked by themselves."""
     WHY = {"retention": ("kept: retention duty", "A legal duty to keep these documents comes first (GDPR Art. 17(3)(b)). "
                                                  "Tick it to erase them anyway."),
-           "own": ("kept: its own user", "Not made by the accounts, only the same name: it may be someone else. "
-                                         "Tick it if it is them."),
+           "own": ("kept: its own user", "No id of an account there, so whose it is, is not known: it may be "
+                                         "someone else. Tick it if it is them."),
+           "denied": ("kept: denied", "No account came of this request, so whose it is, is not known. Tick it to delete it."),
+           "earlier": ("kept: earlier account", "A deleted account had this name. Tick only this to erase its files and keep the account of today."),
+           "other": ("kept: another account", "Its sign-in is another account's. Only the name or the address is the "
+                                              "same. Ticked, it is erased and today's account stays."),
+           "shared": ("kept: name used before", "A request says only a name, and several accounts had this one. Tick it if it is theirs."),
            "orgs": ("kept: owns organisations", "Erasing them in Forgejo deletes the organisations they own alone, with all "
                                                 "their repositories. Hand them over to someone else in Forgejo first, or "
                                                 "tick it to delete them too.")}
@@ -4717,7 +4782,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
 # control page's, from kiwiserver's plain modules
 from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, machtable, wgeasy  # noqa: E402
 # each shared place said once (kiwiserver.ui): drawn here with libadwaita's widgets, by the page as HTML in its measures
-from kiwiserver import rotate as rotatemod, ui as uimod  # noqa: E402
+from kiwiserver import fleetstate, people as peoplemod, rotate as rotatemod, ui as uimod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
 from kiwiserver.form import BASE_GROUPS, SECTION_TARGETS  # noqa: E402
 from kiwiserver.util import KiwiError, NAMES_ASKED, NAME_LINES, at as timed, network_zone, said as split_names, told  # noqa: E402
@@ -6734,8 +6799,8 @@ class DeviceDialog(Area):
                         pass
                 # a computer's first connection goes to its group's exit, as the control page says it
                 through = machtable.internet_of(configs, two, self.win.fleet_info.get("groups"), self.win.fleet_info.get("exits"))
-                row.set_subtitle(" · ".join([row.get_subtitle()] + ["%s on %s" % (p["address"] or "none", p["master"])
-                                                                    for p in machtable.device_places(list(configs.values()), two)]
+                row.set_subtitle(" · ".join([row.get_subtitle()] + ["%s on %s" % (a or "none", ", ".join(on))
+                                                                    for a, on in machtable.places_by(machtable.device_places(configs, two))]
                                             + (["Exit through %s" % through] if through else [])))
             # one ⋮ per row, as on the control page (the owner, 8 Dec 2026: popup menus), each entry asking first as before
             more = menu_button(lambda n=name, w=whole: [
@@ -12116,12 +12181,11 @@ class Window(Adw.ApplicationWindow):
             + [tile(store[0], store[1], store[2])], 5 if n["backup"] else 4))
         two, carries = machtable.masters_now(machtable.masters_in_use(self.fleet_info),
                                              [] if self.locked() else self.table_machines())
-        if two:             # two masters in use (docs/design/two-masters.md): each with its range, and whether it answers
+        if two:             # two masters in use (docs/design/two-masters.md): each with its VPN address, and whether it answers
             g = Adw.PreferencesGroup(title="Masters", description=(carries + ".") if carries else None)
-            g.set_header_suffix(info_button("Each master has a VPN subnet of its own. Every machine and device has a VPN address on "
-                                            "both: when one master is unreachable, the other carries the network."))
+            g.set_header_suffix(info_button("Every machine and device has the same VPN address on both masters. When one is unreachable, the other carries the network."))
             for x in two:           # (as the page's Overview card: a master opens its page)
-                row = plain_row(x["name"], x["mesh"], activatable=True)
+                row = plain_row(x["name"], x.get("address") or x["mesh"], activatable=True)
                 row.add_suffix(pill(x["words"], x["level"] if x["level"] in ("ok", "warn", "bad") else "dim"))
                 row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
                 row.connect("activated", lambda _r, h=x["name"]: self.select_scope(h))
@@ -12668,17 +12732,27 @@ class Window(Adw.ApplicationWindow):
         if live:
             g.add(info_row("Reached at", live["target"], copy=True))
         g.add(info_row("Name", st.get("hostname") or name, copy=True))
-        if st.get("places") and machtable.masters_in_use(self.fleet_info):    # two masters in use: its address on each
-            row = info_row("VPN addresses", " · ".join("%s on %s" % (p.get("address") or "none yet", p.get("master"))
-                                                        for p in st["places"]), copy=True)
-            row.add_suffix(info_button("Its VPN address in each master's VPN subnet. When one master is unreachable, the others "
-                                       "reach it through the other one."))
+        note = machtable.vpn_client_note(st.get("vpn_client_for"))      # it stays on the VPN client: what it does not have
+        if st.get("places") and not note and machtable.masters_in_use(self.fleet_info):    # two masters in use: the masters it is on
+            row = info_row("VPN address", " · ".join("%s on %s" % (a or "none yet", ", ".join(on))
+                                                      for a, on in machtable.places_by(st["places"])), copy=True)
+            row.add_suffix(info_button("The same on every master in use. When one master is unreachable, the machine is reached "
+                                       "through the other."))
             g.add(row)
         elif st.get("vpn_ip"):
-            g.add(info_row("VPN address", st["vpn_ip"], copy=True))
+            row = info_row("VPN address", st["vpn_ip"], copy=True)
+            if note:
+                row.add_suffix(info_button(note))
+            g.add(row)
+        if st.get("vpn_open"):
+            row = info_row("Open on the VPN", machtable.vpn_open_line(st["vpn_open"]))
+            row.add_suffix(info_button(machtable.VPN_OPEN_INFO))
+            g.add(row)
         mesh = machtable.mesh_of(machtable.masters_in_use(self.fleet_info)).get(name)
-        if mesh:                    # one of two masters: its range
-            g.add(info_row("VPN subnet", mesh, copy=True))
+        if mesh:                    # a second master in use: its range for phones with the plain WireGuard app
+            row = info_row("Range for phones", mesh, copy=True)
+            row.add_suffix(info_button("For devices with the plain WireGuard app, which tell masters apart by range. This master translates it to the VPN subnet."))
+            g.add(row)
         if st.get("address"):
             g.add(info_row("IP address", "by DHCP" if st["address"] == "dhcp" else st["address"], copy=True))
         t = f.get("tunnel")
@@ -13341,7 +13415,6 @@ class Window(Adw.ApplicationWindow):
                 return
             # docs/design/no-master.md: a network without a master keeps its machines off the VPN
             alone = bool(self.doc.hosts()) and not any(self.doc.get(h, ("role",)) == "master" for h in self.doc.hosts())
-            domain = self.doc.get("defaults", ("domain",)) or "home"
             self.doc.add_host(name)
             kind = roles[role.get_selected()][0]
             self.doc.set(name, ("role",), kind)
@@ -13351,10 +13424,10 @@ class Window(Adw.ApplicationWindow):
                 for h in self.doc.hosts() if alone else []:     # its machines on site go onto its VPN
                     if self.doc.get(h, ("node", "vpn")) is False:
                         self.doc.set(h, ("node", "vpn"), True)
-                        self.doc.set(h, ("node", "vpn-client", "wireguard_config"), "secrets/%s.%s.conf" % (h, domain))
+                        self.doc.set(h, ("node", "vpn-client"), None)       # (a VPN provider's: the master has the exit now)
                         mods = self.doc.get(h, ("node", "modules"))
-                        if isinstance(mods, list) and "vpn-client" not in mods:
-                            self.doc.set(h, ("node", "modules"), ["vpn-client"] + list(mods))
+                        if isinstance(mods, list) and "mesh" not in mods:
+                            self.doc.set(h, ("node", "modules"), ["mesh"] + [x for x in mods if x != "vpn-client"])
                 if alone:
                     self.toast("Your machines on site go onto %s's VPN: set it up first, then each of them" % name)
             elif kind == "node" and alone:
@@ -13364,7 +13437,6 @@ class Window(Adw.ApplicationWindow):
                 self.toast("Without a master it answers at its LAN address: give it a static IP address (LAN)")
             elif kind == "node":
                 self.doc.set(name, ("node", "preset"), "minimal")
-                self.doc.set(name, ("node", "vpn-client", "wireguard_config"), "secrets/%s.%s.conf" % (name, domain))
             self.mark_dirty()
             self.rebuild_sidebar(name)
             self.host_stack.set_visible_child_name("settings")

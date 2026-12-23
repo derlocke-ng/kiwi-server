@@ -1099,10 +1099,12 @@ def _boot_key_of(host):
 
 
 def kit(fleet, controller):
-    """{made, sum, machines: [{name, addresses, port, host_key, password, ready, dropbear, pq, tunnels}]} for one
-    controller: the machines whose boot system takes the LUKS password over SSH. `ready`: that controller's SSH key is in
-    the machine's boot system. `tunnels`: [{master, address, port}], where the same boot system answers through a master
-    on the VPN (bootrelay.tunnels). `sum` changes when anything in it does (not the time)."""
+    """{made, sum, machines: [{name, addresses, port, host_key, password, ready, dropbear, pq, boot}]} for one
+    controller: the machines whose boot system takes the LUKS password over SSH. `addresses`, `port`: its boot system on
+    its own LAN, which needs no master and no VPN. `boot`: {name, address, port}, where the same boot system, with the
+    same host key, answers through a master on the VPN while it waits (bootrelay.boot: its NAME-boot); null for a
+    machine no master carries a tunnel for. `ready`: that controller's SSH key is in the machine's boot system. `sum`
+    changes when anything in it does (not the time)."""
     from . import bootrelay
     mine = controller_keys(fleet).get(controller) or ""
     installed = _json_at(fleet, CONTROLLER_KEYS_IN)
@@ -1120,8 +1122,8 @@ def kit(fleet, controller):
                          # its boot system's dropbear, and whether it offers a hybrid post-quantum key exchange
                          # (CoreOS's is OpenSSH, which prefers one)
                          "dropbear": str(versions.get(h.name) or ""), "pq": pq_kex(versions.get(h.name)) if debian_like(h) else True,
-                         # from outside its LAN: through a master, on the VPN, with the same host key (backlog 209, 18 Dec 2026)
-                         "tunnels": bootrelay.tunnels(h)})
+                         # from outside its LAN: its boot name, through a master, on the VPN, with the same host key
+                         "boot": bootrelay.boot(h)})
     machines.sort(key=lambda m: m["name"])
     total = hashlib.sha256(json.dumps([machines, mine], sort_keys=True).encode()).hexdigest()[:32]
     return {"made": int(time.time()), "sum": total, "machines": machines}
@@ -1178,6 +1180,7 @@ def _initramfs_ssh(host, tgt, servers=None):
     for address in remote.addresses(host):
         name = "[%s]:%d" % (address, ssh_port(host))
         lines = [ln for ln in lines if not ln.startswith(name + " ")] + ["%s %s" % (name, key)]
+    lines = bootrelay.named(host, lines, key)       # and under its boot name (docs/design/one-address.md)
     util.write_bytes(path, ("\n".join(lines) + "\n").encode(), 0o600)
     # which controllers' keys its boot system has now: the kit says `ready` by it
     if takes_password(host):
@@ -1543,8 +1546,8 @@ def forwarded_ring(host, ring=None):
 def _initramfs_ssh_argv(host, address, options=(), command=(), via=None):
     """ssh into the initramfs: its own known_hosts, and the first option given is the one that
     counts. Before the first apply nothing can have vouched for the host key, and what goes
-    over that session is a key that dies at that apply. `via`: through that master's tunnel (backlog 209), where only the
-    key on record counts, under its LAN name."""
+    over that session is a key that dies at that apply. `via`: its boot name, through a master (backlog 209), where only
+    the key on record counts."""
     strict = "accept-new" if luks.at_first_boot(host) and not via else "yes"
     opts = list(options or ["-p", str(ssh_port(host))])
     port = opts[opts.index("-p") + 1] if "-p" in opts[:-1] else str(ssh_port(host))
@@ -1555,12 +1558,15 @@ def _initramfs_ssh_argv(host, address, options=(), command=(), via=None):
 
 
 def _tunnel_alias(host):
-    """Through a tunnel the boot system answers at a master's VPN address: ssh checks its key under the name it is on
-    record with, [LAN address]:boot port, as _initramfs_ssh wrote it."""
+    """Through a master the boot system answers at its boot address: ssh checks its key under its boot name, where it is
+    on record with it (bootrelay.named), else under [LAN address]:boot port, as _initramfs_ssh wrote it."""
+    from . import bootrelay
     try:
         known = {e for line in util.read_text(_known_hosts(host)).splitlines() if line.strip() for e in line.split(" ", 1)[0].split(",")}
     except OSError:
         return []
+    if bootrelay.boot_name(host) in known:
+        return ["-o", "HostKeyAlias=%s" % bootrelay.boot_name(host)]
     for name in remote.addresses(host):
         tag = "[%s]:%d" % (name, ssh_port(host))
         if tag in known:
@@ -1569,15 +1575,18 @@ def _tunnel_alias(host):
 
 
 def ways_in(host, address=None, port=None, tunnels=True):
-    """[(address, port, master)]: where its boot system may answer. Its LAN first, then through each master that carries
-    its tunnel (master: its name; None on the LAN). An address given: that one only. `tunnels` False: never through a
-    master (the watchdog's automatic unlock: a tunnel proves where it comes from, not which disk answers)."""
+    """[(address, port, name)]: where its boot system may answer. Its LAN first (name: None), then its boot name's
+    address, port 22, which every master that carries its tunnel passes on (name: its NAME-boot). An address given: that
+    one only. `tunnels` False: never through a master (the watchdog's automatic unlock: a tunnel proves where it comes
+    from, not which disk answers)."""
     if address:
         return [(address, int(port or ssh_port(host)), None)]
     from . import bootrelay
     out = [(a, int(port or ssh_port(host)), None) for a in remote.addresses(host)]
     try:
-        out += [(t["address"], int(t["port"]), t["master"]) for t in bootrelay.tunnels(host)] if tunnels else []
+        b = bootrelay.boot(host) if tunnels else None
+        if b:
+            out.append((b["address"], int(b["port"]), b["name"]))
     except (KiwiError, OSError, AttributeError, TypeError, ValueError):
         pass
     return out
@@ -1633,9 +1642,9 @@ def waiting_place(host, runner=subprocess.run, tunnels=True):
 
 
 def place_text(place):
-    """Where it waits, in words: its address, or the master whose tunnel it answers through."""
-    a, port, via = place
-    return "%s:%d through %s" % (a, port, via) if via else a
+    """Where it waits, in words: its address on its LAN, or its boot name, which answers through a master."""
+    a, _port, via = place
+    return via or a
 
 
 def waiting_at(host, runner=subprocess.run, tunnels=True):
@@ -1695,6 +1704,8 @@ def accept_boot_key(host, fingerprint, runner=subprocess.run):
     for address in dict.fromkeys(list(remote.addresses(host)) + [seen["address"]]):
         name = "[%s]:%d" % (address, seen["port"])
         lines = [ln for ln in lines if not ln.startswith(name + " ")] + ["%s %s" % (name, seen["key"])]
+    from . import bootrelay
+    lines = bootrelay.named(host, lines, seen["key"])
     util.write_bytes(path, ("\n".join(lines) + "\n").encode(), 0o600)
     return seen
 
@@ -1770,7 +1781,7 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
             if _key_not_on_record(r) and via:
                 # through a tunnel only the boot key on record: a stranger there gets nothing, not even the one-time key
                 wrong[(a, sshport)] = via
-                util.warn("%s: through %s's tunnel an SSH host key that is not on record answers: nothing sent there" % (host.name, via))
+                util.warn("%s: at %s an SSH host key that is not on record answers: nothing sent there" % (host.name, via))
                 continue
             if _key_not_on_record(r):
                 r = _as_new_installation(host, a, sshport, runner)
@@ -1796,7 +1807,7 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
             break
         sleep(3)
     if wrong:
-        raise KiwiError("%s: through %s an SSH host key that is not on record answered, and nowhere else did its boot system: "
+        raise KiwiError("%s: at %s an SSH host key that is not on record answered, and nowhere else did its boot system: "
                         "nothing sent" % (host.name, " and ".join(sorted(set(wrong.values())))))
     if elsewhere:
         raise util.NamedError("boot-unreachable", "%s: boot system unreachable from the control node (site %s). Unlock it from "
@@ -1838,7 +1849,7 @@ def open_disk(host, servers, ring=None, address=None, port=None, timeout=300, ru
                                 % (host.name, name, stay))
             if _key_not_on_record(r) and via:
                 wrong[(a, sshport)] = via
-                util.warn("%s: through %s's tunnel an SSH host key that is not on record answers: no Tang server forwarded there"
+                util.warn("%s: at %s an SSH host key that is not on record answers: no Tang server forwarded there"
                           % (host.name, via))
                 continue
             if _key_not_on_record(r):

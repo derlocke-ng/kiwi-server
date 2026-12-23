@@ -24,7 +24,7 @@ KEY = "clientdeskkey" + "x" * 19        # what the network below makes for it (F
 CA = "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n"
 CONF_A = ("[Interface]\nPrivateKey = x\nAddress = 10.10.0.40/24\nDNS = 10.10.0.1\n[Peer]\nPublicKey = y\nPresharedKey = z\n"
           "AllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\nEndpoint = 203.0.113.10:51820\n")
-CONF_B = CONF_A.replace("10.10.0.40/24", "10.11.0.40/24").replace("10.10.0.1", "10.11.0.1").replace("203.0.113.10", "192.168.2.70")
+CONF_B = CONF_A.replace("DNS = 10.10.0.1", "DNS = 10.11.0.2").replace("203.0.113.10", "192.168.2.70")
 MANGO = {"name": "mango", "ip": "10.79.0.30", "macs": ["52:54:00:04:d7:23"]}
 ACT = "/org/freedesktop/NetworkManager/ActiveConnection/"
 MANGO_PAGE = dict(MANGO, pages=["mango"])                      # (as gateways_of gives it: its reverse proxy answers there)
@@ -40,8 +40,8 @@ def host(name, role="node", modules=(), address=None, mesh=None):
 
 
 class Fleet:
-    """A network with the masters crumble (10.10.0.0/16) and, with `two`, crumble-b (10.11.0.0/16); its control node damson
-    on mango's LAN, as kiwi2's office-1 has it."""
+    """A network with the masters crumble (10.10.0.1) and, with `two`, crumble-b (10.10.0.2, its range for phones
+    10.11.0.0/16); its control node damson on mango's LAN, as kiwi2's office-1 has it."""
 
     def __init__(self, folder, clients, two=True):
         self.dir = folder
@@ -56,6 +56,9 @@ class Fleet:
 
     def masters(self):
         return list(self._masters)
+
+    def mesh_default(self):
+        return "10.10.0.0/16"
 
     def mesh_of(self, m):
         return m.role_settings_raw.get("mesh_subnet") or "10.10.0.0/16"
@@ -114,13 +117,16 @@ class TestTheProfile(unittest.TestCase):
         self.assertEqual(v2, {
             "version": 2, "network": "home", "modes": ["full", "network", "off"], "default": "full", "locked": False,
             "masters": [{"name": "crumble", "vpn": "kiwi-home", "mesh": ["10.10.0.0/16"], "dns": ["10.10.0.1"], "domains": []},
-                        {"name": "crumble-b", "vpn": "kiwi-home-b", "mesh": ["10.11.0.0/16"], "dns": ["10.11.0.1"], "domains": []}],
+                        {"name": "crumble-b", "vpn": "kiwi-home-b", "mesh": ["10.11.0.0/16"], "dns": ["10.11.0.2"], "domains": []}],
             "prefer": "crumble",
             "gateways": [dict(MANGO, check=["10.79.0.5:443"])]})                   # the control page on mango's LAN
         self.assertNotIn("verified", v2)                                           # (the agent's own word, after its check)
-        self.assertEqual(lines_of(body, "master"), ["a crumble 10.10.0.1 home 10.10.0.1", "b crumble-b 10.11.0.1 home 10.11.0.1"])
+        self.assertEqual(lines_of(body, "master"), ["a crumble 10.10.0.1 home 10.10.0.1", "b crumble-b 10.11.0.2 home 10.11.0.2"])
+        # the one address alone on both connections: with its /24 on each, what goes to that range could leave through crumble-b's
+        for key in ("vpn", "vpn_b"):
+            self.assertIn("Address = 10.10.0.40/32\n", base64.b64decode(lines_of(body, key)[0]).decode())
         f = network_folder()                                                    # a master whose VPN address is not its DNS server's
-        f.hosts["crumble"].module_settings = {"vpn-server": {"server_ip": "10.10.0.254"}}
+        f.hosts["crumble"].overrides = {"master": {"vpn-server": {"server_ip": "10.10.0.254"}}}
         self.assertEqual(lines_of(clientagent.profile(f, "desk", gateways=[MANGO]), "master")[0], "a crumble 10.10.0.1 home 10.10.0.254")
         self.assertEqual(lines_of(body, "gateway"), ["10.79.0.30 52:54:00:04:d7:23 10.79.0.5:443 mango"])
 
@@ -154,13 +160,13 @@ class TestTheProfile(unittest.TestCase):
         ranges; a gateway's name once, at most 4 checks, literal address:port."""
         import ipaddress
         a = CONF_A.replace("0.0.0.0/0, ::/0", "10.10.0.0/16, 10.20.0.0/16")        # a linked network's range, named by both
-        b = CONF_B.replace("0.0.0.0/0, ::/0", "10.11.0.0/16, 10.20.0.0/16").replace("DNS = 10.11.0.1", "DNS = 10.11.0.1, 9.9.9.9")
+        b = CONF_B.replace("0.0.0.0/0, ::/0", "10.11.0.0/16, 10.20.0.0/16").replace("DNS = 10.11.0.2", "DNS = 10.11.0.2, 9.9.9.9")
         gws = [MANGO, dict(MANGO, ip="10.79.0.31"), {"name": "medlar", "ip": "10.1.0.1", "macs": []}]
         v2 = clientagent.killswitch_masters("home", {"kind": "managed"}, [("crumble", "kiwi-home", a, "10.10.0.0/16"),
                                                                          ("crumble-b", "kiwi-home-b", b, "10.11.0.0/16")],
                                             gws, {"10.79.0.30": ["10.79.0.5:443"] * 2 + ["10.79.0.%d:443=x.home" % n for n in range(6, 12)]})
         self.assertEqual([m["mesh"] for m in v2["masters"]], [["10.10.0.0/16", "10.20.0.0/16"], ["10.11.0.0/16"]])
-        self.assertEqual(v2["masters"][1]["dns"], ["10.11.0.1"])                    # (one outside its ranges is left out)
+        self.assertEqual(v2["masters"][1]["dns"], ["10.11.0.2"])                    # (one outside its ranges is left out)
         for m in v2["masters"]:
             self.assertTrue(all(any(ipaddress.ip_address(r) in ipaddress.ip_network(n) for n in m["mesh"]) for r in m["dns"]))
         self.assertEqual([g["name"] for g in v2["gateways"]], ["mango", "mango (10.79.0.31)"])    # no MAC: not trusted; a name once
@@ -328,13 +334,14 @@ class TestTheProfile(unittest.TestCase):
         f.defaults["master"]["mesh_subnet"] = "10.0.0.0/8"
         f.hosts["crumble-b"].role_settings_raw["mesh_subnet"] = "10.20.0.0/16"
         body = clientagent.profile(f, "desk", gateways=[MANGO])
-        self.assertEqual((lines_of(body, "master"), lines_of(body, "vpn_b")), (["a crumble 10.10.0.1 home 10.0.0.1"], []))
+        self.assertEqual((lines_of(body, "master"), lines_of(body, "vpn_b")), (["a crumble 10.10.0.1 home 10.10.0.1"], []))
         # the network itself is refused: where the fleet file is checked, and where a master is added
         from kiwiserver import config, masters
-        fleet = NS(hosts=f.hosts, mesh_of=f.mesh_of)
+        fleet = NS(hosts=f.hosts, mesh_of=f.mesh_of, masters=f.masters)
         said = config.Fleet._masters_problems(fleet)
-        self.assertEqual(len(said), 1)
-        self.assertIn("their VPN subnets overlap (10.0.0.0/8, 10.20.0.0/16)", said[0])
+        self.assertEqual(len(said), 2, said)
+        self.assertIn("their ranges overlap (10.0.0.0/8, 10.20.0.0/16)", said[0])
+        self.assertIn("10.20.0.0/16 is not as big as the VPN subnet 10.0.0.0/8", said[1])
         with mock.patch.object(masters, "used", lambda fleet, others=True: [("the VPN subnet of crumble", ipaddress.ip_network("10.0.0.0/8"))]):
             with self.assertRaisesRegex(KiwiError, "10.20.0.0/16 overlaps the VPN subnet of crumble"):
                 masters.check_subnet(f, "10.20.0.0/16")
@@ -354,9 +361,9 @@ class TestTheProfile(unittest.TestCase):
         got = clientagent.parse("exit_gateway lime or papaya\nauto_connect off\nexit_gateway bad\"name\nkillswitch old\n")
         self.assertEqual((got["exit_gateway"], got["auto_connect"], got["killswitch"]), ("lime or papaya", "off", "old"))
         self.assertNotIn("killswitch", clientagent.parse("killswitch 0.4.3\n"))
-        masters = [{"name": "crumble", "mesh": "10.10.0.0/16"}, {"name": "crumble-b", "mesh": "10.11.0.0/16"}]
+        masters = [{"name": "crumble", "mesh": "10.10.0.0/16", "dns": "10.10.0.1"}, {"name": "crumble-b", "mesh": "10.11.0.0/16", "dns": "10.11.0.2"}]
         self.assertEqual(machtable.desk_exit({"exit_gateway": "mango"}, masters), "mango")
-        self.assertEqual(machtable.desk_exit({"exit_via": "10.11.0.1"}, masters), "crumble-b")
+        self.assertEqual(machtable.desk_exit({"exit_via": "10.11.0.2"}, masters), "crumble-b")
 
     def test_the_watch_is_installed_with_the_agent_and_removed_with_it(self):
         s = clientagent.install_script(Fleet(tempfile.mkdtemp(), {"desk": {}}), "desk", "https://control.home", CA)
@@ -515,20 +522,34 @@ case $u in */api/client/profile) cp T/profile "$o"; printf "HTTP/2 200\r\nX-Kiwi
 ''',
     # NetworkManager: its connections, which are up, and what each one's never-default, autoconnect and IPv6 part are
     # (T/nd.NAME, T/ac.NAME, T/v6.NAME: its method and routes); T/old-nm: one that knows no route of the type unreachable
-    "nmcli": r'''echo "nmcli $*" >> T/nm
+    # each connection has a UUID (of its name), and what is asked by it is written down with the name; T/twins: more of a name
+    # another has, "UUID NAME", each with its own T/nd.UUID and file
+    "nmcli": r'''id() { printf %s "$1" | md5sum | sed 's/^\(.\{8\}\)\(....\)\(....\)\(....\)\(.\{12\}\).*/\1-\2-\3-\4-\5/'; }
+case " $* " in *" uuid "*)
+  a=(); for x; do [ "$x" = uuid ] && continue; for c in $(cat T/conns); do [ "$x" = "$(id "$c")" ] && x=$c; done; a+=("$x"); done
+  set -- "${a[@]}" ;;
+esac
+echo "nmcli $*" >> T/nm
 [ "$1" = -w ] && shift 2
+case "$1 $2" in "connection modify"|"connection up"|"connection delete") echo "$*" >> T/changes ;; esac
 case "$*" in
+  "connection delete "*) sed -i "/^$3 /d" T/twins; sed -i "/^$3$/d" T/active ;;
+  "-t -f NAME,UUID,FILENAME connection show")
+      while read -r u c; do echo "$c:$u:T/nmfiles/$u"; done < <(cat T/twins 2>/dev/null)
+      for c in $(awk '!s[$0]++' T/conns 2>/dev/null); do echo "$c:$(id "$c"):T/nmfiles/$c"; done ;;
+  "-t -f UUID connection show --active") for c in $(cat T/active 2>/dev/null); do grep -q "^$c " T/twins 2>/dev/null && echo "$c" || id "$c"; done ;;
   "connection modify "*) c=$3; shift 3
       case "$*" in *type=unreachable*) [ -e T/old-nm ] && { echo "Error: failed to modify ipv6.routes: invalid option type." >&2; exit 1; } ;; esac
       while [ $# -gt 1 ]; do
-        case $1 in ipv4.never-default) echo "$2" > "T/nd.$c" ;;
+        case $1 in ipv4.never-default) [ -e "T/stubborn.$c" ] || echo "$2" > "T/nd.$c" ;;
           connection.autoconnect) echo "$2" > "T/ac.$c"; sed -i '/^autoconnect=/d' "T/nmfiles/$c" 2>/dev/null
               [ "$2" = yes ] || sed -i 's/^\[connection\]$/&\nautoconnect=false/' "T/nmfiles/$c" 2>/dev/null ;;
           wireguard.fwmark) grep -q '^fwmark=' "T/nmfiles/$c" 2>/dev/null || sed -i "s/^\[wireguard\]$/&\nfwmark=$2/" "T/nmfiles/$c" 2>/dev/null ;;
           ipv6.method) echo "$2" > "T/v6.$c" ;; ipv6.never-default|ipv6.routes) echo "$1 $2" >> "T/v6.$c" ;; esac; shift 2
       done ;;
-  "-t -f NAME,FILENAME connection show") for c in $(cat T/conns 2>/dev/null); do echo "$c:T/nmfiles/$c"; done ;;
-  "-g ipv4.never-default,ipv6.method connection show "*) cat "T/nd.${*: -1}" 2>/dev/null || echo no
+  "-g ipv4.never-default,ipv6.method connection show "*)
+      while read -r u c; do [ "$c" = "${*: -1}" ] && cat "T/nd.$u" && echo disabled; done < <(cat T/twins 2>/dev/null)      # (of a name: all)
+      cat "T/nd.${*: -1}" 2>/dev/null || echo no
       head -n 1 "T/v6.${*: -1}" 2>/dev/null || echo disabled ;;
   "-t -f NAME connection show") cat T/conns 2>/dev/null ;;
   "-t -f NAME connection show --active") cat T/active 2>/dev/null ;;
@@ -621,6 +642,7 @@ class Harness(unittest.TestCase):
         for name, body in STUBS.items():
             self.w("bin/" + name, "#!/bin/bash\n" + body.replace("T/", self.t + "/"), 0o755)
         self.w("ks-status", FULL)
+        self.lan("")
         self.w("enabled.kiwi-killswitchd.service", "")                           # (the kill switch's service runs)
         self.script = ((clientagent.SCRIPT % {"dir": self.t + "/agent", "version": clientagent.VERSION, "cil": clientagent.CIL})
                        .replace("/var/lib/kiwi-client", self.t + "/state")
@@ -646,9 +668,12 @@ class Harness(unittest.TestCase):
                        .replace("/run/kiwi-client", self.t + "/run/kiwi-client")
                        .replace("/etc/NetworkManager", self.t + "/sys/NetworkManager")
                        .replace("/sys/class/net", self.t + "/sys/net")
+                       .replace("/proc/net/", self.t + "/sys/")
+                       .replace("/sys/fs/cgroup", self.t + "/sys/cgroup")
+                       .replace("clock() { printf -v NOW '%(%s)T' -1; }", "clock() { NOW=$(date +%s); }")
                        .replace("/dev/udp/", self.t + "/udp/")
                        .replace("/proc/sys/kernel/random/boot_id", self.t + "/boot_id"))
-        for path in ("/etc/", "/var/lib/", "/sys/class", "/dev/udp", "/proc/sys/kernel/random"):
+        for path in ("/etc/", "/var/lib/", "/sys/class", "/sys/fs", "/dev/udp", "/proc/sys/kernel/random", "/proc/net", "printf -v NOW"):
             self.assertNotIn(path, self.script.replace(self.t, ""), "a system path left in the script under test")
         path = os.path.join(self.t, "bin", "kiwi-client-agent")
         with open(path, "w") as f:
@@ -672,6 +697,13 @@ class Harness(unittest.TestCase):
 
     def there(self, p):
         return os.path.exists(os.path.join(self.t, p))
+
+    def lan(self, gateway, mac="52:54:00:04:d7:23"):
+        """The kernel's own word on the LAN (/proc/net/route, /proc/net/arp), beside what `ip` says (at_home): no router with ""."""
+        rows = "enp1s0\t00000000\t%s\t0003\t0\t0\t100\t00000000\t0\t0\t0\n" % "".join(
+            "%02X" % int(x) for x in reversed(gateway.split("."))) if gateway else ""
+        self.w("sys/arp", "IP address HW type Flags HW address Mask Device\n%s 0x1 0x2 %s * enp1s0\n" % (gateway or "10.79.0.9", mac))
+        self.w("sys/route", "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n" + rows)
 
     def give(self, body):
         self.body = body
@@ -725,6 +757,7 @@ class Harness(unittest.TestCase):
         self.w("neigh", "10.79.0.30 dev enp1s0 lladdr 52:54:00:04:D7:23 REACHABLE\n")
         self.w("act.enp1s0", ACT + "7\n")
         self.w("home-answers", "")
+        self.lan("10.79.0.30")
 
     def leave(self):
         """`kiwi-client-agent leave`, by root."""
@@ -850,7 +883,7 @@ class TestTheAgent(Harness):
         self.look(1000)
         self.look(1002, quick=True)
         self.assertEqual(self.read("ping-args").splitlines()[-1], "-n -q -c 1 -W 1 -I kiwi-home 10.10.0.1")     # through its own connection
-        self.assertNotIn("10.11.0.1", self.read("pinged"))                      # (the other one is not asked while this one answers)
+        self.assertNotIn("10.11.0.2", self.read("pinged"))                      # (the other one is not asked while this one answers)
         self.assertEqual((self.there("run/kiwi-client-watch/exit.missed"), self.read("nm")), (False, ""))
         self.w("silent", "10.10.0.1\n")                                         # crumble is gone
         self.look(1004, quick=True)
@@ -907,10 +940,10 @@ class TestTheAgent(Harness):
         self.apply()
         self.w("active", "kiwi-home\nkiwi-home-b\n")
         self.w("ks-status", FULL)
-        self.says("10.10.0.1", 1), self.says("10.11.0.1", 0)
+        self.says("10.10.0.1", 1), self.says("10.11.0.2", 0)
         self.look(1000)
         self.assertEqual((self.read("state/exit"), self.asked("10.10.0.1")), ("", False))     # it answers an echo: not asked
-        self.w("silent", "10.10.0.1\n10.11.0.1\n")
+        self.w("silent", "10.10.0.1\n10.11.0.2\n")
         self.look(1002, quick=True)
         self.assertEqual((self.read("state/exit"), self.asked("10.10.0.1")), ("", False))     # (a quick look asks nobody)
         self.look(1004)
@@ -925,7 +958,7 @@ class TestTheAgent(Harness):
         self.look(1008)
         self.assertEqual((self.read("state/exit"), self.nd()), ("b\n", ("yes", "no")))
         self.assertIn("its master crumble stops in a moment: its Internet goes through crumble-b now", self.read("logged"))
-        self.assertFalse(self.asked("10.11.0.1"))                               # (the one that answers an echo is not asked)
+        self.assertFalse(self.asked("10.11.0.2"))                               # (the one that answers an echo is not asked)
         self.look(1040)                                                         # still no echo from crumble: it stays
         self.assertEqual(self.read("state/exit"), "b\n")
         self.w("silent", "")
@@ -937,16 +970,16 @@ class TestTheAgent(Harness):
         self.apply()
         self.w("active", "kiwi-home\nkiwi-home-b\n")
         self.w("ks-status", FULL)
-        self.says("10.10.0.1", 1), self.says("10.11.0.1", 1)
+        self.says("10.10.0.1", 1), self.says("10.11.0.2", 1)
         for now in (1000, 1015, 1030):
             self.look(now)
-        self.assertEqual((self.asked("10.10.0.1"), self.asked("10.11.0.1"), self.read("state/exit")), (False, False, ""))
+        self.assertEqual((self.asked("10.10.0.1"), self.asked("10.11.0.2"), self.read("state/exit")), (False, False, ""))
 
     def test_neither_answers_it_stays(self):
         self.apply()
         self.w("active", "kiwi-home\nkiwi-home-b\n")
         self.w("ks-status", FULL)
-        self.w("silent", "10.10.0.1\n10.11.0.1\n")
+        self.w("silent", "10.10.0.1\n10.11.0.2\n")
         for now in (1000, 1002, 1004, 1006, 1008):
             self.look(now, quick=now > 1000)
         self.assertEqual((self.read("state/exit"), self.read("run/kiwi-client-watch/exit.quiet"), self.read("run/kiwi-client-watch/exit.missed")),
@@ -960,7 +993,7 @@ class TestTheAgent(Harness):
         self.w("active", "kiwi-home\nkiwi-home-b\n")
         self.w("ks-status", FULL)
         self.look(1000)
-        self.w("silent", "10.10.0.1\n10.11.0.1\n")                              # the card has no link
+        self.w("silent", "10.10.0.1\n10.11.0.2\n")                              # the card has no link
         for now in range(1002, 1026, 2):
             self.look(now, quick=True)
         self.w("silent", "10.10.0.1\n")                                         # it is back, and the second master answers first
@@ -1157,6 +1190,63 @@ class TestTheAgent(Harness):
         self.look(1015)
         self.assertEqual(self.nd(), ("no", "yes"))
         self.assertIn("nmcli -w 15 connection up kiwi-home\n", self.read("nm"))
+
+    def twin(self, name="kiwi-home", **file):
+        """A second connection of this name, as an import that was cut off before the old one went leaves it."""
+        u = "61111111-2222-4333-8444-555555555555"
+        self.w("twins", "%s %s\n" % (u, name))
+        self.w("nd." + u, "no\n")
+        self.w("nmfiles/" + u, self.read("nmfiles/" + name).replace("fwmark=51820\n", ""))
+        return u
+
+    def test_two_connections_of_one_name_one_is_left(self):
+        """Backlog 337: asked by name NetworkManager answers for both, never what was wanted: each look set it again, and brought
+        the connection down and up."""
+        for up in ("kiwi-home", "twin"):
+            self.apply(fresh=True)
+            u = self.twin()
+            self.w("active", "%s\nkiwi-home-b\n" % (u if up == "twin" else up))
+            self.w("ks-status", FULL)
+            self.w("logged", "")
+            self.look(1000)
+            self.assertEqual(self.read("twins"), "", up)                            # the one that is not as the profile made it
+            self.assertEqual(set(self.read("active").split()), {"kiwi-home", "kiwi-home-b"}, up)
+            self.assertEqual(self.nd(), ("no", "yes"), up)
+            self.assertIn("NetworkManager had two VPN connections of the name kiwi-home", self.read("logged"))
+            self.w("changes", "")
+            self.look(1015)
+            self.assertEqual(self.read("changes"), "", up)
+
+    def test_two_of_one_name_and_neither_as_the_profile_made_it(self):
+        self.apply()
+        self.twin()
+        f = self.read("nmfiles/kiwi-home")
+        self.w("nmfiles/kiwi-home", f.replace("endpoint=", "endpoint=9"))
+        self.w("active", "kiwi-home\nkiwi-home-b\n")
+        self.w("ks-status", FULL)
+        self.look(1000)
+        self.assertEqual((self.read("twins"), self.read("nmfiles/kiwi-home")), ("", f))      # one, made from the profile
+        self.assertEqual(self.nd(), ("no", "yes"))
+
+    def test_what_does_not_hold_is_set_again_after_a_pause_that_grows(self):
+        self.apply()
+        self.w("active", "kiwi-home\nkiwi-home-b\n")
+        self.w("ks-status", FULL)
+        self.look(1000)
+        self.w("nd.kiwi-home", "yes\n"), self.w("stubborn.kiwi-home", "")
+        ups = []
+        for now in range(1010, 1260, 5):
+            self.w("changes", "")
+            self.look(now)
+            if "connection up kiwi-home\n" in self.read("changes"):
+                ups.append(now)
+        self.assertEqual(ups, [1010, 1025, 1055, 1115, 1235])
+        os.remove(os.path.join(self.t, "stubborn.kiwi-home"))
+        # another change is not held up by it: the master is gone, and the other one takes over
+        self.w("silent", "10.10.0.1\n")
+        for now in (1262, 1264, 1266):
+            self.look(now, quick=True)
+        self.assertEqual(self.nd()[1], "no")
 
     def test_up_and_down_with_the_kill_switchs_mode_and_what_its_person_does_then(self):
         self.apply()
@@ -1660,11 +1750,12 @@ class TestTheAgent(Harness):
         f = network_folder()
         f.exit_order = lambda address: list(reversed(f.masters()))
         self.give(clientagent.profile(f, "desk", gateways=[MANGO]))
-        self.assertEqual(lines_of(self.body, "master"), ["a crumble-b 10.11.0.1 home 10.11.0.1", "b crumble 10.10.0.1 home 10.10.0.1"])
+        self.assertEqual(lines_of(self.body, "master"), ["a crumble-b 10.11.0.2 home 10.11.0.2", "b crumble 10.10.0.1 home 10.10.0.1"])
         self.apply()
         self.assertEqual((self.read("state/exit"), self.nd()), ("", ("no", "yes")))
         self.assertEqual(self.policy()["prefer"], "crumble-b")
-        self.assertIn("Address = 10.11.0.40/24", self.read("imported.kiwi-home"))
+        self.assertIn("Address = 10.10.0.40/32", self.read("imported.kiwi-home"))      # (its one address, through crumble-b now)
+        self.assertIn("AllowedIPs = 10.11.0.0/16, 0.0.0.0/0, ::/0", self.read("imported.kiwi-home"))
 
     def test_leave_takes_the_kill_switchs_file_away(self):
         """Backlog 217: `leave` left /etc/kiwi-killswitch/network.json, and the kill switch kept the network's policy."""
@@ -1730,6 +1821,27 @@ class TestTheAgent(Harness):
         self.assertFalse(self.there("run/kiwi-client-watch/verified"))         # what was checked before it ran: gone first
         self.assertGreaterEqual(self.read("nm").count("nmcli monitor"), 1)
         self.assertIn("exit master crumble\n", self.read("run/kiwi-client/connect"))
+
+    def test_the_watch_does_not_start_itself_again_with_what_it_changes(self):
+        """NetworkManager tells of each change, the watch's own too: with two connections of one name, and with a change that does
+        not hold, it went round about once a second (backlog 337)."""
+        self.apply()
+        nm = self.read("bin/nmcli").replace('[ "$1" = -w ] && shift 2\n', '[ "$1" = -w ] && shift 2\n'
+             '[ "$1" = monitor ] && { while :; do if [ -s %s/changes ]; then cat %s/changes >> %s/all; : > %s/changes; echo changed; fi; '
+             '/bin/sleep 0.1; done; }\n' % ((self.t,) * 4))
+        self.w("bin/nmcli", nm, 0o755)
+        self.w("ks-status", FULL)
+        for what in ("two of one name", "it does not hold"):
+            self.w("active", "kiwi-home\nkiwi-home-b\n"), self.w("all", ""), self.w("changes", "")
+            if what == "two of one name":
+                self.twin()
+            else:
+                self.w("nd.kiwi-home", "yes\n"), self.w("stubborn.kiwi-home", "")
+            subprocess.run(["timeout", "10", os.path.join(self.t, "bin", "kiwi-client-agent"), "watch"], env=self.env(),
+                           capture_output=True, text=True, timeout=30)
+            ups = (self.read("all") + self.read("changes")).count("connection up kiwi-home\n")
+            self.assertLessEqual(ups, 1, what)
+            self.assertEqual(self.read("twins"), "", what)
 
     def monitor(self, every=None):
         """NetworkManager's monitor: a line at its start, and with `every` one each so many seconds."""
@@ -2160,6 +2272,216 @@ touch T/ks-units; step
 touch T/ks-app; step
 """
 KS_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOgQc/J6GUopStnNbqhY0QM/k5krVteKyWj4e6qyZX+r"
+
+
+class TestTheQuietWatch(Harness):
+    """Backlog 337: the watch took 5.5 % of a core all the time. While nothing changes it starts an echo every 2 s and one `stat`
+    each round, and still notices everything it did before."""
+    FAST = {"KIWI_WATCH_EVERY": "1", "KIWI_WATCH_AGAIN": "3"}               # (a round every second, not every 15)
+    PROGRAMS = ("cat awk sed grep cut tr head tail date sha256sum rm mv chmod mkdir id base64 find flock timeout od stat ip ping nmcli "
+                "systemctl curl kiwi-killswitch").split()
+
+    def setUp(self):
+        super().setUp()
+        for name in self.PROGRAMS:                                          # each start written down
+            path = os.path.join(self.t, "bin", name)
+            real = shutil.which(name)
+            if os.path.exists(path):
+                os.rename(path, path + ".is")
+                real = path + ".is"
+            self.w("bin/" + name, "#!/bin/bash\necho '%s '\"$*\" >> %s/started\nexec %s \"$@\"\n" % (name, self.t, real), 0o755)
+        self.w("bin/ping.is", self.read("bin/ping.is").replace("grep ", "/usr/bin/grep "), 0o755)      # (the stand-ins' own, not the watch's)
+        self.w("bin/date.is", self.read("bin/date.is").replace("exec cat ", "exec /usr/bin/cat "), 0o755)
+        self.w("bin/busctl", self.read("bin/busctl").replace("seq 150", "seq 1500"), 0o755)
+        self.apply()
+        self.w("active", "kiwi-home\nkiwi-home-b\n" if self.two else "kiwi-home\n")
+        self.w("bin/nmcli.is", self.read("bin/nmcli.is").replace(
+            '[ "$1" = -w ] && shift 2\n', '[ "$1" = -w ] && shift 2\n[ "$1" = monitor ] && { while [ ! -e %s/nm-gone ]; do /bin/sleep 0.2; done; exit 0; }\n'
+            % self.t), 0o755)
+
+    def started(self):
+        return [x.split()[0] for x in self.read("started").splitlines()]
+
+    def quiet(self):
+        """Until its whole looks are over: three rounds that ask NetworkManager nothing."""
+        import time
+        for _ in range(60):
+            self.w("started", "")
+            time.sleep(3.2)
+            if self.started().count("stat") >= 2 and "nmcli" not in self.started():
+                return
+        self.fail("it never came to rest: %s" % self.read("started"))
+
+    def looks_again(self, what, change, until=lambda: True, **env):
+        """After `change`, which no event tells of, a whole look comes with the next round (`until`: what it puts right)."""
+        def then():
+            self.quiet()
+            self.w("started", "")
+            change()
+            self.wait_for(lambda: self.started().count("nmcli") >= 2 and until())
+            self.assertGreaterEqual(self.started().count("nmcli"), 2, what)
+            self.assertTrue(until(), what)
+        self.watching(2, then, **dict(self.FAST, **env))
+
+    def test_while_nothing_changes_it_starts_the_echo_and_one_stat_a_round(self):
+        def then():
+            self.quiet()
+            self.w("started", "")
+            import time
+            time.sleep(8)
+            got = self.started()
+            self.assertEqual(set(got), {"ping", "stat"} if self.two else {"stat"}, got)
+            self.assertLessEqual(got.count("ping"), 9)
+        self.watching(2, then, **self.FAST)
+
+    def test_without_any_master_it_rests_too_and_moves_to_the_first_that_answers(self):
+        if type(self) is not TestTheQuietWatch:
+            return
+
+        def then():
+            import time
+            self.quiet()
+            self.w("silent", "10.10.0.1\n10.11.0.2\n")
+            self.wait_for(lambda: self.there("run/kiwi-client-watch/exit.quiet"))
+            time.sleep(1)
+            self.w("run/kiwi-client-watch/exit.quiet", "%d\n" % (time.time() - 100))
+            self.quiet()
+            self.w("started", "")
+            time.sleep(8)
+            self.assertEqual(set(self.started()), {"ping", "stat", "date"}, self.started())        # (date: the tests' clock)
+            self.assertEqual(self.read("state/exit"), "")
+            self.w("silent", "10.10.0.1\n")
+            t = time.time()
+            self.wait_for(lambda: self.read("state/exit") == "b\n")
+            self.assertEqual(self.read("state/exit"), "b\n")
+            self.assertLess(time.time() - t, 8.5)
+        self.watching(2, then, **self.FAST)
+
+    def test_what_no_event_tells_of_is_noticed_with_the_next_round(self):
+        def mine():
+            self.w("sys/kiwi-killswitch/network.json", "{}\n")
+        policy = os.path.join(self.t, "sys/kiwi-killswitch/network.json")
+        self.looks_again("the kill switch's file", mine, lambda: '"version": 2' in self.read("sys/kiwi-killswitch/network.json"))
+        self.looks_again("its mode", lambda: os.chmod(policy, 0o666), lambda: os.stat(policy).st_mode & 0o777 == 0o644)
+
+        def endpoint():
+            self.w("nmfiles/kiwi-home", self.read("nmfiles/kiwi-home").replace("endpoint=203.0.113.10", "endpoint=198.51.100.9"))
+        self.looks_again("its VPN connection", endpoint, lambda: "endpoint=203.0.113.10" in self.read("nmfiles/kiwi-home"))
+        self.looks_again("another router", lambda: self.lan("192.0.2.1"))
+        self.looks_again("another router with the same address", lambda: self.lan("192.0.2.1", "52:54:00:00:00:01"))
+
+        def link():
+            self.w("sys/net/enp1s0/carrier_down_count", "3\n")
+        self.looks_again("a lost link", link)
+        self.looks_again("NetworkManager started again", lambda: self.w("sys/cgroup/system.slice/NetworkManager.service/cgroup.procs", "4242\n"))
+        self.looks_again("Auto-connect", lambda: self.w("state/auto", "off\n"))
+
+    def test_the_slow_look_comes_anyway(self):
+        """An event that was lost and shows in no file: the kill switch's status after its 5 minutes (here 8 s)."""
+        self.looks_again("the slow look", lambda: None, KIWI_KS_POLL="8")
+
+    def test_an_event_source_that_dies_leaves_it_awake(self):
+        """The bus alone, then NetworkManager's monitor: whole looks with every round until they are followed again."""
+        self.w("bin/busctl", "#!/bin/bash\necho busctl >> %s/bus-starts\nwhile [ ! -e %s/bus-gone ]; do /bin/sleep 0.2; done\n" % (self.t, self.t), 0o755)
+        import time
+
+        def then():
+            for gone in ("bus-gone", "nm-gone"):
+                self.quiet()
+                before = self.read("bus-starts").count("busctl")
+                self.w("started", "")
+                self.w(gone, "")
+                time.sleep(6)
+                self.assertGreaterEqual(self.started().count("nmcli"), 6, gone)     # no rest without it
+                os.remove(os.path.join(self.t, gone))
+                self.wait_for(lambda: self.read("bus-starts").count("busctl") > before)
+                self.assertGreater(self.read("bus-starts").count("busctl"), before, gone)
+            self.quiet()                                                    # followed again: at rest again
+        self.watching(2, then, **self.FAST)
+
+    def test_a_changed_connection_wakes_it_at_once(self):
+        """The bus names a connection NetworkManager changed, also one kept in its memory only."""
+        self.w("bin/busctl", "#!/bin/bash\nwhile [ ! -e %s/told ]; do /bin/sleep 0.1; done\n"
+               "echo '  Sender=:1.9  Path=/org/freedesktop/NetworkManager/Settings/4  Interface=org.freedesktop.NetworkManager.Settings.Connection  Member=Updated'\n"
+               "exec /bin/sleep 60\n" % self.t, 0o755)
+
+        def then():
+            self.wait_for(lambda: self.read("started").count("nmcli") >= 6)
+            import time
+            time.sleep(3)
+            self.w("nd.kiwi-home", "yes\n"), self.w("nd.kiwi-home-b", "yes\n")
+            self.w("told", "")
+        self.watching(2, then, until=lambda: self.nd()[0] == "no")           # (rounds of 15 s: the event alone brings it)
+        self.assertEqual(self.nd()[0], "no")
+
+
+class TestTheQuietWatchAtTheGateway(TestTheQuietWatch):
+    """The same on a LAN that was checked: the check every 20 s is one curl, and it ends the record as before."""
+
+    def setUp(self):
+        super().setUp()
+        self.trusts()
+        self.at_home()
+        self.w("now", "1000\n")
+
+    def at_rest(self):
+        """The gateway carries the Internet (the kill switch signalled that it trusts it), and the watch rests."""
+        self.wait_for(lambda: "verified" in self.policy())
+        self.w("ks-signal", "")
+        self.wait_for(lambda: self.read("state/exit") == "gw\n")
+        self.assertEqual(self.read("state/exit"), "gw\n")
+        self.quiet()
+
+    def test_while_nothing_changes_it_starts_the_echo_and_one_stat_a_round(self):
+        import time
+
+        def then():
+            self.at_rest()
+            self.w("started", "")
+            time.sleep(5)
+            self.assertEqual(set(self.started()), {"ping", "stat", "date"})     # (date: the tests' clock)
+            self.w("started", "")
+            self.w("now", "1030\n")
+            time.sleep(4)
+            self.assertEqual(set(self.started()), {"ping", "stat", "date", "curl"})
+            self.assertEqual(self.started().count("curl"), 1)
+        self.watching(2, then, **self.FAST)
+
+    def test_the_gateway_goes_when_its_check_fails_twice_or_is_answered_otherwise(self):
+        def then():
+            self.at_rest()
+            os.remove(os.path.join(self.t, "home-answers"))
+            self.w("now", "1030\n")
+            self.wait_for(lambda: self.there("run/kiwi-client-watch/failed"))
+            self.assertIn("verified", self.policy())                        # once is not enough
+            self.w("now", "1060\n")
+            self.wait_for(lambda: "verified" not in self.policy())
+            self.assertNotIn("verified", self.policy())
+            self.wait_for(lambda: self.read("state/exit") == "")
+        self.watching(2, then, **self.FAST)
+        self.assertEqual(self.nd()[0], "no")                                # the master carries the Internet again
+
+    def test_another_certificate_ends_it_at_once(self):
+        def then():
+            self.at_rest()
+            self.w("check-says", "60")
+            self.w("now", "1030\n")
+            self.wait_for(lambda: "verified" not in self.policy())
+            self.assertNotIn("verified", self.policy())
+        self.watching(2, then, **self.FAST)
+
+    def test_another_lan_ends_it_with_the_next_round(self):
+        def then():
+            self.at_rest()
+            self.w("neigh", "10.79.0.30 dev enp1s0 lladdr 52:54:00:00:00:01 REACHABLE\n")
+            self.lan("10.79.0.30", "52:54:00:00:00:01")
+            self.wait_for(lambda: "verified" not in self.policy())
+            self.assertNotIn("verified", self.policy())
+        self.watching(2, then, **self.FAST)
+
+
+class TestTheQuietWatchWithOneMaster(TestTheQuietWatch):
+    two = False
 
 
 class TestAManagedDesktopsKillSwitch(Harness):

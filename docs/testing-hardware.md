@@ -57,12 +57,12 @@ kiwi-server enroll fleet.yaml lime            # writes secrets/lime.home.conf
 kiwi-server apply fleet.yaml lime --ssh core@<node>
 ```
 
-Good: the node's WireGuard comes up (`podman exec kn-vpn-client wg show`),
+Good: the node's WireGuard comes up (`sudo wg show kiwi-mesh-a`),
 `ping 10.8.0.1` from the node, `dig @127.0.0.1 cloud.papaya.home` on a gateway
 node answers the VPN address, a container on the node resolves through
 Pi-hole (`podman exec kn-portainer cat /etc/resolv.conf` shows the Pi-hole
 address first), `https://portainer.lime.home` from a device on the VPN shows the
-device's own 10.8.x address in the nginx access log, not the VPN client's.
+device's own 10.8.x address in the nginx access log, not the machine's.
 
 ## 4. A fresh install from install media
 
@@ -120,7 +120,7 @@ keeps a forgotten USB stick from reinstalling.
   v1 master's Pi-hole, the DNS server of every device on the VPN, was down ten
   minutes); `docker rm` them and `docker compose up -d`. WireGuard configs
   already issued keep their old `MTU =` until they are downloaded again from wg-easy (or the
-  line edited); apply the nodes too, their gluetun takes `wg_mtu` from their
+  line edited); apply the nodes too, their tunnels take `wg_mtu` from their
   own stack, and re-run `kiwi-server openwrt` for a router.
 - Fragmentation check, per network namespace, around a 50 MB download and a
   15 MB upload through the whole chain: `FragOKs`, `FragCreates`, `ReasmOKs`

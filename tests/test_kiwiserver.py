@@ -17858,14 +17858,14 @@ class TestControlSync(StoreBase):
         write(os.path.join(self.node, "fleet.yaml"), "an older layout left this\n")
         self.assertEqual(controlsync.push(self.f, self.h, "t", force=True), 4)
         self.assertEqual(sorted(os.listdir(self.node)), ["control", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
-        self.assertEqual(sorted(os.listdir(os.path.join(self.node, "control"))), ["salt"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.node, "control"))), ["revisions", "salt"])
         for root, _d, files in os.walk(self.node):
             for f in files:
                 with open(os.path.join(root, f), "rb") as fh:
                     data = fh.read()
                 self.assertNotIn(b"S" * 32, data)                # the seed
                 self.assertNotIn(b"Europe/Berlin", data)         # the fleet file
-        self.assertEqual(controlsync.remote_state("t", self.node), controlsync.node_digest(self.node))     # python's and the shell's
+        self.assertEqual(controlsync.remote_state("t", self.node)[0], controlsync.node_digest(self.node))     # python's and the shell's
         controlsync.push(self.f, self.h, "t")                    # nothing changed there: again is fine
 
     def test_the_node_opens_it_into_ram_and_saves_what_a_job_changed(self):
@@ -17972,6 +17972,66 @@ class TestControlSync(StoreBase):
             shutil.copy2(os.path.join(d, n), os.path.join(there, n))
         store.Store(there).unlock(key)
         return config.Fleet.load(os.path.join(there, os.path.basename(self.f.path)))
+
+    def test_a_control_node_put_back_to_an_older_state_takes_nothing_away(self):
+        self.init()
+        controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+        self.change(self.f, "clients", "sold-phone", {})
+        controlsync.push(self.f, self.h, "t")
+        older = os.path.join(self.tmp, "older")
+        shutil.copytree(self.node, older)
+        self.change(self.f, "clients", "sold-phone", None)
+        self.change(self.f, "clients", "new-phone", {})
+        controlsync.push(self.f, self.h, "t")
+        second = self.second_controller()
+        shutil.rmtree(self.node)
+        shutil.copytree(older, self.node)
+        got, back = controlsync.other_copy(os.path.dirname(self.f.path), host=self.h, tgt="t")
+        self.assertTrue(back)
+        key = util.read_text(os.path.join(self.keyring, "item")).strip()
+        rows = controlsync.compare(os.path.dirname(self.f.path), os.path.basename(self.f.path), got, key, back=back)
+        self.assertEqual([(x["path"], x["who"], x["auto"]) for x in rows if x["path"] == "fleet.yaml"], [("fleet.yaml", "unknown", True)])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            controlsync.pull(self.f, self.h, "t")
+        self.assertEqual(self.names(self.f, "clients"), ["new-phone", "sold-phone"])
+        self.assertIn("is from before this controller's last sync (restored from a backup, say), so what only one side had is in both now. "
+                      "Only here: the device new-phone. Only there: the device sold-phone. ", err.getvalue())
+        # the control node has that state again, so the next controller, which synced at the same time, is asked nothing
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            controlsync.pull(second, self.h, "t")
+        self.assertEqual((self.names(second, "clients"), err.getvalue()), (["new-phone", "sold-phone"], ""))
+
+    def test_what_came_in_a_sync_that_was_cut_off_is_named_when_it_was_removed_since(self):
+        self.init()
+        controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+        controlsync.push(self.f, self.h, "t")
+        second = self.second_controller()
+        for own in (False, True):       # taken whole; made one with a change of its own
+            self.change(self.f, "clients", "short-lived", {})
+            controlsync.push(self.f, self.h, "t")
+            if own:
+                self.change(second, "clients", "own", {})
+            with mock.patch.object(controlsync, "_set_stamp", side_effect=OSError("the power went")), self.assertRaises(OSError):
+                controlsync.pull(second, self.h, "t")
+            self.assertIn("short-lived", self.names(second, "clients"))
+            self.change(self.f, "clients", "short-lived", None)
+            if own:
+                controlsync.pull(self.f, self.h, "t")
+                self.change(self.f, "clients", "short-lived", None)
+            controlsync.push(self.f, self.h, "t")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                controlsync.pull(second, self.h, "t")
+            self.assertIn("the last sync with the control node's network data was cut off, so what only one side had is in both now. Only here: "
+                          "the device short-lived. ", err.getvalue())
+            self.change(second, "clients", "short-lived", None)         # removed again: through with it
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                controlsync.push(second, self.h, "t")
+                controlsync.pull(self.f, self.h, "t")
+            self.assertEqual((self.names(self.f, "clients"), err.getvalue()), (["own"] if own else [], ""))
 
     def test_what_another_controller_pushed_over_ssh_is_merged(self):
         """The control node's files are as that push left them, its stamp too: this copy agreed on others."""
@@ -18234,7 +18294,9 @@ class TestControlSync(StoreBase):
         node_fleet = util.read_text(self.f.path) + "# admin_password: hunter2-long-enough-to-see\n"
         util.write_bytes(os.path.join(self.node, "fleet.yaml.age"),
                          store.encrypt_bytes(store.Store.for_fleet(self.f.path).recipients, node_fleet.encode()), 0o600)
-        rows = controlsync.compare(dirname, name, controlsync.other_copy(dirname, host=self.h, tgt="t"), key)
+        got, back = controlsync.other_copy(dirname, host=self.h, tgt="t")
+        self.assertFalse(back)
+        rows = controlsync.compare(dirname, name, got, key)
         found = {r["path"]: r for r in rows}
         self.assertEqual((found["fleet.yaml"]["who"], found["secrets/here.conf"]["who"]), ("there", "here"))
         self.assertEqual(found["secrets/here.conf"]["state"], "only here")
@@ -19007,7 +19069,7 @@ class TestWeb(WebBase):
         util.write_text(os.path.join(self.c.dir, "restored.json"), '{"at": 1765300000}')
         with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None), \
                 mock.patch.object(self.c, "publish", lambda wait=False: None):
-            self.assertEqual(get("/api/machines")[1]["restored"], {"at": 1765300000})
+            self.assertEqual(get("/api/machines")[1]["restored"], {"at": 1765300000, "controllers": self.c.restored_who()})
             req = urllib.request.Request(self.url + "/api/restored/publish", data=b"", method="POST",
                                          headers={"Authorization": "Bearer tok"})
             with urllib.request.urlopen(req, timeout=10) as r:
@@ -21913,7 +21975,7 @@ class TestControllers(StoreBase):
         super().setUp()
         from kiwiserver import web
         write(os.path.join(self.secrets, "ca", "kiwiCA.pem"), "-----BEGIN CERTIFICATE-----\nthe fleet's\n-----END CERTIFICATE-----\n")
-        self.init()
+        self.recovery = self.init()
         controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram0")).set_password(self.PW)
         node = os.path.join(self.tmp, "node", "kn-control")
 
@@ -21937,6 +21999,104 @@ class TestControllers(StoreBase):
         r = subprocess.run([sys.executable, "-m", "kiwiserver", "control", args[0], self.laptop] + list(args[1:]),
                            input=stdin, capture_output=True, text=True, env=self.env)
         return r.returncode, r.stdout + r.stderr
+
+    def change_here(self, section, name, value):
+        """A change in the laptop's fleet file."""
+        data = yaml.safe_load(util.read_text(self.laptop))
+        data.setdefault(section, {})[name] = value
+        write(self.laptop, yaml.safe_dump(data, sort_keys=False))
+
+    def another_control_node(self, where, copy):
+        """A new control node, with the network from this network backup; the laptop finds it where the one before was."""
+        from kiwiserver import web
+        n = controlmod.Control(os.path.join(self.tmp, where, "fleet.yaml"), kiwi_cmd=["true"], run_dir=os.path.join(self.tmp, where + "-ram"))
+        self.session = n.restore_run(n.setup_code(), self.PW, copy, self.recovery)[1]
+        _server, port = serve_app(self, web.make_app(n), log_level="error")
+        remote_file = os.path.join(os.path.dirname(self.laptop), "control", "remote")
+        said = json.loads(util.read_text(remote_file))
+        write(remote_file, json.dumps(dict(said, url="http://127.0.0.1:%d" % port)))
+        return n
+
+    def test_who_opens_the_store_again_after_a_restore_is_named_and_left_out_by_a_person(self):
+        """A network backup from before a controller was removed: nothing on a new control node can tell, so all are named."""
+        self.assertEqual(self.laptop_does("join", "--name", "laptop", stdin=self.n.new_invite(self.url) + "\n")[0], 0)
+        for name in ("lost-tablet", "sold-pc"):
+            self.n.store.add(name, store.keygen(self.n.store.pq())[1])
+        _name, copy = self.n.network_copy()
+        n = self.another_control_node("node2", copy)
+        made = calendar.timegm(time.strptime(backup.read_copy(copy)[0]["time"], "%Y-%m-%dT%H:%M:%SZ"))
+        self.assertEqual((n.restored()["made"], n.restored_who()), (made, ["laptop", "lost-tablet", "sold-pc"]))
+        day = util.at(made, "%d %b %Y %H:%M")
+        # the page: each with a tick, and Publish takes out who has none
+        url = json.loads(util.read_text(os.path.join(os.path.dirname(self.laptop), "control", "remote")))["url"]
+
+        def page(path, data=None):
+            req = urllib.request.Request(url + path, data=data, headers={"Cookie": "kiwi_session=%s" % self.session, "Accept": "text/html"})
+            with urllib.request.urlopen(req, timeout=20) as a:
+                return a.read().decode()
+        home = page("/?look=shared")
+        self.assertIn("Restored from a network backup of %s." % day, home)
+        self.assertEqual(re.findall(r'name="keep" value="([^"]+)" checked', home), n.restored_who())
+        form = [("csrf", n.csrf(self.session))] + [("asked", x) for x in n.restored_who()] + [
+            ("keep", x) for x in n.restored_who() if x != "sold-pc"]
+        # the command line: named, and nothing done before --yes
+        rc, out = self.laptop_does("publish")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"restored from a network backup of \d\d \w{3} \d{4} \d\d:\d\d\. The machines keep what they run until it is published")
+        self.assertIn("these controllers open the secret store again: laptop, lost-tablet, sold-pc", out)
+        for wrong, why in (("lost-tablet,nobody", "there is no controller called nobody"), ("lost-tablet,laptop", "that is the controller asking")):
+            rc, out = self.laptop_does("publish", "--yes", "--remove", wrong)
+            self.assertNotEqual(rc, 0)
+            self.assertIn(why, out)
+        self.assertEqual(len(n.restored_who()), 3)              # (one wrong name: none of them is removed)
+        with mock.patch.object(n, "publish", lambda wait=False: None):
+            self.assertIn("The restored network goes to the machines now.", page("/restored/publish", urllib.parse.urlencode(form).encode()))
+            self.assertEqual([x for x, _k in n.controllers() if x not in ("recovery", "control")], ["laptop", "lost-tablet"])
+            self.assertIsNone(n.restored())
+            self.assertIn("nothing waits", self.laptop_does("publish")[1])
+            util.write_text(os.path.join(n.dir, n.RESTORED), "{}")
+            rc, out = self.laptop_does("publish", "--yes", "--remove", "lost-tablet")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("removed: lost-tablet; the restored network goes to the machines now", out)
+        self.assertEqual([x for x, _k in n.controllers() if x not in ("recovery", "control")], ["laptop"])
+        self.assertIsNone(n.restored())
+
+    def test_a_control_node_back_from_an_older_backup_takes_nothing_from_a_controller(self):
+        self.assertEqual(self.laptop_does("join", "--name", "laptop", stdin=self.n.new_invite(self.url) + "\n")[0], 0)
+        self.n.store.add("lost-tablet", store.keygen(self.n.store.pq())[1])
+        self.change_here("clients", "sold-phone", {})
+        rc, out = self.laptop_does("push")
+        self.assertEqual(rc, 0, out)
+        _name, copy = self.n.network_copy()
+        # after that network backup: the tablet is removed, a phone sold, another one and a secret are new
+        self.n.remove("lost-tablet")
+        data = yaml.safe_load(util.read_text(self.laptop))
+        data["clients"] = {"new-phone": {}}
+        write(self.laptop, yaml.safe_dump(data, sort_keys=False))
+        fresh = os.path.join(os.path.dirname(self.laptop), "secrets", "made-since")
+        write(fresh, "new")
+        rc, out = self.laptop_does("push")
+        self.assertEqual(rc, 0, out)
+        n = self.another_control_node("node2", copy)
+        self.assertIn("lost-tablet", [x for x, _k in n.controllers()])
+        rc, out = self.laptop_does("pull")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(sorted(yaml.safe_load(util.read_text(self.laptop))["clients"]), ["new-phone", "sold-phone"])
+        self.assertEqual(util.read_text(fresh), "new")
+        self.assertIn("the control node's network data is from before this controller's last sync (restored from a backup, say)", out)
+        self.assertIn("Only here: the device new-phone, 1 file in the secret store. Only there: the device sold-phone. Removed there again: lost-tablet.", out)
+        self.assertEqual(n.reload_if_pushed(), None)
+        self.assertNotIn("lost-tablet", [x for x, _k in n.controllers()])       # (its removal is known here)
+        self.assertEqual(util.read_text(os.path.join(n.fleet_dir, "secrets", "made-since")), "new")
+        # said once: from here on it is a sync like any other
+        data = yaml.safe_load(util.read_text(self.laptop))
+        del data["clients"]["sold-phone"]
+        write(self.laptop, yaml.safe_dump(data, sort_keys=False))
+        rc, out = self.laptop_does("pull")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.laptop_does("push")[0], 0)
+        self.assertEqual(sorted(yaml.safe_load(util.read_text(n.fleet_path))["clients"]), ["new-phone"])
+        self.assertNotIn("restored", out)
 
     def test_a_computer_at_home_finds_the_control_node_by_its_home_address(self):
         d = os.path.join(self.tmp, "home")
@@ -22414,6 +22574,46 @@ class TestFolderSync(StoreBase):
         self.assertEqual([util.read_text(os.path.join(there, n)) for n in ("laptop.conf", "desktop.conf")], ["only here", "only there"])
         self.assertEqual(self.run_cli("control", "pull", self.f.path)[0], 0)
         self.assertEqual(util.read_text(os.path.join(self.secrets, "laptop.conf")), "only here")
+
+    def test_a_folder_put_back_to_an_older_copy_takes_nothing_away(self):
+        there = self.both_joined()
+        write(os.path.join(self.secrets, "old.conf"), "removed since")
+        self.assertEqual(self.run_cli("control", "push", self.f.path)[0], 0)
+        self.assertEqual(self.laptop_does("pull")[0], 0)
+        older = os.path.join(self.tmp, "older")
+        shutil.copytree(self.folder, older)
+        os.remove(os.path.join(there, "old.conf"))
+        write(os.path.join(there, "new.conf"), "made since")
+        rc, out = self.laptop_does("push")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.run_cli("control", "pull", self.f.path)[0], 0)
+        shutil.rmtree(self.folder)
+        shutil.copytree(older, self.folder)
+        rc, out = self.laptop_does("pull")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(util.read_text(os.path.join(there, "new.conf")), "made since")
+        self.assertIn("the folder's network data is from before this controller's last sync (restored from a backup, say)", out)
+        self.assertIn("Only here: 1 file in the secret store. Only there: 1 file in the secret store. ", out)
+        rc, out, err = self.run_cli("control", "pull", self.f.path)
+        self.assertEqual((rc, "from before" in out + err), (0, False), err)
+        self.assertEqual(sorted(n for n in os.listdir(self.secrets) if n in ("new.conf", "old.conf")), ["new.conf", "old.conf"])
+
+    def test_what_the_folder_brings_beside_a_control_node_is_named(self):
+        """A device that was removed at the control node: the folder does not know it."""
+        self.both_joined()
+        d, name = os.path.dirname(self.f.path), os.path.basename(self.f.path)
+        for own in (False, True):
+            data = yaml.safe_load(util.read_text(self.laptop))
+            data.setdefault("clients", {})["old-phone-%d" % own] = {}
+            write(self.laptop, yaml.safe_dump(data, sort_keys=False))
+            self.assertEqual(self.laptop_does("push")[0], 0)
+            if own:
+                write(os.path.join(self.secrets, "own.conf"), "x")
+            err = io.StringIO()
+            with mock.patch.object(controlsync, "remote_of", lambda _d: {"url": "https://control.home"}), contextlib.redirect_stderr(err):
+                controlsync.pull_dir(d, name, self.folder)
+            self.assertIn("new here from the synced folder: the device old-phone-%d. The folder does not know" % own, err.getvalue())
+            self.assertEqual(self.laptop_does("pull")[0], 0)
 
     def test_a_copy_without_a_record_and_a_key_from_a_file(self):
         """A copy from a network backup on a new computer: nothing in its keyring, the key in a file."""
@@ -23006,6 +23206,21 @@ class TestMerge(unittest.TestCase):
         enc = lambda d: {k: v.encode() for k, v in d.items()}
         merged, theirs, both = merge.merge(enc(base), enc(here), enc(there))
         return {k: v.decode() for k, v in merged.items()}, theirs, both
+
+    def test_a_copy_from_before_the_last_sync(self):
+        """Its base is what the last sync and that copy share: a change made here since counts, a value it alone has is asked about."""
+        from kiwiserver import merge
+        y = lambda **kw: {"fleet.yaml": json.dumps(kw).encode()}                # noqa: E731
+        last = y(hosts={"a": {"x": 1}, "old": {}, "new": {}}, zone="B")
+        there = y(hosts={"a": {"x": 1}, "old": {}}, zone="B")                   # (from before `new`)
+        here = y(hosts={"a": {"x": 2}, "new": {}}, zone="B")                    # since then: a changed, old removed
+        base = merge.from_before(last, there)
+        merged, _theirs, both = merge.merge(base, here, there)
+        self.assertEqual((json.loads(merged["fleet.yaml"]), both), (json.loads(here["fleet.yaml"]), []))
+        self.assertEqual(merge.merge(last, here, there)[0] == merged, False)    # (with the last sync itself `new` is gone)
+        there = y(hosts={"a": {"x": 1}, "old": {}}, zone="A")                   # an old value, or one changed there since
+        self.assertEqual(merge.merge(merge.from_before(last, there), here, there)[2], ["fleet.yaml"])
+        self.assertEqual(merge.from_before({"secrets/x": b"1", "secrets/y": b"1"}, {"secrets/x": b"1", "secrets/y": b"2"}), {"secrets/x": b"1"})
 
     def test_a_missing_fleet_file_is_no_removal(self):
         both = {"fleet.yaml": "hosts: {}\n", "secrets/seed": "s"}

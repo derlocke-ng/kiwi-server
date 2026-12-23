@@ -272,6 +272,48 @@ class TestData(StoreBase):
         self.c.spare_tick()                         # the job ended
         self.assertEqual(sent[2:], [self.disk()])
 
+    def test_a_job_asks_that_the_spare_has_what_is_on_the_disk(self):
+        """rotate-machine-key, machine after machine: before one is told, the spare has the store as it is by then, not the
+        one from before the job. A spare that is off does not hold it up for long."""
+        from kiwiserver import machinekey
+        sent, env = self.ticks(), {}
+        self.enterContext(mock.patch.object(self.c.charge, "asks", lambda: True))
+        self.c.spare_tick()
+        before = self.disk()
+
+        def asks():
+            with mock.patch.dict(os.environ, env):
+                return machinekey.spare_knows(wait=20)
+        with self.c.lock, self.c._as_it_begins(True), self.c._spare_asked({"action": "rotate-machine-key"}, env):
+            write(os.path.join(self.dir, "secrets", "new"), "both keys of a machine")
+            self.c.store.sync()
+            self.c.spare_tick()
+            self.assertEqual(sent[-1], before)              # (nobody asked: a job may be between two files)
+            self.assertEqual(asks(), "")
+            self.assertEqual(sent[-1], self.disk())
+            self.assertNotEqual(sent[-1], before)
+            write(os.path.join(self.dir, "secrets", "new"), "the next machine")
+            self.c.store.sync()
+            with mock.patch.object(self.c, "SPARE_FIRST", 0.5), mock.patch.object(self.c, "spare_tick", lambda: time.sleep(3)):
+                self.assertEqual(asks(), "it does not answer")
+            self.assertEqual(asks(), "")
+            self.assertEqual(sent[-1], self.disk())
+            folder = env[machinekey.SPARE_ASK]
+        self.assertFalse(os.path.exists(folder))
+        with self.c._spare_asked({"action": "apply"}, {}) as _:     # (others may write two files at that moment)
+            self.assertEqual(machinekey.spare_knows(), "")
+
+    def test_a_job_of_the_control_nodes_has_the_way_to_ask(self):
+        sent = self.ticks()
+        self.enterContext(mock.patch.object(self.c.charge, "asks", lambda: True))
+        code = "from kiwiserver import machinekey; import os; print('answer=%r %s' % (machinekey.spare_knows(wait=20), machinekey.SPARE_ASK in os.environ))"
+        meta = {"id": "20261223-000000-abcd", "action": "rotate-machine-key", "hosts": [], "user": "admin", "queued": 1}
+        with mock.patch.dict(os.environ, {"PYTHONPATH": os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib")}):
+            self.c._run(meta, [sys.executable, "-c", code])
+        with open(os.path.join(self.c.jobs_dir, meta["id"] + ".log")) as f:
+            self.assertIn("answer='' True", f.read())
+        self.assertEqual(sent[-1], self.disk())
+
     def test_after_a_restart_a_running_job_comes_first(self):
         """Nothing is known about the files on the disk yet: they are read once no job holds them."""
         sent = self.ticks()

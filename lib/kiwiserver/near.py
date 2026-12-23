@@ -102,10 +102,10 @@ def psk(fleet, a, b):
 
 def identity(fleet, host):
     """(its WireGuard public key, its one VPN address) from the config the network's first master issued, or None for a
-    machine that is not on the VPN yet."""
+    machine that is not on the VPN yet. The key may be named there only: it was made on the machine (machinekey.py)."""
     try:
         text = util.read_text(fleet.resolve_path("secrets/%s.conf" % host.hostname))
-        public = wgeasy.public_key(wgeasy.private_key(text))
+        public = wgeasy.config_public(text)
     except (OSError, KiwiError, ValueError):
         return None
     m = re.search(r"^\s*Address\s*=\s*([0-9.]+)", text, re.M)

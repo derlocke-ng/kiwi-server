@@ -5361,6 +5361,28 @@ def self_apply(update=False, role=None, address=None):
                                     % (body, agentmod.UNIT))
 
 
+def own_keys_again(args, fleet, hosts, roles, ms):
+    """Before the roles are made: a machine whose WireGuard key was made on it and that was installed anew gets one made here."""
+    from . import machinekey, rotate
+    rotate.resolve(fleet, roles, ms)        # (the masters' too, which this apply may leave out: what VPN server they have)
+    st = store.Store.for_fleet(fleet.path)
+
+    def reach(x):
+        return remote.reach(x, args.ssh if x in hosts else None)
+    for h, m in machinekey.lost(fleet, hosts, reach):
+        try:
+            machinekey.again(fleet, h, m, keep=lambda: st.exists() and st.sync(), reach=reach)
+        except KiwiError as e:
+            util.warn("%s: %s" % (h.name, e))
+
+
+def own_keys_heard(args, fleet, names):
+    """The applied machines whose master heard their next WireGuard key: the one before goes."""
+    from . import machinekey
+    st = store.Store.for_fleet(fleet.path)
+    machinekey.heard(fleet, names, keep=lambda: st.exists() and st.sync())
+
+
 def cmd_apply_or_preview(args):
     """`apply`, or with --dry-run the preview of the same machines (--changed too): nothing is sent to a machine. The
     command's own: what applies as a step of something else (adopt, a RAM master's watch, update) calls cmd_apply."""
@@ -5423,6 +5445,8 @@ def cmd_apply(args):
             fleet, roles, ms = load(args)
             hosts = fleet.select(args.hosts)
     check(fleet, roles, ms, hosts)
+    if not args.no_run:
+        own_keys_again(args, fleet, hosts, roles, ms)
     r = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet))
     refuse_names_left_out(fleet, r, hosts)
     failed = []
@@ -5833,6 +5857,8 @@ def cmd_apply(args):
         util.say("at once: %s" % ", ".join(h.name for h in wave))
         with concurrent.futures.ThreadPoolExecutor(max_workers=at_once(len(wave), getattr(args, "at_once", None))) as pool:
             list(pool.map(lambda h: one(h, h.name), wave))
+    if not args.no_run:
+        own_keys_heard(args, fleet, [h.name for h in hosts if h.name not in failed])
     for server, new in sorted(backup_untold(fleet).items()):
         util.warn("%s does not take the backups of %s yet: %s"
                   % (server, ", ".join(new), util.do("Apply on its page", "kiwi-server apply %s %s" % (shown_path(fleet.path), server))))
@@ -7925,6 +7951,12 @@ def cmd_enroll(args):
                     told(backupmod.give_key(master, way(), client_name, "", mine), name)
                 except KiwiError as e:
                     util.warn("%s: whether it still has the WireGuard key %s made was not seen (%s)" % (master.name, name, e))
+    if host and not wgeasy.private_key(text) and wgplain.plain(master):     # a key made on the machine (machinekey.py)
+        had = fleet.resolve_path("secrets/%s.conf" % conf_stem(fleet, master, host.hostname))
+        had = util.read_text(had) if os.path.isfile(had) else ""
+        c = next(c for c in wgplain.Peers(fleet, master).state["clients"].values() if c.get("name") == host.hostname)
+        text = wgeasy.with_own_key(text, c["publicKey"], c.get("preSharedKey") or "",
+                                   wgeasy.private_key(had) if wgeasy.config_public(had) == c["publicKey"] else "")
     same = getattr(args, "same_key", None)
     if same and not host and wgeasy.private_key(text) != same:
         # the key it has on the network's first master (its one config reaches both)
@@ -8513,6 +8545,12 @@ def _render_or_build(args, build):
     if args.bare or (build and not offline):       # an ISO is bare unless it is asked for by name
         make_bare(fleet, hosts, util.say)
     check(fleet, roles, ms, hosts)
+    if build:
+        from . import machinekey, rotate
+        rotate.resolve(fleet, roles, ms)
+        st = store.Store.for_fleet(fleet.path)
+        for h in hosts:
+            machinekey.for_media(fleet, h, keep=lambda: st.exists() and st.sync())
     if build and offline:       # media with the whole role: not for a machine written without an encrypted disk (atrest.py)
         for h in hosts:
             atrestmod.check(h)
@@ -9085,6 +9123,19 @@ def cmd_rotate(args):
     for n in list(args.hosts) + list(args.waive or []):
         if n not in fleet.hosts:
             raise KiwiError("no such machine: %s" % n)
+    if args.action == "machine-key":        # docs/design/rotate-machine-keys.md: made on each machine, one master after the other
+        from . import machinekey
+        if not args.waive and forward_to_control(fleet, "rotate-machine-key", list(args.hosts), ""):
+            return
+        ssh_configure(fleet)
+        st = store.Store.for_fleet(fleet.path)
+        left = machinekey.rotate(fleet, lambda name: main(["apply", args.fleet, name]), args.hosts, args.waive or (),
+                                 args.why or "", keep=lambda: st.exists() and st.sync())
+        if share(args.fleet, "push"):
+            util.say("the other controllers and the control node have the result")
+        if left:
+            raise SystemExit(1)
+        return
     if args.action == "seed":
         st = store.Store.for_fleet(fleet.path)
 
@@ -12169,7 +12220,7 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server nbde <network>                    Disk unlock: which Tang servers unlock which machine (network unlock, NBDE)
   kiwi-server unlock <network> <machine>        unlock its disk at boot: forward a Tang server into its initramfs
                                                 (--manual: type its LUKS password)
-  kiwi-server rotate <network> [ssh|seed|ring NAME|ring all|ca|wireguard MASTER]
+  kiwi-server rotate <network> [ssh|seed|machine-key [NAME]|ring NAME|ring all|ca|wireguard MASTER]
                                                 rotate keys: what is due, or one kind (ca and wireguard in steps:
                                                 --finish; wireguard --switch between)
   kiwi-server wake <network> <machine>          Wake-on-LAN: another machine of its LAN starts it
@@ -12679,9 +12730,10 @@ def build_parser():
     s.add_argument("--days", type=int, default=sshca.USER_DAYS, help="sign: how long the SSH certificate is valid (default %(default)s)")
     s.add_argument("--known-hosts", metavar="FILE", help="trust: instead of ~/.ssh/known_hosts")
     s = sub("rotate", cmd_rotate); s.add_argument("fleet", metavar="network")
-    s.add_argument("action", nargs="?", choices=("ssh", "seed", "ring", "ca", "wireguard", "vpn-key", "luks"),
+    s.add_argument("action", nargs="?", choices=("ssh", "seed", "machine-key", "ring", "ca", "wireguard", "vpn-key", "luks"),
                    help="without: the list of what can be rotated. "
                    "ssh: the admin SSH key and the SSH CA. seed: the service secrets that a restart can change. "
+                   "machine-key: the machines' own WireGuard keys, made on each machine. "
                    "ring NAME: the Tang keys of a Tang server, and every disk bound to it bound again. "
                    "ca: a new CA beside the old one (both trusted until --finish). "
                    "wireguard MASTER: the master's WireGuard key, announced, then --switch, then --finish (vpn-key: the same). "

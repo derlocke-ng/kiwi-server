@@ -159,7 +159,12 @@ order without a rule, and for a rule without a route.
   keeps an operator from the accounts' machine: there are many ways to cut it off (its router, a master, its power),
   and an operator who may restart everything else is who mends it at night.
 - The last admin: the network password logs in as an admin whenever no admin account could (none in `admins`,
-  or the accounts do not answer), also with "emergency only" on.
+  or the accounts do not answer), also with "emergency only" on. The accounts are asked before it is refused.
+
+**A role that ends takes with it:** the controller invites of who is no admin any more (also when another role is
+left: what joins with one could do everything), the page's logins when none is left, and the jobs that still wait:
+a job asks for the role again when its turn comes. The controllers of a deleted account are nobody's from then on,
+so the next person of that name does not lend them a role; each deleted account counts once, wherever it was deleted.
 
 **For Kiwi and Kiwi Server** (agreed with Kiwi's session): `GET /api/me` answers `{"role", "may": [words]}`, all
 that this person can do; an app hides by `may` and keeps no table. A refusal is 403 `{"error": "role", "needs":

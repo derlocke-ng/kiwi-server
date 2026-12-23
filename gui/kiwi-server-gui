@@ -287,7 +287,8 @@ def pill(text, kind, tip=None):
 # the document
 # ---------------------------------------------------------------------------
 # the warnings a machine may leave out (kiwi-server's facts.QUIETABLE, its setting `quiet`)
-QUIETABLE = ("disk-plain", "data-disk-plain", "clock", "memory", "failed-units", "unhealthy", "not-applied")
+QUIETABLE = ("disk-plain", "data-disk-plain", "swap-plain", "clock", "memory", "failed-units", "unhealthy", "not-applied",
+             "reboot-waits", "image-waits", "image-failed")
 
 
 def messages_file():

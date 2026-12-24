@@ -519,14 +519,25 @@ class PlacesTest(unittest.TestCase):
              "problems": [{"key": "new-address", "level": "bad", "text": "waiting for unlock at a new address: 198.51.33.20"}]}
         b = ui.machine_banner(m)
         self.assertEqual((b["title"], b["button"]["do"]), ("Waits for unlock: new address", "machine:new-address:damson"))
-        x = {"machine": "damson", "address": "198.51.33.20", "was": ["198.51.100.7"], "similar": True, "site": "", "first": 900, "last": 990,
-             "masters": ["crumble"]}
+        x = {"machine": "damson", "address": "198.51.33.20", "was": ["198.51.100.7"], "near": "range", "site": [], "here": False, "beside": [],
+             "others": [], "more": False, "up": False, "first": 900, "last": 990, "masters": ["crumble"]}
         rows = ui.new_address_place("damson", {"asks": [x], "allowed": []}, now=1000)["parts"][0]["rows"]
-        self.assertEqual([r["title"] for r in rows], ["198.51.33.20", "198.51.100.7", "10 s ago", "Same range", "Allow once"])
+        self.assertEqual([r["title"] for r in rows], ["198.51.33.20", "198.51.100.7", "10 s ago", "Same range as before", "Allow once"])
+        self.assertFalse([r for r in rows if r.get("dot") == "ok"])            # nothing here says that it is fine: a thief may have that too
         go = rows[-1]["buttons"][0]
         self.assertEqual(go["do"], "address-allow:198.51.33.20:damson")
-        self.assertIn("Only after a power cut", go["ask"][1])
-        rows = ui.new_address_place("damson", {"asks": [dict(x, similar=False, site="198.51.100.7")]}, now=1000)["parts"][0]["rows"]
+        self.assertIn("the public address your router shows now", go["ask"][1])        # what to compare it with
+        # its key used at two addresses at once: said first, here and above the machine
+        place = ui.new_address_place("damson", {"asks": [dict(x, others=["192.0.2.66"]), dict(x, address="192.0.2.66", others=["198.51.33.20"])],
+                                                "silent": ["crumble-b"]}, now=1000)
+        self.assertEqual([(p["title"], p["level"]) for p in place["parts"] if p["kind"] == "banner"],
+                         [("Several addresses at once: its disk may have been copied", "bad"), ("crumble-b could not be asked", "warn")])
+        self.assertIn("its disk may have been copied", place["parts"][-1]["rows"][-1]["buttons"][0]["ask"][1])
+        b = ui.machine_banner(dict(m, problems=[{"key": "new-addresses", "level": "bad", "text": "x"}]))
+        self.assertEqual((b["title"], b["level"]), ("Waits for unlock: several addresses", "bad"))
+        row = next(r for r in ui.new_address_place("damson", {"asks": [dict(x, beside=["kumquat"])]}, now=1000)["parts"][0]["rows"] if r["title"] == "kumquat")
+        self.assertEqual(row["sub"], "Of its site, dials from here too")
+        rows = ui.new_address_place("damson", {"asks": [dict(x, near="", site=["198.51.100.7"])]}, now=1000)["parts"][0]["rows"]
         self.assertFalse([r for r in rows if r.get("buttons")])                # its site is on the VPN: it is elsewhere, nothing to press
         let = ui.new_address_place("damson", {"allowed": [{"address": "198.51.33.20", "until": 2800}]}, now=1000)["parts"][0]["rows"][0]
         self.assertEqual((let["title"], let["sub"]), ("198.51.33.20", "Until %s" % ui.clock_at(2800, 1000)))

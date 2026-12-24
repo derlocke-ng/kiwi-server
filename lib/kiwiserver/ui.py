@@ -834,6 +834,9 @@ def master_place(name, rep, away=""):
     return {"key": "master-use", "title": "Use as master", "sub": name, "back": {"to": "/hosts/%s" % name, "label": name}, "parts": parts}
 
 
+NEW_ADDRESS = {"new-address": "new address", "new-addresses": "several addresses", "elsewhere": "unknown address"}    # (bootrelay.dials)
+
+
 def machine_banner(m, now=None):
     """A machine's one state that wants something, on top of it with its one next step (the UX review of 8 Dec 2026:
     "why is it red" ended in text): waiting for unlock (Unlock disk), unreachable (Wake where its LAN can wake it, else
@@ -842,8 +845,9 @@ def machine_banner(m, now=None):
     if m["locked"]:
         return {"kind": "banner", "title": "Its disk waits for unlock at boot",
                 "level": "warn", "button": button("Unlock disk", "run:unlock:%s" % name, "suggested")}
-    if any(p.get("key") == "new-address" for p in m.get("problems") or []):     # (no master lets its tunnel in until then)
-        return {"kind": "banner", "title": "Waits for unlock: new address", "level": "warn",
+    dials = next((p["key"] for p in m.get("problems") or [] if p.get("key") in NEW_ADDRESS), "")
+    if dials:                   # (no master lets its tunnel in until then)
+        return {"kind": "banner", "title": "Waits for unlock: %s" % NEW_ADDRESS[dials], "level": "warn" if dials == "new-address" else "bad",
                 "button": button("New address…", "machine:new-address:%s" % name, "suggested")}
     if m["answered"] and not m["ok"] and m["state"] == "down" and m.get("provider") and not m["locked"]:
         # a rented server that does not answer: off and on at its hosting provider is the next step there
@@ -1909,30 +1913,40 @@ NBDE = "Network unlock (NBDE)"
 NBDE_INFO = ("Network-bound disk encryption: Clevis unlocks LUKS at boot via Tang. Off: LUKS password or Unlock disk.")
 
 
-def new_address_ask(name, address):
-    """The question before an address is allowed: [heading, body, verb]."""
-    return ["Allow %s for %s?" % (address, name),
-            "Only after a power cut or a change of provider you know of. A stolen machine dials from a new address too. "
-            "It counts for its unlock tunnel only, 30 minutes at most.", "Allow once"]
+def new_address_ask(name, x):
+    """The question before an address is allowed (`x`: an ask of bootrelay.dials): [heading, body, verb]."""
+    from . import bootrelay
+    return ["Allow %s for %s?" % (x["address"], name), " ".join(bootrelay.dial_words(x) + [
+        bootrelay.COMPARE, "A stolen machine dials from a new address too. It counts for its unlock tunnel only, 30 minutes at most."]), "Allow once"]
 
 
 def new_address_place(name, got, now=None):
-    """A machine that waits at boot and dials its masters from an address they do not know (backlog 395): that address
-    beside the one before, and Allow once. `got`: `unlock --addresses --porcelain` of this machine, or {error}."""
-    now, parts = now or time.time(), []
+    """A machine that waits at boot and dials its masters from an address they do not know (backlog 395): each of its
+    addresses beside the one before, what speaks against it, and Allow once. `got`: `unlock NAME --addresses --porcelain`, or
+    {error}. No dot says that one is fine: whether it is, the person's own router says."""
+    from . import bootrelay
+    now, parts, asks = now or time.time(), [], got.get("asks") or []
     if got.get("error"):
         parts.append({"kind": "banner", "title": got["error"], "level": "bad"})
-    for x in got.get("asks") or []:
+    if any(bootrelay.copied(x) for x in asks):
+        parts.append({"kind": "banner", "title": "Several addresses at once: its disk may have been copied", "level": "bad"})
+    if got.get("silent") and (asks or got.get("allowed")):
+        parts.append({"kind": "banner", "title": "%s could not be asked" % facts.listed(got["silent"]), "level": "warn"})
+    for x in asks:
         rows = [row(x["address"], "It dials from here", copy=True), row(", ".join(x["was"]) or "Not known", "Address before"),
                 row("%s ago" % short(max(0, now - x["last"])), "Last try, on %s" % ", ".join(x["masters"]))]
+        if x["near"]:
+            rows.append(row("Same address as before" if x["near"] == "same" else "Same range as before", "Often the same provider"))
+        if x["here"]:
+            rows.append(row("On the VPN from here", "Another machine of its site"))
+        if x["beside"]:
+            rows.append(row(facts.listed(x["beside"]), "Of its site, dials from here too"))
         if x["site"]:
-            rows.append(row("Not its site's address", "Its site is on the VPN from %s" % x["site"], dot="bad", lines=0))
+            rows.append(row("Not its site's address", "Its site is on the VPN from %s" % ", ".join(x["site"]), dot="bad", lines=0))
         else:
-            rows.append(row("Same range" if x["similar"] else "Another range",
-                            "Often the same provider" if x["similar"] else "Another provider, or another place", dot="ok" if x["similar"] else "warn"))
             rows.append(row("Allow once", "Its unlock tunnel only, 30 minutes at most", buttons=[
-                button("Allow…", "address-allow:%s:%s" % (x["address"], name), "suggested", new_address_ask(name, x["address"]))]))
-        parts.append(group("", rows, info="Allow it only after a power cut or a change of provider you know of."))
+                button("Allow…", "address-allow:%s:%s" % (x["address"], name), "", new_address_ask(name, x))]))
+        parts.append(group("", rows, info=bootrelay.COMPARE))
     if got.get("allowed"):
         parts.append(group("Allowed", [row(x["address"], "Until %s" % clock_at(x["until"], now)) for x in got["allowed"]]))
     if not parts:

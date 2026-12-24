@@ -8959,9 +8959,9 @@ def make_app(control: Control):
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
         try:
-            # (with the machines that dial a master from an address it does not know, as the last look had it; one is
-            # allowed with POST /api/jobs {action: "address-allow", hosts: [machine], at: address})
-            out = dict({"machines": control.unlock_picture()}, **control.dials_seen())
+            # (for who may allow one, POST /api/jobs {action: "address-allow", hosts: [machine], at: address}: the machines
+            # that dial a master from an address it does not know, as the last look had it)
+            out = dict({"machines": control.unlock_picture()}, **(control.dials_seen() if allowed(request, "controllers") else {}))
             who = bearer(request)
             if who:                     # a controller: how its unlock kit stands (docs/design/unlock-kit.md)
                 out["kit"] = control.unlock_kit_state(who)
@@ -9024,10 +9024,11 @@ def make_app(control: Control):
         show = show if show in dict(timeline.FILTERS) else "all"
         if not classic(request):
             net, _ms, _st, _info = page_net()
-            place = uimod.audit_log(timeline.merge(jobs=control.jobs(40), log=control.audit_tail(200, ssh="beside")), show)
+            log = control.audit_tail(200, ssh="beside", addresses=allowed(request, "controllers"))
+            place = uimod.audit_log(timeline.merge(jobs=control.jobs(40), log=log), show)
             body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/activity"))
             return page("ui.html", request, "/activity", live=True, adw=True, place=place, body=body)
-        show, days = audit_days(show)
+        show, days = audit_days(show, allowed(request, "controllers"))
         return page("activity.html", request, "/activity", live=True, days=days, show=show, show_filters=timeline.FILTERS,
                     badge=timeline.badge, clock=timeline.clock)
 
@@ -9201,7 +9202,7 @@ def make_app(control: Control):
             if verb == "address-allow":     # address-allow:ADDRESS:MACHINE, asked first
                 at = rest.rsplit(":", 1)[0]
                 return {"post": "/run", "fields": {"action": "address-allow", "host": host, "at": at},
-                        "confirm": " ".join(uimod.new_address_ask(host, at)[:2])}
+                        "confirm": "Allow %s for %s?" % (at, host)}     # (its row's own question says the rest)
             if verb == "vps-revert":        # Server snapshots: back to one (vps-revert:SNAPSHOT:MACHINE), asked first
                 snap = rest.rsplit(":", 1)[0]
                 return {"post": "/run", "fields": {"action": "vps-revert", "host": host, "at": snap},
@@ -10336,9 +10337,9 @@ def make_app(control: Control):
         from . import machtable
         net = page_net()[0]
         # (one that waits where no master lets it in yet is said too, `new_address`: its address is allowed first)
-        new = {m["name"] for m in net.get("machines") or [] if any(p.get("key") == "new-address" for p in m.get("problems") or [])}
+        new = {m["name"]: p["key"] for m in net.get("machines") or [] for p in m.get("problems") or [] if p.get("key") in uimod.NEW_ADDRESS}
         names = [m["name"] for m in net.get("machines") or [] if machtable.state(m) == "unlock" or m["name"] in new]
-        return [dict({"name": n, "since": s}, **({"new_address": True} if n in new else {}))
+        return [dict({"name": n, "since": s}, **({"new_address": new[n]} if n in new else {}))
                 for n, s in sorted(control.waiting_since(names).items())]
 
     @app.post("/api/watch")
@@ -10561,7 +10562,8 @@ def make_app(control: Control):
         Activity…): the newest tasks and the log of who did what. Names and times; no output, no secret."""
         if not bearer(request):
             return JSONResponse({"error": "who?"}, status_code=401)
-        return {"jobs": [{k: j.get(k) for k in JOB_FIELDS} for j in control.jobs(15)], "entries": timeline.fold(control.audit_tail(40, ssh="beside"))}
+        log = control.audit_tail(40, ssh="beside", addresses=allowed(request, "controllers"))
+        return {"jobs": [{k: j.get(k) for k in JOB_FIELDS} for j in control.jobs(15)], "entries": timeline.fold(log)}
 
     EVENT_QUIET = 20            # seconds: a comment then, so that no proxy closes a quiet stream
 
@@ -10577,9 +10579,9 @@ def make_app(control: Control):
         show = show if show in dict(timeline.FILTERS) else "all"
         return show, timeline.by_day(timeline.keep(timeline.merge(**sources), show))
 
-    def audit_days(show):
+    def audit_days(show, addresses=False):
         """The Activity page's days: the jobs and the audit log, merged. One for the page and the API."""
-        return merged_days(show, jobs=control.jobs(40), log=control.audit_tail(200, ssh="beside"))
+        return merged_days(show, jobs=control.jobs(40), log=control.audit_tail(200, ssh="beside", addresses=addresses))
 
     def days_json(show, days):
         """The days as the page draws them: each entry's words, how it ended (`badge`, the page's word or ""), its
@@ -10612,7 +10614,7 @@ def make_app(control: Control):
         """The Activity page: {show, filters, days} as a machine's History has them, for the whole network."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "who?"}, status_code=401)
-        return days_json(*audit_days(show))
+        return days_json(*audit_days(show, allowed(request, "controllers")))
 
     @app.get("/api/v1/events")
     async def api_events(request: Request):

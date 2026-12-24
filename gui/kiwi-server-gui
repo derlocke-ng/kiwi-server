@@ -4798,7 +4798,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
 # control page's, from kiwiserver's plain modules
 from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, machtable, wgeasy  # noqa: E402
 # each shared place said once (kiwiserver.ui): drawn here with libadwaita's widgets, by the page as HTML in its measures
-from kiwiserver import fleetstate, people as peoplemod, rotate as rotatemod, ui as uimod  # noqa: E402
+from kiwiserver import bootrelay as relaymod, fleetstate, people as peoplemod, rotate as rotatemod, ui as uimod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
 from kiwiserver.form import BASE_GROUPS, SECTION_TARGETS  # noqa: E402
 from kiwiserver.util import KiwiError, NAMES_ASKED, NAME_LINES, at as timed, network_zone, said as split_names, told  # noqa: E402
@@ -14256,26 +14256,26 @@ class Window(Adw.ApplicationWindow):
         threading.Thread(target=ask, daemon=True).start()
 
     def new_address_ask(self, name):
-        """A machine that waits at boot and dials from an address its masters do not know: that address beside the one before,
-        and Allow once (unlock --allow-address), as the control page's New address place."""
+        """A machine that waits at boot and dials from addresses its masters do not know: each beside what is known of it, and
+        Allow once (unlock --allow-address), as the control page's New address place."""
         def got(rc, out, err):
             try:
                 said = json.loads(out) if rc == 0 else {}
             except ValueError:
                 said = {}
-            x = next((x for x in said.get("asks") or [] if not x["site"]), None)
-            if not x:
+            if not said.get("asks"):
                 self.toast((err.strip().splitlines() or ["It dials no master from an unknown address now"])[-1])
                 return False
-            head, body, verb = uimod.new_address_ask(name, x["address"])
-            before = "Address before: %s%s" % (", ".join(x["was"]) or "not known", " (same range)" if x["similar"] else "")
-            dlg = Adw.AlertDialog(heading=head, body="%s\n\n%s" % (before, body))
+            place = uimod.new_address_place(name, said)
+            asks = {x["address"]: x for x in said["asks"]}
+            dlg = Adw.AlertDialog(heading="New address of %s" % name, body="\n".join(
+                [p["title"] + "." for p in place["parts"] if p["kind"] == "banner"]
+                + ["%s: %s" % (x["address"], " ".join(relaymod.dial_words(x))) for x in said["asks"]] + [relaymod.COMPARE]))
             dlg.add_response("cancel", "Cancel")
-            dlg.add_response("go", verb)
-            dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+            for a in [a for a, x in asks.items() if not x["site"]]:
+                dlg.add_response(a, "Allow %s…" % a)
             dlg.set_close_response("cancel")
-            dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
-                ["unlock", self.doc.path, name, "--allow-address", x["address"]], "Allowing %s for %s…" % (x["address"], name)))
+            dlg.connect("response", lambda _d, a: a in asks and self.new_address_allow(name, asks[a]))
             dlg.present(self)
             return False
 
@@ -14283,6 +14283,18 @@ class Window(Adw.ApplicationWindow):
             rc, out, err = run_cli(self.cli, ["unlock", self.doc.path, name, "--addresses", "--porcelain"], timeout=90)
             GLib.idle_add(got, rc, out, err)
         threading.Thread(target=ask, daemon=True).start()
+
+    def new_address_allow(self, name, x):
+        """The one question before an address is allowed (ui.new_address_ask)."""
+        head, body, verb = uimod.new_address_ask(name, x)
+        dlg = Adw.AlertDialog(heading=head, body=body)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", verb)
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+        dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
+            ["unlock", self.doc.path, name, "--allow-address", x["address"]], "Allowing a new address for %s…" % name))
+        dlg.present(self)
 
     def master_use_ask(self, name):
         """A standby master's Use as master…: what changes and what comes after (masters --in-use --dry-run), then the one

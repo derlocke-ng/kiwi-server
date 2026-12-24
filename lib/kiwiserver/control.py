@@ -4320,13 +4320,14 @@ class Control:
         except (subprocess.TimeoutExpired, ValueError, IndexError, KeyError):
             return None
 
-    def audit_tail(self, n=50, ssh=True):
+    def audit_tail(self, n=50, ssh=True, addresses=False):
         """The audit log's newest `n` lines, the newest first. `ssh`: what the machines told of who logged in there
         (timeline.SSH_SAID), up to sshlogins.MOST_AN_HOUR lines an hour from each. True: lines as any other. "beside",
         for a list people read: they are not counted, and those between the `n` lines come along (timeline.merge folds
         them), so they push nothing else out: the newest of each machine up to a quarter of `n` or one hour's worth,
         of all machines four times that. One line says where a machine's older ones are left out; timeline.ROUTINE is left
-        out too. False, for a look for something else: without them."""
+        out too. False, for a look for something else: without them. `addresses`: with the address a machine was allowed to
+        dial from (its home's), for who may allow one; nobody else reads it."""
         from . import sshlogins, timeline
         share = max(n // 4, sshlogins.MOST_AN_HOUR)
         beside, short = {}, set()           # {machine: how many of its SSH lines are in}, the machines with some left out
@@ -4343,6 +4344,8 @@ class Control:
                 continue
             if not isinstance(d, dict):
                 continue
+            if not addresses:
+                d.pop("allowed_address", None)
             if ssh == "beside" and d.get("what") in timeline.ROUTINE:
                 continue
             if ssh is not True and d.get("what") in timeline.SSH_SAID:
@@ -4725,7 +4728,7 @@ class Control:
             if action == "ai-load":         # which model (a name, no secret)
                 more = {"part": "ai: %s" % at.strip()}
             if action == "address-allow":   # which address got past the masters' gate
-                more = {"part": at.strip()}
+                more = {"allowed_address": at.strip()}
             if action == "netboot" and module.strip():
                 more = {"netboot": module.strip()}
             if action == "service":
@@ -6770,10 +6773,18 @@ class Control:
             return {}
 
     def dials_seen(self):
-        """The same of every machine as the last look had it: {addresses: [{machine, address, was, similar, site, first, last,
-        masters}], allowed: [{machine, address, until, masters}]} (GET /api/unlock)."""
-        said = [p for h in (self.status() or {}).get("hosts") or [] for p in h.get("problems") or [] if p.get("key") in ("new-address", "elsewhere")]
-        return {"addresses": [x for p in said for x in p.get("dials") or []], "allowed": [x for p in said for x in p.get("allowed") or []]}
+        """The same of the machines that wait so as the last look had it, out of the masters' reports: {addresses, allowed,
+        silent} (bootrelay.dials; GET /api/unlock, for who may allow one)."""
+        from . import bootrelay, config, machineagent as agent
+        names = {h.get("host") for h in (self.status() or {}).get("hosts") or []
+                 if any(p.get("key") in ("new-address", "new-addresses", "elsewhere") for p in h.get("problems") or [])}
+        if not names:
+            return {"addresses": [], "allowed": [], "silent": []}
+        fleet = config.Fleet.load(self.fleet_path)
+        said = {m.name: agent.fresh_report_at(self.reports_dir, m.name) for m in bootrelay.carriers(fleet)}
+        got = bootrelay.dials(fleet, {m: x for m, x in said.items() if x})
+        return {"addresses": [x for x in got["asks"] if x["machine"] in names], "allowed": [x for x in got["allowed"] if x["machine"] in names],
+                "silent": got["silent"]}
 
     def full_status(self, name):
         """A machine's last answer as this node knows it (its agent's report, or the last look), for Inspect, Full

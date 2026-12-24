@@ -172,7 +172,6 @@ ROUTES.update(_routes(
     # a machine (?show=luks: secrets), what its settings make with every secret masked, its server at its hosting
     # provider (?show=rescue: secrets), its install media as a row (the file: secrets)
     "GET:/hosts/{name} GET:/hosts/{name}/inspect GET:/hosts/{name}/boot-key GET:/hosts/{name}/server",
-    "GET:/hosts/{name}/new-address",
     "GET:/hosts/{name}/install-media GET:/desktops/{name} GET:/jobs/{jid}",
     # the same as data
     "GET:/api/status GET:/api/v1/status GET:/api/home GET:/api/services GET:/api/steps GET:/api/areas",
@@ -235,6 +234,8 @@ ROUTES.update(_routes(
     "controllers",
     # (the list of admins carries the first admin's password link for a day: the whole area)
     "GET:/controllers GET:/controllers/admins GET:/controllers/lost GET:/controllers/move GET:/controllers/recovery",
+    # the public address a home dials from: for who may allow it (the job address-allow)
+    "GET:/hosts/{name}/new-address",
     "POST:/recovery-kept GET:/recovery/try POST:/recovery/try POST:/api/recovery/try",
     "GET:/hosts/{name}/luks-new POST:/hosts/{name}/luks-new",
     "GET:/controllers/{name}/person POST:/controllers/{what} POST:/controllers/password-mode GET:/api/controllers",

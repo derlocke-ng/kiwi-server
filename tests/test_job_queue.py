@@ -170,7 +170,10 @@ class TestJobQueue(QueueBase):
         self.c.start("address-allow", ["a"], at="198.51.33.20", user="pixel")
         self.began("check", "unlock-a")
         line = next(e for e in self.c.audit_tail(20) if e["what"] == "address-allow")
-        self.assertEqual((line["user"], line["hosts"], line["part"]), ("pixel", ["a"], "198.51.33.20"))
+        self.assertEqual((line["user"], line["hosts"]), ("pixel", ["a"]))
+        self.assertNotIn("198.51.33.20", json.dumps(self.c.audit_tail(20, ssh="beside")))      # a home's address: not for every reader
+        line = next(e for e in self.c.audit_tail(20, addresses=True) if e["what"] == "address-allow")
+        self.assertEqual(line["allowed_address"], "198.51.33.20")
         self.let("all")
 
     def test_a_restart_of_the_control_node_leaves_nothing_that_holds_the_next_job_up(self):

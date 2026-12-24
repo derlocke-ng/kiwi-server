@@ -224,15 +224,25 @@ class TestApiForms(WebBase):
         """A machine that waits at boot and dials from an address no master knows (backlog 395), for Kiwi: what the last look
         had of it, and Allow once as a job with the address the person saw."""
         self.log_in()
-        x = {"machine": "papaya", "address": "198.51.33.20", "was": ["198.51.100.7"], "similar": True, "site": "", "first": 1, "last": 2,
-             "masters": ["crumble"]}
+        x = {"machine": "papaya", "address": "198.51.33.20", "was": ["198.51.100.7"], "masters": ["crumble"]}
         let = {"machine": "papaya", "address": "198.51.33.21", "until": 9, "masters": ["crumble"]}
-        seen = {"hosts": [{"host": "papaya", "ok": False, "state": "down", "problems": [
-            {"key": "new-address", "level": "bad", "text": "waiting", "dials": [x], "allowed": [let]}, {"key": "unreachable", "text": ""}]}]}
+        other = {"machine": "sorbet", "address": "192.0.2.9"}                 # it runs: no question
+        seen = {"hosts": [{"host": "papaya", "ok": False, "state": "down", "problems": [{"key": "new-address", "level": "bad", "text": "waiting"}]},
+                          {"host": "sorbet", "ok": True, "state": "ok", "problems": []}]}
+        from kiwiserver import bootrelay
+        said = {"asks": [x, other], "allowed": [let], "silent": ["crumble-b"]}
         with mock.patch.object(self.c, "unlock_picture", lambda: []), mock.patch.object(self.c, "status", lambda *a, **k: seen), \
-                mock.patch.object(self.c, "unlock_kit_state", lambda who: {}):
+                mock.patch.object(self.c, "unlock_kit_state", lambda who: {}), mock.patch.object(bootrelay, "dials", lambda *a, **k: said):
             st, got, _h = self.call("GET", "/api/unlock")
-        self.assertEqual((st, got["addresses"], got["allowed"]), (200, [x], [let]))
+            self.assertEqual((st, got["addresses"], got["allowed"], got["silent"]), (200, [x], [let], ["crumble-b"]))
+            # a home's public address: for who may allow it, not for everybody who reads the page
+            self.c.audit("pixel", "address-allow", hosts=["papaya"], allowed_address="198.51.33.20")
+            for role, sees in (("admin", True), ("operator", False), ("viewer", False)):
+                with mock.patch.object(self.c, "role_of", lambda who, role=role, **kw: role):
+                    said_now = [self.call("GET", p)[:2] for p in ("/api/unlock", "/api/timeline", "/api/activity")]
+                    self.assertEqual([s for s, _b in said_now], [200] * 3)
+                    self.assertEqual(["198.51.33.20" in json.dumps(b) for _s, b in said_now], [sees] * 3, role)
+                    self.assertEqual("address" + "es" in said_now[0][1], sees)
         started = []
         with mock.patch.object(self.c, "start", lambda action, hosts, **kw: started.append((action, hosts, kw["at"])) or "job1"):
             st, got, _h = self.call("POST", "/api/jobs", {"action": "address-allow", "hosts": ["papaya"], "at": "198.51.33.20"})

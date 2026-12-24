@@ -182,6 +182,8 @@ def _logged(e):
         what += " · %s%s" % (", ".join(e["parts"][:3]), " +%d" % (len(e["parts"]) - 3) if len(e["parts"]) > 3 else "")
     elif e.get("part"):
         what += " · %s" % e["part"]
+    if e.get("allowed_address"):                    # (there only for who may allow one: Control.audit_tail)
+        what += " · %s" % e["allowed_address"]
     if a == "ssh login" and (e.get("count") or 1) > 1:
         what += " · %d times" % e["count"]
     if a in ("erase", "export") and e.get("name"):      # whom: the account's name, nothing more of the person

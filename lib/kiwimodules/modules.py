@@ -881,20 +881,23 @@ class Renderer:
         return self.render_text(_VAR.sub(repl, str(s)), ctx, what)
 
     # ---- compose ------------------------------------------------------------------
+    def values_of(self, items, ctx, where):
+        """A list of a `backup:` block, expanded."""
+        out = []
+        for item in items or []:
+            if isinstance(item, dict):      # { each: a list or map setting }
+                v = ctx.get(str(item.get("each"))) or []
+                out += [str(x) for x in (v.values() if isinstance(v, dict) else v)]
+            else:
+                x = self.expand(str(item), ctx, where).strip()
+                if x:                       # a template may come out empty: not set here
+                    out.append(x)
+        return out
+
     def backup_sources(self, spec, ordered, base, bundle):
         """The modules' `backup:` blocks, for the backup module's script: what restic mounts,
         as host-path:/source/host-path and volume:/volume/name."""
-        def values(items, ctx, where):
-            out = []
-            for item in items or []:
-                if isinstance(item, dict):      # { each: a list or map setting }
-                    v = ctx.get(str(item.get("each"))) or []
-                    out += [str(x) for x in (v.values() if isinstance(v, dict) else v)]
-                else:
-                    x = self.expand(str(item), ctx, where).strip()
-                    if x:                       # a template may come out empty: not set here
-                        out.append(x)
-            return out
+        values = self.values_of
 
         def mounts(block, ctx, where):
             return (["%s:/source%s" % (p, p) for p in values(block.get("paths"), ctx, where)]
@@ -1036,6 +1039,7 @@ class Renderer:
         self.check_listen_ports(spec, ordered, base, services, module_services)
         self.add_host_names(spec, base, services)
         base["through_vpn_ips"], base["fixed_ips"] = self.through_vpn(spec, ordered, base, services, module_services)
+        self.ask_for_disks(spec, ordered, base, services, module_services)
         # containers inside the VPN client's network namespace must be restarted
         # with it (kiwi-stack vpn-restart), or they keep a namespace that is gone
         vpn = "service:%s-vpn-client" % base["container_prefix"]
@@ -1104,6 +1108,30 @@ class Renderer:
                 body["x-kiwi-check"] = "/usr/bin/bash %s/kiwi/through-vpn.sh has %s" % (base["docker_dir"], cfg["ipv4_address"])
         fixed = {b.get("container_name") or svc: (b["networks"][network] or {}).get("ipv4_address") for svc, b in services.items() if on(b or {})}
         return out, sorted("%s=%s" % x for x in fixed.items() if x[1] and x[1] not in out)
+
+    def ask_for_disks(self, spec, ordered, base, services, module_services):
+        """A container whose data lies outside the stack's directory (on a disk of its own, say) starts only while the disk is
+        mounted, where /etc/fstab names one: `kiwi-stack mounted`. With nofail the machine starts without the disk, and the app
+        would begin anew in the empty folder. The data: what the module's backup holds, and its bind_mounts with
+        `required: true`. Docker makes a missing folder by itself; a quadlet's own RequiresMountsFor= does not follow a link
+        (/mnt on CoreOS)."""
+        inside = spec.docker_dir.rstrip("/") + "/"
+        over = lambda a, b: (b.rstrip("/") + "/").startswith(a.rstrip("/") + "/")
+        for name in ordered:
+            mod, ctx = self.ms.get(name), self.module_context(spec, ordered, base, name)
+            where = "modules/%s/module.yaml " % name
+            kept = mod.backup or {}
+            data = [p for block in (kept, kept.get("frozen") or {}) for p in self.values_of(block.get("paths"), ctx, where + "backup")]
+            data += [self.expand(str(bm["host"]), ctx, where + "storage.bind_mounts") for bm in mod.bind_mounts
+                     if bm.get("required") and bm.get("host") and not bm.get("each") and (not bm.get("when") or ctx.get(str(bm["when"])))]
+            data = [p for p in data if p.startswith("/") and not over(inside, p)]
+            for svc in module_services.get(name, []) if data else ():
+                body = services[svc] or {}
+                binds = {str(v).split(":")[0] for v in body.get("volumes") or [] if str(v).startswith("/")}
+                binds = sorted(b for b in binds if any(over(p, b) or over(b, p) for p in data))
+                if binds:
+                    ask = "/usr/local/bin/kiwi-stack mounted " + " ".join(shlex.quote(b) for b in binds)
+                    body["x-kiwi-check"] = " && ".join(x for x in (body.get("x-kiwi-check"), ask) if x)
 
     def check_listen_ports(self, spec, ordered, base, services, module_services):
         """Containers that share one network namespace (network_mode:

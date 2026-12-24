@@ -25,6 +25,7 @@ LogDriver=journald
 Restart=always
 RestartSec=15
 TimeoutStartSec=900
+ExecStartPre=/usr/local/bin/kiwi-stack mounted /mnt/dl
 
 [Install]
 WantedBy=kiwi-stack.target

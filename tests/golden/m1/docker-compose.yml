@@ -192,6 +192,7 @@ services:
     - /home/user/docker/kn-transmission:/config:z
     - /mnt/dl:/downloads:z
     - /home/user/docker/kiwi/transmission:/custom-cont-init.d:ro,z
+    x-kiwi-check: /usr/local/bin/kiwi-stack mounted /mnt/dl
   kn-jdownloader:
     image: docker.io/jlesage/jdownloader-2:v26.12.1
     container_name: kn-jdownloader
@@ -214,6 +215,7 @@ services:
     volumes:
     - /home/user/docker/kn-jdownloader:/config:z
     - /mnt/dl:/output:z
+    x-kiwi-check: /usr/local/bin/kiwi-stack mounted /mnt/dl
   kn-portainer:
     image: docker.io/portainer/portainer-ce:2.45.5
     container_name: kn-portainer
@@ -278,6 +280,7 @@ services:
     dns:
     - 172.128.0.4
     - 1.1.1.1
+    x-kiwi-check: /usr/local/bin/kiwi-stack mounted /mnt/dl
 volumes:
   portainer_data:
     name: portainer_data

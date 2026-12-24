@@ -11902,6 +11902,34 @@ def cmd_unlock(args):
         else:
             print("%s shows no boot key that is not on record" % h.name)
         return 0
+    if getattr(args, "addresses", False) or getattr(args, "allow_address", None):
+        # a machine that waits at boot and dials a master from an address it does not know: named, and allowed once by a
+        # person (backlog 395). Straight to the masters, so it works while the control node is the one that waits
+        from . import bootrelay as relaymod
+        if args.allow_address:
+            if not args.host or args.host not in fleet.hosts:
+                raise KiwiError("which machine?")
+            where, until = relaymod.allow(fleet.hosts[args.host], args.allow_address)
+            util.say("%s: %s is allowed on %s until %s, for its unlock tunnel only: it dials within 20 s, then unlock its disk"
+                     % (args.host, args.allow_address, ", ".join(where), time.strftime("%H:%M", time.localtime(until))))
+            return 0
+        got = relaymod.ask_dials(fleet)
+        if args.host:
+            got.update({k: [x for x in got[k] if x["machine"] == args.host] for k in ("asks", "allowed")})
+        if args.porcelain:
+            print(json.dumps(got, indent=2))
+            return 0
+        for x in got["asks"]:
+            print("%s dials %s from %s%s" % (x["machine"], ", ".join(x["masters"]), x["address"], relaymod.dial_words(x)))
+        for x in got["allowed"]:
+            print("%s may dial from %s until %s" % (x["machine"], x["address"], time.strftime("%H:%M", time.localtime(x["until"]))))
+        for name, why in sorted(got["silent"].items()):
+            util.warn("%s: %s" % (name, why))
+        if not got["asks"] and not got["allowed"]:
+            print("no machine dials a master from an unknown address")
+        elif any(not x["site"] for x in got["asks"]):
+            print("Allow one only after a power cut or a change of provider you know of: kiwi-server unlock %s <machine> --allow-address ADDRESS" % args.fleet)
+        return 0
     if getattr(args, "boot_keys", False):
         # the boot systems' SSH keys as the network has them now (a controller phone's key came or went:
         # docs/design/unlock-kit.md): written and the boot system rebuilt, nothing else of the machine touched
@@ -13504,6 +13532,10 @@ def build_parser():
                    help="the fingerprint of the SSH key the machine's boot system shows, when it is not on record (installed anew)")
     s.add_argument("--accept-boot-key", metavar="SHA256:…",
                    help="that key on record, when it still has this fingerprint: Unlock disk sends it its disk's key again")
+    s.add_argument("--addresses", action="store_true",
+                   help="the machines that wait at boot and dial a master from an address it does not know (a new one after a power cut)")
+    s.add_argument("--allow-address", metavar="ADDRESS",
+                   help="that address for this machine's unlock tunnel, once: 30 minutes at most, or until it is on the VPN again")
     s.add_argument("--boot-keys", action="store_true",
                    help="write the boot systems' SSH keys as the network has them now (each SSH-unlocked machine, or the one named), after a controller phone changed")
     s.add_argument("--address", metavar="ADDR", help="where the machine answers, instead of the network's addresses for it")

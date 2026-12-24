@@ -728,6 +728,132 @@ def after_apply(master, tgt, run=None):
         util.warn("%s: its side of the unlock tunnels was not set up: %s" % (master.name, str(e).splitlines()[-1][:160]))
 
 
+# ---- a machine that dials from an address its masters do not know (backlog 395) -------------------------------------------
+# After a power cut a home may come back with a new public address, and no machine there is on the VPN to say so: the gate
+# opens nothing for them. The gate notes who proves its key from there; a person allows that address once.
+def _an_address(text):
+    """An IP address as text, or ""."""
+    try:
+        return str(ipaddress.ip_address(str(text)))
+    except ValueError:
+        return ""
+
+
+def similar(address, was):
+    """Is an address in the range of one the machine had before (the same /16, of IPv6 the same /32)? A provider often
+    gives the next address out of the same range: a hint for the person who decides, never a proof."""
+    try:
+        new, old = ipaddress.ip_address(address), ipaddress.ip_address(was)
+    except ValueError:
+        return False
+    bits = 16 if new.version == 4 else 32
+    return new.version == old.version and old in ipaddress.ip_network("%s/%d" % (new, bits), strict=False)
+
+
+def dials_said(text):
+    """What a master's gate says (`kiwi-relay-gate list`, and its agent's report: boot_dial=, boot_allowed=):
+    ([{machine, address, first, last, was, site}], [{machine, address, until}]). `was`: the addresses it came from before;
+    `site`: where its site is on the VPN from since it dials (then the machine is somewhere else), or ""."""
+    asks, allowed = [], []
+    for ln in str(text or "").splitlines():
+        kind, _, rest = ln.replace("boot_dial=", "knock ", 1).replace("boot_allowed=", "allowed ", 1).partition(" ")
+        f = rest.split()
+        if kind not in ("knock", "allowed") or len(f) < 4 or not (f[2].isdigit() and f[3].isdigit()) or not _an_address(f[1]):
+            continue
+        if kind == "allowed":
+            allowed.append({"machine": f[0], "address": _an_address(f[1]), "until": int(f[3])})
+        else:
+            asks.append({"machine": f[0], "address": _an_address(f[1]), "first": int(f[2]), "last": int(f[3]),
+                         "was": [a for a in map(_an_address, f[4].split(",")) if a] if len(f) > 4 else [],
+                         "site": _an_address(f[5]) if len(f) > 5 else ""})
+    return asks, allowed
+
+
+def dials(fleet, said):
+    """`said`: {master: what its gate says}. {asks: [{machine, address, was, similar, site, first, last, masters}],
+    allowed: [{machine, address, until, masters}]}: each machine and address once, the last heard first. A machine this
+    network does not have is left out."""
+    asks, allowed, parts = {}, {}, participants(fleet)
+    for master in sorted(said):
+        new, let = dials_said(said[master])
+        for x in new:
+            if x["machine"] not in parts:
+                continue
+            got = asks.setdefault((x["machine"], x["address"]), dict(x, was=[], masters=[]))
+            got.update(first=min(got["first"], x["first"]), last=max(got["last"], x["last"]), site=got["site"] or x["site"],
+                       was=list(dict.fromkeys(got["was"] + x["was"])), masters=got["masters"] + [master])
+        for x in let:
+            if x["machine"] in parts:
+                got = allowed.setdefault((x["machine"], x["address"]), dict(x, masters=[]))
+                got.update(until=max(got["until"], x["until"]), masters=got["masters"] + [master])
+    for x in asks.values():
+        x["similar"] = not x["site"] and any(similar(x["address"], w) for w in x["was"])
+    return {"asks": sorted(asks.values(), key=lambda x: (-x["last"], x["machine"], x["address"])),
+            "allowed": sorted(allowed.values(), key=lambda x: (x["machine"], x["address"]))}
+
+
+def dial_words(x):
+    """What speaks for an address, or against it, behind it in a sentence."""
+    if x["site"]:
+        return ", while its site is on the VPN from %s: it is somewhere else" % x["site"]
+    if not x["was"]:
+        return " (its address before is not known)"
+    return " (before: %s%s)" % (", ".join(x["was"]), ", the same range" if x["similar"] else ", another range")
+
+
+def carriers(fleet):
+    """The masters that carry unlock tunnels now, by name."""
+    rec = _record(fleet)["masters"]
+    return [m for m in _masters(fleet) if m.name in rec]
+
+
+def _ask_gate(master, args, run=None):
+    """The gate on a master, asked (as root, over its own SSH: it works without the control node)."""
+    tgt = remote.answering(master)
+    if not tgt:
+        raise KiwiError("%s does not answer" % master.name)
+    import shlex
+    return ((run or remote.run)(tgt, " ".join(shlex.quote(a) for a in [GATE_PATH] + list(args)), timeout=60) or b"").decode(errors="replace")
+
+
+def ask_dials(fleet, run=None):
+    """dials() as the masters say it now, and `silent`: {master: why} for those that did not."""
+    said, silent = {}, {}
+    for m in carriers(fleet):
+        try:
+            said[m.name] = _ask_gate(m, ["list"], run)
+        except KiwiError as e:
+            silent[m.name] = str(e).splitlines()[-1][:160]
+    return dict(dials(fleet, said), silent=silent)
+
+
+def allow(host, address, run=None):
+    """An address allowed for this machine's unlock tunnel, once: on every master it dials from there. For ALLOW seconds at
+    most, and no longer than until the machine or its site's gateway is on the VPN again (the gate). Only an address it
+    dials from now. (the masters that allow it, until when)."""
+    at = _an_address(address)
+    if not at:
+        raise KiwiError("%s is not an IP address" % (address or "that"))
+    if host.name not in participants(host.fleet):
+        raise KiwiError("%s dials no master at boot" % host.name)
+    done, until, why = [], 0, []
+    for m in carriers(host.fleet):
+        if m.name == host.name:
+            continue
+        try:
+            _asks, let = dials_said(_ask_gate(m, ["allow", host.name, at], run))
+        except KiwiError as e:
+            why.append("%s: %s" % (m.name, str(e).splitlines()[-1][:160]))
+            continue
+        for x in let:
+            if (x["machine"], x["address"]) == (host.name, at):
+                done.append(m.name)
+                until = max(until, x["until"])
+    if not done:
+        raise KiwiError("%s: %s not allowed: %s" % (host.name, at, "; ".join(why) or "no master carries its unlock tunnel"))
+    return done, until
+
+
 # ---- the machine's side: its boot system --------------------------------------------------------------------------------
 def boot_targets(host, run=None):
     """[(master, address, SSH port, listen address, port, boot port)]: the masters this machine's boot system dials, each

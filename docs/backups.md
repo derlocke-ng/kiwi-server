@@ -51,7 +51,7 @@ On the control page, open **Backups** and press **Backup to file**. Put the file
 | the network itself | [Recovery](recovery.md#the-controller-or-control-node-with-the-network-data-is-lost) |
 
 An upload to Nextcloud that is cut off can damage the file it was to replace ([a fault in Nextcloud](https://github.com/nextcloud/server/issues/62853)).
-Take the file's older version in Nextcloud, or restore the app from a day before.
+Its older version in Nextcloud and the backups of earlier days still have it whole: take the version, or restore the app from a day before.
 
 ## Know that it works
 

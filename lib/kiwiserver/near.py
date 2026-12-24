@@ -541,7 +541,8 @@ def home_key(fleet, master):
 
 def tickets(fleet, told, desk, now, masters):
     """The lines `home ASK PC UNTIL NODES SIGNATURE` for a desktop or a phone: for each master in use and each site with a gateway node
-    (docs/design/pc-at-home.md, "The ticket"). `masters`: cli.masters_seen."""
+    (docs/design/pc-at-home.md, "The ticket"). `masters`: cli.masters_seen. ASK is where a plain WireGuard config reaches the master, and what
+    the ticket is found by; through a gateway node the same ticket is handed over at the master's own address."""
     me, nodes, out = desk_identity(fleet, desk), _nodes(fleet, told), []
     if me is None:
         return []

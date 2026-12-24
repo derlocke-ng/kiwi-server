@@ -131,7 +131,8 @@ has a line for each master in use and each site with a gateway node:
     home 10.8.0.1 10.8.3.4 1766620800 10.8.0.5,10.8.0.6 5f0c...
     home 10.9.0.2 10.8.3.4 1766620800 10.8.0.5,10.8.0.6 91be...
 
-- `ASK`: where this PC asks that master through its own tunnel to it (the second master: in its range for phones).
+- `ASK`: where this PC asks that master through its own tunnel to it (the second master: in its range for phones). Through a node it asks each
+  master at its own VPN address (10.8.0.2), which the profile's `master` line has last, and finds the ticket by `ASK` all the same.
 - `PC`: the PC's VPN address. `UNTIL`: Unix time, one hour from now. `NODES`: the VPN addresses of that site's gateway nodes.
 - `SIGNATURE`: HMAC-SHA256 as 64 hex digits, over `kiwi-home`, the master's own VPN address (10.8.0.2, not `ASK`), `PC`, `UNTIL`
   and `NODES`, joined by newlines, none at the end. The key is that master's own, from the network's seed: the control node and that
@@ -158,14 +159,20 @@ The PC closes and changes over once each master that answers its echo said `ok`:
 **removed and added again** with their endpoint, without ranges and keepalive. The master does the same with its peer for the PC. So
 neither has a session of before, and any handshake after it means one thing: the PC is elsewhere.
 
-**3. A newer one** goes the same way to the same address and port, now through the node. It counts when the address is at that node and
+**3. A newer one** goes through the node, to the same port at the master's own VPN address. It counts when the address is at that node and
 `UNTIL` is later. Every ten minutes is enough. Without one the address goes back to the PC's own peer at `UNTIL`.
+
+**The way over the link.** A gateway node without a tunnel of its own to one master reaches it through the other one, at its own VPN address
+(the range for phones does not lead there): both masters let a ticket and a ping pass for every group, and the group's rules decide the
+rest. The address a ticket comes from is as good there as on `wg0`: the other master's WireGuard took it from the peer that has it, so a
+node cannot send as anybody it does not carry. That master may not know yet that the PC has left, so a ticket over the link never moves
+the address of a PC that has its own tunnel to this one.
 
 **4. Leaving.** The PC removes the masters' peers and adds them again as its profile has them, with ranges and keepalive. Its first
 packet is a handshake, and each master takes the address back within a second. No word is needed, no ticket.
 
 **5. A master that knows no ticket** (restarted, in RAM, a standby master) drops what the PC sends through the node: its echo to that
-master (`ASK`) through the node gets no answer, and port 51826 does not connect. The PC then uses its own tunnel (4), and comes home
+master (at its own VPN address) through the node gets no answer, and port 51826 does not connect. The PC then uses its own tunnel (4), and comes home
 again with the ticket it has (2). With two masters and one of them silent it can stay at home: it gives that master's peer `ASK/32` alone,
 hands the ticket over, and makes the peer anew without ranges.
 

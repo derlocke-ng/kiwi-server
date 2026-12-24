@@ -203,6 +203,13 @@ def script(win):
             if d is None or not d.get_heading().startswith("Revoke the controller invite for annas-pixel"):
                 raise RuntimeError("Revoke… asks %r" % (d.get_heading() if d else None))
             close_dialogs(win)
+            # a credential reset that begins and ends while the page is open: its row comes and goes
+            asked = {"state": "waiting", "by": "office-laptop", "at": 1766500000, "left": 80000, "can": ["confirm", "stop"]}
+            for state, there in ((asked, True), ({"state": "none", "can": ["ask"]}, False)):
+                win.answer_reset(win.generation, state)
+                yield from settled(600)
+                if ("Asked by office-laptop" in words(win.area_columns[key].widget)) != there:
+                    raise RuntimeError("Controllers: a credential reset that is %s: %s" % (state["state"], "not shown" if there else "still shown"))
         if key in win.area_bins:
             area = win.area_bins[key].get_child()
             if not isinstance(area, gui.AREA_CLASSES[key]):

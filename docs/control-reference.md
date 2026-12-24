@@ -427,6 +427,30 @@ kiwi-server control new-password ~/kiwi/fleet.yaml      # asks for the recovery 
 It works with the secret store open or closed, and opens it. The old password's logins end. After five wrong recovery keys in ten
 minutes the control node takes no more for ten minutes.
 
+### The password and the recovery key are both lost
+
+A controller that is an admin can ask for a credential reset: *Controllers*, *This controller*, *Credential reset*, **Ask…** in
+Kiwi Server. In a terminal, on that controller:
+
+```bash
+kiwi-server control credential-reset ~/kiwi/fleet.yaml ask       # every controller and admin is told
+kiwi-server control credential-reset ~/kiwi/fleet.yaml           # how long it still waits
+kiwi-server control credential-reset ~/kiwi/fleet.yaml finish    # after 24 hours: shows a new recovery key, asks for a new password
+```
+
+- It waits 24 hours. The time counts while the control node runs, also with the secret store closed.
+- Everybody is told three times: at once, after 6 hours and 3 hours before the end. A channel that fails is tried again.
+- `confirm` on a second admin controller ends the wait. It must have been an admin's controller for 7 days. It shows who asked first.
+- `stop` on any controller ends the request, and so does **Stop** on Overview. Each is for the request it was shown.
+- Only the controller that asked can finish it, within 7 days.
+- Until then the control node refuses changes to settings, accounts and controllers, and a restore. Jobs and updates go on.
+- All logins of the control page end when it is finished. The old recovery key opens only older network backups.
+- After a spare control node took over, ask again there: it does not have the request.
+
+Somebody asked and it was not one of you: stop it, remove that controller, then rotate the keys
+([controllers](design/controllers.md)). With the secret store closed, a controller that asked or stopped a request can be removed,
+too: it is refused at once, and its key leaves the store when that opens.
+
 ### Restore a network from a network backup
 
 A network backup is the network's settings and keys as one encrypted file. The same first
@@ -707,9 +731,12 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/controllers/{name}/person` | `{person}`: whose a controller is: an account's name, `*` (shared: the account logged in there, which it sends with each request as `X-Kiwi-Person`), `-` (nobody) or empty (not set). Answers the controllers as `GET /api/controllers` does. Audited |
 | `POST /api/controllers/{name}/admin-here` | `{on: true\|false}`: *Admin here* of a shared controller. On: the account it names has its own role in full; off, as it starts: operator at most. Answers the controllers; a shared one has `admin_here`. Refused: the controller it is for (409), a controller that is not shared (400), a name that is none (404). Audited |
 | `POST /api/controllers/roles` | `{on: true\|false}`: do roles count for the controllers (*Controller roles* under Admins)? Off: every controller is an admin. Gives `{on}`. 400: the network has no accounts app; 409: the controller asking would be no admin after it. Audited |
-| `DELETE /api/controllers/{name}` | removes a controller as the page's *Remove* does, written in the audit log under the controller asking. Refused: the controller asking (409), this machine's own controller key and the recovery key (400), a name that is none (404) |
+| `DELETE /api/controllers/{name}` | removes a controller as the page's *Remove* does, written in the audit log under the controller asking. With the secret store closed: only one that asked for a credential reset or stopped one; it is refused from then on, and its key leaves the store when that opens. Refused: the controller asking (409), this machine's own controller key and the recovery key (400), a name that is none (404) |
 | `GET /api/store` | the secret store's keys as *Controller keys* shows them: `keys` (classic or combined), `old` (the files from before a rekey that this machine still keeps), and what *Rekey to hybrid* would do: `can`, `why` (when it cannot), `join_again` (the controllers that join again after it; the controller asking is not among them, it keeps its access with its new key through `POST /api/store/move`) |
 | `POST /api/store/recovery` | `{password, recovery, copy_key}`: a new recovery key in place of the old one, made and kept at the controller: the control node gets its public half (`recovery`), the key that signs the network backups (`copy_key`) and the network password, never the recovery key. `{changed: true}`; 400 for a wrong password. The only way for a controller: `PUT /api/fleet` refuses a list of keys (`secrets.recipients`) with another recovery key or another key of the control node, or with a name twice |
+| `GET /api/credential-reset` | the credential reset as who asks sees it: `{state: none, waiting or ready, can: [ask, confirm, stop, finish], closed, hours, last}`, under way also `by`, `person`, `at`, `left` (seconds), `confirmed`, `mine`, `begun` (both are new, and the disk failed in the last step). For every controller and login; `GET /api/status` has it as `reset` |
+| `POST /api/credential-reset` | `{key?}`: an admin controller asks for a new network password and recovery key: 24 hours. `POST /api/credential-reset/confirm` `{by, at}`: a second admin controller ends the wait; `/stop` `{by, at}`: any controller, or an admin's login. `by` and `at` are those of the request that was shown: 409 when it is another by now. The answer is the state; 409 says why not |
+| `POST /api/credential-reset/finish` | `{password, recovery, copy_key, key?}` by the controller that asked: `recovery` is the public half of the recovery key it made, `copy_key` its copy key. 409 with `closed: true`: the secret store is closed, send the controller's own secret key as `key`. 409 with `begun: true`: keep both, they count from now on. No answer, or one that is not the control node's own (502): `last` of the state says whether it was done. While a reset is under way, a change of settings, accounts or controllers gets 423 `{error, reset: true}` |
 | `POST /api/store/lock` | *Close store*, as the *Activity* page's button: `{closed: true}`, after the running job, written in the audit log under the controller asking. No automatic check or job runs until the next login. `POST /api/store/close` is the same |
 | `POST /api/control/password` | `{old, new, again}` changes the network password as *Change password* on Controllers, with its checks and words: `again`, when given, must be `new`, the new one has 12 characters at least, `old` must be right (400 with the reason), 409 while the secret store is closed. `{changed: true}`; the audit log names the controller, and neither password goes into a log or an answer |
 | `POST /api/recover` | `{recovery, new, again}`: a forgotten network password, as the login page's *Forgot the password?* does it, asked by a controller, whatever its role: the recovery key counts. The secret store may be closed and is open after it. `{changed: true}`; 400 for a wrong recovery key, a short password or an `again` that is not `new`. After five wrong recovery keys no more is taken for ten minutes. Neither goes into a log or an answer |

@@ -300,6 +300,11 @@ def places():
     net = made_up_net()
     yield ui.home(dict(net, info=dict(net["info"], limits=made_up_limits()))), ("app", "page")
     yield ui.help_place("2.999.0", {"ring": "lime-tang", "server": "lime"}), ("app", "page")
+    reset = {"state": "waiting", "by": "laptop", "person": "anna", "at": 1766500000, "left": 80000, "can": ["confirm", "stop"]}
+    yield ui.home(dict(net, reset=reset)), ("app", "page")
+    yield ui.home(dict(net, reset=dict(reset, left=0, confirmed="phone", can=["finish", "stop"]))), ("app", "page")
+    yield ui.controllers(dict(net, side="app", reset={"state": "none", "can": ["ask"]})), ("app",)
+    yield ui.controllers(dict(net, side="page", reset={"state": "none", "can": []})), ("page",)
     for tab in ("overview", "settings", "history"):
         yield ui.desktop_place(made_up_desktop(), tab), ("app", "page")
         yield ui.desktop_place(made_up_desktop("office-pc"), tab), ("app", "page")

@@ -33,7 +33,7 @@ import time
 import urllib.parse
 import yaml
 
-from . import VERSION, charge as chargemod, iso as isomod, partmove, selfupdate, spare, store as storemod, thin, util
+from . import VERSION, charge as chargemod, credreset, iso as isomod, partmove, selfupdate, spare, store as storemod, thin, util
 from . import shape as shapemod
 from .util import KiwiError
 
@@ -422,6 +422,7 @@ class Control:
         self._kept_logs = {}                  # a job that runs: its id -> what is kept of its log so far (_mirror)
         self._restarted_jobs()
         self.store = storemod.Store(self.fleet_dir)
+        self.store.finish_swap()              # (a credential reset a power cut stopped in its last step: before anything reads)
         self.kiwi = kiwi_cmd or [sys.executable, "-m", "kiwiserver"]
         # the newest kiwi-server release of this one's major: Update network brings it here first. And the newest there
         # is: a later major is said on Home, and taken by nobody but a person
@@ -520,6 +521,7 @@ class Control:
         self._looked = False                  # did it ask since its start whether another one took over (looks_first)
         self._named = False                   # the masters' DNS servers lead the control page's name here (names_tick)
         self._sums = {}                       # install media's SHA-256 by path, with the size and time they were taken at
+        self._cred_reset = credreset.CredentialReset(self)      # one for this process: it counts the time (cred_reset)
         self._ended = {}                      # account:<name> -> since when none of its logins counts (sessions_end)
         self._live = {}                       # account:<name> -> its login's last use (roles_tick looks at these)
         self._roles_lock = threading.Lock()   # roles.json: one writer at a time
@@ -1625,6 +1627,7 @@ class Control:
             self._for_the_keys_now()
         self._ended["admin"] = int(self.clock())        # whoever is logged in with the old one: no longer
         self.audit(user, "changed the control password")
+        self.cred_reset().proved(user)
         self.arm_auto()                     # the ring held the old password's key
 
     def again_token(self):
@@ -1659,6 +1662,7 @@ class Control:
             self._for_the_keys_now()
         self._ended["admin"] = int(self.clock())        # (as change_password: the old password's logins end)
         self.audit("admin", "the recovery key set a new control password", address=address)
+        self.cred_reset().proved("admin")
         self.arm_auto()
         return self.login(new, address)
 
@@ -1817,6 +1821,7 @@ class Control:
             util.write_text(self._keys_note, "", 0o600)
             self.store.take_recovery(public, copy_key)
             self.audit(user, "a new recovery key", address=address)
+            self.cred_reset().proved(user)
             try:
                 self._for_the_keys_now()    # (without them the new recovery key opened the store and not the network's settings)
             except (KiwiError, OSError) as e:       # (a full disk; the note stays)
@@ -2774,7 +2779,7 @@ class Control:
         return self._token(got[0], got[1])
 
     def _has_ended(self, got):
-        since = max(self._ended.get(got[0]) or 0, self.ended_since(got[0][8:]) if got[0].startswith("account:") else 0)
+        since = max(self._ended.get(got[0]) or 0, self._ended.get("*") or 0, self.ended_since(got[0][8:]) if got[0].startswith("account:") else 0)
         return bool(since) and (got[1] is None or got[1] <= since)
 
     def ended_since(self, name):
@@ -3112,7 +3117,8 @@ class Control:
             with getattr(self, "offboard_lock", None) or threading.RLock():
                 if getattr(self, "_barred", None) is None:
                     self._barred = self.offboarding().barred()
-        return self._barred
+        reset = getattr(self, "_cred_reset", None)          # (removed while the store was closed: CredentialReset.remove)
+        return (self._barred[0] | frozenset(reset.wait.out), self._barred[1]) if reset and reset.wait.out else self._barred
 
     JOIN_BACKOFF = 900      # the longest a source of wrong codes waits before its next try is looked at
 
@@ -3430,6 +3436,10 @@ class Control:
             yield
         finally:
             DONE_FOR.reset(token)
+
+    def cred_reset(self):
+        """The network password and the recovery key both lost (credreset.py)."""
+        return self._cred_reset
 
     def offboarding(self):
         """A person who managed the network leaves (offboard.py)."""
@@ -4027,6 +4037,7 @@ class Control:
     ADMIN_KEPT_HOURS = 7 * 24
     _roles_looked = 0       # when the accounts were last asked for them (roles_tick)
     _at_work = 0            # when a controller with a person last asked
+    _cred_reset = None      # (credreset.py; made with the rest, for a Control with its files)
     _roles_lock = threading.Lock()
 
     def _roles_file(self):
@@ -4099,31 +4110,35 @@ class Control:
         if not mine:
             self.sessions_end(name, "no role any more" if group is not None else "deleted or disabled")
 
-    def account_role(self, name):
+    def account_role(self, name, kept=False):
         """An account's role, by its groups as last read: admin, operator, viewer or "" (none). One that was learned more
-        than ROLES_KEPT_HOURS ago (an admin's: ADMIN_KEPT_HOURS) does not count any more (the accounts do not answer)."""
+        than ROLES_KEPT_HOURS ago (an admin's: ADMIN_KEPT_HOURS) does not count any more (the accounts do not answer).
+        An admin's does not run out while the store is closed, since then nothing is read, nor while a credential reset
+        is under way, nor for the reset itself (`kept`): what helps after it are the two that are lost."""
         from . import may
         name = str(name or "")
         role = may.role_of_groups(self.role_groups().get(name) or [])
         learned = max(self._roles_read, self._roles_said.get(name, 0))
-        kept = self.ADMIN_KEPT_HOURS if role == "admin" else self.ROLES_KEPT_HOURS
-        return role if abs(self.clock() - learned) <= kept * 3600 else ""
+        if role == "admin" and (kept or self.locked() or (self._cred_reset and self._cred_reset.waits())):
+            return role
+        hours = self.ADMIN_KEPT_HOURS if role == "admin" else self.ROLES_KEPT_HOURS
+        return role if abs(self.clock() - learned) <= hours * 3600 else ""
 
     def admin_accounts(self):
         return sorted(n for n in self.role_groups() if self.account_role(n) == "admin")
 
-    def role_of(self, who, controller=False, watch=False):
+    def role_of(self, who, controller=False, watch=False, kept=False):
         """The role of who asks ("": none). The page's login: the network password's ("admin") is an admin's, an
         account's ("account:NAME") its groups'. `controller`: a controller by its name, never taken for a login of the
         page whatever it is called. It has its person's role; a shared one the role of the account it names,
         may.SHARED_MOST at most (what it names is its own word) unless an admin switched "Admin here" on for it
         (set_admin_here); one without a person has none. While roles do not count for controllers (roles_on: no person
         was ever set, or an admin turned them off) every one is an admin. `watch`: asked with its watch token, which
-        names nobody: a shared controller's reads (who made the token could)."""
+        names nobody: a shared controller's reads (who made the token could). `kept`: account_role's."""
         from . import may
         who = str(who or "")
         if not controller:
-            return "admin" if who == "admin" else self.account_role(who[8:]) if who.startswith("account:") else ""
+            return "admin" if who == "admin" else self.account_role(who[8:], kept) if who.startswith("account:") else ""
         if who in ("control", "recovery"):      # the control node's own key (the network password's), the recovery key
             return "admin"
         whose = self._whose()
@@ -4132,13 +4147,14 @@ class Control:
         person = self.controller_persons(whose).get(who) or "" if whose is not None else ""
         if person in ("", self.NOBODY):
             return ""
-        self._at_work = self.clock()
+        if not kept:                        # (the reset asks for every controller, all the time: nobody is at work by that)
+            self._at_work = self.clock()
         if person == self.SHARED:
-            said = self.account_role(SAID_PERSON.get())
+            said = self.account_role(SAID_PERSON.get(), kept)
             if who not in self.admin_here(whose):
                 said = may.least_of([said, may.SHARED_MOST])
             return said or ("viewer" if watch else "")
-        return self.account_role(person)
+        return self.account_role(person, kept)
 
     # ---- audit ----------------------------------------------------------------------
     AUDIT_LOOK_EVERY = 3600     # seconds: how often a written line also looks for lines older than privacy.audit_days
@@ -10292,6 +10308,8 @@ class Control:
     ODD = {"joined as controller with a controller invite": "A new controller joined the network",
            "changed the control password": "The network password was changed",
            "the recovery key set a new control password": "The network password was changed with the recovery key",
+           "stopped the credential reset": "The credential reset was stopped",
+           "a credential reset set a new network password and recovery key": "The network password and the recovery key were replaced",
            "disk password refused": "%s refused a LUKS password at boot", "boot key differs": "The boot system of %s shows another SSH key",
            "install file asked for again": "Somebody else may have %s's install file: it was asked for again after it went",
            "install file refused to another device": "Another device asked for %s's install file and was refused",
@@ -10304,7 +10322,8 @@ class Control:
     WRONG_IN_A_ROW = 5
 
     def odd(self, who="", now=None):
-        """[{key, text, at}], newest first: the last day's, 20 at most. Not what `who` did (the phone that asks knows)."""
+        """[{key, text, at}], newest first: the last day's, 20 at most. Not what `who` did (the phone that asks knows). Before
+        them a credential reset, for as long as it is under way: no line of the log, which others could fill up."""
         from . import timeline
         now = now if now is not None else time.time()
         seen = [(timeline._ts(e.get("when") or e.get("time")), e) for e in reversed(self.audit_tail(1000, ssh=False))]
@@ -10332,7 +10351,7 @@ class Control:
             n = len(set(r["hosts"]))
             out.append({"key": "restart:%d" % r["at"], "at": r["at"], "text": "%s restarted, and nobody had asked for it" % r["hosts"][0] if n == 1
                         else "%d machines restarted at once, and nobody had asked for it: a power cut?" % n})
-        return sorted(out, key=lambda x: -x["at"])[:20]
+        return self.cred_reset().odd(who) + sorted(out, key=lambda x: -x["at"])[:20]
 
     def emergencies(self):
         """The emergencies told and not taken yet (health.update): [{key, text, since, by}]: a machine
@@ -11021,6 +11040,10 @@ class Control:
                 self.netboot_sweep()        # an installer past its time goes, also while the store is closed
             except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                 util.warn("control: the installers that wait: %s" % e)
+            try:                            # a credential reset's waiting time: it counts with the store closed, too
+                self.cred_reset().look()
+            except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                util.warn("control: the credential reset: %s" % e)
             try:
                 if self.locked():           # nothing to do it with until someone logs in, or the ring answers
                     if self.try_auto():

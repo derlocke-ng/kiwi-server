@@ -1273,14 +1273,15 @@ class Fleet:
 
     def machine_mark(self, host):
         """The line a machine keeps that says which one it is, of which network (roles.whose_lines), or "" where this network has
-        no secret yet. It stays through a rotation of the service secrets; a machine that gets a removed one's name has another."""
+        no secret yet. It stays through a rotation of the service secrets; a machine that gets a removed one's name has another.
+        An id, not a secret (it opens nothing), and as short as one: the page's mask for key material leaves it readable."""
         import hmac
         try:
             salt = self.derive_secret("box", "salt")
         except KiwiError:
             return ""
         text = "/".join(("machine", host.name, host.hostname) + tuple(self.name_mark("machine", host.hostname)))
-        return "%s %s" % (host.name, hmac.new(salt.encode(), text.encode(), hashlib.sha256).hexdigest())
+        return "%s %s" % (host.name, hmac.new(salt.encode(), text.encode(), hashlib.sha256).hexdigest()[:16])
 
     def name_is_free(self, kind, name):
         """One of that name leaves the network: the next one derives others (name_mark), and the keys it had before a

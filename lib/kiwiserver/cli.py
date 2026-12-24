@@ -13842,7 +13842,7 @@ def build_parser():
                    help="write the boot systems' SSH keys as the network has them now (each SSH-unlocked machine, or the one named), after a controller phone changed")
     s.add_argument("--allow-log", nargs="?", const="", metavar="MASTER=LINES", help=argparse.SUPPRESS)      # for the control node
     s.add_argument("--allow-logins", action="store_true",
-                   help="bring the masters' login for Allow once up to date: which admins' phones may use it (the control node does it by itself)")
+                   help="bring the masters' login for Allow once up to date: which admins' phones may use it")
     s.add_argument("--address", metavar="ADDR", help="where the machine answers, instead of the network's addresses for it")
     s.add_argument("--no-tunnel", action="store_true",
                    help="only where it answers itself, never through a master's tunnel (the watchdog's automatic unlock)")

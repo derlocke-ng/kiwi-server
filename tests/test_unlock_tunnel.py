@@ -389,7 +389,7 @@ class TestTheMastersSide(Tunnel):
             bootrelay.after_apply(crumble, "core@crumble", run=self.runner(ran))
         rec = json.loads(read(f.resolve_path(bootrelay.RECORD)))
         self.assertEqual(rec["masters"]["crumble"]["host_key"], MASTER_KEY)
-        self.assertEqual(rec["masters"]["crumble"]["vpn"], [61009, 63049])     # the ports its VPN server passes on
+        self.assertEqual(rec["masters"]["crumble"]["vpn"], [61009, 63049, bootrelay.ALLOW_PORT])     # the ports its VPN server passes on
         # no machine waits at boot any more: its side goes
         f2 = self.network(standby=False, nodes={"damson": {"target": "debian", "role": "node", "disk": "/dev/vda",
                                                           "node": {"vpn_ip": "10.8.0.9", "preset": "minimal"}}})
@@ -413,10 +413,12 @@ class TestTheMastersSide(Tunnel):
             return gate, b.files["km-vpn-server/start.sh"][0]
         f0 = self.network(standby=False)
         gate, text = start(f0, [("10.8.0.30", "control.papaya.kiwi")])
-        self.assertEqual(gate.module_settings["vpn-server"]["unlock_tunnels"], ["61009"])
+        self.assertEqual(gate.module_settings["vpn-server"]["unlock_tunnels"], ["61009", str(bootrelay.ALLOW_PORT)])
         # its boot name's address (damson, 10.8.0.9: damson-boot at 10.8.240.9), port 22, to its port at the master's host
         self.assertIn("iptables -t nat -A KIWI_BOOT -p tcp -d 10.8.240.9 -j DNAT --to-destination 172.64.0.1:61009\n", text)
         self.assertEqual(bootrelay.boot_address(f0.hosts["damson"]), "10.8.240.9")
+        # the masters' login for Allow once (bootallow.py): under the same rule, at a place of its own
+        self.assertIn("iptables -t nat -A KIWI_BOOT -p tcp -d 10.8.248.15 -j DNAT --to-destination 172.64.0.1:63063\n", text)
         into = [ln for ln in text.splitlines() if ln.endswith("-j KIWI_BOOT")]
         # the control node, devices (admin), and the plain VPN subnet while admin_from_mesh is on (its default)
         self.assertEqual(sorted(ln.split(" -s ")[1].split()[0] for ln in into), ["10.8.0.0/24", "10.8.0.30", "10.8.3.0/24"])
@@ -424,11 +426,11 @@ class TestTheMastersSide(Tunnel):
             self.assertIn("-i wg0", ln)
             self.assertIn("-d 10.8.240.0/20 -p tcp --dport 22 -j KIWI_BOOT", ln)     # the boot range, SSH's port, nothing else
         self.assertNotIn("-s 10.8.1.0/24 -d 10.8.240.0/20", text)               # guests: no
-        self.assertIn("iptables -I FORWARD 1 -i wg0 -o eth0 -d 172.64.0.1 -p tcp -m multiport --dports 61009 -m conntrack "
+        self.assertIn("iptables -I FORWARD 1 -i wg0 -o eth0 -d 172.64.0.1 -p tcp -m multiport --dports 61009,63063 -m conntrack "
                       "--ctstate DNAT --ctorigdstport 22 -j ACCEPT", text)
         self.assertIn("iptables -I FORWARD 1 -i wg0 -d 10.8.240.0/20 -p tcp -j REJECT --reject-with tcp-reset", text)   # all else there
         self.assertNotIn("-d 10.8.0.1 -p tcp -m multiport", text)               # no port at the master's own address any more
-        self.assertNotIn("-i eth0 -p tcp -m multiport --dports 61009", text)   # never from the Internet
+        self.assertNotIn("-i eth0 -p tcp -m multiport --dports", text)   # never from the Internet
         p = os.path.join(self.tmp, "start.sh")
         write(p, text)
         self.assertEqual(subprocess.run(["sh", "-n", p]).returncode, 0)

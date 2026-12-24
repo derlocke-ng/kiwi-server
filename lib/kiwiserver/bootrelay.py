@@ -967,7 +967,7 @@ def dials(fleet, said, now=None):
 
 
 # what a person compares an address with before it is allowed: on every surface
-COMPARE = "Compare it with the public address your router shows now."
+COMPARE = "Compare it with the public address your router shows now. Other machines of its site wait at the same one."
 
 
 def copied(x):

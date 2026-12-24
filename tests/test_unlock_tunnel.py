@@ -565,6 +565,11 @@ class TestAnAddressNotKnown(Tunnel):
         self.assertFalse(self.was_cut())                                       # once
         self.assertLessEqual(bootrelay.ALLOW + 35, 1800)                       # with the timer's half a minute: 30 minutes at most
 
+    def test_an_address_allowed_for_one_machine_is_unknown_for_the_others(self):
+        self.allowed()
+        self.dials("kumquat", self.NEW)
+        self.assertEqual(self.said("knock"), ["damson %s %d %d" % (self.NEW, self.now, self.now), "kumquat %s %d %d" % (self.NEW, self.now, self.now)])
+
     def test_a_second_address_takes_the_place_of_the_first_at_once(self):
         """The first one's tunnel holds the machine's port: Unlock disk would send the LUKS password there."""
         self.allowed()
@@ -599,6 +604,12 @@ class TestAnAddressNotKnown(Tunnel):
         self.assertTrue(self.was_cut())
         self.dials("damson", self.NEW)                                         # and what dials now is still noted
         self.assertEqual(self.said("knock"), ["damson %s %d %d" % (self.NEW, self.now, self.now)])
+
+    def test_a_clock_set_forward_ends_it(self):
+        self.allowed()
+        self.now += bootrelay.ALLOW                                            # (sshd goes by the clock too: expiry-time)
+        self.look()
+        self.assertEqual((self.let_in("damson"), self.was_cut()), ([self.OLD], True))
 
     def test_a_look_that_was_broken_off_before_the_cut_is_made_up_for(self):
         self.look()
@@ -683,10 +694,10 @@ class TestAnAddressNotKnown(Tunnel):
         self.look()
         new, stranger, tunnel = (self.process("sshd-session: kiwi-relay [priv]") for _ in range(3))
         other = self.process("python3")
+        self.dials("damson", self.NEW, pid=other.pid)
+        self.dials("kumquat", self.OLD, pid=tunnel.pid)
         self.dials("damson", self.NEW, pid=new.pid)
         self.dials("SHA256:" + "x" * 43, self.OLD, pid=stranger.pid)
-        self.dials("kumquat", self.OLD, pid=tunnel.pid)
-        self.dials("damson", self.NEW, pid=other.pid)
         time.sleep(0.5)                                                        # (their titles are theirs)
         self.look("watch", ok=False)                                           # (it ends when the journal does: its unit starts it again)
         self.assertEqual((new.wait(timeout=10), stranger.wait(timeout=10)), (-15, -15))
@@ -835,6 +846,8 @@ class TestAllowOnce(Tunnel):
         x = self.dials(f, self.says("seen home %s %d" % (self.OLD, self.NOW - 100)), ask)["asks"][0]
         self.assertEqual((x["site"], x["here"]), ([self.OLD], False))
         self.assertIn("Its site is on the VPN from another address (%s): nothing is allowed." % self.OLD, bootrelay.dial_words(x))
+        # its tunnel lives, although its last handshake was before the first try
+        self.assertEqual(self.dials(f, self.says("seen home %s %d" % (self.OLD, self.NOW - 100)), self.says(self.knock(first=50)))["asks"][0]["site"], [self.OLD])
         # that was before the power cut; or from this very address
         self.assertEqual(self.dials(f, self.says("seen home %s %d" % (self.OLD, self.NOW - 400)), ask)["asks"][0]["site"], [])
         x = self.dials(f, self.says("seen home %s %d" % (self.NEW, self.NOW - 100)), ask)["asks"][0]

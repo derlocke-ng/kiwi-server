@@ -359,9 +359,11 @@ looked up every 30 seconds.
 
 Without such a name, an admin allows the new address by hand. A machine whose boot system dials a master from
 an address the master does not know is shown as **Waits for unlock: new address**, with that address beside the
-one it had before. **Allow once** lets it in for its unlock tunnel only, for 30 minutes at most; then
-**Unlock disk** works. Do it only after a power cut or a change of provider you know of: a stolen machine dials
-from a new address too. On the command line, also while the control node is one of the machines that wait:
+one it had before. Compare it with the public address your router shows now; the other machines of that site
+wait at the same one. **Allow once** lets it in for its unlock tunnel only, for 30 minutes at most; then
+**Unlock disk** works. A stolen machine dials from a new address too. **Several addresses** means that its key is
+used in two places at once: its disk may have been copied, so allow none that you cannot place. Only admins see
+the addresses. On the command line, also while the control node is one of the machines that wait:
 
 ```bash
 kiwi-server unlock --addresses

@@ -146,6 +146,8 @@ ROUTES.update(_routes(
     "GET:/api/netboot/{mac} POST:/api/client/report POST:/api/desktops/report POST:/api/client-report",
     "GET:/api/client/join/{code} GET:/api/desktops/enrol/{code} GET:/api/client/code/{code_id} GET:/api/client/agent",
     "GET:/api/client/profile GET:/api/client/near POST:/api/client/first-key",
+    # a phone, signed with the pre-shared key of its WireGuard config
+    "GET:/api/device/near",
     # a controller that joins or proves its key
     "POST:/api/controller/hello POST:/api/join POST:/api/controller/join",
     # the game page: its own login and group

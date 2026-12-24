@@ -33,10 +33,17 @@ bash tests/cli.sh
 
 A pull request that changes only `docs/` and top-level `*.md` files runs the
 tests that read them (`python3 tests/run-parallel.py --docs`) and the version
-check, not the whole suite. A test that reads the documentation is named in
+check, not the whole suite. So does one that also changes the version's number,
+a release, when the code it stands on passed the whole suite already
+(`tools/ci-docs-only.sh`). A test that reads the documentation is named in
 `DOCS_TESTS` in `tests/run-parallel.py`; a run of every test fails when one is
 missing there. To run every check for such a pull request, give it the label
 `full-ci` or put `[full ci]` into its title, and start its checks again.
+
+CI runs the suite in parts, each on a runner of its own
+(`KIWI_TEST_PART=2/3`), and deals the tests out by the seconds they took.
+When the parts end far apart, measure anew from finished runs:
+`python3 tools/ci-times.py RUN` writes `tests/times.json`.
 
 What the suite cannot prove is a machine that boots, installs and runs a
 stack. [Testing on real hardware](testing-hardware.md) is the checklist for

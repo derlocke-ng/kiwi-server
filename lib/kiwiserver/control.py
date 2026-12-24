@@ -54,6 +54,8 @@ ACTIONS = {
     "rotate-ca": ("rotate", False),     # the network's CA (docs/design/rotate-ca-vpn.md); at: "" begin, finish, undo
     "rotate-wireguard": ("rotate", False),  # a master's WireGuard key (module: the master); at: "" announce, switch, finish, back, cancel
     "restore": ("backups", True), "unlock": ("unlock", True), "remove": ("remove", True),
+    "remove-erase": ("remove", True),   # ...erased first (wipe.py): at: its name as the person typed it; module: the data that
+                                        # is only on it and that they gave up, a,b
     "window": ("unlock", True),         # auto-unlock off: it opens by itself for its unlock.window minutes
     "nbde-off": ("unlock", True),       # automated unlocking off for one machine on Tang servers that unlock others too
     "nbde-on": ("unlock", True),        # ...on again
@@ -110,7 +112,7 @@ AGAIN = {"apply", "update", "self-update", "setup", "remove", "status", "plan", 
 AGAIN_BARE = {"apply", "update", "status", "plan", "check", "backup", "save", "unlock", "wake", "reboot", "mtu", "prune", "doctor",
               "tell-test"}        # ...of these also a job from before it was kept what else was asked: there is nothing else
 CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-machine-key", "rotate-ring", "rotate-luks", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "desk-joined", "restore", "unlock", "window",
-           "ring-off", "ring-on", "ring-window", "nbde-off", "nbde-on", "nbde-tang", "remove",
+           "ring-off", "ring-on", "ring-window", "nbde-off", "nbde-on", "nbde-tang", "remove", "remove-erase",
            "start-new", "start-anyway", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
            "old-data",
            "netboot", "mtu-write", "ai-load",
@@ -440,6 +442,7 @@ class Control:
         self._busy = None                     # the machines the running job works on; EVERY: all of them
         self._retrying = set()                # machines whose waiting apply this node started and that has not ended
         self._book = threading.Lock()         # for _retrying
+        self._erase_lock, self._erase_asks = threading.Lock(), {}       # {machine: what erase_asked was told, and when}
         self._boots = {}                      # machine -> the boot its last report came from
         self._opened = None                   # who opened each machine's disk at its last start (opened)
         self._opened_ask = {}                 # machine -> until when a Tang server's report may still tell it
@@ -4568,6 +4571,17 @@ class Control:
             if hosts[0] == os.environ.get("KIWI_CONTROL_HOST"):
                 raise KiwiError("this is the machine the control page runs on: it cannot remove itself")
             return list(self.kiwi) + ["remove", self.fleet_path, hosts[0], "--yes"]
+        if action == "remove-erase":        # its name typed, here as on the page; the command looks at the rest again
+            if len(hosts) != 1:
+                raise KiwiError("which machine?")
+            if hosts[0] == os.environ.get("KIWI_CONTROL_HOST"):
+                raise KiwiError("this is the machine the control page runs on: it is not erased this way")
+            if at != hosts[0]:
+                raise KiwiError("Type the machine's name, %s, to erase it. Nothing was done" % hosts[0])
+            lose = [x for x in (module or "").split(",") if x]
+            if not all(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,100}", x) for x in lose):
+                raise KiwiError("which data is only there?")
+            return list(self.kiwi) + ["remove", self.fleet_path, hosts[0], "--erase", at] + (["--lose", ",".join(lose)] if lose else [])
         if action in ("reboot", "poweroff"):    # the page asked first, with what it means
             if len(hosts) != 1 and (action == "poweroff" or not hosts):
                 raise KiwiError("which machine?")
@@ -5076,7 +5090,7 @@ class Control:
                     with contextlib.suppress(OSError, ValueError):
                         for h in meta["hosts"]:
                             self._unlocked(h, self.clock(), meta.get("person") or meta["user"])
-                if meta["action"] == "remove" and rc == 0:      # gone from the last look before the job says done:
+                if meta["action"] in ("remove", "remove-erase") and rc == 0:      # gone from the last look before the job says done:
                     try:                                        # a page that reads "ok" never sees it half there
                         self._forget_in_status(meta["hosts"])
                         self._forget_reports(meta["hosts"])
@@ -6384,6 +6398,47 @@ class Control:
         except ValueError:
             raise util.failed(r.stderr, "no answer")
 
+    def erase_question(self, name):
+        """What Remove and erase asks first for a machine (wipe.question): the machines are asked now, which can take a minute.
+        Changes nothing."""
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        if not HOST.match(name or ""):
+            raise KiwiError("no such machine: %s" % name)
+        try:
+            r = subprocess.run(list(self.kiwi) + ["remove", self.fleet_path, name, "--erase", "--dry-run", "--porcelain"],
+                               capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=280)
+        except subprocess.TimeoutExpired:
+            raise KiwiError("asking %s and the other machines took too long" % name)
+        try:
+            return dict(json.loads(r.stdout))
+        except ValueError:
+            raise util.failed(r.stderr, "no answer")
+
+    ERASE_KEPT = 120        # seconds the answers count for the page that shows them; the erase asks again
+
+    def erase_asked(self, name):
+        """erase_question for a page that does not wait for it: None while the machines are asked (in a thread), then what they said."""
+        with self._erase_lock:
+            got = self._erase_asks.get(name)
+            if got is None or got.get("at") and time.time() - got["at"] > self.ERASE_KEPT:
+                got = self._erase_asks[name] = {}
+
+                def ask():
+                    try:
+                        got["said"] = self.erase_question(name)
+                    except (KiwiError, OSError) as e:
+                        got["error"] = e if isinstance(e, KiwiError) else KiwiError(str(e))
+                    got["at"] = time.time()
+                threading.Thread(target=ask, daemon=True, name="erase-question").start()
+        if not got.get("at"):
+            return None
+        if got.get("error"):
+            with self._erase_lock:
+                self._erase_asks.pop(name, None)        # (the next look asks again)
+            raise got["error"]
+        return got["said"]
+
     # ---- the unlock kit (docs/design/unlock-kit.md): what a controller's phone needs to open a waiting machine itself ----
     def _kit(self, name):
         from . import config, unlock
@@ -7499,7 +7554,7 @@ class Control:
             self._unwritten[meta["id"]] = json.loads(json.dumps(meta))
             util.warn("control: job %s: its state could not be written (%s): kept in memory" % (meta["id"], e.strerror or e))
 
-    SUMMED = ("apply", "update", "self-update", "setup", "remove")      # the jobs whose log says how each machine went
+    SUMMED = ("apply", "update", "self-update", "setup", "remove", "remove-erase")      # the jobs whose log says how each machine went
 
     def _summed(self, meta):
         """Does this job's log say how each of its machines went? Also a restart of several."""

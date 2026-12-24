@@ -2521,6 +2521,73 @@ def luks_new_place(m):
     return {"key": "luks-new", "title": title, "sub": name, "back": {"to": "/hosts/" + name, "label": name}, "parts": parts}
 
 
+REMOVE_INFO = "Off the VPN and out of the settings. Its disk keeps its data and its secrets."
+ERASE_INFO = "Permanent: its disks lose their LUKS keys, and it powers off. No LUKS password opens them again."
+ERASE_RENTED_INFO = "Permanent: its disks are formatted at its hosting provider, and its server snapshots are deleted."
+ERASE_ASKING = "Asking it for its disks, and its backup servers for their copies…"
+ERASE_DONE = "Its disks are erased already. Remove takes it out of the network."
+ERASE_LOST = "The data below is only on this machine now. Back it up first, or give it up."
+
+
+def lost_label(what):
+    """What is only on a machine (wipe.only_here), as its row: an app by its name, else in words."""
+    return "Backups of " + what[len("backups-of-"):] if what.startswith("backups-of-") else "Network backup" if what == "network-backup" else "Data disk" if what.startswith("disk-") else what
+
+
+def disk_rows(q):
+    """[(which, what becomes of it)] of every disk of a machine that is to be erased (wipe.fates), for the page, the app and the
+    command line."""
+    words = {"system": "System: its LUKS keys go, nothing opens it", "data": "Data disk: its LUKS keys go, nothing opens it",
+             "other": "LUKS, not set up by Kiwi: stays as it is", "plain": "Not encrypted: stays readable",
+             "missing": "Not attached: stays as it is", "boot": "Boot partition: stays readable, no data on it"}
+    out = []
+    for d in q["disks"]:
+        sub = ("Not encrypted: cannot be made unreadable" if d["what"] == "system" and d["fate"] == "readable" else
+               "Formatted at its hosting provider" if q["rented"] and d["fate"] == "goes" else words[d["what"]])
+        out.append((", ".join(x for x in (d["dev"], d["at"] if d["what"] != "system" else "", d["size"] if d["size"] != "-" else "") if x), sub))
+    return out
+
+
+def erase_fields(q):
+    """Remove and erase's fields, on the page and in Kiwi Server: what is lost for good, each ticked, and its name typed."""
+    return [{"kind": "check", "name": "lose:" + x["what"], "label": "Lose " + lost_label(x["what"]), "hint": x["why"], "value": "",
+             "required": True} for x in q["lost"]] + [{"name": "typed", "label": "Type %s" % q["host"], "required": True, "pattern": re.escape(q["host"])}]
+
+
+def remove_place(q):
+    """Remove…: a machine out of the network, and beside it the same with its disks erased first (wipe.question; {"host", "asking"}
+    while the machines are asked). Before the name is typed: every disk and what becomes of it, who counts on the machine, what is
+    nowhere else."""
+    name = q["host"]
+    parts = [{"kind": "form", "title": "Remove", "do": "run:remove:" + name, "key": "remove", "info": REMOVE_INFO, "fields": [],
+              "submit": dict(button("Remove", "run:remove:" + name, "destructive"),
+                             ask=["Remove %s?" % name, "It leaves the network for good. Its disk stays as it is.", "Remove"])}]
+    place = {"key": "remove", "title": "Remove", "sub": name, "back": {"to": "/hosts/" + name, "label": name}, "parts": parts}
+    if q.get("asking"):
+        parts.append({"kind": "note", "text": ERASE_ASKING, "links": []})
+        return place
+    if q["can"]:
+        parts += [{"kind": "note", "text": t, "links": []} for t in ["Cannot be erased: %s." % q["can"]] + q["instead"]]
+    if q["erased"]:
+        parts.append({"kind": "note", "text": ERASE_DONE, "links": []})
+    if q["disks"]:
+        parts.append(group("Disks", [row(a, b) for a, b in disk_rows(q)]))
+    if q["others"]:
+        parts.append(group("Counts on it", [row(x["who"], x["what"]) for x in q["others"]]))
+    if q["can"] and not q["answers"]:
+        parts.append(group("On its disk", [row("Data", facts.listed(q["apps"], 50) if q["apps"] else "No app's"),
+                                           row("Secrets", "Its apps' passwords, its WireGuard key"),
+                                           row("Encryption", "None" if q["opens"] == "not encrypted" else "Tang servers or LUKS password"
+                                               if q["opens"] == "by itself" else "LUKS password")]))
+    if not q["can"] and not q["erased"]:
+        if q["lost"]:
+            parts.append({"kind": "note", "text": ERASE_LOST, "links": []})
+        parts.append({"kind": "form", "title": "Remove and erase", "do": "remove-erase:" + name, "key": "erase", "complete": True,
+                      "info": ERASE_RENTED_INFO if q["rented"] else ERASE_INFO, "fields": erase_fields(q),
+                      "submit": button("Remove and erase", "remove-erase:" + name, "destructive")})
+    return place
+
+
 MACHINE_LUKS_INFO = ("What opens its disk when nothing else can: typed at its screen, or sent by Unlock disk. "
                      "Keep it where you would keep a house key.")
 DESK_LUKS_INFO = "Fallback when no Tang server answers at boot."

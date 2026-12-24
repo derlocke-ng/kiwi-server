@@ -7,7 +7,7 @@ PartOf=kn-mesh.service
 [Service]
 ExecStart=/bin/bash {{ docker_dir }}/kiwi/mesh.sh watch
 # however it ended: no direct route to a neighbour that nobody checks
-ExecStopPost=-/bin/sh -c 'ip link delete kiwi-mesh-site 2>/dev/null; true'
+ExecStopPost=-/bin/sh -c 'ip link delete kiwi-mesh-site 2>/dev/null; nft delete table inet kiwi_mesh_pc 2>/dev/null; ip rule del pref 153 2>/dev/null; true'
 Restart=always
 RestartSec=10
 

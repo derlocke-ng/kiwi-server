@@ -13806,5 +13806,6 @@ def main(argv=None):
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return 0
     finally:
+        util.QUIET = False      # (a command whose stdout is a value or a script sets it, for itself)
         save_store(args)
     return 0

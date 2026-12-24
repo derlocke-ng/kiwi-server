@@ -210,13 +210,11 @@ class CredentialReset:
         again after every stop, and stops every request of the others."""
         c, w = self.control, self.wait
         self.may_remove(name)
-        key = dict(c.controllers()).get(name)
-        if not c.locked() or key is None or name in ("control", "recovery"):
+        key, last = dict(c.controllers()).get(name), w.last or {}
+        asked = {(w.request or {}).get("name"), last.get("name"), last.get("by")} - {"control", "recovery"}
+        if not c.locked() or key is None or name not in asked:
             c.remove(name, by)
         else:
-            last = w.last or {}
-            if name not in ((w.request or {}).get("name"), last.get("name"), last.get("by")):
-                raise KiwiError("the secret store is closed: only a controller that asked for a credential reset or stopped one can be removed now")
             w.put_out(name, key, by)
             self.audit(by, "removed controller %s: refused from now on, its key leaves the secret store when it opens" % name)
         self.look()

@@ -9230,8 +9230,8 @@ class Window(Adw.ApplicationWindow):
             self.render_desktop(self.desk_of(self.current_scope))
         elif key in AREA_DRAWN:
             self.render_area(key)
-        elif key == "controllers" and getattr(self, "_controllers_locked", None) != self.locked():
-            self.render_area(key)           # the store opened or closed: its SSH certificates section says so
+        elif key == "controllers" and getattr(self, "_controllers_state", None) != (self.locked(), self.reset_shown()):
+            self.render_area(key)           # the store opened or closed: its SSH certificates section says so. Or a credential reset
         elif key == "devices" and isinstance(self.area_bins[key].get_child(), DeviceDialog) \
                 and self.area_bins[key].get_child().people_locked != self.locked():
             self.area_bins[key].get_child().fill_people()       # the same for the people's computers
@@ -10637,7 +10637,7 @@ class Window(Adw.ApplicationWindow):
     def render_area(self, key):
         """An area drawn here: Services and Backups from what the last look knows, Controllers and Help as they are."""
         if key == "controllers":
-            self._controllers_locked = self.locked()
+            self._controllers_state = (self.locked(), self.reset_shown())
         self.area_columns[key].show({"services": self.services_parts, "backups": self.backups_parts,
                                      "controllers": self.controllers_parts, "help": self.help_parts}[key]())
 
@@ -13256,6 +13256,11 @@ class Window(Adw.ApplicationWindow):
         if self.area_of(self.current_scope) == "machines":
             self.render_machines()
         return False
+
+    def reset_shown(self):
+        """What a page shows of the credential reset, by the hour: Controllers is drawn anew when it changes, not at each look."""
+        r = self.reset or {}
+        return [r.get(k) for k in ("state", "by", "at", "confirmed", "begun", "can")] + [(r.get("left") or 0) // 3600]
 
     def answer_reset(self, gen, reset):
         """The credential reset, asked by itself: also while the control node's store is closed and its look at the machines old.

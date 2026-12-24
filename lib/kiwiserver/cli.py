@@ -6472,7 +6472,7 @@ def control_credential_reset(args, fleet_dir, key):
                 raise KiwiError("no credential reset is under way")
             by, at = r["by"], r["at"]
             asked = "%s%s asked for a credential reset on %s" % (by, " (%s)" % r["person"] if r.get("person") else "",
-                                                                  time.strftime("%d %b %H:%M", time.localtime(at)))
+                                                                  util.at(at, "%d %b %H:%M"))
             if what == "confirm":
                 if not sys.stdin.isatty():
                     raise KiwiError("%s: confirm it with %s@%d" % (asked, by, at))

@@ -5,7 +5,7 @@
 # every minute by kn-fail2ban-own.timer; it changes something only when the addresses change.
 rt=podman
 machines=" 10.8.0.1 10.8.0.25 10.8.0.6 10.8.0.9 "
-now=$($rt exec km-vpn-server wg show wg0 dump 2>/dev/null | awk 'NR > 1 { split($4, a, "/"); split($3, e, ":"); print a[1], e[1] }' |
+now=$($rt exec km-vpn-server wg show wg0 dump 2>/dev/null | awk 'NR > 1 { split($4, a, "/"); e = $3; sub(/:[0-9]+$/, "", e); gsub(/\[|\]/, "", e); print a[1], e }' |
       while read -r mesh ip; do case "$machines" in *" $mesh "*) [ "$ip" != "(none)" ] && echo "$ip" ;; esac; done | sort -u | tr '\n' ' ')
 # the nodes it hands visitors on to ask for the list too (port 80, from the mesh only)
 list=/home/user/docker/km-nginx/own/list

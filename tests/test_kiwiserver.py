@@ -17849,6 +17849,11 @@ class TestControl(StoreBase):
                          [c.fleet_path, "a", "--accept-boot-key", "SHA256:" + "x" * 43])
         with self.assertRaises(KiwiError):
             c.argv("boot-key-accept", ["a"], at="SHA256:x; rm")
+        self.assertEqual(c.argv("address-allow", ["a"], at="198.51.33.20")[-5:], ["unlock", c.fleet_path, "a", "--allow-address", "198.51.33.20"])
+        self.assertEqual(c.argv("address-allow", ["a"], at="2001:DB8::5")[-1], "2001:db8::5")
+        for hosts, at in ((["a"], ""), (["a"], "198.51.33.0/24"), (["a"], "*"), (["a"], "--yes"), ([], "198.51.33.20"), (["a", "b"], "198.51.33.20")):
+            with self.assertRaises(KiwiError):
+                c.argv("address-allow", hosts, at=at)
         self.assertEqual(c.argv("vps-revert", ["a"], at="kiwi-20261213-1400")[-7:],
                          ["vps", "revert", c.fleet_path, "a", "--name", "kiwi-20261213-1400", "--yes"])
         self.assertEqual(c.argv("vps-rescue", ["a"], at="on")[-7:], ["vps", "rescue", c.fleet_path, "a", "--name", "on", "--yes"])
@@ -22531,6 +22536,34 @@ class TestControllers(StoreBase):
             urllib.request.urlopen(req, timeout=10)
         self.assertEqual(e.exception.code, 401)
         e.exception.close()
+
+    def test_a_new_address_goes_through_the_control_node_where_it_answers(self):
+        """A machine that waits at boot behind a new public address (backlog 395): allowed by a computer, over the wire, as
+        the control node's job, with its answer; from the computer itself only while there is none."""
+        self.assertEqual(self.laptop_does("join", "--name", "laptop", stdin=self.n.new_invite(self.url) + "\n")[0], 0)
+
+        def allows():
+            r = subprocess.run([sys.executable, "-m", "kiwiserver", "unlock", self.laptop, "a", "--allow-address", "198.51.33.20"],
+                               input="", capture_output=True, text=True, env=self.env)
+            return r.returncode, r.stdout + r.stderr
+        self.n.kiwi = [sys.executable, "-c", "import sys; print('did', *sys.argv[1:])"]
+        rc, out = allows()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("did unlock %s a --allow-address 198.51.33.20" % self.n.fleet_path, out)
+        job = self.n.jobs(1)[0]
+        self.assertEqual((job["action"], job["hosts"], job["user"], job["state"]), ("address-allow", ["a"], "laptop", "ok"))
+        self.n.kiwi = [sys.executable, "-c", "import sys; sys.exit('error: a: not allowed')"]
+        rc, out = allows()
+        self.assertNotEqual(rc, 0)                                             # its no is the answer: nothing goes around it
+        self.assertIn("a: not allowed", out)
+        self.assertNotIn("from here", out)
+        self.assertEqual(len(self.n.jobs(9)), 2)
+        # the machine it runs on waits at boot too: nobody there
+        remote_file = os.path.join(os.path.dirname(self.laptop), "control", "remote")
+        write(remote_file, json.dumps(dict(json.loads(util.read_text(remote_file)), url="http://127.0.0.1:1")))
+        rc, out = allows()
+        self.assertIn("the control node does not answer: allowed from here", out)
+        self.assertIn("a dials no master at boot", out)                        # (and it did look here)
 
     def test_a_power_cut_in_a_push_through_the_control_node_removes_nothing(self):
         self.assertEqual(self.laptop_does("join", "--name", "laptop", stdin=self.n.new_invite(self.url) + "\n")[0], 0)

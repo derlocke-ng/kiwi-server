@@ -208,6 +208,9 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
         elif phase in ("build", "install") and not new:
             pending = "Not applied yet"
     return {"name": name, "role": listed.get("role") or "bare", "standby_of": listed.get("standby_of") or "",
+            "second_of": listed.get("second_of") or "",           # the second master in use: the first one's name
+            "going_back": bool(listed.get("going_back")),         # ... on its way to its standby master, and what that waits for
+            "standby_waits": listed.get("standby_waits") if isinstance(listed.get("standby_waits"), dict) else None,
             "hostname": listed.get("hostname") or "", "modules": listed.get("modules") or [], "phase": phase,
             "site": listed.get("site") or "home", "vpn_ip": listed.get("vpn_ip") or "", "applied": applied,
             # another site than its settings say, where it reports from, and since when ({site, since}: `list`'s reported)
@@ -717,7 +720,8 @@ def machine_menu(m):
     """The entries of areas.MACHINE_MENU this machine has: an app's side and the page's offer the same ones."""
     return [("luks-new", "LUKS password…", "Your own, or a generated one", e[3]) if m["new"] and e[0] == "luks-new" else e
             for e in areas.MACHINE_MENU
-            if (e[0] != "mtu" or m["role"] == "node") and (e[0] != "in-use" or m["standby_of"])
+            if (e[0] != "mtu" or m["role"] == "node") and (e[0] != "in-use" or m["standby_of"] or m.get("going_back"))
+            and (e[0] != "standby" or m["second_of"])
             and (e[0] not in ("vps-restart", "vps-server") or m.get("provider"))
             and (e[0] != "luks" or m.get("luks_kept"))
             and (e[0] != "luks-new" or m.get("luks_kept") or m["new"] and m.get("luks_disk"))
@@ -773,13 +777,14 @@ def master_rows(rep):
     """A standby master put in use, before it is done (masters.preview): (what changes, what comes after), as rows. The
     page's place and Kiwi Server's question say the same."""
     name, first, places = rep["name"], rep["first"], rep.get("places") or {}
-    now = [row("Second master", "Beside %s, no longer its standby" % first)]
+    now = [row("Second master", "It stays beside %s" % first if rep.get("stays") else "Beside %s, no longer its standby" % first)]
     if not rep.get("standby_left"):
         now.append(row("No standby master", "%s has none then" % first))
     now += [row(title, value=str(value)) for title, value in (
         ("Public endpoint", rep.get("wg_host")), ("VPN address", rep.get("address")), ("Phone range", rep.get("subnet"))) if value]
     now += [row(w.get("machine") or "Network", w["text"], dot="warn", lines=0) for w in rep.get("warnings") or []]
-    then = [row("Apply %s" % name, "It makes VPN server keys of its own"), row("Apply %s" % first, "For the link between the two")]
+    then = [] if rep.get("stays") else [row("Apply %s" % name, "It makes VPN server keys of its own")]
+    then.append(row("Apply %s" % first, "For the link between the two"))
     count = ["%d %s" % (len(places[k]), k if len(places[k]) > 1 else k[:-1]) for k in ("machines", "desktops", "devices") if places.get(k)]
     if count:
         then.append(row("Give addresses", "%s, on its Overview" % ", ".join(count)))
@@ -808,7 +813,8 @@ def away_words(first, name):
 def master_ask(rep):
     """The one question before a standby master is put in use: [heading, body, verb]."""
     return ["Use %s as a master?" % rep["name"],
-            "It stops being the standby master of %s. Nothing is applied yet. There is no button for the way back." % rep["first"],
+            "It stays in use beside %s. Nothing is applied yet." % rep["first"] if rep.get("stays") else
+            "It stops being the standby master of %s. Nothing is applied yet. Use as standby is the way back." % rep["first"],
             "Use as master"]
 
 
@@ -834,6 +840,82 @@ def master_place(name, rep, away=""):
     return {"key": "master-use", "title": "Use as master", "sub": name, "back": {"to": "/hosts/%s" % name, "label": name}, "parts": parts}
 
 
+def standby_rows(rep):
+    """The second master in use a standby master again, before its next step is done (masters.plan): (what changes, what comes after),
+    as rows."""
+    name, first, places, stage = rep["name"], rep["first"], rep.get("places") or {}, rep["stage"]
+    now = [row(x["machine"], x["text"], dot="bad", lines=0) for x in rep.get("blocked") or []]
+    if stage == "rest":
+        return now + [row("Its old keys and places", "What is left of them goes")], []
+    if rep.get("groups"):
+        now.append(row("Internet through %s" % first, "For %s" % facts.listed(rep["groups"], 50)))
+    if stage == "devices":
+        who = facts.listed(rep["devices"], 40)
+        now += [row("New WireGuard configs", who), row("%s stays in use" % name, "Until each used its new one for ten minutes")]
+        return now, [row("New QR codes", "%s scan again" % who if len(rep["devices"]) > 1 else "%s scans again" % who),
+                     row("The rest", "Goes on here. Without a control node: once more")]
+    if stage == "first":
+        now += [row("%s goes on alone" % first, "Without the link between the two"),
+                row("%s stays in use" % name, "Until %s was seen to carry the network" % first)]
+    else:
+        now.append(row("Standby master", "Of %s, no longer beside it" % first))
+    now += [row("Public endpoint", value=str(rep["endpoint"]))] if rep.get("endpoint") else []
+    count = ["%d %s" % (len(places[k]), k if len(places[k]) > 1 else k[:-1]) for k in ("machines", "desktops", "devices") if places.get(k)]
+    now += [row("Places on it go", ", ".join(count))] if count else []
+    now += [row("Keeps its own", ", ".join(rep["kept"]), lines=0)] if rep.get("kept") else []
+    now += [row("Takes from %s" % first, ", ".join(rep["goes"]), lines=0)] if rep.get("goes") else []
+    if stage == "first":
+        return now, [row("Apply %s" % first, "It takes the link away"), row("The rest", "Goes on here. Without a control node: once more")]
+    then = [row("Apply %s" % name, "Its own keys until then, then those of %s" % first)]
+    if places.get("machines"):
+        then.append(row("Apply the nodes", facts.listed(places["machines"], 50)))
+    if rep.get("configs"):
+        then.append(row("New QR codes", "When it suits: the VPN goes on"))
+    return now, then
+
+
+def standby_ask(rep):
+    """The one question before the way back: [heading, body, verb]."""
+    return ["Use %s as a standby?" % rep["name"],
+            {"devices": "%s stays in use until the devices have their new configs. Nothing is applied yet." % rep["name"],
+             "first": "%s stays in use until %s was seen to carry everyone. Nothing is applied yet." % (rep["name"], rep["first"]),
+             "rest": "Its keys of before are not needed any more."}.get(
+                 rep["stage"], "%s carries everyone then. Nothing is applied yet. Use as master is the way back." % rep["first"]), "Use as standby"]
+
+
+def standby_done(rep):
+    """What was done just now, for the line on top of the machine's page."""
+    name, first = rep.get("name"), rep.get("first")
+    return {"devices": "New QR codes for %s: it goes on once each used its new config" % ", ".join(rep.get("devices") or []),
+            "first": "%s becomes the standby master of %s: apply %s next" % (name, first, first),
+            "rest": "%s runs as a standby master: its keys of before are gone" % name}.get(
+                rep.get("stage"), "%s is the standby master of %s again: apply it next" % (name, first))
+
+
+def standby_preview_text(rep):
+    """The preview as lines, for Kiwi Server's question."""
+    line = lambda r: "%s: %s" % (r["title"], r["sub"] or r.get("value") or "")      # noqa: E731
+    now, then = standby_rows(rep)
+    return "\n".join([line(r) for r in now] + ["", "Next steps:"] + ["%d. %s" % (i, line(r)) for i, r in enumerate(then, 1)])
+
+
+def standby_place(name, rep):
+    """The second master's ⋮, Use as standby…: what changes, what comes after, and the one button; none while somebody would lose
+    the VPN by it (rep's blocked). `rep`: masters.plan as the command says it, or {error}."""
+    if rep.get("error"):
+        parts = [{"kind": "banner", "title": rep["error"], "level": "bad"}]
+    else:
+        now, then = standby_rows(rep)
+        parts = [group("What changes", now)] + ([group("Next steps", then, desc="Yours, after it")] if then else []) + [
+                 group("", [row("Use as standby", "Not now", off=True) if rep.get("blocked") else
+                            row("Use as standby", "Changes the settings, applies nothing",
+                                buttons=[button("Use as standby…", "standby-use:%s" % name, "suggested", standby_ask(rep))])])]
+    return {"key": "standby-use", "title": "Use as standby", "sub": name, "back": {"to": "/hosts/%s" % name, "label": name}, "parts": parts}
+
+
+NEW_ADDRESS = {"new-address": "new address", "new-addresses": "several addresses", "elsewhere": "unknown address"}    # (bootrelay.dials)
+
+
 def machine_banner(m, now=None):
     """A machine's one state that wants something, on top of it with its one next step (the UX review of 8 Dec 2026:
     "why is it red" ended in text): waiting for unlock (Unlock disk), unreachable (Wake where its LAN can wake it, else
@@ -842,6 +924,10 @@ def machine_banner(m, now=None):
     if m["locked"]:
         return {"kind": "banner", "title": "Its disk waits for unlock at boot",
                 "level": "warn", "button": button("Unlock disk", "run:unlock:%s" % name, "suggested")}
+    dials = next((p["key"] for p in m.get("problems") or [] if p.get("key") in NEW_ADDRESS), "")
+    if dials:                   # (no master lets its tunnel in until then)
+        return {"kind": "banner", "title": "Waits for unlock: %s" % NEW_ADDRESS[dials], "level": "warn" if dials == "new-address" else "bad",
+                "button": button("New address…", "machine:new-address:%s" % name, "suggested")}
     if m["answered"] and not m["ok"] and m["state"] == "down" and m.get("provider") and not m["locked"]:
         # a rented server that does not answer: off and on at its hosting provider is the next step there
         seen = " · seen %s ago" % short(now - m["last_seen"]) if m["last_seen"] else ""
@@ -857,6 +943,10 @@ def machine_banner(m, now=None):
                     "level": "bad", "button": button("Wake", "run:wake:%s" % name, "suggested")}
         return {"kind": "banner", "title": "Unreachable%s" % seen, "level": "bad",
                 "button": button("Check now", "check:%s" % name, "suggested")}
+    if m.get("going_back"):         # (masters.stand_by: a master in use until the first one carries the network without it)
+        waits = [x["machine"] for x in (m.get("standby_waits") or {}).get("blocked") or []]
+        return {"kind": "banner", "title": "Becomes a standby%s" % (" · waits for %s" % facts.listed(waits, 30) if waits else ""), "level": "plain",
+                "button": button("Show", "machine:standby:%s" % name)}
     return None
 
 
@@ -1904,6 +1994,66 @@ def recovery_try(error="", good=False):
 # method, a machine's At boot says Automatic or Manual (the outside review of 20 Dec 2026) ----
 NBDE = "Network unlock (NBDE)"
 NBDE_INFO = ("Network-bound disk encryption: Clevis unlocks LUKS at boot via Tang. Off: LUKS password or Unlock disk.")
+
+
+def new_address_ask(name, x):
+    """The question before an address is allowed (`x`: an ask of bootrelay.dials): [heading, body, verb]."""
+    from . import bootrelay
+    return ["Allow %s for %s?" % (x["address"], name), " ".join(bootrelay.dial_words(x) + [
+        bootrelay.COMPARE, "A stolen machine dials from a new address too. It counts for its unlock tunnel only, 30 minutes at most."]), "Allow once"]
+
+
+NEW_ADDRESS_OTHER = "Read at its site (a page that shows your IP address) and not listed here. Allowed only if %s dials from there now."
+
+
+def new_address_place(name, got, now=None):
+    """A machine that waits at boot and dials its masters from an address they do not know (backlog 395): each of its
+    addresses beside the one before, what speaks against it, and Allow once; and a field for one that is not listed. `got`:
+    `unlock NAME --addresses --porcelain`, or {error}. No dot says that one is fine: whether it is, somebody at its site says."""
+    from . import bootrelay
+    now, parts, asks = now or time.time(), [], got.get("asks") or []
+    if got.get("error"):
+        parts.append({"kind": "banner", "title": got["error"], "level": "bad"})
+    if any(x["copied"] for x in asks):
+        parts.append({"kind": "banner", "title": "Several addresses at once: its disk may have been copied", "level": "bad"})
+    if got.get("silent") and (asks or got.get("allowed")):
+        parts.append({"kind": "banner", "title": "%s could not be asked" % facts.listed(got["silent"]), "level": "warn"})
+    for x in asks:
+        rows = [row(x["address"], "It dials from here", copy=True), row(", ".join(x["was"]) or "Not known", "Address before"),
+                row("%s ago" % short(max(0, now - x["last"])), "Last try, on %s" % ", ".join(x["masters"]))]
+        if x["changes"]:
+            rows.append(row("Changes its address", "Within its provider's range, as behind a carrier NAT"))
+        if x["near"]:
+            rows.append(row("Same address as before" if x["near"] == "same" else "Same range as before", "Often the same provider"))
+        if x["here"]:
+            rows.append(row("On the VPN from here", "Another machine of its site"))
+        if x["beside"]:
+            rows.append(row(facts.listed(x["beside"]), "Of its site, dials from here too"))
+        for y in x["site"]:
+            rows.append(row("%s is on the VPN" % y["machine"], "From %s, and stands at the same place" % y["address"], dot="bad", lines=0,
+                            info="While it is, no other address is allowed. If %s stands elsewhere, set its site." % y["machine"],
+                            buttons=[button("Site…", "/hosts/%s?tab=settings" % y["machine"])] if y["machine"] != name else []))
+        if x["wait"]:
+            rows.append(row("Allow from %s on" % clock_at(x["wait"]["until"], now), "%s was on the VPN from %s a moment ago" % (
+                x["wait"]["machine"], x["wait"]["address"]), lines=0))
+        elif not x["site"]:
+            rows.append(row("Allow once", "Its unlock tunnel only, 30 minutes at most", buttons=[
+                button("Allow…", "address-allow:%s:%s" % (x["address"], name), "", new_address_ask(name, x))]))
+        parts.append(group("", rows, info=bootrelay.COMPARE))
+    more = max([x["more"] for x in asks] or [0])
+    if more:
+        parts.append(group("", [row("%d more address%s" % (more, "" if more == 1 else "es"), "Only three are listed")]))
+    if got.get("allowed"):
+        parts.append(group("Allowed", [row(x["address"], "Until %s" % clock_at(x["until"], now)) for x in got["allowed"]]))
+    if not parts:
+        parts.append({"kind": "status", "icon": "emblem-ok-symbolic", "title": "Nothing to allow",
+                      "desc": "It dials no master from an unknown address now."})
+    if asks:
+        parts.append({"kind": "form", "title": "Another address", "do": "address-typed:%s" % name, "key": "address", "where": "page",
+                      "info": NEW_ADDRESS_OTHER % name, "submit": button("Allow once", "address-typed:%s" % name),
+                      "fields": [{"name": "at", "label": "IP address", "hint": "203.0.113.20", "required": True, "value": "",
+                                  "pattern": r"[0-9]{1,3}(\.[0-9]{1,3}){3}"}]})
+    return {"key": "new-address", "title": "New address", "sub": name, "back": {"to": "/hosts/%s" % name, "label": name}, "parts": parts}
 
 
 def boot_key_place(name, seen):

@@ -220,6 +220,68 @@ class TestApiForms(WebBase):
         while any(j["state"] in ("waiting", "running") for j in self.c.jobs()) and time.time() < end:
             time.sleep(0.05)
 
+    def test_a_new_address_is_in_the_unlock_answer_and_allowed_by_a_job(self):
+        """A machine that waits at boot and dials from an address no master knows (backlog 395), for Kiwi: what the last look
+        had of it, and Allow once as a job with the address the person saw."""
+        self.log_in()
+        x = {"machine": "papaya", "address": "198.51.33.20", "was": ["198.51.100.7"], "masters": ["crumble"]}
+        let = {"machine": "papaya", "address": "198.51.33.21", "until": 9, "masters": ["crumble"]}
+        other = {"machine": "sorbet", "address": "192.0.2.9"}                 # it runs: no question
+        seen = {"hosts": [{"host": "papaya", "ok": False, "state": "down", "problems": [{"key": "new-address", "level": "bad", "text": "waiting"}]},
+                          {"host": "sorbet", "ok": True, "state": "ok", "problems": []}]}
+        from kiwiserver import bootrelay
+        said = {"asks": [x, other], "allowed": [let], "silent": ["crumble-b"]}
+        with mock.patch.object(self.c, "unlock_picture", lambda: []), mock.patch.object(self.c, "status", lambda *a, **k: seen), \
+                mock.patch.object(self.c, "unlock_kit_state", lambda who: {}), mock.patch.object(bootrelay, "dials", lambda *a, **k: said):
+            st, got, _h = self.call("GET", "/api/unlock")
+            self.assertEqual((st, got["addresses"], got["allowed"], got["silent"]), (200, [x], [let], ["crumble-b"]))
+            # a home's public address: for who may allow it, not for everybody who reads the page
+            self.c.audit("pixel", "address-allow", hosts=["papaya"], allowed_address="198.51.33.20")
+            for role, sees in (("admin", True), ("operator", False), ("viewer", False)):
+                with mock.patch.object(self.c, "role_of", lambda who, role=role, **kw: role):
+                    said_now = [self.call("GET", p)[:2] for p in ("/api/unlock", "/api/timeline", "/api/activity")]
+                    self.assertEqual([s for s, _b in said_now], [200] * 3)
+                    self.assertEqual(["198.51.33.20" in json.dumps(b) for _s, b in said_now], [sees] * 3, role)
+                    self.assertEqual("address" + "es" in said_now[0][1], sees)
+        started = []
+        with mock.patch.object(self.c, "start", lambda action, hosts, **kw: started.append((action, hosts, kw["at"])) or "job1"):
+            st, got, _h = self.call("POST", "/api/jobs", {"action": "address-allow", "hosts": ["papaya"], "at": "198.51.33.20"})
+        self.assertEqual((st, got, started), (200, {"job": "job1"}, [("address-allow", ["papaya"], "198.51.33.20")]))
+        from kiwiserver import may
+        self.assertEqual(may.job_needs("address-allow", "198.51.33.20"), "controllers")       # admins alone
+        self.assertEqual(may.takes("GET", "/hosts/{name}/new-address"), "controllers")         # and its button is offered to them alone
+        # its page: each address with its button, and a field for one that is not listed, both the same job
+        ask = dict(x, first=1, last=2, near="", site=[], wait=None, here=False, beside=[], others=[], more=1, copied=False, changes=False)
+        with mock.patch.object(self.c, "new_addresses", lambda name: {"asks": [ask], "allowed": [], "silent": []}):
+            with urllib.request.urlopen(urllib.request.Request(self.url + "/hosts/papaya/new-address", headers={"Cookie": self.cookie})) as r:
+                html = r.read().decode()
+        self.assertEqual(html.count('name="action" value="address-allow"'), 2, html[-3000:])
+        self.assertIn('name="at" value="198.51.33.20"', html)
+        self.assertRegex(html, r'<input[^>]*name="at"[^>]*(required|pattern)')
+
+    def test_a_phone_asks_before_it_sends_a_password_through_a_master(self):
+        """The masters are asked live, by a run of kiwi-server of its own; its answer goes to who may read the unlock kit."""
+        self.log_in()
+        with open(self.c.fleet_path) as fh:
+            name = sorted(__import__("yaml").safe_load(fh)["hosts"])[0]
+        path = "/api/unlock/%s/tunnel" % name
+        self.enterContext(mock.patch.object(self.c, "fleet_info", lambda *a, **k: {"hosts": [{"name": name}]}))
+
+        def answers(text, rc=0):
+            self.c.kiwi = [sys.executable, "-c", "import sys; assert sys.argv[1:] == %r, sys.argv; print(%r); sys.exit(%d)" % (
+                ["unlock", self.c.fleet_path, name, "--tunnel", "--porcelain", "--through", name], text, rc)]
+            return self.call("GET", path + "?master=" + name)
+        st, got, headers = answers('{"safe": true, "why": ""}')
+        self.assertEqual((st, got, headers["Cache-Control"]), (200, {"safe": True, "why": ""}, "no-store"))
+        why = "no master says where its unlock tunnel comes from"
+        self.assertEqual(answers(json.dumps({"safe": False, "why": why}))[:2], (200, {"safe": False, "why": why}))
+        self.assertEqual(answers("{}")[1], {"safe": False, "why": ""})         # an answer that does not say it is no yes
+        self.assertEqual([answers("error: x", 1)[0], answers("not JSON")[0]], [409, 409])
+        self.assertEqual(self.call("GET", "/api/unlock/nobody/tunnel")[0], 404)
+        self.assertEqual(self.call("GET", path + "?master=--porcelain")[0], 400)
+        from kiwiserver import may
+        self.assertEqual(may.takes("GET", "/api/unlock/{name}/tunnel"), "secrets")
+
     def test_the_audit_log_as_its_page_shows_it(self):
         self.history_setup()
         st, out, _h = self.call("GET", "/api/timeline")

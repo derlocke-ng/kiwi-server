@@ -100,6 +100,8 @@ MACHINE_MENU = (("reboot", "Reboot…", "Down a few minutes", 1),
                 ("luks-new", "New LUKS password…", "The old one opens its disk no longer", 3),
                 # a standby master beside its first master, both in use (its preview first: ui.master_place)
                 ("in-use", "Use as master…", "Beside its first master, both in use", 4),
+                # the way back: the second master in use (its preview first: ui.standby_place)
+                ("standby", "Use as standby…", "The first master's standby again", 4),
                 ("netboot", "Netboot reinstall…", "Its disk is wiped at its next network boot", 4),
                 ("rebuild", "Rebuild…", "For a machine that is lost or was replaced", 4),
                 ("remove", "Remove…", "Permanent", 4))

@@ -241,6 +241,39 @@ class TestUpdateTakesThemInTurn(Base):
         self.assertEqual([(s["name"], s["state"]) for s in steps["steps"]], [("gate", "failed"), ("gate-b", "left")])
         self.assertEqual(steps["steps"][0]["error"], "its VPN server is not up; its Pi-hole does not answer")
 
+    def test_a_second_master_changes_over_only_after_the_first_one(self):
+        """A second master in use that is a standby master again (masters.stand_by) runs with its own keys until its apply takes them: that
+        comes after its first master's, and not while that one is not well. Asked for by itself it is a person's word."""
+        path = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {
+            "role": "master", "master": self.master(), "standby": {"gate-b": {"endpoint": "203.0.113.9"}}}}}).path
+        kept = os.path.join(self.tmp, "secrets", "wg-easy", "gate-b.json")
+
+        def go(*words, away=(), fails=(), back=None):
+            """(its result, whose role ran, whether gate-b's own keys are still in the network's data, what was said)."""
+            os.makedirs(os.path.dirname(kept), exist_ok=True)
+            with open(kept, "w") as fh:
+                json.dump({"server": {"publicKey": B}, "clients": {}}, fh)
+            self.away, self.back, self.events = set(away), back or {}, []
+
+            def agent(name):
+                if name in fails:
+                    raise KiwiError("the role script exited with 1")
+            self.agent = agent
+            rc, out, err = self.run_cli("apply", path, *words)
+            ran = [e.split()[1].replace("203", "gate-b") for e in self.events if e.startswith("role ")]       # (it is reached at its address)
+            return rc, ran, os.path.isfile(kept), out + err
+        every = ["gate", "gate-b"]
+        for words in (["gate"], every, ["--careful"] + every):
+            rc, ran, still, said = go(*words)
+            self.assertEqual((rc, ran, still), (0, every, False), said)
+            self.assertIn("gate-b runs as the standby master of gate: its own keys of before are gone", said)
+            rc, ran, still, said = go(*words, fails=["gate"])
+            self.assertEqual((rc, ran, still), (1, ["gate"], True), said)
+            rc, ran, still, said = go(*words, back={"gate": ["its VPN server is not up"]})
+            self.assertEqual((rc, ran, still), (1, ["gate"], True), said)
+        self.assertEqual(go("--careful", *every, away=["gate"])[:3], (1, [], True))
+        self.assertEqual(go("gate-b", away=["gate"])[:3], (0, ["gate-b"], False))
+
     def test_what_it_says_of_the_networks_services(self):
         """22 Dec 2026: "the network's services answer through it" was said also when nobody had been asked: no Pi-hole ran."""
         self.asked, looks = ([], True), []

@@ -133,6 +133,13 @@ installed anew finds its data disk again this way, with nobody mounting it by
 hand. When the disk is not there, the apply stops and says so: apps writing into
 an empty folder on the system disk would look like lost data later.
 
+When the disk is missing at a boot, the apps with data on it stay down, and
+nothing of them is backed up or restored. The other apps run, and `kiwi-stack
+status` on the machine names the disk. A disk that comes later is mounted then,
+and the apps start. A disk that you unmounted stays unmounted until you mount it
+again. After a power cut, Docker can start such an app for some seconds before it
+is stopped; Podman does not.
+
 A new, empty disk needs a filesystem once: `"LABEL=…"` cannot name it yet, so
 give its by-id path and a third word, `xfs` or `ext4`. That is only ever done on
 a disk with nothing on it, and it is encrypted first, as the system disk is:

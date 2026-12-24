@@ -24,6 +24,8 @@ services:
     depends_on:
       - nextcloud-aio-nextcloud
       - nextcloud-aio-notify-push
+      # the proxy keeps an upload until it is whole and hands it on then: it stops after this one, not while it does
+      - {{ container_prefix }}-nginx
 {% if collabora %}
       - nextcloud-aio-collabora
 {% endif %}

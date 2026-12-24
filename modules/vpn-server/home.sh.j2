@@ -5,20 +5,23 @@
 #
 # - The PC says so itself, with a ticket the control node signed for this master: this PC, these nodes, until then. It comes from the
 #   PC's own address on the VPN (TCP {{ home_port }}), so through its own tunnel; a newer ticket also through the node that has the address.
+# - Where that node reaches this master through the other one, the ticket comes over the link between the two (start.sh). It is the other
+#   master then that says whose address it is, and the PC may have its own tunnel here again: that counts first.
 # - The PC's own peer is made anew then, without a session. A handshake of its key means that the PC is elsewhere: the address goes
 #   back to it within a second. It goes back when the ticket is over, too.
 # - Only that one address moves. No other peer is touched, and a machine's own address never goes to anybody.
 # - In memory only: after a restart no address is at a node, and the PC, which notices, hands its ticket over again.
 #
-# home.sh: the service. home.sh take: one ticket, on stdin. home.sh again: wg0.conf was loaded, each address back to its node.
+# home.sh: the service. home.sh take [link]: one ticket, on stdin; link: from the other master. home.sh again: wg0.conf was loaded, each address back to its node.
 # home.sh left ADDRESS TIME: the other master took this address back then (masters.sh)
 set -u
-me={{ server_ip }} port={{ home_port | int }}
+me={{ server_ip }} port={{ home_port | int }} link={{ home_port | int + 1 if other_master else '' }}
 {% raw %}
 conf=/etc/wireguard/wg0.conf
 keyfile=/etc/wireguard/home.conf    # "key HEX": this master's key for tickets, and nobody's but the control node's
-run=/dev/shm/kiwi-home              # at/ADDRESS: "NODE UNTIL SINCE", SINCE its last ticket came; left/ADDRESS: when it left. All in Unix time
+run=/dev/shm/kiwi-home              # at/ADDRESS: "NODE UNTIL SINCE", SINCE it came there; left/ADDRESS: when it left. All in Unix time
 LIFE=3600                           # no ticket holds longer, whatever it says
+SESSION=185                         # seconds after its handshake in which a peer's session holds (WireGuard gives it up after 180)
 WAIT=1                              # seconds the PC has to close its connection before its address moves
 umask 077
 mkdir -p "$run/at" "$run/left"
@@ -51,6 +54,10 @@ own_of() {      # ADDRESS: its own keys that wg0 has: OWN
     for k in ${keys[$1]:-}; do
         if [ -n "${shook[$k]:-}" ] && [[ " ${OWN[*]:-} " != *" $k "* ]]; then OWN+=("$k"); fi
     done
+}
+
+live() {        # does one of its own keys (OWN) have a session here?
+    local k; for k in "${OWN[@]}"; do if (( ${shook[$k]:-0} > EPOCHSECONDS - SESSION )); then return 0; fi; done; return 1
 }
 
 # ---- an address goes to a node, and back ----------------------------------------------------------------------------------------
@@ -109,8 +116,8 @@ from() {        # the address at the other end of stdin, as /proc/net/tcp writes
     awk -v i="$at" '$10 == i {sub(/:.*/, "", $3); print $3; exit}' /proc/net/tcp
 }
 hex_of() { local -a o; IFS=. read -r -a o <<< "$1"; printf '%02X%02X%02X%02X\n' "${o[3]}" "${o[2]}" "${o[1]}" "${o[0]}"; }
-take() {
-    local k node pc until nodes sig rest key='' wall have='' had_until='' _
+take() {        # [link]
+    local k node pc until nodes sig rest key='' wall have='' had_until='' since='' _
     read -r -t 3 -n 1024 node pc until nodes sig rest || [ -n "$sig" ] || { echo "no form"; return; }
     sig=${sig%$'\r'}
     [[ $node =~ $ip_re && $pc =~ $ip_re && $until =~ ^[1-9][0-9]{9}$ && $sig =~ ^[0-9a-f]{64}$ && -z $rest
@@ -126,25 +133,27 @@ take() {
     look; read_keys; own_of "$pc"
     [ -n "${holder[$node]:-}" ] && [ -z "$(cat "$run/at/$node" 2>/dev/null)" ] && [ "${#OWN[@]}" != 0 ] || { echo "no node"; return; }
     if [ -e "$run/at/$pc" ]; then       # it is at a node: this one came through that node, and makes it longer, nothing else
-        read -r have had_until _ < "$run/at/$pc"
+        read -r have had_until since < "$run/at/$pc"
         for k in "${OWN[@]}"; do    # (its own key shook hands since the last look: it is elsewhere, and that counts first)
             if [ "${shook[$k]:-0}" != 0 ]; then check; echo "no elsewhere"; return; fi
         done
         [ "$have" = "$node" ] || { echo "no elsewhere"; return; }
         (( until > had_until )) || until=$had_until
-        keep "$pc" "$node" "$until"
+        keep "$pc" "$node" "$until" "$since"
         echo "ok $(( until - wall ))"
         return
     fi
+    if [ "${1:-}" = link ] && live; then echo "no elsewhere"; return; fi
     echo "ok $(( until - wall ))"
     flock -u 9
     read -r -t "$WAIT" -n 1 _           # (the answer reaches the PC through its own tunnel: it closes, then the address moves)
     flock 9
     look; read_keys
     [ ! -e "$run/at/$pc" ] || return
-    if to_node "$pc" "$node"; then keep "$pc" "$node" "$until"; rm -f "$run/left/$pc"; say "$pc is at home: it comes through $node"; fi
+    if [ "${1:-}" = link ] && { own_of "$pc"; live; }; then return; fi
+    if to_node "$pc" "$node"; then keep "$pc" "$node" "$until" "$EPOCHSECONDS"; rm -f "$run/left/$pc"; say "$pc is at home: it comes through $node"; fi
 }
-keep() { echo "$2 $3 $EPOCHSECONDS" > "$run/new.$$" && mv -f "$run/new.$$" "$run/at/$1"; }
+keep() { echo "$2 $3 $4" > "$run/new.$$" && mv -f "$run/new.$$" "$run/at/$1"; }
 
 # ---- each look: is every address where it belongs ---------------------------------------------------------------------------------
 check() {       # (under the lock)
@@ -163,31 +172,33 @@ check() {       # (under the lock)
     done
 }
 case ${1:-} in
-    take) take; exit 0 ;;
+    take) take "${2:-}"; exit 0 ;;
     again) locked; read_keys; check; exit 0 ;;
     left)       # the PC shook hands with the other master after it was last heard of here through the node: it is elsewhere
         [[ ${2:-} =~ $ip_re && ${3:-} =~ ^[1-9][0-9]{9}$ ]] && [ -e "$run/at/$2" ] || exit 0
         locked; read -r _ _ since 2>/dev/null < "$run/at/$2" || exit 0
         # (the other master takes its word back with the PC's new ticket, and its list is up to 4 s old here: a word in the first seconds
-        # may be from before the PC came home. What it says later holds, though both times are whole seconds)
+        # may be from before the PC came home. What it says later holds, though both times are whole seconds, and whatever tickets came
+        # meanwhile: the node sees them, and could hand them over again when the PC is gone)
         if (( $3 >= since && EPOCHSECONDS - since >= 6 )); then look; read_keys; back "$2" "" "left its node, says the other master"; fi
         exit 0 ;;
 esac
 old=''; read -r old _ 2>/dev/null < "$run/loop"
 mine="$$ $(cat /proc/uptime)"; echo "$mine" > "$run/loop"
 for _ in 1 2 3 4 5; do if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then sleep 1; else break; fi; done
-read -r old 2>/dev/null < "$run/nc" && grep -qa busybox "/proc/$old/cmdline" 2>/dev/null && kill "$old" 2>/dev/null
-serving='' served=0 conf_was=''
-serve() {
-    if [ -n "$serving" ] && kill -0 "$serving" 2>/dev/null; then return 0; fi
-    served=$(( served + 1 ))
-    if [ "$served" = 5 ]; then say "busybox's nc does not listen on port $port in this image: no PC at home comes through its node"; fi
-    busybox nc -lk -p "$port" -s 0.0.0.0 -e bash /etc/wireguard/home.sh take < /dev/null > /dev/null 2>&1 &
-    serving=$!; echo "$serving" > "$run/nc"
+for old in $(cat "$run/nc" 2>/dev/null); do grep -qa busybox "/proc/$old/cmdline" 2>/dev/null && kill "$old" 2>/dev/null; done
+declare -A serving=() served=()     # by port
+conf_was=''
+serve() {       # PORT [link]
+    if [ -n "${serving[$1]:-}" ] && kill -0 "${serving[$1]}" 2>/dev/null; then return 0; fi
+    served[$1]=$(( ${served[$1]:-0} + 1 ))
+    if [ "${served[$1]}" = 5 ]; then say "busybox's nc does not listen on port $1 in this image: no ticket of a PC at home is taken there"; fi
+    busybox nc -lk -p "$1" -s 0.0.0.0 -e bash /etc/wireguard/home.sh take "${@:2}" < /dev/null > /dev/null 2>&1 &
+    serving[$1]=$!; echo "${serving[*]}" > "$run/nc"
 }
 ( locked; read_keys; check )
 while [ "$(cat "$run/loop" 2>/dev/null)" = "$mine" ]; do
-    serve
+    serve "$port"; [ -z "$link" ] || serve "$link" link
     if [ -n "$(ls "$run/at")" ]; then
         c=$(stat -c '%Y %s %i' "$conf" 2>/dev/null)
         if [ "$c" != "$conf_was" ]; then read_keys; conf_was=$c; fi
@@ -195,6 +206,6 @@ while [ "$(cat "$run/loop" 2>/dev/null)" = "$mine" ]; do
         sleep 0.5
     else sleep 1; fi
 done
-[ -z "$serving" ] || kill "$serving" 2>/dev/null
+[ "${#serving[@]}" = 0 ] || kill "${serving[@]}" 2>/dev/null
 exit 0
 {% endraw %}

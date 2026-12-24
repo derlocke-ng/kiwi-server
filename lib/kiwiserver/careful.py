@@ -118,6 +118,21 @@ v=$($rt ps --format '{{.Names}}' 2>/dev/null | grep -E '^k[mn]-vpn-server$' | he
 echo "started $($rt inspect -f '{{.State.StartedAt}}' "$v" 2>/dev/null | tr -d ' \n')"
 echo "heard $($rt exec "$v" wg show all latest-handshakes 2>/dev/null | awk -v now="$(date +%s)" '$NF > now - 180 {print $(NF - 1)}' | tr '\n' ' ')"
 """
+HEARD_FOR = 180     # seconds after a handshake in which a peer's session holds: it is connected
+# stdin: nothing. "up": the seconds since a master's VPN server began to listen (its container's start, or wg0's: masters.sh
+# notes that), "-" without one; "peer KEY SECONDS": since each peer's last handshake there, "-" for none since then
+SHOOK_SCRIPT = RUNTIME + r"""
+v=$($rt ps --format '{{.Names}}' 2>/dev/null | grep -E '^k[mn]-vpn-server$' | head -1)
+[ -n "$v" ] || { echo "up -"; exit 0; }
+$rt exec -i "$v" bash <<'IN'
+read -r now _ < /proc/uptime; now=${now%.*}
+read -r s < /proc/1/stat; set -- ${s##*) }; up=$(( now - ${20} / 100 ))
+if read -r _ at _ 2>/dev/null < /dev/shm/kiwi-masters/loop && [ "$(( now - ${at%.*} ))" -lt "$up" ]; then up=$(( now - ${at%.*} )); fi
+list=$(wg show wg0 latest-handshakes) || { echo "up -"; exit 0; }
+echo "up $up"
+printf '%s\n' "$list" | awk -v now="$(date +%s)" 'NF == 2 {print "peer", $1, ($2 ? now - $2 : "-")}'
+IN
+"""
 # stdin: nothing. DOMAIN: the network's, HEARD: who shook hands before. Asked on the master: "bad …" what is not back (its
 # VPN server's interface, its Pi-hole's answer, asked as its health check asks, and that it no longer says that it stops:
 # kiwi-stack's ks_leave answers _kiwi-leaving.DOMAIN while it does), "started": its VPN server's start, "shook N": how
@@ -163,6 +178,20 @@ def heard(host, tgt, run=remote.run):
     return _said(out, "started"), [k for k in _said(out, "heard").split() if all(c.isalnum() or c in "+/=" for c in k)]
 
 
+def shook(host, tgt, run=remote.run):
+    """(the seconds since a master's VPN server began to listen, {public key: the seconds since its last handshake there, None
+    without one}). None when it does not say, or its VPN server does not run."""
+    try:
+        out = run(tgt, SHOOK_SCRIPT).decode(errors="replace")
+    except (KiwiError, OSError):
+        return None
+    up = _said(out, "up")
+    peers = [ln.split() for ln in out.splitlines() if ln.startswith("peer ")]
+    if not up.isdigit():
+        return None
+    return int(up), {p[1]: int(p[2]) if p[2].isdigit() else None for p in peers if len(p) == 3}
+
+
 def master_back(host, tgt, before, run=remote.run, wait=WAIT, grace=GRACE, sleep=time.sleep, clock=time.monotonic, say=util.say):
     """What is not back on a master after its apply or its restart, in words; [] when it is: its VPN server up, its Pi-hole
     answering and no longer saying that it stops, and, when its VPN server started anew since `before` (heard), the
@@ -199,14 +228,15 @@ def master_back(host, tgt, before, run=remote.run, wait=WAIT, grace=GRACE, sleep
         sleep(5)
 
 
-def look(host, run=remote.run, reach=remote.reach):
-    """Why a master in use does not carry the network now, "" when it does: asked before the other one's turn."""
+def look(host, run=remote.run, reach=remote.reach, wait=0):
+    """Why a master in use does not carry the network now, "" when it does: asked before the other one's turn. `wait`: seconds its
+    services get, after its apply."""
     try:
         tgt = reach(host)
         run(tgt, "true")
     except KiwiError:
         return "is unreachable"
-    bad = master_back(host, tgt, ("", []), run=run, wait=0)
+    bad = master_back(host, tgt, ("", []), run=run, wait=wait)
     return "is not well (%s)" % ", ".join(bad) if bad else ""
 
 
@@ -354,13 +384,17 @@ def holds(host, address, run=remote.run, reach=remote.reach):
 def order(fleet, roles, hosts, renderer, holds=holds, me=None):
     """The machines one after the other, the least important first: leaves, then the ones that answer
     for names or open disks (of a pair with a moving address the one that waits first), then standby
-    masters, the masters, and the machine this runs on (`me`, the control node) last."""
+    masters, the masters, and the machine this runs on (`me`, the control node) last. A standby master that was a master in use until
+    lately comes after its first one: this apply takes its own keys from it (masters.changing)."""
+    from . import masters as mastersmod
+
     def master(h):
         return h.role in roles and roles[h.role].node_type == "master"
     mine = [h for h in hosts if h.name == me]
     rest = [h for h in hosts if h.name != me]
     masters = [h for h in rest if master(h) and not h.standby_of]
     standbys = [h for h in rest if h.standby_of]
+    late = mastersmod.changing(fleet) if standbys and fleet is not None else []
     nodes = [h for h in rest if h not in masters and h not in standbys]
     core = [h for h in nodes if {"dns", "tang", "vip", "gateway"} & set(h.modules or [])]
     leaves = [h for h in nodes if h not in core]
@@ -372,7 +406,7 @@ def order(fleet, roles, hosts, renderer, holds=holds, me=None):
             address = str(((h.role_settings_raw or {}).get("vip") or {}).get("address") or "").split("/")[0]
             holding[h.name] = bool(holds(h, address)) if address else False
     core.sort(key=lambda h: (1 if holding.get(h.name) else 0, h.name))
-    return sorted(leaves, key=lambda h: h.name) + core + standbys + masters + mine
+    return sorted(leaves, key=lambda h: h.name) + core + [h for h in standbys if h not in late] + masters + [h for h in standbys if h in late] + mine
 
 
 def network_names(renderer):

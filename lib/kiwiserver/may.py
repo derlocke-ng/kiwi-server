@@ -92,6 +92,7 @@ JOBS = {
     "erase": "accounts", "export": "accounts",
     "rotate": "controllers", "rotate-seed": "controllers", "rotate-machine-key": "controllers", "rotate-ring": "controllers", "rotate-luks": "controllers",
     "rotate-ca": "controllers", "rotate-wireguard": "controllers", "boot-keys": "controllers", "boot-key-accept": "controllers",
+    "address-allow": "controllers",     # past the gate that keeps a stolen machine out
     "vps-rescue": "secrets",            # its provider's rescue system: a root password of its own comes with it
 }
 
@@ -208,6 +209,7 @@ ROUTES.update(_routes(
     "GET:/hosts/{name}/remove POST:/hosts/{name}/remove GET:/api/hosts/{name}/erase",
     "POST:/hosts/{name}/switch POST:/hosts/{name}/keep-ready POST:/api/hosts/{name}/keep-ready",
     "GET:/hosts/{name}/master POST:/hosts/{name}/master POST:/hosts/{name}/master/places",
+    "GET:/hosts/{name}/master/standby POST:/hosts/{name}/master/standby",
     "POST:/api/machines/{name}/keep-ready POST:/hosts/{name}/netboot POST:/hosts/{name}/netboot/cancel",
     "POST:/api/hosts/{name}/netboot DELETE:/api/hosts/{name}/netboot POST:/api/machines/{name}/netboot",
     "DELETE:/api/machines/{name}/netboot POST:/hosts/{name}/media/{what} POST:/api/machines/{name}/media",
@@ -234,6 +236,8 @@ ROUTES.update(_routes(
     "controllers",
     # (the list of admins carries the first admin's password link for a day: the whole area)
     "GET:/controllers GET:/controllers/admins GET:/controllers/lost GET:/controllers/move GET:/controllers/recovery",
+    # the public address a home dials from: for who may allow it (the job address-allow)
+    "GET:/hosts/{name}/new-address",
     "POST:/recovery-kept GET:/recovery/try POST:/recovery/try POST:/api/recovery/try",
     "GET:/hosts/{name}/luks-new POST:/hosts/{name}/luks-new",
     "GET:/controllers/{name}/person POST:/controllers/{what} POST:/controllers/password-mode GET:/api/controllers",
@@ -262,7 +266,8 @@ ROUTES.update(_routes(
     "secrets",
     "GET:/api/fleet GET:/backups/network.tar GET:/hosts/{name}/media GET:/desktops/{name}/media",
     "GET:/api/hosts/{name}/luks-password GET:/api/hosts/{name}/rescue-password GET:/api/hosts/{name}/logins",
-    "GET:/api/machines/{name}/logins GET:/api/unlock/kit POST:/api/unlock/key POST:/api/unlock/done POST:/api/sshca/sign",
+    "GET:/api/machines/{name}/logins GET:/api/unlock/kit GET:/api/unlock/{name}/tunnel POST:/api/unlock/key POST:/api/unlock/done",
+    "POST:/api/sshca/sign",
     # a device's VPN configuration (its keys are in it)
     "GET:/api/devices/{name}"))
 

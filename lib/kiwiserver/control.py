@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import tempfile
 import sys
+import ipaddress
 import threading
 import time
 import urllib.parse
@@ -72,6 +73,7 @@ ACTIONS = {
     "prune": ("prune", True),           # old snapshots off a backup machine, by its keep_* settings
     "self-update": ("apply", True),     # this node alone to the newest release, before the network's update (selfupdate.py)
     "boot-keys": ("unlock", False),     # the boot systems' SSH keys, after a controller phone's key came or went (unlock kit)
+    "address-allow": ("unlock", True),  # a new address of a machine that waits at boot, for its unlock tunnel, once (at: the address)
     "boot-key-accept": ("unlock", True),    # a boot system's new key on record, as the person saw it (at: its fingerprint)
     "vps-restart": ("vps", True),       # a rented server off and on at its hosting provider (its API token in the store)
     "vps-revert": ("vps", True),        # ...its disk back to one of its server snapshots (at: the snapshot's name)
@@ -115,7 +117,7 @@ CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snaps
            "ring-off", "ring-on", "ring-window", "nbde-off", "nbde-on", "nbde-tang", "remove", "remove-erase",
            "start-new", "start-anyway", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
            "old-data",
-           "netboot", "mtu-write", "ai-load",
+           "netboot", "mtu-write", "ai-load", "address-allow", "boot-key-accept", "router",
            "export"}       # (changes nothing, but who took whose data is the audit log's)
 MODULE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?$")      # a snapshot's time, as `backups --porcelain` gives it     # these change machines or the fleet: the audit log says who
@@ -4321,13 +4323,14 @@ class Control:
         except (subprocess.TimeoutExpired, ValueError, IndexError, KeyError):
             return None
 
-    def audit_tail(self, n=50, ssh=True):
+    def audit_tail(self, n=50, ssh=True, addresses=False):
         """The audit log's newest `n` lines, the newest first. `ssh`: what the machines told of who logged in there
         (timeline.SSH_SAID), up to sshlogins.MOST_AN_HOUR lines an hour from each. True: lines as any other. "beside",
         for a list people read: they are not counted, and those between the `n` lines come along (timeline.merge folds
         them), so they push nothing else out: the newest of each machine up to a quarter of `n` or one hour's worth,
         of all machines four times that. One line says where a machine's older ones are left out; timeline.ROUTINE is left
-        out too. False, for a look for something else: without them."""
+        out too. False, for a look for something else: without them. `addresses`: with the address a machine was allowed to
+        dial from (its home's), for who may allow one; nobody else reads it."""
         from . import sshlogins, timeline
         share = max(n // 4, sshlogins.MOST_AN_HOUR)
         beside, short = {}, set()           # {machine: how many of its SSH lines are in}, the machines with some left out
@@ -4344,6 +4347,8 @@ class Control:
                 continue
             if not isinstance(d, dict):
                 continue
+            if not addresses:
+                d.pop("allowed_address", None)
             if ssh == "beside" and d.get("what") in timeline.ROUTINE:
                 continue
             if ssh is not True and d.get("what") in timeline.SSH_SAID:
@@ -4383,6 +4388,14 @@ class Control:
             if not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", at or ""):
                 raise KiwiError("which key? (its SHA256 fingerprint)")
             return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--accept-boot-key", at]
+        if action == "address-allow":
+            if len(hosts) != 1:
+                raise KiwiError("which machine?")
+            try:
+                at = str(ipaddress.ip_address(at or ""))
+            except ValueError:
+                raise KiwiError("which address?")
+            return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--allow-address", at]
         if action in ("vps-revert", "vps-rescue"):     # asked on the page first: --yes here
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -4505,7 +4518,6 @@ class Control:
                 argv += ["--waive", h]
             return argv
         if action == "adopt":               # a waiting starter: its key is in, its host keys are known
-            import ipaddress
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
             try:
@@ -4524,7 +4536,6 @@ class Control:
                 raise KiwiError("its login looks like root@192.168.1.30")
             return list(self.kiwi) + ["adopt", self.fleet_path, hosts[0], "--as", at, "--password-stdin", "--new-host-key"]
         if action == "apply" and at:        # over its IP address, where its name does not resolve: `apply --ssh`, as Kiwi Server
-            import ipaddress
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
             try:
@@ -4542,7 +4553,6 @@ class Control:
             # installed (next --set-up). Without it next --yes installs a rented server anew when it does
             # not answer at that moment: right behind "Install at …", wrong behind "Set up".
             if at:      # it got its address from the router: the person at the page says which
-                import ipaddress
                 try:
                     ipaddress.ip_address(at)
                 except ValueError:
@@ -4731,6 +4741,10 @@ class Control:
             more = {k: v for k, v in (("part", module.strip()), ("from", at.strip())) if v and action == "restore"}
             if action == "ai-load":         # which model (a name, no secret)
                 more = {"part": "ai: %s" % at.strip()}
+            if action == "address-allow":   # which address got past the masters' gate
+                more = {"allowed_address": at.strip()}
+            if action == "boot-key-accept":     # which key counts as this machine's boot system from now on (public)
+                more = {"key": at.strip()}
             if action == "netboot" and module.strip():
                 more = {"netboot": module.strip()}
             if action == "service":
@@ -4989,7 +5003,7 @@ class Control:
     # the jobs that only talk to one machine that waits or is off, and change nothing the others read: beside everything,
     # also beside an update that waits for that very machine to come back (the research of 13 Dec 2026: Unlock disk
     # waited behind the update that waited for the disk)
-    FREE = ("unlock", "wake", "vps-restart")
+    FREE = ("unlock", "address-allow", "wake", "vps-restart")
 
     PUSHED_WAIT = 300       # seconds a job waits for the lock to take a copy pushed over SSH
 
@@ -5168,7 +5182,7 @@ class Control:
                     self.media_sum(made[0])
                 except OSError as e:
                     util.warn("control: the install media of %s could not be read: %s" % (meta["hosts"][0], e))
-        if meta["action"] in ("status", "apply", "save", "update", "setup", "restore", "unlock", "firmware"):
+        if meta["action"] in ("status", "apply", "save", "update", "setup", "restore", "unlock", "address-allow", "firmware"):
             self.look()                         # what the pages show is what is true now
 
     def _erase_said(self, meta):
@@ -5996,6 +6010,92 @@ class Control:
         self.fleet_info(fresh=True)
         return out
 
+    def standby_preview(self, name):
+        """What master_standby would do now to the second master in use `name`, and what that waits for (`--standby --dry-run`; both
+        masters are asked). Nothing is changed. KiwiError: why it cannot be."""
+        return self._master_standby(name, "--dry-run")
+
+    def master_standby(self, name, user="admin", wait=True):
+        """The second master in use `name` a standby master again, as far as it can go now (`kiwi-server masters NAME --standby`,
+        masters.stand_by, backlog 204): what the command says, {name, first, stage, devices, places, ...}. It asks both masters, up
+        to minutes: its writes alone hold up what else changes the network. `wait` False: None while a job runs."""
+        if self.locked():                   # (before anything is saved)
+            raise KiwiError("the secret store is closed: log in")
+        for again in (True, True, False):
+            asked = self.standby_preview(name)
+            if not self.lock.acquire(blocking=wait):
+                return None
+            try:                            # (nothing changed since the masters were asked, or they are asked again)
+                out = self._master_standby(name, "--asked", said=asked)
+                break
+            except util.NamedError as e:
+                if e.name != "masters-changed" or not again:
+                    raise
+            finally:
+                self.save_fleet()           # (cut off half way too: what is done is kept, and the next one goes on from there)
+                self.lock.release()
+        self.__dict__.get("_standby_waits", {}).clear()         # (what the last look found is over)
+        self.audit(user, self.STANDBY_STEPS[out.get("stage") or "standby"], hosts=[name])
+        self.fleet_info(fresh=True)
+        return out
+
+    STANDBY_STEPS = {"devices": "a second master in use gives up its devices",
+                     "first": "a second master in use becomes a standby master: the first one carries the network without it",
+                     "standby": "a second master in use made a standby master again",
+                     "rest": "the keys of a former second master in use are gone"}
+
+    def _master_standby(self, name, *more, said=None):
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        if not HOST.match(name or ""):
+            raise KiwiError("which master?")
+        r = subprocess.run(list(self.kiwi) + ["masters", self.fleet_path, name, "--standby", "--porcelain"] + list(more), capture_output=True,
+                           text=True, cwd=self.fleet_dir, env=dict(self._env(), **{util.NAMES_ASKED: "1"}), timeout=300,
+                           **({"stdin": subprocess.DEVNULL} if said is None else {"input": json.dumps(said)}))
+        if r.returncode:
+            raise util.failed(r.stderr or r.stdout, "not done")
+        try:
+            return json.loads(r.stdout)
+        except ValueError:
+            raise KiwiError("no answer")
+
+    STANDBY_TICK = 120      # seconds between two looks at a second master in use on its way back
+
+    def standby_tick(self, now=None):
+        """A second master in use that a person makes a standby master again (master_standby): its next step once nothing waits for it
+        any more. The first run marked it; its devices' configs are changed by a person's word only. What it waits for is kept for its
+        page (standby_waits). The step that was done, or None."""
+        if self.locked() or self.restored() is not None:
+            return None
+        rows = (self.fleet_info() or {}).get("hosts") or []
+        name = next((h["name"] for h in rows if h.get("going_back") or h.get("changing")), None)
+        now = self.clock() if now is None else now
+        kept = self.__dict__.setdefault("_standby_waits", {})
+        if name is None or (kept.get("name") == name and now - kept["at"] < self.STANDBY_TICK):
+            if name is None:
+                kept.clear()
+            return None
+        try:
+            rep = self.standby_preview(name)
+        except (KiwiError, OSError, subprocess.TimeoutExpired) as e:
+            rep = {"stage": "", "blocked": [{"machine": name, "text": str(e).splitlines()[-1][:200], "must": True}]}
+        kept.clear()
+        kept.update(name=name, at=now, stage=rep["stage"], blocked=rep["blocked"], devices=rep.get("devices") or [])
+        if rep["stage"] in ("", "devices") or (rep["blocked"] and not rep.get("proven")):
+            return None
+        try:
+            done = self.master_standby(name, "control", wait=False)
+        except util.NamedError as e:            # (a device showed its new config, others not yet)
+            if e.name not in ("master-carries", "masters-changed"):
+                raise
+            return None
+        return (done or {}).get("stage")
+
+    def standby_waits(self, name):
+        """What the second master in use `name` waits for on its way back, as the last look found it: {stage, blocked, devices}, None
+        for any other machine and before the first look."""
+        kept = self.__dict__.get("_standby_waits") or {}
+        return {k: kept[k] for k in ("stage", "blocked", "devices")} if kept.get("name") == name else None
     def master_places(self, name, user="admin"):
         """Every machine, desktop and device without a place on the master in use `name` gets one, with the key it has
         (`kiwi-server masters NAME --places`, backlog 60): {done, failed: [{name, error}]}. The masters' VPN servers
@@ -6800,6 +6900,47 @@ class Control:
             return json.loads(r.stdout or "{}") or {}
         except ValueError:
             return {}
+
+    def new_addresses(self, name):
+        """The addresses a machine that waits at boot dials its masters from and they do not know, asked live (`unlock NAME
+        --addresses`): {asks, allowed, silent}, or {error}."""
+        if self.locked():
+            return {"error": "the secret store is closed: log in"}
+        r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, name, "--addresses", "--porcelain"], capture_output=True,
+                           text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=90)
+        if r.returncode != 0:
+            return {"error": str(util.failed(r.stderr or r.stdout, "no master answered"))}
+        try:
+            return json.loads(r.stdout or "{}") or {}
+        except ValueError:
+            return {}
+
+    def tunnel_doubt(self, name, master=""):
+        """May this machine's LUKS password go to it through a master now (`unlock NAME --tunnel`): {safe, why}, asked live
+        for a controller that sends it itself; `master`: the one its VPN goes through."""
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, name, "--tunnel", "--porcelain"]
+                           + (["--through", master] if master else []), capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           cwd=self.fleet_dir, env=self._env(), timeout=90)
+        if r.returncode != 0:
+            raise KiwiError(str(util.failed(r.stderr or r.stdout, "no master answered")))
+        got = json.loads(r.stdout or "{}")
+        return {"safe": got.get("safe") is True, "why": str(got.get("why") or "")}
+
+    def dials_seen(self):
+        """The same of the machines that wait so as the last look had it, out of the masters' reports: {addresses, allowed,
+        silent} (bootrelay.dials; GET /api/unlock, for who may allow one)."""
+        from . import bootrelay, config, machineagent as agent
+        names = {h.get("host") for h in (self.status() or {}).get("hosts") or []
+                 if any(p.get("key") in ("new-address", "new-addresses", "elsewhere") for p in h.get("problems") or [])}
+        if not names:
+            return {"addresses": [], "allowed": [], "silent": []}
+        fleet = config.Fleet.load(self.fleet_path)
+        said = {m.name: agent.fresh_report_at(self.reports_dir, m.name) for m in bootrelay.carriers(fleet)}
+        got = bootrelay.dials(fleet, {m: x for m, x in said.items() if x})
+        return {"addresses": [x for x in got["asks"] if x["machine"] in names], "allowed": [x for x in got["allowed"] if x["machine"] in names],
+                "silent": got["silent"]}
 
     def full_status(self, name):
         """A machine's last answer as this node knows it (its agent's report, or the last look), for Inspect, Full
@@ -8273,6 +8414,16 @@ class Control:
             changed = 0
         return self._read_once("phones-by-key", read, also=(tuple(names), changed))
 
+    def _phone_place(self, fleet, name, config, masters):
+        """near.phone of the config kept here, with the pre-shared keys of the one a phone may still use besides: while a second master
+        becomes a standby master again, the config here names the first one alone, and the phone signs with the key of its first peer
+        until it scanned that (masters.issued_before)."""
+        from . import masters as mastersmod, near
+        place = near.phone(config, masters, fleet.mesh_default())
+        for text in mastersmod.issued_before(fleet, name):
+            place["keys"] += [k for k in near.phone(text, masters, fleet.mesh_default())["keys"] if k[0] not in dict(place["keys"])]
+        return place
+
     def _near_phones(self, fleet):
         """{phone: (whether its Internet may go through a gateway node, the pre-shared key it asked with last)} of the phones that asked
         for the nodes within near.DESK_FRESH (device_near), have one address and are not being removed."""
@@ -8287,7 +8438,7 @@ class Control:
                 config = self.device_config(name)
                 if config is None or near.device_public(fleet, name, config) != e.get("key"):      # (removed; another one of its name)
                     continue
-                place = near.phone(config, masters, fleet.mesh_default())
+                place = self._phone_place(fleet, name, config, masters)
             except (KiwiError, OSError, ValueError) as err:         # (the PCs and the other phones stay)
                 util.warn("control: the phone %s stays with the masters: %s" % (name, err))
                 continue
@@ -8375,7 +8526,7 @@ class Control:
             name = self._phones_by_key(fleet).get(public)
             config = self.device_config(name) if name and name not in self._leaving() else None
             masters = cli.masters_seen(fleet)
-            place = near.phone(config, masters, fleet.mesh_default()) if config else None
+            place = self._phone_place(fleet, name, config, masters) if config else None
         except (KiwiError, OSError, ValueError) as e:
             util.warn("control: a phone's question was not answered: %s" % e)
             return None, "closed"
@@ -10353,6 +10504,11 @@ class Control:
             return False
 
         def note(state):
+            stand = machtable.stands(ms, state.get("stands"), self.clock())      # (which machines share a router: bootrelay)
+            if stand:
+                state["stands"] = stand
+            else:
+                state.pop("stands", None)
             was = state.get("reported") if isinstance(state.get("reported"), dict) else {}
             now = machtable.reported(ms, was, self.clock())
             if now == was:
@@ -11273,6 +11429,10 @@ class Control:
                     self.bind_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the master's Tang server: %s" % e)
+                try:                            # a second master in use on its way back to a standby master: its next step
+                    self.standby_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: the way back to a standby master: %s" % e)
                 try:                            # old snapshots off the backup servers, once a week
                     self.prune_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

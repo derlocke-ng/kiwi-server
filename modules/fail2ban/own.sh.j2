@@ -6,7 +6,7 @@
 rt={{ runtime }}
 {% if has_vpn_server %}
 machines=" {{ mesh_ips | join(' ') }} "
-now=$($rt exec {{ container_prefix }}-vpn-server wg show wg0 dump 2>/dev/null | awk 'NR > 1 { split($4, a, "/"); split($3, e, ":"); print a[1], e[1] }' |
+now=$($rt exec {{ container_prefix }}-vpn-server wg show wg0 dump 2>/dev/null | awk 'NR > 1 { split($4, a, "/"); e = $3; sub(/:[0-9]+$/, "", e); gsub(/\[|\]/, "", e); print a[1], e }' |
       while read -r mesh ip; do case "$machines" in *" $mesh "*) [ "$ip" != "(none)" ] && echo "$ip" ;; esac; done | sort -u | tr '\n' ' ')
 # the nodes it hands visitors on to ask for the list too (port 80, from the mesh only)
 list={{ docker_dir }}/{{ container_prefix }}-nginx/own/list

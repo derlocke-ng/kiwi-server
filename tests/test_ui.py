@@ -12,7 +12,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "lib"), os.path.join(ROOT, "tests", "drills"), os.path.join(ROOT, "tests")]
 
-from kiwiserver import form, ui, uihtml, util  # noqa: E402
+from kiwiserver import bootrelay, form, ui, uihtml, util  # noqa: E402
 import madeup  # noqa: E402
 
 
@@ -408,7 +408,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(ui.first_away(net, a["name"]), "")             # (no standby master itself)
         a.update(state="ok", answered=True)
         ask = ui.master_ask(MASTER_USE)
-        self.assertIn("no button for the way back", ask[1])
+        self.assertIn("Use as standby is the way back", ask[1])
         said = ui.master_preview_text(MASTER_USE)           # Kiwi Server's question: the page's rows as lines
         for r in sum((list(x) for x in ui.master_rows(MASTER_USE)), []):
             self.assertIn(r["title"], said)
@@ -422,6 +422,39 @@ class PlacesTest(unittest.TestCase):
         self.assertTrue(row["off"] and "buttons" not in row)
         c["places"][1]["address"] = "10.10.0.9"
         self.assertFalse([p for m in (a, b) for p in ui.machine_place(net, m["name"])["parts"] if p.get("key") == "places"])
+
+    def test_the_second_master_is_a_standby_again_from_its_menu(self):
+        """Backlog 204, the way back: the ⋮ of the second master in use alone has it, its place says what goes with it, and has no
+        button while somebody would lose the VPN."""
+        net = made_up_net(checked=1)
+        a, b = net["machines"][:2]
+        does = lambda m: [e["do"] for e in ui.machine_place(net, m["name"])["menu"]]     # noqa: E731
+        self.assertFalse([d for m in net["machines"] for d in does(m) if d.startswith("machine:standby:")])
+        b.update(role="master", second_of=a["name"])
+        self.assertIn("machine:standby:%s" % b["name"], does(b))
+        rep = {"name": b["name"], "first": a["name"], "stage": "standby", "endpoint": "203.0.113.8", "groups": ["family"], "devices": [],
+               "waiting": ["old-phone"], "configs": ["anna-phone"], "places": {"machines": ["papaya", "quince"], "desktops": [], "devices": ["anna-phone"]},
+               "kept": ["vpn-client.wireguard_private_key"], "goes": ["vpn-server.wg_port"], "comments_kept": True, "blocked": []}
+        for r, buttons in ((rep, 1), (dict(rep, stage="devices", devices=["anna-phone"]), 1), (dict(rep, stage="first"), 1), (dict(rep, stage="rest"), 1),
+                           (dict(rep, blocked=[{"machine": "papaya", "text": "only %s hears it" % b["name"]}]), 0)):
+            place = ui.standby_place(b["name"], r)
+            got = [x["do"] for p in place["parts"] for w in p["rows"] for x in w.get("buttons") or []]
+            self.assertEqual(got, ["standby-use:%s" % b["name"]] * buttons)
+            said = ui.standby_preview_text(r)               # Kiwi Server's question: the page's rows as lines
+            for w in sum((list(x) for x in ui.standby_rows(r)), []):
+                self.assertIn(w["title"], said)
+            self.assertLessEqual(len(ui.standby_ask(r)[1]), 140)
+            self.assertIn(b["name"] if r["stage"] != "devices" else "anna-phone", ui.standby_done(r))
+        # on its way there: its page says so, and what that waits for; it can stay a master in use
+        self.assertNotIn("machine:in-use:%s" % b["name"], does(b))
+        b.update(going_back=True, standby_waits={"stage": "standby", "devices": [], "blocked": [
+            {"machine": a["name"], "text": "its apply comes first", "must": True}]}, answered=True, ok=True, state="ok", locked=False)
+        self.assertLessEqual({"machine:in-use:%s" % b["name"], "machine:standby:%s" % b["name"]}, set(does(b)))
+        self.assertEqual((ui.machine_banner(b)["title"], ui.machine_banner(b)["button"]["do"]),
+                         ("Becomes a standby · waits for %s" % a["name"], "machine:standby:%s" % b["name"]))
+        self.assertEqual(ui.machine_banner(dict(b, standby_waits=None))["title"], "Becomes a standby")
+        self.assertIn("stays", ui.master_ask({"name": b["name"], "first": a["name"], "stays": True})[1])
+        self.assertIn("papaya: only", ui.standby_preview_text(dict(rep, blocked=[{"machine": "papaya", "text": "only it"}])))
 
     def test_a_rented_server_restarts_at_its_provider(self):
         """The research of 13 Dec 2026: a rented server that hangs had no button; Help said "your provider's panel"."""
@@ -527,6 +560,54 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(rows[2]["buttons"][0]["do"], "boot-key-accept:SHA256:%s:crumble-b" % ("x" * 43))
         self.assertEqual(ui.boot_key_place("crumble-b", {})["parts"][0]["kind"], "status")     # nothing to accept
         self.assertEqual(ui.machine_banner(dict(m, problems=[]))["title"], "Unreachable")
+
+    def test_a_new_address_is_shown_beside_the_one_before_and_allowed_once(self):
+        """After a power cut a home may have a new public address: its machines wait where no master lets them in (backlog 395)."""
+        m = {"name": "damson", "locked": False, "answered": True, "ok": False, "state": "down", "wol": True, "last_seen": 0,
+             "problems": [{"key": "new-address", "level": "bad", "text": "waiting for unlock at a new address: 198.51.33.20"}]}
+        b = ui.machine_banner(m)
+        self.assertEqual((b["title"], b["button"]["do"]), ("Waits for unlock: new address", "machine:new-address:damson"))
+        x = {"machine": "damson", "address": "198.51.33.20", "was": ["198.51.100.7"], "near": "range", "site": [], "here": False, "beside": [],
+             "others": [], "more": 0, "copied": False, "changes": False, "wait": None, "first": 900, "last": 990, "masters": ["crumble"]}
+        rows = ui.new_address_place("damson", {"asks": [x], "allowed": []}, now=1000)["parts"][0]["rows"]
+        self.assertEqual([r["title"] for r in rows], ["198.51.33.20", "198.51.100.7", "10 s ago", "Same range as before", "Allow once"])
+        self.assertFalse([r for r in rows if r.get("dot") == "ok"])            # nothing here says that it is fine: a thief may have that too
+        go = rows[-1]["buttons"][0]
+        self.assertEqual(go["do"], "address-allow:198.51.33.20:damson")
+        self.assertIn("a page that shows your IP address shows this one too; a router behind a carrier NAT does not", go["ask"][1])
+        self.assertLessEqual(len(bootrelay.COMPARE), 140)
+        # its key used at two addresses at once: said first, here and above the machine
+        place = ui.new_address_place("damson", {"asks": [dict(x, others=["192.0.2.66"], copied=True), dict(x, address="192.0.2.66", others=["198.51.33.20"], copied=True)],
+                                                "silent": ["crumble-b"]}, now=1000)
+        self.assertEqual([(p["title"], p["level"]) for p in place["parts"] if p["kind"] == "banner"],
+                         [("Several addresses at once: its disk may have been copied", "bad"), ("crumble-b could not be asked", "warn")])
+        self.assertIn("its disk may have been copied", place["parts"][-2]["rows"][-1]["buttons"][0]["ask"][1])
+        # out of one provider's range: said, and not in red
+        place = ui.new_address_place("damson", {"asks": [dict(x, others=["198.51.7.9"], changes=True, more=2)]}, now=1000)
+        self.assertEqual([p for p in place["parts"] if p["kind"] == "banner"], [])
+        rows = [r for p in place["parts"] for r in p.get("rows") or []]
+        self.assertIn(("Changes its address", None), [(r["title"], r.get("dot")) for r in rows])
+        self.assertEqual((rows[-1]["title"], rows[-1]["sub"]), ("2 more addresses", "Only three are listed"))
+        # one that is not listed is typed, on the page here and in the app by a dialog of its own
+        form = place["parts"][-1]
+        self.assertEqual((form["kind"], form["where"], form["do"], form["fields"][0]["name"]), ("form", "page", "address-typed:damson", "at"))
+        b = ui.machine_banner(dict(m, problems=[{"key": "new-addresses", "level": "bad", "text": "x"}]))
+        self.assertEqual((b["title"], b["level"]), ("Waits for unlock: several addresses", "bad"))
+        row = next(r for r in ui.new_address_place("damson", {"asks": [dict(x, beside=["kumquat"])]}, now=1000)["parts"][0]["rows"] if r["title"] == "kumquat")
+        self.assertEqual(row["sub"], "Of its site, dials from here too")
+        # a machine of its place is on the VPN from elsewhere: which one, from where, and what to do when it does not stand there
+        rows = ui.new_address_place("damson", {"asks": [dict(x, near="", site=[{"machine": "web", "address": "203.0.113.99"}])]}, now=1000)["parts"][0]["rows"]
+        self.assertEqual((rows[-1]["title"], rows[-1]["sub"]), ("web is on the VPN", "From 203.0.113.99, and stands at the same place"))
+        self.assertIn("If web stands elsewhere, set its site", rows[-1]["info"])
+        self.assertEqual([b["do"] for r in rows for b in r.get("buttons") or []], ["/hosts/web?tab=settings"])      # no Allow…
+        # a few minutes after a power cut: from when on, nothing about another place
+        rows = ui.new_address_place("damson", {"asks": [dict(x, wait={"machine": "web", "address": "198.51.100.7", "until": 1100})]}, now=1000)["parts"][0]["rows"]
+        self.assertEqual((rows[-1]["title"], rows[-1].get("dot")), ("Allow from %s on" % ui.clock_at(1100, 1000), None))
+        self.assertFalse([r for r in rows if r.get("buttons")])
+        let = ui.new_address_place("damson", {"allowed": [{"address": "198.51.33.20", "until": 2800}]}, now=1000)["parts"][0]["rows"][0]
+        self.assertEqual((let["title"], let["sub"]), ("198.51.33.20", "Until %s" % ui.clock_at(2800, 1000)))
+        self.assertEqual(ui.new_address_place("damson", {})["parts"][0]["kind"], "status")
+        self.assertEqual(ui.new_address_place("damson", {"error": "no"})["parts"][0]["kind"], "banner")
 
     def test_home_says_what_waits_for_kiwi_too(self):
         """Owner, 13 Dec 2026: the page said crumble-b waits, Kiwi said all is well: the page drew it in a slot of its

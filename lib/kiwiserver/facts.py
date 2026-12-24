@@ -309,6 +309,8 @@ if [ -f /etc/kiwi-server/stack.env ]; then
     sed -n 's/^down \([0-9][0-9]*\) \([0-9][0-9]*\) \([A-Za-z0-9-]*\)$/\1 \2 \3/p' "${STACK_DIR:-}/${STACK_PREFIX:-km}-vpn-server/masters.state" 2>/dev/null | head -n 1 |
         while read -r since port name; do kv masters_link "$(( $(date +%s) - since )) $port $name"; done
 fi
+# a master: what its gate for the unlock tunnels knows, for the machines that dial from an address it does not (bootrelay.GATE)
+sed 's/^/boot_gate=/' /run/kiwi-relay.list 2>/dev/null
 # A CPU stuck in the kernel (its watchdog's soft lockup, a stall RCU sees): said again and again while it lasts, at least
 # every minute. Once is no fault: a virtual machine that was paused says so when it goes on. How long ago the last one
 # was and how many, when they are half a minute apart, from the last ten minutes
@@ -842,6 +844,9 @@ HINTS = {
     "locked": "Its disk waits for its LUKS password, or for the Tang servers it is bound to.",
     "boot-key": "Its boot system shows an SSH key the network has not on record: installed anew, or another machine at its "
                 "address. Its LUKS password is not sent there until its key is checked.",
+    "new-address": "It dials a master from an address that is not known, as after a power cut. Compare it before you allow it.",
+    "new-addresses": "Its key is used at several addresses at once: its disk may have been copied. Allow none that you cannot place.",
+    "elsewhere": "A machine of its place is on the VPN from another address: it was taken away, or that machine stands elsewhere.",
     "rebuilt": "When it is installed and on, unlock its disk if it is encrypted, then apply it.",
     "role-failed": "The output of its last apply says where it stopped (its Details). Apply it again.",
     "not-applied": "Apply it.",
@@ -953,6 +958,9 @@ ACTIONS = {
     "kernel-stuck": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "locked": [_UNLOCK, _RINGS, _BREAKS],
     "boot-key": [_BREAKS],
+    "new-address": [{"label": "New address…", "do": "machine:new-address:{host}"}, _BREAKS],
+    "new-addresses": [{"label": "New address…", "do": "machine:new-address:{host}"}, _BREAKS],
+    "elsewhere": [{"label": "New address…", "do": "machine:new-address:{host}"}, _BREAKS],
     "erased": [{"label": "Remove…", "do": "machine:remove:{host}"}],
     "erase-sent": [{"label": "Remove…", "do": "machine:remove:{host}"}],
     "rebuilt": [_UNLOCK, _RINGS, _BREAKS],
@@ -999,6 +1007,9 @@ WORDS = {
     "unreachable": ("Unreachable", "Check power and network"),
     "locked": ("Waits for unlock", "Its disk is locked"),
     "boot-key": ("Unknown boot key", "Check it before you unlock the disk"),
+    "new-address": ("New address", "Waits for unlock: allow its address first"),
+    "new-addresses": ("Several addresses", "Its disk may have been copied"),
+    "elsewhere": ("Unknown address", "It waits for unlock, not at its site's address"),
     "role-failed": ("Apply failed", "Its last apply stopped half way"),
     "not-applied": ("Not applied yet", "Apply sets it up"),
     "service": ("{who} stopped", "Its container does not run"),

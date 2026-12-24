@@ -4798,7 +4798,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
 # control page's, from kiwiserver's plain modules
 from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, machtable, wgeasy  # noqa: E402
 # each shared place said once (kiwiserver.ui): drawn here with libadwaita's widgets, by the page as HTML in its measures
-from kiwiserver import fleetstate, people as peoplemod, rotate as rotatemod, ui as uimod  # noqa: E402
+from kiwiserver import bootrelay as relaymod, fleetstate, people as peoplemod, rotate as rotatemod, ui as uimod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
 from kiwiserver.form import BASE_GROUPS, SECTION_TARGETS  # noqa: E402
 from kiwiserver.util import KiwiError, NAMES_ASKED, NAME_LINES, at as timed, network_zone, said as split_names, told  # noqa: E402
@@ -11361,6 +11361,8 @@ class Window(Adw.ApplicationWindow):
             key = rest.split(":")[0]
             if key == "boot-key":           # a boot key not on record: its fingerprint, Accept… (the banner's)
                 return lambda: self.boot_key_ask(host)
+            if key == "new-address":        # it dials from an address no master knows: Allow once
+                return lambda: self.new_address_ask(host)
             return dict((e[1], e[3]) for e in self.machine_menu() if e).get(
                 next((lb for k, lb, _l, _s in areasmod.MACHINE_MENU if k == key), ""))
         table = {
@@ -11372,7 +11374,7 @@ class Window(Adw.ApplicationWindow):
             "take-site": lambda: self.take_site(host, rest.rpartition(":")[0]),
             "firmware-now": lambda: self.firmware_ask(host),        # (its question offers Install and reboot now)
             "luks": lambda: self.show_luks(host), "master-use": lambda: self.master_use_ask(host),
-            "master-places": lambda: self.master_places(host),
+            "master-places": lambda: self.master_places(host), "standby-use": lambda: self.master_back_ask(host),
             "ack": lambda: self.spawn(["control", "ack", path, rest], "Acknowledging the emergency…"),
             "protect": self.protect, "connect": self.connect_dialog, "store": self.toggle_store,
             "add-controller": self.move_dialog,
@@ -13446,7 +13448,7 @@ class Window(Adw.ApplicationWindow):
                 "update": lambda: self.update_ticked([name]),
                 "vps-restart": lambda: self.vps_restart_ask(name),
                 "vps-server": lambda: ServerDialog(self, name).present(self),
-                "in-use": lambda: self.master_use_ask(name),
+                "in-use": lambda: self.master_use_ask(name), "standby": lambda: self.master_back_ask(name),
                 "luks": lambda: self.show_luks(name),
                 "luks-new": (lambda: self.luks_new_ask(name)) if answers or m["new"] else None,
                 "rebuild": lambda: RebuildDialog(self, name).present(self),
@@ -14283,6 +14285,83 @@ class Window(Adw.ApplicationWindow):
             GLib.idle_add(got, rc, out, err)
         threading.Thread(target=ask, daemon=True).start()
 
+    def new_address_ask(self, name):
+        """A machine that waits at boot and dials from addresses its masters do not know: each beside what is known of it, and
+        Allow once (unlock --allow-address), as the control page's New address place."""
+        def got(rc, out, err):
+            try:
+                said = json.loads(out) if rc == 0 else {}
+            except ValueError:
+                said = {}
+            if not said.get("asks"):
+                self.toast((err.strip().splitlines() or ["It dials no master from an unknown address now"])[-1])
+                return False
+            place = uimod.new_address_place(name, said)
+            asks = {x["address"]: x for x in said["asks"]}
+            dlg = Adw.AlertDialog(heading="New address of %s" % name, body="\n".join(
+                [p["title"] + "." for p in place["parts"] if p["kind"] == "banner"]
+                + ["%s: %s" % (x["address"], " ".join(relaymod.dial_words(x))) for x in said["asks"]] + [relaymod.COMPARE]))
+            dlg.add_response("cancel", "Cancel")
+            for a in [a for a, x in asks.items() if not x["site"] and not x["wait"]]:
+                dlg.add_response(a, "Allow %s…" % a)
+            sites = {"site:" + y["machine"]: y["machine"] for x in said["asks"] for y in x["site"] if y["machine"] != name}
+            for r, m in sites.items():
+                dlg.add_response(r, "Site of %s…" % m)
+            dlg.add_response("other", "Another address…")
+            dlg.set_close_response("cancel")
+
+            def chosen(_d, r):
+                if r in asks:
+                    self.new_address_allow(name, asks[r])
+                elif r in sites:
+                    self.ui_action("/hosts/%s?tab=settings" % sites[r])()
+                elif r == "other":
+                    self.new_address_typed(name)
+            dlg.connect("response", chosen)
+            dlg.present(self)
+            return False
+
+        def ask():
+            rc, out, err = run_cli(self.cli, ["unlock", self.doc.path, name, "--addresses", "--porcelain"], timeout=90)
+            GLib.idle_add(got, rc, out, err)
+        threading.Thread(target=ask, daemon=True).start()
+
+    def new_address_allow(self, name, x):
+        """The one question before an address is allowed (ui.new_address_ask)."""
+        head, body, verb = uimod.new_address_ask(name, x)
+        dlg = Adw.AlertDialog(heading=head, body=body)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", verb)
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+        dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
+            ["unlock", self.doc.path, name, "--allow-address", x["address"]], "Allowing a new address for %s…" % name))
+        dlg.present(self)
+
+    def new_address_typed(self, name):
+        """One that is not listed (there is room for three): read at its site, typed here, allowed if it dials from there."""
+        import ipaddress
+        dlg = Adw.AlertDialog(heading="Another address for %s" % name, body="%s Its unlock tunnel only, 30 minutes at most."
+                              % (uimod.NEW_ADDRESS_OTHER % name))
+        entry = Gtk.Entry(placeholder_text="IP address, like 203.0.113.20", activates_default=True)
+        dlg.set_extra_child(entry)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", "Allow once")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+
+        def valid(*_):
+            try:
+                ipaddress.ip_address(entry.get_text().strip())
+                dlg.set_response_enabled("go", True)
+            except ValueError:
+                dlg.set_response_enabled("go", False)
+        entry.connect("changed", valid)
+        valid()
+        dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
+            ["unlock", self.doc.path, name, "--allow-address", entry.get_text().strip()], "Allowing a new address for %s…" % name))
+        dlg.present(self)
+
     def master_use_ask(self, name):
         """A standby master's Use as master…: what changes and what comes after (masters --in-use --dry-run), then the one
         question. Its settings change here and go to the control node as a save does; nothing is applied."""
@@ -14309,6 +14388,33 @@ class Window(Adw.ApplicationWindow):
             self.spawn(["masters", path, name, "--in-use"], "Putting %s in use as a master…" % name)
         path = self.doc.path
         run_cli_then(self.cli, ["masters", path, name, "--in-use", "--dry-run", "--porcelain"], got, timeout=60)
+
+    def master_back_ask(self, name):
+        """The second master's Use as standby…: what changes and what comes after (masters --standby --dry-run, both masters
+        asked), then the one question, or why not now."""
+        if self.doc.dirty and not self.save():
+            return
+
+        def got(rc, out, err):
+            try:
+                rep = json.loads(out) if rc == 0 else None
+            except ValueError:
+                rep = None
+            if not rep:
+                self.toast((err.strip().splitlines() or ["No answer"])[-1], "bad")
+                return
+            ask = uimod.standby_ask(rep)
+            if rep.get("blocked"):
+                x = rep["blocked"][0]
+                self.toast("Not now: %s: %s" % (x["machine"], x["text"]), "warn")
+                return
+            self.ui_ask([ask[0], uimod.standby_preview_text(rep) + "\n\n" + ask[1], ask[2]], go)
+
+        def go():
+            self._after_spawn = lambda: self.open_path(path)        # as after Use as master: shown, and sent to the control node
+            self.spawn(["masters", path, name, "--standby"], "Making %s a standby master…" % name)
+        path = self.doc.path
+        run_cli_then(self.cli, ["masters", path, name, "--standby", "--dry-run", "--porcelain"], got, timeout=120)
 
     def master_places(self, name):
         """A second master in use: every machine, desktop and device without a VPN address on it gets it."""

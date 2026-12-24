@@ -85,10 +85,22 @@ echo $! > /run/kiwi-groups.pid
 {% if home_key %}
 # A PC at home (kiwi-server docs/design/pc-at-home.md): it comes through its site's gateway node, and home.sh gives that node's peer
 # the PC's address for a ticket the control node signed. The PC hands it over here, from its own address, whatever its group may
-# reach; WireGuard says that the address is its own, so only what comes in on wg0 counts
-iptables -I INPUT 1 -p tcp --dport {{ home_port }} -j DROP
-iptables -I INPUT 1 -i wg0 -s {{ mesh_subnet }} -p tcp --dport {{ home_port }} ! --syn -j ACCEPT
-iptables -I INPUT 1 -i wg0 -s {{ mesh_subnet }} -p tcp --dport {{ home_port }} --syn -m hashlimit --hashlimit-upto 60/min --hashlimit-burst 30 --hashlimit-mode srcip --hashlimit-name kiwi_home -j ACCEPT
+# reach; WireGuard says that the address is its own: wg0 takes a source from the one peer that has it, the PC or the node it is at
+{% set ways = [('wg0', home_port, '')] + ([('wg-masters', home_port + 1, '-m conntrack --ctstate DNAT ')] if other_master else []) %}
+{% if other_master %}
+# ... or from {{ other_master.name }}, where a node reaches this master through that one (KIWI_MASTERS lets it pass there). An address on
+# wg-masters is as good: that master's wg0 took it from the peer that has it there, only wg0 leads into the link, and what the master
+# itself or its containers send has the master's own address. But it is the peer that has it THERE: a node may have the PC's
+# address there still when the PC has its own tunnel here again. So these tickets come to a port of their own, and home.sh knows
+# them: the PC's own tunnel here counts first. (That port itself is nobody's to ask: what was not translated is dropped)
+iptables -t nat -A PREROUTING -i wg-masters -s {{ mesh_subnet }} -d {{ server_ip }} -p tcp --dport {{ home_port }} -j DNAT --to-destination {{ server_ip }}:{{ home_port + 1 }}
+{% endif %}
+{% for i, p, how in ways %}
+iptables -I INPUT 1 -p tcp --dport {{ p }} -j DROP
+iptables -I INPUT 1 -i {{ i }} -s {{ mesh_subnet }} -p tcp --dport {{ p }} ! --syn {{ how }}-j ACCEPT
+# (one count for each source, however it comes)
+iptables -I INPUT 1 -i {{ i }} -s {{ mesh_subnet }} -p tcp --dport {{ p }} --syn {{ how }}-m hashlimit --hashlimit-upto 60/min --hashlimit-burst 30 --hashlimit-mode srcip --hashlimit-name kiwi_home -j ACCEPT
+{% endfor %}
 ( until bash /etc/wireguard/home.sh; do sleep 5; done ) > /proc/1/fd/1 2>&1 &
 
 {% endif %}
@@ -479,6 +491,12 @@ iptables -A KIWI_MASTERS ! -s {{ mesh_subnet }} -j DROP
 iptables -A KIWI_MASTERS ! -d {{ mesh_subnet }} -j DROP
 {% if boot %}
 iptables -A KIWI_MASTERS -d {{ boot }} -j DROP
+{% endif %}
+{% if home_key %}
+# a PC or a phone at home, whatever its group may reach: its ticket for the other master, and a ping, by which it tells that this master is
+# there. Every group has both at a master itself. Nothing else of that master
+iptables -A KIWI_MASTERS -i wg0 -o wg-masters -d {{ other_master.address }} -p tcp --dport {{ home_port }} -j ACCEPT
+iptables -A KIWI_MASTERS -i wg0 -o wg-masters -d {{ other_master.address }} -p icmp --icmp-type echo-request -j ACCEPT
 {% endif %}
 # the answer to what the other master itself asked: a machine's group need not reach that master for it (as INPUT has it there)
 iptables -A KIWI_MASTERS -o wg-masters -d {{ other_master.address }} -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j ACCEPT

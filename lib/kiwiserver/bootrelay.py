@@ -437,6 +437,11 @@ if [ -z "${KIWI_RELAY_LOCKED:-}" ]; then
         exit 1
     fi
 fi
+later() {       # NAME TIME: where that machine, or its site's gateway, has been on the VPN from since then ("-": nowhere)
+    printf '%s\n' "$dump" | awk -v want=",$(awk -F"$tab" -v n="$1" '$1 == n { print $2 }' $d/keys)," -v since="$2" '
+        NR > 1 && !at && index(want, "," $1 ",") && $5 > since { at = $3; sub(/:[0-9]+$/, "", at) }
+        END { print (at == "" ? "-" : at) }'
+}
 say() {
     [ -n "$ask" ] || return 0
     sed 's/^/knock /' $run.knocks
@@ -496,20 +501,25 @@ if [ -z "$dump" ]; then
     exit 0
 fi
 if [ "$ask" = allow ]; then
-    # never an address that machine's key did not come from just now
-    if ! awk -v n="$who" -v a="$address" '$1 == n && $2 == a { found = 1 } END { exit !found }' $run.knocks; then
+    # never an address that machine's key did not come from just now, nor while its own site is on the VPN from another one
+    first=$(awk -v n="$who" -v a="$address" '$1 == n && $2 == a { print $3 }' $run.knocks)
+    if [ -z "$first" ]; then
         echo "$who does not dial from $address now" >&2
+        exit 1
+    fi
+    at=$(later "$who" "$first")
+    if [ "$at" != - ]; then
+        echo "its site is on the VPN from $at: $who dials from somewhere else" >&2
         exit 1
     fi
     { awk -v n="$who" '$1 != n' $run.allowed; echo "$who $address $now $(expr "$now" + @ALLOW@)"; } > $run.allowed.new
     mv -f $run.allowed.new $run.allowed
+    logger -t kiwi-relay "$who may open its unlock tunnel from $address for @ALLOW@ s" 2>/dev/null
 fi
 # an allowed address ends with its time, or once that machine or its site's gateway is on the VPN again: its place is known
 ended=
 while read -r name at from_then until; do
-    peers=$(awk -F"$tab" -v n="$name" '$1 == n { print $2 }' $d/keys)
-    if [ -n "$peers" ] && [ "$until" -gt "$now" ] && ! printf '%s\n' "$dump" | awk -v want=",$peers," -v since="$from_then" \
-        'NR > 1 && index(want, "," $1 ",") && $5 > since { found = 1 } END { exit !found }'; then
+    if [ "$until" -gt "$now" ] && [ "$(later "$name" "$from_then")" = - ] && cut -f1 $d/keys | grep -qxF "$name"; then
         echo "$name $at $from_then $until"
     else
         ended=1
@@ -548,12 +558,13 @@ while IFS=$tab read -r name peers ips names _key line; do
     printf 'restrict %s\n' "${line#* }"
 done < $d/keys > "$tmp"
 if chgrp kiwi-relay "$tmp" && chmod 0640 "$tmp"; then mv -f "$tmp" $d/authorized_keys; else rm -f "$tmp"; exit 1; fi
-# the address each had before beside the new one; an address that is let in is no question any more
 mv -f $run.places.new $run.places
-{ sed 's/^/open /' $run.open; sed 's/^/was /' $run.places; sed 's/^/knock /' $run.knocks; } | awk '
-    $1 == "open" { open[$2] = open[$2] "," $3 ","; next }
-    $1 == "was" { was[$2] = $3; next }
-    index(open[$2], "," $3 ",") == 0 { print $2, $3, $4, $5, (was[$2] == "" ? "-" : was[$2]) }' > $run.knocks.new
+# beside each address the one before it, and where its site is on the VPN from meanwhile; one that is let in is no question
+while read -r name at first last _rest; do
+    case ",$(awk -v n="$name" '$1 == n { print $2 }' $run.open | paste -sd, -)," in *",$at,"*) continue ;; esac
+    was=$(awk -v n="$name" '$1 == n { print $2; exit }' $run.places)
+    echo "$name $at $first $last ${was:--} $(later "$name" "$first")"
+done < $run.knocks > $run.knocks.new
 mv -f $run.knocks.new $run.knocks
 rm -f $run.open
 # what an ended address let in is cut: every tunnel is, and the boot systems that may dial again do so within 20 s

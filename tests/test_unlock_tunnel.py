@@ -425,7 +425,7 @@ class TestAnAddressNotKnown(Tunnel):
             "%s\t(none)\t%s:51820\t10.8.0.%d/32\t%d\t1\t1\t25\n" % (public(n), a, n, seen) for n, (a, seen) in self.peers.items()) if dump else "")
         write(os.path.join(self.d, "journal"), "".join(t + "\n" for t in self.tries))
         env = self.stand_ins(self.d, podman='[ "$1" = inspect ] && { echo 172.64.0.2; exit 0; }\ncat %s/dump\n' % self.d, nft="cat > /dev/null\n",
-                             getent="exit 0\n", journalctl='echo "$*" >> %s/asked\ncat %s/journal\n' % (self.d, self.d),
+                             getent="exit 0\n", logger="exit 0\n", journalctl='echo "$*" >> %s/asked\ncat %s/journal\n' % (self.d, self.d),
                              pkill='echo "$*" >> %s/cut\n' % self.d, date='[ "$*" = +%%s ] && { echo %d; exit 0; }\nexec /bin/date "$@"\n' % self.now)
         r = subprocess.run(["sh", "-c", self.script, "gate"] + list(ask), capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode == 0, ok, r.stderr)
@@ -440,14 +440,14 @@ class TestAnAddressNotKnown(Tunnel):
     def test_a_known_key_from_an_unknown_address_is_named_and_opens_nothing(self):
         self.look()
         self.dials("damson", self.NEW)
-        self.assertEqual(self.look("list"), ["knock damson %s %d %d %s" % (self.NEW, self.now, self.now, self.OLD)])
+        self.assertEqual(self.look("list"), ["knock damson %s %d %d %s -" % (self.NEW, self.now, self.now, self.OLD)])
         self.assertEqual(self.let_in("damson"), [self.OLD])                    # named, nothing more
         asked = read(os.path.join(self.d, "asked"))
         self.assertIn("_UID=0 -t sshd -t sshd-session", asked)                 # sshd's own lines, not a user's logger
         first = self.now
         self.now += 300
         self.dials("damson", self.NEW)
-        self.assertEqual(self.look("list"), ["knock damson %s %d %d %s" % (self.NEW, first, self.now, self.OLD)])
+        self.assertEqual(self.look("list"), ["knock damson %s %d %d %s -" % (self.NEW, first, self.now, self.OLD)])
         self.assertIn("--since @%d" % first, read(os.path.join(self.d, "asked")))
         self.now += 601                                                        # it dials no more: forgotten
         self.assertEqual(self.look("list"), [])
@@ -471,7 +471,7 @@ class TestAnAddressNotKnown(Tunnel):
         self.dials("kumquat", self.NEW)
         got = self.look("list")
         self.assertEqual(len([x for x in got if x.startswith("knock damson ")]), 3)
-        self.assertEqual([x for x in got if x.startswith("knock kumquat ")], ["knock kumquat %s %d %d %s" % (self.NEW, self.now, self.now, self.OLD)])
+        self.assertEqual([x for x in got if x.startswith("knock kumquat ")], ["knock kumquat %s %d %d %s -" % (self.NEW, self.now, self.now, self.OLD)])
 
     def test_an_address_is_allowed_once_for_one_machine_and_ends(self):
         self.look()
@@ -479,7 +479,7 @@ class TestAnAddressNotKnown(Tunnel):
         self.dials("kumquat", self.NEW)
         until = self.now + bootrelay.ALLOW
         self.assertEqual(self.look("allow", "damson", self.NEW),
-                         ["knock kumquat %s %d %d %s" % (self.NEW, self.now, self.now, self.OLD),
+                         ["knock kumquat %s %d %d %s -" % (self.NEW, self.now, self.now, self.OLD),
                           "allowed damson %s %d %d" % (self.NEW, self.now, until)])
         self.assertEqual((self.let_in("damson"), self.let_in("kumquat")), ([self.OLD, self.NEW], [self.OLD]))
         line = [ln for ln in read(os.path.join(self.d, "authorized_keys")).splitlines() if ln.startswith('from="%s"' % self.NEW)]
@@ -503,6 +503,21 @@ class TestAnAddressNotKnown(Tunnel):
         self.assertEqual(self.look("list"), [])
         self.assertEqual(self.let_in("damson"), [self.NEW])                    # its own peer says so now
         self.assertNotIn("expiry-time", read(os.path.join(self.d, "authorized_keys")))
+
+    def test_while_its_site_is_on_the_vpn_it_dials_from_somewhere_else(self):
+        """A machine that was taken away: its site's gateway is on the VPN from the site's address, so the machine is not there."""
+        text = read(os.path.join(self.d, "keys"))
+        write(os.path.join(self.d, "keys"), text.replace(public(1), "%s,%s" % (public(1), public(4))))        # lime, its site's gateway
+        self.peers[4] = (self.OLD, self.now - 20)
+        self.look()
+        self.dials("damson", self.THIEF)
+        self.look()
+        self.now += 90
+        self.peers[4] = (self.OLD, self.now - 5)
+        self.assertEqual(self.look("list"), ["knock damson %s %d %d %s %s" % (self.THIEF, self.now - 90, self.now - 90, self.OLD, self.OLD)])
+        self.assertEqual(self.look("allow", "damson", self.THIEF, ok=False),
+                         ["its site is on the VPN from %s: damson dials from somewhere else" % self.OLD])
+        self.assertEqual(self.let_in("damson"), [self.OLD])
 
     def test_only_an_address_the_machine_dials_from_is_allowed(self):
         self.look()

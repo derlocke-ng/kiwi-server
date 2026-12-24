@@ -816,6 +816,12 @@ def pin_aside(pins, key, value):
     pins[at] = value
 
 
+def old_seeds(pins):
+    """The pins that hold a seed from before (rotate.seed_begin), the oldest first. Not a data disk's key set aside whose path has
+    a folder of that name."""
+    return sorted(k for k in pins if re.fullmatch(r"removed/[^/]+/seed/[0-9a-f]+", k))
+
+
 class Fleet:
     def __init__(self, path, data):
         if not isinstance(data, dict):
@@ -1230,7 +1236,7 @@ class Fleet:
         them only. All that the store keeps (rotate.seed_begin), so one that was off or skipped in several rotations too."""
         p = self.resolve_path("secrets/rotation.json")
         state = json.loads(util.read_text(p)) if util.there(p) else {}
-        ids = [m.group(1) for m in (re.fullmatch(r"removed/[^/]+/seed/([0-9a-f]+)", k) for k in sorted(self.pins())) if m]
+        ids = [k.rsplit("/", 1)[1] for k in old_seeds(self.pins())]
         ids += [str((state.get("last") or {}).get("seed_from") or ""), str((state.get("seed") or {}).get("from") or "")]
         now = self.seed_id() if self.has_seed() else ""
         return " ".join(x for x in dict.fromkeys(ids) if x and x != now)
@@ -1243,6 +1249,20 @@ class Fleet:
         key = "/".join(str(x) for x in parts)
         pin = self.pins().get(key) or self.pins().get(MOVED + key)      # (back on a machine it was moved from: its old data)
         return pin[:length] if pin else derive_secret(self.seed(), *parts, length=length)
+
+    def older_secrets(self, hostname, module, key):
+        """What this generated secret of an app was before, the newest first: an app that is restored from an older backup has one of
+        them in its data, and the machine sets the one in force there (kiwi-modules' backup.sh; rotate.in_place). From the seeds
+        before this one, and values that were set aside. Of this machine alone: what a moved app had where it was before came along
+        under this one's name (partmove.pin_secrets)."""
+        from kiwimodules.machine import derive_secret
+        pins, own = self.pins(), "%s/%s/%s" % (hostname, module, key)
+        aside = [k for k in sorted(pins, reverse=True) if re.fullmatch(r"(?:removed/[^/]+/|%s)%s" % (re.escape(MOVED), re.escape(own)), k)]
+        out = (pins.get(".tried/" + own) or "").split()[::-1] + [pins.get(".given/" + own)]
+        out += [derive_secret(bytes.fromhex(pins[k]), hostname, module, key) for k in reversed(old_seeds(pins))]
+        out += [pins[k] for k in aside]
+        now = self.derive_secret(hostname, module, key)
+        return [x for x in dict.fromkeys(out) if x and x != now]
 
     def name_mark(self, kind, name):
         """What the report key of a machine ("machine", its host name) or the LUKS password of a desktop ("desktop", its name) is

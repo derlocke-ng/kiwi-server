@@ -319,6 +319,10 @@ Then, on the new machine's page:
    moves to its name on your VPN, as at the first set-up. The lost machine must
    stay switched off from then on.
 3. If it was stolen: rotate the SSH keys and the service secrets, as in the case above.
+4. If the service secrets were rotated after that network backup was made: rotate them once more
+   (**Rotate keys**, *Service secrets*). The machines' rows say *Newer service secrets* until then, and
+   no apply works. A desktop whose row says *Enrol it again* needs an enrolment code
+   ([why](design/rotate-seed.md#a-network-that-is-older-than-its-machines)).
 
 The control node makes a network backup automatically every day, so the newest is at
 most a day old.

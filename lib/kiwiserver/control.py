@@ -6859,7 +6859,11 @@ class Control:
         block = clientagent.names(fleet).get(name)
         if block is None or not clientagent.disk_by_network(block):
             return None
-        return clientagent.disk_password_now(fleet, name, self._desk_facts(name))
+        try:        # (refused since a network restore: the disk it has now, and no agent takes the network's one to it)
+            disk = util.read_text(clientagent.enrol_path(self.reports_dir, name)).strip()
+        except OSError:
+            return clientagent.disk_password_now(fleet, name, self._desk_facts(name))
+        return clientagent.disk_password_now(fleet, name, dict(self._desk_facts(name), disk=disk or "unknown"))
 
     def desks_behind(self, names):
         """The desktops among `names` whose disk has not taken the LUKS password the network wants on it: a new one waits
@@ -7374,7 +7378,7 @@ class Control:
         """What removed machines (or desktops) last said: the next one of that name has said nothing yet."""
         from . import clientagent
         for n in names:
-            paths = [clientagent.report_path(self.reports_dir, n), clientagent.clock_path(self.reports_dir, n)] if desktops \
+            paths = [at(self.reports_dir, n) for at in (clientagent.report_path, clientagent.clock_path, clientagent.enrol_path)] if desktops \
                 else [os.path.join(self.reports_dir, n + end) for end in (".txt", ".last")]
             for path in paths:
                 if os.path.exists(path):
@@ -8400,6 +8404,10 @@ class Control:
         if why:
             return None, why
         if held not in keys["answers"]:     # (a network backup from before was restored, say: it would refuse every answer)
+            if what == "report":            # (signed by it: what its disk takes is true, and its row says what it needs)
+                path = clientagent.enrol_path(self.reports_dir, name)
+                os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+                self._put(path, "%s\n" % (clientagent.parse(body.decode("utf-8", "replace")).get("disk") or ""))
             return None, "it checks the answers with a key this control node does not have: enrol it again (the desktop's page, Enrolment code)"
         return held, None
 
@@ -8497,8 +8505,9 @@ class Control:
                 self._put(off, "%d\n" % ahead)
                 os.utime(off, (self.clock(), self.clock()))
             return why
-        if os.path.exists(off):
-            os.remove(off)
+        for path in (off, clientagent.enrol_path(self.reports_dir, name)):
+            if os.path.exists(path):
+                os.remove(path)
         disk = clientagent.parse(body.decode("utf-8", "replace")).get("disk") or ""
         self._has_new("desktop", name, key, disk)
         if disk and disk != "unknown":

@@ -75,7 +75,8 @@ The machines keep running and keep backing up. Only changes have to wait.
 3. Check on Overview whether all your machines are there. Untick the controllers you removed since that network backup, then press **Publish network**.
 4. Press **Set up** on the card *This machine takes the place of …*. Never switch the lost machine on again after that.
 
-If it was stolen, rotate the keys as for a stolen controller.
+If it was stolen, rotate the keys as for a stolen controller. If the machines say **Newer service secrets**, the network backup is older than
+your last rotation: open **Rotate keys** and rotate the service secrets.
 
 ## A whole site is gone
 

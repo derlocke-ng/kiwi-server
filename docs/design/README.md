@@ -40,6 +40,7 @@ today is in the [documentation](../README.md).
 | [Disk unlock](unlock.md) | network unlock (NBDE) and the other ways a disk unlocks at boot, Tang servers and openers, one picture for the page and the apps |
 | [A security key opens the secret store](security-key.md) | a FIDO2 security key beside the network password (proposal) |
 | [Unlock from Kiwi](unlock-kit.md) | the unlock kit: how a phone sends a waiting machine its LUKS password when the control node is the one that waits |
+| [Self-unlock](self-unlock.md) | one restart without anyone: a machine's TPM unlocks its own disk once (not built yet) |
 | [Ways in](ways-in.md) | every key and password a person may need, what it opens, and trying the recovery key before the day it is needed |
 | [The control page, Kiwi Server and Kiwi as server management](ui.md) | the Machines table by site, a machine's story and states, one name per thing, speed, Kiwi Server on the shared kit |
 | [Many machines, and apps that move](scale.md) | why not Ansible or one cluster, what 2.259 built, machines that report in, names by service, moving an app, warm standby and failover, site controllers |

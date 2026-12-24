@@ -515,7 +515,7 @@ def settle(fleet, name):
 def changing(fleet):
     """The standby masters that were masters in use and still run with the keys of that time, as far as is known: the network's
     data keeps them until their next apply (left_behind)."""
-    return [h for h in fleet.hosts.values() if h.standby_of and _peers(fleet, h.name) is not None]
+    return [s for m in fleet.masters() for s in fleet.standbys(m.name) if _peers(fleet, s.name) is not None]
 
 
 def key_left(fleet, name, device):

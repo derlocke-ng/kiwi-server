@@ -1,11 +1,14 @@
 """A pull request that changes only documentation runs the documentation's tests and no more (ci.yml): which pull
 request that is (tools/ci-docs-only.sh), and which tests those are (tests/run-parallel.py: DOCS_TESTS, --docs)."""
 import importlib.util
+import json
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -59,6 +62,32 @@ class WhichTests(unittest.TestCase):
                     src = fh.read()
                 for part, kind in zip(rest.rstrip(".").split("."), ("class", "def")):
                     self.assertRegex(src, r"(?m)^\s*%s %s\b" % (kind, re.escape(part)), name)
+
+    def test_every_test_is_in_exactly_one_part(self):
+        """What CI runs in parts, each on a computer of its own, is the whole suite: no test twice, none left out, and about the
+        same work in each."""
+        run = runner()
+        names = ["test_%03d" % i for i in range(300)]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(run, "TIMES", os.path.join(tmp, "times.json")):
+            for known in (None, {"test_007": 500, "test_100": 170, "test_101": 90, "gone": 900}):
+                if known:
+                    with open(run.TIMES, "w") as fh:
+                        json.dump(known, fh)
+                hands = run.dealt(names, 12)
+                self.assertEqual(sorted(sum(hands, [])), names)
+                parts = [sum(hands[run.part("%d/3" % k)[0]::3], []) for k in (1, 2, 3)]
+                self.assertEqual(sorted(sum(parts, [])), names)
+                if not known:
+                    self.assertEqual({len(p) for p in parts}, {100})
+            alone = next(h for h in hands if "test_007" in h)
+            self.assertEqual(alone, ["test_007"])               # (the longest one gets a process of its own)
+
+    def test_a_part_that_does_not_exist_is_refused(self):
+        run = runner()
+        self.assertEqual((run.part(""), run.part(None), run.part("3/3")), ((0, 1), (0, 1), (2, 3)))
+        for wrong in ("0/3", "4/3"):
+            with self.assertRaises(SystemExit):
+                run.part(wrong)
 
     def test_dash_k_chooses_as_unittest_does(self):
         rp = runner()

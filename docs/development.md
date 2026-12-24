@@ -38,6 +38,11 @@ check, not the whole suite. A test that reads the documentation is named in
 missing there. To run every check for such a pull request, give it the label
 `full-ci` or put `[full ci]` into its title, and start its checks again.
 
+CI runs the suite in parts, each on a runner of its own
+(`KIWI_TEST_PART=2/3`), and deals the tests out by the seconds they took.
+When the parts end far apart, measure anew from finished runs:
+`python3 tools/ci-times.py RUN` writes `tests/times.json`.
+
 What the suite cannot prove is a machine that boots, installs and runs a
 stack. [Testing on real hardware](testing-hardware.md) is the checklist for
 that; the drills are in

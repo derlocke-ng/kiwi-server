@@ -10,7 +10,8 @@
 #
 # Three VMs on VMHOST (default sh3) on a NAT network of their own (addr-lab, 10.81.0.0/24), files in /mnt/nvme_2tb/share/virt/addr-lab;
 # LEFT_MB (default 6000) of memory have to be free there before each start. The network's data and the keys of this run lie in
-# WORKDIR (default ~/kiwi-vm/new-address). Images: Debian 13's cloud image and Fedora CoreOS stable, as lab-vm.sh has them.
+# WORKDIR (default ~/kiwi-vm/new-address). VMHOST=here: driven on the VMs' host itself, without the computer it was started from; the
+# network's data needs PyYAML and is made elsewhere then (`part data`), WORKDIR copied there. Images: Debian 13's cloud image and Fedora CoreOS stable, as lab-vm.sh has them.
 # Parts 1 to 6 have one master. `second` puts its standby master in kumquat's place (never more than three VMs), for 7 to 9: a whole
 # copy of damson's disk that dials all the time, other nodes on the VPN, the control node.
 #
@@ -33,10 +34,12 @@ fails=0
 say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 check() { if [ "$1" = 0 ]; then say "PASS $2"; else say "FAIL $2"; fails=$((fails + 1)); fi; }
 is() { if [ "$1" = "$2" ]; then say "PASS $3"; else say "FAIL $3: $2, not $1"; fails=$((fails + 1)); fi; }
+jump=(-o ProxyJump="$VMHOST")
 vh() { ssh -o BatchMode=yes -o ConnectTimeout=15 "$VMHOST" "$@"; }
+if [ "$VMHOST" = here ]; then jump=(); vh() { bash -c "$*"; }; fi       # (the VMs' host drives it itself)
 on() {  # NAME COMMAND: as root there (stdin goes along)
     local n=$1; shift
-    ssh -o BatchMode=yes -o ConnectTimeout=8 -o ProxyJump="$VMHOST" -o IdentitiesOnly=yes -o IdentityAgent=none -i "$w/fleet/secrets/admin_ed25519" \
+    ssh -o BatchMode=yes -o ConnectTimeout=8 "${jump[@]}" -o IdentitiesOnly=yes -o IdentityAgent=none -i "$w/fleet/secrets/admin_ed25519" \
         -o UserKnownHostsFile="$w/known" -o StrictHostKeyChecking=accept-new -o HostKeyAlias="$n" -o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
         -o LogLevel=ERROR "core@${IP[$n]}" "sudo bash -c $(printf %q "$*")"; }
 m() { on master "$@"; }
@@ -342,7 +345,8 @@ again_from_here() { code; setup @sorbet; }     # (this checkout on a lab that st
 
 up() {
     vh "$V net-info $N" >/dev/null 2>&1 && { echo "the lab stands already: down first" >&2; exit 2; }
-    data; lab_net; master; damson; kumquat; boot_systems; }
+    [ -s "$w/fleet/fleet.yaml" ] || data
+    lab_net; master; damson; kumquat; boot_systems; }
 
 # ---- the trial -----------------------------------------------------------------------------------------------------------------------------
 gate() { m "/usr/local/sbin/kiwi-relay-gate $*"; }

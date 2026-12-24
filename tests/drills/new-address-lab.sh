@@ -301,7 +301,11 @@ PY
     m "sh -c 'for a in ${IP[damson]} ${IP[kumquat]}; do ip netns exec home ssh-keyscan -t ed25519 \$a 2>/dev/null; done >> /home/core/fleet/secrets/known_hosts; chown core: /home/core/setup.py'"
     # (the computer reaches the home's machines by the router for this step only: from the VPN it has no way to them)
     local n; for n in damson kumquat; do
-        m "ip netns exec home sudo -u core -H env KIWI_SERVER_HOME=/home/core/kiwi-server python3 /home/core/setup.py $n" > "$w/setup-$n.log" 2>&1
+        # (Fedora's mirrors have a bad minute now and then: three tries)
+        for _ in 1 2 3; do
+            m "ip netns exec home sudo -u core -H env KIWI_SERVER_HOME=/home/core/kiwi-server python3 /home/core/setup.py $n" > "$w/setup-$n.log" 2>&1 && break
+            sleep 60; false
+        done
         check $? "$n's boot system dials the master (its initramfs made)"
     done
     m 'systemctl is-active -q kiwi-relay-gate.timer kiwi-relay-watch.service'; check $? "the gate and the watch run on the master"
@@ -318,14 +322,16 @@ up() {
 # ---- the trial -----------------------------------------------------------------------------------------------------------------------------
 gate() { m "/usr/local/sbin/kiwi-relay-gate $*"; }
 listed() { gate list | grep -q "^$*"; }
-asks() { ks unlock $F "$@" --addresses --porcelain; }
+dials_since() { gate list | awk -v s="$1" -v n="$2" -v a="$3" '$1 == "knock" && $2 == n && $3 == a && $5 > s { found = 1 } END { exit !found }'; }
+asks() { ks unlock $F --addresses --porcelain; }
 field() { python3 -c 'import json, sys
 d = json.load(sys.stdin)
 print(eval(sys.argv[1], {"d": d, "a": {(x["machine"], x["address"]): x for x in d["asks"]}}))' "$1"; }
 boot_key() {    # NAME: the SSH host key that answers at its boot address, seen from the computer on the VPN
     m "bash -c '. /root/values; for x in \$PORTS; do IFS=: read -r n p b <<<\"\$x\"; [ \$n = $1 ] && ip netns exec ctl ssh-keyscan -T 4 -t ed25519 \$b 2>/dev/null | cut -d\" \" -f2,3; done'"; }
 waits() { off "$1"; start "$1"; }       # its power gone and back: it waits at boot
-again() { local n; for n in "$@"; do gate end "$n" >/dev/null; done; }
+again() {       # NAME...: nothing is allowed for them, and no address of before is known
+    local n; for n in "$@"; do gate end "$n" >/dev/null; done; m 'rm -f /run/kiwi-relay.knocks /run/kiwi-relay.more /run/kiwi-relay.since'; }
 opened() {      # NAME WHAT: Unlock disk through the tunnel, from the computer on the VPN
     ks unlock $F "$1" --manual --timeout 120 > "$w/unlock-$1.log" 2>&1; check $? "$2: Unlock disk opens $1's disk through the tunnel"
     wait_for 240 runs "$1"; check $? "$2: $1 runs"; }
@@ -443,7 +449,7 @@ part5() {
     wait_for 60 listed up damson; check $? "allowed, its tunnel is open"
     sleep 20; while [ "$(from $NEW)" != 0 ] && [ $((SECONDS - t0)) -lt 300 ]; do sleep 1; done
     x=$((SECONDS - t0)); [ $x -ge 85 ] && [ $x -le 125 ]; check $? "the open tunnel is cut after $x s"
-    wait_for 60 listed "knock damson $NEW"; check $? "and damson is a question again"
+    x=$(m 'date +%s'); wait_for 60 dials_since "$x" damson $NEW; check $? "and damson is a question again"
     ! listed up damson; check $? "with no tunnel"
     m 'cp -a /root/t/gate /usr/local/sbin/kiwi-relay-gate'
 }
@@ -462,7 +468,7 @@ part6() {
     opened damson "after the restart"
 }
 
-trial() { local n; m 'mkdir -p /root/t'; for n in ${*:-1 2 3 4 5 6}; do "part$n"; done; }
+trial() { [ $# -gt 0 ] || set -- 1 2 3 4 5 6; m 'mkdir -p /root/t'; local n; for n in "$@"; do "part$n"; done; }
 cut_field() { cut -d' ' -f"$2" <<<"$1"; }
 
 case ${1:-} in

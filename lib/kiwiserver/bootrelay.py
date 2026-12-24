@@ -689,7 +689,8 @@ exit 0
 GATE_SERVICE = ("[Unit]\nDescription=kiwi-server: who may open an unlock tunnel on this master\nAfter=network.target\n\n"
                 "[Service]\nType=oneshot\nExecStart=%s\n\n[Install]\nWantedBy=multi-user.target\n" % GATE_PATH)
 WATCH_UNIT = "kiwi-relay-watch"
-WATCH_SERVICE = ("[Unit]\nDescription=kiwi-server: ends the logins that may open no unlock tunnel here\nAfter=systemd-journald.service\n\n"
+WATCH_SERVICE = ("[Unit]\nDescription=kiwi-server: ends the logins that may open no unlock tunnel here\nAfter=systemd-journald.service\n"
+                 "StartLimitIntervalSec=0\n\n"
                  "[Service]\nExecStart=%s watch\nRestart=always\nRestartSec=2\n\n[Install]\nWantedBy=multi-user.target\n" % GATE_PATH)
 GATE_TIMER = ("[Unit]\nDescription=kiwi-server: the unlock tunnels' gate, every 30 seconds\n\n"
               "[Timer]\nOnBootSec=30s\nOnUnitActiveSec=30s\nAccuracySec=5s\n\n[Install]\nWantedBy=timers.target\n")

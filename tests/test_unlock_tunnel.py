@@ -277,7 +277,9 @@ class TestTheMastersSide(Tunnel):
         self.assertEqual(read(ak), "")
         self.assertEqual(read(os.path.join(d, "etc", "ssh", "kiwi-relay", "keys")), "")
         self.assertIn("pkill -KILL -f '^sshd[a-z-]*: kiwi-relay'", bootrelay.REMOVE.split("userdel")[0])     # and before the account goes
-        self.assertIn("ExecStart=%s/sbin/kiwi-relay-gate watch" % d, read(os.path.join(d, "systemd", "kiwi-relay-watch.service")))
+        unit = read(os.path.join(d, "systemd", "kiwi-relay-watch.service"))
+        for line in ("ExecStart=%s/sbin/kiwi-relay-gate watch" % d, "Restart=always", "StartLimitIntervalSec=0"):    # it never stays off
+            self.assertIn(line, unit.splitlines())
         self.assertIn("kiwi-relay-watch.service", bootrelay.REMOVE.split("userdel")[0])
 
     def test_two_applies_give_one_master_their_keys_one_after_the_other(self):

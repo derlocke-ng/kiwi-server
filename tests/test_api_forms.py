@@ -249,6 +249,7 @@ class TestApiForms(WebBase):
         self.assertEqual((st, got, started), (200, {"job": "job1"}, [("address-allow", ["papaya"], "198.51.33.20")]))
         from kiwiserver import may
         self.assertEqual(may.job_needs("address-allow", "198.51.33.20"), "controllers")       # admins alone
+        self.assertEqual(may.takes("GET", "/hosts/{name}/new-address"), "controllers")         # and its button is offered to them alone
 
     def test_the_audit_log_as_its_page_shows_it(self):
         self.history_setup()

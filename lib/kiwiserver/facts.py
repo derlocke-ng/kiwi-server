@@ -1004,7 +1004,7 @@ WORDS = {
     "locked": ("Waits for unlock", "Its disk is locked"),
     "boot-key": ("Unknown boot key", "Check it before you unlock the disk"),
     "new-address": ("New address", "Waits for unlock: allow its address first"),
-    "new-addresses": ("Several addresses", "Waits for unlock: its disk may be copied"),
+    "new-addresses": ("Several addresses", "Its disk may have been copied"),
     "elsewhere": ("Unknown address", "It waits for unlock, not at its site's address"),
     "role-failed": ("Apply failed", "Its last apply stopped half way"),
     "not-applied": ("Not applied yet", "Apply sets it up"),

@@ -66,8 +66,9 @@ def look(fleet, roles, ms):
 def keep_backup(fleet, folder):
     """The network backup into `folder` on this controller, read back and checked: its path."""
     if not backup.has_store(fleet):
-        raise KiwiError("this network has no secret store: make its network backup with its passphrase first (kiwi-server "
-                        "backup --local), then --no-backup")
+        raise util.Worded("this network has no secret store: make its network backup with its passphrase first (kiwi-server "
+                          "backup --local), then --no-backup",
+                          "this network has no secret store: make its network backup with its backup passphrase first")
     folder = os.path.realpath(os.path.expanduser(folder))
     if folder == os.path.realpath(fleet.dir) or folder.startswith(os.path.realpath(fleet.dir) + os.sep):
         raise KiwiError("not into the network's own folder: it is the one that goes")

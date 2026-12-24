@@ -35,6 +35,7 @@ OLD_SPELLINGS = [
     ["unlock", F, "papaya", "--accept-boot-key", TAR],
     ["unlock", F, "--boot-keys"],
     ["unlock", F, "papaya", "--addresses", "--porcelain"],
+    ["unlock", F, "papaya", "--tunnel", "--porcelain"],
     ["unlock", F, "papaya", "--allow-address", "198.51.33.20"],
     ["unlock", F, "papaya", "--window"],
     ["backup", F],

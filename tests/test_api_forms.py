@@ -259,6 +259,30 @@ class TestApiForms(WebBase):
         self.assertIn('name="at" value="198.51.33.20"', html)
         self.assertRegex(html, r'<input[^>]*name="at"[^>]*(required|pattern)')
 
+    def test_a_phone_asks_before_it_sends_a_password_through_a_master(self):
+        """The masters are asked live, by a run of kiwi-server of its own; its answer goes to who may read the unlock kit."""
+        self.log_in()
+        with open(self.c.fleet_path) as fh:
+            name = sorted(__import__("yaml").safe_load(fh)["hosts"])[0]
+        path = "/api/unlock/%s/tunnel" % name
+        self.enterContext(mock.patch.object(self.c, "fleet_info", lambda *a, **k: {"hosts": [{"name": name}]}))
+
+        def answers(text, rc=0):
+            self.c.kiwi = [sys.executable, "-c", "import sys; assert sys.argv[1:] == %r, sys.argv; print(%r); sys.exit(%d)" % (
+                ["unlock", self.c.fleet_path, name, "--tunnel", "--porcelain", "--through", name], text, rc)]
+            return self.call("GET", path + "?master=" + name)
+        st, got, headers = answers('{"safe": true, "why": ""}')
+        self.assertEqual((st, got, headers["Cache-Control"]), (200, {"safe": True, "why": ""}, "no-store"))
+        why = "no master says where its unlock tunnel comes from"
+        self.assertEqual(answers(json.dumps({"safe": False, "why": why}))[:2], (200, {"safe": False, "why": why}))
+        self.assertEqual(answers("{}")[1], {"safe": False, "why": ""})         # an answer that does not say it is no yes
+        self.assertEqual([answers("error: x", 1)[0], answers("not JSON")[0]], [409, 409])
+        self.assertEqual(self.call("GET", "/api/unlock/nobody/tunnel")[0], 404)
+        self.assertEqual(self.call("GET", path + "?master=--porcelain")[0], 400)
+        self.assertEqual(self.call("GET", path, token="")[0], 401)
+        from kiwiserver import may
+        self.assertEqual(may.takes("GET", "/api/unlock/{name}/tunnel"), "secrets")
+
     def test_the_audit_log_as_its_page_shows_it(self):
         self.history_setup()
         st, out, _h = self.call("GET", "/api/timeline")

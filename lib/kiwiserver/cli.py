@@ -12033,6 +12033,18 @@ def cmd_unlock(args):
         else:
             print("%s shows no boot key that is not on record" % h.name)
         return 0
+    if getattr(args, "tunnel", False):      # for who sends the LUKS password itself (Kiwi): may it go through a master now?
+        from . import bootrelay as relaymod
+        if not args.host or args.host not in fleet.hosts:
+            raise KiwiError("which machine?")
+        why = relaymod.tunnel_doubt(fleet.hosts[args.host], master=args.through)
+        if args.porcelain:
+            print(json.dumps({"safe": not why, "why": why}))
+        elif why:
+            raise KiwiError("%s: send nothing through a master: %s" % (args.host, why))
+        else:
+            print("%s: its unlock tunnel comes from an address that is let in" % args.host)
+        return 0
     if getattr(args, "addresses", False) or getattr(args, "allow_address", None):
         # a machine that waits at boot and dials a master from an address it does not know: named, and allowed once by a
         # person (backlog 395). Straight to the masters, so it works while the control node is the one that waits
@@ -13701,6 +13713,9 @@ def build_parser():
                    help="that key on record, when it still has this fingerprint: Unlock disk sends it its disk's key again")
     s.add_argument("--addresses", action="store_true",
                    help="the machines that wait at boot and dial a master from an address it does not know (a new one after a power cut)")
+    s.add_argument("--tunnel", action="store_true",
+                   help="does this machine's unlock tunnel come from an address that is let in? Nothing is sent (for Kiwi, before it sends the LUKS password)")
+    s.add_argument("--through", metavar="MASTER", help="with --tunnel: at this master alone, the one the VPN goes through")
     s.add_argument("--allow-address", metavar="ADDRESS",
                    help="that address for this machine's unlock tunnel, once: 30 minutes at most, or until it is on the VPN again")
     s.add_argument("--boot-keys", action="store_true",

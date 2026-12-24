@@ -265,7 +265,8 @@ ROUTES.update(_routes(
     "secrets",
     "GET:/api/fleet GET:/backups/network.tar GET:/hosts/{name}/media GET:/desktops/{name}/media",
     "GET:/api/hosts/{name}/luks-password GET:/api/hosts/{name}/rescue-password GET:/api/hosts/{name}/logins",
-    "GET:/api/machines/{name}/logins GET:/api/unlock/kit POST:/api/unlock/key POST:/api/unlock/done POST:/api/sshca/sign",
+    "GET:/api/machines/{name}/logins GET:/api/unlock/kit GET:/api/unlock/{name}/tunnel POST:/api/unlock/key POST:/api/unlock/done",
+    "POST:/api/sshca/sign",
     # a device's VPN configuration (its keys are in it)
     "GET:/api/devices/{name}"))
 

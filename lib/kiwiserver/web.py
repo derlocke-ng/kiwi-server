@@ -9023,6 +9023,23 @@ def make_app(control: Control):
         taken, ignored = await run_in_threadpool(control.unlocks_told, who, items)
         return {"taken": taken, "ignored": ignored}
 
+    @app.get("/api/unlock/{name}/tunnel")
+    def api_unlock_tunnel(name: str, request: Request):
+        """{safe, why}: asked by a controller right before it sends this machine's LUKS password to its boot name, through a
+        master. safe true: the masters say that its tunnel comes from its own place, or from the address allowed once. Else
+        `why`, a sentence without an address, and nothing may be sent there. ?master=NAME: the master the controller's VPN goes
+        through, asked alone; without it all have to answer. It asks them live, up to a minute."""
+        master = request.query_params.get("master") or ""
+        if not HOST.fullmatch(name or "") or (master and not HOST.fullmatch(master)):
+            return JSONResponse({"error": "not a machine's name"}, status_code=400)
+        info = control.fleet_info()
+        if info is not None and not {name, master or name} <= {h.get("name") for h in info.get("hosts") or []}:
+            return JSONResponse({"error": "no such machine"}, status_code=404)
+        try:
+            return JSONResponse(control.tunnel_doubt(name, master), headers={"Cache-Control": "no-store"})
+        except (KiwiError, OSError, ValueError, subprocess.TimeoutExpired) as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+
     @app.get("/api/unlock/kit")
     def api_unlock_kit(request: Request):
         """The unlock kit for the controller that asks: {kit: an age file for its key, base64; sum}. Inside, as JSON:

@@ -1847,6 +1847,28 @@ class TestTheSender(Tunnel):
                 taken[0].close()
         self.assertIn("crumble says nothing", bootrelay.tunnel_doubt(self.h, "127.0.0.1", 1))       # no connection to see
 
+    def test_somebody_elses_connection_needs_every_master_or_the_one_it_goes_through(self):
+        """A phone sends the password itself, through the master its VPN goes through: this computer cannot see that connection."""
+        def through(*a):
+            raise AssertionError("nothing is opened for it")
+
+        def asks(*more):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), mock.patch.object(bootrelay, "_through", through):
+                cli.main(["unlock", self.f.path, "damson", "--tunnel", "--porcelain"] + list(more))
+            return json.loads(out.getvalue())
+        self.said.update({"crumble": "up damson 198.51.100.7 1", "crumble-b": ""})
+        self.assertEqual(asks(), {"safe": True, "why": ""})
+        self.said["crumble-b"] = None                                          # the tunnel may be held there too
+        self.assertEqual(asks(), {"safe": False, "why": "crumble-b says nothing, so it is not known where its unlock tunnel comes from"})
+        self.assertEqual(asks("--through", "crumble"), {"safe": True, "why": ""})
+        self.assertFalse(asks("--through", "crumble-b")["safe"])
+        self.said.update({"crumble": "up damson 198.51.100.7 1", "crumble-b": "wrong damson"})
+        self.assertEqual(asks("--through", "crumble-b")["why"], "its unlock tunnel at crumble-b comes from an address that is not allowed")
+        self.assertFalse(asks("--through", "damson")["safe"])                  # no master
+        self.said.update({"crumble": "", "crumble-b": ""})
+        self.assertEqual(asks()["why"], "no master says where its unlock tunnel comes from")
+
     def test_the_lan_first_then_the_tunnel(self):
         ok, ran = self.send({("10.8.240.9", 22)}, [{"returncode": 0}])
         self.assertTrue(ok)

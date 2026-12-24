@@ -116,6 +116,11 @@ masters itself (`lib/kiwiserver/bootrelay.py`):
   address (`bootrelay.tunnel_doubt`). Every master that passes the port on is asked, right before.
   When that cannot be told, nothing is sent and the reason is said; on the LAN it works as always. A
   master that says nothing is no hindrance when another one is seen to hand this very connection on.
+  Kiwi asks the control node the same before it sends a password to a boot name:
+  `GET /api/unlock/{name}/tunnel?master=NAME`, with the master its VPN goes through, gives
+  `{safe, why}`; on the command line it is `unlock NAME --tunnel`. While the control node does not answer, a phone
+  cannot ask: it says so, and a person decides. The boot system's host key is no answer to this
+  question, it lies on the disk's part that is not encrypted.
 - **Who sees the address.** It is a home's public address: admins alone see it, on the *New address*
   page, in `GET /api/unlock` and beside *Allow once* in the audit log. The status, a job's log and
   the activity of others say that there is a new address, not which.

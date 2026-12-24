@@ -6858,6 +6858,19 @@ class Control:
         except ValueError:
             return {}
 
+    def tunnel_doubt(self, name, master=""):
+        """May this machine's LUKS password go to it through a master now (`unlock NAME --tunnel`): {safe, why}, asked live
+        for a controller that sends it itself; `master`: the one its VPN goes through."""
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, name, "--tunnel", "--porcelain"]
+                           + (["--through", master] if master else []), capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           cwd=self.fleet_dir, env=self._env(), timeout=90)
+        if r.returncode != 0:
+            raise KiwiError(str(util.failed(r.stderr or r.stdout, "no master answered")))
+        got = json.loads(r.stdout or "{}")
+        return {"safe": got.get("safe") is True, "why": str(got.get("why") or "")}
+
     def dials_seen(self):
         """The same of the machines that wait so as the last look had it, out of the masters' reports: {addresses, allowed,
         silent} (bootrelay.dials; GET /api/unlock, for who may allow one)."""

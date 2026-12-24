@@ -1174,19 +1174,20 @@ def _through(address, port):
             conn.close()
 
 
-def tunnel_doubt(host, address, port, run=None):
+def tunnel_doubt(host, address=None, port=None, run=None, master=None):
     """Why nothing may be sent through a master to this machine's boot system at `address` now, or "". Asked right before a
     LUKS password or a Tang server goes there: every master that passes its port on says which connection holds it, and that
     has to come from an address with a right there now: its own place, or the one allowed once. The gate ends every other
     one in the same look. A master that says nothing is no doubt only when another one is seen to hand this very connection
-    on. What it says names no address: a job's log has more readers."""
+    on; so without `address` (somebody else's connection: a phone's) every master has to answer, or `master` alone when it
+    is known which one that connection goes through. What it says names no address: a job's log has more readers."""
     fleet, name = host.fleet, host.name
     rec, want = _record(fleet)["masters"], ports(fleet).get(name)
     said, silent = {}, []
-    with _through(address, port) as open_now:
+    with _through(address, port) if address else contextlib.nullcontext(False) as open_now:
         for m in carriers(fleet):
             passes = (rec.get(m.name) or {}).get("vpn")
-            if m.name == name or (isinstance(passes, list) and want not in passes):
+            if m.name == name or (master and m.name != master) or (isinstance(passes, list) and want not in passes):
                 continue
             try:
                 said[m.name] = gate_said(_ask_gate(m, ["list"], run))

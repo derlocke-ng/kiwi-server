@@ -768,6 +768,8 @@ class TestMasters(Base):
         not_now("its last apply failed")
         cli.change_state(f, lambda st: st.pop("role_failed"))
         self.runs(path, "crumble")
+        with mock.patch.object(cli.Renderer, "script", mock.Mock(side_effect=KiwiError("crumble: no such setting"))):
+            not_now("its settings: crumble: no such setting")   # (what cannot be compared is no yes)
         not_now("its VPN server is not up", bad="vpn-server:down")
         not_now("does not answer", away=("crumble",))
         with self.no_push():                                    # a device added meanwhile: it has a place on both

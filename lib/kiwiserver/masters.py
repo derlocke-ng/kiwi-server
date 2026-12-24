@@ -813,12 +813,18 @@ def _not_newest(fleet, roles, ms, name):
     that it runs its bundle (Control._note_runs), against its role script as it is made now."""
     from . import cli
     state = cli.fleet_state(fleet)
-    if name not in (state.get("rendered") or {}):
-        return "its apply comes first"
-    r = cli.Renderer(fleet, roles, cli.out_dir_for(None, fleet), None, ms)
+    told = (state.get("rendered") or {}).get(name)
     if name in (state.get("role_failed") or {}):
         return "its last apply failed"
-    return "its apply comes first" if name in cli.changed_since_apply(fleet, roles, r, skip=set(fleet.hosts) - {name}) else ""
+    if not told:
+        return "its apply comes first"
+    try:
+        script, _b = cli.Renderer(fleet, roles, cli.out_dir_for(None, fleet), None, ms).script(fleet.hosts[name])
+    except KiwiError as e:
+        return "its settings: %s" % str(e).splitlines()[-1][:120]
+    # (another release of kiwi-server alone is no change of what the network says: cli.since_apply)
+    was = cli._told_data(told, (state.get("rendered_data") or {}).get(name))
+    return "" if cli._same_as_told(script, told) or (was and was == cli._data_print(script)) else "its apply comes first"
 
 
 def waits(fleet, roles, ms, p):

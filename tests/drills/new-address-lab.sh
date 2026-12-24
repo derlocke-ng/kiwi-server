@@ -57,7 +57,7 @@ room() {
     say "FAIL no room on $VMHOST"; exit 1; }
 start() { room; vh "$V start $N-$1 >/dev/null"; console "$1"; }
 console() {     # NAME: its serial console from now on: what it says into NAME.console, what is written to NAME.type into it
-    vh "cd $D; rm -f $1.type; mkfifo -m 600 $1.type; nohup python3 -c 'import os, select, socket, sys, time
+    vh "cd $D; rm -f $1.type; : > $1.console; mkfifo -m 600 $1.type; nohup python3 -c 'import os, select, socket, sys, time
 s = socket.socket(socket.AF_UNIX)
 for _ in range(100):
     try: s.connect(sys.argv[1] + \".serial\"); break
@@ -524,6 +524,7 @@ SH
     on standby 'systemctl enable --now -q lab-net.service' || { say "FAIL the standby's Internet"; on standby 'journalctl -u lab-net -n 20 --no-pager'; exit 1; }
     m "sh -c 'ip netns exec ctl ssh-keyscan -t ed25519 $STANDBY 2>/dev/null >> /home/core/fleet/secrets/known_hosts'"
     runs damson || { waits damson; type_when_asked damson; wait_for 180 runs damson; }
+    runs damson; check $? "damson runs"
     code; touch "$w/second"
     setup damson @sorbet @sorbet-b > "$w/setup-second.log" 2>&1; check $? "a standby master beside the first, damson's boot system dials both"
     on standby 'systemctl is-active -q kiwi-relay-gate.timer kiwi-relay-watch.service'; check $? "the gate and the watch run on it"
@@ -822,22 +823,23 @@ SH
     is "" "$(on kumquat 'bash /root/t/avc.sh')" "SELinux refused nothing of it"
 }
 
+allowed_at() { on "$1" '/usr/local/sbin/kiwi-relay-gate list' | awk '$1 == "allowed" && $2 == "damson" { print $3 }'; }
 part12() {
     local x one=198.51.44.20 two=198.51.60.9; say "12. two masters: the phone asks the one its VPN goes through"      # (addresses that no machine had)
     phone_tools; ph control fig && ph key pixel && logins_now; check $? "both masters have the login"
     say "    the kit: $(ph kit pixel)"
     fig off; m "bash /root/address.sh $one"; again damson; waits damson; wait_for 240 listed "knock damson $one"; wait_for 240 free; check $? "three minutes later nothing speaks against it"
     is "['sorbet', 'sorbet-b'] []" "$(phone dials | said '"%s %s" % (d["addresses"][0]["masters"], d["silent"])')" "it hears of both"
-    on standby "/usr/local/sbin/kiwi-relay-gate allow damson $one -" >/dev/null; wait_for 60 sh -c "true"
+    on standby "/usr/local/sbin/kiwi-relay-gate allow damson $one -" >/dev/null; is "$one" "$(allowed_at standby)" "the other master lets the first address in"
     m "bash /root/address.sh $two"; wait_for 90 listed "knock damson $two"
     x=$(phone "allow damson $two"); is "$two []" "$(said '"%s %s" % (d["allowed"]["address"], d["silent"])' <<<"$x")" "another address is allowed at its master"
-    on standby '/usr/local/sbin/kiwi-relay-gate list | grep -q "^allowed damson"'; [ $? != 0 ]; check $? "and no more the one before at the other"
+    is "$two/" "$(allowed_at master)/$(allowed_at standby)" "and no more the one before at the other"
     say "    two at once, one at each master"
     local n both=0; for n in 1 2 3 4 5; do
         again damson; m "bash /root/address.sh $one"; wait_for 90 listed "knock damson $one"; m "bash /root/address.sh $two"; wait_for 90 listed "knock damson $two"
         phone "allow damson $two" > "$w/one" & on standby "/usr/local/sbin/kiwi-allow pixel 'allow damson $one'" > "$w/other"; wait $!
-        x="$(gate list | awk '$1 == "allowed" { print $3 }') $(on standby '/usr/local/sbin/kiwi-relay-gate list' | awk '$1 == "allowed" { print $3 }')"
-        [[ $x == *$one* && $x == *$two* ]] && both=$((both + 1)); say "    $n: allowed: $x"
+        x="$(allowed_at master)/$(allowed_at standby)"; [[ $x == *$one* && $x == *$two* ]] && both=$((both + 1))
+        say "    $n: allowed: $x ($(said 'd.get("error") or "allowed"' < "$w/one") / $(said 'd.get("error") or "allowed"' < "$w/other"))"
     done; is 0 $both "never two addresses"
     say "    the other master is silent"
     again damson; wait_for 90 listed "knock damson $two"; off standby

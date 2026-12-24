@@ -89,6 +89,24 @@ only way out (no router behind it), it stays the gateway, and the status says so
   other program can send there (0.5.0 had such a rule by address; 0.6.0 took it away).
 - The same mark lets WireGuard reach the masters' public addresses through the real router, at home too.
 
+**The kill switch's file** (agreed with kiwi-killswitch 0.7.0, which releases it after the drill ran with its branch; older ones
+ignore the fields). The agent writes in the version 2 network file, beside what is there:
+
+| Field | What it says | What the kill switch does |
+|---|---|---|
+| `nodes`: `[{"name": "mango", "key": "WIREGUARD-PUBLIC-KEY", "endpoint": "10.79.0.30:51821"}]`, up to 256, private addresses only | the nodes of every site whose handshake the agent may try | in `full`, on any LAN, WireGuard's packets get out to exactly these addresses and ports, and only with the mark of a master's connection |
+| `lan_allow`: `[{"name": "Printer", "address": "192.168.1.50"}]`, an address or a network, private only, up to 64; `"anywhere": true` lifts the limit to home | what a managed PC may reach on the LAN in `full` | opens it at home, or anywhere |
+| `other_names`: `"lan"` or `"network"` | split tunnel: where names outside the network are asked | `lan`: only the domains in `ipv4.dns-search` go to the network's resolvers, every other name to what the LAN's DHCP gave. Split tunnel gets `lan` |
+
+- The masters are the peers in the connection's profile, by key. The session that counts is that of the peer with the range; when
+  its key is in `nodes`, the status names that node as the exit ("at home through mango").
+- Without `gateways` no LAN is trusted: a PC with the new agent gets a file without that field, and without `verified`.
+- `wireguard.fwmark` is in the profile of every master's connection in every mode, never-default too. Without a mark there is no
+  rule for the nodes, and the kill switch's status says so.
+- The agent writes the file again after every change of peers: the kill switch looks every 15 seconds only.
+- In split tunnel the agent never takes a master's connection down, not for a moment either: systemd-resolved would ask the LAN's
+  DNS for the network's names.
+
 **7. Other devices.**
 - **A PC that is not managed**: the same, with Kiwi Agent, a signing key and reports. Its person switches Auto-connect in the kill
   switch's GNOME extension (`auto_connect` in the network file, `network_auto_connect` and `network_auto_default` in the status).

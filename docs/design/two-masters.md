@@ -500,8 +500,33 @@ a standby master into the second master in use, in the fleet file:
   in use, `backup.other_masters_keys`): its wg-easy makes keys of its own at its next start, and the network keeps
   those as its copy. A state that is another master's is never kept as its own.
 - Refused: no such machine, not a standby master, two masters in use already, no address of its own.
-- The way back (a second master in use to a standby master) is not built: the places on it, the phones' configs that
-  name it and the groups whose exit it is would have to go with it.
+
+Not tried on machines yet.
+
+### And back to a standby master (24 December 2026)
+
+`kiwi-server masters NETWORK NAME --standby` (`masters.stand_by`, backlog 204). The network's data changes, nothing is applied.
+
+- **What makes it safe.** Every machine and device has its place on the first master already, with the same address. The
+  second master runs with its own keys until its next apply, whatever the data says. So nobody loses a way that
+  works before the first master is their way.
+- **The one exception** is a phone with the plain WireGuard app whose group has this master as its exit: its config
+  sends the Internet to the second master's key, and the phone knows only the config it scanned. So these come first
+  (stage `devices`): the groups' `exit` goes, their configs name the first master alone, and the master stays
+  in use with their peers. The same command does the rest (stage `standby`).
+- **Who is connected is asked, not assumed.** Before the second stage both masters say who shook hands with
+  them in the last three minutes. A device with a new config has no peer for the second master, so one that the second
+  master still hears has the old one. A machine that only the second master hears would be cut off. Either refuses it.
+- **The order.** The fleet file first, in one write: the block back under the first master's `standby:`, the exits out.
+  Then the phones' configs, the configs that master issued, and its keys and peers (`secrets/wg-easy/NAME.json`)
+  last. What is left there after a cut says how far it came, and the same command goes on. `--in-use` on
+  such a network cleans first: it never starts with peers from before, one of which may have been removed since.
+- **Its settings.** `--in-use` copied the first master's settings into its block. What still equals them goes, what
+  differs stays and is named: nobody can tell a wish from a leftover. Of the VPN server's settings only its own
+  `public_ip` stays, because a standby master is its first master there.
+- **The applies.** The first master, then its standby master after it (`apply` takes them in this order), then the nodes.
+- Refused: the first master, a master with a standby master of its own, one whose Tang server unlocks a machine, a
+  rotation of the masters' WireGuard keys under way, somebody who has a place on the second master only.
 
 Not tried on machines yet.
 

@@ -568,9 +568,58 @@ one of the two at least. When a provider's firewall has it closed at both, the m
 warning *Master link down*; the VPN works as before, but a machine that reaches one master only
 is then unreachable for everyone who goes through the other one.
 
-The control node does the same with `POST /api/masters` (`{name, in_use: true}`, then `{name, places: true}`). Going back from a second
-master in use to a standby master is not built. This is to try out: it has not
-run on real machines yet.
+The control node does the same with `POST /api/masters` (`{name, in_use: true}`, then `{name, places: true}`).
+This is to try out: it has not run on real machines yet.
+
+### Back to a standby master
+
+The second master in use becomes the first one's standby master again:
+
+```bash
+kiwi-server masters ~/kiwi/fleet.yaml crumble-b --standby --dry-run
+kiwi-server masters ~/kiwi/fleet.yaml crumble-b --standby
+```
+
+`--dry-run` says what goes with it, and changes nothing. On the control page and in Kiwi Server it is
+*Use as standby…* in the ⋮ of the second master, with the same preview. The command changes the
+network's data; the applies after it are yours:
+
+- **Its places.** The WireGuard configs it issued for machines, desktops and devices go, and its VPN server's
+  own keys and range for phones. Every VPN address stays.
+- **Phones.** A config that names both masters names the first one alone. The phone goes on through the
+  first master with the config it has; its QR code can be scanned again when it suits.
+- **Exits.** A VPN group with this master as its exit leaves through the first master.
+- **Its settings.** What it has beside the first master's settings stays its own, for example its key at a
+  commercial VPN provider, and the command names it. Its VPN server's settings are the first master's again.
+
+A phone whose Internet goes through the second master needs its new config first. Then the command does
+only that part: the exits and the configs of these phones. The master stays in use until they have
+scanned their QR codes, and the same command does the rest.
+
+The first master carries every machine and device the whole time. So the command asks both masters who is
+connected, and refuses while
+
+- the first master does not answer,
+- a machine or device is connected to the second master only,
+- a phone still uses the config from before, or
+- the second master does not answer, so nobody knows who still uses it.
+
+`--anyway` does it all the same, for a second master that is lost. A phone that is off at that time is not
+seen: the command names the phones that need the new config.
+
+Then:
+
+1. Apply the first master: `kiwi-server apply ~/kiwi/fleet.yaml crumble`. Its standby master comes after it and
+   takes its VPN server keys. Until then `crumble-b` runs as before.
+2. Apply the nodes: `crumble-b` is their way when `crumble` is gone.
+
+Cut off at any point, the same command goes on from there. `--in-use` takes it back, with new keys
+for the second master; while only the phones' part is done, `--places` and the groups' exits do.
+
+It refuses the first master, a master with a standby master of its own, one whose Tang server unlocks a
+machine (a standby master runs none: move it first), and a rotation of the masters' WireGuard keys that is
+under way. The control node does the same with `POST /api/masters` (`{name, standby: true}`). It has not run on
+real machines yet.
 
 ### Exit through one of two masters
 

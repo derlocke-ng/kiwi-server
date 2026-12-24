@@ -11994,7 +11994,7 @@ class Window(Adw.ApplicationWindow):
         g = Adw.PreferencesGroup(title=p.get("title") or "", description=p.get("desc") or None)
         if p.get("info"):
             g.set_header_suffix(info_button(p["info"], DOCS + p["link"] if p.get("link") else None))
-        typed, switches = {}, {}
+        typed, switches, watched = {}, {}, []
         for f in p["fields"]:
             if f.get("kind") == "choice":
                 values = [str(v) for v, _l in f.get("options") or []]
@@ -12009,12 +12009,14 @@ class Window(Adw.ApplicationWindow):
                 typed[f["name"]] = lambda r=r: "1" if r.get_active() else ""
                 r.ks_field = f["name"]
                 switches[f["name"]] = r
+                watched.append(r)
                 g.add(r)
                 continue
             r = Adw.EntryRow(title="%s (%s)" % (f["label"], f["hint"]) if f.get("hint") else f["label"], text=f.get("value") or "")
             if f.get("number"):
                 r.set_input_purpose(Gtk.InputPurpose.DIGITS)
             typed[f["name"]] = r.get_text
+            watched.append(r)
             g.add(r)
         for f in p["fields"]:               # a switch that goes with another one (`with`): on whenever that one is
             mine, other = switches.get(f["name"]), switches.get(f.get("with") or "")
@@ -12029,6 +12031,13 @@ class Window(Adw.ApplicationWindow):
         def send():
             if then is not None:
                 then({k: get() for k, get in typed.items()})
+        if p.get("complete") and then is not None:      # (the browser asks for a `required` field itself, and for its `pattern`)
+            def ready(*_a):
+                go.set_sensitive(all(re.fullmatch(f.get("pattern") or r"(?s).+", typed[f["name"]]().strip())
+                                     for f in p["fields"] if f.get("required")))
+            for r in watched:
+                r.connect("notify::active" if isinstance(r, Adw.SwitchRow) else "changed", ready)
+            ready()
         go.connect("clicked", lambda *_: self.ui_ask(b["ask"], send) if b.get("ask") else send())
         g.add(go)
         enter_does(g, go)                   # (Enter in a field sends it, as the page's form)
@@ -13611,77 +13620,52 @@ class Window(Adw.ApplicationWindow):
         dlg.present(self)
 
     def remove_host_dialog(self):
-        """Remove…: out of the network, or erased first (uimod.remove_place's words and fields): what is only on it, each
-        ticked, and its name typed. What is only on it is asked beside the open dialog; Remove alone does not wait for it."""
-        name = self.current_scope
-        saved = bool(self.doc.path) and not self.doc.dirty
-        dlg = Adw.AlertDialog(heading="Remove %s?" % name,
-                              body=("Permanent: it is taken off the VPN, and its keys on this controller and "
-                                    "its entry in the fleet file go. The machine itself is not touched: wipe it, or "
-                                    "power it off.") if saved else
-                                   "Only from the fleet file, with your other changes that are not saved yet.")
-        dlg.add_response("cancel", "Cancel")
-        dlg.add_response("remove", "Remove")
-        dlg.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
-        dlg.set_close_response("cancel")
-        rows, path = {}, self.doc.path
-        if saved:
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-            said = Gtk.Label(label="Remove and erase: checking what is only on it…", wrap=True, xalign=0, css_classes=["dim-label"])
-            box.append(said)
-            dlg.set_extra_child(box)
-            dlg.add_response("erase", "Remove and erase")
-            dlg.set_response_appearance("erase", Adw.ResponseAppearance.DESTRUCTIVE)
-            dlg.set_response_enabled("erase", False)
-
-            def ready(*_a):
-                dlg.set_response_enabled("erase", rows["typed"].get_text().strip() == name and all(
-                    r.get_active() for k, r in rows.items() if k != "typed"))
-
-            def asked(rc, out, err):
-                try:
-                    q = json.loads(out) if rc == 0 else {}
-                    form = next((p for p in uimod.remove_place(q)["parts"] if p.get("key") == "erase"), None)
-                    notes = [p["text"] if p["kind"] == "note" else "%s\n%s" % (p["title"], "\n".join(
-                        "%s: %s" % (r["title"], r["sub"]) for r in p["rows"])) for p in uimod.remove_place(q)["parts"] if p["kind"] in ("note", "group")]
-                except (ValueError, KeyError, TypeError):
-                    said.set_text("Remove and erase: not now. %s" % (err.strip().splitlines() or ["No answer"])[-1])
-                    return False
-                said.set_text("\n\n".join(([form["info"]] if form else []) + notes))
-                if form:
-                    group = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
-                    for f in form["fields"]:
-                        if f.get("kind") == "check":
-                            rows[f["name"]] = Adw.SwitchRow(title=f["label"], subtitle=f["hint"])
-                            rows[f["name"]].connect("notify::active", ready)
-                        else:
-                            rows[f["name"]] = Adw.EntryRow(title=f["label"])
-                            rows[f["name"]].connect("changed", ready)
-                        group.append(rows[f["name"]])
-                    box.append(group)
-                return False
-            threading.Thread(target=lambda: GLib.idle_add(asked, *run_cli(
-                self.cli, ["remove", path, name, "--erase", "--dry-run", "--porcelain"], timeout=180)), daemon=True).start()
-
-        def resp(_d, r):
-            if r == "erase":
-                lose = [k[len("lose:"):] for k in rows if k.startswith("lose:")]
-                self._after_spawn = lambda: self.open_path(path, sync=False)
-                self.spawn(["remove", path, name, "--erase", rows["typed"].get_text().strip()] + (["--lose", ",".join(lose)] if lose else []),
-                           "Erasing and removing %s…" % name)
-                return
-            if r != "remove":
-                return
-            if saved:           # `kiwi-server remove`: everything that knows the machine, not only the file
-                path = self.doc.path
-                self._after_spawn = lambda: self.open_path(path, sync=False)
-                self.spawn(["remove", path, name, "--yes"], "Removing %s…" % name)
-            else:
+        """Remove…: out of the network, or erased first: the same place as the control page's (uimod.remove_place). The machines
+        are asked beside the open dialog; Remove alone does not wait for them."""
+        name, path = self.current_scope, self.doc.path
+        if not path or self.doc.dirty:
+            def out():
                 self.doc.remove_host(name)
                 self.mark_dirty()
                 self.rebuild_sidebar(FLEET)
-        dlg.connect("response", resp)
+            return self.ui_ask(["Remove %s?" % name, "Only from the fleet file, with your other changes that are not saved yet.", "Remove"], out)
+        dlg = Adw.Dialog(title="Remove", content_width=600, content_height=720)
+        view, head = Adw.ToolbarView(), Adw.HeaderBar()
+        head.set_title_widget(Adw.WindowTitle(title="Remove", subtitle=name))
+        view.add_top_bar(head)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=12, margin_bottom=24, margin_start=18, margin_end=18)
+        view.set_content(Gtk.ScrolledWindow(child=box, hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True))
+        dlg.set_child(view)
+
+        def start(argv, said):
+            dlg.close()
+            self._after_spawn = lambda: self.open_path(path, sync=False)
+            self.spawn(["remove", path, name] + argv, said)
+
+        def erase(_name, typed):
+            lose = [k[len("lose:"):] for k in typed if k.startswith("lose:") and typed[k]]
+            start(["--erase", typed["typed"].strip()] + (["--lose", ",".join(lose)] if lose else []), "Erasing and removing %s…" % name)
+
+        def draw(place):
+            while box.get_first_child() is not None:
+                box.remove(box.get_first_child())
+            for w in self.ui_draw(place["parts"], local={
+                    "run": lambda *_a: start(["--yes"], "Removing %s…" % name), "remove-erase": erase}):
+                box.append(w)
+
+        def asked(rc, out, err):
+            try:
+                place = uimod.remove_place(json.loads(out) if rc == 0 else {})
+            except (ValueError, KeyError, TypeError):
+                place = uimod.remove_place({"host": name, "asking": True})
+                place["parts"][-1]["text"] = "Remove and erase: not now. %s" % (err.strip().splitlines() or ["No answer"])[-1]
+            draw(place)
+            return False
+        draw(uimod.remove_place({"host": name, "asking": True}))
+        threading.Thread(target=lambda: GLib.idle_add(asked, *run_cli(
+            self.cli, ["remove", path, name, "--erase", "--dry-run", "--porcelain"], timeout=300)), daemon=True).start()
         dlg.present(self)
+        return dlg
 
     # ---- actions ----
     def set_actions_sensitive(self):

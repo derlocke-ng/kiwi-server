@@ -2443,7 +2443,7 @@ ERASE_INFO = "Permanent: its disks lose their LUKS keys, and it powers off. No L
 ERASE_RENTED_INFO = "Permanent: its disks are formatted at its hosting provider, and its server snapshots are deleted."
 ERASE_ASKING = "Asking it for its disks, and its backup servers for their copies…"
 ERASE_DONE = "Its disks are erased already. Remove takes it out of the network."
-ERASE_LOST = "No other place has these now. Back them up first, or give them up."
+ERASE_LOST = "The data below is only on this machine now. Back it up first, or give it up."
 
 
 def lost_label(what):
@@ -2467,8 +2467,8 @@ def disk_rows(q):
 
 def erase_fields(q):
     """Remove and erase's fields, on the page and in Kiwi Server: what is lost for good, each ticked, and its name typed."""
-    return [{"kind": "check", "name": "lose:" + x["what"], "label": "Lose " + lost_label(x["what"]), "hint": x["why"], "value": ""}
-            for x in q["lost"]] + [{"name": "typed", "label": "Type %s" % q["host"], "required": True}]
+    return [{"kind": "check", "name": "lose:" + x["what"], "label": "Lose " + lost_label(x["what"]), "hint": x["why"], "value": "",
+             "required": True} for x in q["lost"]] + [{"name": "typed", "label": "Type %s" % q["host"], "required": True, "pattern": re.escape(q["host"])}]
 
 
 def remove_place(q):
@@ -2499,7 +2499,7 @@ def remove_place(q):
     if not q["can"] and not q["erased"]:
         if q["lost"]:
             parts.append({"kind": "note", "text": ERASE_LOST, "links": []})
-        parts.append({"kind": "form", "title": "Remove and erase", "do": "remove-erase:" + name, "key": "erase",
+        parts.append({"kind": "form", "title": "Remove and erase", "do": "remove-erase:" + name, "key": "erase", "complete": True,
                       "info": ERASE_RENTED_INFO if q["rented"] else ERASE_INFO, "fields": erase_fields(q),
                       "submit": button("Remove and erase", "remove-erase:" + name, "destructive")})
     return place

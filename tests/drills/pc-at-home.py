@@ -20,7 +20,7 @@ It changes the machine it runs on: a throwaway VM only, reached at an address th
 connections opened all the time, coming home, leaving, with the node dead, a master dead, asleep and awake.
 
 The VM (Fedora) has python3 with fastapi, uvicorn, python-multipart, jinja2, PyYAML, cryptography and gi, NetworkManager,
-wireguard-tools, iptables-nft, nftables, dnsmasq, dig, openssl, conntrack, tcpdump, tc, and netem (kernel-modules-extra)."""
+wireguard-tools, iptables-nft, nftables, dnsmasq, dig, openssl, conntrack, busybox, tcpdump, tc, and netem (kernel-modules-extra)."""
 import hashlib
 import importlib.util
 import json

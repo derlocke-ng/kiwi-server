@@ -5838,6 +5838,7 @@ def cmd_apply(args):
                 # its disk first (over SSH, nothing restarts): the starter's TPM gives way to the rings or the console key
                 if unlock.wanted(h) and ringsmod.switched_off(fleet, h, servers or {}):
                     util.say("%s: its network unlock is off: its Clevis binding stays as it is" % h.name)
+                    renew_boot_ssh(h, tgt, servers)
                 elif unlock.wanted(h):
                     try:
                         unlock.bind(h, tgt, servers)
@@ -5908,6 +5909,7 @@ def cmd_apply(args):
                               % (h.name, util.do("Update on its page tries again", "sudo kiwi-stack update on the machine")))
             if unlock.wanted(h) and ringsmod.switched_off(fleet, h, servers or {}):
                 util.say("%s: its network unlock is off: its Clevis binding stays as it is" % h.name)
+                renew_boot_ssh(h, tgt, servers)
             elif unlock.wanted(h):
                 try:
                     unlock.bind(h, tgt, servers)
@@ -6151,6 +6153,8 @@ def renew_boot_ssh(h, tgt, servers):
     if not h.cfg["unlock"].get("ssh"):
         return
     try:
+        if not unlock.debian_like(h):       # CoreOS brings up no network there unless its boot is told to
+            remote.run(tgt, unlock.BOOT_NETWORK_COREOS, ("\n".join(unlock.boot_network_kargs(h)) + "\n").encode())
         unlock._initramfs_ssh(h, tgt, servers)
     except KiwiError as e:
         util.warn("%s: its Boot SSH was not updated (%s): after a restart Unlock disk may not open it, its LUKS password at its "
@@ -6177,8 +6181,7 @@ def tang_away(h, tgt, servers, e):
         unlock.drop_standin(h, tgt)
     elif not bound:
         remote.run(tgt, unlock.INSTALL_KEY_ONLY)
-    if bound or h.target not in ("coreos", "ucore"):
-        renew_boot_ssh(h, tgt, servers)
+    renew_boot_ssh(h, tgt, servers)
 
 
 def at_once(n, asked=None):
@@ -7833,10 +7836,9 @@ def status_from_control(fleet, args):
 CONTROL_SOON = 3        # seconds the control node gets before the machines are asked from here too
 
 
-def control_soon(fleet, args):
-    """status_from_control, or None after CONTROL_SOON: one that is off must not keep the machines' own answers back."""
-    got = []
-
+def control_soon(fleet, args, got):
+    """status_from_control, or None after CONTROL_SOON: one that is off must not keep the machines' own answers back. One that
+    is only slow (found at its LAN address, busy) still says it into `got`."""
     def ask():
         try:
             got.append(status_from_control(fleet, args))
@@ -7880,7 +7882,8 @@ def cmd_status(args):
     off costs the others nothing."""
     fleet, roles, ms = load(args)
     each = getattr(args, "as_they_answer", False)
-    seen = control_soon(fleet, args) if each else status_from_control(fleet, args)
+    late = []           # the control node's look, when it comes while the machines are asked from here
+    seen = control_soon(fleet, args, late) if each else status_from_control(fleet, args)
     if seen is not None:
         print(json.dumps(seen, indent=None if each else 2), flush=True)
         return
@@ -7977,6 +7980,8 @@ def cmd_status(args):
                 if any(p.get("key") in facts.CONTAINER_KEYS for p in o["problems"]):
                     name_under_parts(fleet.hosts[o["host"]], roles, ms, o["problems"])
                 print(json.dumps(o), flush=True)
+        if late and late[0]:        # it knows more than the machines say here: its emergencies, services that do not answer
+            print(json.dumps(late[0]), flush=True)
         return
     with concurrent.futures.ThreadPoolExecutor(max_workers=at_once(len(hosts))) as pool:
         out = list(pool.map(ask, hosts))

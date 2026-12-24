@@ -7620,6 +7620,7 @@ class Window(Adw.ApplicationWindow):
         self.checked = None       # when the machines last answered
         self.polling = False
         self._last_live, self._drawing = None, False     # the look before the one under way; answers wait to be drawn
+        self._control_said = 0      # when the control node's own look came last
         self.generation = 0       # one per fleet opened: an answer about the previous one is dropped
         self.watching, self.watcher, self.watch_due, self.last_poll = None, None, False, 0     # control watch
         self.following = False    # a fetch after the control node said something changed (follow_there)
@@ -8446,14 +8447,15 @@ class Window(Adw.ApplicationWindow):
         path = os.path.abspath(path)
         network_zone(path)              # every time shown (util.at)
         self.generation += 1
-        self.polling, self._last_live = False, None
+        self.polling = False
         if was is None:         # another network. The same one read again keeps what is known until the new answers
             # come: emptied, every page stood without its groups, states and counts for that moment, and a page
             # made in it (Devices after a computer was added) kept the gap: no "Who is it for?"
             self.status, self.fleet_info, self.live, self.last_seen, self.store = {}, {}, {}, {}, {}
             self.saved_at, self.settings_wrong = {}, {}
             self.computer_reports, self.computer_why, self.open_computer = None, "", None
-            self.checked = self.reset = None
+            self.checked = self.reset = self._last_live = None
+            self._control_said = 0
         else:                   # (a machine removed and added again under its name is a new one, not the one seen
             # before. A master's standby is no machine of the file and stays: the listing names it)
             hosts = set(self.doc.hosts())
@@ -13271,6 +13273,7 @@ class Window(Adw.ApplicationWindow):
         return False
 
     LOOK_TAKES = 120        # seconds a look gets; the machines that answered by then count
+    CONTROL_SAID = 900      # seconds the control node's emergencies stand while only the machines answer from here
 
     def look(self, gen, path):
         """The machines asked, each one's answer shown as it comes: a machine that waits for unlock is said within seconds,
@@ -13282,7 +13285,8 @@ class Window(Adw.ApplicationWindow):
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=cli_env())
         except OSError:
             return None
-        late = threading.Timer(self.LOOK_TAKES, p.kill)
+        cut = []
+        late = threading.Timer(self.LOOK_TAKES, lambda: (cut.append(1), p.kill()))
         late.daemon = True
         late.start()
         try:
@@ -13307,7 +13311,7 @@ class Window(Adw.ApplicationWindow):
             except ValueError:
                 pass
             whole = whole if isinstance(whole, dict) and "hosts" in whole else None
-        return whole or ({"hosts": list(rows.values())} if rows else None)
+        return whole or (dict({"hosts": list(rows.values())}, **({"cut": True} if cut else {})) if rows else None)
 
     def answer_machine(self, gen, row):
         """One machine's answer while the others are still asked. What is new since the last look is told at its end."""
@@ -13340,9 +13344,13 @@ class Window(Adw.ApplicationWindow):
             now = time.time()
             was = self.live if self._last_live is None else self._last_live
             before = {(h, p["text"]): p for h, a in was.items() for p in a.get("problems") or []}
-            self.live = {h["host"]: h for h in live["hosts"]}
-            self.emergencies = live.get("emergencies") or []       # from the control node's look (Control.emergencies)
-            self.silent = live.get("silent") or []                 # its services that do not answer (Overview: Services down)
+            # (a look that ran out of time: what the other machines said last still stands)
+            self.live = dict(was if live.get("cut") else {}, **{h["host"]: h for h in live["hosts"]})
+            if live.get("from") == "control" or now - self._control_said > self.CONTROL_SAID:
+                self.emergencies = live.get("emergencies") or []       # from the control node's look (Control.emergencies)
+                self.silent = live.get("silent") or []                 # its services that do not answer (Overview: Services down)
+            if live.get("from") == "control":
+                self._control_said = now
             if self.checked:        # not at the first look: then everything would be new
                 for h, a in self.live.items():
                     for p in a.get("problems") or []:

@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -62,16 +63,17 @@ class TangServersAway(unittest.TestCase):
     """An update while a machine's Tang servers are off (backlog 426): its boot system is brought up to date all the same."""
     def run_it(self, target, bound, ssh=True, fails=False):
         did, said = [], []
-        h = mock.Mock(target=target, cfg={"unlock": {"ssh": ssh, "rings": ["home"]}})
-        h.name = "lemonaide"
+        h = types.SimpleNamespace(name="lemonaide", target=target, cfg={"unlock": {"ssh": ssh, "rings": ["home"]}})
 
         def boot(_h, tgt, servers):
             did.append(("boot ssh", tgt, servers))
             if fails:
                 raise util.KiwiError("no room")
         with mock.patch.object(unlock, "rings_bound", lambda *_a: bound), mock.patch.object(unlock, "_initramfs_ssh", boot), \
+                mock.patch.object(unlock, "boot_network_kargs", lambda _h: ["rd.neednet=1"]), \
                 mock.patch.object(unlock, "drop_standin", lambda *_a: did.append("standin")), \
-                mock.patch.object(cli.remote, "run", lambda *_a, **_k: did.append("key only") or b""), \
+                mock.patch.object(cli.remote, "run", lambda _t, script, *_a: did.append(
+                    "boot network" if script == unlock.BOOT_NETWORK_COREOS else "key only") or b""), \
                 mock.patch.object(cli.util, "warn", said.append):
             cli.tang_away(h, "t", {"home": 1}, util.KiwiError("papaya: timed out"))
         return did, said
@@ -79,13 +81,14 @@ class TangServersAway(unittest.TestCase):
     def test_a_bound_machine_gets_its_boot_ssh(self):
         for target in ("ucore", "coreos", "debian", "armbian"):
             did, said = self.run_it(target, ["2"])
-            self.assertEqual(did, [("boot ssh", "t", {"home": 1})], target)
+            network = ["boot network"] if target in ("ucore", "coreos") else []
+            self.assertEqual(did, network + [("boot ssh", "t", {"home": 1})], target)
             self.assertEqual(len(said), 1)
             self.assertIn("Clevis binding stays as it was", said[0])
 
-    def test_one_that_was_never_bound_as_before(self):
+    def test_one_that_was_never_bound_too(self):
         self.assertEqual(self.run_it("debian", [])[0], ["key only", ("boot ssh", "t", {"home": 1})])
-        self.assertEqual(self.run_it("ucore", [])[0], ["standin"])
+        self.assertEqual(self.run_it("ucore", [])[0], ["standin", "boot network", ("boot ssh", "t", {"home": 1})])
 
     def test_without_boot_ssh_nothing_is_put_there(self):
         self.assertEqual(self.run_it("ucore", ["2"], ssh=False)[0], [])
@@ -96,6 +99,34 @@ class TangServersAway(unittest.TestCase):
         self.assertIn("after a restart Unlock disk may not open it", said[1])
 
 
+class TheBootSystemsRebuild(unittest.TestCase):
+    """Debian's: a rebuild that failed is done again, never taken for done (the script for real, its tools stand-ins)."""
+    def test_a_failed_rebuild_is_repeated(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        os.makedirs(tmp + "/bin")
+        os.makedirs(tmp + "/etc")
+        for name, does in (("dpkg", "exit 0"), ("dropbearkey", "echo 'ssh-ed25519 AAAA x'"), ("dropbear", "echo v2025.88"),
+                           ("update-initramfs", 'echo x >> "%s/tries"; [ ! -e "%s/full" ]' % (tmp, tmp))):
+            with open("%s/bin/%s" % (tmp, name), "w") as f:
+                f.write("#!/bin/sh\n%s\n" % does)
+            os.chmod("%s/bin/%s" % (tmp, name), 0o755)
+        script = (unlock.PREPARE_DROPBEAR % ("conf", tmp + "/hook", "hook", "")).replace("/etc/dropbear/initramfs", tmp + "/etc") \
+            .replace("/var/lib/kiwi-server", tmp + "/state")
+
+        def run():
+            r = subprocess.run(["bash", "-c", script], input="key", capture_output=True, text=True,
+                               env={"PATH": "%s/bin:%s" % (tmp, os.environ["PATH"])})
+            with open(tmp + "/tries") as f:
+                return r.returncode, len(f.readlines())
+        open(tmp + "/full", "w").close()
+        self.assertEqual(run(), (1, 1))
+        self.assertEqual(run(), (1, 2))         # the files are right by now, the boot system is not
+        os.unlink(tmp + "/full")
+        self.assertEqual(run(), (0, 3))
+        self.assertEqual(run(), (0, 3))         # done: not again
+
+
 class EachAsItAnswers(unittest.TestCase):
     """`status --as-they-answer`: the control node's look whole, or each machine's row without waiting for a silent one."""
     def test_a_silent_control_node_keeps_nothing_back(self):
@@ -103,17 +134,28 @@ class EachAsItAnswers(unittest.TestCase):
         self.addCleanup(gate.set)
         with mock.patch.object(cli, "CONTROL_SOON", 0.1), mock.patch.object(cli, "status_from_control", lambda *_a: gate.wait(20)):
             began = time.monotonic()
-            self.assertIsNone(cli.control_soon(None, None))
+            self.assertIsNone(cli.control_soon(None, None, []))
             self.assertLess(time.monotonic() - began, 5)
 
     def test_its_look_when_it_answers_and_none_when_it_fails(self):
         with mock.patch.object(cli, "status_from_control", lambda *_a: {"hosts": []}):
-            self.assertEqual(cli.control_soon(None, None), {"hosts": []})
+            self.assertEqual(cli.control_soon(None, None, []), {"hosts": []})
 
         def no(*_a):
             raise ValueError("odd answer")
         with mock.patch.object(cli, "status_from_control", no), mock.patch.object(cli.util, "warn"):
-            self.assertIsNone(cli.control_soon(None, None))
+            self.assertIsNone(cli.control_soon(None, None, []))
+
+    def test_a_slow_one_still_says_it(self):
+        gate, got = threading.Event(), []
+        with mock.patch.object(cli, "CONTROL_SOON", 0.05), \
+                mock.patch.object(cli, "status_from_control", lambda *_a: gate.wait(20) and {"hosts": [], "from": "control"}):
+            self.assertIsNone(cli.control_soon(None, None, got))
+            gate.set()
+            until = time.monotonic() + 10
+            while not got and time.monotonic() < until:
+                time.sleep(0.01)
+        self.assertEqual(got, [{"hosts": [], "from": "control"}])
 
     def test_the_look_is_one_line(self):
         args = types.SimpleNamespace(as_they_answer=True, porcelain=True)
@@ -135,7 +177,7 @@ def app_window():
                and names <= {m.name for m in c.body if isinstance(m, ast.FunctionDef)})
     cls = ast.ClassDef(name="Window", bases=[], keywords=[], decorator_list=[], type_params=[], body=[
         m for m in cls.body if isinstance(m, ast.FunctionDef) and m.name in names
-        or isinstance(m, ast.Assign) and getattr(m.targets[0], "id", "") == "LOOK_TAKES"])
+        or isinstance(m, ast.Assign) and getattr(m.targets[0], "id", "") in ("LOOK_TAKES", "CONTROL_SAID")])
     later = []
     glib = types.SimpleNamespace(idle_add=lambda f, *a: f(*a), timeout_add=lambda _ms, f, *a: later.append((f, a)))
     env = {"subprocess": subprocess, "threading": threading, "json": json, "time": time, "GLib": glib, "cli_env": lambda: dict(os.environ),
@@ -143,7 +185,7 @@ def app_window():
     exec(compile(ast.fix_missing_locations(ast.Module(body=[cls], type_ignores=[])), path, "exec"), env)
     w = env["Window"]()
     w.generation, w.polling, w.live, w.checked, w.last_seen = 1, True, {}, None, {}
-    w._last_live, w._drawing, w.said, w.drawn = None, False, [], []
+    w._last_live, w._drawing, w.said, w.drawn, w._control_said, w.emergencies, w.silent = None, False, [], [], 0, [], []
     w.b_refresh = mock.Mock()
     w.locked = lambda: False
     w.remember = lambda text, *_a: w.said.append(text)
@@ -176,8 +218,12 @@ class TheAppShowsEach(unittest.TestCase):
         w.LOOK_TAKES = 0.5
         w.cli = self.cli('{"host": "a", "ok": false, "locked": true}', end="exec sleep 20")
         began = time.monotonic()
-        self.assertEqual([h["host"] for h in w.look(1, "fleet.yaml")["hosts"]], ["a"])
+        w.live = {"b": {"host": "b", "ok": True, "problems": []}}
+        got = w.look(1, "fleet.yaml")
+        self.assertEqual([h["host"] for h in got["hosts"]], ["a"])
         self.assertLess(time.monotonic() - began, 10)
+        w.answer_machines(1, got)
+        self.assertEqual(sorted(w.live), ["a", "b"])        # b's last word stands: nobody asked it to the end
 
     def test_nothing_answered_and_the_control_nodes_look(self):
         w, _later = app_window()
@@ -197,6 +243,15 @@ class TheAppShowsEach(unittest.TestCase):
         w.answer_machines(1, {"hosts": [row]})
         self.assertEqual(w.said, ["a: disk full"])
         self.assertIsNone(w._last_live)
+
+    def test_the_control_nodes_emergencies_stand_while_it_is_silent(self):
+        w, _later = app_window()
+        w.answer_machines(1, {"hosts": [], "from": "control", "emergencies": [{"key": "x"}], "silent": [{"site": "s"}]})
+        w.answer_machines(1, {"hosts": [{"host": "a", "ok": True, "problems": []}]})
+        self.assertEqual((w.emergencies, w.silent), ([{"key": "x"}], [{"site": "s"}]))
+        w._control_said -= w.CONTROL_SAID + 1
+        w.answer_machines(1, {"hosts": [{"host": "a", "ok": True, "problems": []}]})
+        self.assertEqual((w.emergencies, w.silent), ([], []))
 
     def test_another_networks_answer_is_dropped(self):
         w, later = app_window()

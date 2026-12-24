@@ -82,6 +82,8 @@ StandardInput=socket
 RuntimeDirectory=sshd
 RuntimeDirectoryPreserve=yes
 RuntimeMaxSec=@SECONDS@
+# the connection ends, not what it asked for: an address that was allowed is still compared with the other masters' then
+KillMode=process
 TasksMax=64
 MemoryMax=256M
 """
@@ -98,6 +100,11 @@ d=/etc/ssh/kiwi-allow machines=/etc/ssh/kiwi-relay/machines kept=/var/lib/kiwi-a
 no() { printf '{"error": "%s"}\n' "$1"; exit 1; }
 who=${1:-} ask=${2:-}
 case ${who#@} in ''|*[!a-z0-9-]*) no "who?" ;; esac
+# (asked again here: a connection that was open when its key went may ask no more)
+case $who in
+    @*) grep -q " kiwi-allow-at-${who#@}\$" $d/peers 2>/dev/null || no "not a master any more" ;;
+    *) grep -q " kiwi-allow-$who\$" $d/keys 2>/dev/null || no "this controller may not allow an address any more" ;;
+esac
 [ "${#ask}" -le @LONGEST@ ] || no "not a request"
 case $ask in ''|*[!A-Za-z0-9._\ -]*) no "not a request" ;; esac
 # shellcheck disable=SC2086
@@ -118,7 +125,7 @@ if [ "$what" = allow ]; then
 fi
 me=$(awk '$1 == "self" { print $2; exit }' $d/facts)
 said=$(timeout -k 2 40 $gate list 2>/dev/null) || no "$me does not know who dials now: try again"
-now=$(date +%s)
+now=$(date +%s) mine=$(date +%s)
 # the other masters, asked at the same time: each one's list with this master's clock, those that said nothing in $silent
 t=$(mktemp -d /run/kiwi-allow.XXXXXX) || no "$me has no room to work"
 trap 'rm -rf "$t"' EXIT
@@ -152,7 +159,7 @@ elsewhere() {   # the masters that let the machine in from another address now, 
 json() { for m in $1; do printf '%s"%s"' "${sep:-}" "$m"; sep=', '; done; sep=''; }
 [ "$what" = tunnel ] || lists
 # what the judgement goes by: the network's facts, and what the masters' gates say
-rows=$(echo "now $now"; cat $d/facts; echo "master $me $now"; printf '%s\n' "$said" | awk '$1 != "now"'; printf '%s\n' "${others:-}")
+rows=$(echo "now $now"; cat $d/facts; echo "master $me $mine"; printf '%s\n' "$said" | awk '$1 != "now"'; printf '%s\n' "${others:-}")
 judge() { printf '%s\n' "$rows" | awk -v REDIAL=@REDIAL@ -v LIVE=@LIVE@ "$@" -f $d/judge; }
 # the control node is on the VPN, or was a moment ago: then it is the one that allows
 control=$(printf '%s\n' "$rows" | awk -v now="$now" -v c="$(awk '$1 == "control" { print $2; exit }' $d/facts)" \

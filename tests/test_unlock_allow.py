@@ -39,8 +39,9 @@ class TestTheProgram(Login):
         super().setUp()
         self.d = tempfile.mkdtemp(dir=self.tmp)
         self.now = int(time.time())
-        bootallow.set_may(self.f, ["lime"])
+        bootallow.set_may(self.f, ["lime", "lemon"])
         self.master = self.f.hosts["crumble"]
+        bootrelay._update(self.f, lambda r: r["masters"]["crumble-b"].__setitem__("peer", "ssh-ed25519 AAAApeer"))
         for name, text in bootallow.files(self.master).items():
             write(self.at(name), text + "\n")
         write(self.at("facts"), "\n".join(bootallow.facts(self.master) + ["control plain"]) + "\n")     # (the control node: plain)
@@ -204,6 +205,17 @@ class TestTheProgram(Login):
         for bad in ("list", "end damson"):                                              # and a phone may not ask that
             self.assertEqual(self.run_it(bad, "lime").returncode, 1, bad)
         self.assertEqual(self.asked(), ["list", "end damson"])
+
+    def test_a_connection_that_is_open_when_its_key_goes_may_ask_no_more(self):
+        self.assertTrue(self.ask("dials")[0])
+        bootallow.set_may(self.f, ["lemon"])
+        write(self.at("keys"), bootallow.files(self.master)["keys"] + "\n")
+        self.assertEqual(self.ask("allow damson " + self.NEW), (False, {"error": "this controller may not allow an address any more"}))
+        self.assertFalse(self.ask("dials", "lem")[0])                                   # (a part of a name is no name)
+        self.assertTrue(self.ask("dials", "lemon")[0])
+        write(self.at("peers"), "\n")
+        self.assertEqual(self.run_it("end damson", "@crumble-b").returncode, 1)
+        self.assertNotIn("end damson", self.asked())
 
     def test_a_refusal_of_the_gate_is_said_and_not_written_down(self):
         write(self.at("refuses"), 'damson does not dial from this "address" now\n')

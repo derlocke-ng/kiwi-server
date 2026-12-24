@@ -152,7 +152,7 @@ master() {
     m 'tee /root/values.py >/dev/null' <<'PY'
 import json, re, sys
 sys.path.insert(0, "/home/core/kiwi-server/lib")
-from kiwiserver import bootrelay as b, config
+from kiwiserver import bootallow, bootrelay as b, config
 f = config.Fleet.load("/home/core/fleet/fleet.yaml")
 m = f.hosts["sorbet"]
 ports = {n: p for n, p in b.participants(f).items() if n != "sorbet"}
@@ -164,7 +164,8 @@ def peer(name):
     open("/root/%s.conf" % name, "w").write(re.sub(r"(?m)^(Address|DNS|MTU) .*\n", "", c).replace("0.0.0.0/0, ::/0", vpn + ".0.0/16"))
     return re.search(r"(?m)^Address = ([0-9.]+)", c).group(1)
 print("LISTEN=%s FIG=%s MANGO=%s NASHI=%s VPN=%s" % (b.listen_address(m), peer("fig"), peer("mango"), peer("nashi"), vpn))
-print("PORTS='%s'" % " ".join("%s:%d:%s" % (n, p, b.boot_address(f.hosts[n])) for n, p in ports.items()))
+print("ALLOW=%s" % bootallow.address(f))
+print("PORTS='%s'" % " ".join(["%s:%d:%s" % (n, p, b.boot_address(f.hosts[n])) for n, p in ports.items()] + ["allow:%d:%s" % (b.ALLOW_PORT, bootallow.address(f))]))
 PY
     m 'sh -c "umask 077; python3 /root/values.py > /root/values"' || { say "FAIL the values"; exit 1; }
     say "    $(m 'cat /root/values' | tr '\n' ' ')"
@@ -701,6 +702,129 @@ part9() {
     wait_for 240 runs damson; check $? "damson runs"
 }
 
+# ---- the masters' login for Allow once: an admin's phone, a plain SSH client at the VPN address .200 ---------------------------------------
+phone_tools() {
+    m 'tee /home/core/phone.py >/dev/null' <<'PY'
+# control NAME: the control node's machine; key NAME: that controller has the phone's key and is an admin; no-key NAME; kit NAME: what its phone gets
+import json, os, sys, yaml
+sys.path.insert(0, "/home/core/kiwi-server/lib")
+from kiwiserver import bootallow, config, unlock
+at, what, name = "/home/core/fleet/fleet.yaml", sys.argv[1], sys.argv[2]
+if what == "control":
+    d = yaml.safe_load(open(at))
+    for n, h in d["hosts"].items():
+        if "node" in h:
+            mods = [x for x in h["node"].get("modules") or (["mesh"] if n == name else []) if x != "control"] + ["control"] * (n == name)
+            h["node"].pop("modules", None)
+            h["node"].update({"modules": mods} if mods else {})
+    open(at, "w").write(yaml.safe_dump(d, sort_keys=False))
+f = config.Fleet.load(at)
+if what in ("key", "no-key"):
+    unlock.set_controller_key(f, name, " ".join(open("/home/core/phone.pub").read().split()[:2]) if what == "key" else None)
+    bootallow.set_may(f, [name] if what == "key" else [])
+if what == "kit":
+    got = bootallow.kit(f, name)
+    open("/home/core/phone.hosts", "w").write("".join("kiwi-allow %s\n" % x["host_key"] for x in got["masters"]))
+    print(got["address"], got["port"], got["user"], len(got["masters"]))
+PY
+    m 'sh -c "[ -e /home/core/phone ] || ssh-keygen -q -t ed25519 -N \"\" -f /home/core/phone; chown core: /home/core/phone*"'; }
+ph() { m "sudo -u core python3 /home/core/phone.py $*"; }
+phone() {       # REQUEST [SSH OPTION...]: as the phone asks, and what it hears
+    local ask=$1; shift
+    m "sh -c '. /root/values; ip netns exec ctl sudo -u core timeout 100 ssh -F none -n -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -i /home/core/phone \
+        -o UserKnownHostsFile=/home/core/phone.hosts -o StrictHostKeyChecking=yes -o HostKeyAlias=kiwi-allow -o ConnectTimeout=10 $* kiwi-allow@\$ALLOW \"$ask\" 2>&1'"; }
+said() { python3 -c 'import json, sys
+d = json.loads(sys.stdin.read().strip().splitlines()[-1]); print(eval(sys.argv[1]))' "$1" 2>&1 | tail -n 1; }
+logins_now() { ks unlock $F --allow-logins > "$w/allow-logins.log" 2>&1; }
+
+part10() {
+    local x; say "10. the control node (damson) waits at boot too: an admin's phone asks the master itself"
+    phone_tools; ph control damson && ph key pixel && logins_now; check $? "the master has the login for the phone's key"
+    say "    the kit: $(ph kit pixel)"
+    fig off; m "bash /root/address.sh $NEW"; again damson kumquat; waits damson; waits kumquat
+    wait_for 240 listed "knock damson $NEW"; wait_for 240 listed "knock kumquat $NEW"
+    x=$(phone dials); is "['damson', 'kumquat'] ['$NEW'] sorbet []" "$(said 'sorted(x["machine"] for x in d["addresses"]), sorted({x["address"] for x in d["addresses"]}), d["master"], d["silent"]' <<<"$x" | tr -d '(),' | sed "s/'sorbet'/sorbet/; s/'damson' 'kumquat'/'damson', 'kumquat'/")" "it sees who waits, from which address"
+    say "    $(said '[w for x in d["addresses"] for w in x["words"]]' <<<"$x")"
+    is "" "$(said 'd["control"]' <<<"$x")" "the control node is not on the VPN"
+    is False "$(phone 'tunnel damson' | said 'd["safe"]')" "no password through the master yet"
+    is "not a request" "$(phone id | said 'd["error"]')" "no other command"
+    is "not a request" "$(phone "dials; id" | said 'd["error"]')" "nothing behind a request"
+    x=$(phone dials -tt); [[ $x == *"PTY allocation request failed"* ]]; check $? "no terminal"
+    x=$(m "sh -c '. /root/values; ip netns exec ctl sudo -u core timeout 15 ssh -F none -o BatchMode=yes -i /home/core/phone -o UserKnownHostsFile=/home/core/phone.hosts -o HostKeyAlias=kiwi-allow -W \$LISTEN:22 kiwi-allow@\$ALLOW </dev/null 2>&1'")
+    [[ $x == *"administratively prohibited"* || $x == *"forwarding failed"* || $x == *"open failed"* ]]; check $? "no forwarding ($(tail -n 1 <<<"$x" | cut -c1-90))"
+    x=$(m "ip netns exec thief timeout 8 bash -c 'exec 3<>/dev/tcp/$MASTER/63063' 2>&1"); [ $? != 0 ]; check $? "nothing of it from the Internet"
+    x=$(m "ip netns exec ctl sudo -u core ssh -F none -n -o BatchMode=yes -o IdentitiesOnly=yes -i /home/core/phone -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null kiwi-allow@$MASTER dials 2>&1"); [[ $x == *"Permission denied"* ]]; check $? "the master's own SSH does not let the phone in"
+    is "damson does not dial from this address now" "$(phone 'allow damson 192.0.2.99' | said 'd["error"].split(": ")[-1]')" "an address nobody dials from"
+    is "$NEW" "$(phone "allow damson $NEW" | said 'd["allowed"]["address"]')" "the phone allows damson's"
+    wait_for 60 held_by master $NEW; check $? "damson's tunnel is open"
+    is True "$(phone 'tunnel damson' | said 'd["safe"]')" "the password may go through the master now"
+    is "$NEW" "$(phone "allow kumquat $NEW" | said 'd["allowed"]["address"]')" "and kumquat's"
+    is "['damson', 'kumquat']" "$(ks unlock $F --allow-log --porcelain | said '[e["machine"] for e in d["entries"]]')" "who allowed it is written down for the audit log"
+    ks unlock $F --allow-log sorbet=2 --porcelain >/dev/null; is "[]" "$(ks unlock $F --allow-log --porcelain | said 'd["entries"]')" "and is gone from the master once it is in there"
+    opened damson "allowed by the phone"; opened kumquat "allowed by the phone"
+    say "    the control node on the VPN (fig): it allows, not the phone"
+    ph control fig && logins_now; fig on; waits damson; wait_for 240 listed "knock damson $NEW" || true; wait_for 60 sh -c "true"
+    is fig "$(phone dials | said 'd["control"]')" "the master sees it"
+    x=$(phone "allow damson $NEW" | said 'd["error"]'); [[ $x == *"allow it there"* ]]; check $? "$x"
+    say "    the phone's key goes"
+    m "sh -c '. /root/values; ip netns exec ctl sudo -u core sh -c \"sleep 60 | ssh -F none -N -o BatchMode=yes -i /home/core/phone -o UserKnownHostsFile=/home/core/phone.hosts -o HostKeyAlias=kiwi-allow kiwi-allow@\$ALLOW\" >/dev/null 2>&1 &'"
+    sleep 3; m 'pgrep -u kiwi-allow sshd >/dev/null'; check $? "a login of it is open"
+    ph no-key pixel && logins_now; check $? "it is taken away at the master"
+    m 'pgrep -u kiwi-allow sshd >/dev/null'; [ $? != 0 ]; check $? "its open login has ended"
+    x=$(phone dials); [ $? != 0 ]; check $? "it does not get in any more ($(tail -n 1 <<<"$x" | cut -c1-80))"
+    m '[ ! -e /etc/ssh/kiwi-allow ] && [ ! -e /etc/sudoers.d/kiwi-allow ] && ! systemctl is-active -q kiwi-allow.socket'; check $? "nothing of the login is left"
+}
+
+part11() {      # (kumquat runs CoreOS: the login there, beside SELinux; it is no master, so its gate knows nobody)
+    local x; say "11. the login on CoreOS"
+    phone_tools; ph control damson; ph key pixel
+    m 'tee /home/core/there.py >/dev/null' <<'PY'
+import sys
+sys.path.insert(0, "/home/core/kiwi-server/lib")
+from kiwiserver import bootallow, bootrelay, config
+f = config.Fleet.load("/home/core/fleet/fleet.yaml")
+m = f.hosts["sorbet"]
+open("/home/core/1.sh", "w").write("LISTEN=%s\n" % bootrelay.listen_address(m) + "ip link add stack0 type dummy; ip addr add $LISTEN/24 dev stack0; ip addr add ${LISTEN%.*}.2/24 dev stack0; ip link set stack0 up\n"
+                                   "printf '#!/bin/sh\\n[ $1 = inspect ] && echo %s\\n' ${LISTEN%.*}.2 > /usr/local/bin/podman; chmod 755 /usr/local/bin/podman\n")
+open("/home/core/2.sh", "w").write(bootrelay.master_script(m))
+open("/home/core/3.sh", "w").write(bootallow.SETUP)
+open("/home/core/3.in", "w").write(bootallow._sent(m))
+open("/home/core/listen", "w").write(bootrelay.listen_address(m))
+PY
+    m 'sudo -u core python3 /home/core/there.py'; m 'tar c -C /home/core 1.sh 2.sh 3.sh 3.in phone listen' | on kumquat 'sh -c "mkdir -p /root/t && tar x -C /root/t"'
+    on kumquat 'bash -c "cd /root/t && bash 1.sh; bash 2.sh </dev/null; sh 3.sh < 3.in"' > "$w/coreos-login.log" 2>&1; check $? "it is set up ($(tail -n 1 "$w/coreos-login.log" | cut -c1-80))"
+    is Enforcing "$(on kumquat getenforce)" "SELinux is on"
+    x=$(on kumquat 'bash -c "l=\$(cat /root/t/listen); ssh -F none -n -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i /root/t/phone -b \${l%.*}.2 -p 63063 kiwi-allow@\$l dials 2>/dev/null"')
+    is "sorbet" "$(said 'd.get("master") or d' <<<"$x")" "it answers"
+    is "" "$(on kumquat 'sh -c "ausearch -m avc -ts recent 2>/dev/null | grep -E \"sshd|sudo|kiwi\" | tail -n 3"')" "SELinux refused nothing of it"
+}
+
+part12() {
+    local x; say "12. two masters: the phone asks the one its VPN goes through"
+    phone_tools; ph control fig && ph key pixel && logins_now; check $? "both masters have the login"
+    say "    the kit: $(ph kit pixel)"
+    fig off; m "bash /root/address.sh $NEW"; again damson; waits damson; wait_for 240 listed "knock damson $NEW"
+    is "['sorbet', 'sorbet-b'] []" "$(phone dials | said '"%s %s" % (d["addresses"][0]["masters"], d["silent"])')" "it hears of both"
+    on standby "/usr/local/sbin/kiwi-relay-gate allow damson $NEW -" >/dev/null; wait_for 60 sh -c "true"
+    m "bash /root/address.sh $OLD"; wait_for 90 listed "knock damson $OLD"
+    x=$(phone "allow damson $OLD"); is "$OLD []" "$(said '"%s %s" % (d["allowed"]["address"], d["silent"])' <<<"$x")" "another address is allowed at its master"
+    on standby '/usr/local/sbin/kiwi-relay-gate list | grep -q "^allowed damson"'; [ $? != 0 ]; check $? "and no more the one before at the other"
+    say "    two at once, one at each master"
+    local n both=0; for n in 1 2 3 4 5; do
+        again damson; m "bash /root/address.sh $NEW"; wait_for 90 listed "knock damson $NEW"; m "bash /root/address.sh $OLD"; wait_for 90 listed "knock damson $OLD"
+        phone "allow damson $OLD" > "$w/one" & on standby "/usr/local/sbin/kiwi-allow other 'allow damson $NEW'" > "$w/other"; wait $!
+        x="$(gate list | awk '$1 == "allowed" { print $3 }') $(on standby '/usr/local/sbin/kiwi-relay-gate list' | awk '$1 == "allowed" { print $3 }')"
+        [[ $x == *$NEW* && $x == *$OLD* ]] && both=$((both + 1)); say "    $n: allowed: $x"
+    done; is 0 $both "never two addresses"
+    say "    the other master is silent"
+    again damson; wait_for 90 listed "knock damson $OLD"; off standby
+    is "$OLD ['sorbet-b']" "$(phone "allow damson $OLD" | said '"%s %s" % (d["allowed"]["address"], d["silent"])')" "the address is allowed, the silent one named"
+    m "bash /root/address.sh $NEW"; wait_for 90 listed "knock damson $NEW"
+    x=$(phone "allow damson $NEW" | said 'd["error"]'); [[ $x == "sorbet-b does not answer and may let damson in"* ]]; check $? "$x"
+    start standby; wait_for 240 on standby true
+    ph no-key pixel && logins_now; check $? "the key goes at both"
+}
+
 trial() { [ $# -gt 0 ] || set -- 1 2 3 4 5 6; m 'mkdir -p /root/t'; local n; for n in "$@"; do "part$n"; done; }
 cut_field() { cut -d' ' -f"$2" <<<"$1"; }
 
@@ -711,7 +835,7 @@ trial) shift; trial "$@" ;;
 down) down ;;
 on) shift; on "$@"; exit $? ;;
 part) shift; "$@" ;;
-all) up; trial; second; trial 7 8 9; down ;;
+all) up; trial 1 2 3 4 5 6 10 11; second; trial 7 8 9 12; down ;;
 *) echo "all, up, trial, second, down, or on NAME COMMAND" >&2; exit 2 ;;
 esac
 say "$([ "$fails" = 0 ] && echo "all passed" || echo "$fails failed")"

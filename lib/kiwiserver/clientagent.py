@@ -1603,9 +1603,10 @@ near_ready() {  # the nodes the control node named, and the connection that lead
             unset "NN[$v]" "NP[$v]" "NK[$v]" "NX[$v]" "NL[$v]" "ND[$v]" "NT[$v]" "NW[$v]" "NS[$v]"
         done
         HOME_LIST=$(printf '%%s\n' "${!ND[@]}" | LC_ALL=C sort | tr '\n' ' ')
-        near_keep; ways_shut; ks_again          # (the kill switch lets WireGuard's packets out to the ones in its file)
+        near_keep; ks_again                     # (the kill switch lets WireGuard's packets out to the ones in its file)
     fi
     [ -n "${!NP[*]}" ] || return 1
+    if [ -n "${WHOLE_TURN:-}" ] || [ "$SHUT" = none ]; then ways_shut; fi          # (its connection may be up only now: the mark is known then)
     if ! command -v wg >/dev/null 2>&1; then
         [ -e "$st/near.none" ] || { : > "$st/near.none"; say "wireguard-tools is not installed: the masters stay the other end of its VPN at home too"; }
         return 1

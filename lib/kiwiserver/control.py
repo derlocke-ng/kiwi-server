@@ -6510,6 +6510,44 @@ class Control:
             t.join()
 
     _allow_tried, _allow_left = 0, []
+    ALLOW_LOG_EVERY, _allow_logged = 3600, 0
+
+    def allow_log_tick(self, wait=False):
+        """Who allowed an address at a master itself, while this node waited or was off: into the audit log, as this node's
+        first look after a start and every hour then (ten minutes later when a master did not answer)."""
+        from . import bootrelay, config
+        if self.locked() or not self.store.exists() or self._allowing.locked() or self.clock() < self._allow_logged:
+            return
+        fleet = config.Fleet.load(self.fleet_path)
+        if not any("allow" in r for r in bootrelay._record(fleet)["masters"].values()):
+            return
+        t = threading.Thread(target=self._allow_log, daemon=True)
+        t.start()
+        if wait:
+            t.join()
+
+    def _allow_log(self):
+        def ask(*more):
+            r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, "--porcelain", "--allow-log"] + list(more), capture_output=True, text=True,
+                               stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=600)
+            if r.returncode != 0:
+                raise ValueError(str(util.failed(r.stderr, "no output", 300)))
+            return json.loads(r.stdout)
+        with self._allowing:
+            self._allow_logged = self.clock() + 600
+            try:
+                got, taken = ask(), {}
+                for e in got["entries"]:
+                    if e.get("time"):
+                        self.audit(e["controller"], "address-allow", hosts=[e["machine"]], allowed_address=e["address"], way=e["master"], result="done",
+                                   when=time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(e["time"])))
+                    taken[e["master"]] = max(taken.get(e["master"], 0), int(e["line"]))
+                if taken:
+                    ask(",".join("%s=%d" % x for x in sorted(taken.items())))
+                if not got["left"]:
+                    self._allow_logged = self.clock() + self.ALLOW_LOG_EVERY
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as e:
+                util.warn("control: who allowed an address at the masters: %s" % e)
 
     def _allow_follow(self):
         with self._allowing:
@@ -11453,6 +11491,7 @@ class Control:
                     self.roles_tick()
                     self.keys_follow()
                     self.allow_follow()
+                    self.allow_log_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: who may still manage the network: %s" % e)
                 # who is being offboarded: their VPN devices off again, the next rotation (behind charge.holds() above: only

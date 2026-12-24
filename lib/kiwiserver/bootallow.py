@@ -270,6 +270,49 @@ echo "allow $(part keys | grep -c .)"
 ''').replace("@UNIT@", UNIT).replace("@PROGRAM@", PROGRAM).replace("@USER@", USER)
 
 
+# who allowed what, as PROGRAM wrote it down: read, and taken away once it is in the audit log (KIWI_TAKEN: so many lines).
+# Under the program's lock: a line it takes back itself is never read
+LOG = r'''
+set -eu
+d=/var/lib/kiwi-allow
+if [ -s $d/allowed ]; then
+    exec 8> $d/lock
+    flock -w 45 8
+    if [ "$KIWI_TAKEN" -gt 0 ]; then
+        (umask 077; awk -v n="$KIWI_TAKEN" 'NR > n' $d/allowed > $d/allowed.new)
+        mv -f $d/allowed.new $d/allowed
+    else cat $d/allowed; fi
+fi
+echo end
+'''
+
+
+def log(fleet, taken=None, run=None):
+    """What the masters wrote down of who allowed an address: ([{master, line, time, controller, machine, address}], {master
+    that could not be asked: why}). `line`: its number there. `taken`: {master: how many of its lines are in the audit log},
+    those go there. One that was read and not taken away yet comes once more: twice in the log, never missing."""
+    got, left = [], {}
+    rec = bootrelay._record(fleet)["masters"]
+    for m in bootrelay.carriers(fleet):
+        if "allow" not in (rec.get(m.name) or {}) or (taken is not None and not taken.get(m.name)):
+            continue
+        try:
+            tgt = remote.answering(m)
+            if not tgt:
+                raise KiwiError("%s does not answer" % m.name)
+            said = (run or remote.run)(tgt, "KIWI_TAKEN=%d\n%s" % ((taken or {}).get(m.name, 0), LOG), timeout=60).decode(errors="replace").splitlines()
+            if said[-1:] != ["end"]:
+                raise KiwiError("%s did not say all of it" % m.name)
+        except KiwiError as e:
+            left[m.name] = str(e).splitlines()[-1][:160]
+            continue
+        for i, ln in enumerate(said[:-1], 1):
+            f = re.fullmatch(r"(\d{9,11}) ([a-z0-9-]{1,28}) (\S{1,64}) (\d{1,3}(?:\.\d{1,3}){3})", ln)
+            row = {"time": int(f[1]), "controller": f[2], "machine": f[3], "address": f[4]} if f and f[3] in fleet.hosts else {}
+            got.append(dict(row, master=m.name, line=i))
+    return got, left
+
+
 def address(fleet):
     """Where the login is reached on the VPN, port 22: the boot address of PORT, on whichever master the VPN goes through."""
     rng, at = bootrelay.boot_range(fleet), PORT - bootrelay.BASE

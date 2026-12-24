@@ -262,9 +262,12 @@ What is refused comes as `{error}`, with exit status 1. Kiwi shows the sentences
 - **Host keys.** Each master's SSH host key is in the kit, and the phone accepts no other. A master
   that was installed anew, or a standby master that is newer than the kit, shows one the phone does not
   know. Then it sends nothing and says so: a new kit is needed, or a computer with the network's data.
-- **Limits.** Four connections at a time, ten seconds to log in, two minutes for one connection. A
-  master writes down who allowed what before it allows it, 100 entries at most. After that it
-  refuses until the control node has taken them.
+- **The audit log.** A master writes down who allowed what on its disk before it allows it. The
+  control node takes it into its audit log at its first look after a start and every hour, with the
+  time it happened and the master. The address in it is for admins alone, as everywhere. On a master
+  whose root is in RAM, what was not taken yet is lost with a restart.
+- **Limits.** Four connections at a time, ten seconds to log in, two minutes for one connection, 100
+  entries for the audit log. After that a master refuses until the control node has taken them.
 
 ## At rest on the phone
 

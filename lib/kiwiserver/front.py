@@ -270,7 +270,7 @@ READS = {
     "rotate": lambda g, d: not g,                   # without a kind: what is due
     "sshca": lambda g, d: not g,                    # without an action: shows the SSH CA
     "unlock": lambda g, d: "allow_address" not in d and (d & {"addresses", "tunnel"} or not g and not d & {
-        "boot_keys", "accept_boot_key", "window", "manual", "boot_key", "allow_logins"}),       # = nbde; these two ask the masters
+        "boot_keys", "accept_boot_key", "window", "manual", "boot_key", "allow_logins", "allow_log"}),       # = nbde; these two ask the masters
     "compliance": lambda g, d: "checks" in d,       # the measures as JSON; else it writes documents
     "link": lambda g, d: "ca" in d and not g,       # prints a linked network's CA certificate
     "onion": lambda g, d: not d & {"client", "remove", "new_address", "anyway"} and (not g or "show" in d),

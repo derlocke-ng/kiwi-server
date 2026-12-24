@@ -12091,6 +12091,27 @@ def cmd_unlock(args):
         elif any(not x["site"] and not x["wait"] for x in got["asks"]):
             print("%s Then: kiwi-server unlock %s <machine> --allow-address ADDRESS" % (relaymod.COMPARE, args.fleet))
         return 0
+    if getattr(args, "allow_log", None) is not None:
+        # who allowed a new address at the masters themselves: for the control node's audit log. MASTER=LINES...: those are in it
+        from . import bootallow
+        taken = {}
+        for x in args.allow_log.split(",") if args.allow_log else []:
+            m, _sep, n = x.partition("=")
+            if m not in fleet.hosts or not n.isdigit():
+                raise KiwiError("--allow-log: MASTER=LINES")
+            taken[m] = int(n)
+        got, left = bootallow.log(fleet, taken or None)
+        if args.porcelain:
+            print(json.dumps({"entries": got, "left": left}))
+            return 0
+        for e in got:
+            if e.get("time"):
+                print("%s  %s: %s allowed %s for its unlock tunnel" % (util.at(e["time"]), e["master"], e["controller"], e["machine"]))
+        for m, why in sorted(left.items()):
+            util.warn(why)
+        if not got and not left:
+            print("nothing that is not in the audit log")
+        return 0
     if getattr(args, "allow_logins", False):
         # who may allow a new address at the masters themselves (admins' phones), and what the masters judge by, as it is now
         from . import bootallow
@@ -13745,6 +13766,7 @@ def build_parser():
                    help="that address for this machine's unlock tunnel, once: 30 minutes at most, or until it is on the VPN again")
     s.add_argument("--boot-keys", action="store_true",
                    help="write the boot systems' SSH keys as the network has them now (each SSH-unlocked machine, or the one named), after a controller phone changed")
+    s.add_argument("--allow-log", nargs="?", const="", metavar="MASTER=LINES", help=argparse.SUPPRESS)      # for the control node
     s.add_argument("--allow-logins", action="store_true",
                    help="bring the masters' login for Allow once up to date: which admins' phones may use it (the control node does it by itself)")
     s.add_argument("--address", metavar="ADDR", help="where the machine answers, instead of the network's addresses for it")

@@ -954,7 +954,7 @@ def setup_master(master, tgt=None, vpn=None, run=None):
         def change(rec):
             was = rec["masters"].get(master.name) or {}
             passes = sorted(int(p) for p in vpn) if vpn is not None else (was.get("vpn") if isinstance(was.get("vpn"), list) else [])
-            rec["masters"][master.name] = dict({"host_key": host_key, "keys": took, "vpn": passes}, **{k: was[k] for k in ("allow", "peer") if was.get(k)})
+            rec["masters"][master.name] = dict({"host_key": host_key, "keys": took, "vpn": passes}, **{k: was[k] for k in ("allow", "peer") if k in was})
         _update(fleet, change)
     return took
 

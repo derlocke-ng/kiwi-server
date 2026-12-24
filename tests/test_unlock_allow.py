@@ -13,8 +13,8 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_unlock_tunnel as tunnel  # noqa: E402
-from test_kiwiserver import have, write  # noqa: E402
-from kiwiserver import bootallow, bootrelay, unlock  # noqa: E402
+from test_kiwiserver import WebBase, _have_web, have, write  # noqa: E402
+from kiwiserver import bootallow, bootrelay, config, unlock  # noqa: E402
 
 PHONE = "ssh-ed25519 " + "A" * 60 + "phone111"
 OTHER = "ssh-ed25519 " + "A" * 60 + "phone222"
@@ -231,6 +231,31 @@ class TestTheProgram(Login):
             self.assertEqual(bootrelay.tunnel_doubt(self.f.hosts["damson"], master="crumble"), got["why"])
 
 
+    def test_what_was_written_down_is_read_and_taken_away_once_it_is_in_the_log(self):
+        bootrelay._update(self.f, lambda r: r["masters"]["crumble"].__setitem__("allow", "x"))      # it has the login
+        for ip in (self.NEW, "203.0.113.50"):
+            self.assertTrue(self.ask("allow damson " + ip)[0])
+        write(os.path.join(self.at("kept"), "allowed"), "\n".join(self.kept() + ["%d lime gone 192.0.2.1" % self.now, "what is this"]) + "\n")
+
+        def run(tgt, script, data=None, **kw):
+            self.assertEqual(tgt, "crumble")                                            # the other one never had it
+            r = subprocess.run(["sh", "-c", script.replace("/var/lib/kiwi-allow", self.at("kept"))], capture_output=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout
+        with mock.patch.object(bootallow.remote, "answering", lambda m: m.name):
+            got, left = bootallow.log(self.f, run=run)
+            self.assertEqual((left, [e["line"] for e in got]), ({}, [1, 2, 3, 4]))
+            self.assertEqual({k: got[0][k] for k in ("controller", "machine", "address", "master")},
+                             {"controller": "lime", "machine": "damson", "address": self.NEW, "master": "crumble"})
+            self.assertEqual([bool(e.get("time")) for e in got], [True, True, False, False])        # a machine that is gone, a broken line
+            self.assertEqual(len(self.kept()), 4)                                       # read, and still there
+            write(os.path.join(self.at("kept"), "allowed"), "\n".join(self.kept() + ["%d lime damson 192.0.2.9" % self.now]) + "\n")
+            bootallow.log(self.f, {"crumble": 4}, run)
+            self.assertEqual(self.kept(), ["%d lime damson 192.0.2.9" % self.now])      # one that came meanwhile stays
+        with mock.patch.object(bootallow.remote, "answering", lambda m: None):
+            self.assertEqual(bootallow.log(self.f, run=run), ([], {"crumble": "crumble does not answer"}))
+
+
 @unittest.skipUnless(have("mawk"), "mawk not installed")
 class TestTheProgramOnDebian(TestTheProgram):
     AWK = "mawk"
@@ -344,6 +369,71 @@ class TestWhoMayUseIt(Login):
         said = dict(ln.split(None, 1) for ln in r.stdout.splitlines() if " " in ln)
         self.assertEqual([said[k] for k in ("disableforwarding", "permittty", "maxsessions", "authenticationmethods", "passwordauthentication", "trustedusercakeys")],
                          ["yes", "no", "1", "publickey", "no", "none"])
+
+
+KIWI = """import json, os, sys
+a = sys.argv[1:]
+open(%r, "a").write(" ".join(a[2:]) + "\\n")
+if "--allow-log" in a:
+    print(json.dumps({"entries": [] if a[-1] != "--allow-log" else json.load(open(%r)), "left": {}}))
+else: print(json.dumps({"done": ["m1"], "left": {"m2": "m2 does not answer"}}))
+"""
+
+
+@unittest.skipUnless(_have_web(), "fastapi missing")
+class TestTheControlNode(WebBase):
+    def setUp(self):
+        super().setUp()
+        self.c.look = lambda: None
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.book, self.log = os.path.join(self.tmp, "asked"), os.path.join(self.tmp, "log.json")
+        write(self.log, "[]")
+        self.c.kiwi = [sys.executable, "-c", KIWI % (self.book, self.log)]
+        self.now = time.time()
+        self.c.clock = lambda: self.now
+        for name, what in ((bootrelay, "carriers"), (bootallow, "behind")):
+            p = mock.patch.object(name, what, lambda f: ["m1", "m2"])
+            p.start()
+            self.addCleanup(p.stop)
+
+    def asked(self):
+        return tunnel.read(self.book).splitlines() if os.path.exists(self.book) else []
+
+    def test_the_masters_follow_who_is_an_admin(self):
+        fleet = config.Fleet.load(self.c.fleet_path)
+        write(fleet.resolve_path(unlock.CONTROLLER_KEYS), json.dumps({"pixel": PHONE, "tablet": OTHER, "gone": OTHER}))
+        role = {"pixel": "admin", "tablet": "operator", "gone": "admin"}
+        with mock.patch.object(self.c, "controllers", lambda: [("pixel", "k"), ("tablet", "k")]), \
+                mock.patch.object(self.c, "role_of", lambda who, controller=False, watch=False, kept=False: role[who]):
+            self.c.allow_follow(wait=True)
+            self.assertEqual(bootallow.may(fleet), {"pixel": PHONE})
+            self.assertEqual(self.asked(), ["--allow-logins --porcelain"])
+            self.assertEqual([e["hosts"] for e in self.c.audit_tail(9) if "who may allow a new address" in e["what"]], [["m2"], ["m1"]])
+            self.c.allow_follow(wait=True)                                              # the silent one: a minute later, said once
+            self.assertEqual(len(self.asked()), 1)
+            self.now += 61
+            self.c.allow_follow(wait=True)
+            self.assertEqual(len(self.asked()), 2)
+            self.assertEqual(len([e for e in self.c.audit_tail(9) if "did not answer" in e["what"]]), 1)
+            role["pixel"] = "operator"                                                  # no admin any more: at once
+            self.c.allow_follow(wait=True)
+            self.assertEqual((bootallow.may(fleet), len(self.asked())), ({}, 3))
+
+    def test_who_allowed_what_at_a_master_gets_into_the_audit_log_once(self):
+        self.c.allow_log_tick(wait=True)
+        self.assertEqual(self.asked(), [])                                              # no master has the login: none is asked
+        bootrelay._update(config.Fleet.load(self.c.fleet_path), lambda r: r["masters"].__setitem__("m1", {"allow": "x"}))
+        at = int(self.now) - 7200
+        write(self.log, json.dumps([{"master": "m1", "line": 1, "time": at, "controller": "pixel", "machine": "damson", "address": "198.51.33.20"}, {"master": "m1", "line": 2}]))
+        self.c.allow_log_tick(wait=True)
+        self.assertEqual(self.asked(), ["--porcelain --allow-log", "--porcelain --allow-log m1=2"])
+        e, = [e for e in self.c.audit_tail(9, addresses=True) if e["what"] == "address-allow"]
+        self.assertEqual((e["user"], e["hosts"], e["allowed_address"], e["way"]), ("pixel", ["damson"], "198.51.33.20", "m1"))
+        self.assertEqual(time.mktime(time.strptime(e["when"][:19], "%Y-%m-%dT%H:%M:%S")), at)
+        self.assertNotIn("198.51.33.20", json.dumps(self.c.audit_tail(9)))              # for admins alone
+        self.now += 3500
+        self.c.allow_log_tick(wait=True)
+        self.assertEqual(len(self.asked()), 2)
 
 
 if __name__ == "__main__":

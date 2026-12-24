@@ -1,10 +1,17 @@
 """A control node that is off (backlog 424, 24 Dec 2026): its connection attempt ends after seconds, not after the time an
 answer may take; a slow answer still gets its time."""
+import ast
+import contextlib
+import io
+import json
 import os
 import socket
+import subprocess
 import sys
+import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -87,6 +94,112 @@ class TangServersAway(unittest.TestCase):
         did, said = self.run_it("ucore", ["2"], fails=True)
         self.assertEqual(len(said), 2)
         self.assertIn("after a restart Unlock disk may not open it", said[1])
+
+
+class EachAsItAnswers(unittest.TestCase):
+    """`status --as-they-answer`: the control node's look whole, or each machine's row without waiting for a silent one."""
+    def test_a_silent_control_node_keeps_nothing_back(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        with mock.patch.object(cli, "CONTROL_SOON", 0.1), mock.patch.object(cli, "status_from_control", lambda *_a: gate.wait(20)):
+            began = time.monotonic()
+            self.assertIsNone(cli.control_soon(None, None))
+            self.assertLess(time.monotonic() - began, 5)
+
+    def test_its_look_when_it_answers_and_none_when_it_fails(self):
+        with mock.patch.object(cli, "status_from_control", lambda *_a: {"hosts": []}):
+            self.assertEqual(cli.control_soon(None, None), {"hosts": []})
+
+        def no(*_a):
+            raise ValueError("odd answer")
+        with mock.patch.object(cli, "status_from_control", no), mock.patch.object(cli.util, "warn"):
+            self.assertIsNone(cli.control_soon(None, None))
+
+    def test_the_look_is_one_line(self):
+        args = types.SimpleNamespace(as_they_answer=True, porcelain=True)
+        out = io.StringIO()
+        with mock.patch.object(cli, "load", lambda _a: (None, None, None)), contextlib.redirect_stdout(out), \
+                mock.patch.object(cli, "status_from_control", lambda *_a: {"hosts": [{"host": "a"}], "from": "control"}):
+            cli.cmd_status(args)
+        self.assertEqual(len(out.getvalue().splitlines()), 1)
+        self.assertEqual(json.loads(out.getvalue())["from"], "control")
+
+
+def app_window():
+    """The app's methods for a look, without its window (no GTK here)."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gui", "kiwi-server-gui")
+    with open(path) as f:
+        tree = ast.parse(f.read())
+    names = {"look", "answer_machine", "draw_answers", "answer_machines"}
+    cls = next(c for c in tree.body if isinstance(c, ast.ClassDef)
+               and names <= {m.name for m in c.body if isinstance(m, ast.FunctionDef)})
+    cls = ast.ClassDef(name="Window", bases=[], keywords=[], decorator_list=[], type_params=[], body=[
+        m for m in cls.body if isinstance(m, ast.FunctionDef) and m.name in names
+        or isinstance(m, ast.Assign) and getattr(m.targets[0], "id", "") == "LOOK_TAKES"])
+    later = []
+    glib = types.SimpleNamespace(idle_add=lambda f, *a: f(*a), timeout_add=lambda _ms, f, *a: later.append((f, a)))
+    env = {"subprocess": subprocess, "threading": threading, "json": json, "time": time, "GLib": glib, "cli_env": lambda: dict(os.environ),
+           "uimod": types.SimpleNamespace(in_words=lambda p, _w: p["text"], problem_words=lambda p, _w: [p["text"]])}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[cls], type_ignores=[])), path, "exec"), env)
+    w = env["Window"]()
+    w.generation, w.polling, w.live, w.checked, w.last_seen = 1, True, {}, None, {}
+    w._last_live, w._drawing, w.said, w.drawn = None, False, [], []
+    w.b_refresh = mock.Mock()
+    w.locked = lambda: False
+    w.remember = lambda text, *_a: w.said.append(text)
+    w.update_rows = w.notify_waits = lambda: None
+    w.render_current = lambda: w.drawn.append(sorted(w.live))
+    return w, later
+
+
+class TheAppShowsEach(unittest.TestCase):
+    def cli(self, *lines, end=""):
+        f = tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False)
+        self.addCleanup(os.unlink, f.name)
+        f.write("#!/bin/sh\n" + "".join("echo '%s'\n" % ln for ln in lines) + end + "\n")
+        f.close()
+        os.chmod(f.name, 0o700)
+        return f.name
+
+    def test_each_row_is_shown_while_the_others_are_asked(self):
+        w, later = app_window()
+        w.cli = self.cli('{"host": "a", "ok": false, "locked": true}', "no json", '{"host": "b", "ok": true}')
+        got = w.look(1, "fleet.yaml")
+        self.assertEqual([h["host"] for h in got["hosts"]], ["a", "b"])
+        self.assertTrue(w.live["a"]["locked"])
+        self.assertEqual(len(later), 1)         # drawn once for both
+        later[0][0](*later[0][1])
+        self.assertEqual(w.drawn, [["a", "b"]])
+
+    def test_what_answered_counts_when_the_time_is_up(self):
+        w, _later = app_window()
+        w.LOOK_TAKES = 0.5
+        w.cli = self.cli('{"host": "a", "ok": false, "locked": true}', end="exec sleep 20")
+        began = time.monotonic()
+        self.assertEqual([h["host"] for h in w.look(1, "fleet.yaml")["hosts"]], ["a"])
+        self.assertLess(time.monotonic() - began, 10)
+
+    def test_nothing_answered_and_the_control_nodes_look(self):
+        w, _later = app_window()
+        w.cli = self.cli()
+        self.assertIsNone(w.look(1, "fleet.yaml"))
+        w.cli = self.cli('{"hosts": [{"host": "a"}], "from": "control"}')
+        self.assertEqual(w.look(1, "fleet.yaml")["from"], "control")
+
+    def test_a_new_problem_is_told_once_at_the_end(self):
+        w, _later = app_window()
+        w.live, w.checked = {"a": {"host": "a", "ok": True, "problems": []}}, 5
+        row = {"host": "a", "ok": True, "problems": [{"text": "disk full"}]}
+        w.answer_machine(1, row)
+        self.assertEqual(w.said, [])
+        w.answer_machines(1, {"hosts": [row]})
+        self.assertEqual(w.said, ["a: disk full"])
+        self.assertIsNone(w._last_live)
+
+    def test_another_networks_answer_is_dropped(self):
+        w, later = app_window()
+        w.answer_machine(0, {"host": "x", "ok": True})
+        self.assertEqual((w.live, later), ({}, []))
 
 
 if __name__ == "__main__":

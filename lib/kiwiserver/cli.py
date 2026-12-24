@@ -7830,6 +7830,24 @@ def status_from_control(fleet, args):
             "silent": seen.get("silent") or []}         # (the services that do not answer: Overview's Services down)
 
 
+CONTROL_SOON = 3        # seconds the control node gets before the machines are asked from here too
+
+
+def control_soon(fleet, args):
+    """status_from_control, or None after CONTROL_SOON: one that is off must not keep the machines' own answers back."""
+    got = []
+
+    def ask():
+        try:
+            got.append(status_from_control(fleet, args))
+        except Exception as e:      # noqa: BLE001     (the machines are asked from here then)
+            util.warn("the control node did not say how the machines are (%s)" % str(e)[:120])
+    t = threading.Thread(target=ask, daemon=True)
+    t.start()
+    t.join(CONTROL_SOON)
+    return got[0] if got else None
+
+
 # a machine's look ends: one that hangs (switched off under an open connection) is unreachable after
 # this, and the control page's look over every machine finishes (1 Dec 2026: it stayed on "Checking")
 STATUS_TIMEOUT = 90
@@ -7861,9 +7879,10 @@ def cmd_status(args):
     is doing, and what is wrong with it. Every host at once, so one that is
     off costs the others nothing."""
     fleet, roles, ms = load(args)
-    seen = status_from_control(fleet, args)
+    each = getattr(args, "as_they_answer", False)
+    seen = control_soon(fleet, args) if each else status_from_control(fleet, args)
     if seen is not None:
-        print(json.dumps(seen, indent=2))
+        print(json.dumps(seen, indent=None if each else 2), flush=True)
         return
     hosts = fleet.select(args.hosts)
     if args.ssh and len(hosts) != 1:
@@ -7948,7 +7967,7 @@ def cmd_status(args):
                 notes.append(facts.Note(text, "Prune", *backupmod.prune_words(fleet, h.name)))
         return {"host": h.name, "target": tgt, "ok": True, "output": human, "state": state,
                 "problems": problems, "notes": notes, "details": facts.details(notes), "facts": measured}
-    if getattr(args, "stream", False):  # each machine's row as one line of JSON, as it answers (the control node's look)
+    if each or getattr(args, "stream", False):  # each machine's row as one line of JSON, as it answers (the control node's look)
         with concurrent.futures.ThreadPoolExecutor(max_workers=at_once(len(hosts))) as pool:
             for fut in concurrent.futures.as_completed([pool.submit(ask, h) for h in hosts]):
                 o = fut.result()
@@ -13269,6 +13288,8 @@ def build_parser():
     s.add_argument("--stream", action="store_true", help="each machine as one line of JSON, as it answers")
     s.add_argument("--reports", metavar="DIR", help="the folder with the machines' own reports (the machine agent): a machine "
                    "that reported in the last minutes is not logged in to")
+    s.add_argument("--as-they-answer", action="store_true", help="--porcelain, one line of JSON each: the control node's last "
+                   "status check whole, else each machine as it answers (the app)")
     s.add_argument("--direct", action="store_true", help="--porcelain: ask the machines from here even when this controller "
                    "has joined a control node (whose last status check is read otherwise)")
     s = sub("connect", cmd_connect); s.add_argument("fleet", metavar="network")

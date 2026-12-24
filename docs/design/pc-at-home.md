@@ -101,7 +101,7 @@ ignore the fields). The agent writes in the version 2 network file, beside what 
 
 - The masters are the peers in the connection's profile, by key. The session that counts is that of the peer with the range; when
   its key is in `nodes`, the status names that node as the exit ("at home through mango").
-- Without `gateways` no LAN is trusted: a PC with the new agent gets a file without that field, and without `verified`.
+- No LAN is trusted: the file has `"gateways": []` (the kill switch requires the field, also at bedb5be) and no `verified`.
 - `wireguard.fwmark` is in the profile of every master's connection in every mode, never-default too. Without a mark there is no
   rule for the nodes, and the kill switch's status says so.
 - The agent writes the file again after every change of peers: the kill switch looks every 15 seconds only.
@@ -132,6 +132,8 @@ PC's packets, or an open connection of it, stopped at the node:
 - Only while the PC is heard on `kiwi-mesh-site`: at other times its address belongs to a master.
 - A master may get a ticket through the PC's own tunnel in the moment its handshake is being noticed: the handshake counts first.
 - A machine is a gateway node by its preset alone too (`clientagent.gateway_hosts`).
+- The control node goes on naming a gateway node that is silent, at the LAN address it had. When it left it out, a PC forgot the node
+  and found it again only with the report after the node was back: 65 seconds instead of 4 to 9.
 
 ## Tried
 

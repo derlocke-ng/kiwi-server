@@ -29,7 +29,7 @@ MANGO = {"name": "mango", "ip": "10.79.0.30", "macs": ["52:54:00:04:d7:23"]}
 ACT = "/org/freedesktop/NetworkManager/ActiveConnection/"
 ONE = {"version": 2, "network": "home", "modes": ["full", "network", "off"], "default": "full", "locked": False,
        "masters": [{"name": "crumble", "vpn": "kiwi-home", "mesh": ["10.10.0.0/16"], "dns": ["10.10.0.1"], "domains": []}],
-       "prefer": "crumble", "auto_connect": True}
+       "prefer": "crumble", "gateways": [], "auto_connect": True}
 
 
 def host(name, role="node", modules=(), address=None, mesh=None):
@@ -115,7 +115,7 @@ class TestTheProfile(unittest.TestCase):
             "version": 2, "network": "home", "modes": ["full", "network", "off"], "default": "full", "locked": False,
             "masters": [{"name": "crumble", "vpn": "kiwi-home", "mesh": ["10.10.0.0/16"], "dns": ["10.10.0.1"], "domains": []},
                         {"name": "crumble-b", "vpn": "kiwi-home-b", "mesh": ["10.11.0.0/16"], "dns": ["10.11.0.2"], "domains": []}],
-            "prefer": "crumble", "auto_connect": True})
+            "prefer": "crumble", "gateways": [], "auto_connect": True})
         self.assertEqual(lines_of(body, "master"), ["a crumble 10.10.0.1 home 10.10.0.1", "b crumble-b 10.11.0.2 home 10.11.0.2"])
         # the one address alone on both connections: with its /24 on each, what goes to that range could leave through crumble-b's
         for key in ("vpn", "vpn_b"):
@@ -137,7 +137,7 @@ class TestTheProfile(unittest.TestCase):
                                               ({"tunnel": "off", "tunnel_choice": True}, ["off"], "off", None)):
             m = clientagent.killswitch_masters("home", dict(block, kind="managed"), one)
             self.assertEqual((m["modes"], m["default"], m["locked"], m.get("choice")), (modes, default, True, choice), block)
-            self.assertNotIn("gateways", m)
+            self.assertEqual(m["gateways"], [])
         for bad in ({"tunnel": "network"}, {"tunnel_choice": "maybe"}):
             with self.assertRaisesRegex(KiwiError, "tunnel"):
                 clientagent.killswitch_masters("home", dict(bad, kind="managed"), one)
@@ -1719,7 +1719,7 @@ class TestTheAgent(Harness):
             self.look(1000 + 15 * n)
             p = self.policy()
             self.assertEqual((p["modes"], p["default"], p.get("choice"), p["locked"]), file + (True,), n)
-            self.assertNotIn("gateways", p)
+            self.assertEqual(p["gateways"], [])
             r = subprocess.run(["bash", "-c", facts], env=dict(self.env(), d=self.t + "/agent"), capture_output=True, text=True, timeout=30)
             got = clientagent.parse(r.stdout)
             self.assertEqual((got.get("network_mode"), got.get("network_choice")), mode, n)

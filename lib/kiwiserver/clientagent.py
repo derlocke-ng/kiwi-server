@@ -3104,7 +3104,7 @@ def killswitch_masters(network, block, masters):
     whose VPN subnet lies in another's has no range and is left out (config refuses such a network). Its resolvers are
     the config's, inside its ranges. No master has domains of its own: each one's DNS answers every name of the network
     with addresses in its own VPN subnet (two-masters.md), so a name tied to one master would go with it; the connections
-    carry them (`search`). No LAN is trusted (pc-at-home.md): the file names no gateways, and the agent adds the network's
+    carry them (`search`). No LAN is trusted (pc-at-home.md): `gateways` is empty (the kill switch wants the field), and the agent adds the network's
     nodes, whose handshake it may try (ks_text), as it has them from the control node. Never more of anything than the kill
     switch takes (KS_…): the first of each list. None without a master.
     A person's own computer: every mode is its person's to pick, it starts as it was added. A managed one: the network
@@ -3151,7 +3151,7 @@ def killswitch_masters(network, block, masters):
         return None
     allow = lan_allow(block) if managed else []
     return dict({"version": 2, "network": network, "modes": modes, "default": default, "locked": managed, "masters": out,
-                 "prefer": out[0]["name"], "auto_connect": auto_connect(block)}, **({"choice": True} if choice else {}),
+                 "prefer": out[0]["name"], "gateways": [], "auto_connect": auto_connect(block)}, **({"choice": True} if choice else {}),
                 **({"lan_allow": allow} if allow else {}))
 
 

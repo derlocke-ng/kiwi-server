@@ -161,7 +161,8 @@ class TestNamed(AtHome):
         self.look()
         self.assertEqual(self.policy()["nodes"], [{"name": "mango", "key": MANGO, "endpoint": "192.168.1.30:51830"},
                                                   {"name": "papaya", "key": "cGFwYXlh", "endpoint": "192.168.7.30:51830"}])
-        for key in ("gateways", "verified", "other_names"):
+        self.assertEqual(self.policy()["gateways"], [])
+        for key in ("verified", "other_names"):
             self.assertNotIn(key, self.policy())
         self.w("state/auto", "off\n")                                                         # nobody is tried: nobody is let through
         self.look()

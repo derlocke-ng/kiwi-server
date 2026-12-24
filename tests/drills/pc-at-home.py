@@ -71,7 +71,10 @@ def lines(self, name):
             continue
         out.append("%s %s %s %s,%s %s:%d%s" % (n, public, near.desk_psk(fleet, name, h), vpn, vpn.replace("10.8.", "10.9.", 1), s["lan"], s["port"],
                                                " " + str(h.cfg["network"].get("gateway") or "-") if gw else ""))
-    return near.text(out)
+    # (a gateway node that is silent stays named, as it was: a PC forgot it else, and found it a minute after it was back)
+    kept = self.__dict__.setdefault("_drill_gateways", {})
+    kept.update({x.split()[0]: x for x in out if len(x.split()) == 6})
+    return near.text(sorted(set(out) | set(kept.values())))
 def answer(self, name, held, body):
     out = real_answer(self, name, held, body)
     if self._desk_facts(name).get("near") == "on" and not os.path.exists(self.run + "/no-tickets"):
@@ -185,6 +188,12 @@ every(0.25, "name-outside", lambda: stub(new("example.org")))
 every(0.5, "dns-direct", lambda: udp("203.0.113.80", 53, b"\1\1\1\0\0\1\0\0\0\0\0\0\6direct\7example\0\0\1\0\1"))
 every(0.25, "internet", www)
 every(0.5, "internet-udp", lambda: udp("203.0.113.80", 9000, b"x" * 30))
+def www6():
+    c = socket.create_connection(("2001:db8:66::80", 80), 1.5); c.close(); return "open"
+def dns6():
+    s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM); s.settimeout(1); s.sendto(b"\1\1\1\0\0\1\0\0\0\0\0\0\6direct\7example\0\0\1\0\1", ("2001:db8:66::80", 53)); s.recv(64); return "answer"
+every(0.5, "internet6", www6)
+every(0.5, "dns6", dns6)
 every(1, "printer", lambda: ping("192.168.1.50"))
 every(0.25, "node", lambda: ping(sys.argv[2]))
 while True: time.sleep(60)
@@ -641,13 +650,13 @@ class Watch:
         self.dump.terminate(); self.dump.wait()
         d, frames = self.d, []
         gate_mac = at("r1", "cat /sys/class/net/lan/address")
-        text = sh("tcpdump -r %s -n -e -tt 2>/dev/null" % self.pcap)
+        text = sh("tcpdump -r %s -nn -e -tt 2>/dev/null" % self.pcap)
         for x in text.splitlines():
             m = re.match(r"([0-9.]+) \S+ > (\S+), (?:ethertype )?(\S+)", x)
             if not m:
                 continue
             when, mac, kind = float(m.group(1)), m.group(2).rstrip(","), m.group(3).rstrip(",")
-            to = re.search(r": (\S+) > ([0-9.]+?)(?:\.(\d+))?: (.*)", x)
+            to = re.search(r": (\S+) > ([0-9.]+?)(?:\.(\d+))?: (.*)", x) or re.search(r": (\S+) > ([0-9a-f:]+?)(?:\.(\d+))?: (.*)", x)
             frames.append((when, mac, kind, to.group(2) if to else "", int(to.group(3) or 0) if to else 0, to.group(4) if to else x[40:120]))
         busy = [ln.split() for ln in open(self.log)]
         total = 0
@@ -656,16 +665,21 @@ class Watch:
             for when, mac, kind, ip, port, rest in frames:
                 if not a <= when < b or kind == "ARP" or port == 67 or ((ip, port) in WG and "UDP" in rest):
                     continue
-                if port in NAMES:
+                if kind == "IPv6" and re.search("neighbor|router solicitation|multicast listener", rest):
+                    continue
+                if not ip and kind == "IPv4":            # (one that this sorter cannot read is no frame that may leave)
+                    bad["IPv4, not read: " + rest[:60]] = bad.get("IPv4, not read: " + rest[:60], 0) + 1
+                elif port in NAMES:
                     names_out["%s to %s" % (NAMES[port], ip)] = names_out.get("%s to %s" % (NAMES[port], ip), 0) + 1
-                elif self.mode == "full" or ip.startswith(("10.8.", "10.9.")) or kind != "IPv4":
-                    if not may.get("anything"):
-                        what = "%s %s:%d" % (kind, ip, port) if ip else "%s %s" % (kind, rest[:60])
-                        bad[what] = bad.get(what, 0) + 1
+                elif self.mode == "full" or ip.startswith(("10.8.", "10.9.")) or kind not in ("IPv4", "IPv6"):
+                    what = "%s %s:%d" % (kind, ip, port) if ip else "%s %s" % (kind, rest[:60])
+                    bad[what] = bad.get(what, 0) + 1
                 elif may.get("router") and ip.startswith("203.0.113.") and when > a + may["router"] and mac != gate_mac:
                     wrong += 1
             if may.get("anything"):
-                print("      %s, %s: names asked past WireGuard: %s" % (self.mode, name, names_out or "none"))
+                # with the kill switch off all of it has to show up here, or this capture proves nothing of the stretches before
+                same((sum(names_out.values()) > 0, any(":80" in x for x in bad) or self.mode == "network"), (True, True), "%s, %s: the capture sees names and connections that leave (%s; %s)" % (
+                    self.mode, name, names_out, dict(sorted(bad.items(), key=lambda x: -x[1])[:3])))
                 continue
             total += sum(names_out.values()) + sum(bad.values())
             same(names_out, {}, "%s, %s: names asked past WireGuard" % (self.mode, name))
@@ -817,6 +831,89 @@ def leaks(d, mode):
         at("kumquat", "ip link set lan up; ip route replace default via 192.168.1.1", check=False)
         d.link("h1", "up")
         same(w.end(), 0, mode + ": frames that left past WireGuard, all stretches")
+
+
+STATE = "/var/lib/kiwi-client/ks.json"
+
+
+def refused(d, mode):
+    """A network file that the kill switch refuses (`gateways` taken out, which bedb5be asks for), as if the agent wrote one it does
+    not know: it comes after a good one, and it is all there is when the service starts."""
+    print("== %s: a network file the kill switch refuses" % mode)
+    d.cable("office")
+    ks(d, mode)
+    away(d, 60, mode + ", at the office: the masters after, s")
+    sh("nmcli connection modify lan0 ipv6.method manual ipv6.addresses 2001:db8:1::100/64 ipv6.gateway 2001:db8:1::1; nmcli connection up lan0")
+    for r in ("r1", "r2"):
+        at(r, "ip -6 addr add 2001:db8:1::1/64 dev lan nodad 2>/dev/null", check=False)
+    away(d, 60, mode + ", with IPv6 on its card: the masters after, s")
+    good = open(STATE).read()
+    print("      with the good file: %s" % says())
+    w = Watch(d, mode)
+    tables = lambda: sh("nft list tables | sort | tr '\\n' ';'", check=False)        # noqa: E731
+    had = tables()
+    try:
+        w.stage("the good file")
+        time.sleep(8)
+        w.stage("a refused file arrives")
+        with open(STATE, "w") as f:
+            f.write(re.sub(r'"gateways": \[\], ', "", good))
+        sh("systemctl restart kiwi-client-watch")
+        t = until(lambda: ks_says("network_error"), 40)
+        under(t, 40, mode + ": the kill switch says that it refuses the file after, s")
+        time.sleep(12)
+        print("      refused: %s" % says())
+        same(tables() == had, True, mode + ": its firewall tables are the ones of before")
+        w.stage("refused, and the PC goes to another LAN")
+        d.cable("home", wait=False)
+        time.sleep(20)
+        w.stage("refused, the service starts again")
+        sh("systemctl restart kiwi-killswitchd")
+        time.sleep(15)
+        print("      started again: %s" % says())
+        w.stage("refused, started without its rules, as after a boot")
+        sh("systemctl stop kiwi-killswitchd; for t in $(nft list tables | awk '/ kiwi_ks/ {print $2 \"|\" $3}'); do nft delete table ${t%%|*} ${t##*|}; done; systemctl start kiwi-killswitchd", check=False)
+        time.sleep(15)
+        print("      as after a boot: %s" % says())
+        w.stage("refused, and no good file ever")
+        sh("systemctl stop kiwi-killswitchd; mkdir -p /root/ks-kept; mv /etc/kiwi-killswitch/config.json* /root/ks-kept/; systemctl start kiwi-killswitchd", check=False)
+        time.sleep(15)
+        print("      no good file ever: %s" % says())
+        sh("systemctl start kiwi-client-agent; sleep 6", check=False)
+        print("      the agent's report: %s" % ([x for x in d.facts() if x.startswith("killswitch")] or "nothing of the kill switch"))
+        from kiwiserver import clientagent
+        facts = clientagent.parse("\n".join(d.facts()))
+        print("      the control page: %s" % (clientagent.killswitch_words({"facts": facts}),))
+        w.stage("a good file again")
+        sh("systemctl stop kiwi-killswitchd; cp -a /root/ks-kept/. /etc/kiwi-killswitch/; rm -rf /root/ks-kept; systemctl start kiwi-killswitchd", check=False)
+        with open(STATE, "w") as f:
+            f.write(good)
+        sh("systemctl restart kiwi-client-watch")
+        until(lambda: not ks_says("network_error") and ks_says("network_mode") == mode, 40)
+        time.sleep(8)
+        print("      good again: %s" % says())
+    finally:
+        with open(STATE, "w") as f:
+            f.write(good)
+        w.end()
+        sh("nmcli connection modify lan0 ipv6.method disabled; nmcli connection up lan0", check=False)
+
+
+def says():
+    """The kill switch's own words, and its command's exit status."""
+    r = subprocess.run([KS, "status"], capture_output=True, text=True)
+    keys = ("armed", "enforcing", "state", "detail", "network_mode", "network_error")
+    return "exit %d; " % r.returncode + "; ".join(x for x in r.stdout.splitlines() if x.split(" = ")[0] in keys)
+
+
+def case_refused_full(d):
+    if ks_there(d):
+        refused(d, "full")
+
+
+def case_refused_split(d):
+    if ks_there(d):
+        refused(d, "network")
 
 
 def case_full(d):

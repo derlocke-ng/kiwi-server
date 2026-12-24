@@ -462,6 +462,7 @@ class TestAnAddressNotKnown(Tunnel):
         self.dials("damson", self.THIEF, "Accepted publickey for core from %s port 4 ssh2: ED25519 %s")
         self.dials("damson", self.THIEF, "Invalid user Accepted publickey for kiwi-relay from %s port 4 ssh2: ED25519 %s")
         self.dials("damson", self.OLD)                                         # a tunnel as it should be
+        self.dials("kumquat", "172.64.0.2")                                    # out of the VPN: through its site's gateway
         self.assertEqual(self.look("list"), [])
 
     def test_a_key_in_wrong_hands_makes_three_lines_at_most(self):
@@ -534,7 +535,7 @@ class TestAnAddressNotKnown(Tunnel):
         self.peers[4] = (self.OLD, self.now - 5)
         self.assertEqual(self.look("list"), ["knock damson %s %d %d %s %s" % (self.THIEF, self.now - 90, self.now - 90, self.OLD, self.OLD)])
         self.assertEqual(self.look("allow", "damson", self.THIEF, ok=False),
-                         ["its site is on the VPN from %s: damson dials from somewhere else" % self.OLD])
+                         ["its site is on the VPN from %s: no other address is allowed for damson" % self.OLD])
         self.assertEqual(self.let_in("damson"), [self.OLD])
 
     def test_only_an_address_the_machine_dials_from_is_allowed(self):
@@ -655,7 +656,9 @@ class TestAllowOnce(Tunnel):
         f = self.carried()
         x = bootrelay.dials(f, {"crumble": "knock damson 198.51.33.20 1 2 198.51.100.7 198.51.100.7\n"})["asks"][0]
         self.assertEqual((x["similar"], x["site"]), (False, "198.51.100.7"))
-        self.assertIn("it is somewhere else", bootrelay.dial_words(x))
+        self.assertIn("while its site is on the VPN from 198.51.100.7", bootrelay.dial_words(x))
+        # its site's gateway carries its LAN out at the other master: no machine was taken away, nothing is said
+        self.assertEqual(bootrelay.dials(f, {"crumble": "knock damson 203.0.113.20 1 2 198.51.100.7 198.51.100.7\n"})["asks"], [])
 
     def test_a_person_allows_one_address_on_every_master_it_dials(self):
         f = self.carried()

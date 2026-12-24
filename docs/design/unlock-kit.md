@@ -73,8 +73,9 @@ masters itself (`lib/kiwiserver/bootrelay.py`):
   It becomes a line of its own with `from=` and `expiry-time=`, so sshd ends it after 30 minutes
   even when the gate does not run; it ends sooner once the machine or its site's gateway is on
   the VPN again. Then the tunnels are cut and dial again. It counts for the unlock tunnel and
-  nothing else. While the machine's site is on the VPN from another address, the machine is not
-  at its site: it is shown as *Boots elsewhere*, and the gate allows nothing.
+  nothing else. While the machine's site is on the VPN from another address, it is shown as
+  *Unknown address* and the gate allows nothing: the machine was moved or taken away, or its LAN
+  leaves through another VPN.
 - **The VPN server** (`vpn-server.unlock_tunnels`, the ports given out and no others) passes port 22
   of the machine's boot address to its port at the master's stack address, for the control node,
   the groups with `admin: true`, and the plain VPN subnet while `admin_from_mesh` is on. The boot

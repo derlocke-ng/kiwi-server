@@ -846,7 +846,7 @@ HINTS = {
     "boot-key": "Its boot system shows an SSH key the network has not on record: installed anew, or another machine at its "
                 "address. Its LUKS password is not sent there until its key is checked.",
     "new-address": "It dials a master from an address that is not known, as after a power cut. Allow it only when you know why.",
-    "elsewhere": "Its boot system dials a master from another place than its site. Was it moved, or taken away?",
+    "elsewhere": "Its site is on the VPN from another address. It was moved or taken away, or its traffic leaves through another VPN.",
     "rebuilt": "When it is installed and on, unlock its disk if it is encrypted, then apply it.",
     "role-failed": "The output of its last apply says where it stopped (its Details). Apply it again.",
     "not-applied": "Apply it.",
@@ -1003,7 +1003,7 @@ WORDS = {
     "locked": ("Waits for unlock", "Its disk is locked"),
     "boot-key": ("Unknown boot key", "Check it before you unlock the disk"),
     "new-address": ("New address", "Waits for unlock: allow its address first"),
-    "elsewhere": ("Boots elsewhere", "Not from its site's address"),
+    "elsewhere": ("Unknown address", "It waits for unlock, not at its site's address"),
     "role-failed": ("Apply failed", "Its last apply stopped half way"),
     "not-applied": ("Not applied yet", "Apply sets it up"),
     "service": ("{who} stopped", "Its container does not run"),

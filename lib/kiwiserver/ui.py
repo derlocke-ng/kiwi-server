@@ -1926,7 +1926,7 @@ def new_address_place(name, got, now=None):
         rows = [row(x["address"], "It dials from here", copy=True), row(", ".join(x["was"]) or "Not known", "Address before"),
                 row("%s ago" % short(max(0, now - x["last"])), "Last try, on %s" % ", ".join(x["masters"]))]
         if x["site"]:
-            rows.append(row("Not at its site", "Its site is on the VPN from %s" % x["site"], dot="bad", lines=0))
+            rows.append(row("Not its site's address", "Its site is on the VPN from %s" % x["site"], dot="bad", lines=0))
         else:
             rows.append(row("Same range" if x["similar"] else "Another range",
                             "Often the same provider" if x["similar"] else "Another provider, or another place", dot="ok" if x["similar"] else "warn"))

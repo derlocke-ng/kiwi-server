@@ -484,7 +484,8 @@ journalctl -q --no-pager -o short-unix --since "@$since" _UID=0 -t sshd -t sshd-
         name=$(awk -F"$tab" -v k="$key" '$5 == k { print $1; exit }' $d/keys)
         [ -n "$name" ] || continue
         from=$(awk -v n="kiwi-relay-$name" '$NF == n && /^from="/ { split($0, x, "\""); print x[2] }' $d/authorized_keys 2>/dev/null | paste -sd, -)
-        case ",$from," in *",$at,"*) continue ;; esac
+        # (out of the VPN itself: its site's gateway carries its LAN through this master, so the site is no question)
+        case ",$from,$cip," in *",$at,"*) continue ;; esac
         # it has no right here: its connection does not stay either
         if { tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q '^sshd.*kiwi-relay'; } 2>/dev/null; then kill "$pid" 2>/dev/null; fi
         echo "$name $at"
@@ -513,7 +514,7 @@ if [ "$ask" = allow ]; then
     fi
     at=$(later "$who" "$first")
     if [ "$at" != - ]; then
-        echo "its site is on the VPN from $at: $who dials from somewhere else" >&2
+        echo "its site is on the VPN from $at: no other address is allowed for $who" >&2
         exit 1
     fi
     { awk -v n="$who" '$1 != n' $run.allowed; echo "$who $address $now $(expr "$now" + @ALLOW@)"; } > $run.allowed.new
@@ -757,7 +758,7 @@ def similar(address, was):
 def dials_said(text):
     """What a master's gate says (`kiwi-relay-gate list`, and its agent's report: boot_dial=, boot_allowed=):
     ([{machine, address, first, last, was, site}], [{machine, address, until}]). `was`: the addresses it came from before;
-    `site`: where its site is on the VPN from since it dials (then the machine is somewhere else), or ""."""
+    `site`: where its site is on the VPN from since it dials (then it does not dial from its site's address), or ""."""
     asks, allowed = [], []
     for ln in str(text or "").splitlines():
         m = re.match(r"(knock |boot_dial=|allowed |boot_allowed=)(.*)", ln)
@@ -776,12 +777,13 @@ def dials_said(text):
 def dials(fleet, said):
     """`said`: {master: what its gate says}. {asks: [{machine, address, was, similar, site, first, last, masters}],
     allowed: [{machine, address, until, masters}]}: each machine and address once, the last heard first. A machine this
-    network does not have is left out."""
+    network does not have is left out, and an address of a master: its site's gateway carries its LAN out there."""
     asks, allowed, parts = {}, {}, participants(fleet)
+    ours = {_public(m) for m in _masters(fleet)}
     for master in sorted(said):
         new, let = dials_said(said[master])
         for x in new:
-            if x["machine"] not in parts:
+            if x["machine"] not in parts or x["address"] in ours:
                 continue
             got = asks.setdefault((x["machine"], x["address"]), dict(x, was=[], masters=[]))
             got.update(first=min(got["first"], x["first"]), last=max(got["last"], x["last"]), site=got["site"] or x["site"],
@@ -799,7 +801,7 @@ def dials(fleet, said):
 def dial_words(x):
     """What speaks for an address, or against it, behind it in a sentence."""
     if x["site"]:
-        return ", while its site is on the VPN from %s: it is somewhere else" % x["site"]
+        return ", while its site is on the VPN from %s" % x["site"]
     if not x["was"]:
         return " (its address before is not known)"
     return " (before: %s%s)" % (", ".join(x["was"]), ", the same range" if x["similar"] else ", another range")

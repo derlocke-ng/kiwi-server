@@ -74,7 +74,7 @@ gateway node is a peer of its own, tried right after the masters; a moving addre
 **6. The kill switch** has to change this (its branch `nodes-as-peers` leaves out only peers with a single address):
 - The masters' peers are those in the connection's profile, whatever they carry now. At home they carry nothing, and the branch
   would drop the rule for their servers: leaving in `full` would block.
-- Every other peer is a node, also one with the whole range: no rule of its own, reached while the gateway is trusted.
+- Every other peer is a node, also one with the whole range: no rule by its address, only WireGuard's own packets (below).
 - The session that counts is the one of the peer with the range. The status names the node as the exit then.
 - Home is found by the node's handshake, so in `full` on a LAN nobody checked exactly one thing has to get out: WireGuard's
   own packets to the site's nodes at their LAN addresses. By the interface's mark, not by address and port alone, so that no

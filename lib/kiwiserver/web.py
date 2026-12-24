@@ -6456,7 +6456,7 @@ def make_app(control: Control):
         try:
             jid = control.start(action, hosts, user=u,
                                 at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "rotate-seed", "rotate-machine-key", "rotate-ca",
-                                                    "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "ai-load", "remove-erase") else "",
+                                                    "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "ai-load", "remove-erase") else "",
                                 module=module if action in ("remove-erase", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "switch",
                                                             "ring-on", "ring-off", "ring-window") else "",
                                 only=bool(only) and action == "setup")
@@ -6693,7 +6693,7 @@ def make_app(control: Control):
                 return {"job": await run_in_threadpool(control.desk_media, hosts[0], who)}
             jid = control.start(action, hosts, user=who,
                                 at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "adopt", "netboot",
-                                                    "rotate-seed", "rotate-machine-key", "rotate-ca", "rotate-wireguard", "ai-load", "remove-erase") else "",
+                                                    "rotate-seed", "rotate-machine-key", "rotate-ca", "rotate-wireguard", "address-allow", "ai-load", "remove-erase") else "",
                                 module=module if action in ("remove-erase", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone",
                                                             "switch", "ring-on", "ring-off", "ring-window", "netboot") else "",
                                 only=bool(body.get("only")) and action == "setup")      # {"only": true}: set up, never install
@@ -8437,6 +8437,19 @@ def make_app(control: Control):
             seen = {"error": "It took too long to answer." if isinstance(e, subprocess.TimeoutExpired) else str(e)}
         return shared_place(request, "/machines", uimod.boot_key_place(name, seen))
 
+    @app.get("/hosts/{name}/new-address")
+    def new_address_page(request: Request, name: str):
+        """A machine that waits at boot and dials from an address its masters do not know (ui.new_address_place): Allow once."""
+        if not user(request):
+            return login_page()
+        if not HOST.fullmatch(name):
+            return RedirectResponse("/machines", status_code=303)
+        try:
+            got = control.new_addresses(name)
+        except (KiwiError, OSError, subprocess.TimeoutExpired) as e:
+            got = {"error": "It took too long to answer." if isinstance(e, subprocess.TimeoutExpired) else str(e)}
+        return shared_place(request, "/machines", uimod.new_address_place(name, got))
+
     @app.get("/backups/{name}")
     def snapshots(request: Request, name: str):
         if not user(request):
@@ -9025,7 +9038,9 @@ def make_app(control: Control):
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
         try:
-            out = {"machines": control.unlock_picture()}
+            # (for who may allow one, POST /api/jobs {action: "address-allow", hosts: [machine], at: address}: the machines
+            # that dial a master from an address it does not know, as the last look had it)
+            out = dict({"machines": control.unlock_picture()}, **(control.dials_seen() if allowed(request, "controllers") else {}))
             who = bearer(request)
             if who:                     # a controller: how its unlock kit stands (docs/design/unlock-kit.md)
                 out["kit"] = control.unlock_kit_state(who)
@@ -9049,6 +9064,23 @@ def make_app(control: Control):
             return JSONResponse({"error": "a JSON object: {unlocks: [{machine, at, how, way}]}"}, status_code=400)
         taken, ignored = await run_in_threadpool(control.unlocks_told, who, items)
         return {"taken": taken, "ignored": ignored}
+
+    @app.get("/api/unlock/{name}/tunnel")
+    def api_unlock_tunnel(name: str, request: Request):
+        """{safe, why}: asked by a controller right before it sends this machine's LUKS password to its boot name, through a
+        master. safe true: the masters say that its tunnel comes from its own place, or from the address allowed once. Else
+        `why`, a sentence without an address, and nothing may be sent there. ?master=NAME: the master the controller's VPN goes
+        through, asked alone; without it all have to answer. It asks them live, up to a minute."""
+        master = request.query_params.get("master") or ""
+        if not HOST.fullmatch(name or "") or (master and not HOST.fullmatch(master)):
+            return JSONResponse({"error": "not a machine's name"}, status_code=400)
+        info = control.fleet_info()
+        if info is not None and not {name, master or name} <= {h.get("name") for h in info.get("hosts") or []}:
+            return JSONResponse({"error": "no such machine"}, status_code=404)
+        try:
+            return JSONResponse(control.tunnel_doubt(name, master), headers={"Cache-Control": "no-store"})
+        except (KiwiError, OSError, ValueError, subprocess.TimeoutExpired) as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
 
     @app.get("/api/unlock/kit")
     def api_unlock_kit(request: Request):
@@ -9088,10 +9120,11 @@ def make_app(control: Control):
         show = show if show in dict(timeline.FILTERS) else "all"
         if not classic(request):
             net, _ms, _st, _info = page_net()
-            place = uimod.audit_log(timeline.merge(jobs=control.jobs(40), log=control.audit_tail(200, ssh="beside")), show)
+            log = control.audit_tail(200, ssh="beside", addresses=allowed(request, "controllers"))
+            place = uimod.audit_log(timeline.merge(jobs=control.jobs(40), log=log), show)
             body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/activity"))
             return page("ui.html", request, "/activity", live=True, adw=True, place=place, body=body)
-        show, days = audit_days(show)
+        show, days = audit_days(show, allowed(request, "controllers"))
         return page("activity.html", request, "/activity", live=True, days=days, show=show, show_filters=timeline.FILTERS,
                     badge=timeline.badge, clock=timeline.clock)
 
@@ -9237,6 +9270,8 @@ def make_app(control: Control):
                     return {"href": "/hosts/%s/remove" % host}
                 if key == "boot-key":       # a boot key not on record: its fingerprint, Accept… (a place of its own)
                     return {"href": "/hosts/%s/boot-key" % host}
+                if key == "new-address":    # it dials from an address no master knows: Allow once (a place of its own)
+                    return {"href": "/hosts/%s/new-address" % host}
                 if key == "in-use":         # a standby master put in use: what changes first (a place of its own)
                     return {"href": "/hosts/%s/master" % host}
                 if key == "standby":        # the way back, the same way
@@ -9266,6 +9301,12 @@ def make_app(control: Control):
                 return {"post": "/run", "fields": {"action": "boot-key-accept", "host": host, "at": fp},
                         "confirm": "Accept this key for %s? Unlock disk then sends its disk's key to whoever answers there "
                                    "with it." % host}
+            if verb == "address-allow":     # address-allow:ADDRESS:MACHINE, asked first
+                at = rest.rsplit(":", 1)[0]
+                return {"post": "/run", "fields": {"action": "address-allow", "host": host, "at": at},
+                        "confirm": "Allow %s for %s?" % (at, host)}     # (its row's own question says the rest)
+            if verb == "address-typed":     # one that its place does not list, out of its form (field `at`)
+                return dict(run("address-allow"), confirm="Allow this address for %s? Its unlock tunnel only, 30 minutes at most." % host)
             if verb == "vps-revert":        # Server snapshots: back to one (vps-revert:SNAPSHOT:MACHINE), asked first
                 snap = rest.rsplit(":", 1)[0]
                 return {"post": "/run", "fields": {"action": "vps-revert", "host": host, "at": snap},
@@ -10400,8 +10441,11 @@ def make_app(control: Control):
         """The machines that wait for their unlock now, with since when (control.waiting_since)."""
         from . import machtable
         net = page_net()[0]
-        names = [m["name"] for m in net.get("machines") or [] if machtable.state(m) == "unlock"]
-        return [{"name": n, "since": s} for n, s in sorted(control.waiting_since(names).items())]
+        # (one that waits where no master lets it in yet is said too, `new_address`: its address is allowed first)
+        new = {m["name"]: p["key"] for m in net.get("machines") or [] for p in m.get("problems") or [] if p.get("key") in uimod.NEW_ADDRESS}
+        names = [m["name"] for m in net.get("machines") or [] if machtable.state(m) == "unlock" or m["name"] in new]
+        return [dict({"name": n, "since": s}, **({"new_address": new[n]} if n in new else {}))
+                for n, s in sorted(control.waiting_since(names).items())]
 
     @app.post("/api/watch")
     async def api_watch_make(request: Request):
@@ -10427,7 +10471,7 @@ def make_app(control: Control):
 
     @app.get("/api/watch")
     async def api_watch(request: Request):
-        """With a watch token (Authorization: Bearer TOKEN) -> {waiting: [{name, since}], down, emergencies: [{key, text,
+        """With a watch token (Authorization: Bearer TOKEN) -> {waiting: [{name, since, new_address}], down, emergencies: [{key, text,
         since}], odd: [{key, text, at}]}: the machines that wait for
         their unlock now, `since` when this node first saw that wait (a notification once per name and since), and those down
         on purpose (control.down). 401: the
@@ -10623,7 +10667,8 @@ def make_app(control: Control):
         Activity…): the newest tasks and the log of who did what. Names and times; no output, no secret."""
         if not bearer(request):
             return JSONResponse({"error": "who?"}, status_code=401)
-        return {"jobs": [{k: j.get(k) for k in JOB_FIELDS} for j in control.jobs(15)], "entries": timeline.fold(control.audit_tail(40, ssh="beside"))}
+        log = control.audit_tail(40, ssh="beside", addresses=allowed(request, "controllers"))
+        return {"jobs": [{k: j.get(k) for k in JOB_FIELDS} for j in control.jobs(15)], "entries": timeline.fold(log)}
 
     EVENT_QUIET = 20            # seconds: a comment then, so that no proxy closes a quiet stream
 
@@ -10639,9 +10684,9 @@ def make_app(control: Control):
         show = show if show in dict(timeline.FILTERS) else "all"
         return show, timeline.by_day(timeline.keep(timeline.merge(**sources), show))
 
-    def audit_days(show):
+    def audit_days(show, addresses=False):
         """The Activity page's days: the jobs and the audit log, merged. One for the page and the API."""
-        return merged_days(show, jobs=control.jobs(40), log=control.audit_tail(200, ssh="beside"))
+        return merged_days(show, jobs=control.jobs(40), log=control.audit_tail(200, ssh="beside", addresses=addresses))
 
     def days_json(show, days):
         """The days as the page draws them: each entry's words, how it ended (`badge`, the page's word or ""), its
@@ -10674,7 +10719,7 @@ def make_app(control: Control):
         """The Activity page: {show, filters, days} as a machine's History has them, for the whole network."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "who?"}, status_code=401)
-        return days_json(*audit_days(show))
+        return days_json(*audit_days(show, allowed(request, "controllers")))
 
     @app.get("/api/v1/events")
     async def api_events(request: Request):

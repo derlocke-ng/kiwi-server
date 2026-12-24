@@ -115,6 +115,15 @@ def reported_sites(fleet):
     return got
 
 
+def stands(fleet):
+    """{machine: {place, here, since}}: the router each machine stood behind when it reported last (machtable.stands),
+    kept in the fleet's state by the control node."""
+    d = getattr(fleet, "dir", None)
+    raw = statemod.read(d).get("stands") if isinstance(d, str) and d else None
+    return {str(n): {"place": str(e["place"]), "here": str(e.get("here") or ""), "since": e.get("since") or 0} for n, e in raw.items()
+            if isinstance(e, dict) and e.get("place") and isinstance(e.get("since") or 0, (int, float))} if isinstance(raw, dict) else {}
+
+
 def site_of(host, written=False):
     """Where a machine stands: the site it reports from (reported_sites) when there is one, else `network.site` ("home"
     unless said). Masters keep their written site (a hoster). LANs are one only within a site. `written`: the settings'
@@ -7985,6 +7994,15 @@ def cmd_status(args):
             answered[name] = bool(remote.answering(fleet.hosts[name]))
         return answered[name]
 
+    from . import bootrelay as relaymod
+    dialled, dialling = {}, threading.Lock()
+
+    def dials_from(h):          # what the masters say of a machine that does not answer (backlog 395): asked once a run
+        with dialling:
+            if not dialled:
+                heard = {m.name: agentmod.fresh_report_at(getattr(args, "reports", None), m.name) for m in relaymod.carriers(fleet)}
+                dialled.update(relaymod.ask_dials(fleet, heard=heard))
+        return tuple([x for x in dialled[k] if x["machine"] == h.name] for k in ("asks", "allowed"))
     from . import wipe
     remembered = fleet_state(fleet)
 
@@ -8017,14 +8035,30 @@ def cmd_status(args):
                         "details": [{"title": "Off", "line": "Runs on demand", "info": ""}]}
             at = unlock.place_text(place) if place else None
             stranger = None if at else unlock.boot_key_unknown(h)
+            # (one that waits through a master too: its key may be used elsewhere at the same time)
+            new, let = dials_from(h) if (place[2] if at else not stranger) and h.name in relaymod.participants(fleet) else ([], [])
             shown = e                   # a problem is read in the apps: their buttons; the terminal's lines: commands
             if at:
                 e = "waiting for unlock: its disk is locked, the machine waits at %s: %s" % (at, unlock.locked_advice(h, args.fleet))
                 shown = "waiting for unlock at %s: %s" % (at, unlock.locked_advice(h, args.fleet, app=True))
             elif stranger:
                 e = shown = "waiting for unlock at %s, with a boot key not on record" % stranger
-            key = "locked" if at else "boot-key" if stranger else "unreachable"
-            problems = [facts.problem("bad", ("%s" if at or stranger else "unreachable: %s") % shown, key)]
+            elif new or let:            # its boot system proved its key to a master (no address here: a status has many readers)
+                key = ("new-address" if not new else "new-addresses" if any(x["copied"] for x in new)
+                       else "elsewhere" if new[0]["site"] else "new-address")
+                shown = {"new-addresses": "waiting for unlock, and it dials from several addresses at once: its disk may have been copied",
+                         "elsewhere": "waiting for unlock, but not at its site's address"}.get(
+                    key, "waiting for unlock at a new address: check it before you allow it" if new
+                    else "waiting for unlock: its new address is allowed, it dials within 20 s")
+                if dialled["silent"]:
+                    shown += " (%s could not be asked)" % ", ".join(dialled["silent"])
+                e = "%s: kiwi-server unlock %s %s --addresses" % (shown, args.fleet, h.name)
+            if at or not (new or let):
+                key = "locked" if at else "boot-key" if stranger else "unreachable"
+            problems = [facts.problem("bad", ("%s" if at or stranger or new or let else "unreachable: %s") % shown, key)]
+            if at and any(x["copied"] for x in new):
+                problems.insert(0, facts.problem("bad", "its key is used at another address at the same time: its disk may have been copied",
+                                                 "new-addresses"))
             # its story: install media newer than its last apply mean it is being installed anew, or
             # waits at its first start for its disk's key (which no host key on record can tell yet)
             st = lifecyclemod.story(h.name, applied.get(h.name), lifecyclemod.media_time(media, h.name), False,
@@ -11068,6 +11102,32 @@ def to_control_node(fleet_dir):
     return not (os.environ.get("KIWI_CONTROL_HOST") or os.environ.get("KIWI_NO_FORWARD")) and bool(controlsync.remote_of(fleet_dir))
 
 
+def allow_at_control(fleet, name, address):
+    """A new address of a machine that waits at boot is allowed by the control node wherever one answers: one record, one
+    after the other (bootrelay.allow). True: done there, as its job. False: this is the control node, or none answers, and
+    it is done here. Its refusal is raised: nothing goes around it."""
+    from . import controlsync
+    if os.environ.get("KIWI_CONTROL_HOST") or os.environ.get("KIWI_NO_FORWARD"):
+        return False
+    c, joined = agentmod.control_host(fleet), controlsync.remote_of(fleet.dir)
+    if joined:
+        try:
+            controlsync.api_for(fleet.dir, timeout=20)
+        except KiwiError as e:
+            if not util.named(e, "control-node-silent", "does not answer"):
+                raise
+        else:
+            util.say("the control node does it")
+            if not controlsync.run_api(fleet.dir, os.path.basename(fleet.path), "address-allow", [name], None, at=address, bare=True):
+                sys.exit(1)
+            return True
+    elif c is not None and remote.answering(c):
+        raise KiwiError("the control node answers: allow it on its page (%s, New address)" % name)
+    if c is not None or joined:
+        util.warn("the control node does not answer: allowed from here. It does not know what another computer allowed meanwhile")
+    return False
+
+
 def forward_to_control(fleet, action, hosts, part, at=""):
     """A move, a switchover or a machine's removal as a job on the control node, when this copy belongs to one and this is not it: the
     control node keeps what it changes, and the machines that keep themselves current follow its copy (recovery
@@ -12042,6 +12102,55 @@ def cmd_unlock(args):
             print("%s's boot system at %s:%d shows %s" % (h.name, seen["address"], seen["port"], seen["fingerprint"]))
         else:
             print("%s shows no boot key that is not on record" % h.name)
+        return 0
+    if getattr(args, "tunnel", False):      # for who sends the LUKS password itself (Kiwi): may it go through a master now?
+        from . import bootrelay as relaymod
+        if not args.host or args.host not in fleet.hosts:
+            raise KiwiError("which machine?")
+        why = relaymod.tunnel_doubt(fleet.hosts[args.host], master=args.through)
+        if args.porcelain:
+            print(json.dumps({"safe": not why, "why": why}))
+        elif why:
+            raise KiwiError("%s: send nothing through a master: %s" % (args.host, why))
+        else:
+            print("%s: its unlock tunnel comes from an address that is let in" % args.host)
+        return 0
+    if getattr(args, "addresses", False) or getattr(args, "allow_address", None):
+        # a machine that waits at boot and dials a master from an address it does not know: named, and allowed once by a
+        # person (backlog 395). Straight to the masters, so it works while the control node is the one that waits
+        from . import bootrelay as relaymod
+        if args.allow_address:
+            if not args.host or args.host not in fleet.hosts:
+                raise KiwiError("which machine?")
+            if allow_at_control(fleet, args.host, args.allow_address):
+                return 0
+            try:
+                got, silent = relaymod.allow(fleet.hosts[args.host], args.allow_address)
+            finally:
+                store.Store.for_fleet(fleet.path).sync()
+            util.say("%s: its new address is allowed on %s until %s, for its unlock tunnel only: it dials within 20 s, then unlock its disk"
+                     % (args.host, ", ".join(got["masters"]), util.at(got["until"])))
+            if silent:
+                util.warn("%s could not be asked: it lets nothing in there" % ", ".join(silent))
+            return 0
+        got = relaymod.ask_dials(fleet)
+        if args.host:
+            got.update({k: [x for x in got[k] if x["machine"] == args.host] for k in ("asks", "allowed")})
+        if args.porcelain:
+            print(json.dumps(got, indent=2))
+            return 0
+        for x in got["asks"]:
+            print("%s dials %s from %s" % (x["machine"], ", ".join(x["masters"]), x["address"]))
+            for line in relaymod.dial_words(x):
+                print("   " + line)
+        for x in got["allowed"]:
+            print("%s may dial from %s until %s" % (x["machine"], x["address"], util.at(x["until"])))
+        if got["silent"]:
+            util.warn("%s could not be asked: what it knows is missing here" % ", ".join(got["silent"]))
+        if not got["asks"] and not got["allowed"]:
+            print("no machine dials a master from an unknown address")
+        elif any(not x["site"] and not x["wait"] for x in got["asks"]):
+            print("%s Then: kiwi-server unlock %s <machine> --allow-address ADDRESS" % (relaymod.COMPARE, args.fleet))
         return 0
     if getattr(args, "boot_keys", False):
         # the boot systems' SSH keys as the network has them now (a controller phone's key came or went:
@@ -13676,6 +13785,13 @@ def build_parser():
                    help="the fingerprint of the SSH key the machine's boot system shows, when it is not on record (installed anew)")
     s.add_argument("--accept-boot-key", metavar="SHA256:…",
                    help="that key on record, when it still has this fingerprint: Unlock disk sends it its disk's key again")
+    s.add_argument("--addresses", action="store_true",
+                   help="the machines that wait at boot and dial a master from an address it does not know (a new one after a power cut)")
+    s.add_argument("--tunnel", action="store_true",
+                   help="does this machine's unlock tunnel come from an address that is let in? Nothing is sent (for Kiwi, before it sends the LUKS password)")
+    s.add_argument("--through", metavar="MASTER", help="with --tunnel: at this master alone, the one the VPN goes through")
+    s.add_argument("--allow-address", metavar="ADDRESS",
+                   help="that address for this machine's unlock tunnel, once: 30 minutes at most, or until it is on the VPN again")
     s.add_argument("--boot-keys", action="store_true",
                    help="write the boot systems' SSH keys as the network has them now (each SSH-unlocked machine, or the one named), after a controller phone changed")
     s.add_argument("--address", metavar="ADDR", help="where the machine answers, instead of the network's addresses for it")

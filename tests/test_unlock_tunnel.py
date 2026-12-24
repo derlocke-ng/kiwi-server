@@ -722,6 +722,7 @@ class TestAnAddressNotKnown(Tunnel):
         self.assertEqual(self.let_in("damson"), [self.OLD])
         self.look("allow", "damson", self.NEW, "$(reboot)", ok=False)
 
+    @unittest.skipIf(os.geteuid() == 0, "root writes where a file's mode lets nobody")
     def test_a_master_whose_disk_takes_no_file_still_ends_what_is_over(self):
         self.allowed()
         thief = self.process("sshd-session: kiwi-relay")

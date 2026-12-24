@@ -2017,13 +2017,15 @@ class TestTheQuietWatch(Harness):
         import time
 
         def then():
+            def whole_nmcli():   # nmcli of a whole look, not the monitor restarted every 3 s (that alone would reach 6 in 20 s while resting)
+                return sum(1 for line in self.read("started").splitlines() if line.startswith("nmcli ") and line != "nmcli monitor")
             for gone in ("bus-gone", "nm-gone"):
                 self.quiet()
                 before = self.read("bus-starts").count("busctl")
                 self.w("started", "")
                 self.w(gone, "")
-                time.sleep(6)
-                self.assertGreaterEqual(self.started().count("nmcli"), 6, gone)     # no rest without it
+                self.wait_for(lambda: whole_nmcli() >= 6)
+                self.assertGreaterEqual(whole_nmcli(), 6, gone)     # no rest without it
                 os.remove(os.path.join(self.t, gone))
                 self.wait_for(lambda: self.read("bus-starts").count("busctl") > before)
                 self.assertGreater(self.read("bus-starts").count("busctl"), before, gone)

@@ -37,7 +37,14 @@ with ROUTER every gateway node of the network, wherever the PC is; without, the 
 
 A PC is one of them while Auto-connect is on, its last report said `near on` (its agent is HOME_AGENT or later) and no removal of it is
 under way. The mesh app drops the PCs when the control node has not named them for an hour. A rule that cannot be read: none.
+
+A phone at home (the same document, "Other devices") sends no reports. It asks (`GET /api/device/near`), signed with the pre-shared key of
+its own WireGuard config, and is one of the above for DESK_FRESH seconds after that. It has no direct peers: it goes through the gateway
+node alone, and every node at the site takes it from there.
 """
+import base64
+import hashlib
+import hmac
 import ipaddress
 import os
 import re
@@ -62,8 +69,6 @@ _LANS = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.1
 def signature(key_text, name, total, at):
     """What signs the neighbours a machine is told to take: the line `near SUM AT SIGNATURE`. 'near' first: no other
     signed line passes for it."""
-    import hashlib
-    import hmac
     return hmac.new(key_text.encode(), ("near\n%s\n%s\n%s" % (name, total, at)).encode(), hashlib.sha256).hexdigest()
 
 
@@ -213,13 +218,22 @@ def fresh(reports, now, hosts):
 
 
 # ---- a PC at home ---------------------------------------------------------------------------------------------------------
+def device_public(fleet, name, text):
+    """The WireGuard public key of a device or a desktop with this config: the one kept beside it (a phone made the key: its config here
+    has none), else the config's own. "" for neither."""
+    try:
+        return util.read_text(fleet.resolve_path("secrets/devices/%s.pub" % name)).strip()
+    except OSError:
+        return wgeasy.config_public(text)
+
+
 def desk_identity(fleet, name):
-    """(its WireGuard public key, its one VPN address) from the config a desktop's first connection was made with, or None
+    """(its WireGuard public key, its one VPN address) from the config a desktop's first connection was made with, or a phone's, or None
     for one without a place on the VPN."""
     from . import access, clientagent
     try:
         text = util.read_text(clientagent.vpn_conf_path(fleet, name))
-        public = wgeasy.config_public(text)
+        public = device_public(fleet, name, text)
         address = str(ipaddress.IPv4Address(access.device_address(text, fleet.mesh_default())))
     except (OSError, KiwiError, ValueError, AttributeError):
         return None
@@ -356,9 +370,10 @@ def with_gateways(fleet, told, had):
     return out
 
 
-def desk_lines(fleet, told, desk, home, groups=None, lan_groups=None, phones=""):
+def desk_lines(fleet, told, desk, home, groups=None, lan_groups=None, phones="", phone=False):
     """What a desktop is told: every gateway node of the network, and the nodes it reaches directly at the site of `home`, the gateway
-    node that carries it now (""). `phones`: the second master's range, in which that master gives a node's name an address too."""
+    node that carries it now (""). `phones`: the second master's range, in which that master gives a node's name an address too.
+    `phone`: it is told the gateway nodes alone, without the pairs' keys: it works them out (phone_psk)."""
     me, nodes, carry = desk_identity(fleet, desk), _nodes(fleet, told), carriers(fleet)
     if me is None:
         return []
@@ -366,10 +381,10 @@ def desk_lines(fleet, told, desk, home, groups=None, lan_groups=None, phones="")
     lines = []
     for n, (h, s, public, vpn, where) in sorted(nodes.items()):
         carries = n in carry
-        if vpn == me[1] or public == me[0] or not (carries or where == site and may_desk(groups, lan_groups, me[1], h, vpn, s["lan"])):
+        if vpn == me[1] or public == me[0] or not (carries or not phone and where == site and may_desk(groups, lan_groups, me[1], h, vpn, s["lan"])):
             continue
         other = _parallel(vpn, fleet.mesh_default(), phones)
-        lines.append("%s %s %s %s %s:%d%s" % (n, public, desk_psk(fleet, desk, h), vpn + (("," + other) if other else ""), s["lan"], s["port"],
+        lines.append("%s %s %s %s %s:%d%s" % (n, public, NONE if phone else desk_psk(fleet, desk, h), vpn + (("," + other) if other else ""), s["lan"], s["port"],
                                               " " + _router(h) if carries else ""))
     return lines
 
@@ -386,20 +401,24 @@ def _parallel(address, mesh, phones):
     return str(b.network_address + (int(ip) - int(a.network_address)))
 
 
-def with_desks(fleet, told, name, lines, desks, groups=None, lan_groups=None, rules=()):
+def with_desks(fleet, told, name, lines, desks, groups=None, lan_groups=None, rules=(), phones=None):
     """A node's piece with the desktops: `lines` (neighbours) and what this node has to know of them. `desks`: {desktop: (the gateway
     node that carries it now or "", full: may its Internet go through here, is its last report within DESK_FRESH)}; `rules`: the
-    lines of carried_rules, without which no gateway node carries anybody.
+    lines of carried_rules, without which no gateway node carries anybody. `phones`: {phone: (full, the pre-shared key it asked with)}.
 
     At each site one gateway node, the first by name, passes PCs on to the nodes there over the LAN: WireGuard takes an address from one
-    peer. Not to a node that the PC's group is given whole: there the PC is a peer itself. What the other gateway nodes carry goes to the
-    nodes at the site through a master."""
+    peer. Not to a node that the PC's group is given whole: there the PC is a peer itself (a phone never is). What the other gateway nodes
+    carry goes to the nodes at the site through a master."""
     nodes = _nodes(fleet, told)
     mine = nodes.get(name)
     if mine is None:
         return lines
     h, s, public, vpn, site = mine
-    carry, there = carriers(fleet), {}
+    carry, there, phones = carriers(fleet), {}, phones or {}
+    desks = dict(desks, **{d: ("", full, False) for d, (full, _p) in phones.items()})
+
+    def direct(d, address, host, theirs, lan):
+        return d not in phones and may_desk(groups, lan_groups, address, host, theirs, lan)
     for d in sorted(desks):
         them = desk_identity(fleet, d) if d not in fleet.hosts and _NAME.match(d) else None
         if them and all(them[1] != x[3] and them[0] != x[2] for x in nodes.values()):
@@ -409,18 +428,18 @@ def with_desks(fleet, told, name, lines, desks, groups=None, lan_groups=None, ru
     out = []
     for x in lines:
         if first and x.split()[0] == first and name not in carry:       # (a gateway node has every PC as its own peer)
-            come = [a for d, (_p, a) in there.items() if not may_desk(groups, lan_groups, a, h, vpn, s["lan"])]
+            come = [a for d, (_p, a) in there.items() if not direct(d, a, h, vpn, s["lan"])]
             x += " " + ",".join(come) if come else ""
         out.append(x)
     for d, (key, address) in there.items():
         home, full, fresh_ = desks[d]
-        line = "%s %s %s %s -" % (d, key, desk_psk(fleet, d, h), address)
+        line = "%s %s %s %s -" % (d, key, phone_psk(phones[d][1], public) if d in phones else desk_psk(fleet, d, h), address)
         if name in carry:
             over = [nodes[n][3] for n in sorted(beside) if n in nodes and name == first and n not in carry
-                    and not may_desk(groups, lan_groups, address, nodes[n][0], nodes[n][3], nodes[n][1]["lan"])]
+                    and not direct(d, address, nodes[n][0], nodes[n][3], nodes[n][1]["lan"])]
             if rules:
                 out.append("%s %s %s" % (line, "full" if full else "split", ",".join(over) or "-"))
-        elif fresh_ and home in carry and home in nodes and nodes[home][4] == site and may_desk(groups, lan_groups, address, h, vpn, s["lan"]):
+        elif fresh_ and home in carry and home in nodes and nodes[home][4] == site and direct(d, address, h, vpn, s["lan"]):
             out.append(line)
     return out + (own_rules(vpn, rules) if name in carry and there and rules else [])
 
@@ -450,6 +469,67 @@ def own_rules(vpn, rules):
             "-A -d %s -p icmp --icmp-type echo-request -j RETURN" % vpn] + list(rules)
 
 
+# ---- a phone at home --------------------------------------------------------------------------------------------------------
+ASK_SKEW = 300                  # seconds a phone's clock may be off, either way
+_ASK_TIME, _ASK_NONCE, _ASK_SIGN = re.compile(r"[1-9][0-9]{9}"), re.compile(r"[0-9a-f]{32}"), re.compile(r"[0-9a-f]{64}")
+
+
+def phone(text, masters, mesh):
+    """What a phone's config says of it: {one, full, keys}. `one`: it has one address, the same on every master; another one stays with the
+    masters. `full`: its Internet goes through the VPN. `keys`: [(master, the pre-shared key they share, 32 bytes)], one for each peer.
+    `masters`: cli.masters_seen, `mesh`: the VPN subnet."""
+    plain, secs = wgeasy.described(text, masters, mesh), wgeasy._sections(text)
+    peers = [dict(p) for n, p in secs if n == "Peer"]
+    addresses = [a for n, p in secs if n == "Interface" for k, v in p if k == "Address" for a in v.split(",")]
+    keys = []
+    for says, peer in zip(plain["masters"], peers):
+        try:
+            key = base64.b64decode(peer.get("PresharedKey") or "", validate=True)
+        except ValueError:
+            continue
+        if len(key) == 32:
+            keys.append((says["name"], key))
+    return {"one": len(addresses) == 1 and _in(plain["address"], plain["vpn_subnet"]) and any(m["name"] for m in plain["masters"]),
+            "full": any("0.0.0.0/0" in [a.strip() for a in (p.get("AllowedIPs") or "").split(",")] for p in peers), "keys": keys}
+
+
+def _mac(key, *words):
+    return hmac.new(key, "\n".join(words).encode(), hashlib.sha256)
+
+
+def phone_key(shared):
+    """The key a phone's question and its answer are signed with, from a pre-shared key of its config."""
+    return _mac(shared, "kiwi-near").digest()
+
+
+def phone_psk(shared, node_public):
+    """The pre-shared key of a phone and a gateway node, as WireGuard writes a key: the phone works out the same, it is never sent."""
+    return base64.b64encode(_mac(shared, "kiwi-near-psk", node_public).digest()).decode()
+
+
+def ask_signature(key, public, when, nonce):
+    return _mac(key, "kiwi-near-ask", public, when, nonce).hexdigest()
+
+
+def answer_signature(key, nonce, body):
+    return _mac(key, "kiwi-near-answer", nonce, hashlib.sha256(body).hexdigest()).hexdigest()
+
+
+def asked_well(public, when, nonce, sign, now):
+    """Do a question's headers have their form, and is its time about now?"""
+    return bool(wgeasy.is_public_key(public) and _ASK_TIME.fullmatch(when) and _ASK_NONCE.fullmatch(nonce) and _ASK_SIGN.fullmatch(sign)
+                and abs(int(when) - now) <= ASK_SKEW)
+
+
+def asked_with(keys, public, when, nonce, sign):
+    """The one of phone()'s keys that signed this question, or None. Every one is tried, whichever it is."""
+    found = None
+    for master, shared in keys:
+        if hmac.compare_digest(ask_signature(phone_key(shared), public, when, nonce), sign):
+            found = (master, shared)
+    return found
+
+
 # ---- the tickets ------------------------------------------------------------------------------------------------------------
 TICKET_LIFE = 3600
 
@@ -460,10 +540,8 @@ def home_key(fleet, master):
 
 
 def tickets(fleet, told, desk, now, masters):
-    """The lines `home ASK PC UNTIL NODES SIGNATURE` for a desktop: for each master in use and each site with a gateway node
+    """The lines `home ASK PC UNTIL NODES SIGNATURE` for a desktop or a phone: for each master in use and each site with a gateway node
     (docs/design/pc-at-home.md, "The ticket"). `masters`: cli.masters_seen."""
-    import hashlib
-    import hmac
     me, nodes, out = desk_identity(fleet, desk), _nodes(fleet, told), []
     if me is None:
         return []

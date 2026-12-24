@@ -2,7 +2,9 @@
 it says per machine. Nothing acts by it yet."""
 import fcntl
 import os
+import shutil
 import sys
+import tempfile
 import types
 import unittest
 
@@ -378,6 +380,34 @@ class TestSshReuse(unittest.TestCase):
             del os.environ["KIWI_SSH_REUSE"]
         self.assertIn("ControlMaster=no", " ".join(seen[2]))
         self.assertEqual(remote.ssh_opts().count("ControlMaster=no"), 1)  # probes and the others as before
+
+    def test_a_kept_connection_is_one_networks_own(self):
+        """Two networks with a machine of the same name: ssh's %C is the same for both, and a kept connection asks for no host key."""
+        from kiwiserver import remote
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        self.addCleanup(remote.configure, remote.KNOWN_HOSTS, remote.IDENTITIES, remote.CERTIFICATES)
+        key = os.path.join(d, "id")
+        with open(key, "w") as f:
+            f.write("one")
+
+        def way(net, identities=()):
+            remote.configure(os.path.join(d, net, "known_hosts"), identities)
+            got = [o for o in remote._reused(remote.ssh_opts()) if o.startswith("ControlPath=")]
+            self.assertEqual(len(got), 1)
+            return got[0]
+        a, b = way("a"), way("b")
+        self.assertNotEqual(a, b)
+        self.assertEqual(a, way("a"))                                  # its own next command still goes through it
+        self.assertTrue(a.endswith("-%C"), a)
+        with_key = way("a", [key])
+        self.assertNotEqual(a, with_key)
+        os.rename(key, key + ".old")                                   # the key is exchanged: it logs in anew
+        with open(key, "w") as f:
+            f.write("two, longer")
+        os.utime(key, ns=(1, 1))
+        self.assertNotEqual(with_key, way("a", [key]))
+        self.assertLess(len(a.split("=", 1)[1].replace("%C", "c" * 40)) + 17, 104)     # what a socket's path may be, with ssh's own ending
 
 
 @unittest.skipUnless(__import__("shutil").which("bash") and __import__("shutil").which("flock"), "bash and flock needed")

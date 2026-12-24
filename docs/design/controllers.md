@@ -348,8 +348,8 @@ is told, and the next one waits 24 hours again. Using the network password or th
 other ends a request.
 
 **Closed store.** The controller sends its own secret key when it asks (the notification settings are in the
-store) and with the last step, and the control node opens the store with it. It is used in memory for that step
-and kept nowhere. The control node that has the store open
+store, and are read in memory) and with the last step, for which the control node opens the store with it. The
+key is kept nowhere. The control node that has the store open
 already knows all that this key opens. If the control node's disk key does not open the pair that signs for the
 desktops, that pair is lost with the old keys: a new one is made, and the desktops need an enrolment code each.
 

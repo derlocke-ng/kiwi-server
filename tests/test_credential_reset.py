@@ -428,6 +428,8 @@ class TestCredentialReset(WebBase):
             said.append((cfg, text, level))
             sent.set()
             return [("ntfy", True, "")]
+        util.write_text(os.path.join(self.c.store._tree(), "pins.json"), json.dumps({"notify/ntfy/token": "tk"}))
+        self.c.store.sync()
         util.write_text(self.f.path, util.read_text(self.f.path).replace("defaults:", "defaults:\n  notify: { ntfy: { url: https://ntfy.example/x } }", 1))
         self.c.save_fleet()
         self.c._close()
@@ -435,11 +437,11 @@ class TestCredentialReset(WebBase):
         self.assertEqual((status, got.get("closed")), (409, True))
         self.assertFalse(self.r.waits())
         self.assertEqual(self.do("ask", "laptop", key=self.keys["phone"])[0], 409)
-        with mock.patch.object(notify, "send", send):
+        with mock.patch.object(notify, "send", send), mock.patch.object(self.c, "_open", side_effect=AssertionError("opened")):
             self.assertEqual(self.do("ask", "laptop", key=self.keys["laptop"])[0], 200)
             self.assertTrue(sent.wait(20))
         self.assertTrue(self.c.locked())
-        self.assertEqual(said[0][0]["ntfy"]["url"], "https://ntfy.example/x")
+        self.assertEqual(said[0][0]["ntfy"], {"url": "https://ntfy.example/x", "token": "tk"})
         self.assertIn("laptop asked", said[0][1])
         self.assertEqual(said[0][2], "emergency")
         self.assertNotIn(self.keys["laptop"], util.read_text(self.r.wait.path))

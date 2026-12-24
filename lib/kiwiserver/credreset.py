@@ -8,10 +8,14 @@ goes in place in one step (Store.new_ways). While a reset is under way, what wou
 (may.frozen).
 """
 import contextlib
+import io
+import json
 import os
 import re
 import secrets as pysecrets
+import tarfile
 import threading
+from types import SimpleNamespace
 
 from . import store as storemod, util
 from .util import KiwiError
@@ -93,13 +97,11 @@ class CredentialReset:
         self.look()
         c, mine = self.control, self._admin(name)
         if c.locked():
-            with self._alone():
-                opened = self._open(mine, key)
-                try:
-                    self._read = self._channels()
-                finally:
-                    if opened:
-                        c._close()
+            self._its_key(mine, key)
+            try:
+                self._read = self._channels(key)
+            except (OSError, ValueError, tarfile.TarError) as e:        # (the controllers are told all the same)
+                util.warn("control: the notification settings could not be read: %s" % e)
         r = self.wait.ask(name, mine)
         c.audit(name, "asked for a credential reset", address=address)
         self._tell(self._asked(r))
@@ -114,13 +116,17 @@ class CredentialReset:
         finally:
             c.lock.release()
 
+    @staticmethod
+    def _its_key(mine, key):
+        if not storemod.is_identity(key) or storemod.public_of(key) != mine:
+            raise util.NamedError("reset-closed", "the secret store is closed: this controller's key opens it")
+
     def _open(self, mine, key):
         """A closed store opened with the asking controller's own key (`mine`: its public half): True. It was open: False."""
         c = self.control
         if not c.locked():
             return False
-        if not storemod.is_identity(key) or storemod.public_of(key) != mine:
-            raise util.NamedError("reset-closed", "the secret store is closed: this controller's key opens it")
+        self._its_key(mine, key)
         c.store.recover_move()
         c._open(key)
         return True
@@ -170,10 +176,19 @@ class CredentialReset:
                 util.warn("control: the credential reset was not told: %s" % e)
         threading.Thread(target=work, daemon=True).start()
 
-    def _channels(self):
-        """(the notification settings, the network's name), from the open store."""
+    def _channels(self, key=""):
+        """(the notification settings, the network's name), from the open store. `key`: read with it from the closed one, in
+        memory: the store does not open for it, so nothing else starts to work with it."""
         from . import cli, config
-        fleet = config.Fleet.load(self.control.fleet_path)
+        c = self.control
+        if key:
+            import yaml
+            net = yaml.safe_load(storemod.decrypt_file(key, c._fleet_file("fleet.yaml") + ".age")) or {}
+            with tarfile.open(fileobj=io.BytesIO(storemod.decrypt_file(key, c.store.file))) as tar:
+                pins = json.loads(tar.extractfile("pins.json").read()) if "pins.json" in tar.getnames() else {}
+            fleet = SimpleNamespace(defaults=net.get("defaults") or {}, pins=lambda: pins)
+        else:
+            fleet = config.Fleet.load(c.fleet_path)
         return cli.notify_config(fleet), str(fleet.defaults.get("domain") or "")
 
     # ---- the new password and recovery key ----------------------------------------------------------------------------
@@ -190,7 +205,9 @@ class CredentialReset:
         other = storemod.kind_error(recovery, st.pq())
         if other:
             raise storemod.KindError(other)
-        with self._alone(), self.wait.lock:         # (a stop comes before this, or finds nothing to stop)
+        # (a stop comes before this, or finds nothing to stop; a desktop's report waits: with the store open and its signing
+        # pair not, a new pair would be made, answers.ready)
+        with self._alone(), c.answers.steady(), self.wait.lock:
             mine, r = self._admin(name), self.wait.request
             if r is None:
                 raise KiwiError("no credential reset is under way: nothing changed")

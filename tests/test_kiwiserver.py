@@ -95,6 +95,11 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="kiwi-server-test-")
         write(os.path.join(self.tmp, "secrets", "wg.conf"), "[Interface]\nPrivateKey=x\n")
         self.roles = rolesmod.discover()
+        # nobody is asked which releases there are: tests failed the moment one came out (23 Dec 2026). A test that wants an
+        # answer gives its own (newest_release, newest_major)
+        asks = mock.patch.object(selfupdatemod, "ask", side_effect=OSError("a test asks nobody outside"))
+        asks.start()
+        self.addCleanup(asks.stop)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)

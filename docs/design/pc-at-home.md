@@ -98,6 +98,67 @@ only way out (no router behind it), it stays the gateway, and the status says so
 - **TVs, printers, small computers**: translated by the node as today, with LAN groups for less. The node is their kill switch: what
   they send leaves through a master or not at all.
 
+## The ticket
+
+Built on the branches `pc-at-home-masters` (control node, masters, gateway node) and `pc-at-home-agent` (the PC's agent). This section is
+what the two have in common. Example: PC 10.8.3.4, gateway nodes 10.8.0.5 and 10.8.0.6, masters 10.8.0.1 and 10.8.0.2 (its range
+for phones: 10.9.0.0/16).
+
+**1. The control node gives it.** The answer to a PC's report (once a minute, signed with the key of its answers as every line there)
+has a line for each master in use and each site with a gateway node:
+
+    home ASK PC UNTIL NODES SIGNATURE
+    home 10.8.0.1 10.8.3.4 1766620800 10.8.0.5,10.8.0.6 5f0c...
+    home 10.9.0.2 10.8.3.4 1766620800 10.8.0.5,10.8.0.6 91be...
+
+- `ASK`: where this PC asks that master through its own tunnel to it (the second master: in its range for phones).
+- `PC`: the PC's VPN address. `UNTIL`: Unix time, one hour from now. `NODES`: the VPN addresses of that site's gateway nodes.
+- `SIGNATURE`: HMAC-SHA256 as 64 hex digits, over `kiwi-home`, the master's own VPN address (10.8.0.2, not `ASK`), `PC`, `UNTIL`
+  and `NODES`, joined by newlines, none at the end. The key is that master's own, from the network's seed: the control node and that
+  master have it (its standby master too), no node, no PC, no other master.
+- Only for a PC with Auto-connect on whose report says `near on`, that is on the VPN and not being removed.
+
+**2. The PC hands it over.** TCP to `ASK`, port 51826, from its VPN address, through its own tunnel to that master: one line, the VPN
+address of the node it goes to, then the ticket. One line comes back, and the master closes:
+
+    10.8.0.5 10.8.3.4 1766620800 10.8.0.5,10.8.0.6 5f0c...
+    ok 3580
+
+| Answer | Meaning |
+|---|---|
+| `ok SECONDS` | the address goes to that node within a second, for so long |
+| `no form` | the line is none |
+| `no signature` | not signed for this master, or changed |
+| `no old` | its hour is over (or a clock is wrong) |
+| `no address` | it did not come from the PC's own address on the VPN |
+| `no node` | the node is not in the ticket, or not on this master's VPN |
+| `no elsewhere` | the address is at another node: only the PC's own tunnel moves it |
+
+The PC closes and changes over once each master that answers its echo said `ok`: nodes' peer with the ranges; the masters' peers
+**removed and added again** with their endpoint, without ranges and keepalive. The master does the same with its peer for the PC. So
+neither has a session of before, and any handshake after it means one thing: the PC is elsewhere.
+
+**3. A newer one** goes the same way to the same address and port, now through the node. It counts when the address is at that node and
+`UNTIL` is later. Every ten minutes is enough. Without one the address goes back to the PC's own peer at `UNTIL`.
+
+**4. Leaving.** The PC removes the masters' peers and adds them again as its profile has them, with ranges and keepalive. Its first
+packet is a handshake, and each master takes the address back within a second. No word is needed, no ticket.
+
+**5. A master that knows no ticket** (restarted, in RAM, a standby master) drops what the PC sends through the node: its echo to that
+master (`ASK`) through the node gets no answer, and port 51826 does not connect. The PC then uses its own tunnel (4), and comes home
+again with the ticket it has (2). With two masters and one of them silent it can stay at home: it gives that master's peer `ASK/32` alone,
+hands the ticket over, and makes the peer anew without ranges.
+
+**6. What the PC is told of the nodes** (`near SUM` in the answer, `GET /api/client/near`, signed as today) has no `at` line any more:
+
+    NAME PUBLIC-KEY PRE-SHARED-KEY VPN-ADDRESS[,ADDRESS-IN-THE-SECOND-RANGE] LAN-ADDRESS:PORT [ROUTER]
+
+- With a sixth field: a gateway node, which carries the PC. Every one of the network, wherever the PC is: it tries those whose LAN address
+  is in the subnet of its card. `ROUTER` is that node's own `network.gateway`, or `-` when nobody knows it.
+- With five: a node at the site where the PC is that its group is given whole, reached directly (#1146). They come once a report said
+  `home NAME`, the gateway node that carries the PC now.
+- The report's lines: `near on` (Auto-connect is on; no LAN is checked for it any more) and `home NAME`, left out while none carries it.
+
 ## Tried
 
 Three runs, 24 December 2026, without NetworkManager, DHCP and the kill switch (#1146 measured up to 3.7 s with the first two).

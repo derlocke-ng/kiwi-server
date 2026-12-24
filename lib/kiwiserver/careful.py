@@ -228,14 +228,15 @@ def master_back(host, tgt, before, run=remote.run, wait=WAIT, grace=GRACE, sleep
         sleep(5)
 
 
-def look(host, run=remote.run, reach=remote.reach):
-    """Why a master in use does not carry the network now, "" when it does: asked before the other one's turn."""
+def look(host, run=remote.run, reach=remote.reach, wait=0):
+    """Why a master in use does not carry the network now, "" when it does: asked before the other one's turn. `wait`: seconds its
+    services get, after its apply."""
     try:
         tgt = reach(host)
         run(tgt, "true")
     except KiwiError:
         return "is unreachable"
-    bad = master_back(host, tgt, ("", []), run=run, wait=0)
+    bad = master_back(host, tgt, ("", []), run=run, wait=wait)
     return "is not well (%s)" % ", ".join(bad) if bad else ""
 
 
@@ -383,13 +384,17 @@ def holds(host, address, run=remote.run, reach=remote.reach):
 def order(fleet, roles, hosts, renderer, holds=holds, me=None):
     """The machines one after the other, the least important first: leaves, then the ones that answer
     for names or open disks (of a pair with a moving address the one that waits first), then standby
-    masters, the masters, and the machine this runs on (`me`, the control node) last."""
+    masters, the masters, and the machine this runs on (`me`, the control node) last. A standby master that was a master in use until
+    lately comes after its first one: this apply takes its own keys from it (masters.changing)."""
+    from . import masters as mastersmod
+
     def master(h):
         return h.role in roles and roles[h.role].node_type == "master"
     mine = [h for h in hosts if h.name == me]
     rest = [h for h in hosts if h.name != me]
     masters = [h for h in rest if master(h) and not h.standby_of]
     standbys = [h for h in rest if h.standby_of]
+    late = [h for h in standbys if h in mastersmod.changing(fleet)]
     nodes = [h for h in rest if h not in masters and h not in standbys]
     core = [h for h in nodes if {"dns", "tang", "vip", "gateway"} & set(h.modules or [])]
     leaves = [h for h in nodes if h not in core]
@@ -401,7 +406,7 @@ def order(fleet, roles, hosts, renderer, holds=holds, me=None):
             address = str(((h.role_settings_raw or {}).get("vip") or {}).get("address") or "").split("/")[0]
             holding[h.name] = bool(holds(h, address)) if address else False
     core.sort(key=lambda h: (1 if holding.get(h.name) else 0, h.name))
-    return sorted(leaves, key=lambda h: h.name) + core + standbys + masters + mine
+    return sorted(leaves, key=lambda h: h.name) + core + [h for h in standbys if h not in late] + masters + late + mine
 
 
 def network_names(renderer):

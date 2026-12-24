@@ -5962,6 +5962,15 @@ def cmd_apply(args):
     if moves:
         util.say(moves)
     away, alone, behind = [], [], []
+
+    def first_not_well(h):
+        """{its first master: why} for a standby master that still runs with the keys of its time in use (masters.changing) and would give
+        them up now, while that one does not carry the network. Asked for by itself it is applied all the same: a person's word."""
+        if args.ssh or args.no_run or len(hosts) == 1 or h not in mastersmod.changing(fleet):
+            return {}
+        why = "is not well" if h.standby_of in failed + away else carefulmod.look(
+            fleet.hosts[h.standby_of], remote.run, remote.reach, carefulmod.WAIT if h.standby_of in [x.name for x in hosts] else 0)
+        return {h.standby_of: why} if why else {}
     if getattr(args, "careful", False) and not args.ssh and not args.no_run:
         # one machine after the other, the least important first, each asked before the next; the first
         # that fails stops it (careful.py)
@@ -6015,7 +6024,7 @@ def cmd_apply(args):
                 continue
             # the other master is away or not well: this one carries everyone and is left alone, unless asked for by itself
             gone = carefulmod.other_masters_gone(h, in_use, state, lambda m: carefulmod.look(m, remote.run, remote.reach)) \
-                if mine and not alone_asked else {}
+                if mine and not alone_asked else first_not_well(h)
             if gone:
                 alone.append(h.name)
                 util.warn("%s is the only master left: skipped, nothing changed there (%s; it gets its update when %s back and well)"
@@ -6127,6 +6136,12 @@ def cmd_apply(args):
                     failed.append(h.name)
                     util.error("not applied: %s is not well, and %s carries the network alone. Apply %s by itself to do it all the same"
                                % (" and ".join(gone), h.name, h.name), h.name + ": ")
+                    continue
+                gone = first_not_well(h)
+                if gone:
+                    failed.append(h.name)
+                    util.error("not applied: %s, and %s keeps its own VPN server keys until it is well. Apply %s by itself to do it all the same"
+                               % (" ".join(next(iter(gone.items()))), h.name, h.name), h.name + ": ")
                     continue
                 one(h, "")
             continue

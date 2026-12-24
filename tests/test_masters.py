@@ -1024,6 +1024,33 @@ class TestMasters(Base):
                         self.assertIn(theirs["privateKey"], self.secret("wg-easy/crumble-b.conf"))
             self.assertGreater(cuts, 1 if stage != "first" else 0, stage)
 
+    def test_a_power_cut_between_the_secret_store_and_the_networks_file(self):
+        """The control node saves the secret store at the end of the command and the network's file after it (Control.save_fleet). Cut
+        off in between, the file is the one from before each step, with the secrets of after it: the second master keeps the keys it
+        runs with, never new ones, and the same command goes on."""
+        _before, path = self.two(exit="crumble-b")
+        theirs = json.loads(self.secret("wg-easy/crumble-b.json"))["server"]
+        for stage in ("devices", "first", "standby"):
+            before = util.read_text(path)
+            with self.hearing(self.EVERY, ("papaya.kiwi", "bert")):
+                self.assertEqual(self.back(path)[1]["stage"], stage)
+            after, had = util.read_text(path), self.secrets()
+            util.write_text(path, before)
+            self.assertEqual(json.loads(self.secret("wg-easy/crumble-b.json"))["server"], theirs, stage)
+            conf = next(t for n, t in self.files(path, "crumble-b").items() if n.endswith("vpn-server/wg0.conf"))
+            self.assertIn(theirs["privateKey"], conf, stage)                                # (what its next bundle has)
+            self.runs(path, "crumble")
+            with self.hearing(self.EVERY, ("papaya.kiwi", "bert")):
+                for _ in range(3):
+                    if util.read_text(path) == after:
+                        break
+                    self.back(path)
+                    self.runs(path, "crumble")
+            self.assertEqual(util.read_text(path), after, stage)
+            for name in ("wg-easy/crumble.json", "wg-easy/crumble-b.json", "devices/anna.conf", "devices/bert.conf"):
+                self.assertEqual(self.secret(name), had["secrets/" + name], (stage, name))
+        self.assertEqual(config.Fleet.load(path).hosts["crumble-b"].standby_of, "crumble")
+
     def test_what_it_keeps_of_its_own_is_said(self):
         """A key of its own at the VPN provider stays with it; its VPN server's settings are its first master's again."""
         def more(text):

@@ -2507,6 +2507,24 @@ ks_seed_before() { # ID   — is it a seed the fleet had before this one, as it 
     [[ -n ${1:-} && " ${KS_SEED_FROM:-} " == *" $1 "* ]]
 }
 
+ks_seed_ours() { # [WHAT IS SAID FIRST]   — are the secrets of this role those of the stack that runs here, or newer ones of it?
+    # Before the first step that changes anything (ks_main, ks_stack_standalone: the data disks' keys derive from the seed
+    # too), and again before the stack's files. The fleet replaced its seed and says so, by the seeds before this one that a
+    # machine may still have (one that was off or skipped in two rotations has not the last of them): what changed with it
+    # are secrets the containers read at every start (the fleet keeps the others as they were), and the containers that read
+    # them restart later on
+    local had
+    had=$(sed -n 's/^STACK_SEED_ID=//p' "$KS_STACK_ENV" 2>/dev/null) || true
+    [[ -n $had && -n ${KS_SEED_ID:-} && $had != "$KS_SEED_ID" ]] || return 0
+    ks_seed_before "$had" && return 0
+    ks_die "the service secrets of this machine are of another seed ($had) than this network's ($KS_SEED_ID): its databases" \
+           "and its data disks do not take the ones that came with this apply.${1:+ $1}" \
+           "The network's secrets/seed was lost: restore that file from the network backup." \
+           "The whole network was restored from an older backup: rotate its service secrets (kiwi-server rotate NETWORK seed)," \
+           "which brings every machine onto one set. To start over with new secrets on an empty stack, remove $KS_STACK_ENV and" \
+           "the data directories first"
+}
+
 ks_stack_unpack() {
     # Everything the generator rendered (compose file, module configs, gw.sh)
     # is root's: root runs the stack and the host units execute some of these
@@ -2518,17 +2536,9 @@ ks_stack_unpack() {
     if [[ -f $KS_STACK_ENV ]]; then
         local old_seed
         old_seed=$(sed -n 's/^STACK_SEED_ID=//p' "$KS_STACK_ENV")
-        if [[ -n $old_seed && -n ${KS_SEED_ID:-} && $old_seed != "$KS_SEED_ID" ]] && ks_seed_before "$old_seed"; then
-            # the fleet replaced its seed and says so, by the seeds before this one that a machine may still have
-            # (one that was off or skipped in two rotations has not the last of them): what changed with it are secrets the
-            # containers read at every start (the fleet keeps the others as they were), and
-            # the containers that read them restart below
-            ks_say "the fleet's seed was replaced ($old_seed -> $KS_SEED_ID): the secrets that follow it change now"
-        elif [[ -n $old_seed && -n ${KS_SEED_ID:-} && $old_seed != "$KS_SEED_ID" ]]; then
-            ks_die "the fleet's seed changed ($old_seed -> $KS_SEED_ID): the generated secrets differ from the ones the" \
-                   "running databases were set up with. Restore secrets/seed from the fleet backup; to start over with" \
-                   "new secrets on an empty stack, remove $KS_STACK_ENV and the data directories first"
-        fi
+        ks_seed_ours
+        [[ -z $old_seed || -z ${KS_SEED_ID:-} || $old_seed == "$KS_SEED_ID" ]] \
+            || ks_say "the fleet's seed was replaced ($old_seed -> $KS_SEED_ID): the secrets that follow it change now"
         old_rt=$(sed -n 's/^STACK_RUNTIME=//p' "$KS_STACK_ENV")
         old_dir=$(sed -n 's/^STACK_DIR=//p' "$KS_STACK_ENV")
         old_services=$(sed -n 's/^STACK_SERVICES="\(.*\)"$/\1/p' "$KS_STACK_ENV")
@@ -3790,6 +3800,7 @@ ks_stack_standalone() { # DIR   — `kiwi-stack apply DIR`: a bundle without a r
     ks_log_open
     exec > >(tee -a "$KS_LOG") 2>&1
     ks_say "kiwi-stack $KS_VERSION — stack ${KS_STACK_MODULES[*]} on $KS_HOSTNAME from $KS_BUNDLE_DIR ($KS_OS)"
+    ks_seed_ours "Nothing changed here."
     trap 'ks_fail $? $LINENO "$BASH_COMMAND"' ERR
     set -E
     ks_trust_ca
@@ -3863,6 +3874,7 @@ ks_main() {
         ks_say "already applied on $(cat "$KS_MARKER") — run with --force to apply again"
         exit 0
     fi
+    ks_seed_ours "Nothing changed here."
     # a failed step names itself and leaves role.failed; a success removes it
     trap 'ks_fail $? $LINENO "$BASH_COMMAND"' ERR
     set -E

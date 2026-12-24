@@ -507,25 +507,38 @@ Not tried on machines yet.
 
 `kiwi-server masters NETWORK NAME --standby` (`masters.stand_by`, backlog 204). The network's data changes, nothing is applied.
 
-- **What makes it safe.** Every machine and device has its place on the first master already, with the same address. The
-  second master runs with its own keys until its next apply, whatever the data says. So nobody loses a way that
-  works before the first master is their way.
-- **The one exception** is a phone with the plain WireGuard app whose group has this master as its exit: its config
-  sends the Internet to the second master's key, and the phone knows only the config it scanned. So these come first
-  (stage `devices`): the groups' `exit` goes, their configs name the first master alone, and the master stays
-  in use with their peers. The same command does the rest (stage `standby`).
-- **Who is connected is asked, not assumed.** Before the second stage both masters say who shook hands with
-  them in the last three minutes. A device with a new config has no peer for the second master, so one that the second
-  master still hears has the old one. A machine that only the second master hears would be cut off. Either refuses it.
-- **The order.** The fleet file first, in one write: the block back under the first master's `standby:`, the exits out.
-  Then the phones' configs, and only after them the configs that master issued, its keys and its peers
-  (`secrets/wg-easy/NAME.json`). While one of these files is left, the same command goes on. `--in-use` on
-  such a network cleans first: it never starts with peers from before, one of which may have been removed since.
+- **One gate.** A bundle, an apply, a careful apply, a push of new peers and a cut all follow the fleet file. So the
+  fleet file is where it is decided: the second master stays a master in use there, with its own keys and peers, until
+  the first one was seen to carry the network without it. The first run marks it (`becomes_standby`), and that takes
+  the link away from the first master only (`masters.link`). `masters.waits` is the gate: the first master runs its newest settings (its last
+  apply, or its agent's report of its bundle), its VPN server and Pi-hole are up (`careful.look`), and nobody is
+  connected through the second one alone. Then the block goes back under the first master's `standby:`. By that
+  change nothing of the first master's VPN server restarts: only the groups' rules lose the second master's own pages, and
+  those load while it runs.
+- **Phones.** A plain WireGuard app knows only the config it scanned, not the one kept here. So the file
+  `secrets/devices/NAME@MASTER.exit` remembers that a config with that master's peer first was issued, whenever such a config is
+  written over (`access --exit`, a new config, this command). It goes when the phone shows another config: a device shakes hands with every
+  peer of its config every two minutes, so one whose last handshake with the first master is ten minutes newer
+  than with the second has no peer for that one. Traffic would say less: an idle phone sends keepalives only. A second
+  master that was started a short time before does not count. What is not known waits, by name.
+- **A phone at home** signs its question for the gateway nodes with the pre-shared key of its first peer. While that
+  file is there, the control node takes the key of the config from before too (`masters.issued_before`).
+- **After the change, until its apply,** the second master still runs with its own keys and peers. They stay in the network's data
+  until then (`secrets/wg-easy/NAME.json`, the configs it issued): a cut or a removal goes there with the key the
+  device has there, and `--in-use` gives it back the keys it runs with. An apply of both takes the first master
+  first, the careful one too, and leaves the second alone while that one is not well (a person who asks for
+  the second alone gets it). When its apply is known, they go.
+- **The steps.** `devices`, `first`, `standby`, `rest`: which one is next is read from the data, so a run that was cut off
+  goes on. The secret store is saved before the network's file: a cut between the two leaves the step to be
+  done again, and no key is lost by it.
+- **The control node** goes on alone after the first run (`Control.standby_tick`, every two minutes), except that it
+  changes no phone's config unasked. It asks the masters without holding its lock, and does the step only when
+  the data is still what the answers were about.
 - **Its settings.** `--in-use` copied the first master's settings into its block. What still equals them goes, what
   differs stays and is named: nobody can tell a wish from a leftover. Of the VPN server's settings only its own
   `public_ip` stays, because a standby master is its first master there.
-- **The applies.** The first master, then its standby master after it (`apply` takes them in this order), then the nodes.
-- Refused: the first master, a master with a standby master of its own, one whose Tang server unlocks a machine, a
+- `--anyway` passes devices that may lose the VPN and a second master that is lost, never the first master's state.
+- Refused: the first master, a master with a standby master of its own, one whose Tang server unlocks a machine or a desktop, a
   rotation of the masters' WireGuard keys under way, somebody who has a place on the second master only.
 
 Not tried on machines yet.

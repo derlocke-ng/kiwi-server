@@ -1030,10 +1030,12 @@ class TestMasters(Base):
         runs with, never new ones, and the same command goes on."""
         _before, path = self.two(exit="crumble-b")
         theirs = json.loads(self.secret("wg-easy/crumble-b.json"))["server"]
-        for stage in ("devices", "first", "standby"):
+        stages = []
+        while stages[-1:] != ["standby"]:
             before = util.read_text(path)
             with self.hearing(self.EVERY, ("papaya.kiwi", "bert")):
-                self.assertEqual(self.back(path)[1]["stage"], stage)
+                stage = self.back(path)[1]["stage"]
+            stages.append(stage)
             after, had = util.read_text(path), self.secrets()
             util.write_text(path, before)
             self.assertEqual(json.loads(self.secret("wg-easy/crumble-b.json"))["server"], theirs, stage)
@@ -1049,7 +1051,7 @@ class TestMasters(Base):
             self.assertEqual(util.read_text(path), after, stage)
             for name in ("wg-easy/crumble.json", "wg-easy/crumble-b.json", "devices/anna.conf", "devices/bert.conf"):
                 self.assertEqual(self.secret(name), had["secrets/" + name], (stage, name))
-        self.assertEqual(config.Fleet.load(path).hosts["crumble-b"].standby_of, "crumble")
+        self.assertEqual((stages[0], config.Fleet.load(path).hosts["crumble-b"].standby_of), ("devices", "crumble"))
 
     def test_what_it_keeps_of_its_own_is_said(self):
         """A key of its own at the VPN provider stays with it; its VPN server's settings are its first master's again."""

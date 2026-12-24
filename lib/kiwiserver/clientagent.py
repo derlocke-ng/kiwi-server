@@ -749,7 +749,7 @@ ks_put() {      # POLICY [quiet]: written whole, by a rename, and only when the 
     # (the first one: only once the masters' connections are made, with their mark and up by themselves. A kill switch that refuses
     # its first file closes the computer but for WireGuard's packets with the marks of the connections there are, and only through
     # those comes a file it takes; docs/design/pc-at-home.md)
-    if [ -n "$want" ] && [ ! -e "$f" ] && ! conns_made; then return 0; fi
+    if [ -n "$want" ] && [ ! -e "$f" ] && [ ! -e "$st/vpn.ready" ]; then return 0; fi
     if [ -z "$want" ]; then
         if [ -f "$st/killswitch.sum" ]; then rm -f "$f" "$st/killswitch.sum"; say "the kill switch's network policy is gone"; fi
         return 0
@@ -773,9 +773,6 @@ ks_put() {      # POLICY [quiet]: written whole, by a rename, and only when the 
     echo "$sum" > "$st/killswitch.sum"
     if [ "$sum" = "$was" ] && [ -z "$own" ]; then say "the kill switch's network file was not as this agent wrote it: written again"
     elif [ -z "${2:-}" ]; then say "the kill switch's network policy is in place$([ -x /usr/local/sbin/kiwi-killswitchd ] || echo ' (kiwi-killswitch is not installed: kiwi install kiwi-killswitch)')"; fi
-}
-conns_made() {  # does every master of its profile have its connection (conn_keep: made, marked and set to come up)?
-    [ -s "$st/vpn.made" ] && { ! grep -q '^b ' "$st/masters" 2>/dev/null || [ -s "$st/vpn-b.made" ]; }
 }
 ks_afresh() {   # the network's file again, one line end longer: the kill switch takes other bytes as new settings, and a set-aside
     # ends (never `kiwi-killswitch mode`: that keeps the network's default as its person's pick, and a default the network
@@ -863,7 +860,7 @@ auto_of() {     # PROFILE: its masters and the kill switch's file, kept for ever
     sed -n 's/^killswitch //p' "$p" | base64 -d > "$st/ks.json.new" 2>/dev/null && mv -f "$st/ks.json.new" "$st/ks.json"
     rm -f "$st/ks.json.new"
     if [ ! -s "$st/masters" ]; then         # no place on the VPN (any more): nothing to look at
-        rm -f "$st/masters" "$st/ks.json" "$st/prefer" "$st/ksmode" "$st/exit" "$st/auto" "$st/auto.set" "$st/auto.own" "$st/near"
+        rm -f "$st/vpn.ready" "$st/masters" "$st/ks.json" "$st/prefer" "$st/ksmode" "$st/exit" "$st/auto" "$st/auto.set" "$st/auto.own" "$st/near"
         watch_set no; return 0
     fi
     grep -q '^b ' "$st/masters" || rm -f "$st/prefer"
@@ -1209,7 +1206,7 @@ masters_set() { # yes|no [OWN]: the masters' connections up (and up by themselve
 # the other end again within seconds. Nothing here goes past WireGuard but, with split tunnel, the Internet: through the
 # LAN's own router, also where DHCP names the node (home_ways)
 declare -A NN=() NP=() NK=() NX=() NL=() ND=()  # by VPN address: name, public key, pre-shared key, address at the second master, LAN address; a gateway node's router (or -)
-declare -A NG=() NT=() NW=() NR=() NQ=() NS=()  # and: "try" or "direct", when it is tried next, tries so far, bytes received and sent, the LAN it was tried on
+declare -A NG=() NT=() NW=() NR=() NQ=() NEAR_LAN=()  # and: "try" or "direct", when it is tried next, tries so far, bytes received and sent, the LAN it was tried on
 declare -A NEAR_LEFT=()                         # to be told that this computer is reached through the master again: its interface
 declare -A HM=() HT=() HP=() HB=() HW=()       # at home, by the master's letter: echoes missed, when its ticket is renewed, when it is given again, the pause for that, the ticket's end
 NEAR_IF='' NEAR_TX=0 NEAR_LEFT_N=0 NEAR_ASKED=0 NEAR_TOLD='' NEAR_MORE=0 NEAR_AT=0 NEAR_TRIES=''
@@ -1402,7 +1399,7 @@ home_on() {     # ADDRESS DEVICE: the node there has shaken hands and answered: 
     HOME_L=a; [ "${MC[a]:-}" = "$NEAR_IF" ] || HOME_L=b
     # full tunnel, and the other master's connection has the default route (this one's was silent): this one takes it, which makes
     # its peers anew: tried again with the next turn
-    line x "$wst/mode"; [ "$x" != full ] || { line x "$st/exit"; [ "${x:-a}" = "$HOME_L" ] || { exit_set "$HOME_L"; NS[$v]=; return 1; }; }
+    line x "$wst/mode"; [ "$x" != full ] || { line x "$st/exit"; [ "${x:-a}" = "$HOME_L" ] || { exit_set "$HOME_L"; NEAR_LAN[$v]=; return 1; }; }
     for l in a b; do
         [ -n "${MN[$l]:-}" ] || continue
         ticket "$l" "$v"
@@ -1428,7 +1425,7 @@ home_on() {     # ADDRESS DEVICE: the node there has shaken hands and answered: 
         rm -f "${wst:?}"/home.[ab] "${wst:?}"/psk.[ab]; return 1
     fi
     rm -f "${wst:?}/home.no"; HOME_NO=
-    HOME_V=$v HOME_DEV=$2 HOME_N=0 HOME_LAN=${NS[$v]}               # (the LAN as it was when the node was tried: a cable moved since counts)
+    HOME_V=$v HOME_DEV=$2 HOME_N=0 HOME_LAN=${NEAR_LAN[$v]}               # (the LAN as it was when the node was tried: a cable moved since counts)
     home_ways "$v" "$2"; echo "$HOME_LAN ${ND[$v]:--}" > "$wst/lan"
     home_ranges
     wg set "$NEAR_IF" peer "$key" allowed-ips "$v/32,$HOME_ALL" 2>/dev/null || { home_off "WireGuard took no ranges for ${NN[$v]}"; return 1; }
@@ -1509,11 +1506,11 @@ home_find() {   # is a gateway node of the network on a LAN this computer is on?
         lan_of "${NL[$v]%%:*}"
         if [ -z "$DEV" ]; then          # (not on such a LAN: what was lifted for one before is shut again, also before a sleep)
             [ -z "${NG[$v]:-}" ] || near_out "$v"
-            [ -z "${NO[$v]:-}" ] || { NO[$v]=; NS[$v]=; ways_shut; }
+            [ -z "${NO[$v]:-}" ] || { NO[$v]=; NEAR_LAN[$v]=; ways_shut; }
             continue
         fi
         NEAR_TRIES=1; lan_now "$DEV"
-        if [ "$LAN_IS" != "${NS[$v]:-}" ]; then NS[$v]=$LAN_IS; NT[$v]=0; NW[$v]=0; [ -z "${NO[$v]:-}" ] || { NO[$v]=; ways_shut; }; fi
+        if [ "$LAN_IS" != "${NEAR_LAN[$v]:-}" ]; then NEAR_LAN[$v]=$LAN_IS; NT[$v]=0; NW[$v]=0; [ -z "${NO[$v]:-}" ] || { NO[$v]=; ways_shut; }; fi
         if [ -z "${NG[$v]:-}" ]; then
             clock; [ "$NOW" -ge "${NT[$v]:-0}" ] || continue
             wg set "$NEAR_IF" peer "${NP[$v]}" preshared-key <(printf '%%s\n' "${NK[$v]}") endpoint "${NL[$v]}" persistent-keepalive 25 allowed-ips "" 2>/dev/null || { near_later "$v"; continue; }
@@ -1567,7 +1564,7 @@ near_off() {    # none any more: not at home any more, Auto-connect off, the wat
         rm -f "${wst:?}/near.on"
         NG=(); near_names
     fi
-    NN=() NP=() NK=() NX=() NL=() ND=() NG=() NT=() NW=() NR=() NQ=() NS=(); NEAR_IF= NEAR_TRIES=; rm -f "${wst:?}/near.took"
+    NN=() NP=() NK=() NX=() NL=() ND=() NG=() NT=() NW=() NR=() NQ=() NEAR_LAN=(); NEAR_IF= NEAR_TRIES=; rm -f "${wst:?}/near.took"
 }
 near_tell() {   # a node answers where it heard this computer last: one ping through the master to each that was reached directly,
     # again with the next turns while it does not answer (no network yet), ten at most
@@ -1614,7 +1611,7 @@ near_ready() {  # the nodes the control node named, and the connection that lead
         for v in "${!NP[@]}"; do
             [ -z "${seen[$v]:-}" ] || continue
             if [ "$v" = "$HOME_V" ]; then home_off "it is named no more"; elif [ -n "${NG[$v]:-}" ]; then near_out "$v"; fi
-            unset "NN[$v]" "NP[$v]" "NK[$v]" "NX[$v]" "NL[$v]" "ND[$v]" "NT[$v]" "NW[$v]" "NS[$v]"
+            unset "NN[$v]" "NP[$v]" "NK[$v]" "NX[$v]" "NL[$v]" "ND[$v]" "NT[$v]" "NW[$v]" "NEAR_LAN[$v]"
         done
         HOME_LIST=$(printf '%%s\n' "${!ND[@]}" | LC_ALL=C sort | tr '\n' ' ')
         near_keep; ks_again                     # (the kill switch lets WireGuard's packets out to the ones in its file)
@@ -2218,7 +2215,8 @@ vpn_part() {    # PROFILE [again]: its VPN as NetworkManager connections, one fo
                 *) rm -f "$st/vpn-b.endpoint" ;;
             esac
             if ! con_swap "$conb" "$tmp/$conb.conf"; then
-                say "its VPN connection $conb could not be made: $(tr '\n' ' ' < "$err" | cut -c1-160)"; rm -rf "$tmp"; return 1
+                say "its VPN connection $conb could not be made: $(tr '\n' ' ' < "$err" | cut -c1-160)"; rm -rf "$tmp"
+                : > "$st/vpn.ready"; killswitch; return 1       # (the first one is there: it is protected now, and a better file comes through that one)
             fi
             rm -rf "$tmp"
             echo "$sum" > "$st/vpn-b.sum"
@@ -2227,7 +2225,7 @@ vpn_part() {    # PROFILE [again]: its VPN as NetworkManager connections, one fo
         [ -n "$again" ] && [ -z "$madeb" ] || conn_set "$conb" b "$madeb" "$upb"
         [ -z "$madeb" ] && [ -s "$st/vpn-b.made" ] || conn_keep "$conb" b
     fi
-    killswitch                              # (the first file waited for them: ks_put)
+    : > "$st/vpn.ready"; killswitch         # (the first file waited for them: ks_put)
     # one look now, under this lock: the exit, the names and the LAN as they are (`again`: the look that called goes on)
     [ -n "$again" ] || { [ -s "$st/masters" ] && looked; }
     return 0

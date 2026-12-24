@@ -180,7 +180,7 @@ class TestNamed(AtHome):
         self.assertEqual(said("armed = false\nnetwork_mode = off\nnetwork_refused = open\nnetwork_error = x\n")[0], "refused-open x")
         what, words = said("armed = false\nnetwork_mode = \nnetwork_error = missing gateways\n")
         self.assertEqual((what, words[0], words[1]), ("refused-open missing gateways", "Kill switch off, it refused the network's file: missing gateways", "bad"))
-        self.assertIn("nothing keeps", words[2])
+        self.assertIn("Nothing keeps", words[2])
         self.assertLessEqual(len(words[2]), 140)
         self.assertEqual(said("armed = false\nnetwork_mode = off\nnetwork_error = missing gateways\n")[0], "refused missing gateways")    # (off is a choice)
         self.assertEqual(said("armed = true\nnetwork_mode = full\n")[0], None)

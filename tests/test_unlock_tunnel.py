@@ -274,7 +274,7 @@ class TestTheMastersSide(Tunnel):
         self.assertIn("OnUnitActiveSec=30s", read(os.path.join(d, "systemd", "kiwi-relay-gate.timer")))
         os.remove(log)
         self.assertEqual(master(lines), [])                                    # the same keys: no tunnel cut
-        self.assertEqual(master([]), ["pgrep -f ^sshd[a-z-]*: kiwi-relay"])    # damson's key went: its tunnel ends now
+        self.assertEqual(master([]), ["pgrep -f ^sshd[a-z-]*: kiwi-relay"] * 2)    # damson's key went: its tunnel ends now
         self.assertEqual(read(ak), "")
         self.assertEqual(read(os.path.join(d, "etc", "ssh", "kiwi-relay", "keys")), "")
         self.assertIn("pkill -KILL -f '^sshd[a-z-]*: kiwi-relay'", bootrelay.REMOVE.split("userdel")[0])     # and before the account goes
@@ -439,10 +439,15 @@ class TestAnAddressNotKnown(Tunnel):
         write(self.path("journal"), "".join(t + "\n" for t in self.tries))
         write(self.path("uptime"), "%d.42 100.00\n" % self.up)
         write(self.path("ps"), "".join("%d %d %s\n" % x for x in self.logins))
-        write(self.path("ss"), "".join('LISTEN 0 128 172.64.0.1:61009 0.0.0.0:* users:(("sshd-session",pid=%d,fd=9))\n' % p for p in self.held))
+        write(self.path("ss"), "".join(                                        # each holds damson's port, dialed from its address
+            'LISTEN 0 128 172.64.0.1:61009 0.0.0.0:* users:(("sshd-session",pid=%d,fd=9))\n' % p + (
+                'ESTAB 0 0 %s:22 %s:40112 users:(("sshd-session",pid=%d,fd=4),("sshd-session",pid=%d,fd=4))\n' % (
+                    ("[::ffff:203.0.113.10]", "[%s]" % a, p, 9 * 10 ** 6 + p) if ":" in a else ("203.0.113.10", a, p, 9 * 10 ** 6 + p)) if a else "")
+            # (what it hands on comes from the VPN server's container, over the same process)
+            + 'ESTAB 0 0 172.64.0.1:61009 172.64.0.2:51000 users:(("sshd-session",pid=%d,fd=11))\n' % p for p, a in self.held))
         env = self.stand_ins(self.d, podman='[ "$1" = inspect ] && { echo 172.64.0.2; exit 0; }\ncat %s/dump\n' % self.d, nft="cat > /dev/null\n",
                              getent="exit 0\n", logger="exit 0\n", journalctl='echo "$*" >> %s/asked\ncat %s/journal\n' % (self.d, self.d),
-                             ss="cat %s/ss\n" % self.d, ps="cat %s/ps\n" % self.d,
+                             ss="cat %s/ss\n" % self.d, ps="while read -r p x; do [ ! -e /proc/$p ] || echo $p $x; done < %s/ps\n" % self.d,
                              # (every login that is to end is looked up so: with the lines as they are by then)
                              pgrep='echo "$*" >> %s/cut\ncp %s/authorized_keys %s/lines-then\ncat %s/logins 2>/dev/null\n' % ((self.d,) * 4),
                              date='[ "$*" = +%%s ] && { echo %d; exit 0; }\nexec /bin/date "$@"\n' % self.now)
@@ -687,6 +692,7 @@ class TestAnAddressNotKnown(Tunnel):
 
     def process(self, title):
         p = subprocess.Popen([title, "-c", "import time; time.sleep(60)"], executable=sys.executable)
+        threading.Thread(target=p.wait, daemon=True).start()                   # (gone at once when it ends, as sshd's own are)
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
         return p
@@ -712,10 +718,25 @@ class TestAnAddressNotKnown(Tunnel):
         time.sleep(0.5)
         self.logins = [(idle.pid, 40, "sshd-session: kiwi-relay"), (tunnel.pid, 4000, "sshd-session: kiwi-relay"),
                        (fresh.pid, 3, "sshd-session: kiwi-relay")]
-        self.held = [tunnel.pid]
-        self.look()
+        self.held = [(tunnel.pid, self.OLD)]
+        self.assertEqual(self.said("up"), ["damson"])
         self.assertEqual(idle.wait(timeout=10), -9)
         self.assertEqual((tunnel.poll(), fresh.poll()), (None, None))
+
+    def test_who_holds_a_port_needs_a_right_in_every_look(self):
+        """By where it dialed from, not because it holds the port: from an address no line names (any more), and one whose
+        address cannot be told, end within the look. One that dialed from an IPv6 socket is the same address."""
+        good, mapped, thief, dark = (self.process("sshd-session: kiwi-relay") for _ in range(4))
+        time.sleep(0.5)
+        self.logins = [(p.pid, 5, "sshd-session: kiwi-relay") for p in (good, mapped, thief, dark)]
+        self.held = [(good.pid, self.OLD), (mapped.pid, "::ffff:" + self.OLD), (thief.pid, self.NEW), (dark.pid, "")]
+        self.look()
+        self.assertEqual((thief.wait(timeout=10), dark.wait(timeout=10)), (-9, -9))
+        self.assertEqual((good.poll(), mapped.poll()), (None, None))
+        self.peers = {1: ("203.0.113.77", self.now), 2: ("203.0.113.77", self.now)}      # its site has another address by now
+        self.logins, self.held = self.logins[:1], self.held[:1]
+        self.assertEqual(self.said("open"), ["damson 203.0.113.77", "kumquat 203.0.113.77"])
+        self.assertEqual(good.wait(timeout=10), -9)
 
     def test_the_cut_ends_every_login_and_waits_for_it(self):
         a, b = self.process("sshd-session: kiwi-relay [priv]"), self.process("sshd-session: kiwi-relay")
@@ -723,6 +744,135 @@ class TestAnAddressNotKnown(Tunnel):
         time.sleep(0.5)
         self.look("cut")
         self.assertEqual((a.wait(timeout=5), b.wait(timeout=5)), (-9, -9))
+
+    @unittest.skipUnless(shutil.which("sshd") and shutil.which("ssh"), "no sshd here: tests/drills has none either, CI's runner has")
+    def test_the_cut_against_an_sshd_that_is_dialed_all_the_time(self):
+        """A login half way in at the first list forks the process that takes the port, and that one lives on when only its
+        parent ends (24 Dec 2026): after the cut nobody holds a port that no line gives its address."""
+        import getpass
+        import signal
+        import socket
+        me, d = getpass.getuser(), self.d
+        for n in ("hk", "k"):
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(d, n)], check=True)
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        # programs of its own: no other login of this account on this computer is ever on a list here
+        progs, more = os.path.join(d, "progs"), ""
+        os.makedirs(progs)
+        shutil.copy(shutil.which("sshd"), os.path.join(progs, "sshd"))
+        for n, option in (("sshd-session", "SshdSessionPath"), ("sshd-auth", "SshdAuthPath")):
+            at = next((x for x in ("/usr/libexec/openssh/" + n, "/usr/lib/openssh/" + n, "/usr/lib/ssh/" + n) if os.path.exists(x)), None)
+            if at:
+                shutil.copy(at, os.path.join(progs, n))
+                more += "%s %s\n" % (option, os.path.join(progs, n))
+        if more:                                                               # (Fedora's sshd has more to say at each login)
+            more += "LogLevel ERROR\nLogVerbose *:auth_log():*bin=sshd-session?*\n"
+        write(os.path.join(d, "conf"), "HostKey %s/hk\nPidFile none\nListenAddress 127.0.0.1\nPort %d\nStrictModes no\n"
+              "MaxStartups 200\n%s%s" % (d, port, more, bootrelay.MATCH.replace("@LISTEN@", "127.0.0.1").replace("User kiwi-relay", "User " + me)
+                                       .replace("/etc/ssh/kiwi-relay", d)))
+        key = " ".join(read(os.path.join(d, "k.pub")).split()[:2])
+        full = 'restrict,port-forwarding,permitlisten="127.0.0.1:61011" %s kiwi-relay-damson' % key
+        gate = (self.script.replace("172.64.0.1", "127.0.0.1").replace("[a-z-]*: kiwi-relay'", "[a-z-]*: %s'" % me)
+                .replace("-u kiwi-relay", "-u " + me).replace("sshd*kiwi-relay*", "sshd*%s*" % me))
+        ours = "while read -r p rest; do case $(readlink /proc/$p/exe) in %s/*) echo $p $rest ;; esac; done" % progs
+        # a login writes "Accepted publickey" between the lines it read and the process that takes its port: while nobody
+        # reads this log, it stands there. The first list of a cut lets them go on, and is used a moment later
+        env = self.stand_ins(d, pgrep="%s \"$@\" | %s > %s/list\nmv %s/full %s/read 2>/dev/null && sleep 0.3\ncat %s/list\n" % (
+            (shutil.which("pgrep"), ours) + (d,) * 4), ps="%s \"$@\" | grep sshd | grep -v listener | %s\n" % (shutil.which("ps"), ours))
+        os.mkfifo(os.path.join(d, "log"))
+        log = os.open(os.path.join(d, "log"), os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, log)
+        fill = os.open(os.path.join(d, "log"), os.O_WRONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, fill)
+        said, over = [], threading.Event()
+
+        def reads():
+            while not over.is_set():
+                if not os.path.exists(os.path.join(d, "full")):
+                    with contextlib.suppress(BlockingIOError):
+                        said.append(os.read(log, 65536).decode(errors="replace").replace("x", ""))
+                time.sleep(0.005)
+
+        def lines(*which):
+            write(os.path.join(d, "ak"), "\n".join(which + ("restrict %s kiwi-relay-damson" % key,)) + "\n")
+            os.rename(os.path.join(d, "ak"), os.path.join(d, "authorized_keys"))
+
+        def holds():
+            return ":61011 " in subprocess.run([shutil.which("ss"), "-Hltn", "src", "127.0.0.1"], capture_output=True, text=True).stdout
+
+        def titles():
+            for p in os.listdir("/proc"):
+                with contextlib.suppress(OSError):
+                    if p.isdigit() and os.readlink("/proc/%s/exe" % p).startswith(progs + "/"):
+                        yield int(p), read("/proc/%s/cmdline" % p)
+        dialing = threading.Event()
+
+        def dial():
+            while dialing.is_set():
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    subprocess.run(["ssh", "-F", "none", "-i", os.path.join(d, "k"), "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+                                    "-o", "UserKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=no", "-o", "BatchMode=yes", "-o",
+                                    "ExitOnForwardFailure=yes", "-N", "-p", str(port), "-R", "127.0.0.1:61011:127.0.0.1:9", me + "@127.0.0.1"],
+                                   capture_output=True, timeout=5)
+
+        def until(what, seconds=10):
+            end = time.monotonic() + seconds
+            while not what() and time.monotonic() < end:
+                time.sleep(0.05)
+            return what()
+        with open(os.path.join(d, "log"), "w") as out:
+            sshd = subprocess.Popen([os.path.join(progs, "sshd"), "-D", "-e", "-f", os.path.join(d, "conf")], stderr=out)
+        reader = threading.Thread(target=reads)
+        reader.start()
+        many, still = [], []
+        try:
+            for n in range(4):
+                lines('from="127.0.0.1",' + full)
+                if n == 0:                                                     # does it give this account a port at all?
+                    pass
+                else:
+                    write(os.path.join(d, "full"), "")
+                    time.sleep(0.05)
+                    with contextlib.suppress(BlockingIOError):
+                        while True:
+                            os.write(fill, b"x")
+                dialing.set()
+                many = [threading.Thread(target=dial) for _ in range(6)]
+                for t in many:
+                    t.start()
+                if n == 0:
+                    if not until(holds):
+                        self.skipTest("this sshd gives %s no port: %s" % (me, "".join(said)[-300:]))
+                else:
+                    self.assertTrue(until(lambda: sum(" [priv]" in t or " [postauth]" in t for _p, t in titles()) >= 6), list(titles()))
+                    self.assertFalse(holds())
+                lines()                                                        # the address has no right any more
+                r = subprocess.run(["sh", "-c", gate, "gate", "cut"], stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertFalse(os.path.exists(os.path.join(d, "full")))
+                time.sleep(0.5)
+                still += [n] if holds() else []
+                dialing.clear()
+                while any(t.is_alive() for t in many):
+                    for p, _t in titles():
+                        if p != sshd.pid:
+                            with contextlib.suppress(OSError):
+                                os.kill(p, signal.SIGKILL)
+                    time.sleep(0.05)
+            self.assertEqual(still, [])
+        finally:
+            dialing.clear()
+            sshd.terminate()
+            for p, _t in titles():
+                with contextlib.suppress(OSError):
+                    os.kill(p, signal.SIGKILL)
+            sshd.wait()
+            for t in many:
+                t.join(timeout=30)
+            over.set()
+            reader.join()
 
     @unittest.skipUnless(shutil.which("sshd") and shutil.which("ssh"), "no sshd here: tests/drills has none either, CI's runner has")
     def test_sshd_itself(self):

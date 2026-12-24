@@ -450,10 +450,10 @@ case $ask in
 esac
 tab=$(printf '\t')
 # (right, stop: the shell alone, nothing started: watch does both for every login)
-right() {       # NAME ADDRESS: does a line of that machine give this address its port?
+right() {       # NAME ADDRESS: does a line of that machine give this address its port? Or of the machine with the port :PORT
     while read -r line; do
         case $line in
-            'from="'*" kiwi-relay-$1")
+            'from="'*" kiwi-relay-$1"|'from="'*'permitlisten="@LISTEN@'"$1"'"'*)
                 from=${line#*\"}
                 case ",${from%%\"*}," in *",$2,"*) return 0 ;; esac ;;
         esac
@@ -482,15 +482,62 @@ if [ "$ask" = watch ]; then
     done
     exit 1
 fi
-cut_logins() {  # all of them, also one half way in: it read the lines as they were. The boot systems dial again within 20 s
-    pids=$(pgrep -f '^sshd[a-z-]*: kiwi-relay' | tr '\n' ' ')
-    for p in $pids; do kill -s KILL "$p" 2>/dev/null; done
+holders() {     # "PORT PID ADDRESS" for each process that holds a boot port here: where its login came from (-: not known)
+    ss -Htanp 2>/dev/null | awk -v at="@LISTEN@:" -v range=@RANGE@ '
+        BEGIN { split(range, r, "-") }
+        {
+            port = $4; sub(/^.*:/, "", port); port += 0
+            ours = index($4, at) == 1 && port >= r[1] && port <= r[2]
+            from = $5; sub(/:[0-9*]+$/, "", from); gsub(/[][]/, "", from); sub(/^::ffff:/, "", from)
+            for (s = $0; match(s, /pid=[0-9]+/); s = substr(s, RSTART + RLENGTH)) {
+                pid = substr(s, RSTART + 4, RLENGTH - 4)
+                if (ours && $1 == "LISTEN") { held[++n] = port; by[n] = pid }
+                else if (!ours && $1 == "ESTAB") peer[pid] = (pid in peer) && peer[pid] != from ? "-" : from
+            }
+        }
+        END { for (i = 1; i <= n; i++) print held[i], by[i], (by[i] in peer) ? peer[by[i]] : "-" }'
+}
+strays() {      # SECONDS: the logins that have no right here: each that holds a port no line gives its address, or holds none after so long
+    held=$(holders)
+    fine=$(printf '%s\n' "$held" | while read -r port pid at; do ! right ":$port" "$at" 2>/dev/null || echo " $pid "; done)
+    ps -u kiwi-relay -o pid=,etimes=,args= 2>/dev/null | while read -r pid age title; do
+        case $title in sshd*) ;; *) continue ;; esac
+        case $fine in *" $pid "*) continue ;; esac
+        case $held in *" $pid "*) ;; *) [ "$age" -gt "$1" ] || continue ;; esac
+        echo "$pid"
+    done
+}
+gone() {        # PID...: waits until they are, two seconds at most
     for _i in 1 2 3 4 5 6 7 8 9 10; do
         left=
-        for p in $pids; do [ ! -e "/proc/$p" ] || left=1; done
+        for p in "$@"; do [ ! -e "/proc/$p" ] || left=1; done
         [ -n "$left" ] || break
         sleep 0.2
     done
+}
+sweep() {       # until no login without a right is left
+    for _round in 1 2 3 4 5; do
+        pids=$(strays 10)
+        [ -n "$pids" ] || return 0
+        for p in $pids; do stop KILL "$p"; done
+        # shellcheck disable=SC2086
+        gone $pids
+    done
+    return 1
+}
+cut_logins() {  # every login ends. The boot systems dial again within 20 s
+    # Twice at least: one that was half way in read the lines as they were, and its process on the first list may have started
+    # the one that takes the port since. With all on that list gone, nobody can any more, and the second list has what they
+    # started. Whoever came in later read the lines as they are now. Then again until nobody holds a port without a right
+    for round in 1 2 3 4 5 6 7 8 9 10; do
+        pids=$(pgrep -f '^sshd[a-z-]*: kiwi-relay' | tr '\n' ' ')
+        for p in $pids; do kill -s KILL "$p" 2>/dev/null; done
+        # shellcheck disable=SC2086
+        gone $pids
+        [ "$round" -gt 1 ] || continue
+        [ -n "$(strays 10)" ] || return 0
+    done
+    return 1
 }
 if [ -z "${KIWI_RELAY_LOCKED:-}" ]; then
     exec 9> $run.lock
@@ -500,7 +547,7 @@ if [ -z "${KIWI_RELAY_LOCKED:-}" ]; then
         exit 1
     fi
 fi
-if [ "$ask" = cut ]; then cut_logins; exit 0; fi
+if [ "$ask" = cut ]; then cut_logins; exit; fi
 rt=
 for x in podman docker; do if command -v $x >/dev/null 2>&1; then rt=$x; break; fi; done
 # nobody but the VPN server's container reaches the ports (another container, the host itself); not known: nobody at all
@@ -524,13 +571,6 @@ now=$(date +%s)
 read -r up _rest < /proc/uptime
 up=${up%.*}
 for x in $run.knocks $run.allowed $run.places $d/sites; do [ -e "$x" ] || : > "$x"; done
-# a login that holds no port after 10 s, and that the watch did not see (its line lost, the watch not running)
-if held=$(ss -Hltnp src @LISTEN@ 2>/dev/null); then
-    ps -u kiwi-relay -o pid=,etimes=,args= 2>/dev/null | while read -r pid age title; do
-        case $title in sshd*) [ "$age" -gt 10 ] || continue ;; *) continue ;; esac
-        case $held in *"pid=$pid,"*) ;; *) stop KILL "$pid" ;; esac
-    done
-fi
 # who dialed since the last look, with a key of the network and from an address its lines do not name
 since=$(cat $run.since 2>/dev/null)
 case $since in ''|*[!0-9]*) since=0 ;; esac
@@ -628,11 +668,8 @@ mv -f $run.allowed.new $run.allowed
 since=$(expr "$now" - @CUTOFF@ - 1)
 tmp=$(mktemp $d/authorized_keys.XXXXXX)
 : > $run.open
-: > $run.up
 while IFS=$tab read -r name peers ips names _key _site line; do
     [ -n "$line" ] || continue
-    port=${line#*permitlisten=\"}
-    case $held in *" ${port%%\"*} "*) echo "$name" >> $run.up ;; esac
     if [ -n "$dump" ]; then
         from=$( {
             seen "$peers" "$since" | cut -d' ' -f1
@@ -662,7 +699,15 @@ once "$tmp" > $run.once
 if [ -n "$(once $d/authorized_keys | grep -vxFf $run.once)" ]; then : > $run.cut; fi
 rm -f $run.once
 if chgrp kiwi-relay "$tmp" && chmod 0640 "$tmp"; then mv -f "$tmp" $d/authorized_keys; else rm -f "$tmp"; exit 1; fi
-if [ -e $run.cut ]; then cut_logins; : > $run.up; rm -f $run.cut; fi
+if [ -e $run.cut ] && cut_logins; then rm -f $run.cut; fi
+# and in every look: whoever has no right by these lines, holding a port or none (its line in the journal lost, the watch
+# not running, its place another one by now)
+sweep
+held=$(holders)
+while IFS=$tab read -r name _peers _ips _names _key _site line; do
+    port=${line#*permitlisten=\"@LISTEN@:}
+    printf '%s\n' "$held" | grep -q "^${port%%\"*} " && echo "$name"
+done < $d/keys > $run.up
 # the last place known of each, beside a new address
 { cat $run.open; awk 'NR == FNR { open[$1] = 1; next } !($1 in open)' $run.open $run.places; } | awk '!had[$1]++' > $run.places.new
 [ -s $run.open ] || cp $run.places $run.places.new
@@ -757,6 +802,8 @@ exec 9> /run/kiwi-relay.lock
 flock -w 120 9 || true
 systemctl disable --now -q @GATE_UNIT@.timer @GATE_UNIT@.service @WATCH_UNIT@.service 2>/dev/null || true
 rm -f /etc/ssh/kiwi-relay/authorized_keys /etc/ssh/kiwi-relay/keys /etc/ssh/kiwi-relay/sites
+# its tunnels end now: no line gives anybody a port any more
+if [ -x @GATE_PATH@ ]; then KIWI_RELAY_LOCKED=1 @GATE_PATH@ cut || true; fi
 rm -f @GATE_PATH@ /etc/systemd/system/@GATE_UNIT@.service /etc/systemd/system/@GATE_UNIT@.timer /etc/systemd/system/@WATCH_UNIT@.service
 rmdir /etc/ssh/kiwi-relay 2>/dev/null || true
 systemctl daemon-reload
@@ -765,7 +812,7 @@ if [ -e @DROP_IN@ ]; then
     svc=$(systemctl is-active -q sshd.service 2>/dev/null && echo sshd || echo ssh)
     systemctl reload "$svc" 2>/dev/null || true
 fi
-# its tunnels end now (their keys are gone already), then the account
+# nobody of it left (a gate that was not there), then the account
 pkill -KILL -f '^sshd[a-z-]*: kiwi-relay' 2>/dev/null || true
 if command -v nft >/dev/null 2>&1; then nft delete table inet kiwi_relay 2>/dev/null || true; fi
 for x in nft since knocks more allowed places list cut; do rm -f /run/kiwi-relay.$x; done

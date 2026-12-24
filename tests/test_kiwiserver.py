@@ -1207,6 +1207,56 @@ print("\n".join(d.get("sigs", [])))
         out, _ = p.communicate(timeout=20)
         self.assertEqual(out.strip(), "/dev/nvme0n1")
 
+    # a machine's own disk with an older CoreOS, a second one (sdb), a stick, a Linux in a RAID over both, an ordinary laptop's
+    PARTS = {"/dev/sda1": ("sda", "", "EFI-SYSTEM"), "/dev/sda3": ("sda", "boot", "boot"), "/dev/sda4": ("sda", "", "root"),
+             "/dev/sdb2": ("sdb", "", "root"), "/dev/sdc1": ("sdc", "boot", ""), "/dev/nvme0n1p1": ("nvme0n1", "", "EFI\\x20System\\x20Partition"),
+             "/dev/nvme0n1p2": ("nvme0n1", "rootfs", "boot2"), "/dev/md0": ("sda sdd", "root", "")}
+
+    def other_disk(self, there, *own):
+        """What other_system_disk says with the partitions `there` and the disks `own` that do not count."""
+        from kiwiserver import iso
+        fake = os.path.join(self.tmp, "otherbin")
+        os.makedirs(fake, exist_ok=True)
+        rows = "".join("%s %s %s\n" % ((n,) + self.PARTS[n][1:]) for n in there)
+        above = "".join("  %s) printf '%%s\\n' '%s part'%s ;;\n" % (n, n, "".join(" '/dev/%s disk'" % d for d in self.PARTS[n][0].split()))
+                        for n in there)
+        write(os.path.join(fake, "lsblk"), "#!/bin/bash\ncase $1 in\n-nrpo) cat <<'E'\n%sE\n;;\n-nrspo) case ${@: -1} in\n%sesac ;;\nesac\n" % (rows, above))
+        write(os.path.join(fake, "readlink"), '#!/bin/bash\n[ "$2" = /dev/disk/by-id/own ] && echo /dev/sda || echo "$2"\n')
+        for t in ("lsblk", "readlink"):
+            os.chmod(os.path.join(fake, t), 0o755)
+        r = subprocess.run(["bash", "-uc", iso.OTHER_DISKS_SH + '\nother_system_disk "$@"', "_"] + list(own), capture_output=True, text=True,
+                           env=dict(os.environ, PATH=fake + ":" + os.environ["PATH"]))
+        self.assertEqual((r.returncode, r.stderr), (0 if r.stdout else 1, ""))
+        return r.stdout.strip()
+
+    def test_a_second_disk_that_coreos_could_take_for_its_own_stops_the_install(self):
+        """CoreOS encrypts and formats the partition NAMED root at its first start, whichever disk it is on (24 Dec 2026)."""
+        from kiwiserver import iso
+        own, laptop = ["/dev/sda1", "/dev/sda3", "/dev/sda4"], ["/dev/nvme0n1p1", "/dev/nvme0n1p2"]
+        self.assertEqual(self.other_disk(own + laptop, "/dev/sda"), "")                         # installed again on its own disk
+        self.assertEqual(self.other_disk(own + laptop, "/dev/disk/by-id/own"), "")
+        self.assertEqual(self.other_disk(own + laptop, "/dev/nvme0n1"), "/dev/sda")
+        self.assertEqual(self.other_disk(own + ["/dev/sdb2"], "/dev/sda"), "/dev/sdb")          # only the partition's name
+        self.assertEqual(self.other_disk(laptop + ["/dev/sdc1"], "/dev/nvme0n1"), "/dev/sdc")   # only the file system's label
+        self.assertEqual(self.other_disk(laptop + ["/dev/sdc1"], "/dev/nvme0n1", "/dev/sdc"), "")       # the stick does not count
+        self.assertEqual(self.other_disk(["/dev/md0"], "/dev/sda"), "")                         # goes with the disk it is partly on
+        self.assertEqual(self.other_disk(["/dev/md0"], "/dev/nvme0n1"), "/dev/sda")
+        self.assertEqual(self.other_disk([], "/dev/sda"), "")
+        # it runs before anything is written: on the starter stick, and on every machine's media after its disk is known
+        text = starter.install_script()
+        self.assertLess(text.index("other_system_disk \"$disk\""), text.index("coreos-installer install \"$disk\""))
+        self.assertNotIn("@OTHER", text + iso.OTHER_DISKS_SCRIPT)
+        for disk, target in (("auto", 'target="${disks[0]}"'), ("/dev/disk/by-id/ata-X_1", "target=/dev/disk/by-id/ata-X_1")):
+            host = mock.Mock(cfg={"disk": disk, "coreos": {}, "install": {}}, unlock_standin=False)
+            host.name = "kiwano"
+            with mock.patch.object(iso, "live_butane", return_value=""):
+                argv, _mid, _bu = iso.customize_args(host, os.path.join(self.tmp, "k.ign"))
+            pre = util.read_text(argv[argv.index("--pre-install") + 1])
+            self.assertIn(target + "\n", pre)
+            self.assertIn("kiwano is not installed", pre)
+            self.assertLess(pre.index("0090-kiwi-disk.yaml") if disk == "auto" else 0, pre.index(target))
+            self.assertEqual(subprocess.run(["bash", "-n"], input=pre, text=True).returncode, 0)
+
     def test_a_stopped_install_shows_what_the_installer_said(self):
         orig = self.page
 
@@ -17192,7 +17242,7 @@ class TestStoreKinds(StoreBase):
         self.assertNotIn("kiwi-server toolchain build", said)
         self.assertIn("open Build tools and press Build once", said)
         self.assertNotIn('"AGE-SECRET-KEY-1', src)
-        self.assertEqual(src.count('r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+"'), 3)
+        self.assertEqual(src.count('r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+"'), 4)
 
     def test_an_older_age_works_through_a_container_image(self):
         """Ubuntu 26.04, for one, ships age 1.2.1. Such a computer opens, saves and joins a post-quantum
@@ -17684,7 +17734,7 @@ class TestControl(StoreBase):
                   "open(%r, 'w').write(str(bool(e.PASSWORD.match(sys.stdin.readline().strip())))); "
                   "print('Accounts (Kanidm) on lychee: their account, 1 group'); print(%r)" % (got, json.dumps(said))]
         # (who asks for it is asked again when its turn comes: ada is an admin here)
-        with mock.patch.dict(os.environ, {"PYTHONPATH": os.path.join(ROOT, "lib")}), mock.patch.object(c, "account_role", lambda n: "admin" if n == "ada" else ""):
+        with mock.patch.dict(os.environ, {"PYTHONPATH": os.path.join(ROOT, "lib")}), mock.patch.object(c, "account_role", lambda n, *_a: "admin" if n == "ada" else ""):
             answer = c.export_person("dora", ["accounts@lychee", "signup@lychee"], user="account:ada")
             self.assertRegex(answer["password"], r"^([a-km-np-x2-9]{4}-){4}[a-km-np-x2-9]{4}$")
             for _ in range(1200):         # until its end is in the audit log (written a moment after its state)

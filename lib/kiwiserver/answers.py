@@ -141,13 +141,31 @@ class Answers:
         ways = dict(self.store.ways()) if self.store.exists() else {}
         return [ways[n] for n in WAYS if n in ways] if "control" in ways else []
 
+    @staticmethod
+    def _made(state, to):
+        state = {"keys": state["keys"], "now": state.get("now") or "", "for": clientagent.held_sum(" ".join(to)), "files": {}}
+        data = (json.dumps({k: state[k] for k in ("keys", "now", "for")}, sort_keys=True) + "\n").encode()
+        return storemod.encrypt_to(to, data) if to else data, state
+
+    def sealed(self, to):
+        """(the file, encrypted for `to`; what hold() takes once it is in place), for a change that puts it there together
+        with the store (Store.new_ways); (None, None) when nothing is open here."""
+        with _LOCK:
+            state = self._state()
+            if not state or not self.store.exists():
+                return None, None
+            data, state = self._made(state, to)
+            return data, dict(state, files=dict.fromkeys(self._paths(), hashlib.sha256(data).hexdigest()))
+
+    def hold(self, state):
+        with _LOCK:
+            self._hold(state)
+
     def _put(self, state, to, only=()):
         """The files (`only`: these of them) with what is open here, encrypted for `to`."""
         if self.store.exists() and not to:      # (its list of keys could not be read: never in the clear)
             raise KiwiError("the key that signs for the desktops is not written: nobody could open it")
-        state = {"keys": state["keys"], "now": state.get("now") or "", "for": clientagent.held_sum(" ".join(to)), "files": {}}
-        data = (json.dumps({k: state[k] for k in ("keys", "now", "for")}, sort_keys=True) + "\n").encode()
-        data = storemod.encrypt_to(to, data) if to else data
+        data, state = self._made(state, to)
         for which, path in self._paths().items() or [("store", self.file)]:
             if not only or which in only:
                 os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)

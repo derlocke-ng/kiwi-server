@@ -320,8 +320,14 @@ fail() {
     keep_saying "kiwi: the install stopped: $*"
 }
 
+@OTHER_DISKS_SH@
+
 install_to() {
-    local disk=$1 part m
+    local disk=$1 part m other
+    if other=$(other_system_disk "$disk" "$(live_device)"); then
+        fail "${other#/dev/} has a boot or root partition of another Linux system, and CoreOS could take it for its own and erase it. Take that disk out, or erase it if it is not needed"
+        return 1
+    fi
     choose_encryption
     say "kiwi: installing on ${disk#/dev/}: everything on it is erased$([ "$IGNITION" = "$IGNITION_PLAIN" ] && echo ", NOT encrypted" || echo ", encrypted")"
     coreos-installer install "$disk" --offline -i "$IGNITION" --console tty0 --console ttyS0,115200n8 \
@@ -726,7 +732,7 @@ def _fill(text, **kw):
 def install_script(debug_shell=False):
     args = ["--append-karg", DEBUG_KARG] if debug_shell else []
     return _fill(INSTALL_SH, MIN_BYTES=str(MIN_DISK_BYTES), MARKER=MARKER, ISSUE=ISSUE, PAGE_DIR=PAGE_DIR,
-                 INSTALL_ARGS=" ".join(args), SAY_SH=SAY_SH.strip("\n"))
+                 INSTALL_ARGS=" ".join(args), SAY_SH=SAY_SH.strip("\n"), OTHER_DISKS_SH=isomod.OTHER_DISKS_SH.strip("\n"))
 
 
 def page_script():

@@ -119,7 +119,7 @@ CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snaps
            "ring-off", "ring-on", "ring-window", "nbde-off", "nbde-on", "nbde-tang", "self-unlock-on", "self-unlock-off", "remove", "remove-erase",
            "start-new", "start-anyway", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
            "old-data",
-           "netboot", "mtu-write", "ai-load", "address-allow",
+           "netboot", "mtu-write", "ai-load", "address-allow", "boot-key-accept", "router",
            "export"}       # (changes nothing, but who took whose data is the audit log's)
 MODULE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?$")      # a snapshot's time, as `backups --porcelain` gives it     # these change machines or the fleet: the audit log says who
@@ -4759,6 +4759,8 @@ class Control:
                 more = {"part": "ai: %s" % at.strip()}
             if action == "address-allow":   # which address got past the masters' gate
                 more = {"allowed_address": at.strip()}
+            if action == "boot-key-accept":     # which key counts as this machine's boot system from now on (public)
+                more = {"key": at.strip()}
             if action == "netboot" and module.strip():
                 more = {"netboot": module.strip()}
             if action == "self-unlock-on" and at.strip():

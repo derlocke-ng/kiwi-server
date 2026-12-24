@@ -176,17 +176,18 @@ lies() { # MOUNT
     [[ ! -e $src ]] || printf '%s' "$src"
 }
 
-# The mount point of a disk this folder needs, when /etc/fstab names it and it is not mounted (nofail lets the machine start
-# without it). What lies there then is not the app's data, also when the app has written into the bare folder since
+# The disk this folder needs, as "MOUNT POINT (DEVICE)", when /etc/fstab names it and it is not mounted (nofail lets the machine
+# start without it). What lies there then is not the app's data, also when the app has written into the bare folder since. Its
+# containers ask the same before they start (kiwi-stack mounted)
 unmounted() { # PATH
-    local at opts path real
+    local dev at opts path real
     path=$(readlink -m -- "$1")
-    while read -r _ at _ opts _; do
+    while read -r dev at _ opts _; do
         [[ $at == /?* && ,$opts, != *,noauto,* ]] || continue
         printf -v at '%b' "${at//\\0/\\00}"                   # (a space is \040 there)
         real=$(readlink -m -- "$at")
         [[ $path/ == "$real"/* || $real/ == "$path"/* ]] || continue
-        mountpoint -q "$at" || { printf '%s' "$at"; return 0; }
+        mountpoint -q "$at" || { printf '%s (%s)' "$at" "$dev"; return 0; }
     done < <(grep -v '^[[:space:]]*#' /etc/fstab 2>/dev/null)
     return 1
 }
@@ -201,7 +202,7 @@ store() { # MODULE KIND MOUNTS
         # the stack makes the folder anew). Stored like that, the next restore would take a backup without it
         at=$(lies "$m")
         if [[ ${m:0:1} == / ]] && gone=$(unmounted "${m%%:*}"); then
-            echo "backup: $module: the disk of $gone is not mounted (/etc/fstab names it). Nothing of $module's ${m%%:*} is stored until it is" >&2
+            echo "backup: $module: the disk of $gone is not mounted. Nothing of $module's ${m%%:*} is stored until it is" >&2
             return 2
         fi
         if [[ -z $at || -z $(ls -A "$at" 2>/dev/null) ]] && [[ ! -e $DIR/emptied/$module ]]; then
@@ -496,25 +497,46 @@ service() { # stop|start SERVICE...   stop: 1 when one of them still runs
     local verb=$1 s n rc=0
     shift
     for s; do
-{% if runtime == 'podman' %}
-        systemctl "$verb" "$s.service"
+{% if runtime != 'podman' %}
+        docker container inspect "$s" >/dev/null 2>&1 || continue       # left out of the stack while it was kept down: stack_up makes it
+{% endif %}
+        ask "$verb" "$s"
         [[ $verb == stop ]] || continue
-        # a start that somebody else asks for in that moment cancels the stop ("Job canceled": a machine that was just applied,
-        # 24 Dec 2026): it is asked again
+        # a start that somebody else asks for in that moment cancels the stop (systemd's "Job canceled": a machine that was just
+        # applied, 24 Dec 2026), or comes right after it (docker): it is asked again
         for n in 1 2 3 4 5; do
-            case $(systemctl is-active "$s.service" 2>/dev/null) in active|activating|reloading|deactivating) ;; *) continue 2 ;; esac
-            (( n == 5 )) || { sleep 1; systemctl stop "$s.service"; }
+            runs "$s" || continue 2
+            (( n == 5 )) || { sleep 1; ask stop "$s"; }
         done
         rc=1; echo "backup: $s still runs" >&2
-{% else %}
-        docker container inspect "$s" >/dev/null 2>&1 || continue       # left out of the stack while it was kept down: stack_up makes it
-        docker "$verb" "$s" >/dev/null
-        [[ $verb == stop ]] || continue
-        [[ $(docker inspect -f '{% raw %}{{.State.Running}}{% endraw %}' "$s" 2>/dev/null) != true ]] || { rc=1; echo "backup: $s still runs" >&2; }
-{% endif %}
     done
     return "$rc"
 }
+{% if runtime == 'podman' %}
+ask() { # stop|start SERVICE
+    systemctl "$1" "$2.service"
+}
+runs() { # SERVICE
+    case $(systemctl is-active "$1.service" 2>/dev/null) in active|activating|reloading|deactivating) ;; *) return 1 ;; esac
+}
+{% else %}
+ask() { # stop|start SERVICE
+    docker "$1" "$2" >/dev/null
+}
+runs() { # SERVICE
+    [[ $(docker inspect -f '{% raw %}{{.State.Running}}{% endraw %}' "$1" 2>/dev/null) == true ]]
+}
+# One at a time with what starts the stack (kiwi-stack, in_turn): a `compose up` that had looked before the mark was there
+# started the app while its data was put back (tried on a machine, 24 Dec 2026). podman's masked unit refuses that
+in_turn() { # COMMAND...
+    local f=${KS_STARTS_LOCK:-/run/kiwi-stack/starts.lock}
+    mkdir -p "${f%/*}" || return 1
+    {
+        flock -w "${KS_STARTS_WAIT:-900}" 7 || { echo "backup: the stack has been starting for 15 minutes: nothing was restored" >&2; return 1; }
+        "$@" 7>&-
+    } 7>"$f"
+}
+{% endif %}
 
 # An app whose restore broke off has half of its data: it stays down until a restore went through, or a person says otherwise
 # (start-anyway). Started on that, a Nextcloud tells every computer that the rest was deleted, and they delete it too.
@@ -699,8 +721,30 @@ stack_up() {
 {% endif %}
 }
 
+# Nothing is put under a container that still writes there (a review, 18 Dec 2026)
+take_down() { # MODULE, for restore (its list, was and held): stopped and marked. 1: it is as it was
+    if ! service stop "${list[@]}"; then
+        echo "backup: $1: not all of it stopped: nothing of it was restored" >&2
+        [[ -n $was ]] || service start "${list[@]}"
+        return 1
+    fi
+    held=$(cat "$HOLDS/$1/secrets" 2>/dev/null)
+    if ! hold_unknown "$1" || ! keep_down "$1"; then
+        echo "backup: $1: it could not be marked as being restored (is $DIR full?): nothing of it was restored" >&2
+        [[ -n $was ]] || service start "${list[@]}"
+        return 1
+    fi
+    # nobody starts it any more now: what came up again between the stop and the mark is stopped too
+    if ! service stop "${list[@]}"; then
+        echo "backup: $1: not all of it stopped: nothing of it was restored" >&2
+        [[ -z $held ]] || hold "$1" <<<"$held"
+        [[ -n $was ]] || { let_up "$1"; service start "${list[@]}"; }
+        return 1
+    fi
+}
+
 restore() { # [--at TIME] MODULE...
-    local m list kind at when rc=0 exact='' run broke touched was again held back=()
+    local m list kind at when rc=0 exact='' run broke touched was again held gone back=()
     declare -A SNAP=()
     AFTER=0
     if [[ ${1:-} == --after ]]; then    # a move: the backup made there after the app stopped, by that machine's clock
@@ -781,8 +825,15 @@ restore() { # [--at TIME] MODULE...
         [[ -v "SNAP[$m,frozen]" || -v "SNAP[$m,bulk]" ]] || continue
         read -ra list <<<"${SERVICES[$m]}"
         was=''; [[ ! -e $DIR/not-back/$m ]] || was=1
-        # whether the snapshots fit what the app has now is asked before anything stops
+        # whether the snapshots fit what the app has now is asked before anything stops, and whether its disks are there: without
+        # one, its data would be put on the system disk
         broke=''
+        for run in ${FROZEN[$m]} ${BULK[$m]}; do
+            [[ ${run:0:1} == / ]] && gone=$(unmounted "${run%%:*}") || continue
+            echo "backup: $m: the disk of $gone is not mounted" >&2
+            broke=1
+            break
+        done
         for kind in frozen bulk; do
             [[ -v "SNAP[$m,$kind]" ]] || continue
             [[ $kind == frozen ]] && run=${FROZEN[$m]} || run=${BULK[$m]}
@@ -794,28 +845,7 @@ restore() { # [--at TIME] MODULE...
             rc=1
             continue
         fi
-        # nothing is put under a container that still writes there (a review, 18 Dec 2026)
-        if ! service stop "${list[@]}"; then
-            echo "backup: $m: not all of it stopped: nothing of it was restored" >&2
-            [[ -n $was ]] || service start "${list[@]}"
-            rc=1
-            continue
-        fi
-        held=$(cat "$HOLDS/$m/secrets" 2>/dev/null)
-        if ! hold_unknown "$m" || ! keep_down "$m"; then
-            echo "backup: $m: it could not be marked as being restored (is $DIR full?): nothing of it was restored" >&2
-            [[ -n $was ]] || service start "${list[@]}"
-            rc=1
-            continue
-        fi
-        # nobody starts it any more now: what came up again between the stop and the mark is stopped too
-        if ! service stop "${list[@]}"; then
-            echo "backup: $m: not all of it stopped: nothing of it was restored" >&2
-            [[ -z $held ]] || hold "$m" <<<"$held"
-            [[ -n $was ]] || { let_up "$m"; service start "${list[@]}"; }
-            rc=1
-            continue
-        fi
+        if ! {% if runtime != 'podman' %}in_turn {% endif %}take_down "$m"; then rc=1; continue; fi
         touched=''
         for kind in frozen bulk; do
             [[ -v "SNAP[$m,$kind]" ]] || continue

@@ -64,6 +64,9 @@ while read -r a b c; do
     if [[ $a/ == "$path" ]]; then kind=$b; containers=$c; fi
 done < "$conf"
 [[ -n $kind ]] || { echo "kiwi-standby: $path is not a folder kept ready" >&2; exit 1; }
+# its disk is not mounted: the bare folder there, read, would empty the copy on the other machine
+said=$(PATH=$PATH:/usr/local/bin kiwi-stack mounted "$path" 2>&1)
+if [[ $said == *" is not mounted" ]]; then echo "kiwi-standby: ${said#kiwi-stack: }" >&2; exit 1; fi
 paused=''
 thaw() { local x; for x in $paused; do "$rt" unpause "$x" >/dev/null 2>&1; done; }
 trap thaw EXIT
@@ -130,6 +133,14 @@ while read -r part from dir here kind; do
     if [[ -z $only && $(cat "$d/state/$part.next" 2>/dev/null || echo 0) -gt $(date +%s) ]]; then continue; fi
     here=${here:-$dir}                  # a volume lies elsewhere on each machine; a folder at the same place
     seen[$part]=1
+    # its disk is not mounted here: the copy would go onto the system disk, and be gone once the disk is back
+    why=$(PATH=$PATH:/usr/local/bin kiwi-stack mounted "$here" 2>&1); why=${why#kiwi-stack: }
+    if [[ $why == *" is not mounted" ]]; then
+        bad[$part]=1
+        echo "$why" > "$d/state/$part.err"
+        [[ $why == "$(cat "$d/state/$part.said" 2>/dev/null)" ]] || { logger -t kiwi-standby "$part: $why"; echo "$why" > "$d/state/$part.said"; }
+        continue
+    fi
     # (the power went between the two steps of an exchange)
     if [[ ! -e $here && -d $here.kiwi-old ]]; then mv -T "$here.kiwi-old" "$here"; fi
     # The first fetch of a part over a folder that holds data already (this machine ran the part

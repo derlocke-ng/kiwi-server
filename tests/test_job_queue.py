@@ -10,7 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from kiwiserver import careful, cli, control as controlmod, power, remote, util  # noqa: E402
+from kiwiserver import careful, cli, control as controlmod, power, remote, timeline, util  # noqa: E402
 from test_kiwiserver import Base, WebBase, _have_web, eventually, have  # noqa: E402
 
 HOSTS = ["a", "b", "c"]
@@ -175,6 +175,27 @@ class TestJobQueue(QueueBase):
         line = next(e for e in self.c.audit_tail(20, addresses=True) if e["what"] == "address-allow")
         self.assertEqual(line["allowed_address"], "198.51.33.20")
         self.let("all")
+
+    def test_an_accepted_boot_key_is_in_the_audit_log(self):
+        """It says whom Unlock disk sends the disk's key to from now on: who accepted it, for which machine, which key."""
+        fp = "SHA256:" + "x" * 43
+        self.c.start("boot-key-accept", ["a"], at=fp, user="pixel")
+        line = next(e for e in self.c.audit_tail(20) if e["what"] == "boot-key-accept")
+        self.assertEqual((line["user"], line["hosts"], line["key"]), ("pixel", ["a"], fp))
+        shown = timeline._logged(line)
+        self.assertIn("Accepted a new boot key of", json.dumps(shown))
+        self.assertIn(fp, json.dumps(shown))
+        self.let("all")
+
+    def test_every_job_that_changes_something_is_in_the_audit_log(self):
+        """A new action is in CHANGES, or it is named here with why not. boot-key-accept and router were in neither (24 Dec 2026)."""
+        looks = {"status", "plan", "check", "watch", "doctor", "mtu", "tell-test"}      # they only look, or send a test message
+        said = {"adopt", "adopt-debian",        # "a waiting starter stick adopted", "a running Debian machine adopted"
+                "boot-keys",                    # the controller's key that came or went is the line; this carries it out
+                "wake"}                         # powers a machine on, and changes nothing on it
+        self.assertEqual(set(controlmod.ACTIONS) - controlmod.CHANGES, looks | said)
+        for a in controlmod.CHANGES:
+            self.assertIn(a, timeline.VERBS, "no words for it in the log")
 
     def test_a_restart_of_the_control_node_leaves_nothing_that_holds_the_next_job_up(self):
         self.c.start("apply", ["a"], user="admin")

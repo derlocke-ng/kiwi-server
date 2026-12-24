@@ -3658,6 +3658,10 @@ class Control:
         whose = self._whose()
         if whose is None or self.locked():
             return []
+        # (said by one look while another one wrote it: nothing is due any more, and nothing is left to keep)
+        written = {c for c, e in whose["controllers"].items() if e.get("person") == self.NOBODY} if self._no_ones else ()
+        if written:
+            self._no_ones.difference_update(s for c, s in self._key_sums().items() if c in written)
 
         def due():
             now = self._whose() or {"controllers": {}}

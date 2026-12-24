@@ -430,7 +430,7 @@ class TestOnlyHere(Base):
 
 class TestThePlace(unittest.TestCase):
     Q = {"host": "quince", "can": "", "lost": [{"what": "cloud", "why": "No backup"}, {"what": "backups-of-fig", "why": "Kept only here"}],
-         "rented": False, "answers": True, "stays": ["On its disk stay: x.", "The disk is encrypted.", "Power it on."]}
+         "rented": False, "answers": True, "apps": ["cloud"], "opens": "by itself"}
 
     def part(self, key, **more):
         return next((p for p in ui.remove_place(dict(self.Q, **more))["parts"] if p.get("key") == key), None)
@@ -450,8 +450,10 @@ class TestThePlace(unittest.TestCase):
         self.assertIn("control node", said[0])
 
     def test_a_silent_machine_is_said_with_what_stays(self):
-        said = " ".join(p["text"] for p in ui.remove_place(dict(self.Q, answers=False))["parts"] if p["kind"] == "note")
-        self.assertIn("On its disk stay", said)
+        parts = ui.remove_place(dict(self.Q, answers=False))["parts"]
+        self.assertIn("nothing is erased", " ".join(p["text"] for p in parts if p["kind"] == "note"))
+        disk = next(p for p in parts if p.get("title") == "On its disk")
+        self.assertEqual([r["title"] for r in disk["rows"]], ["Data", "Secrets", "Encryption"])
 
     def test_the_texts_are_short(self):
         for t in (ui.REMOVE_INFO, ui.ERASE_INFO, ui.ERASE_RENTED_INFO, ui.ERASE_SILENT):

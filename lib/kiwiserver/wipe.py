@@ -159,13 +159,11 @@ def fleet_state(fleet):
 
 def refuse_unnamed(name, lost, named):
     """The person named what is lost for good, or nothing is erased."""
-    left = [x for x in lost if x["what"] not in named]
+    left = "; ".join("%s (%s)" % (x["what"], x["why"]) for x in lost if x["what"] not in named)
+    every = ",".join(x["what"] for x in lost)
     if left:
-        raise util.Worded(
-            "%s keeps what is nowhere else: %s. Nothing was erased. Back it up first, or name it: --lose %s"
-            % (name, "; ".join("%s (%s)" % (x["what"], x["why"]) for x in left), ",".join(x["what"] for x in lost)),
-            "%s keeps what is nowhere else: %s. Nothing was erased. Back it up first, or tick it"
-            % (name, "; ".join("%s (%s)" % (x["what"], x["why"]) for x in left)))
+        raise util.Worded("%s keeps what is nowhere else: %s. Nothing was erased. Back it up first, or name it: --lose %s" % (name, left, every),
+                          "%s keeps what is nowhere else: %s. Nothing was erased. Back it up first, or tick it" % (name, left))
 
 
 def never(host):
@@ -179,7 +177,8 @@ def never(host):
 
 def question(fleet, roles, ms, name, said, looked=None):
     """What a person is asked before, on every surface: {"host", "can": why it cannot be erased, or "", "lost": only_here,
-    "rented": its provider formats its disks, "answers": None where nobody looked, "stays": what is there if it is not}."""
+    "rented": its provider formats its disks, "answers": None where nobody looked, "apps", "opens": what stays on its disk
+    if it is not erased, and how that disk opens}."""
     from . import unlock
     lost = only_here(fleet, roles, ms, name, said, looked)      # (it resolves the machine's settings)
     h = fleet.hosts[name]
@@ -187,7 +186,7 @@ def question(fleet, roles, ms, name, said, looked=None):
     can = never(h) or ("Its disk is not encrypted: there are no LUKS keys to drop." if client is None and unlock._way(h) == "not encrypted" else "")
     row = (said or {}).get(name)
     return {"host": name, "can": can, "lost": lost, "rented": client is not None, "answers": bool(row.get("ok")) if row else None,
-            "stays": stays(h, ms)}
+            "apps": [m for m in h.modules if recovery.keeps_data(ms.get(m))], "opens": unlock._way(h)}
 
 
 # ---- the machine ----------------------------------------------------------------------------------------------

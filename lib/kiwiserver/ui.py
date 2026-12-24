@@ -2439,9 +2439,9 @@ def luks_new_place(m):
 
 
 REMOVE_INFO = "Off the VPN and out of the settings. Its disk keeps its data and its secrets."
-ERASE_INFO = "For good: its disks lose their LUKS keys, and it powers off. Nothing opens them again."
-ERASE_RENTED_INFO = "For good: its disks are formatted at its hosting provider, and its server snapshots go."
-ERASE_SILENT = "It did not answer at the last check. If it is still off, nothing is erased, and it stays in the network."
+ERASE_INFO = "Permanent: its disks lose their LUKS keys, and it powers off. No LUKS password opens them again."
+ERASE_RENTED_INFO = "Permanent: its disks are formatted at its hosting provider, and its server snapshots are deleted."
+ERASE_SILENT = "Unreachable at the last check: nothing is erased while it is off."
 
 
 def lost_label(what):
@@ -2462,7 +2462,7 @@ def remove_place(q):
               "submit": dict(button("Remove", "run:remove:" + name, "destructive"),
                              ask=["Remove %s?" % name, "It leaves the network for good. Its disk stays as it is.", "Remove"])}]
     if q["can"]:
-        parts.append({"kind": "note", "text": "Remove and erase: not here. " + q["can"], "links": []})
+        parts.append({"kind": "note", "text": q["can"], "links": []})
     else:
         parts.append({"kind": "form", "title": "Remove and erase", "do": "remove-erase:" + name, "key": "erase",
                       "info": ERASE_RENTED_INFO if q["rented"] else ERASE_INFO, "fields": erase_fields(q),
@@ -2470,7 +2470,11 @@ def remove_place(q):
         if q["lost"]:
             parts.insert(1, {"kind": "note", "text": "%s keeps what no other place is known to have. Back it up first, or tick it." % name, "links": []})
         if q["answers"] is False and not q["rented"]:
-            parts.append({"kind": "note", "text": " ".join([ERASE_SILENT] + q["stays"][:-1]), "links": []})
+            parts.append({"kind": "note", "text": ERASE_SILENT, "links": []})
+            parts.append(group("On its disk", [row("Data", facts.listed(q["apps"], 50) if q["apps"] else "No app's"),
+                                               row("Secrets", "Its apps' passwords, its WireGuard key"),
+                                               row("Encryption", "None" if q["opens"] == "not encrypted" else "Tang servers or LUKS password"
+                                                   if q["opens"] == "by itself" else "LUKS password")]))
     return {"key": "remove", "title": "Remove", "sub": name, "back": {"to": "/hosts/" + name, "label": name}, "parts": parts}
 
 

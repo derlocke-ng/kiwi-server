@@ -13004,8 +13004,8 @@ def build_parser():
     s = sub("remove", cmd_remove); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s.add_argument("--yes", action="store_true", help="do not ask")
     s.add_argument("--erase", nargs="?", const="", metavar="NAME",
-                   help="first erase it: its disks lose their LUKS keys and it powers off; a rented server's disks are formatted "
-                        "at its provider. NAME: the machine's name once more")
+                   help="erase it first: its disks lose their LUKS keys (rented: formatted at its provider), and it powers off. NAME: "
+                        "its name again")
     s.add_argument("--status", metavar="FILE", help="with --erase --dry-run: what `status --porcelain` said, instead of asking the machines")
     s.add_argument("--lose", metavar="A,B", help="with --erase: the data that is only on this machine and may go, as it is named")
     s.add_argument("--dry-run", action="store_true", help=DRY_RUN)

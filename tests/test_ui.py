@@ -322,7 +322,7 @@ def places():
     yield ui.accounts({"available": False}), ("app", "page")
     # Remove… of a machine (Kiwi Server draws it as its dialog, with the same fields)
     q = {"host": "quince", "can": "", "lost": [{"what": "cloud", "why": "No backup"}], "rented": False, "answers": False,
-         "stays": ["On its disk stay: the data of cloud.", "The disk is encrypted.", "Power it on."]}
+         "apps": ["cloud"], "opens": "by a person"}
     yield ui.remove_place(q), ("page",)
     yield ui.remove_place(dict(q, can="quince is the control node: it is not erased this way")), ("page",)
     # SCIM token… (Accounts ⋮): none yet, one made, a new one shown once

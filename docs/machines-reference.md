@@ -1211,7 +1211,7 @@ replace it. On the page and in Kiwi Server it is "Remove and erase", under "Remo
   and its disks are formatted. This works for a server that does not answer, too. It is done only when the server at
   the provider has the public address of the machine.
 - **A machine that does not answer** is not erased, and stays in the network. The command says what is on its disk and
-  what you can do.
+  the next steps.
 - **An erase that was cut off** is shown at the machine: "Erase not confirmed" when it did not answer after it was told,
   "Erased" when only the removal is left. The same command goes on from there.
 

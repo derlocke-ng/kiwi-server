@@ -13573,7 +13573,8 @@ class Window(Adw.ApplicationWindow):
                 try:
                     q = json.loads(out) if rc == 0 else {}
                     form = next((p for p in uimod.remove_place(q)["parts"] if p.get("key") == "erase"), None)
-                    notes = [p["text"] for p in uimod.remove_place(q)["parts"] if p["kind"] == "note"]
+                    notes = [p["text"] if p["kind"] == "note" else "%s\n%s" % (p["title"], "\n".join(
+                        "%s: %s" % (r["title"], r["sub"]) for r in p["rows"])) for p in uimod.remove_place(q)["parts"] if p["kind"] in ("note", "group")]
                 except (ValueError, KeyError, TypeError):
                     said.set_text("Remove and erase: not now. %s" % (err.strip().splitlines() or ["No answer"])[-1])
                     return False

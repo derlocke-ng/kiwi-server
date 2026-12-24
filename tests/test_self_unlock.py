@@ -24,7 +24,7 @@ STANDIN = "3: sss '{\"t\":1,\"pins\":{\"tpm2\":[{\"hash\":\"sha256\",\"key\":\"e
 
 
 def machine(target="debian", **cfg):
-    return types.SimpleNamespace(name="damson", target=target, cfg={"unlock": cfg}, updates=lambda: dict(WINDOW))
+    return types.SimpleNamespace(name="damson", target=target, cfg={"unlock": cfg, "debian": {"encrypt": True}}, updates=lambda: dict(WINDOW))
 
 
 class Fakes(unittest.TestCase):
@@ -86,6 +86,7 @@ class TestTheWindow(Fakes):
         self.fake("blkid", "echo /dev/sda2")
         self.fake("systemctl", 'case "$*" in\nshow*) echo "{ OnCalendar=Sun *-*-* 04:15:00 ; next_elapse=x }" ;;\n'
                                '*kiwi-agent*) [ -e %s/run/kiwi-server/self-unlock.ask ] && echo asked >> %s/asked.log; %s ;;\nesac\nexit 0' % (t, t, answers))
+        self.fake("kiwi-agent", "", "sbin")
         for name, rc in (("kiwi-rings-answer", rings), ("kiwi-key-only", key)):
             if rc is not None:
                 self.fake(name, "exit %s" % rc, "sbin")
@@ -195,8 +196,9 @@ class TestAnApplyLeavesIt(Fakes):
     def test_no_room_for_the_tang_servers_it_gives_its_own_up_first(self):
         self.fake("clevis", 'case "$*" in *bind*) [ -e %s/room ] ;; esac' % self.tmp)
         self.fake("kiwi-self-unlock", '[ "$1" != off ] || : > %s/room' % self.tmp, "sbin")
+        self.put("lib/self-unlock", "state=on\nslot=2\n")
         script = unlock.BIND_SCRIPT.replace("mktemp -d /run/", "mktemp -d %s/run/" % self.tmp)
-        r = subprocess.run(["sh", "-c", script.replace("/usr/local/sbin/", self.tmp + "/sbin/")], input="key\n/dev/sda2\n{}\n1\n", capture_output=True, text=True,
+        r = subprocess.run(["sh", "-c", script.replace("/usr/local/sbin/", self.tmp + "/sbin/").replace("/var/lib/kiwi-server", self.tmp + "/lib")], input="key\n/dev/sda2\n{}\n1\n", capture_output=True, text=True,
                            env={"PATH": self.bin + ":" + os.environ["PATH"]})
         self.assertEqual((r.returncode, r.stdout.split("\n")[0]), (0, "self-unlock off"), r.stderr)
         done = [ln.split()[1] for ln in self.log("clevis")]
@@ -316,9 +318,12 @@ class TestTurnedOn(unittest.TestCase):
 
     def test_an_update_goes_on_without_it(self):
         ran = lambda t, s, d=b"": b"no tpm\n"       # noqa: E731
-        with mock.patch.object(selfunlock.luks, "current_key", return_value="pw"), mock.patch.object(util, "warn"):
+        with mock.patch.object(selfunlock.luks, "current_key", return_value="pw"), mock.patch.object(util, "say"):
             self.assertFalse(cli.self_unlock_for_update(machine(), run=lambda *a: self.fail("not asked"), reach=lambda h: "t"))
             self.assertFalse(cli.self_unlock_for_update(machine(self="updates"), run=ran, reach=lambda h: "t"))
+            plain = machine(self="updates")                     # (the network's default reaches it too: nothing said each time)
+            plain.cfg["debian"] = {"encrypt": False}
+            self.assertFalse(cli.self_unlock_for_update(plain, run=lambda *a: self.fail("not asked"), reach=lambda h: "t"))
             self.assertTrue(cli.self_unlock_for_update(machine(self="updates"), run=lambda t, s, d=b"": b"installed\non 5\n", reach=lambda h: "t"))
 
 
@@ -384,7 +389,8 @@ class TestTheSettings(Base):
     def test_off_by_default_and_checked(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"quince": {"role": "node"}}})
         h = f.hosts["quince"]
-        self.assertEqual((selfunlock.updates(h), selfunlock.hours(h)), (False, 8))
+        self.assertEqual(selfunlock.settings(h), {"updates": False, "hours": 8})
+        self.assertEqual((targets.AGENT, targets.KEY_ONLY), (agent.SCRIPT_PATH, unlock.KEY_ONLY_PATH))
         for good in ({"self": "updates", "self_hours": 168}, {"self": False}, {"self": ""}):
             h.cfg["unlock"] = dict(h.cfg["unlock"], **good)
             self.assertEqual([e for e in h.validate(self.roles) if "unlock.self" in e], [])

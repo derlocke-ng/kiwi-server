@@ -101,7 +101,7 @@ IFS= read -r key; IFS= read -r dev; IFS= read -r tree; IFS= read -r old
 printf %s "$key" > "$d/key"
 bound=
 if clevis luks bind -y -k "$d/key" -d "$dev" sss "$tree"; then bound=1
-elif [ -x SELF_PATH ] && SELF_PATH ready && SELF_PATH off >/dev/null; then
+elif [ -s SELF_NOTE ] && SELF_PATH off >/dev/null; then
     echo "self-unlock off"
     if clevis luks bind -y -k "$d/key" -d "$dev" sss "$tree"; then bound=1; fi
 fi
@@ -115,7 +115,7 @@ if [ -z "$bound" ]; then
     exit 0
 fi
 for slot in $old; do clevis luks unbind -f -d "$dev" -s "$slot" || exit 1; done
-'''.replace("SELF_PATH", selfunlock.PATH)
+'''.replace("SELF_PATH", selfunlock.PATH).replace("SELF_NOTE", selfunlock.NOTE)
 
 
 # An encrypted board (armbian.encrypt): at its first start Armbian grows the partition to the
@@ -2062,7 +2062,7 @@ def picture(fleet, roles, ms, new=()):
         rows.append({"name": h.name, "way": way, "auto": auto, "window": int(cfg.get("window") or 5), "by_control": by_control,
                      "switch": sw, "switch_on": sw_on, "switch_server": getattr(sw_server, "name", None),
                      "can_window": waits_for_a_person(h) and bool(cfg.get("ssh")),
-                     "self_unlock": {"updates": selfunlock.updates(h), "hours": int(cfg.get("self_hours") or selfunlock.HOURS)},
+                     "self_unlock": selfunlock.settings(h),
                      "over_ssh": takes_password(h),     # (else its LUKS password is typed at its screen)
                      "threshold": int(cfg.get("threshold") or 1) if rings else 0,
                      "rings": rings, "openers": who_opens, "needs": sorted(needs.get(h.name, [])),

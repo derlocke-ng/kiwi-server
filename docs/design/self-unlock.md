@@ -84,12 +84,12 @@ On virtual machines, 24 and 25 December 2026: CoreOS 45 and Debian 13, an emulat
 - Early in the start the slot goes without the LUKS password, before anyone can log in, and its key area is overwritten.
 - The power cut at each step (turned on, removed at the start, taken back): the next start left the header as it was before.
   Cut between the unlock and the removal, the machine unlocks itself once more.
-- **Debian without any network** takes 5 minutes 44 seconds until its disk opens when it is bound to Tang servers, about a minute
-  when it is not: its boot system waits for DHCP first.
+- **Debian without any network** takes 5 minutes 44 seconds until its disk opens: its boot system waits for DHCP first. With a
+  static address it takes 5 seconds, and about a minute when it is bound to no Tang server.
 - In a maintenance window: the machine asked, was turned on and restarted, with its Tang server off.
 
-Not proven: a real TPM (how many power cuts lock it, and for how long), a static address in the boot system, Debian 12, Armbian,
-a control node that does this for its own machine.
+Not proven: a real TPM (how many power cuts lock it, and for how long), Debian 12, Armbian, a control node that turns it on for
+its own machine or for another one's window (the machine's side of the window was walked, its answer given by hand).
 
 ## The control node
 

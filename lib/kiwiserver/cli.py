@@ -6242,12 +6242,12 @@ def cmd_apply(args):
 
 def self_unlock_for_update(h, run=remote.run, reach=remote.reach):
     """Self-unlock for updates, right before the restart an update needs: is it on? Not: said, and it is the update as without it."""
-    if not selfunlock.updates(h):
+    if not selfunlock.updates(h) or unlock._way(h) in ("not encrypted", "in RAM"):
         return False
     try:
         selfunlock.turn_on(h, reach(h), why=selfunlock.UPDATE, run=run)
     except KiwiError as e:
-        util.warn(str(e).splitlines()[-1])
+        util.say(str(e).splitlines()[-1])
         return False
     util.say("%s: Self-unlock is on for its reboot" % h.name)
     return True

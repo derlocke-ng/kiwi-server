@@ -377,7 +377,7 @@ kiwi-server power fleet.yaml lychee restart --self-unlock --yes   # turned on, t
 - It is for admins, and the audit log has it: who turned it on or off, that its TPM unlocked the disk, that its hours ended.
 - After a firmware update the TPM may refuse. The machine then waits for its Tang servers or its LUKS password.
 - *Its TPM is locked after power cuts*: a TPM counts them and gives no key for a while. Try again later.
-- Debian that finds no network at boot takes up to 6 minutes until its disk opens.
+- Debian with DHCP that finds no network at boot takes up to 6 minutes until its disk opens.
 
 The machine needs its LUKS password on record (it has one after its first apply) and LUKS2. How it works and what was measured:
 [Self-unlock](design/self-unlock.md).

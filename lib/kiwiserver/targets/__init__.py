@@ -42,6 +42,7 @@ HELD_FILE = "/run/kiwi-server/restart-held"
 # through every window would hold an update back for good
 SKIPPED_FILE = ROLE_DIR + "/window-skipped"
 RINGS_ANSWER = "/usr/local/sbin/kiwi-rings-answer"     # unlock.RINGS_ANSWER_PATH (a test keeps them the same)
+AGENT = "/usr/local/sbin/kiwi-agent"                  # machineagent.SCRIPT_PATH
 KEY_ONLY = "/usr/local/sbin/kiwi-key-only"             # unlock.KEY_ONLY_PATH (as RINGS_ANSWER)
 # the backup jobs a restart waits for (modules backup and backup-server): running, not waiting to try again
 BACKUP_JOBS = "kn-backup.service kn-backup-test.service '*-backup-offsite.service'"
@@ -98,7 +99,7 @@ busy() { [ "$jobs" = 1 ] || return 0; systemctl list-units --no-legend --plain -
 # update, which its TPM may take for another machine
 self_on() { [ -x %(unlock)s ] && %(unlock)s ready; }
 self_ask() {
-    if [ ! -e %(firmware)s ] && [ "$(cat /sys/class/tpm/tpm0/tpm_version_major 2>/dev/null)" = 2 ] \
+    if [ -x %(agent)s ] && [ ! -e %(firmware)s ] && [ "$(cat /sys/class/tpm/tpm0/tpm_version_major 2>/dev/null)" = 2 ] \
             && [ -n "$(blkid -c /dev/null -t TYPE=crypto_LUKS -o device)" ] && ! self_on; then
         mkdir -p /run/kiwi-server && : > %(ask)s
         systemctl start --no-block kiwi-agent.service 2>/dev/null
@@ -145,7 +146,7 @@ def window_restart_sh(host):
     u = host.updates()
     return WINDOW_RESTART % {"mark": WINDOW_MARK, "time": u["time"], "minutes": int(u["length_minutes"]),
                              "self": "updates" if selfunlock.updates(host) else "", "unlock": selfunlock.PATH,
-                             "ask": selfunlock.ASK, "asked": selfunlock.ASKED, "firmware": selfunlock.FIRMWARE, "key": KEY_ONLY,
+                             "ask": selfunlock.ASK, "asked": selfunlock.ASKED, "firmware": selfunlock.FIRMWARE, "key": KEY_ONLY, "agent": AGENT,
                              "awk": FWUPD_LOCK_AWK, "held": HELD_FILE, "rings": RINGS_ANSWER, "jobs": BACKUP_JOBS,
                              "skipped": SKIPPED_FILE}
 

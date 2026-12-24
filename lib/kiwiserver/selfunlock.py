@@ -208,8 +208,9 @@ mkdir -p /var/lib/kiwi-server
 w=/etc/initramfs-tools/hooks/kiwi-clevis-word
 if [ -n "$need" ]; then
     : > $due
+    get() { DEBIAN_FRONTEND=noninteractive apt-get -q -o DPkg::Lock::Timeout=120 "$@" >/dev/null </dev/null; }     # (its updates may run)
     # shellcheck disable=SC2086
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -q $need >/dev/null </dev/null || { echo "no packages"; exit 0; }
+    get install -y $need 2>/dev/null || { get update && get install -y $need; } || { echo "no packages"; exit 0; }
 fi
 cat > "$w.new" <<'KIWI_EOF'
 CLEVIS_HOOK_HEREKIWI_EOF
@@ -258,6 +259,14 @@ def hours(host, asked=None):
     if not 1 <= got <= MOST:
         raise KiwiError("1 to %d hours" % MOST)
     return got
+
+
+def settings(host):
+    """Its two settings, for the surfaces ({updates, hours}): one that validate refuses counts as the default."""
+    try:
+        return {"updates": updates(host), "hours": hours(host)}
+    except KiwiError:
+        return {"updates": updates(host), "hours": HOURS}
 
 
 def _refused(out):

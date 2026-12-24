@@ -224,8 +224,9 @@ class TestDeleteNetwork(Base):
 
     def test_a_backup_server_that_went_before_does_not_stop_the_next(self):
         path = self.net()
-        self.lost = {"plum": [{"what": "backups-of-quince", "why": "fig does not answer"}, {"what": "network-backup", "why": "x"}]}
-        rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        late = [{"what": "backups-of-quince", "why": "fig is gone"}, {"what": "network-backup", "why": "x"}]
+        with mock.patch.object(wipe, "only_here", lambda f, r, m, name, seen, state=None: late if name == "plum" and self.gone else []):
+            rc, out = self.cli(path, "--no-backup", "--name", "orchard")
         self.assertEqual((rc, self.gone), (0, ["fig", "plum", "quince"]), out)
 
     def test_a_silent_rented_server_that_is_not_surely_it_stops_it_before_the_first(self):

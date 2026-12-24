@@ -11039,8 +11039,8 @@ def allow_at_control(fleet, name, address):
     from . import controlsync
     if os.environ.get("KIWI_CONTROL_HOST") or os.environ.get("KIWI_NO_FORWARD"):
         return False
-    c = agentmod.control_host(fleet)
-    if controlsync.remote_of(fleet.dir):
+    c, joined = agentmod.control_host(fleet), controlsync.remote_of(fleet.dir)
+    if joined:
         try:
             controlsync.api_for(fleet.dir, timeout=20)
         except KiwiError as e:
@@ -11053,7 +11053,7 @@ def allow_at_control(fleet, name, address):
             return True
     elif c is not None and remote.answering(c):
         raise KiwiError("the control node answers: allow it on its page (%s, New address)" % name)
-    if c is not None:
+    if c is not None or joined:
         util.warn("the control node does not answer: allowed from here. It does not know what another computer allowed meanwhile")
     return False
 

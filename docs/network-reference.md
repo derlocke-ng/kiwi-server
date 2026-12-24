@@ -359,11 +359,21 @@ looked up every 30 seconds.
 
 Without such a name, an admin allows the new address by hand. A machine whose boot system dials a master from
 an address the master does not know is shown as **Waits for unlock: new address**, with that address beside the
-one it had before. Compare it with the public address your router shows now; the other machines of that site
-wait at the same one. **Allow once** lets it in for its unlock tunnel only, for 30 minutes at most; then
-**Unlock disk** works. A stolen machine dials from a new address too. **Several addresses** means that its key is
-used in two places at once: its disk may have been copied, so allow none that you cannot place. Only admins see
-the addresses. On the command line, also while the control node is one of the machines that wait:
+one it had before. Compare it with the public IPv4 address of that site: open a page that shows your IP address
+there, or ask somebody who is there. The router shows the same one, except behind a carrier NAT or DS-Lite. The
+other machines of that site wait at the same address. **Allow once** lets it in for its unlock tunnel only, for
+30 minutes at most; then **Unlock disk** works. Three addresses are listed at most; another one can be typed and is
+allowed if the machine dials from there now.
+
+A stolen machine dials from a new address too. **Several addresses** means that its key is used in several places at
+once: its disk may have been copied, so allow none that you cannot place. **Unknown address** means that a machine
+of the same place is on the VPN from another address, and nothing can be allowed. That machine is named. If it
+stands somewhere else, at a relative's for example, give it a site of its own (`network.site`); a rented machine never counts.
+In the first three minutes after a power cut it is said from when on the address can be allowed. Only admins see
+the addresses.
+
+On the command line the control node does it where it answers. While it is one of the machines that wait, the
+computer asks the masters itself:
 
 ```bash
 kiwi-server unlock --addresses

@@ -22532,6 +22532,34 @@ class TestControllers(StoreBase):
         self.assertEqual(e.exception.code, 401)
         e.exception.close()
 
+    def test_a_new_address_goes_through_the_control_node_where_it_answers(self):
+        """A machine that waits at boot behind a new public address (backlog 395): allowed by a computer, over the wire, as
+        the control node's job, with its answer; from the computer itself only while there is none."""
+        self.assertEqual(self.laptop_does("join", "--name", "laptop", stdin=self.n.new_invite(self.url) + "\n")[0], 0)
+
+        def allows():
+            r = subprocess.run([sys.executable, "-m", "kiwiserver", "unlock", self.laptop, "a", "--allow-address", "198.51.33.20"],
+                               input="", capture_output=True, text=True, env=self.env)
+            return r.returncode, r.stdout + r.stderr
+        self.n.kiwi = [sys.executable, "-c", "import sys; print('did', *sys.argv[1:])"]
+        rc, out = allows()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("did unlock %s a --allow-address 198.51.33.20" % self.n.fleet_path, out)
+        job = self.n.jobs(1)[0]
+        self.assertEqual((job["action"], job["hosts"], job["user"], job["state"]), ("address-allow", ["a"], "laptop", "ok"))
+        self.n.kiwi = [sys.executable, "-c", "import sys; sys.exit('error: a: not allowed')"]
+        rc, out = allows()
+        self.assertNotEqual(rc, 0)                                             # its no is the answer: nothing goes around it
+        self.assertIn("a: not allowed", out)
+        self.assertNotIn("from here", out)
+        self.assertEqual(len(self.n.jobs(9)), 2)
+        # the machine it runs on waits at boot too: nobody there
+        remote_file = os.path.join(os.path.dirname(self.laptop), "control", "remote")
+        write(remote_file, json.dumps(dict(json.loads(util.read_text(remote_file)), url="http://127.0.0.1:1")))
+        rc, out = allows()
+        self.assertIn("the control node does not answer: allowed from here", out)
+        self.assertIn("a dials no master at boot", out)                        # (and it did look here)
+
     def test_a_power_cut_in_a_push_through_the_control_node_removes_nothing(self):
         self.assertEqual(self.laptop_does("join", "--name", "laptop", stdin=self.n.new_invite(self.url) + "\n")[0], 0)
         write_bytes, cut = util.write_bytes, {}

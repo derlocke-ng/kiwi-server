@@ -582,10 +582,10 @@ class TestAnAddressNotKnown(Tunnel):
         self.assertEqual(self.look("allow", "damson", "203.0.113.50", ok=False), ["damson does not dial from this address now"])
         self.goes_on(bootrelay.REDIAL + 1)                                     # it did: not any more
         self.assertEqual(self.look("allow", "damson", self.NEW, ok=False), ["damson does not dial from this address now"])
-        self.dials("kumquat", self.NEW)                                        # another machine there is not this one
-        self.assertEqual(self.look("allow", "damson", self.NEW, ok=False), ["damson does not dial from this address now"])
+        self.dials("kumquat", "203.0.113.50")                                  # another machine there is not this one
+        self.assertEqual(self.look("allow", "damson", "203.0.113.50", ok=False), ["damson does not dial from this address now"])
         self.dials("damson", self.NEW)
-        self.look()
+        self.assertNotIn("knock damson %s" % self.NEW, " ".join(self.look("list")))
         self.goes_on(20)
         self.look("allow", "damson", self.NEW)
         self.assertEqual(self.let_in("damson"), [self.OLD, self.NEW])
@@ -699,10 +699,18 @@ class TestAnAddressNotKnown(Tunnel):
 
     def test_only_who_stands_there_speaks_for_it(self):
         """A rented machine, or one at another place, is on the VPN all the time: not among the keys given, it hinders nothing."""
+        two = ",".join(public(n) for n in (1, 2))
         self.peers[3] = ("203.0.113.99", self.now - 20)
         self.look()
         self.dials("damson", self.NEW)
-        self.look("allow", "damson", self.NEW, ",".join(public(n) for n in (1, 2)))
+        self.look("allow", "damson", self.NEW, two)
+        self.assertIn(self.NEW, self.let_in("damson"))
+        self.look("end", "damson")
+        self.goes_on(200)
+        self.peers[3] = ("203.0.113.99", self.now - 190)                       # (since it dials, and longer ago than three minutes)
+        self.dials("damson", self.NEW)
+        self.look("allow", "damson", self.NEW, ok=False)                       # with its key: it does
+        self.look("allow", "damson", self.NEW, two)
         self.assertIn(self.NEW, self.let_in("damson"))
         self.goes_on(30)
         self.peers[3] = ("203.0.113.99", self.now - 5)
@@ -727,10 +735,10 @@ class TestAnAddressNotKnown(Tunnel):
         # not even that: whoever got in by the lines on the disk ends by those in /run, as it comes and in every look
         self.goes_on(60)
         self.dials("damson", self.NEW)
+        self.look("allow", "damson", self.NEW)
         os.chmod(self.path("authorized_keys"), 0o444)
-        self.look("allow", "damson", self.NEW, ok=False)
-        self.assertEqual(self.let_in("damson"), [self.OLD])
         self.look("end", "damson")
+        self.assertEqual(self.let_in("damson"), [self.OLD, self.NEW])          # (what sshd still reads)
         late = self.process("sshd-session: kiwi-relay")
         time.sleep(0.5)
         self.logins, self.held = [(late.pid, 40, "sshd-session: kiwi-relay")], [(late.pid, self.NEW)]

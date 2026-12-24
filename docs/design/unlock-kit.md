@@ -68,29 +68,54 @@ masters itself (`lib/kiwiserver/bootrelay.py`):
   time (`/run/kiwi-relay.knocks`), each for 10 minutes after its last try. An unknown key leaves
   no note. A machine has three addresses at most, and a later one puts none out: one place is for
   an address other waiting machines of its site dial from, one for the range it had before, the
-  rest for the oldest. The login itself ends at once: `kiwi-relay-watch` follows sshd's lines, and
-  the gate ends every 30 seconds what holds no port.
+  rest for the oldest. How many more there are is said (`more`), and an admin can type one that is
+  not listed. The login itself ends at once: `kiwi-relay-watch` follows sshd's lines.
+- **Every look of the gate** ends each login that has no right by the lines of now: one that holds a
+  port no line gives the address it dialed from, and one that holds none after 10 seconds. It looks
+  again until none is left. The lines count as the gate made them, also on a master whose disk takes
+  no file. Every program the gate calls has a time limit.
 - **All masters are asked** (`bootrelay.dials`). Each master's agent reports what its gate knows
   (`kiwi-relay-gate list`), and the question comes from all of it: an address one master lets the
   machine in from is none. A master that could not be asked is named beside the question. The
   machine is shown with *New address*. Its key at several addresses at the same time, or beside a
-  tunnel that is open, is shown as *Several addresses*: a home has one, so its disk may have been
-  copied.
+  tunnel that is open, is shown as *Several addresses*: its disk may have been copied. Several
+  addresses of one range (the same /16) alone are shown as a changing address: a provider with a
+  carrier NAT gives each connection another one.
+- **What to compare it with.** The public IPv4 address of the machine's site: any page that shows
+  the visitor's address, opened there. The router shows it too, except behind a carrier NAT or
+  DS-Lite, where it has none of its own. Whoever is away asks somebody there, or sees that other
+  machines of the site wait at the same address.
 - **Allow once.**
-  An admin allows one address for one machine (`kiwi-relay-gate allow NAME ADDRESS`, as root
-  over the master's SSH). The gate takes only an address that machine's key came from just now.
+  An admin allows one address for one machine (`kiwi-relay-gate allow NAME ADDRESS KEYS`, as root
+  over the master's SSH). The gate takes only an address that machine's key came from just now: one
+  on its list, or a typed one that sshd's lines of the last 90 seconds have.
   It becomes a line of its own with `from=` and `expiry-time=`. It counts for the unlock tunnel and
   nothing else, for 30 minutes at most, by the master's clock and by how long it runs, whichever
-  is first; it ends sooner once the machine or its site's gateway is on the VPN again, and with a
-  restart of the master. When it ends, every unlock tunnel is cut, and the boot systems that may
-  dial again do so within 20 seconds. This works while the VPN server is away too.
+  is first; it ends sooner once the machine or its site's gateway is on the VPN again over IPv4, and
+  with a restart of the master. When it ends, every unlock tunnel is cut, and the boot systems that
+  may dial again do so within 20 seconds. This works while the VPN server is away too.
   One address at a time, on all masters together: allowing another one withdraws the first
   everywhere before. While a master that may still let the first one in does not answer, none is
   allowed until its time is over, because *Unlock disk* sends the LUKS password through the tunnel.
-  While the machine's site is on the VPN from another address, it is shown as *Unknown address* and
-  nothing is allowed: the machine was moved or taken away, or its LAN leaves through another VPN.
-  Every machine of the site counts, on every master, with a handshake of the last three minutes or
-  one since the machine began to dial.
+- **One control node, one answer.** Where a control node answers, it allows the address, also when
+  the app or the command line on a computer asks: one record, one after the other. While none
+  answers, a computer with the network's data does it and says that it does not know what another
+  one allowed meanwhile.
+- **Who says where the machine stands** (`bootrelay.evidence`). While a machine of the same place is
+  on the VPN from another address, the waiting one is shown as *Unknown address* and nothing is
+  allowed: it was moved or taken away, or the other one is. Of the same place are the machines
+  behind the same router, as each reported it last (the control node keeps it in the network's
+  state, `stands`). Of a machine whose router is not known, or is another one since less than a day,
+  its site counts: where it reports from, else its setting. A rented machine never counts, whatever
+  its site says. The question names the machine and its address, and leads to its site: one that
+  stands elsewhere gets a site of its own, and it counts at once. Handshakes since the machine began
+  to dial count, on every master. One from before, but of the last three minutes, may be the last
+  one before the power cut: then it is said from when on the address can be allowed.
+- **Before Unlock disk.** The LUKS password, or a Tang server, goes through a master only when the
+  masters say that the machine's port is held by a connection from its own place or from the allowed
+  address (`bootrelay.tunnel_doubt`). Every master that passes the port on is asked, right before.
+  When that cannot be told, nothing is sent and the reason is said; on the LAN it works as always. A
+  master that says nothing is no hindrance when another one is seen to hand this very connection on.
 - **Who sees the address.** It is a home's public address: admins alone see it, on the *New address*
   page, in `GET /api/unlock` and beside *Allow once* in the audit log. The status, a job's log and
   the activity of others say that there is a new address, not which.
@@ -156,13 +181,15 @@ that it has it when the control node is not.
   host key, whichever master the VPN goes through; null means no master carries its tunnel.
 - **`GET /api/unlock`** has, for admins, `addresses`: the machines that wait and dial a master from an
   address no master knows (`machine`, `address`, `was`: the addresses before, `near`: `same`, `range` or
-  empty, `site`: where its site is on the VPN from meanwhile, `here`: another machine of its site is on
-  the VPN from this address, `beside`: those that wait at it too, `others`, `more`, `up`: its key is used
-  at several addresses at once, `first`, `last`, `masters`), `allowed` (`machine`, `address`, `until`,
+  empty, `site`: `machine` and `address` of those of the same place that are on the VPN from elsewhere,
+  `wait`: `machine`, `address` and `until` of one that was until a moment ago, `here`: another machine of
+  its place is on the VPN from this address, `beside`: those that wait at it too, `others`: its other
+  addresses at the same time, `more`: how many are not named, `copied`: they are of several ranges,
+  `changes`: of one, `first`, `last`, `masters`), `allowed` (`machine`, `address`, `until`,
   `masters`) and `silent`, the masters that could not be asked, all as of the last look. `POST /api/jobs`
   with `{"action": "address-allow", "hosts": [machine], "at": address}` allows one, for admins.
   `GET /api/watch` names such a machine under `waiting` with `new_address`: `new-address`,
-  `new-addresses` (several at once) or `elsewhere` (its site is on the VPN from another one).
+  `new-addresses` (several at once) or `elsewhere` (a machine of its place is on the VPN from another one).
 - **`GET /api/unlock`** also says the kit's `sum` (of what is inside, not of the encrypted file),
   so that Kiwi fetches a new kit only when something changed, and `away`: the machines with a
   `boot`.

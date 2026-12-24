@@ -218,6 +218,20 @@ class TestTheFirstFile(lab.Harness):
             self.assertNotIn(word, late, word)
 
 
+class TestClosed(lab.Harness):
+    def test_a_kill_switch_that_refused_its_first_file_gets_the_vpn_up(self):
+        """It names no mode then and lets WireGuard out alone: connections that stayed down shut the computer out for good."""
+        self.apply()
+        self.w("ks-status", "version = 0.7.0\nnetwork_mode = off\n")
+        self.look(1000)                                         # off: both down, and not up by themselves any more
+        self.assertEqual((self.read("active"), self.read("ac.kiwi-home"), self.read("ac.kiwi-home-b")), ("", "no\n", "no\n"))
+        self.w("ks-status", "version = 0.7.0\narmed = true\nstate = blocking\nnetwork_mode = \nnetwork_error = missing locked\nnetwork_refused = closed\n")
+        self.look(1040)
+        self.assertEqual(sorted(self.read("active").split()), ["kiwi-home", "kiwi-home-b"])
+        self.assertEqual((self.read("ac.kiwi-home"), self.read("ac.kiwi-home-b")), ("yes\n", "yes\n"))
+        self.assertIn("no", self.nd())                          # and one of them has the default route
+
+
 class TestHome(AtHome):
     def test_the_node_is_the_other_end_and_the_masters_get_their_tickets(self):
         self.arrive()

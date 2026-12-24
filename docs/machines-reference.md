@@ -1057,8 +1057,8 @@ nodes there are reached directly, when the desktop's VPN group is given all of t
 desktop leaves, the masters are the other end again within seconds, and open connections go on. The desktop needs
 `wireguard-tools`. See [A PC at home](design/pc-at-home.md).
 
-With full tunnel a managed desktop reaches nothing on the LAN beside the VPN. `lan_allow` in its block names what it may
-reach, a printer for example: an address or a network of a private range, at home only unless `anywhere: true` says so:
+With full tunnel a managed desktop reaches nothing on the LAN beside the VPN. `lan_allow` in its block names the exceptions,
+a printer for example: an address or a network of a private range, at home only unless `anywhere: true` says so:
 
 ```yaml
 clients:

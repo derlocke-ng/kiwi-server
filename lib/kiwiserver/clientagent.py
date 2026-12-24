@@ -836,8 +836,13 @@ ks_now() {      # STAT: the kill switch's status (GetStatus, by its own command)
 ks_key() { sed -n "s/^$1 = //p" | head -n 1; }                      # KEY: its value in the kill switch's status (stdin)
 mode_of() {     # the mode that counts now, from STAT: the kill switch's (full, network, own, off: its person's pick, or the network's
     # on a managed computer). Without a kill switch here: how this computer was added, or what the network set (its profile: full, off, or
-    # network for split). Nothing while a kill switch that is here does not say
-    if [ -x /usr/local/sbin/kiwi-killswitchd ]; then printf '%%s\n' "$STAT" | ks_key network_mode
+    # network for split). Nothing while a kill switch that is here does not say. One that refused its first file is closed and names
+    # no mode: full then, so that the masters' connections come up, by which alone a better file comes (a real boot, 24 Dec 2026:
+    # left as they were, down since the last "off", the computer was shut out for good)
+    if [ -x /usr/local/sbin/kiwi-killswitchd ]; then
+        m=$(printf '%%s\n' "$STAT" | ks_key network_mode)
+        [ -n "$m" ] || [ "$(printf '%%s\n' "$STAT" | ks_key network_refused)" != closed ] || m=full
+        echo "$m"
     elif m=$(cat "$st/vpn.mode" 2>/dev/null) && { [ "$m" = full ] || [ "$m" = off ]; }; then echo "$m"
     else echo network; fi
 }

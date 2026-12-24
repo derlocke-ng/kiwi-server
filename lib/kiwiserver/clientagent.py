@@ -929,6 +929,7 @@ ks_look() {     # the peers changed: the kill switch looks every 15 s only, and 
 forget() {      # the masters are the other end of its VPN again: when its watch starts and when it stops (no peer of a node outlives it)
     mkdir -m 0700 "$wst" 2>/dev/null
     masters_read; home_off "its watch starts or stops"; near_off; near_tell; near_ways_off
+    rm -f "${wst:?}/near.took"              # (this run knows none of the nodes yet: the file is read anew, also after a watch that was killed)
     ks_again
 }
 # The watch is this agent's one part that never rests, and each program it starts costs a laptop's battery 1 to 10 ms of CPU time:
@@ -1428,7 +1429,7 @@ home_on() {     # ADDRESS DEVICE: the node there has shaken hands and answered: 
     fi
     rm -f "${wst:?}/home.no"; HOME_NO=
     HOME_V=$v HOME_DEV=$2 HOME_N=0 HOME_LAN=${NS[$v]}               # (the LAN as it was when the node was tried: a cable moved since counts)
-    home_ways "$v" "$2"; echo "$HOME_LAN" > "$wst/lan"
+    home_ways "$v" "$2"; echo "$HOME_LAN ${ND[$v]:--}" > "$wst/lan"
     home_ranges
     wg set "$NEAR_IF" peer "$key" allowed-ips "$v/32,$HOME_ALL" 2>/dev/null || { home_off "WireGuard took no ranges for ${NN[$v]}"; return 1; }
     for l in "${!p[@]}"; do master_peer "$l"; done
@@ -1727,9 +1728,10 @@ near_turn() {   # [quick]: after a look. At home the node is asked for an echo, 
     near_tell
 }
 near_ways_off() {       # the ways through a LAN's router (home_ways) go when that LAN is another one, or its card is gone
-    local x; line x "$wst/lan"; [ -n "$x" ] || return 0
-    lan_now "${x%%%%|*}"
-    if [ "$LAN_IS" != "$x" ] || ! near_want; then rm -f "${wst:?}/lan"; ip route flush proto "$HOME_ROUTES" 2>/dev/null; fi
+    # (or its router is on none of this card's networks any more: another address on the same card, without a lost link)
+    local x r=-; read -r x r 2>/dev/null < "$wst/lan" || return 0
+    lan_now "${x%%%%|*}"; DEV=${x%%%%|*}; [ "$r" = - ] || lan_of "$r"
+    if [ "$LAN_IS" != "$x" ] || [ "$DEV" != "${x%%%%|*}" ] || ! near_want; then rm -f "${wst:?}/lan"; ip route flush proto "$HOME_ROUTES" 2>/dev/null; fi
     return 0
 }
 connect_state() {       # MODE: what the agent does with its VPN now, for Kiwi Agent and anyone who looks; no secret in it

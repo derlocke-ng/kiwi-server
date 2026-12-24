@@ -949,17 +949,21 @@ def dials(fleet, said, now=None):
         for x in got["asks"]:
             if x["machine"] in parts:
                 a = asks.setdefault((x["machine"], x["address"]), dict(x, masters=[]))
-                a.update(first=min(a["first"], x["first"]), last=max(a["last"], x["last"]), masters=a["masters"] + [m])
+                a.update(first=min(a["first"], x["first"]), last=max(a["last"], x["last"]), masters=a["masters"] + [m],
+                         dials=a.get("dials") or x["last"] > got["at"] - REDIAL)       # (it still does)
     asks = {k: x for k, x in asks.items() if k not in allowed and x["address"] not in known[x["machine"]] and x["address"] not in ours}
     for (name, address), x in asks.items():
         v6 = ":" in address
         proof = {a for a, at in seen.get(sites[name], []) if (at > x["first"] or at > now - LIVE) and (":" in a) == v6} if sites[name] else set()
         x.update(was=list(dict.fromkeys(was[name])), here=address in proof, site=[] if address in proof else sorted(proof),
                  beside=sorted(n for n, a in asks if a == address and n != name and sites[n] == sites[name] and sites[n]),
-                 others=sorted({a for (n, a), y in asks.items() if n == name and a != address and y["last"] >= x["first"] and x["last"] >= y["first"]}
+                 others=sorted({a for (n, a), y in asks.items() if n == name and a != address
+                                and (y["dials"] and x["dials"] or y["last"] >= x["first"] and x["last"] >= y["first"])}
                                | {a for n, a in allowed if n == name}), more=name in more,
                  up=x["last"] > up.get(name, float("inf")) - REDIAL)
         x["near"] = nearness(address, x["was"])
+    for x in asks.values():
+        x.pop("dials")
     return {"asks": sorted(asks.values(), key=lambda x: (-x["last"], x["machine"], x["address"])),
             "allowed": sorted(({k: x[k] for k in ("machine", "address", "until", "masters")} for x in allowed.values()),
                               key=lambda x: (x["machine"], x["address"])),

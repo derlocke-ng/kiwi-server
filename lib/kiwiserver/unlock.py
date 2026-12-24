@@ -304,6 +304,7 @@ rpm-ostree initramfs | grep -q 'Initramfs regeneration: enabled' ||
         --arg=--include --arg=$d/kiwi-boot-unlock --arg=/usr/bin/kiwi-boot-unlock \
         --arg=--install --arg="$inst" $more
 if [ -n "${MARK:-}" ]; then mkdir -p /etc/kiwi-server; printf %s "$MARK" > $mf; fi
+# KIWI_RELAY_SAY
 cut -d' ' -f1,2 $k.pub
 '''
 

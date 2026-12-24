@@ -870,6 +870,9 @@ class TestAllowOnce(Tunnel):
         self.assertEqual([(x["address"], x["others"]) for x in two], [(self.NEW, [self.THIEF]), (self.THIEF, [self.NEW])])
         for x in two:
             self.assertIn("It dials from several addresses at once: its disk may have been copied.", bootrelay.dial_words(x))
+        # just now, each heard once: no two looks between them yet
+        now = self.dials(f, self.says(self.knock(first=35, last=35), self.knock(self.THIEF, first=5)))["asks"]
+        self.assertEqual([bootrelay.copied(x) for x in now], [True, True])
         # beside an address that is allowed; more than are kept; beside a tunnel that is open
         let = "allowed damson %s %d %d" % (self.NEW, self.NOW - 60, self.NOW + 900)
         for more in ([let], ["more damson"], ["up damson"]):
@@ -1100,6 +1103,8 @@ class TestTheBootSystem(Tunnel):
         # set up with exactly this before: it still says its tunnel key
         early = s[:s.index("mkdir -p /etc/kiwi-curl")]
         self.assertIn('echo "relay $(cut -d\' \' -f1,2 /etc/kiwi-server/boot-relay/key.pub)"', early)
+        # and the first time: else its masters know no key of it until the next apply (the lab, 24 Dec 2026)
+        self.assertIn('echo "relay $(cut -d\' \' -f1,2 /etc/kiwi-server/boot-relay/key.pub)"', s.rsplit("$mf", 1)[1])
         rec = json.loads(read(f.resolve_path(bootrelay.RECORD)))
         self.assertEqual(rec["machines"]["crumble"]["dials"], ["crumble-b"])
 

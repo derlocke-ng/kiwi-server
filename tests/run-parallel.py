@@ -10,6 +10,7 @@ the time went: the ten slowest files and tests.
     KIWI_TEST_JOBS=4 python3 tests/run-parallel.py
     python3 tests/run-parallel.py -k look    only tests whose name contains "look" (as unittest -k)
     python3 tests/run-parallel.py --docs     only the tests that read the documentation (DOCS_TESTS)
+    KIWI_TEST_PART=2/3 python3 tests/run-parallel.py     the second of three parts: CI gives each part a computer of its own
 
 Exit status 0 when every test passed.
 """
@@ -84,10 +85,18 @@ def keep_scrypt():
 
 def shard(report, argv):
     """One shard, in a process of its own: `python3 -m unittest ARGV`, and into the file `report` how long each
-    test took (its setUp and cleanups with it) and which tests read the documentation (docs/, a top-level *.md)."""
-    took, read, now = {}, {}, [None, 0.0]
+    test took (its setUp and cleanups with it), which tests read the documentation (docs/, a top-level *.md) and which
+    programs each one started."""
+    took, read, ran, now = {}, {}, {}, [None, 0.0]
 
     def seen(event, args):          # (an audit hook must never raise: the error would be the test's)
+        if event == "subprocess.Popen":
+            try:
+                program = args[0] or (args[1] if isinstance(args[1], (str, bytes)) else args[1][0])
+                ran.setdefault(now[0] or "(while loading)", set()).add(os.path.basename(os.fsdecode(program)).split(" ")[0])
+            except Exception:
+                pass
+            return
         if (event != "open" and event != "os.scandir" and event != "os.listdir") or type(args[0]) is int:
             return
         try:
@@ -117,7 +126,48 @@ def shard(report, argv):
         unittest.main(module=None, argv=sys.argv, testRunner=Runner)      # (ends with unittest's own exit status)
     finally:
         with open(report, "w") as fh:
-            json.dump({"took": took, "read": {k: sorted(v) for k, v in read.items()}}, fh)
+            json.dump({"took": took, "read": {k: sorted(v) for k, v in read.items()},
+                       "ran": {k: sorted(v) for k, v in ran.items()}}, fh)
+
+
+TIMES = os.path.join(HERE, "times.json")        # the seconds of the tests that take long, measured in CI (tools/ci-times.py)
+OTHERS = 0.6                                    # and what a test that is not in it takes, about
+
+
+def dealt(found, hands):
+    """The tests over so many processes, each with about as many seconds of work: the longest first, each to the process with the
+    least so far. By name alone (until 24 Dec 2026) one of four worked 1971 s while the others were done after 1090."""
+    try:
+        with open(TIMES) as fh:
+            known = json.load(fh)
+    except (OSError, ValueError):
+        known = {}
+    out = [[0.0, i, []] for i in range(hands)]
+    for name in sorted(found, key=lambda n: (-known.get(n, OTHERS), n)):
+        least = min(out)
+        least[0] += known.get(name, OTHERS)
+        least[2].append(name)
+    return [sorted(names) for _s, _i, names in out]
+
+
+def part(text):
+    """KIWI_TEST_PART, "2/3": (which part from 0, of how many); (0, 1) without it."""
+    if not text:
+        return 0, 1
+    which, of = (int(x) for x in text.split("/"))
+    if not 1 <= which <= of:
+        raise SystemExit("KIWI_TEST_PART=%s: there is no such part" % text)
+    return which - 1, of
+
+
+def programs(took, ran):
+    """Which programs the tests started: how many tests, and how long those took."""
+    by = {}
+    for name, started in ran.items():
+        for p in started:
+            by.setdefault(p, []).append(took.get(name, 0.0))
+    print("programs that tests started (tests, their seconds): %s" % ", ".join(
+        "%s %d %d s" % (p, len(s), sum(s)) for p, s in sorted(by.items(), key=lambda kv: -sum(kv[1]))[:24]))
 
 
 def slowest(took, read):
@@ -157,10 +207,10 @@ def main():
     if not found:
         print("no test's name matches")
         return 1
-    # dealt out like cards, in the order of their names: every class's tests are spread over all the
-    # shards, so a slow class slows all of them a little and none of them a lot
-    n = min(jobs, len(found)) or 1
-    shards = [(len(found[i::n]), found[i::n]) for i in range(n)]
+    asked_all = len(found) == all_of_them
+    which, of = part(os.environ.get("KIWI_TEST_PART"))
+    n = max(1, min(jobs, len(found) // of))
+    shards = [(len(names), names) for names in dealt(found, n * of)[which::of] if names]
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [HERE, os.environ.get("PYTHONPATH")])))
     began, running = time.time(), []
     for i, (_n, names) in enumerate(shards):
@@ -169,7 +219,7 @@ def main():
         p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--shard", report] + args + names, cwd=HERE, env=env,
                              stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         running.append((i, p, log, names, report))
-    failed, took, read = 0, {}, {}
+    failed, took, read, ran = 0, {}, {}, {}
     for i, p, log, names, report in running:
         rc = p.wait()
         log.seek(0)
@@ -180,6 +230,7 @@ def main():
             with open(report) as fh:
                 said = json.load(fh)
             took.update(said["took"])
+            ran.update(said["ran"])
             for name, files in said["read"].items():
                 read[name] = sorted(set(read.get(name, [])) | set(files))
             os.unlink(report)
@@ -192,7 +243,9 @@ def main():
             print("---- shard %d ----\n%s\n---- end of shard %d ----" % (i + 1, text, i + 1))
     if took:
         slowest(took, read)
-    unnamed = sorted(n for n in read if not n.startswith(DOCS_TESTS)) if len(found) == all_of_them else []
+        programs(took, ran)
+        print("times %s" % json.dumps({k: round(v, 1) for k, v in sorted(took.items()) if v >= 2}, separators=(",", ":")))
+    unnamed = sorted(n for n in read if not n.startswith(DOCS_TESTS)) if asked_all else []
     if unnamed:         # (a pull request that changes only documentation would not run them, and main would say so first)
         failed += 1
         print("read the documentation and are not in DOCS_TESTS (tests/run-parallel.py): %s" % ", ".join(unnamed))

@@ -294,6 +294,40 @@ class TestHome(AtHome):
         self.watching(3)
         self.assertIn("nft delete table ip kiwi_client_way", self.read("nft"))
 
+    def test_a_node_that_passes_nothing_on_is_left(self):
+        """It answers itself, and no master answers through it, though each takes its ticket: a firewall that refuses what goes on, a
+        node with no way to a master. The PC was shut in there (review of 24 Dec 2026)."""
+        self.arrive()
+        went = {}
+
+        def deaf():
+            self.wait_for(self.home)
+            self.assertTrue(self.home())
+            went["at"] = time.time()
+            self.w("silent", "10.10.0.1\n10.11.0.2\n")
+            self.wait_for(lambda: not self.home())
+            went["took"] = time.time() - went["at"]
+            time.sleep(6)
+            self.assertFalse(self.home())                       # and not at once there again
+        self.watching(2, then=deaf)
+        self.assertLess(went["took"], 10)
+        self.assertEqual(self.peers()[GATE], "10.10.0.0/16,0.0.0.0/0")
+        self.assertEqual(self.read("logged").count("no master answers through mango, tried again in 1 min"), 1)
+        self.assertTrue(self.there("run/kiwi-client-watch/lan"))        # (the Internet of split tunnel stays with the LAN's router)
+
+    def test_both_masters_away_does_not_drive_it_from_home(self):
+        """The line to the Internet is down: no master takes a ticket either. The nodes at home are reached all the same."""
+        self.arrive()
+
+        def away():
+            self.wait_for(self.home)
+            for m in ("10.10.0.1", "10.11.0.2"):
+                self.w("says." + m, "")
+            self.w("silent", "10.10.0.1\n10.11.0.2\n")
+            time.sleep(12)
+        self.watching(2, then=away)
+        self.assertTrue(self.home(), self.read("logged"))
+
     def test_the_lans_router_keeps_the_internet_when_no_node_is_named_any_more(self):
         self.arrive()
 
@@ -440,6 +474,8 @@ class TestHome(AtHome):
             with open(os.path.join(self.t, "udp", G, "53"), "wb") as f:
                 f.write(b"?" * 22 + b"Lj\x81\x80")
             self.wait_for(lambda: self.read("run/kiwi-client-watch/home.dns") == "a %s\n" % G)
+            # (the file a moment after the note: the watch is stopped here, and a slow machine was in between)
+            self.wait_for(lambda: self.policy()["masters"][0]["dns"][0] == G and "its names are asked at mango first" in self.read("logged") and "10.10.0.1\n" in self.read("resolved"))
         self.watching(2, then=answers)
         self.assertEqual([m["dns"] for m in self.policy()["masters"]], [[G, "10.10.0.1"], ["10.11.0.2"]])
         self.assertIn("dns kiwi-home %s\ndns kiwi-home %s 10.10.0.1\n" % (G, G), self.read("resolved"))

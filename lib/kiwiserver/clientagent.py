@@ -1215,7 +1215,8 @@ declare -A NG=() NT=() NW=() NR=() NQ=() NEAR_LAN=()  # and: "try" or "direct", 
 declare -A NEAR_LEFT=()                         # to be told that this computer is reached through the master again: its interface
 declare -A HM=() HT=() HP=() HB=() HW=()       # at home, by the master's letter: echoes missed, when its ticket is renewed, when it is given again, the pause for that, the ticket's end
 NEAR_IF='' NEAR_TX=0 NEAR_LEFT_N=0 NEAR_ASKED=0 NEAR_TOLD='' NEAR_MORE=0 NEAR_AT=0 NEAR_TRIES=''
-HOME_V='' HOME_LAN='' HOME_DEV='' HOME_L='' HOME_N=0 HOME_LIST='' SHUT=none
+HOME_V='' HOME_LAN='' HOME_DEV='' HOME_L='' HOME_N=0 HOME_LIST='' SHUT=none HOME_MUTE=0
+declare -A HOLD=() HOLD_N=() HOLD_LAN=()        # by VPN address: a node through which no master answered is left alone until then, how often so far, on this LAN
 declare -A NO=()                                # by VPN address: a node that is not on this LAN, or has no router beside it (ways_shut)
 HOME_ROUTES=76                                  # the mark (`proto`) of the routes it sets, by which they go again
 lan_of() {      # ADDRESS: DEV, the card on whose LAN it is, by the kernel's routes (/proc/net/route); nothing: none. The shell's own
@@ -1436,7 +1437,7 @@ home_on() {     # ADDRESS DEVICE: the node there has shaken hands and answered: 
     wg set "$NEAR_IF" peer "$key" allowed-ips "$v/32,$HOME_ALL" 2>/dev/null || { home_off "WireGuard took no ranges for ${NN[$v]}"; return 1; }
     for l in "${!p[@]}"; do master_peer "$l"; done
     for x in $HOME_OTHER; do ip route replace "$x" dev "$NEAR_IF" proto "$HOME_ROUTES" metric 1 2>/dev/null; done
-    echo "$HOME_L ${NN[$v]} $v $key $NEAR_IF" > "$wst/home"
+    echo "$HOME_L ${NN[$v]} $v $key $NEAR_IF" > "$wst/home"; HOME_MUTE=0
     HM=() HT=() HP=() HB=() HW=(); for l in "${!p[@]}"; do case $ok in *$l*) HM[$l]=0 ;; *) HM[$l]=2 ;; esac; HW[$l]=${ends[$l]}; HT[$l]=$((SECONDS + 600)); done
     prefer_set "$HOME_L"
     names_go "$v" later; near_names; ks_look
@@ -1464,9 +1465,11 @@ home_off() {    # WHY: the masters are the other end again. Their peers are made
     home_state; near_ask
 }
 home_state() { local m; line m "$wst/mode"; [ -z "$m" ] || connect_state "$m"; }
-home_stays() {  # is the node still the other end? An echo to it, one to a master through it, what WireGuard says; HOME_WHY when not
+home_stays() {  # is the node still the other end? An echo to it, one to a master through it, what WireGuard says; HOME_WHY when not. A node
+    # that answers and passes nothing on (its firewall, no way to a master of its own) is none: the PC would be shut in there
     local l m= x v=$HOME_V key=${NP[$HOME_V]:-} p q=
     HOME_WHY=; HOME_N=$((HOME_N + 1))
+    [ "$HOME_N" -lt 300 ] || unset "HOLD_N[$v]"
     lan_now "$HOME_DEV"; if [ "$LAN_IS" != "$HOME_LAN" ]; then HOME_WHY="another LAN"; return 1; fi
     lan_of "${NL[$v]%%:*}"; if [ "$DEV" != "$HOME_DEV" ]; then HOME_WHY="not on that LAN any more"; return 1; fi
     near_dump
@@ -1479,24 +1482,36 @@ home_stays() {  # is the node still the other end? An echo to it, one to a maste
         case $SAID in *" $v "*) ;; *) wait "$q"; HOME_WHY="${NN[$v]} does not answer"; return 1 ;; esac
     fi
     if wait "$q"; then
-        HM[$m]=0 HP[$m]=
+        HM[$m]=0 HP[$m]= HOME_MUTE=0
         # a newer ticket the same way, through the node, every ten minutes: the last one ends an hour after it was made
         if [ "$SECONDS" -ge "${HT[$m]:-0}" ]; then
             HT[$m]=$((SECONDS + 60)); ticket "$m" "$v"
             if [ "$TK_ENDS" -gt "${HW[$m]:-0}" ]; then hand "$m"; line x "$wst/hand.$m"; case $x in "ok "*) HW[$m]=$TK_ENDS HT[$m]=$((SECONDS + 600)) ;; esac; fi
         fi
-    else HM[$m]=$((${HM[$m]:-0} + 1)); fi
+    else
+        HM[$m]=$((${HM[$m]:-0} + 1)); HOME_MUTE=$((HOME_MUTE + 1))
+        # (just come home: every master is asked at once, so that a node that passes nothing on is left with the first look)
+        if [ "$HOME_N" = 1 ]; then near_ping 56 3 0.5 "${MA[a]}" ${MN[b]:+"${MA[b]}"}; if [ "$SAID" = " " ]; then HOME_MUTE=2; else HOME_MUTE=0; fi; fi
+    fi
     # a master that does not answer through the node while the node does: it is away, or it started anew and knows no ticket. It is given
     # one through its own tunnel, which carries its own address alone meanwhile; the pause between two tries doubles, up to five minutes
     for l in a b; do
-        [ -n "${MN[$l]:-}" ] && [ "${HM[$l]:-0}" -ge 2 ] && [ "$SECONDS" -ge "${HP[$l]:-0}" ] || continue
+        [ -n "${MN[$l]:-}" ] && { [ "${HM[$l]:-0}" -ge 2 ] || [ "$HOME_MUTE" -ge 2 ]; } && [ "$SECONDS" -ge "${HP[$l]:-0}" ] || continue
         ticket "$l" "$v"; [ -n "$TK" ] || continue
         [ "$l" = "$HOME_L" ] || ip route replace "${MA[$l]}/32" dev "${MC[$l]}" proto "$HOME_ROUTES" metric 1 2>/dev/null
         master_peer "$l" "${MA[$l]}/32"; hand "$l"; line x "$wst/hand.$l"; master_peer "$l"
         wg set "$NEAR_IF" peer "$key" allowed-ips "${DA[$key]}" 2>/dev/null
         [ "$l" = "$HOME_L" ] || ip route del "${MA[$l]}/32" dev "${MC[$l]}" proto "$HOME_ROUTES" 2>/dev/null
+        # (it takes the ticket, so it is there: does it answer through the node now? Its address moves within a second)
+        case $x in "ok "*) near_ping 56 7 0.5 "${MA[$l]}"; case $SAID in *" ${MA[$l]} "*) ;; *)
+            if [ "$HOME_MUTE" -ge 2 ]; then
+                HOLD_N[$v]=$((${HOLD_N[$v]:-0} + 1)); x=$((60 << (HOLD_N[$v] < 5 ? HOLD_N[$v] - 1 : 4))); clock
+                HOLD[$v]=$((NOW + x)); HOLD_LAN[$v]=$HOME_LAN; HOME_WHY="no master answers through ${NN[$v]}, tried again in $((x / 60)) min"
+                return 1
+            fi
+            x= ;; esac ;; esac
         case $x in
-            "ok "*) HM[$l]=0 HW[$l]=$TK_ENDS HT[$l]=$((SECONDS + 600)); say "the master ${MN[$l]} has its ticket again" ;;
+            "ok "*) HM[$l]=0 HOME_MUTE=0 HW[$l]=$TK_ENDS HT[$l]=$((SECONDS + 600)); say "the master ${MN[$l]} has its ticket again" ;;
             *) x=${HB[$l]:-10}; HP[$l]=$((SECONDS + x)); x=$((x * 2)); [ "$x" -le 300 ] || x=300; HB[$l]=$x; break ;;
         esac
         HB[$l]=10; break                        # (one a turn: the node is to be asked again soon)
@@ -1505,7 +1520,7 @@ home_stays() {  # is the node still the other end? An echo to it, one to a maste
 }
 home_find() {   # is a gateway node of the network on a LAN this computer is on? Each is tried at once on a LAN that is new, then after a pause
     # (near_later)
-    local v x new= there= m
+    local v x new= there= m w
     NEAR_TRIES=
     for v in $HOME_LIST; do
         lan_of "${NL[$v]%%:*}"
@@ -1516,8 +1531,10 @@ home_find() {   # is a gateway node of the network on a LAN this computer is on?
         fi
         NEAR_TRIES=1; lan_now "$DEV"
         if [ "$LAN_IS" != "${NEAR_LAN[$v]:-}" ]; then NEAR_LAN[$v]=$LAN_IS; NT[$v]=0; NW[$v]=0; [ -z "${NO[$v]:-}" ] || { NO[$v]=; ways_shut; }; fi
+        [ "$LAN_IS" = "${HOLD_LAN[$v]:-}" ] || unset "HOLD[$v]" "HOLD_N[$v]" "HOLD_LAN[$v]"
+        clock; [ "$NOW" -ge "${HOLD[$v]:-0}" ] || continue
         if [ -z "${NG[$v]:-}" ]; then
-            clock; [ "$NOW" -ge "${NT[$v]:-0}" ] || continue
+            [ "$NOW" -ge "${NT[$v]:-0}" ] || continue
             wg set "$NEAR_IF" peer "${NP[$v]}" preshared-key <(printf '%%s\n' "${NK[$v]}") endpoint "${NL[$v]}" persistent-keepalive 25 allowed-ips "" 2>/dev/null || { near_later "$v"; continue; }
             NG[$v]=try NT[$v]=$NOW new=1
         fi
@@ -1534,8 +1551,8 @@ home_find() {   # is a gateway node of the network on a LAN this computer is on?
         fi
         wg set "$NEAR_IF" peer "$x" allowed-ips "$v/32" 2>/dev/null || continue
         line m "/sys/class/net/$NEAR_IF/mtu"; m=${m:-1280}
-        near_ping $((m - 28)) 1 1 "$v"; lan_of "${NL[$v]%%:*}"
-        case $SAID in *" $v "*) if home_on "$v" "$DEV"; then for m in $there; do [ "$m" = "$v" ] || near_out "$m"; done; near_keep; return 0; fi ;; esac
+        near_ping $((m - 28)) 1 1 "$v"; lan_of "${NL[$v]%%:*}"; w=$DEV
+        case $SAID in *" $v "*) home_ways "$v" "$w"; echo "${NEAR_LAN[$v]} ${ND[$v]:--}" > "$wst/lan"; if home_on "$v" "$w"; then for m in $there; do [ "$m" = "$v" ] || near_out "$m"; done; near_keep; return 0; fi ;; esac
         near_out "$v"; near_later "$v"
     done
     return 1

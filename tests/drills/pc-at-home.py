@@ -448,6 +448,31 @@ def case_master(d):
     under(until(lambda: d.rtt("10.9.0.2") is not None, 40), 20, "gate-b too, after, s")
 
 
+def case_deaf(d):
+    print("== the node answers and passes nothing on, as with a firewall that refuses it")
+    shut = "iptables-nft -I FORWARD -i kiwi-mesh-site -o kiwi-mesh-+ -j REJECT"
+    d.cable("home")
+    home(d, 60, "home after, s")
+    p = d.reads(d.address["nashi"], 45)
+    time.sleep(3)
+    at("kumquat", shut)
+    under(until(lambda: d.carrier() == "" and d.way("nashi") == "master", 30), 10, "the masters are the other end again, and nashi answers, after, s")
+    t = time.time()
+    came = until(lambda: d.carrier() != "", 45)
+    same(came, None, "home again within 45 s, though nothing goes through")
+    d.ends(p, 15, "nashi read all the while")
+    at("kumquat", shut.replace("-I ", "-D "))
+    under(until(lambda: d.carrier() == "kumquat", 120), 90, "it passes on again: home after, s (%d s after it was left)" % (time.time() - t))
+    print("== coming home to such a node")
+    d.cable("office")
+    away(d, 40, "at the office: the masters after, s")
+    at("kumquat", shut)
+    d.cable("home", wait=False)
+    time.sleep(12)
+    same((d.carrier(), d.way("nashi")), ("", "master"), "12 s after the cable: the other end, nashi")
+    at("kumquat", shut.replace("-I ", "-D "))
+
+
 def case_router(d):
     print("== the LAN's gateway is its router, by DHCP: home all the same")
     d.cable("")

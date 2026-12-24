@@ -320,6 +320,21 @@ def places():
     yield ui.linked_networks(made_up_partners(), made_up_cas(), saved=True, apply=["sorbet", "papaya"]), ("page",)    # (after Save)
     yield ui.accounts(made_up_accounts()), ("app", "page")
     yield ui.accounts({"available": False}), ("app", "page")
+    # Remove… of a machine (Kiwi Server draws it as its dialog, with the same fields)
+    disk = {"at": "", "size": "", "fate": "goes"}
+    q = {"host": "quince", "can": "", "instead": [], "stays": [], "unsure": False, "erased": False, "rented": False, "answers": True,
+         "apps": ["cloud"], "opens": "by a person", "lost": [{"what": "cloud", "why": "store does not answer"}],
+         "disks": [dict(disk, dev="/dev/vda4", what="system"), dict(disk, dev="/dev/sdb1", at="/mnt/data", what="data"),
+                   dict(disk, dev="/dev/sdc1", size="931.5G", fate="stays", what="other"), dict(disk, dev="", at="/mnt/old", fate="stays", what="missing"),
+                   dict(disk, dev="/dev/sdd1", size="20G", fate="readable", what="plain"), dict(disk, dev="/dev/vda3", fate="readable", what="boot")],
+         "others": [{"who": "papaya", "what": "Its disk needs its LUKS password at boot"}]}
+    yield ui.remove_place(q), ("page",)
+    yield ui.remove_place(dict(q, lost=[], others=[])), ("page",)
+    yield ui.remove_place(dict(q, can="quince does not answer", answers=False, disks=[], instead=["Power it on and erase it then."])), ("page",)
+    yield ui.remove_place(dict(q, can="The system disk of quince is not encrypted (/dev/vda1)",
+                               disks=[dict(disk, dev="/dev/vda1", at="/", fate="readable", what="system")])), ("page",)
+    yield ui.remove_place(dict(q, erased=True, answers=False, disks=[])), ("page",)
+    yield ui.remove_place({"host": "quince", "asking": True}), ("page",)
     # SCIM token… (Accounts ⋮): none yet, one made, a new one shown once
     yield ui.scim_place({"url": "https://control.papaya.example/scim/v2", "made": None}), ("app", "page")
     steps = [{"key": "ssh", "title": "SSH keys", "why": "They held the network's data", "on": True},
@@ -393,7 +408,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(ui.first_away(net, a["name"]), "")             # (no standby master itself)
         a.update(state="ok", answered=True)
         ask = ui.master_ask(MASTER_USE)
-        self.assertIn("no button for the way back", ask[1])
+        self.assertIn("Use as standby is the way back", ask[1])
         said = ui.master_preview_text(MASTER_USE)           # Kiwi Server's question: the page's rows as lines
         for r in sum((list(x) for x in ui.master_rows(MASTER_USE)), []):
             self.assertIn(r["title"], said)
@@ -407,6 +422,39 @@ class PlacesTest(unittest.TestCase):
         self.assertTrue(row["off"] and "buttons" not in row)
         c["places"][1]["address"] = "10.10.0.9"
         self.assertFalse([p for m in (a, b) for p in ui.machine_place(net, m["name"])["parts"] if p.get("key") == "places"])
+
+    def test_the_second_master_is_a_standby_again_from_its_menu(self):
+        """Backlog 204, the way back: the ⋮ of the second master in use alone has it, its place says what goes with it, and has no
+        button while somebody would lose the VPN."""
+        net = made_up_net(checked=1)
+        a, b = net["machines"][:2]
+        does = lambda m: [e["do"] for e in ui.machine_place(net, m["name"])["menu"]]     # noqa: E731
+        self.assertFalse([d for m in net["machines"] for d in does(m) if d.startswith("machine:standby:")])
+        b.update(role="master", second_of=a["name"])
+        self.assertIn("machine:standby:%s" % b["name"], does(b))
+        rep = {"name": b["name"], "first": a["name"], "stage": "standby", "endpoint": "203.0.113.8", "groups": ["family"], "devices": [],
+               "waiting": ["old-phone"], "configs": ["anna-phone"], "places": {"machines": ["papaya", "quince"], "desktops": [], "devices": ["anna-phone"]},
+               "kept": ["vpn-client.wireguard_private_key"], "goes": ["vpn-server.wg_port"], "comments_kept": True, "blocked": []}
+        for r, buttons in ((rep, 1), (dict(rep, stage="devices", devices=["anna-phone"]), 1), (dict(rep, stage="first"), 1), (dict(rep, stage="rest"), 1),
+                           (dict(rep, blocked=[{"machine": "papaya", "text": "only %s hears it" % b["name"]}]), 0)):
+            place = ui.standby_place(b["name"], r)
+            got = [x["do"] for p in place["parts"] for w in p["rows"] for x in w.get("buttons") or []]
+            self.assertEqual(got, ["standby-use:%s" % b["name"]] * buttons)
+            said = ui.standby_preview_text(r)               # Kiwi Server's question: the page's rows as lines
+            for w in sum((list(x) for x in ui.standby_rows(r)), []):
+                self.assertIn(w["title"], said)
+            self.assertLessEqual(len(ui.standby_ask(r)[1]), 140)
+            self.assertIn(b["name"] if r["stage"] != "devices" else "anna-phone", ui.standby_done(r))
+        # on its way there: its page says so, and what that waits for; it can stay a master in use
+        self.assertNotIn("machine:in-use:%s" % b["name"], does(b))
+        b.update(going_back=True, standby_waits={"stage": "standby", "devices": [], "blocked": [
+            {"machine": a["name"], "text": "its apply comes first", "must": True}]}, answered=True, ok=True, state="ok", locked=False)
+        self.assertLessEqual({"machine:in-use:%s" % b["name"], "machine:standby:%s" % b["name"]}, set(does(b)))
+        self.assertEqual((ui.machine_banner(b)["title"], ui.machine_banner(b)["button"]["do"]),
+                         ("Becomes a standby · waits for %s" % a["name"], "machine:standby:%s" % b["name"]))
+        self.assertEqual(ui.machine_banner(dict(b, standby_waits=None))["title"], "Becomes a standby")
+        self.assertIn("stays", ui.master_ask({"name": b["name"], "first": a["name"], "stays": True})[1])
+        self.assertIn("papaya: only", ui.standby_preview_text(dict(rep, blocked=[{"machine": "papaya", "text": "only it"}])))
 
     def test_a_rented_server_restarts_at_its_provider(self):
         """The research of 13 Dec 2026: a rented server that hangs had no button; Help said "your provider's panel"."""

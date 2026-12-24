@@ -121,6 +121,15 @@ def set_aside(fleet, name, day):
     return mine
 
 
+def drop(fleet, name):
+    """The disk of a machine that left has no key slot any more (wipe.py): what is kept of its keys opens nothing, except an
+    old copy of that disk. It goes."""
+    d = fleet.resolve_path("secrets/luks")
+    for f in (os.listdir(d) if os.path.isdir(d) else []):
+        if re.fullmatch(re.escape(name) + r"\.[a-z]+", f) and os.path.isfile(os.path.join(d, f)):
+            os.remove(os.path.join(d, f))
+
+
 def _read(path):
     try:
         return util.read_bytes(path).decode().strip()

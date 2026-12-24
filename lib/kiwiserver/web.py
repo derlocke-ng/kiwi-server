@@ -1097,7 +1097,8 @@ touched: wipe it, or power it off. A machine that is the backup server of others
 is named first.</span></p>
 <form method="post" action="/run" onsubmit="return confirm('Remove {{ m.name }} from the network for good?')">{{ tok }}
 <input type="hidden" name="action" value="remove"><input type="hidden" name="host" value="{{ m.name }}">
-<button>Remove {{ m.name }}</button></form></div></details>
+<button>Remove {{ m.name }}</button></form>
+<p><a href="/hosts/{{ m.name }}/remove#erase">Remove and erase…</a></p></div></details>
 {% endmacro %}{% macro overview_extras() %}{% if m.state in ["asleep", "restarting", "off"] %}<div class="list"><div class="row"><span class="dot"></span><span class="rt">{{ {"restarting": "Restarting. ", "off": "Switched off. "}.get(m.state, "") }}{{ (m.notes or ["Suspended"])[0] | capitalize }}.</span>
 {% if m.wol %}<form class="ra" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="wake">
 <input type="hidden" name="host" value="{{ m.name }}"><button>Power on</button></form>{% endif %}</div></div>{% endif %}
@@ -3445,7 +3446,8 @@ def make_app(control: Control):
         out = []
         for h in info.get("hosts") or []:
             s = said.get(h["name"])
-            out.append({"name": h["name"], "hostname": h["hostname"], "role": h["role"], "standby_of": h.get("standby_of") or "",
+            out.append({"name": h["name"], "hostname": h["hostname"], "role": h["role"], "standby_of": h.get("standby_of") or "", "second_of": h.get("second_of") or "",
+                        "going_back": bool(h.get("going_back")), "standby_waits": control.standby_waits(h["name"]) if h.get("going_back") else None,
                         "site": h.get("site") or "home", "reported": h.get("reported"), "modules": h.get("modules") or [],
                         "sites": h.get("sites") or [], "vpn_ip": h.get("vpn_ip") or "", "next": h.get("next") or "",
                         "places": (h.get("places") or []) if two else [],     # two masters: its address on each
@@ -5815,6 +5817,47 @@ def make_app(control: Control):
                         "None of your own: its first apply gives it a generated one.")
         return RedirectResponse("/jobs/" + jid, status_code=303)
 
+    @app.get("/hosts/{name}/remove")
+    def remove_page(request: Request, name: str):
+        """Remove… of a machine: out of the network, or erased first (kiwiserver.ui.remove_place): a place, for the page and Kiwi."""
+        if not user(request):
+            return login_page()
+        if not HOST.fullmatch(name) or not any(x["name"] == name for x in page_net()[0]["machines"]):
+            return RedirectResponse("/machines", status_code=303)
+        try:
+            q = control.erase_asked(name)
+        except KiwiError as e:
+            return went(request, "/hosts/" + name, error=e)
+        answer = shared_place(request, "/machines", uimod.remove_place(q or {"host": name, "asking": True}))
+        if q is None:           # (asked in the background: this page looks again by itself)
+            answer.headers["Refresh"] = "2"
+        return answer
+
+    @app.get("/api/hosts/{name}/erase")
+    def api_erase_question(request: Request, name: str):
+        """What a person reads before Remove and erase (wipe.question), asked now: every disk and what becomes of it, what no other
+        place has, who counts on the machine. It asks the machines first, which can take a minute. Changes nothing."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        try:
+            return JSONResponse(control.erase_question(name), headers={"Cache-Control": "no-store"})
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
+    @app.post("/hosts/{name}/remove")
+    async def remove_erase_do(request: Request, name: str):
+        """Remove and erase: its name as it was typed, and the data that is only there, ticked (lose:APP)."""
+        form = await request.form()
+        u = posted(request, str(form.get("csrf") or ""))
+        if not u:
+            return login_page()
+        try:
+            jid = control.start("remove-erase", [name], user=u, at=str(form.get("typed") or ""),
+                                module=",".join(sorted(k[len("lose:"):] for k in form if k.startswith("lose:"))))
+        except KiwiError as e:
+            return went(request, "/hosts/%s/remove" % name, error=e)
+        return RedirectResponse("/jobs/" + jid, status_code=303)
+
     @app.post("/hosts/{name}/netboot")
     def netboot_do(request: Request, name: str, restart: str = Form(""), csrf: str = Form("")):
         """Reinstall over the network…, asked with its switch (ui.netboot_ask): the API's control.netboot_request."""
@@ -6413,8 +6456,8 @@ def make_app(control: Control):
         try:
             jid = control.start(action, hosts, user=u,
                                 at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "rotate-seed", "rotate-machine-key", "rotate-ca",
-                                                    "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "ai-load") else "",
-                                module=module if action in ("restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "switch",
+                                                    "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "ai-load", "remove-erase") else "",
+                                module=module if action in ("remove-erase", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "switch",
                                                             "ring-on", "ring-off", "ring-window") else "",
                                 only=bool(only) and action == "setup")
         except KiwiError as e:
@@ -6504,7 +6547,7 @@ def make_app(control: Control):
             return RedirectResponse("/activity", status_code=303)
         what = " ".join(j["hosts"]) or "all machines"
         said = "netboot-cancel" if j["action"] == "netboot" and j.get("module") == "cancel" else j["action"]
-        title = "%s %s" % (VERB.get(said, said), what if j["action"] in ("status", "plan", "apply", "save", "setup", "build", "desk-build", "restore", "unlock", "wake", "remove", "start-new", "start-anyway", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "netboot", "ai-load") else "")
+        title = "%s %s" % (VERB.get(said, said), what if j["action"] in ("status", "plan", "apply", "save", "setup", "build", "desk-build", "restore", "unlock", "wake", "remove", "remove-erase", "start-new", "start-anyway", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "netboot", "ai-load") else "")
         say = {"waiting": "Waiting: %s." % j["waits"] if j.get("waits") else "Waiting for another job to finish…",
                "running": "Working… this can take a few minutes.",
                "ok": "Done.", "failed": "That did not work. Each machine below says why.",
@@ -6552,7 +6595,7 @@ def make_app(control: Control):
         if j["action"] in ("rotate", "rotate-seed", "rotate-ring", "rotate-machine-key"):      # a machine that is off is no failure: it waits
             say["failed"] = ("Not every machine could be changed. The ones that wait are listed under Controllers, Rotate keys; "
                              "the lines below say why.")
-        back = ("/" if j["action"] == "remove" else "/backups" if j["action"] in ("save", "backup", "restore", "start-new", "start-anyway", "prune", "backup-to") else "/controllers" if j["action"] in ("rotate", "rotate-seed", "rotate-ring", "rotate-machine-key", "rotate-ca", "rotate-wireguard")
+        back = ("/" if j["action"] in ("remove", "remove-erase") else "/backups" if j["action"] in ("save", "backup", "restore", "start-new", "start-anyway", "prune", "backup-to") else "/controllers" if j["action"] in ("rotate", "rotate-seed", "rotate-ring", "rotate-machine-key", "rotate-ca", "rotate-wireguard")
                 else "/help" if j["action"] == "doctor"
                 else "/accounts" if j["action"] == "erase"
                 else "/desktops/" + j["hosts"][0] if j["action"] == "desk-build" and j["hosts"]
@@ -6650,8 +6693,8 @@ def make_app(control: Control):
                 return {"job": await run_in_threadpool(control.desk_media, hosts[0], who)}
             jid = control.start(action, hosts, user=who,
                                 at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "adopt", "netboot",
-                                                    "rotate-seed", "rotate-machine-key", "rotate-ca", "rotate-wireguard", "ai-load") else "",
-                                module=module if action in ("restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone",
+                                                    "rotate-seed", "rotate-machine-key", "rotate-ca", "rotate-wireguard", "ai-load", "remove-erase") else "",
+                                module=module if action in ("remove-erase", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone",
                                                             "switch", "ring-on", "ring-off", "ring-window", "netboot") else "",
                                 only=bool(body.get("only")) and action == "setup")      # {"only": true}: set up, never install
         except KiwiError as e:
@@ -8334,7 +8377,35 @@ def make_app(control: Control):
             done = control.master_in_use(name, user=u)
         except (KiwiError, OSError) as e:
             return went(request, "/hosts/%s" % name if HOST.fullmatch(name) else "/machines", error=e)
-        return went(request, "/hosts/" + name, "%s is a master beside %s now: apply it next" % (name, done.get("first") or "the first one"))
+        first = done.get("first") or "the first one"
+        return went(request, "/hosts/" + name, "%s stays a master beside %s: apply %s next" % (name, first, first) if done.get("stays") else
+                    "%s is a master beside %s now: apply it next" % (name, first))
+
+    @app.get("/hosts/{name}/master/standby")
+    def master_standby_page(request: Request, name: str):
+        """The second master's Use as standby…: what changes and what comes after (kiwiserver.ui.standby_place). Changes nothing."""
+        if not user(request):
+            return login_page()
+        if not HOST.fullmatch(name):
+            return RedirectResponse("/machines", status_code=303)
+        try:
+            rep = control.standby_preview(name)
+        except (KiwiError, OSError, subprocess.TimeoutExpired) as e:
+            rep = {"error": "It took too long to answer." if isinstance(e, subprocess.TimeoutExpired) else str(e)}
+        return shared_place(request, "/machines", uimod.standby_place(name, rep))
+
+    @app.post("/hosts/{name}/master/standby")
+    def master_standby_do(request: Request, name: str, csrf: str = Form("")):
+        """The second master a standby master again (control.master_standby), as far as it can go now. Applies nothing."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            done = control.master_standby(name, u)
+        except (KiwiError, OSError, subprocess.TimeoutExpired) as e:
+            return went(request, "/hosts/%s" % name if HOST.fullmatch(name) else "/machines",
+                        error="It took too long: try again." if isinstance(e, subprocess.TimeoutExpired) else e)
+        return went(request, "/hosts/" + name, uimod.standby_done(done))
 
     @app.post("/hosts/{name}/master/places")
     def master_places_do(request: Request, name: str, csrf: str = Form("")):
@@ -8582,8 +8653,9 @@ def make_app(control: Control):
         `name` becomes a second master in use (docs/design/two-masters.md, backlog 60) with its own range for phones (`subnet`:
         `vpn_subnet`, else the next free /16) and its own VPN server keys at its next apply; `address` its VPN address,
         `places` the machines, desktops and devices with no place on it yet, `mesh` the nodes without the mesh app,
-        `warnings` validate's about two masters ({machine, text}). The applies are jobs (POST /api/jobs). Only
-        `in_use: true` is built: back to a standby master is not. {name, places: true} -> {done, failed: [{name, error}]}:
+        `warnings` validate's about two masters ({machine, text}). The applies are jobs (POST /api/jobs).
+        {name, standby: true} -> what `--standby` says: the second master in use a standby master again, as far as it can go now
+        (`stage`); 409 while somebody would lose the VPN by it. {name, places: true} -> {done, failed: [{name, error}]}:
         every machine, desktop and device with no place on that master in use gets one (masters --places)."""
         who = bearer(request)
         if not who:
@@ -8596,9 +8668,16 @@ def make_app(control: Control):
                 return await run_in_threadpool(control.master_places, body["name"].strip().lower(), who)
             except KiwiError as e:
                 return JSONResponse({"error": str(e)}, status_code=400)
+        if body.get("standby") is True:         # the way back (masters --standby)
+            try:
+                return await run_in_threadpool(control.master_standby, body["name"].strip().lower(), who)
+            except subprocess.TimeoutExpired:
+                return JSONResponse({"error": "it took too long: try again"}, status_code=504)
+            except KiwiError as e:
+                return JSONResponse({"error": str(e)}, status_code=409 if getattr(e, "name", None) == "master-carries" else 400)
         if body.get("in_use") is not True:
-            return JSONResponse({"error": "in_use: true makes a standby master a second master in use; places: true gives "
-                                          "everything a place on a master in use; nothing else is built"}, status_code=400)
+            return JSONResponse({"error": "in_use: true makes a standby master a second master in use, standby: true a standby "
+                                          "master again; places: true gives everything a place on a master in use"}, status_code=400)
         away = await run_in_threadpool(lambda: uimod.first_away(page_net()[0], body["name"].strip().lower()))
         if away:            # (as on the page: its standby master carries the VPN with that one's keys)
             return JSONResponse({"error": uimod.away_words(away, body["name"].strip().lower())[1]}, status_code=409)
@@ -9056,7 +9135,7 @@ def make_app(control: Control):
         for m in ms:
             if not m.get("role"):
                 continue                    # a look at a machine the fleet file no longer names
-            listed = {k: m.get(k) for k in ("role", "standby_of", "hostname", "modules", "phase", "site", "reported", "vpn_ip", "applied",
+            listed = {k: m.get(k) for k in ("role", "standby_of", "second_of", "going_back", "standby_waits", "hostname", "modules", "phase", "site", "reported", "vpn_ip", "applied",
                                             "wol", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "provider", "ai", "offsite", "unbacked")}
             listed["netboot"] = reinstalls.get(m["name"])
             listed["places"] = m.get("places")          # (two masters in use: its VPN address on each)
@@ -9146,16 +9225,22 @@ def make_app(control: Control):
             if verb == "rotate":            # Rotate keys' steps (kiwiserver.ui.rotate_job): /run as the page's buttons
                 j = uimod.rotate_job(rest)
                 return {"post": "/run", "fields": j["fields"]} if j else None
+            if verb == "remove-erase":
+                return {"post": "/hosts/%s/remove" % host}
             if verb == "luks-new-save":
                 return {"post": "/hosts/%s/luks-new" % host}
             if verb == "machine":
                 key = rest.split(":")[0]
-                if key in ("rebuild", "remove"):
-                    return {"href": "/hosts/%s#%s" % (host, key)}
+                if key == "rebuild":
+                    return {"href": "/hosts/%s#rebuild" % host}
+                if key == "remove":         # two choices, one with its name typed: a place of its own
+                    return {"href": "/hosts/%s/remove" % host}
                 if key == "boot-key":       # a boot key not on record: its fingerprint, Accept… (a place of its own)
                     return {"href": "/hosts/%s/boot-key" % host}
                 if key == "in-use":         # a standby master put in use: what changes first (a place of its own)
                     return {"href": "/hosts/%s/master" % host}
+                if key == "standby":        # the way back, the same way
+                    return {"href": "/hosts/%s/master/standby" % host}
                 if key == "vps-server":     # its server snapshots and rescue system: a place of their own
                     return {"href": "/hosts/%s/server" % host}
                 if key == "luks":           # shown on its page once, in the audit log
@@ -9272,6 +9357,7 @@ def make_app(control: Control):
                 "desk-remove": {"post": "/desktops/%s/remove" % host}, "move-gone": {"href": "/hosts/%s?tab=backups#move" % host},
                 "desk-luks-new": run("rotate-luks"),
                 "master-use": {"post": "/hosts/%s/master" % host}, "master-places": {"post": "/hosts/%s/master/places" % host},
+                "standby-use": {"post": "/hosts/%s/master/standby" % host},
                 "add-admin": {"href": "/controllers/admins"},
                 "admins-login": {"post": "/accounts/connect", "fields": {"name": os.environ.get("KIWI_CONTROL_HOST") or "", "note": "control-page"}},
                 "controller-roles": {"post": "/controllers/roles", "fields": {"on": rest}},

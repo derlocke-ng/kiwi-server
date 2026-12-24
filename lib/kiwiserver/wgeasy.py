@@ -315,6 +315,32 @@ def exit_first(config_text, meshes, first):
     return "\n".join(lines) + "\n"
 
 
+def first_alone(config_text):
+    """A device's one config (join_configs) with its first peer alone: the master the others leave it to. The DNS servers in the
+    other peers' ranges go with them. The device's key and its one address stay. A config with one peer is returned as it is."""
+    secs = _sections(config_text)
+    iface = next((p for n, p in secs if n == "Interface"), None)
+    peers = [p for n, p in secs if n == "Peer"]
+    if iface is None or len(peers) < 2:
+        return config_text
+    gone = []
+    for p in peers[1:]:
+        for x in next((v for k, v in p if k == "AllowedIPs"), "").split(","):
+            try:
+                gone.append(ipaddress.ip_network(x.strip(), strict=False))
+            except ValueError:
+                raise KiwiError("a peer after the first with the AllowedIPs %r: not a config join_configs made" % x.strip())
+    lines = ["[Interface]"]
+    for k, v in iface:
+        if k == "DNS":
+            left = [x.strip() for x in v.split(",") if x.strip() and not any(_inside(x.strip(), n) for n in gone)]
+            if not left:
+                continue
+            v = ", ".join(left)
+        lines.append("%s = %s" % (k, v))
+    return "\n".join(lines + ["", "[Peer]"] + ["%s = %s" % kv for kv in peers[0]]) + "\n"
+
+
 def described(config_text, masters, vpn_subnet):
     """What a device's config is, in plain fields, for an app that carries it (GET /api/devices/NAME; docs/api.md):
     {address, vpn_subnet, masters: [{name, public_key, endpoint, address, dns, range, translated}]}. `address`: the

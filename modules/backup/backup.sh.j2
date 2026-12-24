@@ -493,13 +493,19 @@ put_back() { # MODULE KIND MOUNTS TARGET SNAPSHOT [look]      2: it did not begi
 }
 
 service() { # stop|start SERVICE...   stop: 1 when one of them still runs
-    local verb=$1 s rc=0
+    local verb=$1 s n rc=0
     shift
     for s; do
 {% if runtime == 'podman' %}
         systemctl "$verb" "$s.service"
         [[ $verb == stop ]] || continue
-        case $(systemctl is-active "$s.service" 2>/dev/null) in active|activating|reloading|deactivating) rc=1; echo "backup: $s still runs" >&2 ;; esac
+        # a start that somebody else asks for in that moment cancels the stop ("Job canceled": a machine that was just applied,
+        # 24 Dec 2026): it is asked again
+        for n in 1 2 3 4 5; do
+            case $(systemctl is-active "$s.service" 2>/dev/null) in active|activating|reloading|deactivating) ;; *) continue 2 ;; esac
+            (( n == 5 )) || { sleep 1; systemctl stop "$s.service"; }
+        done
+        rc=1; echo "backup: $s still runs" >&2
 {% else %}
         docker container inspect "$s" >/dev/null 2>&1 || continue       # left out of the stack while it was kept down: stack_up makes it
         docker "$verb" "$s" >/dev/null
@@ -799,6 +805,14 @@ restore() { # [--at TIME] MODULE...
         if ! hold_unknown "$m" || ! keep_down "$m"; then
             echo "backup: $m: it could not be marked as being restored (is $DIR full?): nothing of it was restored" >&2
             [[ -n $was ]] || service start "${list[@]}"
+            rc=1
+            continue
+        fi
+        # nobody starts it any more now: what came up again between the stop and the mark is stopped too
+        if ! service stop "${list[@]}"; then
+            echo "backup: $m: not all of it stopped: nothing of it was restored" >&2
+            [[ -z $held ]] || hold "$m" <<<"$held"
+            [[ -n $was ]] || { let_up "$m"; service start "${list[@]}"; }
             rc=1
             continue
         fi

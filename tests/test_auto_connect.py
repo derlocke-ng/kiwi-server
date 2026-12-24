@@ -103,7 +103,7 @@ class TestTheProfile(unittest.TestCase):
         """No version 1, and no gateways: no LAN is trusted (docs/design/pc-at-home.md)."""
         body = clientagent.profile(network_folder(two=False), "desk")
         self.assertEqual(json.loads(base64.b64decode(lines_of(body, "killswitch")[0])), ONE)
-        self.assertEqual(lines_of(body, "master"), ["a crumble 10.10.0.1 home 10.10.0.1"])     # (its DNS server, and its own address)
+        self.assertEqual(lines_of(body, "master"), ["a crumble 10.10.0.1 home 10.10.0.1 10.10.0.1"])     # (its DNS server; where its connection reaches it; its own address)
         for key in ("gateway", "killswitch2", "auto_connect", "vpn_b"):
             self.assertEqual(lines_of(body, key), [], key)
         self.assertFalse(hasattr(clientagent, "killswitch_policy"))                # (the writer of version 1 is gone)
@@ -116,13 +116,13 @@ class TestTheProfile(unittest.TestCase):
             "masters": [{"name": "crumble", "vpn": "kiwi-home", "mesh": ["10.10.0.0/16"], "dns": ["10.10.0.1"], "domains": []},
                         {"name": "crumble-b", "vpn": "kiwi-home-b", "mesh": ["10.11.0.0/16"], "dns": ["10.11.0.2"], "domains": []}],
             "prefer": "crumble", "gateways": [], "auto_connect": True})
-        self.assertEqual(lines_of(body, "master"), ["a crumble 10.10.0.1 home 10.10.0.1", "b crumble-b 10.11.0.2 home 10.11.0.2"])
+        self.assertEqual(lines_of(body, "master"), ["a crumble 10.10.0.1 home 10.10.0.1 10.10.0.1", "b crumble-b 10.11.0.2 home 10.11.0.2 10.10.0.2"])
         # the one address alone on both connections: with its /24 on each, what goes to that range could leave through crumble-b's
         for key in ("vpn", "vpn_b"):
             self.assertIn("Address = 10.10.0.40/32\n", base64.b64decode(lines_of(body, key)[0]).decode())
         f = network_folder()                                                    # a master whose VPN address is not its DNS server's
         f.hosts["crumble"].overrides = {"master": {"vpn-server": {"server_ip": "10.10.0.254"}}}
-        self.assertEqual(lines_of(clientagent.profile(f, "desk"), "master")[0], "a crumble 10.10.0.1 home 10.10.0.254")
+        self.assertEqual(lines_of(clientagent.profile(f, "desk"), "master")[0], "a crumble 10.10.0.1 home 10.10.0.254 10.10.0.254")
 
     def test_a_desktop_as_it_was_added_and_a_managed_one(self):
         split = CONF_A.replace("0.0.0.0/0, ::/0", "10.10.0.0/16")
@@ -235,7 +235,7 @@ class TestTheProfile(unittest.TestCase):
         f.defaults["master"]["mesh_subnet"] = "10.0.0.0/8"
         f.hosts["crumble-b"].role_settings_raw["mesh_subnet"] = "10.20.0.0/16"
         body = clientagent.profile(f, "desk")
-        self.assertEqual((lines_of(body, "master"), lines_of(body, "vpn_b")), (["a crumble 10.10.0.1 home 10.10.0.1"], []))
+        self.assertEqual((lines_of(body, "master"), lines_of(body, "vpn_b")), (["a crumble 10.10.0.1 home 10.10.0.1 10.10.0.1"], []))
         # the network itself is refused: where the fleet file is checked, and where a master is added
         from kiwiserver import config, masters
         fleet = NS(hosts=f.hosts, mesh_of=f.mesh_of, masters=f.masters)
@@ -765,7 +765,7 @@ class TestTheAgent(Harness):
         an answer the other one takes over. By the tunnels' byte counters it took 30 s in use, and 38 s after a start with
         it away (the kill switch's drills, 22 Dec 2026)."""
         self.apply()
-        self.assertIn("a crumble 10.10.0.1 home 10.10.0.1\n", self.read("state/masters"))
+        self.assertIn("a crumble 10.10.0.1 home 10.10.0.1 10.10.0.1\n", self.read("state/masters"))
         self.w("active", "kiwi-home\nkiwi-home-b\n")
         self.w("ks-status", FULL)
         self.look(1000)
@@ -1341,7 +1341,7 @@ class TestTheAgent(Harness):
         logged = self.read("logged")
         self.assertLess(logged.index("its VPN connection kiwi-home-b is gone"), logged.rindex("the kill switch's network policy is in place"))
         self.assertNotIn("the kill switch's network policy is gone", logged)
-        self.assertEqual((self.read("state/exit"), self.read("state/prefer"), self.read("state/masters")), ("", "", "a crumble 10.10.0.1 home 10.10.0.1\n"))
+        self.assertEqual((self.read("state/exit"), self.read("state/prefer"), self.read("state/masters")), ("", "", "a crumble 10.10.0.1 home 10.10.0.1 10.10.0.1\n"))
         self.assertNotIn("kiwi-home-b", self.read("nm").split("connection delete kiwi-home-b", 1)[1])
         # off the VPN altogether: its connection first, then the file
         body = b"".join(line for line in self.body.splitlines(True) if line.split(b" ")[0] in (b"profile", b"network", b"connection", b"ca"))
@@ -1362,7 +1362,7 @@ class TestTheAgent(Harness):
         f = network_folder()
         f.exit_order = lambda address: list(reversed(f.masters()))
         self.give(clientagent.profile(f, "desk"))
-        self.assertEqual(lines_of(self.body, "master"), ["a crumble-b 10.11.0.2 home 10.11.0.2", "b crumble 10.10.0.1 home 10.10.0.1"])
+        self.assertEqual(lines_of(self.body, "master"), ["a crumble-b 10.11.0.2 home 10.11.0.2 10.10.0.2", "b crumble 10.10.0.1 home 10.10.0.1 10.10.0.1"])
         self.apply()
         self.assertEqual((self.read("state/exit"), self.nd()), ("", ("no", "yes")))
         self.assertEqual(self.policy()["prefer"], "crumble-b")
@@ -2017,13 +2017,15 @@ class TestTheQuietWatch(Harness):
         import time
 
         def then():
+            def whole_nmcli():   # nmcli of a whole look, not the monitor restarted every 3 s (that alone would reach 6 in 20 s while resting)
+                return sum(1 for line in self.read("started").splitlines() if line.startswith("nmcli ") and line != "nmcli monitor")
             for gone in ("bus-gone", "nm-gone"):
                 self.quiet()
                 before = self.read("bus-starts").count("busctl")
                 self.w("started", "")
                 self.w(gone, "")
-                time.sleep(6)
-                self.assertGreaterEqual(self.started().count("nmcli"), 6, gone)     # no rest without it
+                self.wait_for(lambda: whole_nmcli() >= 6)
+                self.assertGreaterEqual(whole_nmcli(), 6, gone)     # no rest without it
                 os.remove(os.path.join(self.t, gone))
                 self.wait_for(lambda: self.read("bus-starts").count("busctl") > before)
                 self.assertGreater(self.read("bus-starts").count("busctl"), before, gone)

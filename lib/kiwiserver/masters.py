@@ -7,11 +7,13 @@ keys, a range of its own for phones, and every machine, desktop and device has i
 (docs/design/one-address.md). `in_use` makes the one the other
 in the fleet file; the machines follow with their applies and a place on the new master each.
 
-`kiwi-server masters <network>` lists them; `kiwi-server masters <network> <standby> --in-use` is the change. The way
-back (a second master in use to a standby master again) is not built: the places every machine, desktop and device has
-on it, the phones' configs that name it and the groups whose exit it is would have to go with it.
+`kiwi-server masters <network>` lists them; `kiwi-server masters <network> <standby> --in-use` is the change, and
+`kiwi-server masters <network> <second master> --standby` the way back (stand_by; backlog 204): the places every machine,
+desktop and device has on it, the phones' configs that name it and the groups whose exit it is go with it.
 """
+import contextlib
 import copy
+import hashlib
 import ipaddress
 import re
 import json
@@ -288,9 +290,14 @@ def _texts(text, first, name, role, block, last, groups):
 
 
 def in_use(fleet, name, subnet=""):
-    """The standby master `name` made a second master in use, written into the fleet file (_change says what changes)."""
-    text, _after, done = _change(fleet, name, subnet)
+    """The standby master `name` made a second master in use, written into the fleet file (_change says what changes). One that was
+    on its way back stays one: before its first master carried the network alone only the mark goes; after that, until its next
+    apply, it still runs with the keys it had, and the network's data still has them (left_behind), so it keeps them."""
+    from . import wgplain
+    text, after, done = _change(fleet, name, subnet)
     util.write_text(os.path.realpath(fleet.path), text, 0o600)
+    if _peers(fleet, name) is not None and os.path.isfile(wgplain.conf_path(fleet, name)):
+        wgplain.write_confs(after, after.hosts[name])
     return done
 
 
@@ -299,6 +306,25 @@ def preview(fleet, roles, ms, name, subnet=""):
     _text, after, done = _change(fleet, name, subnet)
     after.make_seed = False         # (a preview makes no secret of the network either)
     return report(after, roles, ms, done)
+
+
+def _stays(fleet, h, first):
+    """The second master in use `h` was on its way back (stand_by) and stays in use: the mark goes, as _change returns it."""
+    before = util.read_text(os.path.realpath(fleet.path))
+    want = yaml.safe_load(before) or {}
+    del want["hosts"][h.name]["becomes_standby"]
+    text, kept = _back_text(before, want, [lambda t: fleettext.drop(t, ["hosts", h.name, "becomes_standby"])])
+    after = config.Fleet(fleet.path, _as_read(fleet, text))
+    return text, after, {"name": h.name, "first": first.name, "subnet": fleet.mesh_of(h), "first_subnet": fleet.mesh_of(first),
+                         "wg_host": str(((h.role_settings_raw or {}).get("vpn-server") or {}).get("wg_host") or ""), "groups_moved": False,
+                         "standby_left": bool(fleet.standbys(first.name)), "comments_kept": kept, "stays": True}
+
+
+def _as_read(fleet, text):
+    """The fleet file's data, as Fleet.load reads it."""
+    data = yaml.safe_load(text)
+    fedmod.inject(os.path.dirname(os.path.abspath(fleet.path)), data)
+    return data
 
 
 def _change(fleet, name, subnet=""):
@@ -321,6 +347,8 @@ def _change(fleet, name, subnet=""):
         raise util.NamedError("no-such-machine", "there is no machine called %s" % name)
     every = fleet.masters()
     if not h.standby_of:
+        if h in every and h is fleet.going_back():
+            return _stays(fleet, h, every[0])
         if h in every:
             raise KiwiError("%s is a master in use already" % name)
         raise KiwiError("%s is no standby master: only a standby master becomes a second master in use" % name)
@@ -384,6 +412,534 @@ def _change(fleet, name, subnet=""):
                 x.lstrip().startswith("#") for x in before.splitlines()[2:])}
 
 
+# ---- the way back: a second master in use a standby master again (backlog 204) ------------------------------------------
+# What a standby master keeps of its own block, whatever its first master has
+KEPT = ("target",) + tuple(k for k in config.Fleet.STANDBY_OWN if k != "standby")
+
+
+def device_files(fleet):
+    """[(name, path)]: the one config of each device and desktop (secrets/devices/NAME.conf), not the ones a second master issued."""
+    d = fleet.resolve_path("secrets/devices")
+    return [(f[:-len(".conf")], os.path.join(d, f)) for f in (sorted(os.listdir(d)) if os.path.isdir(d) else [])
+            if f.endswith(".conf") and not f.startswith(".") and "@" not in f]
+
+
+def _led_by(fleet, text):
+    """The master whose peer comes first in a device's one config (its Internet goes there), None for a config with one peer."""
+    from . import wgeasy
+    every = fleet.masters()
+    if len(every) < 2 or text.count("[Peer]") < 2:
+        return None
+    meshes = [fleet.mesh_of(m) for m in every]
+    return next((m for m in every if wgeasy.exit_first(text, meshes, fleet.mesh_of(m)) == text), None)
+
+
+def exit_note(fleet, device, master):
+    """The file that says of a device: a config with this second master's peer first was issued to it, and nothing shows yet that it
+    uses another one. A plain WireGuard app knows only the config it scanned, not the one kept here since."""
+    return fleet.resolve_path("secrets/devices/%s@%s.exit" % (device, master))
+
+
+def note_exit(fleet, device, was):
+    """Before (or as) the device's config `was` is written over: the second master its Internet went to is remembered (exit_note)."""
+    try:
+        led = _led_by(fleet, was)
+    except KiwiError:           # (none that kiwi-server made)
+        return
+    if led is not None and led is not fleet.masters()[0]:
+        util.write_text(exit_note(fleet, device, led.name), "", 0o600)
+
+
+def forget_exit(fleet, device):
+    """A device that is removed, or has another WireGuard key: what it scanned before works nowhere."""
+    d = fleet.resolve_path("secrets/devices")
+    for f in os.listdir(d) if os.path.isdir(d) else []:
+        if f.endswith(".exit") and f[:-len(".exit")].split("@")[0] == device:
+            os.remove(os.path.join(d, f))
+
+
+def led_there(fleet, name):
+    """The devices that may still send their Internet through the second master `name`, by the config they have: the one kept here
+    names it first, or an earlier one did (exit_note)."""
+    out = []
+    for n, path in device_files(fleet):
+        try:
+            led = _led_by(fleet, util.read_text(path))
+        except KiwiError:
+            led = None
+        if (led is not None and led.name == name) or os.path.isfile(exit_note(fleet, n, name)):
+            out.append(n)
+    return out
+
+
+def issued_before(fleet, device):
+    """The configs that second masters in use issued to a device which may still use the one with their peer first (exit_note)."""
+    out = []
+    for m in fleet.masters()[1:]:
+        path = fleet.resolve_path("secrets/devices/%s@%s.conf" % (device, m.name))
+        if os.path.isfile(exit_note(fleet, device, m.name)) and os.path.isfile(path):
+            out.append(util.read_text(path))
+    return out
+
+
+def left_behind(fleet, name):
+    """What the network's data still has of `name` as a master of its own: the configs it issued (NAME@MASTER.conf), a phone's
+    public key kept for it, its VPN server's keys and peers. After its way back it runs with them until its next apply, so they
+    stay until then: a device that is cut off or removed has to go there too (cut_left)."""
+    out = []
+    for folder in ("secrets", "secrets/devices"):
+        d = fleet.resolve_path(folder)
+        out += [os.path.join(d, f) for f in (sorted(os.listdir(d)) if os.path.isdir(d) else [])
+                if f.endswith(("@%s.conf" % name, "@%s.pub" % name, "@%s.exit" % name))]
+    d = fleet.resolve_path("secrets/wg-easy")
+    out += [os.path.join(d, f) for f in (sorted(os.listdir(d)) if os.path.isdir(d) else [])
+            if f.startswith(name + ".") and f.endswith(".key")]
+    own = os.path.join(d, name + ".json")
+    return out + ([own] if os.path.isfile(own) else [])
+
+
+def settle(fleet, name):
+    """The network's data after the fleet file has `name` as a standby master again: the devices' configs without it, and its
+    first master's peers for it."""
+    from . import wgeasy, wgplain
+    for n, path in device_files(fleet):
+        text = util.read_text(path)
+        alone = wgeasy.first_alone(text)
+        if alone != text:
+            util.write_text(path, alone, 0o600)
+    first = fleet.hosts[fleet.hosts[name].standby_of]
+    if os.path.isfile(wgplain.conf_path(fleet, first.name)):        # plain WireGuard: it carries its first master's peers
+        wgplain.write_confs(fleet, first)
+
+
+def changing(fleet):
+    """The standby masters that were masters in use and still run with the keys of that time, as far as is known: the network's
+    data keeps them until their next apply (left_behind)."""
+    return [s for m in fleet.masters() for s in fleet.standbys(m.name) if _peers(fleet, s.name) is not None]
+
+
+def key_left(fleet, name, device):
+    """The public key of a machine, desktop or device on `name` (changing), "" where it has none there."""
+    return next((str(c.get("publicKey") or "") for c in _peers(fleet, name) or [] if c.get("name") == device), "")
+
+
+def drop_left(fleet, name, device):
+    """A device that is removed out of what is left of `name` as a master of its own too: should it stay in use after all
+    (in_use), it does not take that device again."""
+    path = fleet.resolve_path("secrets/wg-easy/%s.json" % name)
+    state = json.loads(util.read_text(path))
+    clients = {k: c for k, c in (state.get("clients") or {}).items() if not (isinstance(c, dict) and c.get("name") == device)}
+    if clients != state.get("clients"):
+        util.write_text(path, json.dumps(dict(state, clients=clients), indent=2) + "\n", 0o600)
+    for end in ("conf", "pub", "exit"):
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(fleet.resolve_path("secrets/devices/%s@%s.%s" % (device, name, end)))
+
+
+def _peers(fleet, name):
+    """[{name, publicKey, ...}] of a master's VPN server, from the network's data; None when it has no copy."""
+    try:
+        clients = json.loads(util.read_text(fleet.resolve_path("secrets/wg-easy/%s.json" % name)))["clients"]
+        return [c for c in clients.values() if isinstance(c, dict)]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def _own(mine, theirs, path=()):
+    """What of the mapping `mine` is not the same in `theirs`, nested as it is there. Of a list that adds to the inherited one
+    (config.EXTEND_LISTS) the entries that are not there."""
+    out = {}
+    for k, v in mine.items():
+        if isinstance(v, dict) and isinstance(theirs.get(k), dict):
+            v = _own(v, theirs[k], path + (k,))
+            if v:
+                out[k] = v
+        elif isinstance(v, list) and isinstance(theirs.get(k), list) and path + (k,) in config.EXTEND_LISTS:
+            v = [x for x in v if x not in theirs[k]]
+            if v:
+                out[k] = copy.deepcopy(v)
+        elif k not in theirs or theirs[k] != v:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+def _paths(tree, path=()):
+    """The settings of a nested mapping, as `dns.pihole_password`: names only, never a value."""
+    return [x for k, v in tree.items() for x in (_paths(v, path + (str(k),)) if isinstance(v, dict) and v else [".".join(path + (str(k),))])]
+
+
+def _standby_block(fleet, h, first, prim, block):
+    """(the standby block of a second master in use, [the settings it keeps of its own], [those that go]): what it has beside its
+    first master's settings. It is that master again on its own machine, so its VPN server's settings, its range and its address
+    go; everything else that differs stays and is said, for nobody can tell a wish from a leftover."""
+    role = h.role
+    theirs = config.deep_merge(fleet.defaults, prim)
+    mine = {k: v for k, v in block.items() if k not in ("role", "hostname", "standby", "becomes_standby", role)}
+    sb = {k: copy.deepcopy(v) for k, v in mine.items() if k in KEPT}
+    more = _own({k: v for k, v in mine.items() if k not in KEPT}, theirs)
+    rb, base = dict(block.get(role) or {}), theirs.get(role) or {}
+    for k in ("mesh_subnet", "at_home", "tang"):
+        rb.pop(k, None)
+    vs = rb.pop("vpn-server", None)
+    raw = (h.role_settings_raw or {}).get("vpn-server") or {}
+    endpoint = str(raw.get("wg_host") or "").strip()
+    goes = [x for x in _paths(_own(vs if isinstance(vs, dict) else {}, base.get("vpn-server") or {}))
+            if x not in ("wg_host", "server_ip", "public_ip")]
+    try:
+        home = ipaddress.ip_address(endpoint).is_private
+    except ValueError:
+        home = False
+    if isinstance(rb.get("modules"), list):         # (what a standby master runs of its first master's apps: Fleet._add_standby)
+        had = (first.role_settings_raw or {}).get("modules")
+        had = [m for m in had if m != "tang" and not (home and m in ("tor", "onion"))] if isinstance(had, list) else None
+        if had == rb["modules"]:
+            del rb["modules"]
+    own = _own(rb, base)
+    if isinstance(vs, dict) and vs.get("public_ip") and vs["public_ip"] != (base.get("vpn-server") or {}).get("public_ip"):
+        own["vpn-server"] = {"public_ip": vs["public_ip"]}          # (its own machine's address)
+    kept = _paths(more) + _paths(own)
+    if own:
+        more[role] = own
+    lan = str(((block.get("network") or {}).get("address")) or "").split("/")[0]
+    if endpoint and endpoint != lan:
+        sb["endpoint"] = endpoint
+    return dict(sb, **more), kept, ["vpn-server.%s" % x for x in goes]
+
+
+def _without_exit(data, name):
+    """The places in the fleet file's data that name `name` as a VPN group's exit: [path to the group]."""
+    out = []
+    for path in [("defaults",)] + [("hosts", h) for h in data.get("hosts") or {}]:
+        d = data
+        for k in path + ("master", "vpn-server", "groups"):
+            d = d.get(k) if isinstance(d, dict) else None
+        out += [path + ("master", "vpn-server", "groups", g) for g, v in (d.items() if isinstance(d, dict) else ())
+                if isinstance(v, dict) and v.get("exit") == name]
+    return out
+
+
+def _at(data, path):
+    for k in path:
+        data = data[k]
+    return data
+
+
+def _back_text(before, want, steps):
+    """`before` with `steps` (each a function of the text, None where it cannot) when that says `want`, its comments kept; else
+    written anew from the data. (the text, whether its comments are kept)"""
+    text = before
+    for step in steps:
+        text = step(text) if text is not None else None
+    try:
+        kept = text is not None and yaml.safe_load(text) == want
+    except yaml.YAMLError:
+        kept = False
+    return (text if kept else formmod.Doc(want).dump()), kept or not any(x.lstrip().startswith("#") for x in before.splitlines()[2:])
+
+
+def _errors(fleet, roles):
+    """What makes a network invalid beside a machine's own settings (as cli.check has it)."""
+    from . import partstandby, runbook
+    out = list(fleet.errors) + partstandby.errors(fleet, roles) + runbook.errors(fleet)
+    for h in fleet.hosts.values():
+        out += h.validate(roles)
+    return out
+
+
+def _unlocks(fleet, roles, ms, h):
+    """The machines and desktops a Tang server on this master unlocks, or whose secret store it opens; a standby master runs none."""
+    from . import cli, clientagent, rings as ringsmod, unlock
+    from .roles import resolve_settings
+    servers = unlock.ring_servers(fleet, lambda x: resolve_settings(roles[x.role], x, ms))
+    mine = sorted(r for r, (s, _p) in servers.items() if s is h)
+    if not mine:
+        return [], []
+    cli.master_range_settings(fleet, h)
+    out, words = ringsmod.without(fleet, h, servers)
+    desks = [n for n, b in clientagent.names(fleet).items() if set(mine) & {str(r) for r in (b.get("unlock") or {}).get("rings") or []}]
+    return mine, sorted(out) + sorted(desks) or words
+
+
+def plan(fleet, roles, ms, name):
+    """What `--standby` does to the second master in use `name` now, and what it writes: {name, first, stage, endpoint, groups,
+    devices, waiting, configs, places, kept, goes, comments_kept, text}. Changes nothing.
+
+    The first run marks it (`becomes_standby`). It stays a master in use, with its own keys and peers, until the first master was
+    seen to carry the network without it; every surface that renders, pushes or applies follows the fleet file, so that is the
+    one place where it is decided (waits). `stage`, by what the network's data says, so a run that was cut off goes on where it was:
+    "devices": `devices` have a config with its peer first, or had one, and still a peer for it: their config names the first
+        master alone from now on. Their groups' exit (`groups`) goes to the first master.
+    "first": the link between the two goes from the first master (link), once nobody's Internet goes through this one any more.
+        `waiting`: the devices of which nothing shows yet that they have the config with the first master alone (exit_note).
+    "standby": the first master runs without the link. The fleet file has `name` as its standby master again.
+    "rest": `name` was applied as a standby master: its own keys and places go out of the network's data (left_behind)."""
+    from . import clientagent, rotate, wgeasy
+    h = fleet.hosts.get(name)
+    if h is None:
+        raise util.NamedError("no-such-machine", "there is no machine called %s" % name)
+    out = {"name": name, "first": h.standby_of or "", "stage": "rest", "endpoint": h.standby_endpoint or "", "groups": [], "devices": [],
+           "waiting": [], "configs": [], "places": {"machines": [], "desktops": [], "devices": []}, "kept": [], "goes": [],
+           "comments_kept": True, "text": None}
+    if h.standby_of:
+        if not left_behind(fleet, name):
+            raise KiwiError("%s is a standby master already, of %s" % (name, h.standby_of))
+        return out
+    every = fleet.masters()
+    if h not in every:
+        raise KiwiError("%s is no master in use: only a second master in use becomes a standby master again" % name)
+    if len(every) < 2:
+        raise KiwiError("%s is the network's only master in use" % name)
+    first = every[0]
+    if h is first:
+        raise KiwiError("%s is the network's first master, on the network's own VPN subnet: only the second one, %s, becomes a "
+                        "standby master" % (name, every[1].name))
+    own = [s.name for s in fleet.standbys(name)]
+    if own:
+        raise KiwiError("%s has a standby master of its own, %s: remove that one first" % (name, ", ".join(own)))
+    if name in rotate.wireguard_under_way(fleet) or first.name in rotate.wireguard_under_way(fleet):
+        raise KiwiError("the WireGuard keys of the masters are being rotated: finish that first")
+    rings, whose = _unlocks(fleet, roles, ms, h)
+    if whose:
+        raise KiwiError("%s runs the Tang server %s, and a standby master runs none: %s would wait for the LUKS password at boot. "
+                        "Move it to another machine first" % (name, ", ".join(rings), ", ".join(whose)))
+    # who has a place there, and who has none anywhere else
+    try:
+        desktops = set(clientagent.names(fleet))
+    except KiwiError:
+        desktops = set()
+    peers, of_first, noted = _peers(fleet, name) or [], _peers(fleet, first.name), set(led_there(fleet, name))
+    machines, files = {x.hostname: x.name for x in fleet.hosts.values() if on_vpn(x)}, dict(device_files(fleet))
+    issued = set()
+    for path in left_behind(fleet, name):
+        if path.endswith("@%s.conf" % name):
+            issued.add(os.path.basename(path)[:-len("@%s.conf" % name)])
+    here = issued | {str(c.get("name")) for c in peers}
+    known = {c.get("name") for c in of_first or []}     # (no copy of its peers: a machine's config may have any name)
+    alone = sorted(machines.get(n, n) for n in here if n not in known and n not in files and not (of_first is None and n in machines)
+                   and not os.path.isfile(fleet.resolve_path("secrets/%s.conf" % n)))
+    if alone:
+        raise util.Worded("%s: on the VPN of %s only. A place on %s first: kiwi-server device add %s NAME --master %s"
+                          % (", ".join(alone), name, first.name, util.typed_path(fleet.path), first.name),
+                          "%s: on the VPN of %s only. Add it again first: it gets a place on both masters" % (", ".join(alone), name))
+    for n in sorted(here):
+        kind = "machines" if n in machines else "desktops" if n in desktops else "devices"
+        out["places"][kind].append(machines.get(n, n))
+    meshes = [fleet.mesh_of(m) for m in every]
+    for n, path in sorted(files.items()):
+        text = util.read_text(path)
+        try:
+            wgeasy.exit_first(text, meshes, meshes[0])
+            single = wgeasy.first_alone(text) == text
+        except KiwiError as e:
+            raise util.Worded("%s: its WireGuard config is none that kiwi-server made (%s): kiwi-server device add %s %s --reuse-peer "
+                              "makes it anew" % (n, e, util.typed_path(fleet.path), n),
+                              "%s: its WireGuard config is none that Kiwi made (%s). Remove it and add it again" % (n, e))
+        if n in noted:
+            out["waiting" if single else "devices"].append(n)
+        elif not single:
+            out["configs"].append(n)
+
+    path = os.path.realpath(fleet.path)
+    before = util.read_text(path)
+    data = yaml.safe_load(before) or {}
+    exits = _without_exit(data, name)
+    want = copy.deepcopy(data)
+    for p in exits:
+        del _at(want, p)["exit"]
+    marked = h is fleet.going_back()
+
+    def no_exit(p):
+        value = {k: v for k, v in _at(data, p).items() if k != "exit"}
+        return lambda text: fleettext.drop(text, p + ("exit",)) or fleettext.put(text, list(p), value)
+    steps = [no_exit(p) for p in exits if p[:2] != ("hosts", name)]
+    out.update(first=first.name, groups=sorted({p[-1] for p in exits}),
+               stage="devices" if out["devices"] else "standby" if marked and not out["waiting"] else "first")
+    block, out["kept"], out["goes"] = _standby_block(fleet, h, first, data["hosts"][first.name] or {}, data["hosts"][name] or {})
+    out["endpoint"] = str(block.get("endpoint") or ((block.get("network") or {}).get("address")) or "").split("/")[0]
+    if out["stage"] == "standby":
+        had = dict((want["hosts"][first.name] or {}).get("standby") or {})
+        del want["hosts"][name]
+        want["hosts"][first.name] = dict(want["hosts"][first.name] or {}, standby=dict(had, **{name: block}))
+        steps.append(lambda text: fleettext.drop(text, ["hosts", name]))
+        steps.append(lambda text: _add_block(text, first.name, name, block, bool(had)))
+    else:
+        want["hosts"][name] = dict(want["hosts"][name], becomes_standby=True)
+        steps = [no_exit(p) for p in exits] + [lambda text: fleettext.put(text, ["hosts", name, "becomes_standby"], True)]
+    out["text"], out["comments_kept"] = _back_text(before, want, steps)
+    try:
+        after = config.Fleet(fleet.path, _as_read(fleet, out["text"]))
+        had = _errors(fleet, roles)
+        errs = [e for e in _errors(after, roles) if e not in had]
+    except KiwiError as e:
+        errs = [str(e)]
+    if errs:
+        raise KiwiError(errs[0])
+    return out
+
+
+def _add_block(text, first, name, block, there):
+    """The fleet file's text with the standby block of `name` under its first master."""
+    lines = text.split("\n")
+    path = ["hosts", first] + (["standby"] if there else [])
+    at = accessmod._block(lines, path)
+    if not at or lines[at[0]].split("#")[0].rstrip().split(":", 1)[1].strip():
+        return None
+    start, end, indent = at
+    while end > start + 1 and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith("#")):
+        end -= 1                # (a comment above the next machine stays with it)
+    child = next((len(x) - len(x.lstrip()) for x in lines[start + 1:end] if x.strip() and not x.lstrip().startswith("#")), indent + 2)
+    body = yaml.safe_dump({name: block} if there else {"standby": {name: block}}, sort_keys=False, default_flow_style=None, width=1000,
+                          allow_unicode=True)
+    return "\n".join(lines[:end] + [(" " * child + x) if x else x for x in body.rstrip("\n").split("\n")] + lines[end:])
+
+
+USED = 600      # seconds between a device's last handshake with each master that show which config it has
+
+
+def _without(first, second, mine, theirs):
+    """Whether a device uses a config without the second master's peer. A device shakes hands with every peer of its config every two
+    minutes: one whose last handshake with the first master is much newer than the one with the second has no peer for that one.
+    `first`, `second`: careful.shook; `mine`, `theirs`: its public key on each. A second master that began to listen only
+    a while before does not say."""
+    (_up, one), (up, other) = first, second
+    at, there = one.get(mine), other.get(theirs)
+    if at is None:
+        return False
+    return (up if there is None else there) - at >= USED
+
+
+def _not_newest(fleet, roles, ms, name):
+    """Why a machine does not run what the network's data says of it now, "" when it does: its last apply, or the report of its agent
+    that it runs its bundle (Control._note_runs), against its role script as it is made now."""
+    from . import cli
+    state = cli.fleet_state(fleet)
+    told = (state.get("rendered") or {}).get(name)
+    if name in (state.get("role_failed") or {}):
+        return "its last apply failed"
+    if not told:
+        return "its apply comes first"
+    try:
+        script, _b = cli.Renderer(fleet, roles, cli.out_dir_for(None, fleet), None, ms).script(fleet.hosts[name])
+    except KiwiError as e:
+        return "its settings: %s" % str(e).splitlines()[-1][:120]
+    # (another release of kiwi-server alone is no change of what the network says: cli.since_apply)
+    was = cli._told_data(told, (state.get("rendered_data") or {}).get(name))
+    return "" if cli._same_as_told(script, told) or (was and was == cli._data_print(script)) else "its apply comes first"
+
+
+def waits(fleet, roles, ms, p):
+    """What the next step of plan `p` waits for, asked on both masters now: [{machine, text, must}]. `must`: no --anyway passes it.
+    The first master has to answer, and before the second one gives up its keys it has to run its newest settings, those without the
+    link, and to carry the network (careful.look). Nobody may go through the second one alone: a machine or device it hears
+    and the first one does not, and a device that may still have a config with its peer first. `p` gets `proven`: the
+    devices that show they have a new one."""
+    from . import careful, remote
+    p["proven"] = []
+
+    def why(m, text, must=False):
+        return {"machine": m, "text": text, "must": must}
+    if p["stage"] == "rest":
+        no = _not_newest(fleet, roles, ms, p["name"])
+        return [why(p["name"], no + ": it runs with its own keys until then")] if no else []
+    first, second = fleet.hosts[p["first"]], fleet.hosts[p["name"]]
+
+    def shook(m):
+        tgt = remote.answering(m)
+        return careful.shook(m, tgt, run=remote.run) if tgt else None
+    here = shook(first)
+    if here is None:
+        return [why(first.name, "it does not answer: nobody would carry the VPN", True)]
+    if p["stage"] == "devices":
+        return []
+    out = []
+    if p["stage"] == "standby":
+        no = _not_newest(fleet, roles, ms, first.name) or careful.look(first, remote.run, remote.reach)
+        out += [why(first.name, no, True)] if no else []
+    there = shook(second)
+    if there is None:
+        return out + [why(second.name, "it does not answer: who still goes through it is not known")]
+    mine, theirs = [{c.get("name"): c.get("publicKey") for c in _peers(fleet, m.name) or []} for m in (first, second)]
+    p["proven"] = [n for n in p["waiting"] if _without(here, there, mine.get(n), theirs.get(n))]
+    machines = {h.hostname: h.name for h in fleet.hosts.values()}
+
+    def heard(said, key):
+        return said[1].get(key) is not None and said[1][key] < careful.HEARD_FOR
+    for n in sorted(set(theirs) | set(p["waiting"])):
+        if n in p["waiting"]:
+            if n not in p["proven"]:
+                out.append(why(n, "nothing shows yet that it uses its new WireGuard config, without %s" % second.name))
+        elif heard(there, theirs[n]) and not heard(here, mine.get(n)):
+            out.append(why(machines.get(n, n), "only %s hears it, %s does not" % (second.name, first.name)))
+    return out
+
+
+def said(p, blocked):
+    """A plan as the command prints it (--porcelain), the page and Kiwi Server read it."""
+    return dict({k: v for k, v in p.items() if k not in ("text", "proven")}, blocked=blocked)
+
+
+def looked(fleet, roles, ms, name):
+    """What the next run of stand_by would do and what it waits for, with nothing changed (--dry-run). `of`: what of the network's data
+    it was worked out from (_data_sum), so that stand_by can take these answers of the masters (`asked`)."""
+    p = plan(fleet, roles, ms, name)
+    blocked = waits(fleet, roles, ms, p)
+    return dict(said(p, blocked), proven=p["proven"], of=_data_sum(fleet))
+
+
+def _data_sum(fleet):
+    """A checksum of what a plan is made from: the fleet file, the devices' configs, the masters' peers, what was applied."""
+    from . import cli
+    state = cli.fleet_state(fleet)
+    out = hashlib.sha256(json.dumps([state.get(k) for k in ("rendered", "role_failed")], sort_keys=True).encode())
+    paths = [os.path.realpath(fleet.path)]
+    for folder in ("secrets/devices", "secrets/wg-easy"):
+        d = fleet.resolve_path(folder)
+        paths += [os.path.join(d, f) for f in (sorted(os.listdir(d)) if os.path.isdir(d) else [])]
+    for path in paths:
+        with contextlib.suppress(OSError):
+            out.update(("\0%s\0" % path).encode() + util.read_bytes(path))
+    return out.hexdigest()
+
+
+def stand_by(fleet, roles, ms, name, anyway=False, asked=None):
+    """The second master in use `name` a standby master again, as far as it can go now (plan says what that is). Refused while
+    somebody would lose the VPN by it (waits), without `anyway`; while the first master does not carry the network, always. Nothing
+    is applied here. `asked`: what looked said just now, so no master is asked; refused when the network changed since."""
+    from . import wgeasy
+    if asked is not None and asked.get("of") != _data_sum(fleet):
+        raise util.NamedError("masters-changed", "the network changed meanwhile: once more")
+    p = plan(fleet, roles, ms, name)
+    if p["stage"] == "rest":            # (a run that was cut off right after the fleet file)
+        settle(fleet, name)
+    if asked is None:
+        blocked = waits(fleet, roles, ms, p)
+    else:
+        blocked, p["proven"] = asked["blocked"], asked["proven"]
+    stop = [x for x in blocked if x["must"] or not anyway]
+    for n in p["proven"] if stop else p["waiting"]:     # (one that showed it once need not show it again)
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(exit_note(fleet, n, name))
+    if stop:
+        who = "; ".join("%s: %s" % (x["machine"], x["text"]) for x in stop)
+        must = any(x["must"] for x in stop)
+        raise util.NamedError("master-carries", "not now: %s%s" % (who, "" if must else ". --anyway does it all the same"), page="Not now: %s" % who)
+    if p["stage"] == "rest":
+        for path in left_behind(fleet, name):
+            os.remove(path)
+        return said(p, [])
+    if p["text"] != util.read_text(os.path.realpath(fleet.path)):
+        util.write_text(os.path.realpath(fleet.path), p["text"], 0o600)
+    if p["stage"] == "devices":
+        meshes, files = [fleet.mesh_of(m) for m in fleet.masters()], dict(device_files(fleet))
+        for n in p["devices"]:
+            was = util.read_text(files[n])
+            note_exit(fleet, n, was)
+            util.write_text(files[n], wgeasy.first_alone(wgeasy.exit_first(was, meshes, meshes[0])), 0o600)
+    if p["stage"] == "standby":
+        settle(config.Fleet.load(fleet.path), name)
+    return said(p, [])
+
+
 # ---- what comes next ------------------------------------------------------------------------------------------------
 def home(fleet, host):
     """The key with which a master (and its standby master) checks the tickets of the PCs that come through their site's gateway node
@@ -408,6 +964,9 @@ def link(fleet, host):
         return
     if "other_master" in ((host.overrides.get(host.role) or {}).get("vpn-server") or {}):
         return
+    back = fleet.going_back()
+    if back is not None and host is every[0] and not led_there(fleet, back.name):
+        return          # (that one becomes its standby master: this one carries the network without it first, waits)
     other = next(m for m in every if m.name != host.name)
     seen = next(x for x in cli.masters_seen(fleet) if x["name"] == other.name)
     try:
@@ -446,7 +1005,9 @@ def places_wanted(fleet, master):
         n = f[:-len(".conf")]
         if not f.endswith(".conf") or "@" in n or n.endswith("-join") or n in desktops or n in fleet.hosts:
             continue
-        if not os.path.isfile(os.path.join(d, "%s.conf" % cli.conf_stem(fleet, master, n))):
+        # (without one there, or its config names the first master alone: the way back was begun, stand_by)
+        if not os.path.isfile(os.path.join(d, "%s.conf" % cli.conf_stem(fleet, master, n))) \
+                or util.read_text(os.path.join(d, f)).count("[Peer]") < 2:
             out["devices"].append(n)
     return out
 
@@ -463,12 +1024,18 @@ def give_places(fleet, args, master_name):
     if len(fleet.masters()) < 2:
         raise KiwiError("one master in use: nothing to give a place on a second one")
     want = places_wanted(fleet, master)
+    files = dict(device_files(fleet))
+
+    def split(name):
+        """Whether the device's config sends only the network's subnets through the VPN: it stays so."""
+        text = util.read_text(files[name]) if name in files else ""
+        return "AllowedIPs" in text and "0.0.0.0/0" not in text
     done, failed = [], []
     for kind in ("machines", "desktops", "devices"):
         for name in want[kind]:
             one = copy.copy(args)
             for k, v in (("name", name), ("existing", True), ("master", None), ("remove", False), ("group", None),
-                         ("address", None), ("split", False), ("mtu", None), ("qr", False), ("public_key", None),
+                         ("address", None), ("split", kind != "machines" and split(name)), ("mtu", None), ("qr", False), ("public_key", None),
                          ("api", None), ("ssh", getattr(args, "ssh", None)), ("same_key", None)):
                 setattr(one, k, v)
             try:
@@ -525,7 +1092,8 @@ def say(rep, path, dry=False):
     net = util.typed_path(path)
     if dry:
         util.say("nothing is changed: this is what --in-use would do")
-    util.say("%s: a master in use beside %s%s, no longer its standby master" % (rep["name"], rep["first"], "" if dry else " now"))
+    util.say("%s stays a master in use beside %s" % (rep["name"], rep["first"]) if rep.get("stays") else
+             "%s: a master in use beside %s%s, no longer its standby master" % (rep["name"], rep["first"], "" if dry else " now"))
     util.say("  range for phones %s (the VPN subnet: %s), VPN address %s, public endpoint %s"
              % (rep["subnet"], rep["first_subnet"], rep.get("address") or "?", rep["wg_host"]))
     if rep.get("groups_moved"):
@@ -577,15 +1145,90 @@ def listing(fleet, roles, ms):
     return {"masters": cli.masters_seen(fleet), "standbys": standbys(fleet)}
 
 
+def ask_back(name):
+    """The question before the way back."""
+    return "Make %s a standby master again" % name
+
+
+def say_back(rep, path, dry=False):
+    """What the way back does now and the steps after it, for a terminal. `dry`: what it would do."""
+    net, name, first, stage = util.typed_path(path), rep["name"], rep["first"], rep["stage"]
+    again = "kiwi-server masters %s %s --standby" % (net, name)
+    if dry:
+        util.say("nothing is changed: this is what --standby would do now")
+    if rep["groups"]:
+        util.say("the Internet of the VPN group%s %s goes through %s" % ("" if len(rep["groups"]) == 1 else "s", ", ".join(rep["groups"]), first))
+    if stage == "devices":
+        util.say("%s: %s config names %s alone" % (", ".join(rep["devices"]), "its" if len(rep["devices"]) == 1 else "their", first))
+        util.say("%s stays a master in use until they have it: they go through it with the config from before" % name)
+        steps = ["on each of %s: its WireGuard config again (its QR code)" % ", ".join(rep["devices"]),
+                 "%s      once more, when each of them used it for ten minutes" % again]
+    elif stage == "first":
+        util.say("%s carries the network without %s first: the link between the two goes" % (first, name))
+        util.say("%s stays a master in use, with its own keys, until %s was seen to do so" % (name, first))
+        steps = ["kiwi-server apply %s %s" % (net, first), "%s      once more: the change itself" % again]
+    elif stage == "rest":
+        util.say("%s runs as the standby master of %s; its own keys and places %s out of the network's data" % (
+            name, first, "would go" if dry else "are"))
+        steps = []
+    else:
+        util.say("%s: the standby master of %s%s, at %s, no master in use beside it" % (name, first, "" if dry else " again", rep["endpoint"]))
+        util.say("  it runs with its own keys and peers until its next apply; a device that is removed goes there too")
+        steps = ["kiwi-server apply %s %s      it takes the VPN server keys of %s" % (net, name, first)]
+        if rep["places"]["machines"]:
+            steps.append("kiwi-server apply %s %s      %s is their way when %s is gone" % (net, " ".join(rep["places"]["machines"]), name, first))
+        if rep["configs"]:
+            steps.append("%s: the VPN goes on through %s. Their QR code again when it suits: the old config still names %s" % (
+                ", ".join(rep["configs"]), first, name))
+    if stage != "rest":
+        n = ["%d %s" % (len(v), k if len(v) > 1 else k[:-1]) for k, v in rep["places"].items() if v]
+        when = "" if stage == "standby" else "in the end "
+        util.say("  %sits VPN server's own keys and range for phones go%s" % (when, ", and the places on it: " + ", ".join(n) if n else ""))
+        if rep["kept"]:
+            util.say("  it keeps of its own: %s" % ", ".join(rep["kept"]))
+        if rep["goes"]:
+            util.say("  %s has its own instead of: %s" % (first, ", ".join(rep["goes"])))
+    if not rep["comments_kept"]:
+        util.say("%s %s anew: the comments in it are not kept" % (os.path.basename(path), "would be written" if dry else "was written"))
+    for x in rep["blocked"]:
+        util.warn("not now: %s: %s" % (x["machine"], x["text"]))
+    if steps:
+        util.say("next:")
+        for i, x in enumerate(steps, 1):
+            util.say("  %d. %s" % (i, x))
+        util.say("cut off, the same command goes on from there. Taken back: kiwi-server masters %s %s --in-use, then --places%s" % (
+            net, name, ", then each group's exit (kiwi-server access)" if rep["groups"] else ""))
+
+
+def applied(fleet, hosts):
+    """After an apply of `hosts` (names) on this computer: the keys and places of a second master in use of before go out of the
+    network's data once it runs as a standby master; and what is next while one is on its way there."""
+    for h in changing(fleet):
+        if h.name in hosts:
+            for path in left_behind(fleet, h.name):
+                os.remove(path)
+            util.say("%s runs as the standby master of %s: its own keys of before are gone" % (h.name, h.standby_of))
+    back = fleet.going_back()
+    if back is not None and fleet.masters()[0].name in hosts and not os.environ.get("KIWI_CONTROL_HOST"):
+        util.say("%s is to be a standby master again: kiwi-server masters %s %s --standby once more" % (back.name, util.typed_path(fleet.path), back.name))
+
+
 def cmd(args):
-    """`kiwi-server masters <network> [standby --in-use [--vpn-subnet S] [--dry-run] [--yes]] [--porcelain]`."""
+    """`kiwi-server masters <network> [standby --in-use [--vpn-subnet S] | second --standby [--anyway]] [--dry-run] [--yes] [--porcelain]`."""
     from . import cli
     places = getattr(args, "places", False)
-    if args.name and not args.in_use and not places:
-        raise KiwiError("--in-use makes %s a second master in use; without it, leave the name out" % args.name)
+    back = getattr(args, "standby", False)
+    if back and (args.in_use or places or args.vpn_subnet):
+        raise KiwiError("--standby goes with neither --in-use, --vpn-subnet nor --places")
+    if back and not args.name:
+        raise KiwiError("--standby needs the name of the second master in use")
+    if args.name and not args.in_use and not places and not back:
+        raise KiwiError("--in-use makes %s a second master in use, --standby a standby master again; without them, leave the name out" % args.name)
     dry = getattr(args, "dry_run", False)
-    if dry and not args.in_use:
-        raise KiwiError("--dry-run goes with --in-use")
+    if dry and not (args.in_use or back):
+        raise KiwiError("--dry-run goes with --in-use or --standby")
+    if getattr(args, "anyway", False) and not back:
+        raise KiwiError("--anyway goes with --standby")
     if places and (args.in_use or not args.name):
         raise KiwiError("--places gives every machine, desktop and device a place on a master in use: its name, without --in-use")
     if args.in_use and not args.name:
@@ -595,6 +1238,20 @@ def cmd(args):
     if args.porcelain:
         util.QUIET = True           # (a line said on the way, a CA made, is no JSON)
     fleet, roles, ms = cli.load(args)
+    if back:
+        if dry:
+            rep = looked(fleet, roles, ms, args.name)
+        else:
+            if not getattr(args, "yes", False) and not args.porcelain and sys.stdin.isatty():      # a person at a terminal: looked at first
+                say_back(looked(fleet, roles, ms, args.name), fleet.path, True)
+                if input("%s? [y/N] " % ask_back(args.name)).strip().lower() not in ("y", "yes"):
+                    raise KiwiError("nothing is changed")
+            rep = stand_by(fleet, roles, ms, args.name, getattr(args, "anyway", False), json.load(sys.stdin) if args.asked else None)
+        if args.porcelain:
+            print(json.dumps(rep, indent=1))
+        else:
+            say_back(rep, fleet.path, dry)
+        return
     if places:
         got = give_places(fleet, args, args.name)
         if args.porcelain:
@@ -626,10 +1283,17 @@ def cmd(args):
     if args.porcelain:
         print(json.dumps(got, indent=1))
         return
+    back = fleet.going_back()
     for x in got["masters"]:
         print("%-14s master in use     VPN subnet %-15s %-12s %s" % (x["name"], x["mesh"], x["address"], x["wg_host"]))
+        if back is not None and x["name"] == back.name:
+            print("               becomes the standby master of %s; what that waits for: kiwi-server masters %s %s --standby --dry-run"
+                  % (got["masters"][0]["name"], util.typed_path(fleet.path), back.name))
     for x in got["standbys"]:
         print("%-14s standby master of %-26s %s" % (x["name"], x["standby_of"], x["endpoint"]))
+    if len(got["masters"]) == MOST and back is None:
+        print("\nThe second master becomes a standby master again: kiwi-server masters %s %s --standby"
+              % (util.typed_path(fleet.path), got["masters"][1]["name"]))
     if len(got["masters"]) < MOST and got["standbys"]:
         print("\nA standby master becomes a second master in use, with its own VPN server keys and a range for phones: "
               "kiwi-server masters %s %s --in-use" % (util.typed_path(fleet.path), got["standbys"][0]["name"]))

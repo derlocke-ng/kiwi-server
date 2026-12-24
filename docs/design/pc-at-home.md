@@ -56,10 +56,12 @@ node's web server to the names, by the PC's address.
 | | The network | The Internet | Other devices on the LAN (a printer) |
 |---|---|---|---|
 | Full tunnel | WireGuard, at home to the nodes | WireGuard | closed, unless allowed one by one or as a whole |
-| Split tunnel | WireGuard, at home to the nodes | the LAN's real router, its DNS too | open |
+| Split tunnel | WireGuard, at home to the nodes | the LAN's real router | open |
 | A device without WireGuard | the node as its gateway, translated | the node as its gateway | open |
 
-The kill switch enforces it; in `full` nothing leaves past WireGuard, at home either.
+**DNS: every name is asked at the network's DNS through WireGuard, in full and in split tunnel** (blocklist, nothing for the
+provider to read). Split tunnel is about traffic, never about names. The kill switch enforces it; in `full` nothing leaves past
+WireGuard, at home either.
 
 **4. Internet and names.** Full tunnel: to the node inside WireGuard, then out as the node sends the home; a group without
 Internet has none here either. Split tunnel: the LAN's real router. Names: the site's DNS node first, then the masters.
@@ -75,8 +77,8 @@ Internet goes through the LAN's real router, also where DHCP names the node** (t
 usually use the router's gateway, the normal LAN ... if it uses the node's internet, it uses its DNS too. And then it's kind of
 a full tunnel, not secured"). A gateway node sends its LAN out through the master, so a PC on split tunnel behind it would leave
 at the master's exit, unencrypted up to the node, which is neither of the two. So the agent puts the router the control node
-knows (the node's own `network.gateway`) in the node's place on that card, and only the network's names are asked at the
-network's DNS, every other name at the router's. A dead node then costs a PC on split tunnel no Internet. Where the node is the
+knows (the node's own `network.gateway`) in the
+node's place on that card, for traffic alone. A dead node then costs a PC on split tunnel no Internet. Where the node is the
 only way out (no router behind it), it stays the gateway, and the status says so.
 
 **6. The kill switch** has to change this (its branch `nodes-as-peers` leaves out only peers with a single address):

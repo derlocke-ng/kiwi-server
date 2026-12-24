@@ -394,7 +394,7 @@ def order(fleet, roles, hosts, renderer, holds=holds, me=None):
     rest = [h for h in hosts if h.name != me]
     masters = [h for h in rest if master(h) and not h.standby_of]
     standbys = [h for h in rest if h.standby_of]
-    late = mastersmod.changing(fleet) if fleet is not None else []
+    late = mastersmod.changing(fleet) if standbys and fleet is not None else []
     nodes = [h for h in rest if h not in masters and h not in standbys]
     core = [h for h in nodes if {"dns", "tang", "vip", "gateway"} & set(h.modules or [])]
     leaves = [h for h in nodes if h not in core]

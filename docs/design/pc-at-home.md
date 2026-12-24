@@ -118,6 +118,21 @@ ignore the fields). The agent writes in the version 2 network file, beside what 
 - **TVs, printers, small computers**: translated by the node as today, with LAN groups for less. The node is their kill switch: what
   they send leaves through a master or not at all.
 
+## What the drill's stand-in for the gateway node needed
+
+`tests/drills/pc-at-home.py` runs the rendered mesh app with a stand-in for the parts that let a PC through. Without each of these a
+PC's packets, or an open connection of it, stopped at the node:
+
+- `kiwi_vpn_ports`: what comes from a PC and is not for the node itself, what goes to a PC, and UDP port 53 of the node for a PC.
+- `kiwi_mesh`: the rule that keeps a peer to the node's own address leaves PCs out.
+- `kiwi_mesh_src`: leaves out a PC as the source **and as the destination**. A connection that was open before has its first packet
+  here from either side: one from another site to the PC got the node's address, and the connection ended.
+- Routes: an answer that comes in from a master goes to the PC (the mark for it is set only for what comes from elsewhere), and
+  table 128, by which a PC's packets go on, needs the second master's range.
+- Only while the PC is heard on `kiwi-mesh-site`: at other times its address belongs to a master.
+- A master may get a ticket through the PC's own tunnel in the moment its handshake is being noticed: the handshake counts first.
+- A machine is a gateway node by its preset alone too (`clientagent.gateway_hosts`).
+
 ## Tried
 
 Three runs, 24 December 2026, without NetworkManager, DHCP and the kill switch (#1146 measured up to 3.7 s with the first two).

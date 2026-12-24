@@ -19,7 +19,7 @@ import yaml  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-from kiwiserver import cli, control, controlsync, remote, ui, util, wipe  # noqa: E402
+from kiwiserver import cli, control, controlsync, masking, remote, ui, util, wipe  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 from test_kiwiserver import Base, FakeNetcup, WebBase, _have_web, have, write  # noqa: E402
 
@@ -532,7 +532,8 @@ class TestRemoveAndErase(Base):
     def test_a_machine_that_got_a_removed_ones_name_has_a_mark_of_its_own(self):
         f = self.net()
         was = f.machine_mark(f.hosts["quince"])
-        self.assertRegex(was, "^quince [0-9a-f]{64}$")
+        self.assertRegex(was, "^quince [0-9a-f]{16}$")
+        self.assertEqual(masking.key_material("printf '%s' '" + was + "'"), [])       # an id, not a key: the media's page shows it
         self.assertNotEqual(was, f.machine_mark(f.hosts["a"]))
         f.name_is_free("machine", f.hosts["quince"].hostname)
         self.assertNotEqual(was, f.machine_mark(f.hosts["quince"]))

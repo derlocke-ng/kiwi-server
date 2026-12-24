@@ -1934,7 +1934,7 @@ def new_address_place(name, got, now=None):
                 button("Allow…", "address-allow:%s:%s" % (x["address"], name), "suggested", new_address_ask(name, x["address"]))]))
         parts.append(group("", rows, info="Allow it only after a power cut or a change of provider you know of."))
     if got.get("allowed"):
-        parts.append(group("Allowed", [row(x["address"], "Until %s" % time.strftime("%H:%M", time.localtime(x["until"]))) for x in got["allowed"]]))
+        parts.append(group("Allowed", [row(x["address"], "Until %s" % clock_at(x["until"], now)) for x in got["allowed"]]))
     if not parts:
         parts.append({"kind": "status", "icon": "emblem-ok-symbolic", "title": "Nothing to allow",
                       "desc": "It dials no master from an unknown address now."})

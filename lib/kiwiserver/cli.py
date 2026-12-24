@@ -7910,7 +7910,7 @@ def cmd_status(args):
                                          new[0]["address"], relaymod.dial_words(new[0]))
             elif let:
                 e = shown = "waiting for unlock: %s is allowed until %s, it dials within 20 s" % (
-                    let[0]["address"], time.strftime("%H:%M", time.localtime(let[0]["until"])))
+                    let[0]["address"], util.at(let[0]["until"]))
             key = ("locked" if at else "boot-key" if stranger else ("elsewhere" if new[0]["site"] else "new-address") if new
                    else "new-address" if let else "unreachable")
             problems = [facts.problem("bad", ("%s" if at or stranger or new or let else "unreachable: %s") % shown, key,
@@ -11930,7 +11930,7 @@ def cmd_unlock(args):
                 raise KiwiError("which machine?")
             where, until = relaymod.allow(fleet.hosts[args.host], args.allow_address)
             util.say("%s: %s is allowed on %s until %s, for its unlock tunnel only: it dials within 20 s, then unlock its disk"
-                     % (args.host, args.allow_address, ", ".join(where), time.strftime("%H:%M", time.localtime(until))))
+                     % (args.host, args.allow_address, ", ".join(where), util.at(until)))
             return 0
         got = relaymod.ask_dials(fleet)
         if args.host:
@@ -11941,7 +11941,7 @@ def cmd_unlock(args):
         for x in got["asks"]:
             print("%s dials %s from %s%s" % (x["machine"], ", ".join(x["masters"]), x["address"], relaymod.dial_words(x)))
         for x in got["allowed"]:
-            print("%s may dial from %s until %s" % (x["machine"], x["address"], time.strftime("%H:%M", time.localtime(x["until"]))))
+            print("%s may dial from %s until %s" % (x["machine"], x["address"], util.at(x["until"])))
         for name, why in sorted(got["silent"].items()):
             util.warn("%s: %s" % (name, why))
         if not got["asks"] and not got["allowed"]:

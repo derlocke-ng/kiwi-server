@@ -528,6 +528,8 @@ class PlacesTest(unittest.TestCase):
         self.assertIn("Only after a power cut", go["ask"][1])
         rows = ui.new_address_place("damson", {"asks": [dict(x, similar=False, site="198.51.100.7")]}, now=1000)["parts"][0]["rows"]
         self.assertFalse([r for r in rows if r.get("buttons")])                # its site is on the VPN: it is elsewhere, nothing to press
+        let = ui.new_address_place("damson", {"allowed": [{"address": "198.51.33.20", "until": 2800}]}, now=1000)["parts"][0]["rows"][0]
+        self.assertEqual((let["title"], let["sub"]), ("198.51.33.20", "Until %s" % ui.clock_at(2800, 1000)))
         self.assertEqual(ui.new_address_place("damson", {})["parts"][0]["kind"], "status")
         self.assertEqual(ui.new_address_place("damson", {"error": "no"})["parts"][0]["kind"], "banner")
 

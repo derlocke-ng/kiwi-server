@@ -10163,7 +10163,8 @@ def make_app(control: Control):
 
     @app.post("/api/controllers/waiting/{name}")
     async def api_answer_join(request: Request, name: str):
-        """{"allow": true|false}: a controller's yes or no to a device that asked to manage the network."""
+        """{"allow": true|false, "fingerprint"}: a controller's yes or no to a device that asked to manage the network. With the
+        fingerprint it showed, only that key is let in."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -10171,7 +10172,7 @@ def make_app(control: Control):
         if body is None or not isinstance(body.get("allow"), bool):
             return JSONResponse({"error": 'a JSON object: {"allow": true or false}'}, status_code=400)
         try:
-            done = await run_in_threadpool(control.answer_join, name, body["allow"], who)
+            done = await run_in_threadpool(control.answer_join, name, body["allow"], who, str(body.get("fingerprint") or ""))
         except storemod.KindError as e:
             return JSONResponse({"error": str(e)}, status_code=409)
         except KiwiError as e:

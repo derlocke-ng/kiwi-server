@@ -834,6 +834,7 @@ def leaks(d, mode):
 
 
 STATE = "/var/lib/kiwi-client/ks.json"
+RULES_OFF = "nft list tables | grep kiwi_ks | while read -r _ a b; do nft delete table $a $b; done"
 
 
 def refused(d, mode):
@@ -863,7 +864,7 @@ def refused(d, mode):
         under(t, 40, mode + ": the kill switch says that it refuses the file after, s")
         time.sleep(12)
         print("      refused: %s" % says())
-        same(tables() == had, True, mode + ": its firewall tables are the ones of before")
+        same("kiwi_ks" in tables() and "kiwi_ks" in had, True, mode + ": its rules stay")
         w.stage("refused, and the PC goes to another LAN")
         d.cable("home", wait=False)
         time.sleep(20)
@@ -872,11 +873,15 @@ def refused(d, mode):
         time.sleep(15)
         print("      started again: %s" % says())
         w.stage("refused, started without its rules, as after a boot")
-        sh("systemctl stop kiwi-killswitchd; for t in $(nft list tables | awk '/ kiwi_ks/ {print $2 \"|\" $3}'); do nft delete table ${t%%|*} ${t##*|}; done; systemctl start kiwi-killswitchd", check=False)
+        sh("systemctl stop kiwi-killswitchd; " + RULES_OFF, check=False)
+        same("kiwi_ks" in tables(), False, "its rules are gone, as after a boot")
+        sh("systemctl start kiwi-killswitchd", check=False)
         time.sleep(15)
         print("      as after a boot: %s" % says())
         w.stage("refused, and no good file ever")
-        sh("systemctl stop kiwi-killswitchd; mkdir -p /root/ks-kept; mv /etc/kiwi-killswitch/config.json* /root/ks-kept/; systemctl start kiwi-killswitchd", check=False)
+        sh("systemctl stop kiwi-killswitchd; mkdir -p /root/ks-kept; mv /etc/kiwi-killswitch/config.json* /root/ks-kept/; " + RULES_OFF, check=False)
+        same("kiwi_ks" in tables(), False, "its rules are gone, as after a boot")       # (they stay when the service stops)
+        sh("systemctl start kiwi-killswitchd", check=False)
         time.sleep(15)
         print("      no good file ever: %s" % says())
         sh("systemctl start kiwi-client-agent; sleep 6", check=False)
@@ -927,8 +932,12 @@ def case_split(d):
 
 
 def hold(d):
-    """The network stays up for an hour, to look at it by hand (`hold` as a case)."""
+    """The network stays up for an hour, to look at it by hand (`hold` as a case); with KILLSWITCH in split tunnel, at home."""
     d.cable("office")
+    if ks_there(d):
+        ks(d, "network")
+        d.cable("home")
+        print("held", flush=True)
     time.sleep(3600)
 
 

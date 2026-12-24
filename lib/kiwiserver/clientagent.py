@@ -130,7 +130,7 @@ if [ ! -e /var/lib/kiwi-client/ks.old ] && { [ -e /var/lib/kiwi-client/ks.going 
 if [ "$(cat /var/lib/kiwi-client/kind 2>/dev/null)" = managed ] && [ -s /var/lib/kiwi-client/ks.json ] && { [ ! -x /usr/local/sbin/kiwi-killswitchd ] || [ -n "$half" ]; }; then
     echo "killswitch missing$why"
 elif [ -e /var/lib/kiwi-client/ks.stopped ]; then echo "killswitch stopped"         # (its service does not run: agent 44)
-elif [ -s /var/lib/kiwi-client/ks.error ]; then echo "killswitch refused $(head -c 160 /var/lib/kiwi-client/ks.error | tr -cd ' -~')"
+elif [ -s /var/lib/kiwi-client/ks.error ]; then echo "killswitch refused$([ -e /var/lib/kiwi-client/ks.open ] && echo -open) $(head -c 160 /var/lib/kiwi-client/ks.error | tr -cd ' -~')"
 elif [ -s /var/lib/kiwi-client/ks.aside ]; then echo "killswitch aside $(cut -d' ' -f2 /var/lib/kiwi-client/ks.aside | tr -cd '0-9')"   # (root's panic, since when: 44)
 elif [ -e /var/lib/kiwi-client/ks.old ]; then echo "killswitch old$why"; fi
 # the tunnel in force, and whether its person may change it, as the kill switch's status says (agent 46): `network_choice`
@@ -794,6 +794,10 @@ ks_seen() {     # STATUS: whether the kill switch here is one this agent works w
     [ -n "$1" ] || return 0
     # a file it refused (network_error: it keeps the last good one, or has none): said once for each reason, and in each report
     e=$(printf '%%s\n' "$1" | ks_key network_error | tr -cd ' -~' | cut -c1-160)
+    # (and whether it protects at all: it keeps the last good file's rules; without one there never were any, `armed` is false and it
+    # names no mode. A mode set to off is its person's or the network's, not this)
+    if [ -n "$e" ] && [ "$(printf '%%s\n' "$1" | ks_key armed | tr 'A-Z' 'a-z')" != true ] && [ -z "$(printf '%%s\n' "$1" | ks_key network_mode)" ]; then : > "$st/ks.open"
+    else rm -f "$st/ks.open"; fi
     if [ -z "$e" ]; then rm -f "$st/ks.error"
     elif [ "$e" != "$(cat "$st/ks.error" 2>/dev/null)" ]; then
         printf '%%s\n' "$e" > "$st/ks.error"; say "the kill switch refused the network's file: $e"
@@ -819,7 +823,7 @@ ks_seen() {     # STATUS: whether the kill switch here is one this agent works w
 ks_now() {      # STAT: the kill switch's status (GetStatus, by its own command). The watch keeps what it read and reads again
     # after each of the kill switch's signals (events), every 5 minutes, and with every look while it gets no signals; a
     # look without the watch reads each time. Nothing without a kill switch here, or while it does not answer
-    if [ ! -x /usr/local/sbin/kiwi-killswitchd ]; then STAT= KS_AT=; auto_own ""; rm -f "$st/ks.ok" "$st/ks.old" "$st/ks.error" "$st/ks.aside" "$st/ks.tunnel"; return 0; fi
+    if [ ! -x /usr/local/sbin/kiwi-killswitchd ]; then STAT= KS_AT=; auto_own ""; rm -f "$st/ks.ok" "$st/ks.old" "$st/ks.error" "$st/ks.open" "$st/ks.aside" "$st/ks.tunnel"; return 0; fi
     if [ -z "${KS_LISTENS:-}" ] || [ -n "${KS_NEW:-}" ] || [ -z "${KS_STAT:-}" ] || [ $((SECONDS - ${KS_AT:-0})) -ge "${KIWI_KS_POLL:-300}" ]; then
         KS_STAT=$(ks_status); KS_AT=$SECONDS; KS_NEW=
     fi
@@ -887,9 +891,13 @@ ks_text() {     # the kill switch's file: the network's (its profile), `prefer` 
         j=$(printf '%%s' "$j" | sed "s/\"prefer\": \"[^\"]*\"/\"prefer\": \"$m\"/")
     fi
     line v "$wst/home.dns"
-    if [ -n "$v" ]; then        # (LETTER ADDRESS; the masters stand in the file in their letters' order. One without a server: left)
-        l=1; [ "${v%%%% *}" = b ] && l=2
-        case $j in *'"dns": []'*) ;; *) j=$(printf '%%s' "$j" | sed "s/\"dns\": \[/&\"${v#* }\", /$l") ;; esac
+    if [ -n "$v" ]; then        # (LETTER ADDRESS [later]; the masters stand in the file in their letters' order. One without a server: left)
+        read -r l v m <<< "$v"; if [ "$l" = b ]; then l=2; else l=1; fi
+        case $m$j in
+            *'"dns": []'*) ;;
+            later*) j=$(printf '%%s' "$j" | sed "s/\"dns\": \[\([^]]*\)\]/\"dns\": [\1, \"$v\"]/$l") ;;
+            *) j=$(printf '%%s' "$j" | sed "s/\"dns\": \[/&\"$v\", /$l") ;;
+        esac
     fi
     if [ "$(cat "$st/auto" 2>/dev/null)" != off ] && [ -s "$st/near" ]; then
         while read -r m k _ _ v _; do
@@ -1319,32 +1327,34 @@ names_at() {    # ADDRESS: does a DNS server answer there for the network's doma
     exec 6>&-
     [ "$got" = 0 ] || [ "$got" = 3 ]
 }
-names_go() {    # [ADDRESS]: at home, where every name is asked: the site's DNS server there first, then the master's, both through the node; without
-    # one the master's alone. Not at home (no HOME_V): each connection's own again. The kill switch sets it from its file (ks_text); without
-    # it here. The other connection's link reaches no server at home
+names_go() {    # [ADDRESS [later]]: at home, where every name is asked: the site's DNS server there first, then the master's, both through the
+    # node; `later`: the master's first. The kill switch lets questions out to the servers in its file alone, so the site's is in it
+    # before it is asked whether it answers (names_first). Not at home (no HOME_V): each connection's own again. The kill switch
+    # sets it from its file (ks_text); without it here. The other connection's link reaches no server at home
     local l s
-    if [ -n "$HOME_V" ] && [ -n "${1:-}" ]; then note "$wst/home.dns" "$HOME_L $1"; else rm -f "${wst:?}/home.dns"; fi
+    if [ -n "$HOME_V" ] && [ -n "${1:-}" ]; then note "$wst/home.dns" "$HOME_L $1${2:+ $2}"; else rm -f "${wst:?}/home.dns"; fi
     [ ! -x /usr/local/sbin/kiwi-killswitchd ] && command -v resolvectl >/dev/null 2>&1 || return 0
     for l in a b; do
         [ -n "${MN[$l]:-}" ] || continue
         s=$(dns_of "$l")
-        if [ -n "$HOME_V" ]; then if [ "$l" = "$HOME_L" ]; then s="${1:-} $s"; else s=; fi; fi
+        if [ -n "$HOME_V" ]; then if [ "$l" != "$HOME_L" ]; then s=; elif [ -n "${2:-}" ]; then s="$s ${1:-}"; else s="${1:-} $s"; fi; fi
         # shellcheck disable=SC2086
         resolvectl dns "${MC[$l]}" ${s:-""} >/dev/null 2>&1
     done
 }
-names_first() { # at home: systemd-resolved goes on with the server it asked last while that one is in the new list too, the master's. So the
-    # site's is given alone for a moment, when it is not the one asked now and answers; when it answers no more, the master's alone
-    local v
+names_first() { # at home: the site's DNS server goes to the front once it answers, and back behind the master's when it answers no more.
+    # systemd-resolved goes on with the server it asked last while that one is in the new list too: the site's is given alone for a moment
+    local l v how
     command -v resolvectl >/dev/null 2>&1 || return 0
-    line v "$wst/home.dns"; v=${v#* }
-    if [ -z "$v" ]; then names_at "$HOME_V" || return 0; names_go "$HOME_V"; ks_again; return 0; fi
-    case $'\n'$(resolvectl status "$NEAR_IF" 2>/dev/null | tr -d ' ')$'\n' in *$'\n'"CurrentDNSServer:$v"$'\n'*) return 0 ;; esac
-    if names_at "$v"; then
-        resolvectl dns "$NEAR_IF" "$v" >/dev/null 2>&1
-        # shellcheck disable=SC2046
-        resolvectl dns "$NEAR_IF" "$v" $(dns_of "$HOME_L") >/dev/null 2>&1
-    else names_go; ks_again; fi
+    read -r l v how 2>/dev/null < "$wst/home.dns" || { names_go "$HOME_V" later; ks_again; return 0; }
+    if [ -z "$how" ]; then
+        case $'\n'$(resolvectl status "$NEAR_IF" 2>/dev/null | tr -d ' ')$'\n' in *$'\n'"CurrentDNSServer:$v"$'\n'*) return 0 ;; esac
+    fi
+    if ! names_at "$v"; then [ -n "$how" ] || { names_go "$v" later; ks_again; }; return 0; fi
+    [ -z "$how" ] || { names_go "$v"; ks_again; say "its names are asked at ${NN[$v]:-$v} first"; }
+    resolvectl dns "$NEAR_IF" "$v" >/dev/null 2>&1
+    # shellcheck disable=SC2046
+    resolvectl dns "$NEAR_IF" "$v" $(dns_of "$HOME_L") >/dev/null 2>&1
 }
 home_on() {     # ADDRESS DEVICE: the node there has shaken hands and answered: the masters get their tickets, and it becomes the other end. 1: not now
     local l x v=$1 ok= no= key=${NP[$1]}; local -A p=() ends=() t=()
@@ -1386,8 +1396,7 @@ home_on() {     # ADDRESS DEVICE: the node there has shaken hands and answered: 
     echo "$HOME_L ${NN[$v]} $v $key $NEAR_IF" > "$wst/home"
     HM=() HT=() HP=() HB=() HW=(); for l in "${!p[@]}"; do case $ok in *$l*) HM[$l]=0 ;; *) HM[$l]=2 ;; esac; HW[$l]=${ends[$l]}; HT[$l]=$((SECONDS + 600)); done
     prefer_set "$HOME_L"
-    x=; ! names_at "$v" || x=$v
-    names_go "$x"; near_names; ks_look
+    names_go "$v" later; near_names; ks_look
     say "at home: ${NN[$v]} is the other end of its VPN, on $2"
     home_state; near_ask
     return 0
@@ -1607,9 +1616,12 @@ near_turn() {   # [quick]: after a look. At home the node is asked for an echo, 
     if [ -z "$HOME_V" ] && ! home_find; then near_ask; near_tell; return 0; fi
     near_ask
     if [ -n "$WHOLE_TURN" ]; then           # (NetworkManager gives the links their DNS servers again with every change)
-        home_ways "$HOME_V" "$HOME_DEV"; line x "$wst/home.dns"; names_go "${x#* }"
+        home_ways "$HOME_V" "$HOME_DEV"
+        x= m=; read -r _ x m 2>/dev/null < "$wst/home.dns"; names_go "$x" ${m:+later}
     fi
-    if [ -n "$WHOLE_TURN" ] || [ "$HOME_N" = 1 ]; then names_first; fi
+    line x "$wst/home.dns"
+    case $x in *" later") [ "$HOME_N" -le 5 ] || x= ;; *) x= ;; esac
+    if [ -n "$WHOLE_TURN$x" ]; then names_first; fi
     # ---- the other nodes at home, each a peer for its one address; without one the node that is the other end carries it. While something is
     # sent to it and nothing comes back it is asked, and goes when it does not answer
     clock; was="${!NG[*]} ${NG[*]}"
@@ -2790,9 +2802,12 @@ def killswitch_words(row):
             return ("Kill switch missing: %s" % why, "bad",
                     "Its machine agent could not install kiwi-killswitch and tries again. Nothing keeps its Internet in the VPN.")
         return "Kill switch missing", "bad", "This managed desktop has no kiwi-killswitch: nothing keeps its Internet in the VPN. Its machine agent installs it."
+    if said.startswith("refused-open "):
+        return ("Kill switch off, it refused the network's file: %s" % said[len("refused-open "):], "bad",
+                "It never had a good file: nothing keeps this computer's Internet and DNS in the VPN.")
     if said.startswith("refused "):
         return ("Kill switch refused the network's file: %s" % said[len("refused "):], "bad",
-                "kiwi-killswitch keeps the last file it took, or none. Its reason names what it does not take.")
+                "It stays closed: the rules of the last good file count. New settings have no effect until it takes them.")
     if what == "old":
         info = "Its machine agent needs kiwi-killswitch %s or later for the network's policy." % (
             KS_MANAGED if (row or {}).get("kind") == "managed" else KS_NEEDS)
@@ -2872,7 +2887,7 @@ def parse(text):
         elif k == "home" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,62}", v):      # the node that is the other end of its VPN now (agent 55)
             out[k] = v
         elif k == "killswitch" and (v in ("old", "missing", "stopped")
-                                    or re.fullmatch(r"(refused|missing:|old:) [ -~]{1,160}|aside( [0-9]{1,12})?", v)):
+                                    or re.fullmatch(r"(refused|refused-open|missing:|old:) [ -~]{1,160}|aside( [0-9]{1,12})?", v)):
             # what is wrong with its kill switch (agent 39: old; 40: missing, refused with its reason; 44: stopped, set
             # aside by root's panic and since when; 45: why a managed desktop's agent could not install or update it)
             out[k] = v

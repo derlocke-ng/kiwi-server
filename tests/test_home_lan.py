@@ -155,6 +155,26 @@ class TestNamed(AtHome):
         self.assertNotIn("near", facts())
         self.assertNotIn("home", clientagent.parse("home bad name\nhome \n"))
 
+    def test_a_refused_file_says_whether_the_computer_is_open(self):
+        """After a good file the last rules stay; without one there never were any, and nothing is kept in the VPN (24 Dec 2026)."""
+        import subprocess
+        text = (clientagent.FACTS % {"version": clientagent.VERSION}).replace("/var/lib/kiwi-client", self.t + "/state").replace("/usr/local/sbin/kiwi-killswitchd", self.t + "/bin/kiwi-killswitchd")
+
+        def said(status):
+            self.w("ks-status", "version = 0.7.0\n" + status)
+            self.look()
+            facts = clientagent.parse(subprocess.run(["bash", "-c", text], env=dict(self.env(), d=self.t + "/agent"), capture_output=True, text=True).stdout)
+            return facts.get("killswitch"), clientagent.killswitch_words({"facts": facts})
+        what, words = said("armed = true\nnetwork_mode = full\nnetwork_error = missing gateways\n")
+        self.assertEqual((what, words[0], words[1]), ("refused missing gateways", "Kill switch refused the network's file: missing gateways", "bad"))
+        self.assertIn("It stays closed", words[2])
+        what, words = said("armed = false\nnetwork_mode = \nnetwork_error = missing gateways\n")
+        self.assertEqual((what, words[0], words[1]), ("refused-open missing gateways", "Kill switch off, it refused the network's file: missing gateways", "bad"))
+        self.assertIn("nothing keeps", words[2])
+        self.assertLessEqual(len(words[2]), 140)
+        self.assertEqual(said("armed = false\nnetwork_mode = off\nnetwork_error = missing gateways\n")[0], "refused missing gateways")    # (off is a choice)
+        self.assertEqual(said("armed = true\nnetwork_mode = full\n")[0], None)
+
     def test_the_kill_switchs_file_names_the_nodes(self):
         public = "fig ZmlnMTIz cHNr 10.10.0.61 203.0.113.7:51830 -\n"                          # (never one on the Internet; a key once)
         self.w("state/near", GATEWAY + ELSEWHERE + public + GATEWAY.replace("mango ", "again "), 0o600)
@@ -320,6 +340,26 @@ class TestHome(AtHome):
         self.watching(3, then=silent)
         self.assertTrue(self.home())
         self.assertNotIn("Traceback", self.read("logged"))
+
+    def test_names_go_to_the_sites_dns_server_once_it_answers(self):
+        """The kill switch lets questions out to the servers in its file alone: the site's is in it, second, before it is asked."""
+        self.w("bin/resolvectl", '#!/bin/bash\necho "$*" >> %s/resolved\n' % self.t, 0o755)
+        self.arrive()
+
+        def answers():
+            self.wait_for(self.home)
+            self.assertEqual(self.read("run/kiwi-client-watch/home.dns"), "a %s later\n" % G)
+            self.assertEqual([m["dns"] for m in self.policy()["masters"]], [["10.10.0.1", G], ["10.11.0.2"]])
+            os.makedirs(os.path.join(self.t, "udp", G))         # (the question takes the first 22 bytes, then its answer: no error)
+            with open(os.path.join(self.t, "udp", G, "53"), "wb") as f:
+                f.write(b"?" * 22 + b"Lj\x81\x80")
+            self.wait_for(lambda: self.read("run/kiwi-client-watch/home.dns") == "a %s\n" % G)
+        self.watching(2, then=answers)
+        self.assertEqual([m["dns"] for m in self.policy()["masters"]], [[G, "10.10.0.1"], ["10.11.0.2"]])
+        self.assertIn("dns kiwi-home %s\ndns kiwi-home %s 10.10.0.1\n" % (G, G), self.read("resolved"))
+        self.assertIn("its names are asked at mango first", self.read("logged"))
+        self.run_agent("forget")                                                              # not at home: the master's alone
+        self.assertEqual([m["dns"] for m in self.policy()["masters"]], [["10.10.0.1"], ["10.11.0.2"]])
 
     def test_a_lans_router_that_does_not_answer_is_not_taken(self):
         self.w("no-router", "")

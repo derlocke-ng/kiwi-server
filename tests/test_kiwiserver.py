@@ -17203,7 +17203,7 @@ class TestStoreKinds(StoreBase):
         self.assertNotIn("kiwi-server toolchain build", said)
         self.assertIn("open Build tools and press Build once", said)
         self.assertNotIn('"AGE-SECRET-KEY-1', src)
-        self.assertEqual(src.count('r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+"'), 3)
+        self.assertEqual(src.count('r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+"'), 4)
 
     def test_an_older_age_works_through_a_container_image(self):
         """Ubuntu 26.04, for one, ships age 1.2.1. Such a computer opens, saves and joins a post-quantum

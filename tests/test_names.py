@@ -169,6 +169,11 @@ class TestNames(unittest.TestCase):
         missing = {n: w for n, w in used.items() if not hasattr(self, "test_" + n.replace("-", "_"))}
         self.assertEqual(missing, {}, "a name the app or the page decides by, with no test here that makes it happen")
 
+    def test_reset_closed(self):
+        """A credential reset with the store closed takes the controller's own key: it is sent then, and never before."""
+        from kiwiserver import credreset
+        self.assertEqual(self.raised(credreset.CredentialReset._its_key, "age1its-public-half", ""), "reset-closed")
+
     def test_a_terminal_sees_exactly_what_it_saw(self):
         """Without KIWI_NAMES nothing is added; with it, one line after the error, and the sentence as it was."""
         rc, out, err = self.run_cli("client", "list", self.path, names=False)

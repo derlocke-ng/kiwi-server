@@ -1506,9 +1506,13 @@ home_find() {   # is a gateway node of the network on a LAN this computer is on?
     NEAR_TRIES=
     for v in $HOME_LIST; do
         lan_of "${NL[$v]%%:*}"
-        if [ -z "$DEV" ]; then [ -z "${NG[$v]:-}" ] || near_out "$v"; continue; fi
+        if [ -z "$DEV" ]; then          # (not on such a LAN: what was lifted for one before is shut again, also before a sleep)
+            [ -z "${NG[$v]:-}" ] || near_out "$v"
+            [ -z "${NO[$v]:-}" ] || { NO[$v]=; NS[$v]=; ways_shut; }
+            continue
+        fi
         NEAR_TRIES=1; lan_now "$DEV"
-        if [ "$LAN_IS" != "${NS[$v]:-}" ]; then NS[$v]=$LAN_IS; NT[$v]=0; NW[$v]=0; NO[$v]=; fi
+        if [ "$LAN_IS" != "${NS[$v]:-}" ]; then NS[$v]=$LAN_IS; NT[$v]=0; NW[$v]=0; [ -z "${NO[$v]:-}" ] || { NO[$v]=; ways_shut; }; fi
         if [ -z "${NG[$v]:-}" ]; then
             clock; [ "$NOW" -ge "${NT[$v]:-0}" ] || continue
             wg set "$NEAR_IF" peer "${NP[$v]}" preshared-key <(printf '%%s\n' "${NK[$v]}") endpoint "${NL[$v]}" persistent-keepalive 25 allowed-ips "" 2>/dev/null || { near_later "$v"; continue; }

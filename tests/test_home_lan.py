@@ -269,8 +269,13 @@ class TestHome(AtHome):
         self.assertEqual(shut(), [])
         os.remove(os.path.join(self.t, "no-mark"))
         self.arrive()                                           # another LAN with home's addresses: after six seconds without a handshake
-        self.watching(7, until=lambda: shut() == ["192.168.7.30"])
-        self.assertEqual(shut(), ["192.168.7.30"])
+        def goes_on():
+            self.wait_for(lambda: shut()[-1:] == ["192.168.7.30"])
+            self.assertEqual(shut()[-1:], ["192.168.7.30"])
+            self.lan("10.0.0.1", net="10.0.0.0")                # and away from it: shut again at once, for the next one
+            self.wait_for(lambda: shut()[-1:] == ["192.168.1.30, 192.168.7.30"])
+        self.watching(2, then=goes_on)
+        self.assertEqual(shut()[-1:], ["192.168.1.30, 192.168.7.30"])
         self.w("state/auto", "off\n")
         self.watching(3)
         self.assertIn("nft delete table ip kiwi_client_way", self.read("nft"))

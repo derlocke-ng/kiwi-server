@@ -4,13 +4,15 @@
 # root, wait at boot behind a home router and dial a master. The router gets another address; `kiwi-server unlock --addresses`
 # names them, `--allow-address` lets one in, `kiwi-server unlock` opens the disk through the tunnel, from a computer on the VPN.
 #
-#   tests/drills/new-address-lab.sh all                 everything from nothing, then removed (about 30 minutes)
-#   tests/drills/new-address-lab.sh up|trial [N...]|down    one step; `trial` again, or parts of it, on a lab that stands
+#   tests/drills/new-address-lab.sh all                 everything from nothing, then removed (about an hour)
+#   tests/drills/new-address-lab.sh up|trial [N...]|second|down    one step; `trial` again, or parts of it, on a lab that stands
 #   tests/drills/new-address-lab.sh on NAME COMMAND     a command as root on a VM of it (master, damson, kumquat)
 #
 # Three VMs on VMHOST (default sh3) on a NAT network of their own (addr-lab, 10.81.0.0/24), files in /mnt/nvme_2tb/share/virt/addr-lab;
 # LEFT_MB (default 6000) of memory have to be free there before each start. The network's data and the keys of this run lie in
 # WORKDIR (default ~/kiwi-vm/new-address). Images: Debian 13's cloud image and Fedora CoreOS stable, as lab-vm.sh has them.
+# Parts 1 to 6 have one master. `second` puts its standby master in kumquat's place (never more than three VMs), for 7 to 9: a whole
+# copy of damson's disk that dials all the time, other nodes on the VPN, the control node.
 #
 # The master VM carries the "Internet" too, a bridge with namespaces: `home` (the router: NAT, its public address changes),
 # `thief` (another place, with a copy of damson's tunnel key), `ctl` (the computer on the VPN). Its sshd, the gate, the firewall
@@ -24,9 +26,9 @@ VMHOST=${VMHOST:-sh3} LEFT_MB=${LEFT_MB:-6000}
 w=${WORKDIR:-$HOME/kiwi-vm/new-address}
 D=/mnt/nvme_2tb/share/virt/addr-lab IMAGES=/mnt/nvme_2tb/share/virt/kiwi-lab
 V="virsh -c qemu:///system" N=addr-lab
-OLD=198.51.100.7 NEW=198.51.33.20 THIEF=192.0.2.66 MASTER=203.0.113.10
-declare -A IP=([master]=10.81.0.10 [damson]=10.81.0.21 [kumquat]=10.81.0.22)
-declare -A MAC=([master]=52:54:00:81:00:10 [damson]=52:54:00:81:00:21 [kumquat]=52:54:00:81:00:22)
+OLD=198.51.100.7 NEW=198.51.33.20 THIEF=192.0.2.66 MASTER=203.0.113.10 STANDBY=203.0.113.20
+declare -A IP=([master]=10.81.0.10 [standby]=10.81.0.11 [damson]=10.81.0.21 [kumquat]=10.81.0.22)
+declare -A MAC=([master]=52:54:00:81:00:10 [standby]=52:54:00:81:00:11 [damson]=52:54:00:81:00:21 [kumquat]=52:54:00:81:00:22)
 fails=0
 say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 check() { if [ "$1" = 0 ]; then say "PASS $2"; else say "FAIL $2"; fails=$((fails + 1)); fi; }
@@ -38,8 +40,10 @@ on() {  # NAME COMMAND: as root there (stdin goes along)
         -o UserKnownHostsFile="$w/known" -o StrictHostKeyChecking=accept-new -o HostKeyAlias="$n" -o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
         -o LogLevel=ERROR "core@${IP[$n]}" "sudo bash -c $(printf %q "$*")"; }
 m() { on master "$@"; }
-ks() { m "ip netns exec ctl sudo -u core -H /home/core/kiwi-server/bin/kiwi-server $*"; }     # (the computer on the VPN)
+ks() {          # the computer on the VPN; once there is a control node it belongs to that one
+    if [ -e "$w/control" ]; then kc "$@"; else m "ip netns exec ctl sudo -u core -H /home/core/kiwi-server/bin/kiwi-server $*"; fi; }
 F=/home/core/fleet/fleet.yaml
+fig() { m "bash /root/peer.sh fig home $1"; }
 wait_for() {    # SECONDS COMMAND...: until it succeeds
     local end=$((SECONDS + $1)); shift
     while ! "$@" >/dev/null 2>&1; do [ $SECONDS -lt $end ] || return 1; sleep 2; done; }
@@ -65,7 +69,7 @@ off() { local n; for n in "$@"; do vh "$V destroy $N-$n >/dev/null 2>&1"; done; 
 runs() { on "$1" 'sh -c "findmnt -no SOURCE /sysroot || findmnt -no SOURCE /"' | grep -q /dev/mapper; }
 
 down() {
-    vh "for n in master damson kumquat; do $V destroy $N-\$n; $V undefine $N-\$n --nvram --tpm; done; $V net-destroy $N; $V net-undefine $N; rm -rf $D" >/dev/null 2>&1
+    vh "for n in master standby damson kumquat; do $V destroy $N-\$n; $V undefine $N-\$n --nvram --tpm; done; $V net-destroy $N; $V net-undefine $N; rm -rf $D" >/dev/null 2>&1
     rm -rf "$w"
     if vh "$V list --all --name | grep -q '^$N-' || $V net-info $N >/dev/null 2>&1 || test -e $D"; then say "FAIL something of the lab is left"; else say "PASS the lab is gone"; fi; }
 
@@ -97,10 +101,14 @@ data() {
  "master_address": "$MASTER", "exit": "direct", "lan_subnet": "10.81.0.0/24", "lan_gateway": "10.81.0.254",
  "nodes": [{"name": "damson", "preset": "minimal", "address": "${IP[damson]}", "target": "debian"},
            {"name": "kumquat", "preset": "minimal", "address": "${IP[kumquat]}", "target": "coreos"},
-           {"name": "fig", "preset": "minimal", "address": "10.81.0.23", "target": "debian"}]}
+           {"name": "fig", "preset": "minimal", "address": "10.81.0.23", "target": "debian"},
+           {"name": "mango", "preset": "minimal", "address": "10.81.0.24", "target": "debian"},
+           {"name": "nashi", "preset": "minimal", "address": "10.81.0.25", "target": "debian"}]}
 JSON
-    "$top/bin/kiwi-server" init fleet/fleet.yaml --answers answers.json --no-store > init.log 2>&1 </dev/null || { say "FAIL init"; exit 1; }
-    local n; for n in damson kumquat fig; do "$top/bin/kiwi-server" device add fleet/fleet.yaml $n >> init.log 2>&1 </dev/null; done
+    # (in a place with no network: its masters are not there yet, and nothing here is to be asked)
+    unshare -rn "$top/bin/kiwi-server" init fleet/fleet.yaml --answers answers.json --no-store > init.log 2>&1 </dev/null || { say "FAIL init"; exit 1; }
+    unshare -rn "$top/bin/kiwi-server" add fleet/fleet.yaml standby sorbet-b --address $STANDBY >> init.log 2>&1 </dev/null || { say "FAIL the standby master"; exit 1; }
+    local n; for n in damson kumquat fig mango nashi; do unshare -rn "$top/bin/kiwi-server" device add fleet/fleet.yaml $n >> init.log 2>&1 </dev/null; done
     mkdir -p fleet/secrets/luks; chmod 700 fleet/secrets/luks
     for n in damson kumquat; do (umask 077; od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > fleet/secrets/luks/$n.key); done
     python3 - fleet/fleet.yaml <<'PY'
@@ -113,9 +121,13 @@ for name, h in d["hosts"].items():      # unlocked by a person, with the LUKS pa
         h["node"]["modules"] = ["mesh", "gateway"]
     elif "node" in h:
         h["node"] = {"preset": "minimal"}
+    if name == "mango":                     # a rented node; its site was never set, so it says home, as nashi's, which stands elsewhere
+        h["vps"] = {"provider": "netcup"}
+    if name in ("mango", "nashi"):
+        h["debian"] = {"encrypt": False}
 open(sys.argv[1], "w").write(yaml.safe_dump(d, sort_keys=False))
 PY
-    say "a network of a master, damson, kumquat and fig"; }
+    say "a network of a master and its standby, damson, kumquat, fig, mango and nashi"; }
 
 lab_net() {
     vh "mkdir -p $D && cd $D && echo 'the network $N, this folder' > MADE.txt && cat > net.xml && $V net-define net.xml >/dev/null && $V net-start $N >/dev/null" <<XML || { say "FAIL the network"; exit 1; }
@@ -147,14 +159,33 @@ ports = {n: p for n, p in b.participants(f).items() if n != "sorbet"}
 s = open("/home/core/fleet/secrets/wg-easy/sorbet.conf").read()
 open("/root/server.conf", "w").write("\n".join(ln for ln in s.splitlines() if not re.match(r"(Address|PostUp|PostDown|DNS) ", ln)) + "\n")
 vpn = ".".join(m.role_settings_raw["mesh_subnet"].split(".")[:2])        # (init makes a range of its own for every network)
-c = open("/home/core/fleet/secrets/fig.home.conf").read()
-open("/root/fig.conf", "w").write(re.sub(r"(?m)^(Address|DNS|MTU) .*\n", "", c).replace("0.0.0.0/0, ::/0", vpn + ".0.0/16"))
-fig = re.search(r"(?m)^Address = ([0-9.]+)", c).group(1)
-print("LISTEN=%s FIG=%s VPN=%s" % (b.listen_address(m), fig, vpn))
+def peer(name):
+    c = open("/home/core/fleet/secrets/%s.home.conf" % name).read()
+    open("/root/%s.conf" % name, "w").write(re.sub(r"(?m)^(Address|DNS|MTU) .*\n", "", c).replace("0.0.0.0/0, ::/0", vpn + ".0.0/16"))
+    return re.search(r"(?m)^Address = ([0-9.]+)", c).group(1)
+print("LISTEN=%s FIG=%s MANGO=%s NASHI=%s VPN=%s" % (b.listen_address(m), peer("fig"), peer("mango"), peer("nashi"), vpn))
 print("PORTS='%s'" % " ".join("%s:%d:%s" % (n, p, b.boot_address(f.hosts[n])) for n, p in ports.items()))
 PY
     m 'sh -c "umask 077; python3 /root/values.py > /root/values"' || { say "FAIL the values"; exit 1; }
     say "    $(m 'cat /root/values' | tr '\n' ' ')"
+    m 'sh -c "umask 077; wg genkey > /root/ctl.key; wg pubkey < /root/ctl.key > /root/ctl.pub"'
+    m 'tee /root/vpn.sh >/dev/null' <<'SH'
+#!/bin/bash
+# ADDRESS: a master's VPN server
+set -e
+. /root/values
+# the VPN server's container: its address on the stack network, WireGuard, the rule for the tunnels (modules/vpn-server/start.sh.j2)
+ip netns add vpn; ip -n vpn link set lo up; ip link add stack0 type veth peer name eth0 netns vpn
+ip addr add $LISTEN/24 dev stack0; ip link set stack0 up
+cip=${LISTEN%.*}.2; ip -n vpn addr add $cip/24 dev eth0; ip -n vpn link set eth0 up; ip -n vpn route add default via $LISTEN
+ip -n vpn link add wg0 type wireguard; ip netns exec vpn wg setconf wg0 /root/server.conf
+ip netns exec vpn wg set wg0 peer $(cat /root/ctl.pub) allowed-ips $VPN.0.200/32
+ip -n vpn addr add $VPN.0.1/16 dev wg0; ip -n vpn link set wg0 up; ip netns exec vpn sysctl -qw net.ipv4.ip_forward=1
+for x in $PORTS; do IFS=: read -r _n port boot <<<"$x"; ip netns exec vpn iptables -t nat -A PREROUTING -p tcp -d $boot -j DNAT --to-destination $LISTEN:$port; done
+ip netns exec vpn iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE
+nft "table ip lab { chain pre { type nat hook prerouting priority -100; ip daddr $1 udp dport 51820 dnat to $cip; }; }"
+printf '#!/bin/sh\ncase $1 in inspect) echo %s ;; exec) shift 2; exec ip netns exec vpn "$@" ;; esac\n' $cip > /usr/local/bin/podman; chmod 755 /usr/local/bin/podman
+SH
     m 'tee /root/net.sh >/dev/null' <<SH
 #!/bin/bash
 # the lab's Internet, made at every start of the master
@@ -167,37 +198,27 @@ for r in 198.51.0.0/16 192.0.2.0/24; do ip route add \$r dev inet; done
 place() {   # NAME ADDRESS: a place on the Internet
     ip netns add \$1; ip -n \$1 link set lo up; ip link add i-\$1 type veth peer name wan0 netns \$1; ip link set i-\$1 master inet up
     ip -n \$1 addr add \$2/32 dev wan0; ip -n \$1 link set wan0 up; ip -n \$1 route add 203.0.113.0/24 dev wan0 src \$2; }
-place home \$(cat /root/home-address 2>/dev/null || echo $OLD); place thief $THIEF; place ctl 192.0.2.50
+place home \$(cat /root/home-address 2>/dev/null || echo $OLD); place thief $THIEF; place ctl 192.0.2.50; place mango 192.0.2.80; place nashi 198.51.77.5
 # the home's router: its LAN side on the VMs' network
 ip link add lan0 link \$eth type macvlan mode bridge; ip link set lan0 netns home
 ip -n home addr add 10.81.0.254/24 dev lan0; ip -n home link set lan0 up; ip -n home route add default via 10.81.0.1
 ip netns exec home sysctl -qw net.ipv4.ip_forward=1
 ip netns exec home nft 'table ip nat { chain post { type nat hook postrouting priority 100; ip saddr 10.81.0.0/24 oifname "wan0" masquerade; ip saddr 10.81.0.0/24 ip daddr != 10.81.0.0/24 masquerade; }; }'
-# the VPN server's container: its address on the stack network, WireGuard, the rule for the tunnels (modules/vpn-server/start.sh.j2)
-ip netns add vpn; ip -n vpn link set lo up; ip link add stack0 type veth peer name eth0 netns vpn
-ip addr add \$LISTEN/24 dev stack0; ip link set stack0 up
-cip=\${LISTEN%.*}.2; ip -n vpn addr add \$cip/24 dev eth0; ip -n vpn link set eth0 up; ip -n vpn route add default via \$LISTEN
-ip -n vpn link add wg0 type wireguard; ip netns exec vpn wg setconf wg0 /root/server.conf
-[ -s /root/ctl.key ] || (umask 077; wg genkey > /root/ctl.key)
-ip netns exec vpn wg set wg0 peer \$(wg pubkey < /root/ctl.key) allowed-ips \$VPN.0.200/32
-ip -n vpn addr add \$VPN.0.1/16 dev wg0; ip -n vpn link set wg0 up; ip netns exec vpn sysctl -qw net.ipv4.ip_forward=1
-for x in \$PORTS; do IFS=: read -r _n port boot <<<"\$x"; ip netns exec vpn iptables -t nat -A PREROUTING -p tcp -d \$boot -j DNAT --to-destination \$LISTEN:\$port; done
-ip netns exec vpn iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE
-nft "table ip lab { chain pre { type nat hook prerouting priority -100; ip daddr $MASTER udp dport 51820 dnat to \$cip; }; }"
-printf '#!/bin/sh\ncase \$1 in inspect) echo %s ;; exec) shift 2; exec ip netns exec vpn "\$@" ;; esac\n' \$cip > /usr/local/bin/podman; chmod 755 /usr/local/bin/podman
+bash /root/vpn.sh $MASTER
 # the computer on the VPN
 ip -n ctl link add wg0 type wireguard
 ip netns exec ctl wg set wg0 private-key /root/ctl.key peer \$(sed -n 's/^PrivateKey = //p' /root/server.conf | wg pubkey) endpoint $MASTER:51820 allowed-ips \$VPN.0.0/16 persistent-keepalive 25
 ip -n ctl addr add \$VPN.0.200/32 dev wg0; ip -n ctl link set wg0 up; ip -n ctl route add \$VPN.0.0/16 dev wg0
 SH
-    m 'tee /root/fig.sh >/dev/null' <<'SH'
+    m 'tee /root/peer.sh >/dev/null' <<'SH'
 #!/bin/bash
-# fig, the home's gateway, on the VPN (on) or gone (off)
+# NAME PLACE on|off: a node there on the VPN, or gone (fig: the home's gateway, in the router's place)
 . /root/values
-ip -n home link del fig0 2>/dev/null
-[ "$1" = on ] || exit 0
-ip -n home link add fig0 type wireguard; ip netns exec home wg setconf fig0 /root/fig.conf; ip -n home addr add $FIG/32 dev fig0; ip -n home link set fig0 up
-ip netns exec home ping -c1 -W5 -I $FIG $VPN.0.1 >/dev/null 2>&1; ip -n home route add $VPN.0.1 dev fig0 2>/dev/null; ip netns exec home ping -c2 -W5 $VPN.0.1 >/dev/null
+v=${1^^}; a=${!v}
+ip -n $2 link del $1-wg 2>/dev/null
+[ "$3" = on ] || exit 0
+ip -n $2 link add $1-wg type wireguard; ip netns exec $2 wg setconf $1-wg /root/$1.conf; ip -n $2 addr add $a/32 dev $1-wg; ip -n $2 link set $1-wg up
+ip -n $2 route add $VPN.0.1 dev $1-wg; for _ in 1 2 3; do ip netns exec $2 ping -c2 -W5 -I $a $VPN.0.1 >/dev/null && exit 0; done; exit 1
 SH
     m 'tee /root/address.sh >/dev/null' <<'SH'
 #!/bin/bash
@@ -218,7 +239,7 @@ ExecStart=/bin/bash /root/net.sh
 WantedBy=multi-user.target
 U
     m 'systemctl enable --now -q lab-net.service' || { say "FAIL the lab's Internet"; m 'journalctl -u lab-net -n 20 --no-pager'; exit 1; }
-    m 'bash /root/fig.sh on'
+    fig on
     m "sh -c 'ssh-keyscan -t ed25519 $MASTER 2>/dev/null | tee /home/core/fleet/secrets/known_hosts >/dev/null; chown core: /home/core/fleet/secrets/known_hosts'"
     ks "--version" >/dev/null; check $? "the master and the computer on the VPN run"
     m "bash -c '. /root/values; ip netns exec ctl ping -c2 -W3 \$VPN.0.1 >/dev/null; ip netns exec vpn ping -c2 -W3 \$FIG >/dev/null'"; check $? "the VPN carries"; }
@@ -284,6 +305,8 @@ rpm-ostree kargs --append-if-missing=rd.neednet=1 --append-if-missing=ip=dhcp --
 SH
     check $? "kumquat's disk opens with its LUKS password"; }
 
+setup() { m "ip netns exec home sudo -u core -H env KIWI_SERVER_HOME=/home/core/kiwi-server python3 /home/core/setup.py $*"; }  # MACHINE... @MASTER...
+
 # ---- the boot systems and the master's side, as kiwi-server sets them up ------------------------------------------------------------------
 boot_systems() {
     # (its own apply does this in an update; here the step alone, over the machines' addresses on the lab's network)
@@ -293,17 +316,19 @@ sys.path.insert(0, "/home/core/kiwi-server/lib")
 from kiwiserver import bootrelay, cli, unlock
 at = types.SimpleNamespace(fleet="/home/core/fleet/fleet.yaml")
 f = cli.load(at)[0]
-for n in sys.argv[1:]:
+for n in [x for x in sys.argv[1:] if not x.startswith("@")]:
     unlock._initramfs_ssh(f.hosts[n], "core@" + f.hosts[n].cfg["network"]["address"].split("/")[0], {})
 f = cli.load(at)[0]                 # (its VPN server passes the ports on: said by the master's own apply otherwise)
-bootrelay.setup_master(f.hosts["sorbet"], "core@203.0.113.10", vpn=[p for n, p in bootrelay.participants(f).items() if n != "sorbet"])
+for m in [x[1:] for x in sys.argv[1:] if x.startswith("@")]:
+    bootrelay.setup_master(f.hosts[m], "core@" + {"sorbet": "203.0.113.10", "sorbet-b": "203.0.113.20"}[m],
+                           vpn=[p for n, p in bootrelay.participants(f).items() if n not in ("sorbet", "sorbet-b")])
 PY
     m "sh -c 'for a in ${IP[damson]} ${IP[kumquat]}; do ip netns exec home ssh-keyscan -t ed25519 \$a 2>/dev/null; done >> /home/core/fleet/secrets/known_hosts; chown core: /home/core/setup.py'"
     # (the computer reaches the home's machines by the router for this step only: from the VPN it has no way to them)
     local n; for n in damson kumquat; do
         # (Fedora's mirrors have a bad minute now and then: three tries)
         for _ in 1 2 3; do
-            m "ip netns exec home sudo -u core -H env KIWI_SERVER_HOME=/home/core/kiwi-server python3 /home/core/setup.py $n" > "$w/setup-$n.log" 2>&1 && break
+            setup $n @sorbet > "$w/setup-$n.log" 2>&1 && break
             sleep 60; false
         done
         check $? "$n's boot system dials the master (its initramfs made)"
@@ -313,7 +338,7 @@ PY
     on kumquat 'systemctl reboot' >/dev/null 2>&1; wait_for 300 listed up kumquat; check $? "kumquat restarted: its boot system dials"
 }
 
-again_from_here() { code; m "ip netns exec home sudo -u core -H env KIWI_SERVER_HOME=/home/core/kiwi-server python3 /home/core/setup.py"; }     # (this checkout on a lab that stands)
+again_from_here() { code; setup @sorbet; }     # (this checkout on a lab that stands)
 
 up() {
     vh "$V net-info $N" >/dev/null 2>&1 && { echo "the lab stands already: down first" >&2; exit 2; }
@@ -321,6 +346,7 @@ up() {
 
 # ---- the trial -----------------------------------------------------------------------------------------------------------------------------
 gate() { m "/usr/local/sbin/kiwi-relay-gate $*"; }
+masters() { echo master; [ ! -e "$w/second" ] || echo standby; }
 listed() { gate list | grep -q "^$*"; }
 dials_since() { gate list | awk -v s="$1" -v n="$2" -v a="$3" '$1 == "knock" && $2 == n && $3 == a && $5 > s { found = 1 } END { exit !found }'; }
 asks() { ks unlock $F --addresses --porcelain; }
@@ -331,7 +357,8 @@ boot_key() {    # NAME: the SSH host key that answers at its boot address, seen 
     m "bash -c '. /root/values; for x in \$PORTS; do IFS=: read -r n p b <<<\"\$x\"; [ \$n = $1 ] && ip netns exec ctl ssh-keyscan -T 4 -t ed25519 \$b 2>/dev/null | cut -d\" \" -f2,3; done'"; }
 waits() { off "$1"; start "$1"; }       # its power gone and back: it waits at boot
 again() {       # NAME...: nothing is allowed for them, and no address of before is known
-    local n; for n in "$@"; do gate end "$n" >/dev/null; done; m 'rm -f /run/kiwi-relay.knocks /run/kiwi-relay.more /run/kiwi-relay.since'; }
+    local n x; for x in $(masters); do
+        for n in "$@"; do on "$x" "/usr/local/sbin/kiwi-relay-gate end $n" >/dev/null; done; on "$x" 'rm -f /run/kiwi-relay.knocks /run/kiwi-relay.more; date +%s > /run/kiwi-relay.since'; done; }
 opened() {      # NAME WHAT: Unlock disk through the tunnel, from the computer on the VPN
     ks unlock $F "$1" --manual --timeout 120 > "$w/unlock-$1.log" 2>&1; check $? "$2: Unlock disk opens $1's disk through the tunnel"
     wait_for 240 runs "$1"; check $? "$2: $1 runs"; }
@@ -342,7 +369,7 @@ from() { m "ss -Htn state established sport = :22 src $MASTER dst $1 | wc -l";
 
 part1() {
     local t0 x; m "bash /root/address.sh $OLD"; say "1. as every day: the home's gateway is on the VPN, both wait at boot"
-    m 'bash /root/fig.sh on'; again damson kumquat
+    fig on; again damson kumquat
     waits damson; waits kumquat
     for x in damson kumquat; do
         wait_for 240 listed up $x; check $? "$x's tunnel is open"
@@ -353,17 +380,17 @@ part1() {
 
 part2() {
     local t0 x; say "2. a power cut: the gateway is gone, the router has another address"
-    off damson kumquat; m 'bash /root/fig.sh off'; t0=$SECONDS; m "bash /root/address.sh $NEW"
+    off damson kumquat; fig off; t0=$SECONDS; m "bash /root/address.sh $NEW"
     start damson; start kumquat
     wait_for 170 listed "knock damson $NEW"; check $? "the master notes damson at the new address ($((SECONDS - t0)) s after the cut)"
     if [ $((SECONDS - t0)) -lt 150 ]; then
-        x=$(let damson $NEW); [[ $x == *"on the VPN from another address"* ]]; check $? "nothing is allowed yet, its site was on the VPN a moment ago ($x)"
+        x=$(let damson $NEW); [[ $x == *"fig was on the VPN from another address a moment ago: allow it from "* ]]; check $? "nothing is allowed yet, and it says from when on ($x)"
     fi
     wait_for 240 listed "knock kumquat $NEW"; check $? "and kumquat"
     while [ $((SECONDS - t0)) -lt 200 ]; do sleep 5; done
     asks > "$w/asks.json"
     is "[('damson', '$NEW'), ('kumquat', '$NEW')]" "$(field 'sorted(a)' < "$w/asks.json")" "both are in the question, and nobody else"
-    is "(['$OLD'], 'range', [], ['kumquat'], [], False, False)" "$(field 'tuple(a["damson", "'$NEW'"][k] for k in ("was", "near", "site", "beside", "others", "more", "up"))' < "$w/asks.json")" "what is said beside damson's address"
+    is "(['$OLD'], 'range', [], ['kumquat'], [], 0, False, False)" "$(field 'tuple(a["damson", "'$NEW'"][k] for k in ("was", "near", "site", "beside", "others", "more", "copied", "changes"))' < "$w/asks.json")" "what is said beside damson's address"
     ks unlock $F --addresses 2>&1 | sed 's/^/    /'
     x=$(ks status $F damson --porcelain 2>/dev/null); is "new-address" "$(python3 -c 'import json, sys; print(json.load(sys.stdin)["hosts"][0]["problems"][0]["key"])' <<<"$x")" "the status says it"
     [[ $x != *"$NEW"* && $x != *"$OLD"* ]]; check $? "and names no address"
@@ -394,7 +421,7 @@ while :; do
     sleep 5
 done
 SH
-    m 'bash /root/fig.sh off'; m "bash /root/address.sh $NEW"; again damson kumquat; waits damson
+    fig off; m "bash /root/address.sh $NEW"; again damson kumquat; waits damson
     m 'systemctl reset-failed thief 2>/dev/null; rm -f /root/t/came; touch /root/t/came; systemd-run -q --collect --unit thief ip netns exec thief bash /root/t/thief.sh'
     wait_for 240 listed "knock damson $NEW"; wait_for 60 listed "knock damson $THIEF"
     asks > "$w/asks.json"
@@ -468,17 +495,224 @@ part6() {
     opened damson "after the restart"
 }
 
+# ---- the standby master, in kumquat's place ------------------------------------------------------------------------------------------------
+second() {
+    local x n; [ ! -e "$w/second" ] || return 0
+    off kumquat; vh "$V undefine $N-kumquat --nvram --tpm >/dev/null; rm -f $D/kumquat.qcow2 $D/kumquat.type $D/kumquat.console"
+    debian_seed standby "nftables, iptables, wireguard-tools, conntrack, openssl"
+    vm standby 1024 --disk path=$D/standby.qcow2,bus=virtio --disk path=$D/seed-standby.iso,device=cdrom
+    wait_for 240 on standby true || { say "FAIL the standby master does not answer"; exit 1; }
+    on standby 'cloud-init status --wait >/dev/null'
+    # its place on the Internet: a tunnel to the bridge the first one carries (packets of full size: what is around them is split)
+    m "sh -c 'ip link del inet-b 2>/dev/null; ip link add inet-b mtu 1500 type vxlan id 81 remote ${IP[standby]} dstport 4789 && ip link set inet-b master inet up'"
+    for x in values server.conf ctl.pub vpn.sh; do m "cat /root/$x" | on standby "sh -c 'umask 077; cat > /root/$x'"; done
+    on standby 'tee /root/net.sh >/dev/null' <<SH
+#!/bin/bash
+set -e
+sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
+ip link add inet mtu 1500 type vxlan id 81 remote ${IP[master]} dstport 4789
+ip addr add $STANDBY/24 dev inet; ip link set inet up
+for r in 198.51.0.0/16 192.0.2.0/24; do ip route add \$r dev inet; done
+bash /root/vpn.sh $STANDBY
+SH
+    m 'cat /etc/systemd/system/lab-net.service' | on standby 'tee /etc/systemd/system/lab-net.service >/dev/null'
+    on standby 'systemctl enable --now -q lab-net.service' || { say "FAIL the standby's Internet"; on standby 'journalctl -u lab-net -n 20 --no-pager'; exit 1; }
+    m "sh -c 'ip netns exec ctl ssh-keyscan -t ed25519 $STANDBY 2>/dev/null >> /home/core/fleet/secrets/known_hosts'"
+    runs damson || { waits damson; type_when_asked damson; wait_for 180 runs damson; }
+    code; touch "$w/second"
+    setup damson @sorbet @sorbet-b > "$w/setup-second.log" 2>&1; check $? "a standby master beside the first, damson's boot system dials both"
+    on standby 'systemctl is-active -q kiwi-relay-gate.timer kiwi-relay-watch.service'; check $? "the gate and the watch run on it"
+    copy_of_damson; }
+
+type_when_asked() { wait_for 90 vh "tail -c 4000 $D/$1.console | grep -aq 'unlock disk'"; sleep 2; type_at "$1" "$w/fleet/secrets/luks/$1.key"; }
+
+copy_of_damson() {      # damson's disk copied, its part that is not encrypted: the tunnel's key, the boot system's host key and who may log in
+    m 'mkdir -p /root/t'
+    on damson 'cat /etc/kiwi-server/boot-relay/key' | m 'sh -c "umask 077; cat > /root/t/key.db"'
+    on damson 'cat /etc/dropbear/initramfs/dropbear_ed25519_host_key' | m 'sh -c "umask 077; cat > /root/t/host.db"'
+    on damson 'cat /etc/dropbear/initramfs/authorized_keys' | m 'sh -c "umask 077; grep -o \"ssh-ed25519 [^ ]*\" > /root/t/let"'
+    m 'sh -c "umask 077; cd /root/t; rm -f key host; for x in key host; do dropbearconvert dropbear openssh \$x.db \$x 2>/dev/null; done; : > got"'
+    # its boot system answers as damson's would, and keeps what is typed
+    m 'tee /root/t/sshd.conf >/dev/null' <<'C'
+ListenAddress 127.0.0.1:2222
+HostKey /root/t/host
+AuthorizedKeysFile /root/t/let
+PasswordAuthentication no
+UsePAM no
+StrictModes no
+PermitRootLogin yes
+PidFile none
+ForceCommand cat >> /root/t/got
+C
+    m 'tee /root/t/dial.sh >/dev/null' <<SH
+# MASTER CLIENTS: that many of them dial it all the time, with no pause
+. /root/values
+p=\$(for x in \$PORTS; do case \$x in damson:*) x=\${x#*:}; echo \${x%%:*} ;; esac; done)
+for i in \$(seq \$2); do ( while :; do ssh -i /root/t/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/root/t/known.\$1 \
+    -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -N -R \$LISTEN:\$p:127.0.0.1:2222 kiwi-relay@\$1 >/dev/null 2>&1; done ) & done; wait
+SH
+    # who holds the unlock tunnels' ports, seen without the gate: for some seconds, each address once
+    local x; for x in $(masters); do on "$x" 'tee /root/holders.py >/dev/null' <<'PY'
+import re, subprocess, sys, time
+def ss(*a): return subprocess.run(["ss", "-Htnp"] + list(a), capture_output=True, text=True).stdout.splitlines()
+end, seen = time.time() + float(sys.argv[1]), set()
+while True:
+    pids = {p for ln in ss("-l") if re.search(r":6[123]\d{3} ", ln) for p in re.findall(r"pid=(\d+)", ln)}
+    for ln in ss("state", "established", "sport = :22"):
+        if pids & set(re.findall(r"pid=(\d+)", ln)):
+            seen.add(ln.split()[3].rsplit(":", 1)[0].strip("[]").replace("::ffff:", ""))
+    if time.time() > end: break
+    time.sleep(0.05)
+print(" ".join(sorted(seen)))
+PY
+    done; }
+holders() { on "$1" "python3 /root/holders.py $2"; }
+held_by() { holders "$1" 0 | grep -qw "$2"; }
+copy() {        # on|off: the copy at the thief's place, dialing both masters
+    m 'systemctl stop copy dial-a dial-b 2>/dev/null; systemctl reset-failed copy dial-a dial-b 2>/dev/null; true'; [ "$1" = on ] || return 0
+    m "sh -c 'systemd-run -q --collect --unit copy ip netns exec thief /usr/sbin/sshd -D -f /root/t/sshd.conf
+        systemd-run -q --collect --unit dial-a ip netns exec thief bash /root/t/dial.sh $MASTER 8; systemd-run -q --collect --unit dial-b ip netns exec thief bash /root/t/dial.sh $STANDBY 4'"; }
+got() { m 'wc -c < /root/t/got'; }
+tunnel() { ks unlock $F damson --tunnel --porcelain "$@" | python3 -c 'import json, sys; d = json.load(sys.stdin); print(d["safe"], d["why"])'; }
+
+part7() {
+    local i x bad=0 held=0; say "7. two masters, and a whole copy of damson's disk that dials both all the time, 12 clients without a pause"
+    fig off; m "bash /root/address.sh $NEW"; again damson; waits damson; copy on
+    wait_for 240 listed "knock damson $NEW"; check $? "damson at its new address is named beside it"
+    for i in $(seq "${ROUNDS:-12}"); do
+        let damson $THIEF > "$w/let"; wait_for 25 held_by master $THIEF && held=$((held + 1))
+        let damson $NEW >> "$w/let"
+        for x in $(masters); do holders "$x" 4 > "$w/held.$x" & done; wait
+        grep -qw $THIEF "$w"/held.* && { bad=$((bad + 1)); cat "$w/let"; }
+    done
+    is "${ROUNDS:-12}" "$held" "the copy was let in and held the port, each time"
+    is 0 "$bad" "and right after the right address was allowed it held none, on no master, in ${ROUNDS:-12} rounds"
+    wait_for 60 held_by master $NEW; wait_for 60 held_by standby $NEW; check $? "damson holds its port on both"
+    is "True " "$(tunnel)" "the masters say so"
+    is 0 "$(got)" "the copy was sent nothing"
+    say "    a login the cut has not seen: the gate and the watch stand still, and its line goes with its tunnel left open"
+    for x in $(masters); do on "$x" 'systemctl stop kiwi-relay-gate.timer kiwi-relay-watch'; done
+    let damson $THIEF >/dev/null; wait_for 30 held_by master $THIEF; check $? "the copy holds the port"
+    for x in $(masters); do on "$x" "sed -i s/$THIEF/$NEW/g /run/kiwi-relay.allowed /etc/ssh/kiwi-relay/authorized_keys"; done
+    held_by master $THIEF; check $? "and still does with no line for it"
+    ks unlock $F damson --manual --timeout 120 > "$w/unlock-doubt.log" 2>&1; check $? "Unlock disk opens damson's disk all the same"
+    # (asked, the master ends the copy's login first, so there is none to name)
+    grep -q 'nothing sent through a master: ' "$w/unlock-doubt.log"; check $? "it sent nothing before damson held the port"
+    is 0 "$(got)" "nothing came to the copy"
+    wait_for 240 runs damson; check $? "damson runs"
+    for x in $(masters); do on "$x" 'systemctl start kiwi-relay-gate.timer kiwi-relay-watch'; done
+    say "    one master away"
+    again damson; waits damson; wait_for 240 listed "knock damson $NEW"; let damson $NEW >/dev/null; wait_for 60 held_by master $NEW; wait_for 60 held_by standby $NEW
+    off standby
+    x=$(let damson $THIEF); [[ $x == *"sorbet-b does not answer and may let damson in"* ]]; check $? "another address is not allowed meanwhile ($x)"
+    is "False sorbet-b says nothing, so it is not known where its unlock tunnel comes from" "$(tunnel)" "a phone is told no"
+    is "True " "$(tunnel --through sorbet)" "and yes for the master its VPN goes through"
+    opened damson "one master away"
+    is 0 "$(got)" "nothing came to the copy"
+    start standby; wait_for 240 on standby true; wait_for 60 on standby 'systemctl is-active -q lab-net kiwi-relay-gate.timer kiwi-relay-watch.service'; check $? "it is back"
+    say "    and what the copy is after: allowed by mistake, it gets the password"
+    again damson; waits damson; wait_for 240 listed "knock damson $NEW"; let damson $THIEF >/dev/null; wait_for 30 held_by master $THIEF
+    ks unlock $F damson --manual --timeout 25 > "$w/unlock-trap.log" 2>&1; [ "$(got)" -gt 0 ]; check $? "so this copy would have been believed"
+    copy off; m ': > /root/t/got'
+}
+
+nashi_at() {    # [SITE]: said in the network's data, as a person does; none: never set
+    m "python3 - ${1:-}" <<'PY'
+import sys, yaml
+p = "/home/core/fleet/fleet.yaml"
+d = yaml.safe_load(open(p))
+net = d["hosts"]["nashi"].setdefault("network", {})
+net.pop("site", None)
+net.update(site=sys.argv[1]) if sys.argv[1:] else None
+open(p, "w").write(yaml.safe_dump(d, sort_keys=False))
+PY
+}
+
+part8() {
+    local x; say "8. other nodes on the VPN whose site was never set: mango is rented, nashi stands at a relative's place"
+    nashi_at; fig off; m "bash /root/address.sh $NEW"; again damson; m 'bash /root/peer.sh mango mango on'; check $? "mango is on the VPN"
+    waits damson; wait_for 240 listed "knock damson $NEW"; sleep 5
+    is "[]" "$(asks | field 'a["damson", "'$NEW'"]["site"]')" "it says nothing about damson's place"
+    let damson $NEW >/dev/null; wait_for 60 listed up damson; check $? "and damson's address is allowed"
+    again damson; wait_for 60 listed "knock damson $NEW"; sleep 2; m 'bash /root/peer.sh nashi nashi on'; check $? "nashi comes on the VPN while damson waits"
+    is "[{'machine': 'nashi', 'address': '198.51.77.5'}]" "$(asks | field 'a["damson", "'$NEW'"]["site"]')" "it speaks against the address, and is named"
+    ks unlock $F damson --addresses 2>&1 | sed 's/^/    /'
+    is "elsewhere" "$(ks status $F damson --porcelain 2>/dev/null | python3 -c 'import json, sys; print(json.load(sys.stdin)["hosts"][0]["problems"][0]["key"])')" "the status says it"
+    x=$(let damson $NEW); [[ $x == *"nashi stands at the same place"* ]]; check $? "nothing is allowed ($x)"
+    ! listed allowed damson; check $? "on the master neither"
+    nashi_at mum
+    is "[]" "$(asks | field 'a["damson", "'$NEW'"]["site"]')" "nashi has a site of its own: it counts at once, with no apply"
+    let damson $NEW >/dev/null; wait_for 60 listed up damson; check $? "damson's address is allowed"
+    opened damson "beside mango and nashi"
+    m 'sh -c "bash /root/peer.sh mango mango off; bash /root/peer.sh nashi nashi off"'
+}
+
+control_node() {        # the network's data in a secret store, a copy of it with a control node of its own at 127.0.0.1:8740 of the computer's place
+    m 'env DEBIAN_FRONTEND=noninteractive apt-get install -y -q age curl python3-fastapi python3-uvicorn python3-multipart >/dev/null 2>&1'
+    m 'tee /home/core/k.sh >/dev/null' <<'SH'
+# WHO COMMAND...: kiwi-server as the computer or as the node, each with a runtime folder of its own in RAM
+umask 077; export KIWI_SERVER_HOME=/home/core/kiwi-server PYTHONPATH=/home/core/kiwi-server/lib XDG_RUNTIME_DIR=/dev/shm/kiwi/$1 KEYRING=/dev/shm/kiwi/keyring.$1
+mkdir -p $XDG_RUNTIME_DIR; export PATH=/home/core/tools:$PATH; [ $1 = node ] && export KIWI_CONTROL_HOST=fig
+shift; exec "$@"
+SH
+    m 'tee /home/core/control.sh >/dev/null' <<'SH'
+set -e; umask 077
+mkdir -p /dev/shm/kiwi /home/core/tools; f=/home/core/fleet/fleet.yaml; k="bash /home/core/k.sh computer /home/core/kiwi-server/bin/kiwi-server"
+printf '#!/bin/sh\ncase $1 in store) cat > "$KEYRING" ;; lookup) [ -f "$KEYRING" ] && cat "$KEYRING" ;; esac\n' > /home/core/tools/secret-tool; chmod 755 /home/core/tools/secret-tool
+head -c 18 /dev/urandom | base64 | tr -d '\n' > /dev/shm/kiwi/pw
+$k ca $f; $k secrets init $f --classic-keys > /dev/shm/kiwi/recovery
+(cat /dev/shm/kiwi/pw; echo) | $k serve $f --set-password
+bash /home/core/k.sh computer python3 - <<'PY'
+import subprocess, types
+from kiwiserver import config, controlsync, remote
+remote.run = lambda tgt, script, data=None, **kw: subprocess.run(["sh", "-c", script], input=data, capture_output=True, check=True).stdout
+f = config.Fleet.load("/home/core/fleet/fleet.yaml")
+h = types.SimpleNamespace(name="fig", role_settings={"docker_dir": "/home/core/node"})
+controlsync.push(f, h, "here")
+controlsync.remember(f.dir, "http://127.0.0.1:8740")
+open("/home/core/node.dir", "w").write(controlsync.remote_dir(h))
+PY
+SH
+    m 'chown core: /home/core/k.sh /home/core/control.sh; sudo -u core -H bash /home/core/control.sh' > "$w/control.log" 2>&1 || { say "FAIL the control node's data"; return 1; }
+    serve; wait_for 60 login; check $? "a control node runs, its store open"; }
+serve() { m 'systemd-run -q --collect --unit control ip netns exec ctl sudo -u core -H bash /home/core/k.sh node /home/core/kiwi-server/bin/kiwi-server serve $(cat /home/core/node.dir)/fleet.yaml --listen 127.0.0.1:8740'; }
+login() { m "ip netns exec ctl curl -s -o /dev/null -w '%{http_code}' -c /dev/shm/kiwi/cookie -H 'Origin: null' --data-urlencode password@/dev/shm/kiwi/pw http://127.0.0.1:8740/login" | grep -qx 303; }
+api() { m "ip netns exec ctl curl -s -b /dev/shm/kiwi/cookie http://127.0.0.1:8740$1"; }
+kc() { m "ip netns exec ctl sudo -u core -H bash /home/core/k.sh computer /home/core/kiwi-server/bin/kiwi-server $*"; }     # (the computer that belongs to it)
+
+part9() {
+    local x; say "9. a control node that answers: an address is allowed there, from wherever it is asked for"
+    [ -e "$w/control" ] || { control_node || return; touch "$w/control"; }
+    fig off; m "bash /root/address.sh $NEW"; again damson; waits damson; wait_for 240 listed "knock damson $NEW"
+    x=$(kc unlock $F damson --allow-address 192.0.2.99 2>&1); [ $? != 0 ] && [[ $x == *"the control node does it"*"does not dial from this address now"* && $x != *"from here"* ]]
+    check $? "its no is the answer, nothing goes around it"
+    x=$(kc unlock $F damson --allow-address $NEW 2>&1); check $? "the computer asks the control node, and it allows the address"
+    [[ $x == *"the control node does it"* ]]; check $? "as a job there"
+    x=$(kc control activity $F --porcelain | python3 -c 'import json, sys; print([(j["action"], j["hosts"], j["state"]) for j in json.loads(sys.stdin.read().strip().splitlines()[-1])["jobs"] if j["action"] == "address-allow"][:2])')
+    is "[('address-allow', ['damson'], 'ok'), ('address-allow', ['damson'], 'failed')]" "$x" "both are in its activity"
+    wait_for 60 held_by master $NEW; wait_for 60 held_by standby $NEW; check $? "damson's tunnel is open on both masters"
+    is '{"safe":true,"why":""}' "$(api '/api/unlock/damson/tunnel?master=sorbet')" "a phone that asks the control node may send"
+    is '404' "$(m "ip netns exec ctl curl -s -o /dev/null -w '%{http_code}' -b /dev/shm/kiwi/cookie http://127.0.0.1:8740/api/unlock/nobody/tunnel")" "no such machine"
+    m 'systemctl stop control'; again damson; wait_for 240 listed "knock damson $NEW"
+    x=$(kc unlock $F damson --allow-address $NEW 2>&1); check $? "the control node waits at boot itself: the computer allows it"
+    [[ $x == *"the control node does not answer: allowed from here"* ]]; check $? "and says so"
+    wait_for 60 held_by master $NEW; check $? "damson's tunnel is open"
+    kc unlock $F damson --manual --timeout 120 > "$w/unlock-control.log" 2>&1; check $? "Unlock disk opens it"
+    wait_for 240 runs damson; check $? "damson runs"
+}
+
 trial() { [ $# -gt 0 ] || set -- 1 2 3 4 5 6; m 'mkdir -p /root/t'; local n; for n in "$@"; do "part$n"; done; }
 cut_field() { cut -d' ' -f"$2" <<<"$1"; }
 
 case ${1:-} in
 up) up ;;
+second) second ;;
 trial) shift; trial "$@" ;;
 down) down ;;
 on) shift; on "$@"; exit $? ;;
 part) shift; "$@" ;;
-all) up; trial; down ;;
-*) echo "all, up, trial, down, or on NAME COMMAND" >&2; exit 2 ;;
+all) up; trial; second; trial 7 8 9; down ;;
+*) echo "all, up, trial, second, down, or on NAME COMMAND" >&2; exit 2 ;;
 esac
 say "$([ "$fails" = 0 ] && echo "all passed" || echo "$fails failed")"
 exit "$fails"

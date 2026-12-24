@@ -15,22 +15,86 @@ boot system is made anew then); both machines in drills.yaml. The LUKS password 
     job:       the same wait, Unlock disk by the control node: it names who started the job.
     console:   the same wait; you type its LUKS password at the console: "Unlocked at its console". Only when named.
 
+    tests/drills/boot-unlock-who.py --box root@ADDRESS --lab COMMAND [--ssh "OPTIONS"] [--steps tang,console,tpm]
+
+The same for one Debian machine of no network: this checkout's boot system is put on it, and what its report says of each start
+is read as the control node reads it. Its disk is bound to one Tang server and has a LUKS password. COMMAND does what the machine
+cannot, by its word: `tang-on`, `tang-off` (that Tang server), `type` (the LUKS password at the console), `tpm-on`, `tpm-off` (the
+disk bound to its TPM in place of the Tang server, and back).
+
 The Tang servers run again at the end. What the machine kept itself is printed after each start. A log filled by strangers is
 not drilled: dropbear lets one address have five open logins and holds each for half a minute, so it takes hours."""
 import argparse
 import os
+import shlex
 import subprocess
 import sys
+import tempfile
 import time
 
 import drill
-from kiwiserver import cli, controlsync, remote, timeline, unlock
+from kiwiserver import bootopen, bootrelay, cli, config, controlsync, facts, remote, timeline, unlock
 
 ap = argparse.ArgumentParser(add_help=False)
-ap.add_argument("--steps", default="tang,strangers,job")
+ap.add_argument("--steps", default="")
 ap.add_argument("--knocks", type=int, default=60)
+for option in ("--box", "--lab", "--ssh"):
+    ap.add_argument(option, default="")
 opts, sys.argv[1:] = ap.parse_known_args()
-steps = [s for s in opts.steps.split(",") if s]
+steps = [s for s in (opts.steps or ("tang,console,tpm" if opts.box else "tang,strangers,job")).split(",") if s]
+
+
+def alone():
+    """One Debian machine of no network (--box). How many checks failed."""
+    failed = []
+
+    def box(script, stdin=""):
+        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6"] + shlex.split(opts.ssh) + [opts.box, "bash -c " + shlex.quote(script)],
+                           input=stdin, capture_output=True, text=True, timeout=600)
+        return r.returncode, r.stdout
+
+    def lab(word):
+        if subprocess.run(shlex.split(opts.lab) + [word], stdin=subprocess.DEVNULL).returncode:
+            sys.exit("drill: %s %s failed" % (opts.lab, word))
+
+    with tempfile.TemporaryDirectory(dir=os.environ.get("XDG_RUNTIME_DIR")) as tmp:         # (its settings: DHCP, SSH in its boot system)
+        with open(os.path.join(tmp, "fleet.yaml"), "w") as fh:
+            fh.write("defaults: {target: debian, role: bare, domain: lab, admin: {user: core, ssh_keys: []}}\n"
+                     "hosts: {box: {debian: {encrypt: true}, unlock: {ssh: true}}}\n")
+        h = config.Fleet.load(os.path.join(tmp, "fleet.yaml")).hosts["box"]
+        said = [box(unlock.PREPARE_DEBIAN, unlock._ip_setting(h) + "\n\n"),
+                box(unlock.PREPARE_DROPBEAR % (unlock.dropbear_conf(h), unlock.LOOPBACK_PATH, unlock.LOOPBACK_HOOK, bootrelay.debian_part(h, [])),
+                    unlock.authorized_line(h) + "\n")]
+        if any(code for code, _out in said):
+            sys.exit("drill: its boot system could not be made")
+    for step in steps:
+        want = {"tang": ("tang", "tang-on"), "console": ("console", "tang-off"), "tpm": ("tpm", "tpm-on")}[step]
+        lab(want[1])
+        before = box("cat /proc/sys/kernel/random/boot_id")[1]
+        box("systemctl reboot")
+        time.sleep(20)
+        if step == "console":
+            time.sleep(20)                  # (Clevis asks its Tang server a few times first)
+            lab("type")
+        took = drill.wait(lambda: (lambda r: r[0] == 0 and r[1] != before)(box("cat /proc/sys/kernel/random/boot_id")), 300, 3)
+        out = facts.parse(box(facts.PROBE)[1], local_now=time.time())
+        boot, bound = out.get("boot") or {}, out.get("encryption") == "bound"
+        got = boot and bootopen.resolve(boot, {}, bound=("lab",) if bound and out.get("tang_urls") else (), tpm=bound and not out.get("tang_urls"), waited=True)
+        ok = took is not None and bool(got) and got["how"] == want[0]
+        failed += [] if ok else [step]
+        drill.say("PASS" if ok else "FAIL", "%s: %s; it kept %s" % (
+            step, " · ".join(x for x in bootopen.words(got) if x) if got else "nothing said", " ".join(box("cat %s" % bootopen.OPENED)[1].split()) or "nothing"))
+        if step == "tpm":
+            lab("tpm-off")
+    lab("tang-on")
+    drill.say("%d failed" % len(failed))
+    return len(failed)
+
+
+if opts.box:
+    if not opts.lab or set(steps) - {"tang", "console", "tpm"}:
+        sys.exit("drill: --box takes --lab, and --steps of tang, console, tpm")
+    sys.exit(1 if alone() else 0)
 if set(steps) - {"tang", "strangers", "job", "console"}:
     sys.exit("drill: --steps: tang, strangers, job, console")
 args, fleet, ms = drill.setup(__doc__, ("machine", "tang"))

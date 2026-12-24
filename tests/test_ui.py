@@ -320,6 +320,11 @@ def places():
     yield ui.linked_networks(made_up_partners(), made_up_cas(), saved=True, apply=["sorbet", "papaya"]), ("page",)    # (after Save)
     yield ui.accounts(made_up_accounts()), ("app", "page")
     yield ui.accounts({"available": False}), ("app", "page")
+    # Remove… of a machine (Kiwi Server draws it as its dialog, with the same fields)
+    q = {"host": "quince", "can": "", "lost": [{"what": "cloud", "why": "No backup"}], "rented": False, "answers": False,
+         "stays": ["On its disk stay: the data of cloud.", "The disk is encrypted.", "Power it on."]}
+    yield ui.remove_place(q), ("page",)
+    yield ui.remove_place(dict(q, can="quince is the control node: it is not erased this way")), ("page",)
     # SCIM token… (Accounts ⋮): none yet, one made, a new one shown once
     yield ui.scim_place({"url": "https://control.papaya.example/scim/v2", "made": None}), ("app", "page")
     steps = [{"key": "ssh", "title": "SSH keys", "why": "They held the network's data", "on": True},

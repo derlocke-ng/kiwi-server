@@ -1190,6 +1190,34 @@ it, a machine that sends its backups to it, a disk it helps unlock. Those settin
 yours to change. It refuses the last master of other machines and the last machine of
 a network.
 
+### Remove and erase
+
+`remove` alone leaves the disk of the machine as it is. With `--erase` the disk is made unreadable first:
+
+```bash
+kiwi-server remove fleet.yaml lime --erase
+```
+
+The command asks for the name of the machine. `--erase lime` gives the name on the command line; `--yes` does not
+replace it. On the page and in Kiwi Server it is "Remove and erase", under "Remove…" in the machine's menu.
+
+- **What is only there** is listed first: apps without a backup on another machine that the last check saw, the backups
+  of other machines that only this one holds, a network backup that is stored nowhere else. Without a terminal, name
+  what may go: `--lose cloud,photos`. `--erase --dry-run` lists it and changes nothing.
+- **Its disks** lose all their LUKS key slots, the system disk first, then the data disks from its settings. Then it
+  powers off. Another LUKS disk at the machine is named and not touched. A disk that is not encrypted cannot be erased
+  this way, and is named.
+- **A rented server** whose provider Kiwi is logged in to is also powered off there, its server snapshots are deleted
+  and its disks are formatted. This works for a server that does not answer, too. It is done only when the server at
+  the provider has the public address of the machine.
+- **A machine that does not answer** is not erased, and stays in the network. The command says what is on its disk and
+  what you can do.
+- **An erase that was cut off** is shown at the machine: "Erase not confirmed" when it did not answer after it was told,
+  "Erased" when only the removal is left. The same command goes on from there.
+
+The control node is not erased this way. A copy of the disk made earlier, by you or by a provider Kiwi is not logged in
+to, still opens with the old LUKS password.
+
 The machine itself is not touched. It still has what it had: wipe it, or power it off.
 What the network kept for it is set aside in the secret store, not deleted: the passwords of its
 apps (`secrets/pins.json`, under `removed/<day>/`) and its disk's LUKS passwords

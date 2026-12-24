@@ -1878,7 +1878,7 @@ def cmd_remove(args):
         return 0
     # first, while it can still be reached: cut off after this, the same command goes on with the rest
     rest = wipe.run(fleet, ms, h) if erase is not None else []
-    erased = erase is not None or wipe.record(fleet_state(fleet), name).get("step") == wipe.ERASED
+    erased = erase is not None or (wipe.record(fleet_state(fleet), name).get("step") == wipe.ERASED and not remote.answering(h))
     # who still counts on it: said, not changed (their settings are the owner's)
     for x in others:
         raw = x.role_settings_raw
@@ -7900,10 +7900,10 @@ def cmd_status(args):
         return answered[name]
 
     from . import wipe
-    erases = fleet_state(fleet).get("erase") or {}
+    remembered = fleet_state(fleet)
 
     def ask(h):
-        return wipe.shown(asked(h), erases.get(h.name) or {})
+        return wipe.shown(asked(h), wipe.record(remembered, h.name))
 
     def asked(h):
         got = agentmod.fresh_report_at(getattr(args, "reports", None), h.name) if not args.ssh else None

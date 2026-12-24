@@ -1209,7 +1209,8 @@ replace it. On the page and in Kiwi Server it is "Remove and erase", under "Remo
   this way, and is named.
 - **A rented server** whose provider Kiwi is logged in to is also powered off there, its server snapshots are deleted
   and its disks are formatted. This works for a server that does not answer, too. It is done only when the server at
-  the provider has the public address of the machine.
+  the provider has the public address of the machine, or, when its settings have no public address, is the one named in
+  `vps.server`.
 - **A machine that does not answer** is not erased, and stays in the network. The command says what is on its disk and
   the next steps.
 - **An erase that was cut off** is shown at the machine: "Erase not confirmed" when it did not answer after it was told,

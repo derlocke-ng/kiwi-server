@@ -59,8 +59,9 @@ done
 echo looked
 '''
 
-# The end: stdin, one line a disk, the system's first: KIND<tab>UUID<tab>DEV, as the look gave them. Every disk is found before the first one goes. A
-# closed connection does not stop it (the signals are left out), and it answers before the machine powers off.
+# The end: stdin, one line a disk, the system's first: KIND<tab>UUID<tab>DEV, as the look gave them. Every disk is found
+# before the first one goes. A closed connection does not stop it (the signals are left out), and it answers before the
+# machine powers off.
 #   gone UUID | left UUID | absent UUID | off
 ERASE = _DISKS + r'''
 trap '' HUP INT TERM PIPE
@@ -274,8 +275,12 @@ def stays(host, ms):
 
 # ---- the record -----------------------------------------------------------------------------------------------
 def record(state, name):
+    """What an erase that was cut off left of this machine. One from before its last apply is none: it was installed anew
+    since, and has data again."""
     r = (state.get("erase") or {}).get(name)
-    return r if isinstance(r, dict) else {}
+    if not isinstance(r, dict) or float((state.get("applied") or {}).get(name) or 0) > float(r.get("at") or 0):
+        return {}
+    return r
 
 
 def note(fleet, name, step, **more):
@@ -339,13 +344,17 @@ def run(fleet, ms, host, ssh=None, say=util.say):
         except KiwiError as e:
             why_not = str(e)
     rest = ["Its server snapshots at the provider, if it has any, stay: %s. Delete them there." % why_not] if why_not else []
-    tgt = (ssh or remote.answering(host)) if rec.get("step") != ERASED else None
+    tgt = ssh or remote.answering(host)
+    if tgt:                     # it runs: whatever the record says, its disks are looked at (it may be installed anew)
+        rec = {}
     done = rec.get("step") == ERASED
     if tgt:
         found = look(host, tgt)
         why = cannot(host, found, server is not None)
         if why:
             raise KiwiError("%s: %s. Nothing was erased, it is still in the network" % (name, why))
+        rest += ["Not attached, so not erased: the data disk at %s." % x for x in found["missing"]]
+        rest += ["Not set up by Kiwi, so not touched: the LUKS disk %s." % x for x in found["other"]] if server is None else []
         if found["system"] or found["ram"]:
             note(fleet, name, SENT)
             cli.mark_off(fleet, name, True)         # (its silence is asked for: the watchdog restarts nothing and moves nothing)
@@ -369,8 +378,6 @@ def run(fleet, ms, host, ssh=None, say=util.say):
                 done = True
                 say("%s: the LUKS keys of %s are gone, it powers off" % (name, util.count(len(got["gone"]), "disk"))
                     if got["gone"] else "%s runs in RAM: it powers off" % name)
-            rest += ["Not attached, so not erased: the data disk at %s." % x for x in found["missing"]]
-            rest += ["Not set up by Kiwi, so not touched: the LUKS disk %s." % x for x in found["other"]] if server is None else []
     elif not done and server is None:
         if rec.get("step") == SENT:
             raise KiwiError("%s was told to erase its disks %s ago and has not answered since: not confirmed. If it is erased, its "
@@ -406,8 +413,9 @@ def _public(text):
 
 
 def rented(fleet, host, client):
-    """The machine's server at its provider, proven to be it: one of its public addresses is the server's, and no other
-    machine of the network is on it. A KiwiError when that is not sure: the wrong server would lose its disks."""
+    """The machine's server at its provider: one of its public addresses is the server's, or, where its settings have no
+    public address, they name the server (vps.server); and no other machine of the network is on it. A KiwiError when that
+    is not so: the wrong server would lose its disks."""
     from . import cli
     server = cli.vps_server(client, fleet, host.name, None)
     label = server.get("nickname") or server.get("name") or server["id"]

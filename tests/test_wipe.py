@@ -296,6 +296,51 @@ class TestRemoveAndErase(Base):
         self.assertEqual(rc, 0, said)
         self.assertFalse(self.there(f))
 
+    def cut_after_its_answer(self, f):
+        with mock.patch.object(cli.luks, "drop", side_effect=KiwiError("cut off")):
+            self.assertEqual(self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)[0], 1)
+        self.assertEqual(self.rec(f)["step"], wipe.ERASED)
+
+    def installed_anew(self):
+        write(self.m.path, json.dumps(disks()))
+
+    def test_a_machine_that_answers_is_erased_whatever_the_record_says(self):
+        f = self.net()
+        self.cut_after_its_answer(f)
+        self.installed_anew()
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual(rc, 0, said)
+        self.assertEqual(self.m.slots()[SYS], 0)
+
+    def test_a_record_from_before_its_last_apply_counts_no_longer(self):
+        f = self.net()
+        self.cut_after_its_answer(f)
+        self.installed_anew()
+        cli.change_state(f, lambda s: s.setdefault("applied", {}).__setitem__("quince", time.time() + 5))
+        self.assertEqual(self.rec(f), {})
+        self.up = False
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual(rc, 1)
+        self.assertIn("nothing was erased", said)
+        self.assertTrue(os.path.exists(f.resolve_path("secrets/luks/quince.key")))
+
+    def test_remove_alone_keeps_the_password_of_one_that_was_installed_anew(self):
+        f = self.net()
+        self.cut_after_its_answer(f)
+        self.installed_anew()
+        rc, said = self.cli("remove", f.path, "quince", "--yes")
+        self.assertEqual(rc, 0, said)
+        self.assertIn("still has what it had", said)
+        self.assertTrue(os.path.isdir(f.resolve_path("secrets/luks/removed")))
+
+    def test_what_stays_is_said_again_when_it_goes_on(self):
+        f = self.net()
+        self.cut_after_its_answer(f)
+        self.up = False
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual(rc, 0, said)
+        self.assertIn("/dev/sdc1", said)
+
     def test_a_disk_that_is_not_encrypted_is_refused(self):
         f = self.net()
         write(self.m.path, json.dumps(disks(mounts={"/": "/dev/vda4"}, under={}, luks={})))

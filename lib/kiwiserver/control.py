@@ -6502,7 +6502,7 @@ class Control:
             return
         if changed:             # (also when a run is under way: the next tick does not wait a minute then)
             self._allow_tried = 0
-        if self._allowing.locked() or (not changed and self.clock() - self._allow_tried < self.ALLOW_AGAIN):
+        if self._allowing.locked() or self.clock() - self._allow_tried < self.ALLOW_AGAIN:
             return
         t = threading.Thread(target=self._allow_follow, daemon=True)
         t.start()

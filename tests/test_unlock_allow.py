@@ -102,7 +102,7 @@ class TestTheProgram(Login):
 
     def test_only_these_requests_in_this_form(self):
         for bad in ("", "list", "end damson", "cut", "dials x", "tunnel", "tunnel damson x", "allow damson", "allow damson %s x" % self.NEW, "allow  %s" % self.NEW,
-                    "dials; id", "dials\ntunnel damson", "tunnel $(id)", "tunnel `id`", "tunnel damson'", 'tunnel "damson"', "tunnel *", "tunnel d?mson",
+                    "dials; id", "dials\n", "tunnel\tdamson", "dials\ntunnel damson", "tunnel $(id)", "tunnel `id`", "tunnel damson'", 'tunnel "damson"', "tunnel *", "tunnel d?mson",
                     "tunnel nobody", "tunnel .*", "allow damson 198.51.33.256", "allow damson 198.51.33", "allow damson 198.51.33.020", "allow damson 1.2.3.4.5",
                     "allow damson 2001:db8::1", "allow damson -1.2.3.4", "allow nobody %s" % self.NEW, "tunnel damson" + " " * 100, "-h", "--"):
             ok, got = self.ask(bad)
@@ -331,7 +331,7 @@ class TestWhoMayUseIt(Login):
         self.assertNotIn("kiwi-allow-at", got["keys"])
 
     def test_a_place_no_machine_can_have(self):
-        self.assertEqual(bootallow.address(self.f), "10.8.248.7")
+        self.assertEqual(bootallow.address(self.f), "10.8.248.15")
         self.assertNotIn(bootallow.PORT, bootrelay.ports(self.f).values())
         self.assertNotIn(bootallow.address(self.f), [a for a, _n in bootrelay.boot_records(self.f)])
         many = [self.f.hosts["crumble"]] * 20
@@ -385,6 +385,7 @@ class TestWhoMayUseIt(Login):
 
 KIWI = """import json, os, sys
 a = sys.argv[1:]
+if "--porcelain" not in a or a[0] != "unlock": sys.exit(1)
 open(%r, "a").write(" ".join(a[2:]) + "\\n")
 if "--allow-log" in a:
     print(json.dumps({"entries": [] if a[-1] != "--allow-log" else json.load(open(%r)), "left": {}}))

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.427.0 — A PC at home
+
+- **A PC at home:** a PC keeps its VPN and its one address at home too. There its site's gateway node is the other end of its VPN, over the LAN; away from home, or when that node is silent, the masters are again, within seconds. Home is where the gateway node answers with its key: no LAN is trusted for its router any more.
+- **Split tunnel at home:** the Internet goes through the LAN's own router, never through the node. Names are always asked inside WireGuard.
+- **Full tunnel at home:** the node carries the Internet too, and other devices on the LAN stay closed. `lan_allow` in a desktop's block names what a managed PC may reach there.
+- Needs Kiwi Killswitch 0.7.0 on PCs that use it, and kiwi-modules 0.231.0 (vpn-server 1.16.0, mesh 0.8.0, gateway 1.4.0).
+
 ## 2.426.0 — Credential reset, and CoreOS installs that spare a second disk
 
 - **Credential reset:** the network password and the recovery key are both lost, and a controller is still at hand. A controller of an admin asks for new ones in Kiwi Server or with `kiwi-server control credential-reset`. All other controllers and the notification channels are told. After 24 hours, or as soon as a second admin's controller confirms, both are replaced. Every controller can stop it.

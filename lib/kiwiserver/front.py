@@ -265,6 +265,7 @@ READS = {
     "netboot": lambda g, d: not d & {"yes", "restart", "cancel", "out", "queue", "book"}     # what it would do
                             or ("dry_run" in d and not d & {"restart", "cancel", "out", "queue", "book"}),
     "remove": lambda g, d: "dry_run" in d,          # says that it would leave
+    "delete-network": lambda g, d: "dry_run" in d,
     "apply": lambda g, d: "dry_run" in d,           # the preview
     "update": lambda g, d: "dry_run" in d,          # the preview
     "rotate": lambda g, d: not g,                   # without a kind: what is due

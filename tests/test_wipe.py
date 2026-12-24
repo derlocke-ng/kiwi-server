@@ -860,6 +860,21 @@ class TestThePlace(unittest.TestCase):
         self.assertIn("LUKS keys", self.part("erase")["info"])
         self.assertIn("hosting provider", self.part("erase", rented=True)["info"])
 
+    def test_the_button_waits_for_every_tick_and_the_exact_name(self):
+        """In the browser by the fields' own `required` and `pattern`, in Kiwi Server by `complete` (its drill: erase-app-shots.py)."""
+        form = self.part("erase")
+        self.assertTrue(form["complete"])
+        self.assertEqual([f.get("required") for f in form["fields"]], [True, True, True])
+        from kiwiserver import uihtml
+        ctx = mock.Mock(tok="")
+        ctx.act = lambda *a, **k: {"post": "/hosts/quince/remove"}
+        with mock.patch.object(uihtml, "asks", lambda *a, **k: ""):
+            drawn, plain = uihtml.form(form, ctx), uihtml.form(self.part("remove"), ctx)
+        for name in ("lose:cloud", "lose:backups-of-fig"):
+            self.assertRegex(drawn, '<input class="adw-sw" type="checkbox"[^>]* name="%s"[^>]* required' % name)
+        self.assertRegex(drawn, 'name="typed"[^>]* pattern="quince"[^>]* required')
+        self.assertNotIn("boxed-list", plain)                   # (Remove has nothing to fill in: no empty list)
+
     def test_where_it_cannot_be_erased_only_remove_is_there_with_the_reason(self):
         self.assertIsNone(self.part("erase", can="quince is the control node: it is not erased this way"))
         said = [p["text"] for p in ui.remove_place(dict(self.Q, can="quince is the control node"))["parts"] if p["kind"] == "note"]

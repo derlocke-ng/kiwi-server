@@ -73,8 +73,15 @@ ASLEEP = "off: on demand"       # as cli.py's status says it
 UPDATES = {"enabled": True, "days": ["Sun"], "time": "03:30", "length_minutes": 90}  # each one's update window, as listed
 
 
-# a company's size (docs/design/ui.md): KIWI_PREVIEW_MANY=1 adds 72 machines at five sites
+# a company's size (docs/design/ui.md): KIWI_PREVIEW_MANY=1 adds 72 machines at five sites, and 350 devices. A number above 1:
+# that many machines at forty sites, with 2000 people and 4000 devices (300, for the design of long lists)
 SITES = (("Main building", 30), ("IT department", 10), ("Building 2", 10), ("Building 3", 2), ("China HQ", 20))
+LARGE = int(os.environ["KIWI_PREVIEW_MANY"]) if os.environ.get("KIWI_PREVIEW_MANY", "").isdigit() and int(os.environ["KIWI_PREVIEW_MANY"]) > 1 else 0
+CITIES = ("Berlin Hamburg Munich Cologne Frankfurt Stuttgart Dortmund Leipzig Dresden Nuremberg Vienna Graz Linz Zurich Basel Geneva Paris Lyon "
+          "Toulouse Nantes Madrid Valencia Seville Lisbon Porto Rome Turin Naples Warsaw Krakow Prague Brno Oslo Bergen Stockholm Uppsala "
+          "Helsinki Tampere Dublin Rotterdam").split()
+if LARGE:
+    SITES = tuple((c, LARGE // 40 + (1 if i < LARGE % 40 else 0)) for i, c in enumerate(CITIES))
 ODD = {3: ("warn", [{"level": "warn", "key": "reboot-waits", "text": "an update has waited 16 days for a reboot", "line": "An update has waited 16 days"}], {}),
        11: ("down", [], {"locked": True}), 17: ("down", [], {}), 23: ("asleep", [], {}),
        34: ("down", [], {"stage": "installing", "story": "Its install media were made 12 minutes ago and it has not answered since."}),
@@ -96,12 +103,12 @@ def many(hosts, said):
     n = 0
     for site, count in SITES:
         for i in range(count):
-            name = "%s%02d" % ("".join(w[0] for w in site.lower().split())[:2].ljust(2, "x"), i + 1)
+            name = "%s%02d" % (site.lower()[:4] if LARGE else "".join(w[0] for w in site.lower().split())[:2].ljust(2, "x"), i + 1)
             modules = PARTS[n % len(PARTS)]
-            state, problems, more = ODD.get(n, ("ok", [], {}))
+            state, problems, more = ODD.get(n % 97 if LARGE else n, ("ok", [], {}))
             hosts.append({"name": name, "hostname": name + ".example", "role": "node", "modules": modules, "phase": "applied", "site": site,
                           "sites": ["%s.%s.example" % (m, name) for m in modules if m in ("cloud", "git")], "site_labels": {},
-                          "vpn_ip": "10.9.1.%d" % (n + 1), "next": "", "errors": [], "target": "ucore", "provider": "",
+                          "vpn_ip": "10.9.%d.%d" % (100 + n // 250, n % 250 + 2) if LARGE else "10.9.1.%d" % (n + 1), "next": "", "errors": [], "target": "ucore", "provider": "",
                           "address": "10.%d.0.%d" % (20 + len(site), 10 + i), "logins": []})
             f = facts(0.2 + (n % 7) / 10, 4, (16, 4 + n % 8), [("/var", 500, 500 * (0.86 if n == 58 else 0.2 + (n % 6) / 10))], len(modules),
                       backup=3600 * (1 + n % 30) if "backup" in modules else None) if state in ("ok", "warn", "bad") else {}
@@ -137,7 +144,7 @@ def well(hosts, said):
 
 
 # (admins sorts first and is not the group a new device should get: answers() names family for that)
-GROUPS = (("admins", "10.9.2.0/24"), ("family", "10.9.3.0/24"), ("guests", "10.9.4.0/24"), ("staff", "10.9.8.0/22"))
+GROUPS = (("admins", "10.9.2.0/24"), ("family", "10.9.3.0/24"), ("guests", "10.9.4.0/24"), ("staff", "10.9.32.0/19" if LARGE else "10.9.8.0/22"))
 
 
 def devices():
@@ -153,9 +160,9 @@ def devices():
                 "AllowedIPs = %s\nEndpoint = sorbet.example:51820\n" % (addr, "10.9.0.0/16" if split else "0.0.0.0/0, ::/0"))
     out = [("annas-phone", conf("10.9.3.2")), ("laptop", conf("10.9.3.3", True)), ("tablet", conf("10.9.4.2"))]
     if os.environ.get("KIWI_PREVIEW_MANY"):
-        for i in range(350):
+        for i in range(4000 if LARGE else 350):
             kind = ("laptop", "phone", "desk", "tablet")[i % 4]
-            out.append(("%s-%03d" % (kind, i + 1), conf("10.9.%d.%d" % (8 + i // 250, 2 + i % 250), kind == "desk")))
+            out.append(("%s-%03d" % (kind, i + 1), conf("10.9.%d.%d" % ((32 if LARGE else 8) + i // 250, 2 + i % 250), kind == "desk")))
     return out
 
 
@@ -658,6 +665,14 @@ def access(listed):
             "who": accessmod.view(groups, partners, found, listed["domain"], addresses), "machines": found}
 
 
+def staff():
+    """The rest of the 2000 of a large network: (name, display name, Jabber, role), sixty of them admins or operators."""
+    first = "Ada Ben Cleo Dan Eva Finn Gina Hugo Ines Jan Kira Leo Mia Nils Olga Paul Rita Sam Tara Uwe Vera Will Yara Zoe Ali".split()
+    last = "Adler Brandt Conrad Dorn Engel Falk Graf Hahn Iven Jung Kern Lang Moor Nagel Ott Pohl Quast Roth Sommer Thiel".split()
+    return [("%s.%s%s" % (f.lower(), n.lower(), k or ""), "%s %s" % (f, n), i % 3 == 0, "admins" if i < 12 else "operators" if i < 60 else "")
+            for i, (k, n, f) in enumerate((k, n, f) for k in range(4) for n in last for f in first) if i < 1997]
+
+
 def accounts(*argv, user="admin"):
     """What `kiwi-server accounts` would say about a made-up sign-up: three people, two waiting, codes."""
     now = time.time()
@@ -675,7 +690,7 @@ def accounts(*argv, user="admin"):
     if what == "list":
         return [{"name": [n], "displayname": [d], "memberof": (["jabber@id.papaya.example"] if j else []) + ([r + "@id.papaya.example"] if r else [])}
                 for n, d, j, r in (("anna", "Anna Berg", True, "admins"), ("bert", "Bert", False, "operators"),
-                                   ("carla", "Carla from the club", False, ""))]
+                                   ("carla", "Carla from the club", False, ""), *(staff() if LARGE else ()))]
     if what == "invites":
         return [{"hint": "9c21", "uses": 3, "used": 1, "until": now + 9 * 86400, "note": "the climbing club", "live": True},
                 {"hint": "b0d4", "uses": 1, "used": 1, "until": now + 2 * 86400, "note": "Dora", "live": False}]

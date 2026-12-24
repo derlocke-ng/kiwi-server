@@ -1502,6 +1502,26 @@ def warn_gateway_on_one(h):
         h.warnings.append(msg)
 
 
+def warn_provider_key_shared(h):
+    """A second master in use starts with the settings the first one has, the key at the VPN provider too. Providers give one per
+    device (Mullvad: "generate a separate key for each device. You will otherwise likely run into connectivity issues"). A
+    warning: it may hold for years with another provider, and nothing is refused."""
+    def key(m):
+        s = (m.role_settings_raw or {}).get("vpn-client")
+        s = s if isinstance(s, dict) else {}
+        return None if str(s.get("vpn_type") or "wireguard") != "wireguard" else s.get("wireguard_private_key") or s.get("wireguard_config")
+    every = h.fleet.masters() if h.fleet else []
+    if h not in every[1:] or not key(h):
+        return
+    other = next((m for m in every[:every.index(h)] if key(m) == key(h)), None)
+    if other is None:
+        return
+    msg = ("it uses the VPN provider key of %s. Give it a key of its own or take its VPN client out: with one key on two machines "
+           "connections may drop" % other.name)
+    if msg not in h.warnings:
+        h.warnings.append(msg)
+
+
 NOT_KNOWN_HERE = ("unknown setting", "unknown key", "unknown module")
 
 
@@ -1522,6 +1542,7 @@ def check(fleet, roles, ms, hosts, porcelain=False, strict=True):
         warn_data_on_master(h, roles, ms)
         warn_control_on_one(h)
         warn_gateway_on_one(h)
+        warn_provider_key_shared(h)
     if errs and any(k in e for e in errs for k in NOT_KNOWN_HERE):
         # a setting or module this release does not know: most often the fleet was saved by a newer
         # one (another computer, the control node), and the cure is an update, not an edit of the file
@@ -2027,6 +2048,7 @@ def cmd_list(args):
             errs = settings_errors(roles, ms, h)
         warn_control_on_one(h)          # the app shows a machine's warnings on its Settings
         warn_gateway_on_one(h)
+        warn_provider_key_shared(h)
         o = Outputs(out_dir, h, media_dir_for(args, fleet))
         mesh_ip = (h.role_settings or {}).get("vpn_ip") or own_ip.get(h.name) or (
             master_ip if h.role in roles and roles[h.role].node_type == "master" else "")
@@ -5383,7 +5405,7 @@ def cmd_plan(args):
         if not x.get("stack", True):
             print("%s: no Compose project" % x["host"])
             continue
-        head = "%s (%s -> %s): " % (x["host"], x["release"] or "?", VERSION)
+        head = "%s (%s): " % (x["host"], VERSION if x["release"] == VERSION else "%s -> %s" % (x["release"] or "?", VERSION))
         if not x["changed"] and not x["removed_services"]:
             print(head + "nothing changes")
             continue

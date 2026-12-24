@@ -812,9 +812,10 @@ def questions(found=None):
                      "like 203.0.113.7. At home: a name from a dynamic DNS service that points at your router, like "
                      "myhome.example.org. Your phones and machines connect to it: by a name they also find it at another IP "
                      "address, by an IP address only there."},
-            {"id": "exit", "label": "How your devices reach the Internet on the VPN", "type": "choice", "default": "riseup", "when": "master_where in %s" % ",".join(list(providers.PROVIDERS) + ["vps", "home"]),
-             "options": [{"value": "riseup", "label": "Through Riseup (free, no account; run by volunteers, slower)"},
-                         {"value": "direct", "label": "Through the master's own connection (simplest)"}] + [
+            {"id": "exit", "label": "How your devices reach the Internet on the VPN", "type": "choice", "default": "direct", "when": "master_where in %s" % ",".join(list(providers.PROVIDERS) + ["vps", "home"]),
+             # (a second VPN behind the master is a choice, not the default: the owner, 24 Dec 2026)
+             "options": [{"value": "direct", "label": "Through the master's own connection (simplest)"},
+                         {"value": "riseup", "label": "Through Riseup (free, no account; run by volunteers, slower)"}] + [
                 # (`group` and `short`: a list that can have headings puts the providers under one, after the two simple
                 # ways. Kiwi's session, 16 Dec 2026: eleven choices in a row for a first network)
                 {"value": k, "label": ("Through " + v[0] + " (more private; needs an account there)") if k != "custom" else

@@ -8,7 +8,7 @@ order given, for pictures taken without a network (tests/drills/add-shots.sh). N
     tests/drills/add-shots.sh OUT OUT
 
 OUT gets 01-status.html, 02-federation.html, … Nothing real is asked or changed: the stand-in for
-kiwi-server answers `list`, `status`, `access`, `recovery` and `backups` from madeup.py, and the page listens on 127.0.0.1.
+kiwi-server answers `list`, `status`, `access`, `recovery`, `unlock` and `backups` from madeup.py, and the page listens on 127.0.0.1.
 The pages in the page's own look (KIWI_UI=shared, as a control node serves them); -e KIWI_UI=classic for its
 former templates (the tests' default, which drew a machine's problems without their buttons: #761, 14 Dec 2026).
 -e KIWI_SHOTS_NET=first_run (or media_made): the pages of a network just made, nothing installed (tests/networks.py).
@@ -37,6 +37,9 @@ elif what == "recovery":
     print(json.dumps(madeup.recovery(sys.argv[sys.argv.index("--status") + 1])))
 elif what == "backups" and "--porcelain" in sys.argv:
     print(json.dumps(madeup.snapshots(sys.argv[3])))
+elif what == "unlock" and "--porcelain" in sys.argv:
+    sys.path.insert(0, %(lib)r)
+    print(json.dumps({"machines": madeup.nbde()}))
 elif what in ("roles", "targets") and "--porcelain" in sys.argv:
     # what the program itself knows (roles, modules, their settings): the real CLI's answer, no network, no fleet,
     # so Add machine shows its presets and apps (a preview without them showed an empty Preset, 12 Dec 2026)
@@ -97,8 +100,15 @@ def main():
         fh.write(STAND_IN % {"here": HERE, "listed": json.dumps(listed), "status": json.dumps(status),
                              "lib": os.path.join(HERE, "..", "..", "lib")})
     case.c.kiwi = [sys.executable, stand_in]
-    case.ask("/login", {"password": case.PW})
+    case.c.accounts = madeup.accounts                       # people, requests, codes (as page-preview.py has them)
+    case.c.onion = lambda: {"%s.%s" % (x["service"], x["host"]): x for x in madeup.hidden()["services"]}
+    case.c.has_jabber_join = lambda: True
+    case.ask("/login", {"password": case.PW})               # the store opens: the devices go into it, not beside it
     case.c.refresh_status()
+    os.makedirs(os.path.join(case.f.dir, "secrets", "devices"), exist_ok=True)
+    for d, text in madeup.devices():
+        with open(os.path.join(case.f.dir, "secrets", "devices", d + ".conf"), "w") as fh:
+            fh.write(text)
     if os.environ.get("KIWI_SHOTS_HELD"):                   # (lychee: a restart that waits for its maintenance window)
         case.c.engine = lambda: {"lychee": {"state": "held", "held": ["reverse-proxy"], "window": "Sunday from 03:30", "whole": True}}
     with open(case.c.health_file, "w") as fh:                # what the status checks would have kept

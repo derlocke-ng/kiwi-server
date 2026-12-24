@@ -327,6 +327,54 @@ goes and the files follow. The databases of Immich and Paperless have one.
 A rotation that is open shows on the control page until every line is done or skipped, with who
 skipped it.
 
+## Credential reset (24 December 2026)
+
+The network password and the recovery key are both lost, and a controller is still there. Each of the two
+replaces the other, so with both gone there was no way on. A controller that is an admin asks for both anew
+with its own key (`credreset.py`; the waiting and stopping alone is `waitperiod.py`).
+
+1. The control node notes who asked, by name and key, in `control/credential-reset.json` (no secret in it) and
+   waits 24 hours.
+2. Every notification channel, every controller (`GET /api/watch`) and Overview say so. Every controller,
+   whatever its role, and an admin's login stop it with one click, at any time until it is finished.
+3. A second admin controller that confirms ends the wait.
+4. The controller that asked makes the new recovery key, shows it, has its last 8 characters typed back, and
+   sends its public half, its copy key and the new network password. The page's logins end.
+
+The time is what the control node ran, counted and written down each minute. It goes on after a restart and
+while the secret store is closed. A finished wait stays open for 7 days. One request at a time; a stopped one
+is told, and the next one waits 24 hours again. Using the network password or the recovery key to replace the
+other ends a request.
+
+**Closed store.** The controller sends its own secret key with the last step, and the control node opens the
+store with it. It is used in memory for that step and kept nowhere. The control node that has the store open
+already knows all that this key opens. If the control node's disk key does not open the pair that signs for the
+desktops, that pair is lost with the old keys: a new one is made, and the desktops need an enrolment code each.
+
+**Power cut.** All files of the change (the store, its list of keys, the network's settings, the salt, the
+desktops' signing pair, the end of the request) are written beside the store first, then put in place in one
+step (`Store.swap`). Before its list is written nothing has changed; after it the next start finishes it.
+
+**A stolen controller** that is an admin's can ask, too. What it can do in the 24 hours:
+
+- *Shut others out meanwhile:* no. While a request is under way the control node refuses changes to settings,
+  accounts and controllers, a push, and closing the store (`may.FROZEN`). Jobs, updates and reading go on.
+- *Stop the owner's request again and again:* yes, one stop each time. The audit log and the message name the
+  controller that stopped it. Remove it, then ask again. No request is under way then, so nothing is refused.
+- *Ask again and again to keep the refusal up:* no. The controller that asked can always be removed, which ends
+  its request.
+- *Move the clock:* no use. No clock time is compared, and time while the control node is off does not count.
+- *Confirm itself:* not with the same key, and not with a controller it let in: one that confirms must have been a
+  controller for 7 days when the reset was asked for. Two stolen admin controllers that are both older can.
+- *Remove the others first, then ask:* yes, as before: every admin controller can remove the others. The network
+  password or the recovery key still logs in and stops it.
+- *Go around it:* a controller's key opens the store, and the store holds the machines' SSH keys. Who uses them
+  as root on the control node is past every rule of its page. Against that only removing the controller and
+  rotating the keys helps (Rotation).
+
+A network without a control node does not need this: there a controller makes a new recovery key at any time
+(Secret store, *New…*), and there is no network password.
+
 ## Offboarding (22 December 2026)
 
 The owner, 18 December 2026: remove an admin's account and controllers, and rotate what they could know. It is

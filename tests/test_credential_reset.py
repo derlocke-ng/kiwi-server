@@ -1,6 +1,8 @@
 """Credential reset (backlog 378): the network password and the recovery key are both lost, and a controller is still there.
 It asks with its own key, everybody is told and can stop it for 24 hours, a second admin controller ends the wait, and the
 same controller sets both anew in one step (kiwiserver/credreset.py, waitperiod.py; docs/design/controllers.md)."""
+import contextlib
+import io
 import json
 import os
 import sys
@@ -12,7 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
-from kiwiserver import control as controlmod, credreset, may, store, ui, util, waitperiod  # noqa: E402
+from kiwiserver import cli, control as controlmod, controlsync, credreset, may, store, ui, util, waitperiod  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 HOUR = 3600
@@ -103,6 +105,9 @@ class TestWaitPeriod(unittest.TestCase):
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
 class TestCredentialReset(WebBase):
     def setUp(self):
+        cheap = mock.patch.dict(store.SCRYPT, n=2 ** 10)        # (many logins here; what a password costs is not the question)
+        cheap.start()
+        self.addCleanup(cheap.stop)
         super().setUp()
         util.write_bytes(self.f.path + ".age", store.encrypt_bytes(self.c.store.recipients, util.read_bytes(self.f.path)), 0o600)
         os.remove(self.f.path)
@@ -362,6 +367,47 @@ class TestCredentialReset(WebBase):
     def put(self, kept):
         for p, (data, mode) in kept.items():
             util.write_bytes(p, data, mode)
+
+    def cli(self, who, what="", stdin=""):
+        """`kiwi-server control credential-reset` on a controller, its answers from this page."""
+        from types import SimpleNamespace
+        api = SimpleNamespace(call=lambda method, path, body=None: self.api(method, path, who, body))
+        out = io.StringIO()
+        with mock.patch.object(controlsync, "api_for", lambda *a, **kw: (api, self.keys[who])), mock.patch.object(controlsync, "pull_api"), \
+                mock.patch.object(sys, "stdin", io.StringIO(stdin)), contextlib.redirect_stdout(out):
+            cli.control_credential_reset(SimpleNamespace(link=what, porcelain=False, fleet=self.f.path), self.c.fleet_dir, None)
+        return out.getvalue()
+
+    def test_the_command_line(self):
+        self.assertIn("no credential reset is under way", self.cli("laptop"))
+        self.assertIn("24 h", self.cli("laptop", "ask"))
+        with self.assertRaisesRegex(KiwiError, "laptop asked for it"):
+            self.cli("phone", "finish")
+        self.assertIn("stopped", self.cli("phone", "stop"))
+        self.cli("laptop", "ask")
+        self.assertIn("laptop can finish", self.cli("phone", "confirm"))
+        self.c._close()                                                 # (its own key goes along only then)
+        self.cli("laptop", "finish", "%s\n%s\n" % (self.recovery, NEW))
+        self.all_new()
+
+    def test_a_lost_answer(self):
+        """The control node took them and its answer did not come: it is asked how the reset ended."""
+        self.do("ask", "laptop")
+        self.do("confirm", "phone")
+        asked = self.r.wait.request["at"]
+
+        class Api:
+            def call(api, method, path, body=None):
+                got = self.api(method, path, "laptop", body)
+                if path.endswith("/finish"):
+                    raise util.NamedError("control-node-silent", "timed out")
+                return got
+        with mock.patch.object(controlsync, "pull_api") as pull:
+            controlsync.reset_finish(self.c.fleet_dir, "fleet.yaml", Api(), self.keys["laptop"], NEW, self.recovery, asked)
+            pull.assert_called_once()
+            with self.assertRaisesRegex(KiwiError, "nothing changed"):       # (an earlier one that was done does not count)
+                controlsync.reset_finish(self.c.fleet_dir, "fleet.yaml", Api(), self.keys["laptop"], NEW, self.recovery, asked - 5)
+        self.all_new()
 
     def test_told_on_the_channels(self):
         """The message that it was asked goes out when the store opens, where it was closed."""

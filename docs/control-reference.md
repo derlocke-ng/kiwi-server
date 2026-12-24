@@ -427,6 +427,27 @@ kiwi-server control new-password ~/kiwi/fleet.yaml      # asks for the recovery 
 It works with the secret store open or closed, and opens it. The old password's logins end. After five wrong recovery keys in ten
 minutes the control node takes no more for ten minutes.
 
+### The password and the recovery key are both lost
+
+A controller that is an admin can ask for a credential reset: *Controllers*, *This controller*, *Credential reset*, **Ask…** in
+Kiwi Server. In a terminal, on that controller:
+
+```bash
+kiwi-server control credential-reset ~/kiwi/fleet.yaml ask       # every controller and admin is told
+kiwi-server control credential-reset ~/kiwi/fleet.yaml           # how long it still waits
+kiwi-server control credential-reset ~/kiwi/fleet.yaml finish    # after 24 hours: shows a new recovery key, asks for a new password
+```
+
+- It waits 24 hours. The time counts while the control node runs, also with the secret store closed.
+- `confirm` on a second admin controller ends the wait. That controller must have been one for 7 days.
+- `stop` on any controller ends the request, and so does **Stop** on Overview.
+- Only the controller that asked can finish it, within 7 days.
+- Until then the control node refuses changes to settings, accounts and controllers. Jobs and updates go on.
+- All logins of the control page end when it is finished. The old recovery key opens only older network backups.
+
+Somebody asked and it was not one of you: stop it, remove that controller, then rotate the keys
+([controllers](design/controllers.md)).
+
 ### Restore a network from a network backup
 
 A network backup is the network's settings and keys as one encrypted file. The same first

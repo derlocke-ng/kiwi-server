@@ -3,6 +3,7 @@ other side. Everything that reaches a node goes through here — the fleet
 backup, `apply`, `status`, the tunnel `enroll` uses to reach the master's
 wg-easy — so one place knows how a host is addressed and how a failure reads.
 """
+import hashlib
 import os
 import re
 import shlex
@@ -64,6 +65,20 @@ def ssh_opts(identities=True):
     return opts
 
 
+def _whose():
+    """Which network's connection a kept one is: its known hosts and its login keys, as they are now. %C of ssh knows user, name
+    and port only, so a command for one network's `lime.home` went through the connection kept for another's, which nothing checks
+    again (24 Dec 2026). A key that was exchanged logs in anew too."""
+    said = [KNOWN_HOSTS or ""]
+    for i in IDENTITIES or []:
+        try:
+            st = os.stat(i)
+            said.append("%s %d %d" % (i, st.st_ino, st.st_mtime_ns))
+        except OSError:
+            said.append(str(i))
+    return hashlib.sha256("\n".join(said).encode()).hexdigest()[:10]
+
+
 def _reused(opts):
     """`opts` with one connection per machine kept for two minutes (ControlMaster): an apply makes
     some twenty calls to one machine, and a login is most of each one's second. Only for the plain
@@ -81,7 +96,7 @@ def _reused(opts):
         return opts
     out = []
     for o in opts:          # ssh takes the first value of an option: the "no" ones are replaced, not followed
-        out.append("ControlMaster=auto" if o == "ControlMaster=no" else "ControlPath=%s/%%C" % d if o == "ControlPath=none" else o)
+        out.append("ControlMaster=auto" if o == "ControlMaster=no" else "ControlPath=%s/%s-%%C" % (d, _whose()) if o == "ControlPath=none" else o)
     return out + ["-o", "ControlPersist=120"]
 
 

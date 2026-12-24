@@ -1341,6 +1341,7 @@ class TestMastersApi(StoreBase):
             ask(where, {"csrf": tok})
             self.assertIn("%s is the standby master of %s again" % (name, first), ask(where, {"csrf": tok})[1])
             self.assertNotIn(name, self.fleet_file()["hosts"])
+            self.assertIn("its keys of before are gone", ask(where, {"csrf": tok})[1])      # (it had its own from the change on)
             self.assertIn("is a standby master already", ask(where, {"csrf": tok})[1])
 
 

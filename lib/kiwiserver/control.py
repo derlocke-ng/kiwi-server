@@ -8614,7 +8614,7 @@ class Control:
         # (not one that names another LUKS password than the last: its agent takes the one from before off the disk now; nor one from
         # another LAN: it is named the nodes there with the answer)
         had = self._desk_facts(name)
-        if self.clock() - self._reported_at.get("client:" + name, 0) < 10 and all((says.get(k) or "") == (had.get(k) or "") for k in ("disk", "near", "home")):
+        if self.clock() - self._reported_at.get("client:" + name, 0) < 10 and all((says.get(k) or "") == (had.get(k) or "") for k in ("disk", "place", "near", "home")):
             return None
         self._reported_at["client:" + name] = self.clock()
         clientagent.keep(self.reports_dir, name, body)

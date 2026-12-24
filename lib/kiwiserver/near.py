@@ -396,7 +396,7 @@ def with_desks(fleet, told, name, lines, desks, groups=None, lan_groups=None, ru
                     and not may_desk(groups, lan_groups, address, nodes[n][0], nodes[n][3], nodes[n][1]["lan"])]
             if rules:
                 out.append("%s %s %s" % (line, "full" if full else "split", ",".join(over) or "-"))
-        elif fresh_ and home in nodes and nodes[home][4] == site and may_desk(groups, lan_groups, address, h, vpn, s["lan"]):
+        elif fresh_ and home in carry and home in nodes and nodes[home][4] == site and may_desk(groups, lan_groups, address, h, vpn, s["lan"]):
             out.append(line)
     return out + (own_rules(vpn, rules) if name in carry and there and rules else [])
 

@@ -455,21 +455,21 @@ class TestAtHome(AtSite):
             self.assertIn("near -", c.client_answer("desk", "", b""))
             self.assertEqual(c.client_near("desk", *asked), (None, "no node at its site"))
 
-    def test_a_report_from_another_lan_counts_at_once(self):
-        """The agent reports as soon as it checked a LAN. Ten seconds after another report that was dropped, and the PC heard
+    def test_a_report_from_a_node_counts_at_once(self):
+        """The agent reports as soon as a gateway node carries it. Ten seconds after another report that was dropped, and the PC heard
         of the nodes a minute later (lab, 23 Dec 2026)."""
         c = self.with_desk()
-        self.says(c, near_on=False)
-        self.assertEqual(self.nodes_of(c), [])
-        home = read(clientagent.report_path(c.reports_dir, "desk"))
+        self.says(c, home="")
+        away = read(clientagent.report_path(c.reports_dir, "desk"))
         with mock.patch.object(c, "_client_asks", lambda *_a: ("key", None)), mock.patch.object(c, "_has_new"), mock.patch.object(c, "_desk_joined"):
-            self.assertIsNone(c.client_report("desk", "", "", "", home.encode()))
-            self.assertIsNone(c.client_report("desk", "", "", "", (home + "near on\n").encode()))
-            self.assertEqual(self.nodes_of(c), ["lime", "nashi"])
-            self.assertIsNone(c.client_report("desk", "", "", "", home.encode()))
-            self.assertEqual(self.nodes_of(c), [])
-            # the same LAN: the ten seconds hold
-            self.assertIsNone(c.client_report("desk", "", "", "", (home + "uptime 7\n").encode()))
+            self.assertIsNone(c.client_report("desk", "", "", "", away.encode()))
+            self.assertEqual(self.nodes_of(c)[1], [])
+            self.assertIsNone(c.client_report("desk", "", "", "", (away + "home kumquat\n").encode()))
+            self.assertEqual(self.nodes_of(c)[1], ["lime", "nashi"])
+            self.assertIsNone(c.client_report("desk", "", "", "", away.encode()))
+            self.assertEqual(self.nodes_of(c)[1], [])
+            # the same place: the ten seconds hold
+            self.assertIsNone(c.client_report("desk", "", "", "", (away + "uptime 7\n").encode()))
             self.assertNotIn("uptime 7", read(clientagent.report_path(c.reports_dir, "desk")))
 
 

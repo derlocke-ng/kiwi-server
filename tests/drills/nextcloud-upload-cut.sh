@@ -25,7 +25,8 @@ unit() { if [ "$RT" = podman ]; then systemctl "$1" "$2.service"; else docker "$
 H=$(occ "$NC" php occ config:system:get overwrite.cli.url 2>/dev/null | tr -d '\r'); H=${H#*://}; H=${H%%/*}
 [ -n "$H" ] || { echo "Nextcloud's name not found"; exit 2; }
 head -c 24 /dev/urandom | base64 | tr -d '/+=\n' > "$W/pw"; printf 'OC_PASS=%s\n' "$(cat "$W/pw")" > "$W/env"
-occ "$NC" php occ user:delete "$U" >/dev/null 2>&1          # (of a drill that was cut off)
+gone() { occ "$NC" php occ user:delete "$U" >/dev/null 2>&1; occ "$NC" rm -rf "/mnt/ncdata/$U"; }     # (a file still locked keeps the folder)
+gone                                                        # (of a drill that was cut off)
 occ --env-file "$W/env" "$NC" php occ user:add --password-from-env "$U" >/dev/null 2>&1 || { echo "no user"; exit 2; }
 printf 'user = "%s:%s"\n' "$U" "$(cat "$W/pw")" > "$W/k"; rm -f "$W/env" "$W/pw"
 at() { # the web server's own address, or the proxy: that one keeps an upload until it is whole and hands it on
@@ -71,5 +72,5 @@ elif [ "$s" = "$(sha256sum < "$W/old")" ]; then echo "read back ($code): the old
 elif [ "$code" = 423 ]; then echo "the file is locked: cut off, look again in an hour ($(stat -c %s "$DATA") bytes in it)"; rc=1
 else echo "read back ($code): DAMAGED, $(stat -c %s "$W/got") bytes"; rc=1; fi
 echo "older versions kept: $(occ "$NC" sh -c "ls /mnt/ncdata/$U/files_versions 2>/dev/null | wc -l")"
-occ "$NC" php occ user:delete "$U" >/dev/null 2>&1
+gone
 exit "$rc"

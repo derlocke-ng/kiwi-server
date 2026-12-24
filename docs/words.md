@@ -114,7 +114,7 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | QR code | the square barcode | [ISO/IEC 18004](https://www.iso.org/standard/62021.html) |
 | latest handshake | when a machine, desktop or device last talked to the master over the VPN | [wg(8)](https://man7.org/linux/man-pages/man8/wg.8.html) |
 | pre-shared key | WireGuard's extra symmetric key | [WireGuard protocol](https://www.wireguard.com/protocol/) |
-| Auto-connect | on a phone: Kiwi turns the VPN on automatically away from a site; on a desktop: its VPN moves to the master that answers, and to the network's gateway on a checked LAN | |
+| Auto-connect | on a phone: Kiwi turns the VPN on automatically away from a site; on a desktop: its VPN moves to the master that answers, and on a checked LAN to the network's gateway and the nodes there | |
 | exit | going out to the Internet through another master or a linked network | [Tailscale exit nodes](https://tailscale.com/kb/1103/exit-nodes) |
 | multihop | an exit through two hops | [Mullvad multihop](https://mullvad.net/en/help/multihop-wireguard) |
 | VPN server | the master's WireGuard server: plain WireGuard, or wg-easy where `wg_easy` is on | [wg-easy](https://github.com/wg-easy/wg-easy) |

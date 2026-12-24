@@ -85,10 +85,10 @@ while True: threading.Thread(target=one, args=s.accept(), daemon=True).start()
 """
 GET = r"""
 import socket, sys, time
-# ADDRESS SECONDS: the numbered pieces of one connection; how many came, whether in order, the longest silence
+# ADDRESS SECONDS [SILENCE]: the numbered pieces of one connection; how many came, whether in order, the longest silence
 try: c = socket.create_connection((sys.argv[1], 8000), 5)
 except OSError as e: print("refused 0 0.0"); sys.exit(0)
-c.settimeout(25); end = time.time() + float(sys.argv[2]); last = time.time(); gap = 0.0; want = 0; buf = b""; said = "same"
+c.settimeout(float((sys.argv + ["25"])[3])); end = time.time() + float(sys.argv[2]); last = time.time(); gap = 0.0; want = 0; buf = b""; said = "same"
 try:
     while time.time() < end:
         d = c.recv(4096)

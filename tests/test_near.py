@@ -3,6 +3,8 @@ that report from the same site, each with its WireGuard public key, the pair's p
 where it listens in the LAN now; the machine's agent takes them, sealed as its secrets are, and keeps them where the
 mesh app reads them. kiwi-modules' tests/netns/one-address.sh proves what the mesh app does with them."""
 import base64
+import hashlib
+import hmac
 import os
 import subprocess
 import sys
@@ -10,12 +12,20 @@ import time
 import unittest
 from unittest import mock
 
+import yaml
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 sys.path.insert(0, HERE)
+import desktop_keys  # noqa: E402
 from test_kiwiserver import Base, have, write  # noqa: E402
 
-from kiwiserver import config, control as controlmod, facts, machineagent as agent, near, pieces, wgeasy  # noqa: E402
+from kiwiserver import clientagent, config, control as controlmod, facts, machineagent as agent, near, offboard, pieces, wgeasy  # noqa: E402
+
+
+def read(path):
+    with open(path) as f:
+        return f.read()
 
 
 def key_of(name):
@@ -33,7 +43,8 @@ def report(place="", here="", port=51830, lan="", ways=()):
 HOME, OFFICE = "a" * 16, "b" * 16
 
 
-class TestNeighbours(Base):
+class AtSite(Base):
+    """A made-up network with two sites, and its control node."""
     def setUp(self):
         super().setUp()
         write(os.path.join(self.tmp, "secrets", "seed"), "S" * 32)
@@ -61,6 +72,21 @@ class TestNeighbours(Base):
     def names(self, lines):
         return [x.split()[0] for x in lines]
 
+    # ---- the control node ---------------------------------------------------------------------------------------------
+    def control(self, f, clock=time.time):
+        c = controlmod.Control(f.path, kiwi_cmd=["false"], clock=clock, run_dir=os.path.join(self.tmp, "ram"))
+        locked = mock.patch.object(controlmod.Control, "locked", lambda _self: False)
+        locked.start()
+        self.addCleanup(locked.stop)
+        self.reports = c.reports_dir
+        return c
+
+    def reported(self, **reports):
+        for name, text in reports.items():
+            write(os.path.join(self.reports, name + ".txt"), text)
+
+
+class TestNeighbours(AtSite):
     def test_a_report_says_where_a_machine_listens_and_how_it_reaches_its_neighbours(self):
         got = near.said(report(HOME, "c" * 16, 51830, "192.168.1.20", [("nashi", "direct"), ("kumquat", "master")]))
         self.assertEqual(got, {"port": 51830, "lan": "192.168.1.20", "place": HOME, "here": "c" * 16,
@@ -159,18 +185,12 @@ class TestNeighbours(Base):
         self.assertEqual(got["lime"], ["guest", "nashi"])
         self.assertEqual(pairs(f, None, {"iot": {"subnet": "192.168.20.0/24", "reach": ["nashi"]}})["kumquat"], ["nashi"])
 
-    # ---- the control node ---------------------------------------------------------------------------------------------
-    def control(self, f, clock=time.time):
-        c = controlmod.Control(f.path, kiwi_cmd=["false"], clock=clock, run_dir=os.path.join(self.tmp, "ram"))
-        locked = mock.patch.object(controlmod.Control, "locked", lambda _self: False)
-        locked.start()
-        self.addCleanup(locked.stop)
-        self.reports = c.reports_dir
-        return c
-
-    def reported(self, **reports):
-        for name, text in reports.items():
-            write(os.path.join(self.reports, name + ".txt"), text)
+    def test_a_machine_in_one_of_the_modules_own_groups_is_nobodys_neighbour(self):
+        """guest has an address of the module's own group guests, which the network's file does not name."""
+        c = self.control(self.network())
+        self.reported(lime=report(HOME, lan="192.168.1.20"), nashi=report(HOME, lan="192.168.1.21"), guest=report(HOME, lan="192.168.1.50"))
+        self.assertEqual([x.split()[0] for x in c.near_text("lime").splitlines()], ["nashi"])
+        self.assertEqual(c.near_text("guest"), "")
 
     @unittest.skipUnless(have("openssl"), "openssl not installed")
     def test_the_control_node_names_them_signed_and_sealed(self):
@@ -220,6 +240,169 @@ class TestNeighbours(Base):
         late = time.time() + agent.FRESH + 60
         c2 = self.control(f, clock=lambda: late)
         self.assertIsNone(c2.near_line("lime"))
+
+
+class TestAtHome(AtSite):
+    """A desktop on a LAN its agent checked (docs/design/one-address.md, "A PC at home"; backlog 389): it is told the nodes
+    there, and they are told it; only where the masters let everything of the pair through."""
+
+    def with_desk(self, groups=None, lan_groups=None, block=None, at="10.8.6.2", **desks):
+        f = self.network(groups=groups, lan_groups=lan_groups)
+        data = yaml.safe_load(read(f.path))
+        data["clients"] = dict({"desk": block or {}}, **desks)
+        write(f.path, yaml.safe_dump(data, sort_keys=False))
+        for name, ip in (("desk", at), ("other", "10.8.6.3")):
+            write(os.path.join(self.tmp, "secrets", "devices", name + ".conf"),
+                  "[Interface]\nPrivateKey = %s\nAddress = %s/32\n\n[Peer]\nPublicKey = %s\nEndpoint = vpn.example.org:51820\n"
+                  "AllowedIPs = 10.8.0.0/16\n" % (key_of("pc-" + name), ip, wgeasy.public_key(key_of("gate"))))
+        c = self.control(config.Fleet.load(f.path))
+        self.reported(lime=report(HOME, lan="192.168.1.20"), nashi=report(HOME, lan="192.168.1.21"),
+                      papaya=report(OFFICE, lan="192.168.2.30"))
+        self.says(c)
+        return c
+
+    def says(self, c, name="desk", place=HOME, agent=near.NEAR_AGENT, near_on=True, age=0):
+        path = clientagent.report_path(c.reports_dir, name)
+        write(path, "hostname x\n%s%sagent %s\n" % ("place %s\n" % place if place else "", "near on\n" if near_on else "", agent))
+        os.utime(path, (time.time() - age,) * 2)
+
+    def told_to(self, c, node):
+        """The desktops a node is told."""
+        return [x.split()[0] for x in c.near_text(node).splitlines() if x.endswith(" -")]
+
+    def nodes_of(self, c, name="desk"):
+        return [x.split()[0] for x in c._client_near(name).splitlines() if not x.startswith("at ")]
+
+    def test_both_ends_are_told_the_same_pair(self):
+        c = self.with_desk()
+        lines = c._client_near("desk").splitlines()
+        self.assertEqual(lines[0], "at " + HOME)
+        self.assertEqual([x.split()[0] for x in lines[1:]], ["lime", "nashi"])          # (papaya stands at the office)
+        _n, public, psk, vpn, lan = lines[1].split()
+        self.assertEqual((public, vpn, lan), (wgeasy.public_key(key_of("lime")), "10.8.0.5", "192.168.1.20:51830"))
+        mine = [x for x in c.near_text("lime").splitlines() if x.startswith("desk ")]
+        self.assertEqual(mine, ["desk %s %s 10.8.6.2 -" % (wgeasy.public_key(key_of("pc-desk")), psk)])
+        self.assertNotEqual(psk, lines[2].split()[2])                                   # another key for every pair
+        self.assertNotIn("-", [x.split()[4] for x in c.near_text("lime").splitlines() if x.startswith("nashi ")])
+        self.assertEqual(self.told_to(c, "papaya"), [])
+
+    def test_only_on_a_lan_it_checked_and_only_as_long(self):
+        c = self.with_desk()
+        for change in ({"near_on": False}, {"place": ""}, {"place": "c" * 16}, {"agent": near.NEAR_AGENT - 1}, {"age": near.DESK_FRESH + 60}):
+            self.says(c, **change)
+            self.assertEqual((self.nodes_of(c), self.told_to(c, "lime")), ([], []), change)
+        self.says(c, age=near.DESK_FRESH - 60)                  # (one that slept at home is direct at once)
+        self.assertEqual((self.nodes_of(c), self.told_to(c, "lime")), (["lime", "nashi"], ["desk"]))
+        self.says(c, place=OFFICE)                              # another site of the network: the nodes there
+        self.assertEqual((self.nodes_of(c), self.told_to(c, "lime"), self.told_to(c, "papaya")), (["papaya"], [], ["desk"]))
+
+    def test_auto_connect_off_is_off_at_both_ends(self):
+        for block, there in (({"kind": "managed"}, False), ({"kind": "managed", "tunnel_choice": True}, True), ({}, True)):
+            c = self.with_desk(block=dict(block, auto_connect=False))
+            # (its report says that it uses it: its person's own choice, where they have one, else a report from before)
+            self.assertEqual((self.nodes_of(c), self.told_to(c, "lime")), (["lime", "nashi"], ["desk"]) if there else ([], []), block)
+            self.says(c, near_on=False)
+            self.assertEqual((self.nodes_of(c), self.told_to(c, "lime")), ([], []), block)
+
+    def test_a_group_given_less_than_everything_gets_none(self):
+        """The masters' rules would not see what goes over the LAN: fail closed."""
+        def ends(**kw):
+            c = self.with_desk(**kw)
+            got = self.nodes_of(c)
+            self.assertEqual([n for n in ("lime", "nashi") if self.told_to(c, n)], got, kw)
+            return got
+        staff = lambda **g: {"staff": dict({"subnet": "10.8.6.0/24"}, **g)}         # noqa: E731
+        self.assertEqual(ends(groups=staff()), ["lime", "nashi"])                   # (nothing said: everything)
+        self.assertEqual(ends(groups=staff(reach=["nodes"])), ["lime", "nashi"])
+        self.assertEqual(ends(groups=staff(reach=["lime"])), ["lime"])
+        for less in ({"reach": ["lime:443"]}, {"reach": ["apps"]}, {"reach": []}, {"reach": ["all"], "peers": False}, {"reach": ["192.168.1.20"]}):
+            self.assertEqual(ends(groups=staff(**less)), [], less)
+        # in two groups, the narrower one counts; another group's limits are not this desktop's
+        self.assertEqual(ends(groups=dict(staff(), one={"subnet": "10.8.6.2/32", "reach": []})), [])
+        self.assertEqual(ends(groups=dict(staff(), one={"subnet": "10.8.7.0/24", "reach": []})), ["lime", "nashi"])
+        # the node's side: a node in a group of its own that may not reach everything, by its VPN or its LAN address
+        self.assertEqual(ends(groups=dict(staff(), dmz={"subnet": "10.8.0.5/32", "reach": ["nashi"]})), ["nashi"])
+        self.assertEqual(ends(lan_groups={"iot": {"subnet": "192.168.1.21/32", "reach": ["apps"]}}), ["lime"])
+        # what cannot be read is no permission
+        self.assertEqual(ends(groups=staff(subnet="10.8.6.0/ab", reach=["apps"])), [])
+        # the older setting for devices that reach no other peer
+        self.assertEqual(near.may_desk(near.vpn_groups([{"isolated_subnet": "10.8.6.0/24"}]), None, "10.8.6.2", None, "10.8.0.5", "192.168.1.20"), False)
+        # and a second master's own group
+        self.assertEqual(list(near.vpn_groups([{"groups": {"a": {"reach": []}}}, {"groups": {"a": {}}}])), ["0/a", "1/a"])
+
+    def test_a_network_that_names_no_groups_has_the_modules_own(self):
+        """The network's file names VPN groups only after the first change on Access rules. Until then the masters are set up with
+        the module's own: guests (no other peers), pentest (nothing) and family (apps) get no direct connection."""
+        for at, want in (("10.8.1.2", []), ("10.8.2.2", []), ("10.8.5.2", []), ("10.8.3.2", ["lime", "nashi"]), ("10.8.6.2", ["lime", "nashi"])):
+            c = self.with_desk(at=at)
+            self.assertEqual((self.nodes_of(c), self.told_to(c, "lime")), (want, ["desk"] if want else []), at)
+
+    def test_a_masters_settings_that_cannot_be_read_mean_no_direct_way(self):
+        from kiwiserver import roles
+        c = self.with_desk()
+        fails = mock.patch.object(roles, "resolve_settings", side_effect=controlmod.KiwiError("vpn-server: no such setting"))
+        with fails, mock.patch.object(controlmod.util, "warn") as warned:
+            self.assertEqual((self.nodes_of(c), c.near_text("lime")), ([], ""))          # (nor its neighbours there)
+            self.assertEqual(c.near_line("lime").split(" ")[1], "-")
+        self.assertIn("VPN groups cannot be read", warned.call_args[0][0])
+        self.assertEqual((self.nodes_of(c), self.told_to(c, "lime")), (["lime", "nashi"], ["desk"]))     # (not kept)
+
+    def test_a_removal_ends_it(self):
+        c = self.with_desk()
+        self.assertEqual((self.nodes_of(c), self.told_to(c, "lime")), (["lime", "nashi"], ["desk"]))
+        for state, there in (("waiting", False), ("failed", False), ("ok", False), ("skipped", True)):
+            with mock.patch.object(offboard.Offboarding, "under_way", lambda _s, name=None: [{"name": "anna", "steps": [{"key": "device:desk", "state": state}]}]):
+                self.assertEqual(bool(self.told_to(c, "lime")), there, state)
+        data = yaml.safe_load(read(c.fleet_path))
+        del data["clients"]["desk"]
+        write(c.fleet_path, yaml.safe_dump(data, sort_keys=False))
+        c2 = self.control(config.Fleet.load(c.fleet_path))
+        self.assertEqual((self.nodes_of(c2), self.told_to(c2, "lime")), ([], []))
+
+    def test_an_address_in_the_second_masters_range_goes_with_it(self):
+        self.assertEqual(near._parallel("10.8.0.5", "10.8.0.0/16", "10.9.0.0/16"), "10.9.0.5")
+        for mesh, phones in (("10.8.0.0/16", "10.8.0.0/16"), ("10.8.0.0/16", ""), ("10.8.0.0/16", "10.9.0.0/24"), ("10.7.0.0/16", "10.9.0.0/16")):
+            self.assertEqual(near._parallel("10.8.0.5", mesh, phones), "", (mesh, phones))
+
+    @unittest.skipUnless(have("openssl"), "openssl not installed")
+    def test_the_desktop_is_told_with_its_report_and_fetches_it_signed(self):
+        c = self.with_desk()
+        pem = os.path.join(self.tmp, "desk.pem")
+        write(pem, desktop_keys.pair()[0])
+        ready = c._answers_ready(config.Fleet.load(c.fleet_path))
+        with mock.patch.object(c, "_client_profile", lambda _n: (b"", "0" * 64)), \
+                mock.patch.object(c, "_client_keys", lambda: {"desk": {"public": desktop_keys.pair()[1], "answers": ready}}):
+            lines = c.client_answer("desk", "", b"")
+            text = c._client_near("desk")
+            self.assertIn("near " + pieces.checksum(text.encode()), lines)
+            h = desktop_keys.headers(pem, "near", "desk", int(time.time()), c.answers.half())
+            asked = (h["X-Kiwi-Time"], h["X-Kiwi-Answers"], h["X-Kiwi-Sign"])
+            body, sign = c.client_near("desk", *asked)
+            self.assertEqual(body.decode(), text)
+            self.assertTrue(clientagent.signed(c.answers.half(), clientagent.answer_text("near", "desk", body), sign))
+            # a request for something else, or signed by nobody: nothing. Elsewhere: told that there is none
+            wrong = desktop_keys.headers(pem, "profile", "desk", int(time.time()), c.answers.half())
+            self.assertIsNone(c.client_near("desk", wrong["X-Kiwi-Time"], wrong["X-Kiwi-Answers"], wrong["X-Kiwi-Sign"])[0])
+            self.says(c, near_on=False)
+            self.assertIn("near -", c.client_answer("desk", "", b""))
+            self.assertEqual(c.client_near("desk", *asked), (None, "no node at its site"))
+
+    def test_a_report_from_another_lan_counts_at_once(self):
+        """The agent reports as soon as it checked a LAN. Ten seconds after another report that was dropped, and the PC heard
+        of the nodes a minute later (lab, 23 Dec 2026)."""
+        c = self.with_desk()
+        self.says(c, near_on=False)
+        self.assertEqual(self.nodes_of(c), [])
+        home = read(clientagent.report_path(c.reports_dir, "desk"))
+        with mock.patch.object(c, "_client_asks", lambda *_a: ("key", None)), mock.patch.object(c, "_has_new"), mock.patch.object(c, "_desk_joined"):
+            self.assertIsNone(c.client_report("desk", "", "", "", home.encode()))
+            self.assertIsNone(c.client_report("desk", "", "", "", (home + "near on\n").encode()))
+            self.assertEqual(self.nodes_of(c), ["lime", "nashi"])
+            self.assertIsNone(c.client_report("desk", "", "", "", home.encode()))
+            self.assertEqual(self.nodes_of(c), [])
+            # the same LAN: the ten seconds hold
+            self.assertIsNone(c.client_report("desk", "", "", "", (home + "uptime 7\n").encode()))
+            self.assertNotIn("uptime 7", read(clientagent.report_path(c.reports_dir, "desk")))
 
 
 CURL = r"""
@@ -356,6 +539,18 @@ class TestAgentTakesItsNeighbours(unittest.TestCase):
         self.assertIn("kiwi-engine near kumquat master\nkiwi-engine near nashi direct\n", sent)
         self.assertNotIn("../x", sent)
         self.assertEqual(near.said(sent)["ways"], {"kumquat": "master", "nashi": "direct"})
+
+    def test_a_pc_that_lost_its_rights_is_out_before_an_order_or_an_apply(self):
+        """Both take minutes, and the line that takes the PC away counts for fifteen (review of 24 Dec 2026)."""
+        write(self.peers, "desk %s %s 10.8.6.2 -\n" % ("K" * 43 + "=", "P" * 43 + "="))
+        stack = os.path.join(self.t, "bin/no-kiwi-stack")
+        write(stack, "#!/bin/bash\n[ -e %s ] && echo there >> %s/when || echo gone >> %s/when\n" % (self.peers, self.t, self.t))
+        os.chmod(stack, 0o755)
+        at = int(time.time())
+        text = "order\nlime\nab-1\nheld\n-\n%d" % at
+        self.run_agent("order ab-1 held - %d %s" % (at, hmac.new(self.KEY.encode(), text.encode(), hashlib.sha256).hexdigest()), self.line("-"))
+        self.assertEqual(set(self.read("when").split()), {"gone"})
+        self.assertIsNone(self.kept())
 
     def test_its_neighbours_stay_when_other_pieces_are_applied(self):
         """The agent keeps the folder it runs and the one before, and removes every other one beside them: not the zone,

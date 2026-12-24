@@ -54,7 +54,9 @@ LIMIT = 64 * 1024
 # 50: one address on both masters (docs/design/one-address.md): its connections carry it alone, and where a master is asked is
 # told by the profile, never read from a route
 # 53: the control node's answers are signed with a key pair; the desktop has the public half
-VERSION = 53        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 54: on a LAN it checked it reaches the nodes there directly, over the LAN (docs/design/one-address.md, "A PC at home"); without
+# a kill switch it checks the LAN too, for that alone
+VERSION = 54        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -112,6 +114,8 @@ if [ -s /var/lib/kiwi-client/vpn-b.sum ]; then
         case $n in ""|*[!0-9.]*) ;; *) echo "exit_via $n" ;; esac
     fi
 fi
+# on a LAN it checked, with Auto-connect on: the control node names it the nodes there, and it to them (near.py; agent 54)
+[ -s /run/kiwi-client-watch/verified ] && [ "$(cat /var/lib/kiwi-client/auto 2>/dev/null)" = on ] && echo "near on"
 [ -s /var/lib/kiwi-client/auto ] && echo "auto_connect $(cat /var/lib/kiwi-client/auto)"        # on or off (agent 32; one master too: 39)
 # its kill switch, when something is wrong with it: none on a managed desktop, which has the network's locked file and its
 # Internet beside the VPN (backlog 274, found on a freshly installed one, 22 Dec 2026); a network file it refused, with its
@@ -358,6 +362,7 @@ if [ "${1:-}" = leave ]; then
     # this computer leaves the network: everything the agent put on it goes, the agent last
     [ "$(id -u)" = 0 ] || { echo "as root: sudo $0 leave" >&2; exit 2; }
     systemctl disable --now -q kiwi-client-agent.timer 2>/dev/null; systemctl disable --now -q kiwi-client-watch.service 2>/dev/null
+    nft delete table ip kiwi_client_near 2>/dev/null
     dev=$(luks); slot=$(cat "$st/unlock.slot" 2>/dev/null)
     if [ -n "$slot" ] && [ -n "$dev" ]; then clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1 && echo "the disk no longer unlocks by the network's Tang servers (its LUKS password does, as before)"; fi
     con=$(cat "$st/vpn.name" 2>/dev/null)     # the one it made, not one of the same name made by hand
@@ -797,6 +802,7 @@ ks_seen() {     # STATUS: whether the kill switch here is one this agent works w
     # the tunnel in force and whether its person may change it (network_mode, network_choice), for the report
     t=$(printf '%%s\n' "$1" | sed -n 's/^\(network_mode\|network_choice\) = \(.*\)/\1 \2/p' | tr 'A-Z' 'a-z')
     [ "$t" = "$(cat "$st/ks.tunnel" 2>/dev/null)" ] || printf '%%s\n' "$t" > "$st/ks.tunnel"
+    auto_own "$1"
     # set aside by root's `kiwi-killswitch panic` (network_aside): no protection until the network sends changed settings.
     # Root's way out of a file that locks a computer out, so the agent does not undo it; it says so, here and in each report
     if [ "$(printf '%%s\n' "$1" | ks_key network_aside | tr 'A-Z' 'a-z')" = true ]; then
@@ -814,7 +820,7 @@ ks_seen() {     # STATUS: whether the kill switch here is one this agent works w
 ks_now() {      # STAT: the kill switch's status (GetStatus, by its own command). The watch keeps what it read and reads again
     # after each of the kill switch's signals (events), every 5 minutes, and with every look while it gets no signals; a
     # look without the watch reads each time. Nothing without a kill switch here, or while it does not answer
-    if [ ! -x /usr/local/sbin/kiwi-killswitchd ]; then STAT= KS_AT=; rm -f "$st/ks.ok" "$st/ks.old" "$st/ks.error" "$st/ks.aside" "$st/ks.tunnel"; return 0; fi
+    if [ ! -x /usr/local/sbin/kiwi-killswitchd ]; then STAT= KS_AT=; auto_own ""; rm -f "$st/ks.ok" "$st/ks.old" "$st/ks.error" "$st/ks.aside" "$st/ks.tunnel"; return 0; fi
     if [ -z "${KS_LISTENS:-}" ] || [ -n "${KS_NEW:-}" ] || [ -z "${KS_STAT:-}" ] || [ $((SECONDS - ${KS_AT:-0})) -ge "${KIWI_KS_POLL:-300}" ]; then
         KS_STAT=$(ks_status); KS_AT=$SECONDS; KS_NEW=; KS_WAIT=
     fi
@@ -847,24 +853,37 @@ auto_of() {     # PROFILE: its masters, the network's gateways and the kill swit
     # watch runs with a place on the VPN, on or off: the kill switch's mode is followed at once in both. Auto-connect
     # (off: `auto_connect off`, the choice made for this computer) only decides whether its VPN is moved: to the other
     # master, and to the network's gateway on a LAN this agent checked (the owner, 22 Dec 2026)
-    local p=$1 was
+    local p=$1
     sed -n 's/^master //p' "$p" > "$st/masters.new" && mv -f "$st/masters.new" "$st/masters"
     sed -n 's/^gateway //p' "$p" > "$st/gateways.new" && mv -f "$st/gateways.new" "$st/gateways"
     sed -n 's/^killswitch //p' "$p" | base64 -d > "$st/ks.json.new" 2>/dev/null && mv -f "$st/ks.json.new" "$st/ks.json"
     rm -f "$st/ks.json.new"
     if [ ! -s "$st/masters" ]; then         # no place on the VPN (any more): nothing to look at
-        rm -f "$st/masters" "$st/gateways" "$st/ks.json" "$st/prefer" "$st/ksmode" "$st/exit" "$st/auto" "${vrec:?}"
+        rm -f "$st/masters" "$st/gateways" "$st/ks.json" "$st/prefer" "$st/ksmode" "$st/exit" "$st/auto" "$st/auto.set" "$st/auto.own" "$st/near" "${vrec:?}"
         watch_set no; return 0
     fi
     grep -q '^b ' "$st/masters" || rm -f "$st/prefer"
-    was=$(cat "$st/auto" 2>/dev/null)
-    if [ "$(sed -n 's/^auto_connect //p' "$p")" = off ]; then
-        echo off > "$st/auto"; [ "$was" = off ] || say "Auto-connect is off: its VPN stays with its first master, on every LAN"
-    else
-        echo on > "$st/auto"; [ "${was:-on}" = on ] || say "Auto-connect is on: its VPN follows where it is"
-    fi
+    if [ "$(sed -n 's/^auto_connect //p' "$p")" = off ]; then echo off > "$st/auto.set"; else echo on > "$st/auto.set"; fi
+    auto_now
     watch_set yes
     return 0
+}
+auto_now() {    # Auto-connect as it counts ($st/auto): what the network set; or its person's own choice (auto_own), where the network
+    # leaves the tunnel to them: a computer that is not managed, or a managed one with `tunnel_choice` (the network's file says so)
+    local was now
+    line was "$st/auto"; line now "$st/auto.set"
+    if [ -s "$st/auto.own" ] && grep -Eq '"locked": *false|"choice": *true' "$st/ks.json" 2>/dev/null; then line now "$st/auto.own"; fi
+    [ -n "$now" ] && [ "$now" != "$was" ] || return 0
+    echo "$now" > "$st/auto"
+    if [ "$now" = off ]; then say "Auto-connect is off: its VPN stays with its first master, on every LAN"
+    elif [ -n "$was" ]; then say "Auto-connect is on: its VPN follows where it is"; fi
+}
+auto_own() {    # STATUS: its person's own choice, which the kill switch keeps (network_auto_connect: on or off; none without it)
+    local x= was
+    case $'\n'${1,,}$'\n' in *$'\nnetwork_auto_connect = on\n'*) x=on ;; *$'\nnetwork_auto_connect = off\n'*) x=off ;; esac
+    line was "$st/auto.own"; [ "$x" != "$was" ] || return 0
+    if [ -n "$x" ]; then echo "$x" > "$st/auto.own"; else rm -f "$st/auto.own"; fi
+    [ ! -s "$st/masters" ] || auto_now
 }
 ks_text() {     # the kill switch's file: the network's (its profile), `prefer` the master that answers, and this agent's word on the
     # LAN it checked (`verified`, with NetworkManager's run: nm_invocation, and how often the card had lost its link when
@@ -886,11 +905,11 @@ ks_text() {     # the kill switch's file: the network's (its profile), `prefer` 
 ks_again() { [ -s "$st/ks.json" ] && killswitch quiet; }
 unverify() {    # the record of a checked LAN goes (another activation, another LAN, a check that failed); the kill switch is told
     [ -e "$vrec" ] || return 0
-    rm -f "${vrec:?}" "${wst:?}/checked" "${wst:?}/failed"; ks_again
+    rm -f "${vrec:?}" "${wst:?}/checked" "${wst:?}/failed"; near_off; ks_again         # (before the check of this LAN, which can take seconds)
 }
 forget() {      # nothing this agent checked counts any more: when its watch starts and when it stops (no record outlives it)
     mkdir -m 0700 "$wst" 2>/dev/null
-    rm -f "${vrec:?}" "${wst:?}/tried" "${wst:?}/checked" "${wst:?}/failed"; ks_again
+    rm -f "${vrec:?}" "${wst:?}/tried" "${wst:?}/checked" "${wst:?}/failed"; near_off; near_tell; ks_again
 }
 # The watch is this agent's one part that never rests, and each program it starts costs a laptop's battery 1 to 10 ms of CPU time:
 # 5 %% of a core with agent 49. What it does every 2 s starts none but the echo: `clock`, `line` and `masters_read` are the
@@ -1191,10 +1210,11 @@ home_check() {  # HOME_IS: the network's gateway on this LAN, when this agent ch
     # its link, counted before the check (link_losses). While the record stands the check is repeated every 20 s. The
     # record goes when nothing answers twice in a row, and at once when something answers without the network's
     # certificate (gw_answers)
-    local gw dev line macs checks name mac act nm ll rec now last rc
+    local gw dev line macs checks name mac act nm ll rec now last rc what
     HOME_IS= HOME_DUE=                                      # (HOME_DUE: a check that did not pass is due again within the minute)
-    # no kill switch here that takes a checked LAN (ks_seen): none is checked
-    [ -e "$st/ks.ok" ] || return 0
+    # a kill switch here that takes no checked LAN (ks_seen): none is checked. Without a kill switch it is checked for the
+    # direct connections alone (near_turn): the Internet stays with the master
+    [ -e "$st/ks.ok" ] || [ ! -x /usr/local/sbin/kiwi-killswitchd ] || return 0
     read -r gw dev < <(ip -4 route show default table main 2>/dev/null \
         | awk '$1 == "default" && $2 == "via" {for (i = 4; i < NF; i++) if ($i == "dev") {print $3, $(i + 1); exit}}')
     mac=; [ -n "$gw" ] && [ -n "$dev" ] \
@@ -1204,7 +1224,7 @@ home_check() {  # HOME_IS: the network's gateway on this LAN, when this agent ch
     line=; [ -n "$mac" ] && line=$(awk -v ip="$gw" -v mac="$mac" '$1 == ip && index("," $2 ",", "," mac ",") {print; exit}' "$st/gateways" 2>/dev/null)
     if [ -z "$line" ]; then unverify; return 0; fi
     read -r _ macs checks name <<< "$line"
-    HOME_AT="$dev $checks"
+    HOME_AT="$dev $checks" HOME_MAC=$mac
     act=$(nmcli -g GENERAL.CON-PATH device show "$dev" 2>/dev/null)
     case $act in /org/freedesktop/NetworkManager/ActiveConnection/*) ;; *) act= ;; esac
     case ${act##*/} in ""|*[!0-9]*) unverify; return 0 ;; esac
@@ -1233,9 +1253,224 @@ home_check() {  # HOME_IS: the network's gateway on this LAN, when this agent ch
     echo "$rec" > "$wst/tried"
     if gw_answers "$dev" "$checks"; then
         printf '%%s\n' "$rec" > "$vrec"; echo "$now" > "$wst/checked"; rm -f "$wst/failed"; ks_again
-        say "on the network's own LAN (the gateway $name, checked on $dev): its Internet goes through the gateway once the kill switch trusts it"
+        what=; [ ! -e "$st/ks.ok" ] || what=": its Internet goes through the gateway once the kill switch trusts it"
+        say "on the network's own LAN (the gateway $name, checked on $dev)$what"
         HOME_IS=$name HOME_DUE=
     fi
+}
+# ---- The nodes at its site, over the LAN (docs/design/one-address.md, "A PC at home"; near.py; backlog 389). On a LAN this
+# agent checked ($vrec), with Auto-connect on, each node the control node named for this site ($st/near) becomes one more
+# WireGuard peer in the VPN connection that leads to it: at its LAN address, for its one VPN address and nothing else. No
+# address, no route and no name changes, and the master stays the peer for the whole subnet: without the node's own peer
+# every packet goes to the master. A node takes this way only after a handshake and a ping of full size to its VPN
+# address. While something is sent to it and nothing comes back, it is asked at once, and when none of three pings gets an
+# answer its peer goes: through the master again, and tried again after a pause. Nothing is sent to find that out while
+# nothing is sent anyway; each node gets a keepalive every 25 s, as the master does.
+declare -A NN=() NP=() NK=() NX=() NL=()        # by VPN address: name, public key, pre-shared key, address at the second master, LAN address
+declare -A NG=() NT=() NW=() NR=() NQ=()        # and: "try" or "direct", when it is tried next, tries so far, bytes received and sent
+declare -A NEAR_LEFT=()                         # to be told that this computer is reached through the master again: its interface
+NEAR_REC='' NEAR_PLACE='' NEAR_IF='' NEAR_TX=0 NEAR_LEFT_N=0 NEAR_ASKED=0 NEAR_TOLD='' NEAR_MORE=0 NEAR_AT=0
+near_ask() {    # a LAN just checked: its report tells the control node now, not with the next minute's. Again after 12 s, twice at
+    # most, while no report said so (near_said): one that ran already had been written before
+    local x y; line x "$vrec"; line y "$wst/near.said"
+    if [ -z "$x" ] || [ "$x" = "$y" ]; then NEAR_TOLD=$x; return 0; fi
+    if [ "$x" != "$NEAR_TOLD" ]; then NEAR_TOLD=$x NEAR_MORE=2
+    elif [ "$NEAR_MORE" -gt 0 ] && [ $((SECONDS - NEAR_ASKED)) -ge 12 ]; then NEAR_MORE=$((NEAR_MORE - 1))
+    else return 0; fi
+    NEAR_ASKED=$SECONDS
+    systemctl start --no-block kiwi-client-agent.service 2>/dev/null
+}
+near_said() {   # RECORD: the control node took a report: the checked LAN it told of, or none
+    if [ -n "$1" ] && grep -qx "near on" "$body"; then echo "$1" > "$wst/near.said"; else rm -f "${wst:?}/near.said"; fi
+}
+near_lost() {   # did the card of the checked LAN lose its link since the check (link_losses, read by the shell)? A cable moved within
+    # seconds is no new activation to NetworkManager
+    local dev ll f x n=0
+    IFS='|' read -r _ dev _ _ _ ll 2>/dev/null < "$vrec" || return 1
+    for f in "/sys/class/net/$dev/carrier_down_count" "/sys/class/net/$dev"/lower_*/carrier_down_count; do line x "$f"; n=$((n + ${x:-0})); done
+    [ "$n" != "${ll:-$n}" ] || return 1
+    [ "$n" = "${NEAR_LL:-}" ] || { NEAR_LL=$n; LOST=1; }          # (a whole look now, which checks the LAN anew: once for each loss)
+    return 0
+}
+near_want() {   # a checked LAN, the nodes of a site known, Auto-connect on, its tunnel up? The shell's own, no program
+    local v
+    [ -s "$vrec" ] && [ -s "$st/near" ] || return 1
+    line v "$st/auto"; [ "$v" != off ] || return 1
+    if near_lost; then return 1; fi
+    line v "$wst/mode"; case $v in full|network|gateway) return 0 ;; esac
+    return 1
+}
+near_keep() {   # which peers it added, for a run of this agent that knows nothing of them (forget): "INTERFACE KEY ADDRESS"
+    local v
+    if [ -z "${!NG[*]}" ]; then rm -f "${wst:?}/near.on"; return 0; fi
+    for v in "${!NG[@]}"; do echo "$NEAR_IF ${NP[$v]} $v"; done > "$wst/near.on"
+}
+near_out() {    # ADDRESS: its peer goes; the master carries it from the next packet on
+    wg set "$NEAR_IF" peer "${NP[$1]}" remove 2>/dev/null
+    [ "${NG[$1]:-}" != direct ] || { NEAR_LEFT[$1]=$NEAR_IF; NEAR_LEFT_N=10; }
+    unset "NG[$1]" "NR[$1]" "NQ[$1]"
+}
+near_off() {    # none any more: another LAN, one that counts as checked no more, Auto-connect off, the watch stops
+    local ifc pub v
+    if [ -s "$wst/near.on" ]; then
+        while read -r ifc pub v; do
+            wg set "$ifc" peer "$pub" remove 2>/dev/null
+            [ "${NG[$v]:-direct}" != direct ] || { NEAR_LEFT[$v]=$ifc; NEAR_LEFT_N=10; }     # (forget knows no NG: each is told)
+        done < "$wst/near.on"
+        rm -f "${wst:?}/near.on"
+        NG=(); near_names
+        say "reaches the nodes through its master"
+    fi
+    NN=() NP=() NK=() NX=() NL=() NG=() NT=() NW=() NR=() NQ=(); NEAR_REC= NEAR_IF=; rm -f "${wst:?}/near.took"
+}
+near_tell() {   # a node answers where it heard this computer last: one ping through the master to each that was reached directly,
+    # again with the next turns while it does not answer (no network yet), ten at most
+    local v; local -A p=()
+    [ -n "${!NEAR_LEFT[*]}" ] || return 0
+    for v in "${!NEAR_LEFT[@]}"; do ping -n -q -c 1 -W 1 -I "${NEAR_LEFT[$v]}" "$v" >/dev/null 2>&1 & p[$v]=$!; done
+    for v in "${!p[@]}"; do if wait "${p[$v]}"; then unset "NEAR_LEFT[$v]"; fi; done
+    NEAR_LEFT_N=$((NEAR_LEFT_N - 1)); [ "$NEAR_LEFT_N" -gt 0 ] || NEAR_LEFT=()
+}
+near_names() {  # a second master gives a node's name an address of its own range (NX), which only that master knows: it means the
+    # node's VPN address while the node is reached directly. The chains stay once they were made, with a rule that needs connection
+    # tracking: without both the kernel translates an open connection no more either, and it breaks (lab, 24 Dec 2026)
+    local v r=
+    for v in "${!NG[@]}"; do [ "${NG[$v]}" != direct ] || [ "${NX[$v]}" = - ] || r="$r ip daddr ${NX[$v]} dnat to $v;"; done
+    [ -n "$r" ] || nft list table ip kiwi_client_near >/dev/null 2>&1 || return 0
+    # (a connection that is open already is never translated: it stays with the second master, which translates it)
+    r=" tcp flags & syn != syn accept;$r"
+    nft -f - 2>/dev/null <<N
+table ip kiwi_client_near
+delete table ip kiwi_client_near
+table ip kiwi_client_near {
+    chain out { type nat hook output priority -110; policy accept;$r ct state new accept; }
+    chain pre { type nat hook prerouting priority -110; policy accept;$r ct state new accept; }
+}
+N
+}
+near_ready() {  # the nodes for the place it is at, and the connection that leads to them
+    local at name pub psk vpn lan x o rec v; local -A seen=()
+    line rec "$vrec"
+    if [ "$rec" != "$NEAR_REC" ]; then
+        NEAR_REC=$rec; NEAR_PLACE=$(printf '%%s\n%%s' "$(cat "$d/salt")" "${HOME_MAC:-}" | sha256sum | cut -c1-16)
+        rm -f "${wst:?}/near.took"
+    fi
+    if [ ! -e "$wst/near.took" ] || [ "$st/near" -nt "$wst/near.took" ]; then
+        : > "$wst/near.took"
+        while read -r name pub psk vpn lan; do
+            if [ "$name" = at ]; then at=" $pub $psk $vpn $lan "; continue; fi
+            case ${at:-} in *" $NEAR_PLACE "*) ;; *) break ;; esac              # (the nodes of another site)
+            o=-; case $vpn in *,*) o=${vpn#*,}; vpn=${vpn%%%%,*} ;; esac
+            case $vpn$o$lan in *[!0-9.:-]*) continue ;; esac
+            case $vpn/$lan in *.*.*.*/*.*.*.*:*) ;; *) continue ;; esac
+            seen[$vpn]=1; x="${NP[$vpn]:-} ${NK[$vpn]:-} ${NL[$vpn]:-}"
+            if [ "$x" != "$pub $psk $lan" ]; then
+                [ -z "${NG[$vpn]:-}" ] || near_out "$vpn"
+                NT[$vpn]=0; NW[$vpn]=0
+            fi
+            NN[$vpn]=$name NP[$vpn]=$pub NK[$vpn]=$psk NX[$vpn]=$o NL[$vpn]=$lan
+        done < "$st/near"
+        for v in "${!NP[@]}"; do
+            [ -z "${seen[$v]:-}" ] || continue
+            [ -z "${NG[$v]:-}" ] || near_out "$v"
+            unset "NN[$v]" "NP[$v]" "NK[$v]" "NX[$v]" "NL[$v]" "NT[$v]" "NW[$v]"
+        done
+        near_keep
+    fi
+    [ -n "${!NP[*]}" ] || return 1
+    if ! command -v wg >/dev/null 2>&1; then
+        [ -e "$st/near.none" ] || { : > "$st/near.none"; say "wireguard-tools is not installed: the nodes at its site are reached through its master"; }
+        return 1
+    fi
+    if [ -z "$NEAR_IF" ] || [ -n "${WHOLE_TURN:-}" ]; then
+        for v in "${!NP[@]}"; do break; done
+        x=$(ip -o route get "$v" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p')
+        case $x in "${MC[a]:-}"|"${MC[b]:-}") ;; *) x= ;; esac                  # (its connection is down)
+        if [ "$x" != "$NEAR_IF" ]; then for v in "${!NG[@]}"; do near_out "$v"; done; NEAR_IF=$x; near_keep; fi
+    fi
+    [ -n "$NEAR_IF" ]
+}
+declare -A DH=() DR=() DT=() DA=()
+near_dump() {   # what WireGuard says of its peers: the last handshake, bytes received and sent, the addresses, each by its key
+    local pub ip hs rx tx
+    DH=() DR=() DT=() DA=()
+    while read -r pub _ _ ip hs rx tx _; do [ -n "$tx" ] && DH[$pub]=$hs DR[$pub]=$rx DT[$pub]=$tx DA[$pub]=$ip; done < <(wg show "$NEAR_IF" dump 2>/dev/null)
+}
+near_ping() {   # SIZE PACKETS SECONDS ADDRESS ...: SAID, the ones that answered in time
+    local v s=$1 n=$2 w=$3; local -A p=(); shift 3; SAID=" "
+    for v; do ping -n -q -c "$n" -i 0.2 -W "$w" -M "do" -s "$s" -I "$NEAR_IF" "$v" >/dev/null 2>&1 & p[$v]=$!; done
+    for v in "${!p[@]}"; do if wait "${p[$v]}"; then SAID="$SAID$v "; fi; done
+}
+near_later() {  # ADDRESS: tried again after 10 s, for two minutes (the node hears of this computer with its next report), then after a
+    # pause that doubles, up to 15 minutes
+    local n=$((${NW[$1]:-0} + 1)) p=10
+    NW[$1]=$n; [ "$n" -le 12 ] || { n=$((n - 12)); [ "$n" -le 7 ] || n=7; p=$((10 << n)); [ "$p" -le 900 ] || p=900; }
+    clock; NT[$1]=$((NOW + p))
+}
+near_turn() {   # [quick]: after a look. Quick: only when a node is due, or when more was sent on the connection than the echo to the
+    # master (the kernel's counter, read by the shell)
+    local v x m due='' new='' odd='' ok='' was
+    LOST=
+    if ! near_want; then
+        [ ! -s "$wst/near.on" ] || near_off
+        near_ask; near_tell; return 0
+    fi
+    near_ask
+    WHOLE_TURN=; [ "${1:-}" = quick ] || WHOLE_TURN=1
+    if ! near_ready; then near_tell; return 0; fi
+    clock
+    for v in "${!NP[@]}"; do
+        case ${NG[$v]:-} in try) due=1 ;; "") [ "$NOW" -lt "${NT[$v]:-0}" ] || due=1 ;; esac
+    done
+    line x "/sys/class/net/$NEAR_IF/statistics/tx_packets"; x=${x:-0}
+    [ $((x - NEAR_TX)) -lt 2 ] && [ "$x" -ge "$NEAR_TX" ] || due=1
+    NEAR_TX=$x
+    if [ -z "$due$WHOLE_TURN" ]; then near_tell; return 0; fi
+    near_dump; was="${!NG[*]} ${NG[*]}"
+    for v in "${!NP[@]}"; do
+        x=${NP[$v]}
+        if [ "${NG[$v]:-}" = direct ]; then
+            if [ "${DA[$x]:-}" != "$v/32" ]; then unset "NG[$v]"; NT[$v]=0 NW[$v]=0       # (the connection was made anew)
+                        # (nothing came since the last look; or that one is a while ago, and what came may be from before)
+            elif [ $((${DT[$x]} - ${NQ[$v]:-0})) -gt 40 ] && { [ "${DR[$x]}" = "${NR[$v]:-}" ] || [ $((SECONDS - NEAR_AT)) -gt 3 ]; }; then odd="$odd $v"; fi
+            NR[$v]=${DR[$x]:-} NQ[$v]=${DT[$x]:-0}
+        fi
+        if [ -z "${NG[$v]:-}" ] && [ "$NOW" -ge "${NT[$v]:-0}" ]; then
+            wg set "$NEAR_IF" peer "$x" preshared-key <(printf '%%s\n' "${NK[$v]}") endpoint "${NL[$v]}" persistent-keepalive 25 allowed-ips "" 2>/dev/null || { near_later "$v"; continue; }
+            NG[$v]=try NT[$v]=$NOW new=1
+        fi
+    done
+    NEAR_AT=$SECONDS
+    [ -z "$new" ] || { near_keep; sleep 0.3; near_dump; }           # (a handshake in a LAN takes a few milliseconds)
+    clock
+    for v in "${!NG[@]}"; do
+        [ "${NG[$v]}" = try ] || continue
+        x=${NP[$v]}
+        if [ "${DH[$x]:-0}" != 0 ] && [ $((NOW - DH[$x])) -lt 150 ] && wg set "$NEAR_IF" peer "$x" allowed-ips "$v/32" 2>/dev/null; then ok="$ok $v"
+        elif [ $((NOW - NT[$v])) -ge 6 ]; then near_out "$v"; near_later "$v"; fi
+    done
+    if [ -n "$ok" ]; then
+        line m "/sys/class/net/$NEAR_IF/mtu"; m=${m:-1280}
+        # shellcheck disable=SC2086
+        near_ping $((m - 28)) 1 1 $ok
+        x=
+        for v in $ok; do
+            NG[$v]=direct
+            case $SAID in *" $v "*) NW[$v]=0 NR[$v]=0 NQ[$v]=0; unset "NEAR_LEFT[$v]"; x="$x ${NN[$v]}" ;;
+                *) near_out "$v"; near_later "$v" ;; esac
+        done
+        [ -z "$x" ] || say "reaches directly over this LAN:$x"
+    fi
+    if [ -n "$odd" ]; then
+        # shellcheck disable=SC2086
+        near_ping 56 3 0.5 $odd
+        for v in $odd; do
+            case $SAID in *" $v "*) continue ;; esac
+            near_out "$v"; near_later "$v"; say "${NN[$v]} does not answer over this LAN: through its master again"
+        done
+    fi
+    [ "$was" = "${!NG[*]} ${NG[*]}" ] || { near_keep; near_names; }
+    near_tell
 }
 connect_state() {       # MODE: what the agent does with its VPN now, for Kiwi Agent and anyone who looks; no secret in it
     local x c l pf
@@ -1297,7 +1532,8 @@ looked() {      # [quick]: the look itself, by whoever holds the lock
     WHOLE=1
     ks_now
     ks_again                                    # (its file as this agent wrote it: mended here too, not only with the report)
-    [ -e "$st/ks.ok" ] || unverify              # (no kill switch that takes a checked LAN: none counts)
+    # (a kill switch that takes no checked LAN: none counts)
+    [ -e "$st/ks.ok" ] || [ ! -x /usr/local/sbin/kiwi-killswitchd ] || unverify
     mode=$(mode_of); last=$(cat "$st/ksmode" 2>/dev/null)
     case $mode in
         own|off)
@@ -1321,6 +1557,7 @@ looked() {      # [quick]: the look itself, by whoever holds the lock
                 return 0
             fi
             rec=$(cat "$vrec" 2>/dev/null); home_check; home=$HOME_IS
+            [ -x /usr/local/sbin/kiwi-killswitchd ] || home=        # (nothing here lets the Internet past the master)
             # The gateway carries the Internet only once the kill switch says that it trusts it (its status after it read
             # the record). The master keeps the default route until then: no moment without either, and no lock-out when
             # the kill switch does not take the record. A record of this very look it has not read yet: what the watch
@@ -1457,7 +1694,7 @@ watch() {       # the watch (kiwi-client-watch.service): a whole look at once wh
     # began (still). The kill switch's status is read when it signals, not with every look (ks_now). What was checked
     # before it ran counts not
     local w rc n how= what born= last=0 t0 left every
-    MISS= SAME= ASK= BUS_GONE= CONN_FILES=() WHOLE_AT=0 HOME_AT= HOME_DUE= DOWN= LOOKED= AGAIN_DUE=
+    MISS= SAME= ASK= BUS_GONE= LOST= CONN_FILES=() WHOLE_AT=0 HOME_AT= HOME_DUE= DOWN= LOOKED= AGAIN_DUE=
     forget
     while :; do
         if [ ! -s "$st/masters" ]; then sleep 60; continue; fi
@@ -1471,17 +1708,22 @@ watch() {       # the watch (kiwi-client-watch.service): a whole look at once wh
             fi
         fi
         ms_now; t0=$MS
-        if [ "$how" = quick ]; then still || look quick
-        else
-            same || { if [ -n "$ASK" ]; then look quick; else whole; fi; }      # (everything the same, only the echo missing: counted as in between)
-            last=$SECONDS
-        fi
+        if [ "$how" = near ]; then near_turn quick
+        elif [ "$how" = quick ]; then still || look quick; near_turn quick
+        elif same; then last=$SECONDS; near_turn quick
+        elif [ -n "$ASK" ]; then look quick; last=$SECONDS; near_turn quick     # (everything the same, only the echo missing: counted as in between)
+        else whole; last=$SECONDS; near_turn; fi
         MISS=
+        [ -z "$LOST" ] || { SAME= last=0; }
         every=${KIWI_WATCH_EVERY:-15}; [ -s "$vrec" ] && every=${KIWI_WATCH_EVERY:-20}
         left=$(( (last + every - SECONDS) * 1000 )); how=
         if [ -n "${MN[b]:-}" ]; then
             ms_now; n=$(( 2000 - MS + t0 ))
             if [ "$n" -lt "$left" ]; then left=$n; how=quick; fi
+        # one master: every 5 s whether something is sent to a node that is reached directly (a counter, read by the shell), and
+        # in the minute after a LAN was checked whether its nodes were named
+        elif [ -s "$wst/near.on" ] || [ -n "${!NEAR_LEFT[*]}" ] || { [ -s "$vrec" ] && [ $((SECONDS - NEAR_ASKED)) -lt 60 ]; }; then
+            if [ "$left" -gt 5000 ]; then left=5000; how=near; fi
         fi
         [ "$left" -ge 100 ] || left=100
         printf -v n '%%d.%%03d' $((left / 1000)) $((left %% 1000))
@@ -1855,6 +2097,23 @@ notice() {      # a notification on each of their desktops
             notify-send -a "Kiwi Agent" -u critical -i system-reboot-symbolic "$1" "$2" >/dev/null 2>&1
     done
 }
+near_take() {   # the nodes at its site, named by the control node's answer ("near SUM", "-" for none): fetched, signed for this computer,
+    # kept for the watch (near_turn). Root's alone: each line holds a pre-shared key
+    local want p h code got sum
+    want=$(sed -n 's/^near //p' "$1" | head -n 1)
+    case $want in
+        "") return 0 ;;
+        -) rm -f "$st/near"; return 0 ;;
+        *[!0-9a-f]*) return 0 ;;
+    esac
+    [ -s "$st/near" ] && [ "$(sha256sum < "$st/near" | cut -d' ' -f1)" = "$want" ] && return 0
+    p=$st/near.new; h=$(mktemp); asks near; rm -f "$p"
+    code=$(umask 077; curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$p" -D "$h" -w '%%{http_code}' "${hdr[@]}" "$URL/api/client/near" 2>/dev/null)
+    got=$(sed -n 's/^[Xx]-[Kk]iwi-[Ss]ign: *//p' "$h" | tr -d '\r\n'); rm -f "$h"
+    if [ "$code" = 200 ] && sum=$(sha256sum < "$p" | cut -d' ' -f1) && printf 'client-near-is\n%%s\n%%s' "$NAME" "$sum" | by_control "$got"; then
+        chmod 0600 "$p"; mv -f "$p" "$st/near"
+    else rm -f "$p"; [ "$code" != 200 ] || say "the nodes at its site are not signed by the control node: left"; fi
+}
 orders() {      # the control node's answer: lines "order ID WHAT - AT SIGNATURE"
     local kind id what target at sign said rc now mode
     while read -r kind id what target at sign; do
@@ -1946,6 +2205,7 @@ esac
 # a LAN checked before this boot or this run of NetworkManager counts no more: out of the kill switch's file, also while the watch
 # does not run (written only when that changes it; review of 18 Dec 2026)
 ks_again
+line near_rec "$vrec"
 d="$d" timeout 45 bash "$d/facts.sh" > "$body" 2>/dev/null
 [ -s "$st/told" ] && cat "$st/told" >> "$body"          # what its orders came to, since the last report taken
 now=$(date +%%s)
@@ -2083,6 +2343,7 @@ if [ "$out" = 200 ]; then
             && [ "$(cat "$st/bind.boot" 2>/dev/null)" != "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" ]; then
         disk_network                            # the bind that waited for this start (clevis layered before it)
     fi
+    near_said "$near_rec"; near_take "$resp"
     orders "$resp"
     roles_again
     # an order ran, or its disk has a new LUKS password: that goes at once, not with the next minute's report (once)
@@ -2420,6 +2681,8 @@ def parse(text):
             out[k] = v
         elif k == "auto_connect" and v in ("on", "off"):      # Auto-connect (agent 32)
             out[k] = v
+        elif k == "near" and v == "on":           # it is on a LAN it checked: direct connections there (agent 54, near.py)
+            out[k] = v
         elif k == "killswitch" and (v in ("old", "missing", "stopped")
                                     or re.fullmatch(r"(refused|missing:|old:) [ -~]{1,160}|aside( [0-9]{1,12})?", v)):
             # what is wrong with its kill switch (agent 39: old; 40: missing, refused with its reason; 44: stopped, set
@@ -2602,6 +2865,13 @@ def _ks_modes(block, conf_text):
         default = {"split": "network"}.get(managed[0], managed[0])
         return (["full", "network"] if managed[1] else [default]), default, True, managed[1]
     return list(MODES), "full" if full else "network", False, False     # a client added with --full starts with everything
+
+
+def auto_connect_own(block):
+    """Is Auto-connect its person's own choice (the owner, 23 Dec 2026)? On a computer that is not managed; on a managed one where
+    the admin allows it, with the tunnel: one permission, `tunnel_choice`. The agent's auto_now says the same."""
+    tunnel = tunnel_shown(block)
+    return tunnel is None or tunnel[1]
 
 
 def auto_connect(block):

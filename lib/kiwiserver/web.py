@@ -5440,7 +5440,7 @@ def make_app(control: Control):
         """{managed, tunnel, tunnel_choice, rings, apps, auto_connect} -> as GET: saved as its Settings save them (control.set_computer:
         the checks of machtable.desk_settings, the audit log under the controller). A key left out stays as it is; `managed` true
         or false; `tunnel` full, split or off and `tunnel_choice` true or false (its person may change it between full and
-        split), on a managed desktop only; `rings` the Tang servers it is bound to, [] none; `apps` the Flatpak ids a managed desktop has; `auto_connect`
+        split, and Auto-connect), on a managed desktop only; `rings` the Tang servers it is bound to, [] none; `apps` the Flatpak ids a managed desktop has; `auto_connect`
         true or false (two masters: its VPN follows where it is). Kiwi Server's Save and `desktop set` send it."""
         who = bearer(request)
         if not who:
@@ -6845,6 +6845,17 @@ def make_app(control: Control):
         body, sig = control.client_profile(name, h.get("x-kiwi-time") or "", h.get("x-kiwi-answers") or "", h.get("x-kiwi-sign") or "")
         if body is None:
             return JSONResponse({"error": sig}, status_code=503 if "locked" in sig else 403)
+        return PlainTextResponse(body.decode(), headers={"X-Kiwi-Sign": sig, "Cache-Control": "no-store"})
+
+    @app.get("/api/client/near")
+    def client_near(request: Request):
+        """The nodes at the site a desktop is at (near.desk_lines), asked for with its own key, no login; signed with the key of
+        its answers. It holds pre-shared keys: for this desktop only."""
+        h = request.headers
+        body, sig = control.client_near(h.get("x-kiwi-client") or "", h.get("x-kiwi-time") or "", h.get("x-kiwi-answers") or "",
+                                        h.get("x-kiwi-sign") or "")
+        if body is None:
+            return JSONResponse({"error": sig}, status_code=503 if "locked" in sig else 404 if sig.startswith("no node") else 403)
         return PlainTextResponse(body.decode(), headers={"X-Kiwi-Sign": sig, "Cache-Control": "no-store"})
 
     def desktop_rows():
@@ -10260,7 +10271,8 @@ def make_app(control: Control):
 
     @app.post("/api/controllers/waiting/{name}")
     async def api_answer_join(request: Request, name: str):
-        """{"allow": true|false}: a controller's yes or no to a device that asked to manage the network."""
+        """{"allow": true|false, "fingerprint"}: a controller's yes or no to a device that asked to manage the network. With the
+        fingerprint it showed, only that key is let in."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -10268,7 +10280,7 @@ def make_app(control: Control):
         if body is None or not isinstance(body.get("allow"), bool):
             return JSONResponse({"error": 'a JSON object: {"allow": true or false}'}, status_code=400)
         try:
-            done = await run_in_threadpool(control.answer_join, name, body["allow"], who)
+            done = await run_in_threadpool(control.answer_join, name, body["allow"], who, str(body.get("fingerprint") or ""))
         except storemod.KindError as e:
             return JSONResponse({"error": str(e)}, status_code=409)
         except KiwiError as e:

@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.424.0 — DNS over TLS on every master, and restores that survive a rotation
+
+- **DNS on a master without a VPN client** goes over TLS (Cloudflare, port 853), as through a VPN client: the hosting provider no longer reads the names the network looks up. Apply the masters. A provider that blocks port 853: empty *Fallback resolvers over TLS* in the DNS app's settings.
+- **First run:** devices reach the Internet through the master's own connection by default; Riseup or a VPN provider is a choice. Networks that exist keep theirs.
+- **A PC with its own VPN behind a gateway node:** its tunnel to a master goes straight out through the router again, not inside the node's own tunnel. Apply the gateway nodes.
+- **A network restored from an older backup works again after a rotation:** when the service secrets were rotated after the network backup was made, *Rotate keys*, **Service secrets** brings every machine and app onto one set again. Until then an apply says so and changes nothing. A lost `secrets/seed` is refused before anything changes, by an apply and by a rotation.
+- **A restored app gets the service secrets in force,** also when its backup is older than the last rotation; one whose password a person had set in the app is named, with what to do. A backup holds none of these secrets.
+- **A data disk's LUKS key** on a machine is never replaced by one that does not open the disk.
+- **Two masters in use:** a warning while both use one WireGuard key at a VPN provider: give the second one its own, or take its VPN client out.
+- **Reboot and Power off** of the control node: says that Kiwi can send its LUKS password too. **Preview** shows one version where nothing changes, no arrow.
+
 ## 2.423.0 — A phone joins from outside again, and two masters have a link
 
 - **Phones join from outside again:** a QR code works away from the LAN. Its one-time VPN key may reach the control page only, and the masters did not know that page by its own name. Apply the masters.

@@ -66,7 +66,8 @@ the Kiwi session on 22 December 2026:
 6. `GET /api/controllers/waiting`: [{name, fingerprint, invite (the invite's id as `/api/invites`
    shows it), since, from, again}]. The screen that showed a code replaces its QR code with the request
    of that invite; every controller's page and Kiwi list all of them under Controllers.
-   `POST /api/controllers/waiting/NAME` {"allow": true|false}, by any controller that is logged in.
+   `POST /api/controllers/waiting/NAME` {"allow": true|false, "fingerprint"}, by any controller that is logged in. With the
+   fingerprint it showed, only that key is let in.
 7. A closed Kiwi: `joining` in `GET /api/watch`: [{name, fingerprint, since}], a notification that
    opens the request; a watch token only reads it. A request nobody answered in its fifteen minutes is
    "odd" afterwards.
@@ -285,7 +286,7 @@ rotation brings an SSH key per controller.)
   last says which files belong together (a folder caught mid-sync is refused); a computer
   asks to join as controller by leaving its public key in `requests/`, and a controller that can
   open the secret store accepts or denies it (`control join --dir`, `control requests|accept|deny`;
-  Kiwi Server shows the request when it syncs).
+  Kiwi Server shows the request when it syncs). Each save there is signed ([signed-folder.md](signed-folder.md)).
 
 ## Rotation
 

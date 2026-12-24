@@ -42,7 +42,8 @@ STAYS = {
     "exports": "personal data for one download", "netboot": "install media, made again when asked for",
     "netboot-said.json": "about the install media here",
     "synced": "a controller's", "synced-folder": "a controller's", "folder": "a controller's", "remote": "a controller's",
-    "base.age": "a controller's", "base-folder.age": "a controller's",
+    "base.age": "a controller's", "base-folder.age": "a controller's", "folder-revisions": "a controller's", "folder-saving": "a controller's",
+    "folder-came.age": "a controller's",
     "synced.unfinished": "a controller's", "synced-folder.unfinished": "a controller's", "state-out.json": "a controller's", "state-handed": "a controller's",
     "move-pending.json": "a controller's", "move-push.json": "a controller's",
 }

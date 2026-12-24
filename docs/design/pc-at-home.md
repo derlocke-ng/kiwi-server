@@ -221,6 +221,28 @@ Three runs, 24 December 2026, without NetworkManager, DHCP and the kill switch (
 | A port the group is not given | refused by the gateway node |
 | The gateway node goes off, the PC changes back after 6 s | connections go on, pause 6.6 s |
 
+**With the agent and kiwi-killswitch 0.7.0** (`tests/drills/pc-at-home.py`, 24 December 2026): names asked, connections opened and a DNS
+server asked directly all the time, every frame of the PC's cable captured and sorted.
+
+| | Full tunnel | Split tunnel |
+|---|---|---|
+| Home after the cable, an address by DHCP among it | 1.6 s | 1.0 to 1.8 s |
+| The node dead: the masters after | 3.8 s | 2.3 to 3.4 s |
+| DNS past WireGuard: at the office, coming home, at home, node dead, one master or both silent, leaving, a LAN with home's addresses, asleep and awake elsewhere, the agent killed, NetworkManager and systemd-resolved restarted | 0 | 0 |
+| Anything else past it (split tunnel: Internet through the node) | 0 | 0 |
+
+Found by it, each with its test:
+
+- **The seconds before home is proven.** DHCP names the node as the gateway, and 20 to 33 packets of the Internet went to it on each arrival with
+  split tunnel. What has a node as its next hop is dropped now until the LAN's router has its place (`ways_shut`). It is lifted on a LAN
+  with the same addresses where no node shakes hands.
+- **The site's DNS server** was never asked with the kill switch on: it lets questions out to the servers in its file alone. The site's is
+  in it behind the master's first, and before it once it answers.
+- **A refused first file closes the computer.** Only WireGuard gets out, by the marks of the connections there are. So the first file is
+  written once both connections are made, and while the kill switch is closed the agent brings them up. A real boot showed it: they had been
+  down since the last "off", and nothing but them could have brought a better file.
+- **A gateway node that is silent stays named.** Left out, a PC found it again only with its next report: 65 s, not 4 to 9.
+
 ## Dropped
 
 | Way | Why |

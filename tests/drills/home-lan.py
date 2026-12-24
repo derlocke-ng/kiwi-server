@@ -487,6 +487,9 @@ def case_killswitch(d):
     with open(daemon, "w") as f:
         f.write(new)
     sh("systemctl restart kiwi-killswitchd")
+    # (install.sh waits until the service answers, a restart does not: on a slow VM the next command came too early,
+    # 24 Dec 2026)
+    under(until(lambda: "network_mode" in sh(KS + " status", check=False), 30), 30, "the kill switch answers again after, s")
     d.cable("home")
     for mode in ("full", "network"):
         ks(d, mode)
@@ -578,8 +581,10 @@ def main():
     try:
         for c in sys.argv[1:] or CASES:
             (hold if c == "hold" else CASES[c])(d)
-    except Exception as e:      # noqa: BLE001  (what the PC said last is worth more than the trace alone)
-        say(False, "%s: %s" % (type(e).__name__, e))
+    except (Exception, SystemExit) as e:        # noqa: BLE001  (what the PC said last is worth more than the trace alone)
+        # (a command that failed ends the drill with SystemExit: counted too, or "all as the design says" followed a case
+        # that never ran, 24 Dec 2026)
+        say(False, "%s: %s" % (type(e).__name__, str(e)[:300]))
         raise
     finally:
         if lab.bad:

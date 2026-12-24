@@ -292,7 +292,7 @@ class Home(lab.Drill):
             path, pc = os.path.join(self.w, n, "kiwi/mesh.sh"), self.address[PC]
             text = open(path).read()
             new = text.replace("ip daddr != $own drop", "ip saddr != %s ip daddr != $own drop" % pc).replace('" ip daddr != "$own" drop', '" ip saddr != %s ip daddr != "$own" drop' % pc) \
-                .replace("ip saddr != $own snat", "ip saddr != { $own, %s } snat" % pc)
+                .replace("ip saddr != $own snat", "ip saddr != { $own, %s } ip daddr != %s snat" % (pc, pc))
             if new == text:
                 raise SystemExit("mesh.sh is another one")
             with open(path, "w") as f:
@@ -539,7 +539,11 @@ def case_silent(d):
     time.sleep(3)
     at("kumquat", "ip link set lan down")
     under(until(lambda: d.carrier() == "", 8), 7, "the masters are the other end after, s")
-    under(until(lambda: d.way("nashi") == "master", 8), 3, "and nashi answers after, s more")
+    t = until(lambda: d.way("nashi") == "master", 8)
+    under(t, 3, "and nashi answers after, s more")
+    if t is None:
+        print(sh("wg show all | grep -v key; ip route show proto 76; ip neigh show dev lan0") + "\n" + open(os.path.join(d.w, "gate.tickets")).read()[-300:]
+              + at("gate", "wg show wg0 | grep -v key"))
     time.sleep(8)
     at("kumquat", "ip link set lan up; ip route replace default via 192.168.1.1")
     home(d, 40, "it is back: home after, s")

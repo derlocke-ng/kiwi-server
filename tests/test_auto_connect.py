@@ -27,10 +27,9 @@ CONF_A = ("[Interface]\nPrivateKey = x\nAddress = 10.10.0.40/24\nDNS = 10.10.0.1
 CONF_B = CONF_A.replace("DNS = 10.10.0.1", "DNS = 10.11.0.2").replace("203.0.113.10", "192.168.2.70")
 MANGO = {"name": "mango", "ip": "10.79.0.30", "macs": ["52:54:00:04:d7:23"]}
 ACT = "/org/freedesktop/NetworkManager/ActiveConnection/"
-MANGO_PAGE = dict(MANGO, pages=["mango"])                      # (as gateways_of gives it: its reverse proxy answers there)
 ONE = {"version": 2, "network": "home", "modes": ["full", "network", "off"], "default": "full", "locked": False,
        "masters": [{"name": "crumble", "vpn": "kiwi-home", "mesh": ["10.10.0.0/16"], "dns": ["10.10.0.1"], "domains": []}],
-       "prefer": "crumble", "gateways": [dict(MANGO, check=["10.79.0.5:443"])]}
+       "prefer": "crumble", "auto_connect": True}
 
 
 def host(name, role="node", modules=(), address=None, mesh=None):
@@ -101,166 +100,101 @@ class TestTheProfile(unittest.TestCase):
     """What the control node gives the desktop's agent."""
 
     def test_one_master_gets_the_file_version_2_as_two_do(self):
-        """A gateway stands in for the VPN only after the agent's check: version 1 took it by its address and MAC address,
-        which any LAN can copy (security scan K1/K3, 22 Dec 2026). No version 1 is written any more."""
-        body = clientagent.profile(network_folder(two=False), "desk", gateways=[MANGO])
+        """No version 1, and no gateways: no LAN is trusted (docs/design/pc-at-home.md)."""
+        body = clientagent.profile(network_folder(two=False), "desk")
         self.assertEqual(json.loads(base64.b64decode(lines_of(body, "killswitch")[0])), ONE)
         self.assertEqual(lines_of(body, "master"), ["a crumble 10.10.0.1 home 10.10.0.1"])     # (its DNS server, and its own address)
-        self.assertEqual(lines_of(body, "gateway"), ["10.79.0.30 52:54:00:04:d7:23 10.79.0.5:443 mango"])
-        for key in ("killswitch2", "auto_connect", "vpn_b"):
+        for key in ("gateway", "killswitch2", "auto_connect", "vpn_b"):
             self.assertEqual(lines_of(body, key), [], key)
         self.assertFalse(hasattr(clientagent, "killswitch_policy"))                # (the writer of version 1 is gone)
 
     def test_two_masters_give_both_in_one_file(self):
-        body = clientagent.profile(network_folder(), "desk", gateways=[MANGO])
+        body = clientagent.profile(network_folder(), "desk")
         v2 = json.loads(base64.b64decode(lines_of(body, "killswitch")[0]))
         self.assertEqual(v2, {
             "version": 2, "network": "home", "modes": ["full", "network", "off"], "default": "full", "locked": False,
             "masters": [{"name": "crumble", "vpn": "kiwi-home", "mesh": ["10.10.0.0/16"], "dns": ["10.10.0.1"], "domains": []},
                         {"name": "crumble-b", "vpn": "kiwi-home-b", "mesh": ["10.11.0.0/16"], "dns": ["10.11.0.2"], "domains": []}],
-            "prefer": "crumble",
-            "gateways": [dict(MANGO, check=["10.79.0.5:443"])]})                   # the control page on mango's LAN
-        self.assertNotIn("verified", v2)                                           # (the agent's own word, after its check)
+            "prefer": "crumble", "auto_connect": True})
         self.assertEqual(lines_of(body, "master"), ["a crumble 10.10.0.1 home 10.10.0.1", "b crumble-b 10.11.0.2 home 10.11.0.2"])
         # the one address alone on both connections: with its /24 on each, what goes to that range could leave through crumble-b's
         for key in ("vpn", "vpn_b"):
             self.assertIn("Address = 10.10.0.40/32\n", base64.b64decode(lines_of(body, key)[0]).decode())
         f = network_folder()                                                    # a master whose VPN address is not its DNS server's
         f.hosts["crumble"].overrides = {"master": {"vpn-server": {"server_ip": "10.10.0.254"}}}
-        self.assertEqual(lines_of(clientagent.profile(f, "desk", gateways=[MANGO]), "master")[0], "a crumble 10.10.0.1 home 10.10.0.254")
-        self.assertEqual(lines_of(body, "gateway"), ["10.79.0.30 52:54:00:04:d7:23 10.79.0.5:443 mango"])
+        self.assertEqual(lines_of(clientagent.profile(f, "desk"), "master")[0], "a crumble 10.10.0.1 home 10.10.0.254")
 
     def test_a_desktop_as_it_was_added_and_a_managed_one(self):
         split = CONF_A.replace("0.0.0.0/0, ::/0", "10.10.0.0/16")
         one = [("crumble", "kiwi-home", split, "10.10.0.0/16")]
-        self.assertEqual(clientagent.killswitch_masters("home", {}, one, [])["default"], "network")     # added without --full
+        self.assertEqual(clientagent.killswitch_masters("home", {}, one)["default"], "network")     # added without --full
         # a managed one (the owner, 22 Dec 2026): full or split as an admin set it, locked; with the choice its person picks
-        # between the two and nothing else (`choice`: kiwi-killswitch 0.5.0). The gateways stay in every case
+        # between the two and nothing else (`choice`: kiwi-killswitch 0.5.0).
         for block, modes, default, choice in (({}, ["full"], "full", None), ({"tunnel": "split"}, ["network"], "network", None),
                                               ({"tunnel": "off"}, ["off"], "off", None), ({"tunnel": False}, ["off"], "off", None),
                                               ({"tunnel_choice": True}, ["full", "network"], "full", True),
                                               ({"tunnel": "split", "tunnel_choice": True}, ["full", "network"], "network", True),
                                               ({"tunnel": "off", "tunnel_choice": True}, ["off"], "off", None)):
-            m = clientagent.killswitch_masters("home", dict(block, kind="managed"), one, [MANGO])
+            m = clientagent.killswitch_masters("home", dict(block, kind="managed"), one)
             self.assertEqual((m["modes"], m["default"], m["locked"], m.get("choice")), (modes, default, True, choice), block)
-            self.assertEqual([g["name"] for g in m["gateways"]], ["mango"])
+            self.assertNotIn("gateways", m)
         for bad in ({"tunnel": "network"}, {"tunnel_choice": "maybe"}):
             with self.assertRaisesRegex(KiwiError, "tunnel"):
-                clientagent.killswitch_masters("home", dict(bad, kind="managed"), one, [])
+                clientagent.killswitch_masters("home", dict(bad, kind="managed"), one)
         # a person's own computer is never restricted
-        got = clientagent.killswitch_masters("home", {"tunnel": "off", "tunnel_choice": True}, one, [])
+        got = clientagent.killswitch_masters("home", {"tunnel": "off", "tunnel_choice": True}, one)
         self.assertEqual((got["modes"], got["locked"], "choice" in got), (["full", "network", "off"], False, False))
         # without a kill switch there yet, its agent goes by the profile: the network's setting, not how its config was made
         for block, mode in (({}, "full"), ({"tunnel": "split"}, "split"), ({"tunnel": "off"}, "off")):
             f = network_folder(clients={"desk": dict(block, kind="managed")})
-            self.assertEqual(lines_of(clientagent.profile(f, "desk", gateways=[MANGO]), "vpn_mode"), [mode])
+            self.assertEqual(lines_of(clientagent.profile(f, "desk"), "vpn_mode"), [mode])
 
     def test_the_file_keeps_to_kiwi_killswitchs_rules(self):
         """docs/network-masters.md there: no range, connection, name or domain twice; resolvers inside their master's
-        ranges; a gateway's name once, at most 4 checks, literal address:port."""
+        ranges."""
         import ipaddress
         a = CONF_A.replace("0.0.0.0/0, ::/0", "10.10.0.0/16, 10.20.0.0/16")        # a linked network's range, named by both
         b = CONF_B.replace("0.0.0.0/0, ::/0", "10.11.0.0/16, 10.20.0.0/16").replace("DNS = 10.11.0.2", "DNS = 10.11.0.2, 9.9.9.9")
-        gws = [MANGO, dict(MANGO, ip="10.79.0.31"), {"name": "medlar", "ip": "10.1.0.1", "macs": []}]
         v2 = clientagent.killswitch_masters("home", {"kind": "managed"}, [("crumble", "kiwi-home", a, "10.10.0.0/16"),
-                                                                         ("crumble-b", "kiwi-home-b", b, "10.11.0.0/16")],
-                                            gws, {"10.79.0.30": ["10.79.0.5:443"] * 2 + ["10.79.0.%d:443=x.home" % n for n in range(6, 12)]})
+                                                                         ("crumble-b", "kiwi-home-b", b, "10.11.0.0/16")])
         self.assertEqual([m["mesh"] for m in v2["masters"]], [["10.10.0.0/16", "10.20.0.0/16"], ["10.11.0.0/16"]])
         self.assertEqual(v2["masters"][1]["dns"], ["10.11.0.2"])                    # (one outside its ranges is left out)
         for m in v2["masters"]:
             self.assertTrue(all(any(ipaddress.ip_address(r) in ipaddress.ip_network(n) for n in m["mesh"]) for r in m["dns"]))
-        self.assertEqual([g["name"] for g in v2["gateways"]], ["mango", "mango (10.79.0.31)"])    # no MAC: not trusted; a name once
-        self.assertEqual(v2["gateways"][0]["check"], ["10.79.0.5:443", "10.79.0.6:443", "10.79.0.7:443", "10.79.0.8:443"])
-        self.assertNotIn("check", v2["gateways"][1])
         self.assertEqual((v2["modes"], v2["default"], v2["locked"]), (["full"], "full", True))     # a managed desktop's
-        self.assertEqual(set(v2["gateways"][0]), {"name", "ip", "macs", "check"})   # (nothing else goes into the file)
-        self.assertIsNone(clientagent.killswitch_masters("home", {}, [], [], {}))
+        self.assertIsNone(clientagent.killswitch_masters("home", {}, []))
 
-    def test_a_gateway_elsewhere_has_no_check(self):
-        """Only where the control node stands on the gateway's LAN, at its site: a LAN with the same numbers at another
-        site is not this one."""
-        f = network_folder()
-        self.assertEqual(clientagent.gateway_checks(f, [MANGO, {"name": "quince", "ip": "192.168.5.1", "macs": ["x"]}]),
-                         {"10.79.0.30": ["10.79.0.5:443"]})
-        f.hosts["mango"].cfg["network"]["site"] = "office"
-        self.assertEqual(clientagent.gateway_checks(f, [MANGO]), {})
-        f.hosts["damson"].cfg["network"] = {"dhcp": True}                        # no static address: nothing to ask there
-        self.assertEqual(clientagent.gateway_checks(f, [MANGO]), {})
-
-    def test_the_gateways_own_page_is_a_second_place_to_check(self):
-        """Backlog 217: a site without the control node is recognised too. The gateway's reverse proxy answers at its own
-        address with the machine's name and a certificate of the network's CA."""
-        f = network_folder()
-        self.assertEqual(clientagent.gateway_checks(f, [MANGO_PAGE]), {"10.79.0.30": ["10.79.0.5:443", "10.79.0.30:443=mango.home"]})
-        f.hosts["damson"].cfg["network"] = {"dhcp": True}                        # the control node elsewhere: its own page alone
-        self.assertEqual(clientagent.gateway_checks(f, [MANGO_PAGE]), {"10.79.0.30": ["10.79.0.30:443=mango.home"]})
-        body = clientagent.profile(f, "desk", gateways=[MANGO_PAGE])
-        self.assertEqual(lines_of(body, "gateway"), ["10.79.0.30 52:54:00:04:d7:23 10.79.0.30:443=mango.home mango"])
-        v2 = json.loads(base64.b64decode(lines_of(body, "killswitch")[0]))
-        self.assertEqual(v2["gateways"], [dict(MANGO, check=["10.79.0.30:443"])])  # the file: address and port, as it reads them
-        # a moving address: whichever machine holds it answers with its own name
-        f.hosts["lime"] = host("lime", modules=["vip", "reverse-proxy"], address="10.79.0.31/24")
-        f.hosts["papaya"] = host("papaya", modules=["vip"], address="10.79.0.32/24")
-        hosts = [("lime", ["vip", "reverse-proxy"], "10.79.0.31", "10.79.0.2"), ("papaya", ["vip"], "10.79.0.32", "10.79.0.2")]
-        gws = clientagent.gateways_of(hosts, {"lime": "52:54:00:00:00:01", "papaya": "52:54:00:00:00:02"}.get)
-        self.assertEqual(gws, [{"name": "lime or papaya", "ip": "10.79.0.2", "macs": ["52:54:00:00:00:01", "52:54:00:00:00:02"],
-                                "pages": ["lime"]}])
-        self.assertEqual(clientagent.gateway_checks(f, gws), {"10.79.0.2": ["10.79.0.2:443=lime.home"]})
-
-    def test_a_moving_address_one_machine_holds_has_its_check(self):
-        """It has that machine's name, as the machine's own gateway line has: the second of the two is renamed in the file,
-        and the checks went by the name, so that LAN was never recognised (the kill switch's session, 22 Dec 2026)."""
-        f = network_folder()
-        f.hosts["mango"].cfg["network"]["address"] = "10.79.0.30/24"
-        hosts = [("mango", ["gateway", "vip", "reverse-proxy"], "10.79.0.30", "10.79.0.1")]
-        gws = clientagent.gateways_of(hosts, {"mango": "52:54:00:04:d7:23"}.get)
-        self.assertEqual([(g["name"], g["ip"]) for g in gws], [("mango", "10.79.0.30"), ("mango", "10.79.0.1")])
-        body = clientagent.profile(f, "desk", gateways=gws)
-        v2 = json.loads(base64.b64decode(lines_of(body, "killswitch")[0]))
-        self.assertEqual([(g["name"], g["check"]) for g in v2["gateways"]],
-                         [("mango", ["10.79.0.5:443", "10.79.0.30:443"]), ("mango (10.79.0.1)", ["10.79.0.5:443", "10.79.0.1:443"])])
-        self.assertEqual(lines_of(body, "gateway")[1],
-                         "10.79.0.1 52:54:00:04:d7:23 10.79.0.5:443,10.79.0.1:443=mango.home mango (10.79.0.1)")
+    def test_what_a_managed_desktop_may_reach_on_the_lan(self):
+        one = [("crumble", "kiwi-home", CONF_A, "10.10.0.0/16")]
+        block = {"kind": "managed", "lan_allow": [{"name": "Printer", "address": "192.168.1.50"}, {"name": "Lab", "address": "10.20.0.0/24", "anywhere": True}]}
+        self.assertEqual(clientagent.killswitch_masters("home", block, one)["lan_allow"], block["lan_allow"])
+        self.assertNotIn("lan_allow", clientagent.killswitch_masters("home", dict(block, kind=""), one))       # (its person's own: theirs to set)
+        for bad in ("x", [{"address": "192.168.1.50"}], [{"name": "Web", "address": "203.0.113.5"}], [{"name": "All", "address": "0.0.0.0/0"}], [{"name": "P", "address": "192.168.1.50", "port": 9100}],
+                    [{"name": 'a"b', "address": "192.168.1.50"}], [{"name": "P", "address": "192.168.1.50", "anywhere": "yes"}], [{"name": "P%d" % n, "address": "10.1.1.1"} for n in range(65)]):
+            self.assertEqual(len(clientagent.tunnel_problems({"desk": {"kind": "managed", "lan_allow": bad}})), 1, bad)
+        self.assertEqual(clientagent.tunnel_problems({"desk": block}), [])
 
     def test_the_file_is_never_over_what_the_kill_switch_takes(self):
         """One list over its limit and kiwi-killswitch refuses the whole file; a computer whose first file is refused is
         protected by nothing (the kill switch's session, 22 Dec 2026). The largest valid file is written, and the network
         is told which list, how many, and the limit."""
-        self.assertEqual((clientagent.KS_MASTERS, clientagent.KS_RANGES, clientagent.KS_RESOLVERS, clientagent.KS_GATEWAYS,
-                          clientagent.KS_MACS, clientagent.KS_CHECKS, clientagent.KS_BYTES),
-                         (8, 64, 8, 256, 16, 4, 256 * 1024))                     # kiwi-killswitch 0.4.5
+        self.assertEqual((clientagent.KS_MASTERS, clientagent.KS_RANGES, clientagent.KS_RESOLVERS, clientagent.KS_NODES,
+                          clientagent.KS_ALLOW, clientagent.KS_BYTES), (8, 64, 8, 256, 64, 256 * 1024))       # kiwi-killswitch 0.7.0
         many = ", ".join("10.%d.%d.0/24" % (n, k) for n in range(20, 30) for k in range(10))
         conf = CONF_A.replace("0.0.0.0/0, ::/0", many).replace("DNS = 10.10.0.1", "DNS = " + ", ".join("10.10.0.%d" % n for n in range(1, 20)))
-        gws = [{"name": "g%d" % n, "ip": "10.%d.%d.1" % (79 + n // 250, n % 250),
-                "macs": ["52:54:00:%02x:%02x:%02x" % (n // 250, n % 250, m) for m in range(20)]} for n in range(300)]
-        v2 = clientagent.killswitch_masters("home", {}, [("crumble", "kiwi-home", conf, "10.10.0.0/16")], gws,
-                                            {g["ip"]: ["10.79.0.%d:443" % n for n in range(9)] for g in gws})
+        v2 = clientagent.killswitch_masters("home", {}, [("crumble", "kiwi-home", conf, "10.10.0.0/16")])
         m = v2["masters"][0]
         self.assertEqual((len(m["mesh"]), m["mesh"][0], len(m["dns"])), (64, "10.10.0.0/16", 8))     # its own VPN subnet first
-        self.assertEqual((len(v2["gateways"]), len(v2["gateways"][0]["macs"]), len(v2["gateways"][0]["check"])), (256, 16, 4))
         # the largest file there can be (every list full, every name and address as long as they get) is under its size
         wide = [("m%d-%s" % (n, "x" * 59), "kiwi-%s-b" % ("n" * 50), CONF_A.replace("0.0.0.0/0, ::/0", ", ".join(
             "1%02d.1%02d.1%02d.128/25" % (n, k // 10, k % 10 + 10) for k in range(70))).replace(
             "DNS = 10.10.0.1", "DNS = " + ", ".join("1%02d.100.110.%d" % (n, 129 + k) for k in range(9))), "1%02d.100.110.128/25" % n)
             for n in range(9)]
-        big = [{"name": "%03d%s" % (n, "g" * 61), "ip": "2%02d.1%02d.100.101" % (n // 100, n % 100),
-                "macs": ["52:54:00:%02x:%02x:%02x" % (n // 250, n % 250, k) for k in range(16)]} for n in range(256)]
-        most = clientagent.killswitch_masters("n" * 50, {}, wide, big, {g["ip"]: ["2%02d.1%02d.100.1%02d:65535" % (
-            n // 100, n % 100, k) for k in range(4)] for n, g in enumerate(big)})
-        self.assertEqual((len(most["masters"]), {len(x["mesh"]) for x in most["masters"]}, {len(x["dns"]) for x in most["masters"]},
-                          len(most["gateways"]), {len(g["check"]) for g in most["gateways"]}), (8, {64}, {8}, 256, {4}))
-        self.assertLess(len(json.dumps(most)) + 512, clientagent.KS_BYTES)       # (with the agent's own record, `verified`)
-        # the desktop's own site first: the gateway it reports from behind, then that site's, then the others
-        f = network_folder()
-        for n in range(300):
-            f.hosts["g%d" % n] = host("g%d" % n, modules=["gateway"], address="10.%d.%d.1/24" % (79 + n // 250, n % 250))
-            f.hosts["g%d" % n].cfg["network"]["site"] = "site-%d" % (n // 2)
-        import hashlib
-        place = hashlib.sha256(("%s\n%s" % (clientagent.salt(f), "52:54:00:01:31:00")).encode()).hexdigest()[:16]     # behind g299
-        body = clientagent.profile(f, "desk", gateways=gws, place=place)
-        named = [g["name"] for g in json.loads(base64.b64decode(lines_of(body, "killswitch")[0]))["gateways"]]
-        self.assertEqual((named[:3], len(named)), (["g299", "g298", "g0"], 256))
-        self.assertEqual(clientagent.own_first(f, gws[:5], place), gws[:5])      # (fewer than its limit: as given, wherever it is)
+        most = clientagent.killswitch_masters("n" * 50, {}, wide)
+        self.assertEqual((len(most["masters"]), {len(x["mesh"]) for x in most["masters"]}, {len(x["dns"]) for x in most["masters"]}), (8, {64}, {8}))
+        # (with the nodes the agent adds: 256, each name, key and endpoint as long as they get)
+        node = {"name": "n" * 63, "key": "k" * 44, "endpoint": "192.168.100.100:65535"}
+        self.assertLess(len(json.dumps(dict(most, nodes=[node] * 256))), clientagent.KS_BYTES)
 
     def test_a_setting_written_wrong_does_not_end_the_list(self):
         """`list --porcelain` ended with a traceback for `vip: 10.0.0.5`, and the page and the app showed no machine."""
@@ -280,43 +214,10 @@ class TestTheProfile(unittest.TestCase):
     def test_the_network_is_told_what_is_over_the_kill_switchs_limits(self):
         f = network_folder()
         self.assertEqual(clientagent.killswitch_problems(f), [])
-        for n in range(257):
-            f.hosts["g%d" % n] = host("g%d" % n, address="10.%d.%d.1/24" % (81 + n // 250, n % 250))
-            f.hosts["g%d" % n].cfg["node"] = {"modules": ["gateway"]}
-        for n in range(17):
-            f.hosts["v%d" % n] = host("v%d" % n, address="10.80.0.%d/24" % (n + 2))
-            f.hosts["v%d" % n].cfg["node"] = {"modules": ["vip"], "vip": {"address": "10.80.0.1/24"}}
-        said = clientagent.killswitch_problems(f)
-        self.assertEqual(len(said), 2)
-        self.assertIn("the network has 258 gateways", said[0])
-        self.assertIn("kiwi-killswitch takes 256 in a desktop's file", said[0])
-        self.assertIn("the moving address 10.80.0.1 is held by 17 machines, and kiwi-killswitch takes 16 MAC addresses", said[1])
-        # the same as rows of Overview, on every surface: short enough, and nothing without them
-        from kiwiserver import ui
-        from test_ui import made_up_net
+        f.masters = lambda: [NS(name="m%d" % n) for n in range(9)]
         rows = clientagent.killswitch_over(f)
-        self.assertEqual([(x["title"], x["line"]) for x in rows], [
-            ("Gateways", "258 gateways, the kill switch takes 256"),
-            ("Machines on 10.80.0.1", "17 machines, the kill switch takes 16")])
-        net = made_up_net()
-        self.assertFalse([p for p in ui.home(net)["parts"] if p.get("key") == "limits"])
-        self.assertEqual(ui.home_json(net)["limits"], [])
-        net["info"] = dict(net["info"], limits=[{k: x[k] for k in ("title", "line", "info")} for x in rows])
-        part = next(p for p in ui.home(net)["parts"] if p.get("key") == "limits")
-        self.assertEqual([(r["title"], r["dot"]) for r in part["rows"]], [("Gateways", "warn"), ("Machines on 10.80.0.1", "warn")])
-        self.assertEqual(ui.home_json(net)["limits"][0]["text"], "258 gateways, the kill switch takes 256")
-        # a desktop's own config: more ranges or DNS servers than the kill switch takes were cut without a word
-        util.write_text(f.resolve_path("secrets/devices/desk.conf"), CONF_A.replace("0.0.0.0/0, ::/0", ", ".join(
-            "10.%d.%d.0/24" % (n, k) for n in range(20, 27) for k in range(10))).replace(
-                "DNS = 10.10.0.1", "DNS = " + ", ".join("10.10.0.%d" % n for n in range(1, 10))))
-        rows += [x for x in clientagent.killswitch_over(f) if x not in rows]
-        self.assertEqual([(x["title"], x["line"]) for x in rows[2:]], [
-            ("Subnets", "71 subnets, the kill switch takes 64"), ("DNS servers", "9 DNS servers, the kill switch takes 8")])
-        self.assertIn("the desktop desk has 71 subnets for one master", rows[2]["text"])
-        for x in rows:
-            self.assertTrue(len(x["title"]) <= 40 and len(x["line"]) <= 60 and len(x["info"]) <= 140, x)
-        f.raw["clients"] = {}                                                    # no desktops: nothing to say
-        self.assertEqual(clientagent.killswitch_problems(f), [])
+        self.assertEqual([(x["title"], x["line"]) for x in rows], [("Masters", "9 masters, the kill switch takes 8")])
+        self.assertIn("more than 8 masters in use", clientagent.killswitch_problems(f)[0])
 
     def test_a_master_inside_another_masters_range_never_empties_the_file(self):
         """10.0.0.0/8 and 10.20.0.0/16: the second master's ranges all lay in the first one's, its mesh became [] and the
@@ -333,7 +234,7 @@ class TestTheProfile(unittest.TestCase):
         f.hosts["crumble"].role_settings_raw["mesh_subnet"] = "10.0.0.0/8"
         f.defaults["master"]["mesh_subnet"] = "10.0.0.0/8"
         f.hosts["crumble-b"].role_settings_raw["mesh_subnet"] = "10.20.0.0/16"
-        body = clientagent.profile(f, "desk", gateways=[MANGO])
+        body = clientagent.profile(f, "desk")
         self.assertEqual((lines_of(body, "master"), lines_of(body, "vpn_b")), (["a crumble 10.10.0.1 home 10.10.0.1"], []))
         # the network itself is refused: where the fleet file is checked, and where a master is added
         from kiwiserver import config, masters
@@ -348,10 +249,10 @@ class TestTheProfile(unittest.TestCase):
 
     def test_auto_connect_off_stays_off_and_keeps_the_file(self):
         """Its person's or the network's choice survives: the same file version 2, and the agent looks once a minute."""
-        body = clientagent.profile(network_folder(clients={"desk": {"auto_connect": False}}), "desk", gateways=[MANGO])
+        body = clientagent.profile(network_folder(clients={"desk": {"auto_connect": False}}), "desk")
         self.assertEqual(lines_of(body, "auto_connect"), ["off"])
-        on = clientagent.profile(network_folder(), "desk", gateways=[MANGO])
-        for key in ("killswitch", "master", "gateway"):
+        on = clientagent.profile(network_folder(), "desk")
+        for key in ("master",):
             self.assertEqual(lines_of(body, key), lines_of(on, key), key)
         self.assertEqual(lines_of(on, "auto_connect"), [])
         self.assertTrue(clientagent.auto_connect({}))
@@ -679,7 +580,7 @@ class Harness(unittest.TestCase):
         with open(path, "w") as f:
             f.write(self.script)
         os.chmod(path, 0o755)
-        self.give(clientagent.profile(network_folder(two=self.two), "desk", gateways=[MANGO]))
+        self.give(clientagent.profile(network_folder(two=self.two), "desk"))
 
     def w(self, p, text, mode=0o644):
         path = os.path.join(self.t, p)
@@ -1135,7 +1036,7 @@ class TestTheAgent(Harness):
                 text = fh.read()
             with open(path, "w") as fh:
                 fh.write(text.replace("203.0.113.10", "vpn.test").replace("192.168.2.70", "vpn.test"))
-        self.give(clientagent.profile(named, "desk", gateways=[MANGO]))
+        self.give(clientagent.profile(named, "desk"))
         self.apply()
         self.assertIn("Endpoint = 203.0.113.9:51820", self.read("imported.kiwi-home"))
         self.assertEqual((self.read("state/vpn.endpoint"), self.read("state/vpn-b.endpoint")), ("vpn.test 203.0.113.9\n",) * 2)
@@ -1325,146 +1226,8 @@ class TestTheAgent(Harness):
         self.assertEqual((self.read("state/exit"), self.nd()), ("none\n", ("yes", "yes")))   # (no default route for either)
         self.assertIn("prefer crumble-b\n", self.read("run/kiwi-client/connect"))
 
-    def test_home_only_after_its_own_check_and_never_on_a_new_activation(self):
-        self.apply()
-        self.w("active", "kiwi-home\nkiwi-home-b\n")
-        self.trusts()
-        self.at_home()
-        os.remove(os.path.join(self.t, "home-answers"))
-        self.look(1000)                                                         # the control page does not answer there
-        self.assertNotIn("verified", self.policy())
-        check = self.read("curl-check")
-        for part in ("https://control.home:443/", "--interface enp1s0", "--resolve control.home:443:10.79.0.5", "--cacert"):
-            self.assertIn(part, check)
-        self.assertEqual(self.read("state/exit"), "")
-        self.w("home-answers", "")
-        self.look(1003)                                                         # (tried once each minute)
-        self.assertNotIn("verified", self.policy())
-        os.remove(os.path.join(self.t, "run", "kiwi-client-watch", "tried"))
-        self.look(1070)
-        # all four, with NetworkManager's run (kiwi-killswitch refuses a record without it)
-        self.assertEqual(self.policy()["verified"], {"gateway": "mango", "device": "enp1s0", "activation": ACT + "7",
-                                                     "nm_invocation": NM_RUN, "link_losses": 0})
-        self.assertFalse(self.there("state/verified"))                         # (in RAM only)
-        self.assertEqual((self.read("state/exit"), self.nd()), ("gw\n", ("yes", "yes")))   # the gateway carries it
-        state = self.read("run/kiwi-client/connect")
-        self.assertIn("exit gateway mango\n", state)
-        self.assertIn("home enp1s0 mango\n", state)
-        self.look(1075, quick=True)                                             # the gateway carries it: nothing to watch
-        self.assertEqual(self.read("nm"), "")
-        # nothing new: the file is not written again
-        before = os.stat(os.path.join(self.t, "sys/kiwi-killswitch/network.json"))
-        self.look(1080)
-        after = os.stat(os.path.join(self.t, "sys/kiwi-killswitch/network.json"))
-        self.assertEqual((before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns))
-        self.assertFalse(self.there("sys/kiwi-killswitch/network.json.new"))
-        self.assertNotIn("nmcli connection modify", self.read("nm"))
-        # a resume, a cable: a new activation. What was checked goes at once; checked again, and it does not pass now
-        os.remove(os.path.join(self.t, "home-answers"))
-        self.w("act.enp1s0", ACT + "8\n")
-        self.look(1090)
-        self.assertNotIn("verified", self.policy())
-        self.assertEqual((self.read("state/exit"), self.nd()), ("", ("no", "yes")))
-        # a LAN that copies the gateway's address but not its MAC address: not asked at all
-        self.w("curl-check", "")
-        self.w("neigh", "10.79.0.30 dev enp1s0 lladdr 02:00:00:00:00:01 REACHABLE\n")
-        self.w("act.enp1s0", ACT + "9\n")
-        self.look(1200)
-        self.assertEqual(self.read("curl-check"), "")
-        self.assertNotIn("verified", self.policy())
-
     def checks(self):
         return self.read("curl-check").count("--interface")
-
-    def test_the_record_names_how_often_the_card_lost_its_link_as_it_was_before_the_check(self):
-        """`link_losses` in the agent's record: the kernel's count for the card and for what lies directly under it (a
-        bridge's or a bond's cards), a JSON number, read before the certificate is checked. A lost link is checked again."""
-        self.apply()
-        self.w("active", "kiwi-home\nkiwi-home-b\n")
-        self.trusts()
-        self.at_home()
-        self.w("sys/net/enp1s0/carrier_down_count", "3\n")
-        self.w("sys/net/enp1s0/lower_eno1/carrier_down_count", "2\n")
-        self.w("sys/net/enp1s0/lower_eno2/carrier_down_count", "1\n")
-        self.w("sys/net/eno3/carrier_down_count", "40\n")                       # (another card's: not counted)
-        self.w("during-check", "7\n")                                           # (the count changes while the check runs)
-        self.look(1000)
-        self.assertEqual(self.checks(), 1)
-        self.assertIn('"link_losses": 6, ', self.read("sys/kiwi-killswitch/network.json"))     # the count of before the check
-        self.assertEqual(self.read("run/kiwi-client-watch/verified"), "mango|enp1s0|%s7|boot-1|%s|6\n" % (ACT, NM_RUN))
-        os.remove(os.path.join(self.t, "during-check"))
-        self.look(1015)                                                         # the count is another now: checked again, at once
-        self.assertEqual(self.checks(), 2)
-        self.assertEqual(self.policy()["verified"]["link_losses"], 10)
-        self.look(1030)                                                         # as it was: nothing asked
-        self.assertEqual(self.checks(), 2)
-        self.w("sys/net/enp1s0/lower_eno2/carrier_down_count", "2\n")           # a card under it lost its link
-        os.remove(os.path.join(self.t, "home-answers"))
-        self.look(1045)
-        self.assertEqual(self.checks(), 3)
-        self.assertNotIn("verified", self.policy())                             # the record went before the check, which fails
-        self.assertEqual((self.read("state/exit"), self.nd()), ("", ("no", "yes")))
-        # a card without a count: 0, a number all the same
-        import shutil
-        shutil.rmtree(os.path.join(self.t, "sys", "net", "enp1s0"))
-        self.w("home-answers", "")
-        os.remove(os.path.join(self.t, "run", "kiwi-client-watch", "tried"))
-        self.look(1200)
-        self.assertEqual(self.policy()["verified"]["link_losses"], 0)
-
-    def test_the_check_is_repeated_and_the_record_ends_with_the_first_answer_that_is_not_the_networks(self):
-        """Every 20 s while the record stands. No answer at all (no connection, none in time) ends the record the second
-        time in a row; an answer with a certificate that is not of the network's CA, or not for that name, ends it at once."""
-        self.apply()
-        self.w("active", "kiwi-home\nkiwi-home-b\n")
-        self.trusts()
-        self.at_home()
-        self.look(1000)
-        self.assertEqual((self.checks(), self.read("state/exit")), (1, "gw\n"))
-        for now in (1005, 1015, 1019):                                          # within 20 s: not asked again
-            self.look(now)
-        self.assertEqual(self.checks(), 1)
-        self.look(1020)
-        self.assertEqual(self.checks(), 2)
-        before = os.stat(os.path.join(self.t, "sys/kiwi-killswitch/network.json"))
-        os.remove(os.path.join(self.t, "home-answers"))                         # nothing answers there (curl: no connection)
-        self.look(1030)
-        self.look(1040)                                                         # once: the record stays
-        self.assertEqual((self.checks(), self.read("state/exit"), "verified" in self.policy()), (3, "gw\n", True))
-        self.w("home-answers", "")
-        self.look(1050)
-        self.look(1060)                                                         # it answers again: the one time counts no more
-        self.assertEqual(self.checks(), 4)
-        self.w("check-says", "28\n")                                            # no answer in time
-        self.look(1080)
-        self.assertEqual((self.checks(), self.read("state/exit"), "verified" in self.policy()), (5, "gw\n", True))
-        after = os.stat(os.path.join(self.t, "sys/kiwi-killswitch/network.json"))
-        self.assertEqual((before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns))     # (the file not written meanwhile)
-        self.look(1100)                                                         # twice in a row: the record goes
-        self.assertEqual(self.checks(), 6)
-        self.assertNotIn("verified", self.policy())
-        self.assertFalse(self.there("run/kiwi-client-watch/verified"))
-        self.assertEqual((self.read("state/exit"), self.nd()), ("", ("no", "yes")))    # a master carries the Internet again
-        self.assertIn("the check of the gateway mango on enp1s0 got no answer twice in a row", self.read("logged"))
-        os.remove(os.path.join(self.t, "check-says"))
-        self.look(1105)                                                         # asked again a minute later, as a first check is
-        self.assertEqual((self.checks(), "verified" in self.policy()), (6, False))
-        os.remove(os.path.join(self.t, "run", "kiwi-client-watch", "tried"))
-        self.look(1180)
-        self.assertEqual((self.checks(), self.read("state/exit")), (7, "gw\n"))
-        # an answer, and not the network's: curl's 60 (the certificate), 51 (its name), 35 (no TLS), each at the first
-        for n, code in enumerate((60, 51, 35)):
-            self.w("check-says", "%d\n" % code)
-            self.look(1200 + 100 * n)
-            self.assertEqual((self.checks(), "verified" in self.policy(), self.read("state/exit")), (8 + 2 * n, False, ""), code)
-            self.assertEqual(self.read("logged").count("the check of the gateway mango on enp1s0 was answered without the network's certificate"), n + 1)
-            os.remove(os.path.join(self.t, "check-says"))
-            os.remove(os.path.join(self.t, "run", "kiwi-client-watch", "tried"))
-            self.look(1250 + 100 * n)                                           # the real one again: checked anew
-            self.assertEqual((self.checks(), self.read("state/exit")), (9 + 2 * n, "gw\n"), code)
-        # the clock set back: asked at once, not after the time it was set back by
-        self.look(900)
-        self.assertEqual(self.checks(), 14)
 
     def test_its_report_says_when_the_kill_switch_refused_the_file_or_is_missing(self):
         facts = (clientagent.FACTS % {"version": clientagent.VERSION}).replace("/var/lib/kiwi-client", self.t + "/state") \
@@ -1488,142 +1251,6 @@ class TestTheAgent(Harness):
         self.assertIsNone(said())                                               # (a person's own computer: theirs to install)
         self.w("state/kind", "managed\n")
         self.assertEqual(said(), "missing")
-
-    def test_the_gateway_carries_the_internet_only_once_the_kill_switch_trusts_it(self):
-        """The master keeps the default route until the kill switch's status says `trusted`: no moment without either, and
-        no lock-out when the kill switch does not take the agent's record (22 Dec 2026)."""
-        self.apply()
-        self.w("active", "kiwi-home\nkiwi-home-b\n")
-        self.w("ks-status", FULL)                                               # it reads no record (yet)
-        self.at_home()
-        self.look(1000)
-        self.assertEqual(self.policy()["verified"]["gateway"], "mango")         # the agent checked, and said so
-        self.assertEqual((self.read("state/exit"), self.nd()), ("", ("no", "yes")))
-        self.assertIn("home enp1s0 mango\n", self.read("run/kiwi-client/connect"))
-        self.w("ks-status", FULL.replace("not checked", "trusted"))
-        self.look(1015)
-        self.assertEqual((self.read("state/exit"), self.nd()), ("gw\n", ("yes", "yes")))
-        self.w("ks-status", FULL.replace("not checked", "mango does not answer on enp1s0"))
-        self.look(1030)
-        self.assertEqual((self.read("state/exit"), self.nd()), ("", ("no", "yes")))
-
-    def test_the_watch_waits_for_the_kill_switchs_word_on_a_record_of_this_very_look(self):
-        """What the watch keeps of the kill switch's status is of before the record: `trusted` there is another LAN's."""
-        self.apply()
-        self.w("active", "kiwi-home\nkiwi-home-b\n")
-        self.w("ks-status", FULL.replace("not checked", "trusted"))             # (it says so whatever the file says)
-        self.at_home()
-        self.monitor()
-        self.watching(4, until=lambda: "verified" in self.policy() and self.there("run/kiwi-client/connect"))
-        self.assertEqual(self.policy()["verified"]["gateway"], "mango")
-        self.assertEqual((self.read("state/exit"), self.nd()), ("", ("no", "yes")))    # no signal came: the master keeps it
-        self.w("act.enp1s0", ACT + "8\n")                                      # the next LAN: checked, and now it signals
-        self.watching(4, lambda: self.w("ks-signal", ""), until=lambda: "exit gateway mango\n" in self.read("run/kiwi-client/connect"))
-        self.assertEqual((self.read("state/exit"), self.nd()), ("gw\n", ("yes", "yes")))
-
-    def test_two_sites_with_the_same_router_address_are_told_apart_by_the_mac_address(self):
-        """192.168.1.1 at both: the first line with the address was taken for both, and the second site never matched
-        (the kill switch's session, 22 Dec 2026)."""
-        self.apply()
-        self.w("state/gateways", "10.79.0.30 52:54:00:00:00:99 10.79.0.5:443 quince\n"
-                                 "10.79.0.30 52:54:00:04:d7:23,52:54:00:04:d7:24 10.79.0.5:443 mango\n")
-        self.w("active", "kiwi-home\nkiwi-home-b\n")
-        self.trusts()
-        self.at_home()                                                          # (the router there has mango's MAC address)
-        self.look(1000)
-        self.assertEqual(self.read("run/kiwi-client-watch/verified").split("|")[0], "mango")
-
-    def test_the_gateways_own_page_is_asked_with_its_own_name(self):
-        """Backlog 217: the second place to check, where the control node is not on the gateway's LAN."""
-        f = network_folder()
-        f.hosts["damson"].cfg["network"] = {"dhcp": True}
-        self.give(clientagent.profile(f, "desk", gateways=[MANGO_PAGE]))
-        self.apply()
-        self.w("active", "kiwi-home\nkiwi-home-b\n")
-        self.trusts()
-        self.at_home()
-        self.w("curl-check", "")
-        self.look(1000)
-        check = self.read("curl-check")
-        for part in ("https://mango.home:443/", "--interface enp1s0", "--resolve mango.home:443:10.79.0.30", "--cacert"):
-            self.assertIn(part, check)
-        self.assertNotIn("control.home", check)
-        self.assertEqual((self.policy()["verified"]["gateway"], self.read("state/exit")), ("mango", "gw\n"))
-        self.assertEqual(self.policy()["gateways"][0]["check"], ["10.79.0.30:443"])
-        # a name that is none is never asked for
-        self.w("state/gateways", "10.79.0.30 52:54:00:04:d7:23 10.79.0.30:443=bad;name mango\n")
-        self.w("act.enp1s0", ACT + "8\n")
-        self.w("curl-check", "")
-        self.look(1100)
-        self.assertEqual((self.read("curl-check"), "verified" in self.policy()), ("", False))
-
-    def test_a_check_never_outlives_its_boot_nor_networkmanagers_run(self):
-        """NetworkManager numbers its activations from 1 again after a start: a record of before could name another LAN's
-        (review of 18 Dec 2026). It is in RAM with the boot and NetworkManager's run; the minute's report, the watch's start
-        and its stop take it out of the kill switch's file."""
-        self.apply()
-        self.w("active", "kiwi-home\nkiwi-home-b\n")
-        self.w("ks-status", FULL)
-        self.at_home()
-        self.look(1000)
-        self.assertIn("verified", self.policy())
-        self.w("boot_id", "boot-2\n")                                           # the record of another boot: not taken
-        self.apply()
-        self.assertNotIn("verified", self.policy())
-        self.w("boot_id", "boot-1\n")
-        self.apply()
-        self.assertIn("verified", self.policy())
-        self.w("nm-run", "0" * 32 + "\n")                                       # NetworkManager started again
-        self.apply()
-        self.assertNotIn("verified", self.policy())
-        self.look(1010)                                                         # checked again in its new run
-        self.assertEqual(self.policy()["verified"]["nm_invocation"], "0" * 32)
-        self.w("nm-run", "\n")                                                  # its run unknown: nothing the kill switch takes
-        self.look(1020)
-        self.assertNotIn("verified", self.policy())
-        self.w("nm-run", NM_RUN + "\n")
-        self.look(1030)
-        self.assertIn("verified", self.policy())
-        self.run_agent("forget")                                                # the watch stops (ExecStopPost) or starts
-        self.assertNotIn("verified", self.policy())
-        self.assertFalse(self.there("run/kiwi-client-watch/verified"))
-        self.assertIn("ExecStopPost=/usr/local/sbin/kiwi-client-agent forget\n", clientagent.WATCH)
-
-    def test_a_record_of_a_gateway_the_network_no_longer_lists_is_left_out(self):
-        """The kill switch refuses a whole file whose `verified` names no gateway of it."""
-        self.apply()
-        self.w("run/kiwi-client-watch/verified", "mango|enp1s0|%s7|boot-1|%s|0\n" % (ACT, NM_RUN))
-        self.apply()
-        self.assertEqual(self.policy()["verified"]["gateway"], "mango")
-        self.w("state/gateways", "10.79.0.31 52:54:00:04:d7:23 - quince\n")      # a new profile: mango is gone
-        self.apply()
-        self.assertNotIn("verified", self.policy())
-
-    def test_the_first_minute_after_a_start_no_gateway_stands_in(self):
-        """A power cut on the network's own LAN: the file on disk still names the LAN as checked, and the masters' connections
-        come up without the default route. The record is of another boot: out of the file with the first report, a master
-        carries the Internet again with the first look, and the gateway only after a new check."""
-        self.apply()
-        self.w("active", "kiwi-home\nkiwi-home-b\n")
-        self.trusts()
-        self.at_home()
-        self.look(1000)
-        self.assertEqual((self.read("state/exit"), self.nd(), "verified" in self.policy()), ("gw\n", ("yes", "yes"), True))
-        import shutil
-        shutil.rmtree(os.path.join(self.t, "run", "kiwi-client-watch"))         # (RAM)
-        self.w("boot_id", "boot-2\n")
-        self.w("nm-run", "1" * 32 + "\n")                                      # NetworkManager counts from 1 again: the same activation
-        os.remove(os.path.join(self.t, "home-answers"))                         # (a LAN that copies the gateway)
-        self.apply()                                                            # the minute's report
-        self.assertNotIn("verified", self.policy())
-        self.look(1060)
-        self.assertNotIn("verified", self.policy())
-        self.assertEqual((self.read("state/exit"), self.nd()), ("", ("no", "yes")))
-        self.w("home-answers", "")                                              # the real one: checked anew, then trusted
-        os.remove(os.path.join(self.t, "run", "kiwi-client-watch", "tried"))
-        self.look(1130)
-        self.assertEqual(self.policy()["verified"]["nm_invocation"], "1" * 32)
-        self.assertEqual(self.read("state/exit"), "gw\n")
 
     def test_without_a_kill_switch_the_computer_is_as_it_was_added(self):
         """The same file (a kill switch installed later reads it at once, and trusts no gateway before a check); the masters'
@@ -1657,7 +1284,7 @@ class TestTheAgent(Harness):
         for f in ("state/vpn.sum", "state/vpn-b.sum", "state/exit", "nd.kiwi-home", "nd.kiwi-home-b"):
             os.remove(os.path.join(self.t, f)) if self.there(f) else None
         self.w("nm", "")
-        self.give(clientagent.profile(split, "desk", gateways=[MANGO]))
+        self.give(clientagent.profile(split, "desk"))
         self.apply()
         self.assertEqual((self.read("state/exit"), self.nd()), ("none\n", ("yes", "yes")))
         self.assertNotIn("ipv4.never-default no", self.read("nm"))              # (not even for a moment)
@@ -1722,7 +1349,7 @@ class TestTheAgent(Harness):
         """kiwi-killswitch's docs/network-masters.md. The file is written over, never taken away: the kill switch forgets its
         person's mode with the file."""
         self.apply()
-        self.give(clientagent.profile(network_folder(two=False), "desk", gateways=[MANGO]))
+        self.give(clientagent.profile(network_folder(two=False), "desk"))
         self.w("nm", "")
         self.w("state/exit", "b\n")
         self.w("state/prefer", "b\n")
@@ -1751,7 +1378,7 @@ class TestTheAgent(Harness):
         self.w("state/exit", "b\n")
         f = network_folder()
         f.exit_order = lambda address: list(reversed(f.masters()))
-        self.give(clientagent.profile(f, "desk", gateways=[MANGO]))
+        self.give(clientagent.profile(f, "desk"))
         self.assertEqual(lines_of(self.body, "master"), ["a crumble-b 10.11.0.2 home 10.11.0.2", "b crumble 10.10.0.1 home 10.10.0.1"])
         self.apply()
         self.assertEqual((self.read("state/exit"), self.nd()), ("", ("no", "yes")))
@@ -1906,7 +1533,7 @@ class TestTheAgent(Harness):
                 with self.subTest(block=block, network=network, own=own):
                     word = "on\n" if network else "off\n"
                     self.w("ks-status", FULL)
-                    self.give(clientagent.profile(network_folder(clients={"desk": dict(block, auto_connect=network)}), "desk", gateways=[MANGO]))
+                    self.give(clientagent.profile(network_folder(clients={"desk": dict(block, auto_connect=network)}), "desk"))
                     self.apply()
                     self.look(now)
                     self.assertEqual(self.read("state/auto"), word)
@@ -1920,7 +1547,7 @@ class TestTheAgent(Harness):
         # allowed no more: the network's setting with the profile that says so
         self.w("ks-status", FULL.rstrip("\n") + "\nnetwork_auto_connect = off\n")
         for choice, word in ((True, "off\n"), (False, "on\n")):
-            self.give(clientagent.profile(network_folder(clients={"desk": {"kind": "managed", "tunnel_choice": choice}}), "desk", gateways=[MANGO]))
+            self.give(clientagent.profile(network_folder(clients={"desk": {"kind": "managed", "tunnel_choice": choice}}), "desk"))
             self.apply()
             self.assertEqual(self.read("state/auto"), word)
 
@@ -1930,7 +1557,7 @@ class TestTheAgent(Harness):
         the next minute's report.)"""
         self.apply()
         v2 = self.policy()
-        self.give(clientagent.profile(network_folder(clients={"desk": {"auto_connect": False}}), "desk", gateways=[MANGO]))
+        self.give(clientagent.profile(network_folder(clients={"desk": {"auto_connect": False}}), "desk"))
         self.w("systemctl", "")
         self.apply()
         self.assertNotIn("disable -q --now kiwi-client-watch.service", self.read("systemctl"))
@@ -1955,7 +1582,7 @@ class TestTheAgent(Harness):
         self.look(1045)
         self.assertEqual(self.read("active"), "")
         # on again: it moves again
-        self.give(clientagent.profile(network_folder(), "desk", gateways=[MANGO]))
+        self.give(clientagent.profile(network_folder(), "desk"))
         self.apply()
         self.assertEqual(self.read("state/auto"), "on\n")
         self.assertIn("Auto-connect is on: its VPN follows where it is", self.read("logged"))
@@ -2108,12 +1735,12 @@ class TestTheAgent(Harness):
                 ({}, "network", (["full"], "full", None), ("full", False), ("no", "yes")),                # taken back: the admin's, at once
                 ({"tunnel_choice": True}, "network", (both, "full", True), ("network", True), ("yes", "yes")))):   # allowed again: the pick
             self.w("pick", pick)
-            self.give(clientagent.profile(network_folder(clients={"desk": dict(block, kind="managed")}), "desk", gateways=[MANGO]))
+            self.give(clientagent.profile(network_folder(clients={"desk": dict(block, kind="managed")}), "desk"))
             self.apply(fresh=True)
             self.look(1000 + 15 * n)
             p = self.policy()
             self.assertEqual((p["modes"], p["default"], p.get("choice"), p["locked"]), file + (True,), n)
-            self.assertEqual([g["name"] for g in p["gateways"]], ["mango"])
+            self.assertNotIn("gateways", p)
             r = subprocess.run(["bash", "-c", facts], env=dict(self.env(), d=self.t + "/agent"), capture_output=True, text=True, timeout=30)
             got = clientagent.parse(r.stdout)
             self.assertEqual((got.get("network_mode"), got.get("network_choice")), mode, n)
@@ -2157,7 +1784,7 @@ class TestTheAgent(Harness):
         self.w("sys/kiwi-killswitch/network.json", before)
         self.w("state/killswitch.sum", hashlib.sha256(before.rstrip("\n").encode()).hexdigest() + "\n")
         f = network_folder(clients={"desk": {"kind": "managed", "tunnel": "split"}})
-        self.give(clientagent.profile(f, "desk", gateways=[MANGO]))
+        self.give(clientagent.profile(f, "desk"))
         self.apply()
         self.assertEqual(self.policy()["default"], "network")
         self.w("ks-status", FULL)                                               # it applies again: nothing more is said of it
@@ -2442,72 +2069,6 @@ class TestTheQuietWatch(Harness):
             self.w("told", "")
         self.watching(2, then, until=lambda: self.nd()[0] == "no")           # (rounds of 15 s: the event alone brings it)
         self.assertEqual(self.nd()[0], "no")
-
-
-class TestTheQuietWatchAtTheGateway(TestTheQuietWatch):
-    """The same on a LAN that was checked: the check every 20 s is one curl, and it ends the record as before."""
-
-    def setUp(self):
-        super().setUp()
-        self.trusts()
-        self.at_home()
-        self.w("now", "1000\n")
-
-    def at_rest(self):
-        """The gateway carries the Internet (the kill switch signalled that it trusts it), and the watch rests."""
-        self.wait_for(lambda: "verified" in self.policy())
-        self.w("ks-signal", "")
-        self.wait_for(lambda: self.read("state/exit") == "gw\n")
-        self.assertEqual(self.read("state/exit"), "gw\n")
-        self.w("run/kiwi-client-watch/near.said", self.read("run/kiwi-client-watch/verified"))      # (its report told of this LAN)
-        self.quiet()
-
-    def test_while_nothing_changes_it_starts_the_echo_and_one_stat_a_round(self):
-        import time
-
-        def then():
-            self.at_rest()
-            self.w("started", "")
-            time.sleep(5)
-            self.assertEqual(set(self.started()), {"ping", "stat", "date"})     # (date: the tests' clock)
-            self.w("started", "")
-            self.w("now", "1030\n")
-            time.sleep(4)
-            self.assertEqual(set(self.started()), {"ping", "stat", "date", "curl"})
-            self.assertEqual(self.started().count("curl"), 1)
-        self.watching(2, then, **self.FAST)
-
-    def test_the_gateway_goes_when_its_check_fails_twice_or_is_answered_otherwise(self):
-        def then():
-            self.at_rest()
-            os.remove(os.path.join(self.t, "home-answers"))
-            self.w("now", "1030\n")
-            self.wait_for(lambda: self.there("run/kiwi-client-watch/failed"))
-            self.assertIn("verified", self.policy())                        # once is not enough
-            self.w("now", "1060\n")
-            self.wait_for(lambda: "verified" not in self.policy())
-            self.assertNotIn("verified", self.policy())
-            self.wait_for(lambda: self.read("state/exit") == "")
-        self.watching(2, then, **self.FAST)
-        self.assertEqual(self.nd()[0], "no")                                # the master carries the Internet again
-
-    def test_another_certificate_ends_it_at_once(self):
-        def then():
-            self.at_rest()
-            self.w("check-says", "60")
-            self.w("now", "1030\n")
-            self.wait_for(lambda: "verified" not in self.policy())
-            self.assertNotIn("verified", self.policy())
-        self.watching(2, then, **self.FAST)
-
-    def test_another_lan_ends_it_with_the_next_round(self):
-        def then():
-            self.at_rest()
-            self.w("neigh", "10.79.0.30 dev enp1s0 lladdr 52:54:00:00:00:01 REACHABLE\n")
-            self.lan("10.79.0.30", "52:54:00:00:00:01")
-            self.wait_for(lambda: "verified" not in self.policy())
-            self.assertNotIn("verified", self.policy())
-        self.watching(2, then, **self.FAST)
 
 
 class TestTheQuietWatchWithOneMaster(TestTheQuietWatch):
@@ -2806,37 +2367,6 @@ class TestOneMaster(Harness):
         self.look(1003)
         self.assertEqual((self.read("active"), self.read("ac.kiwi-home"), self.read("state/exit"), self.nd()[0]),
                          ("kiwi-home\n", "yes\n", "", "no"))
-
-    def test_the_gateway_stands_in_only_on_a_lan_the_agent_checked(self):
-        """Version 1 took a gateway by its address and MAC address, which any LAN can copy (K1/K3)."""
-        self.apply()
-        self.w("active", "kiwi-home\n")
-        self.trusts()
-        self.at_home()
-        os.remove(os.path.join(self.t, "home-answers"))                         # the address and the MAC address alone
-        self.look(1000)
-        self.assertNotIn("verified", self.policy())
-        self.assertEqual((self.read("state/exit"), self.nd()[0]), ("", "no"))     # the VPN is used on that LAN too
-        self.w("home-answers", "")
-        os.remove(os.path.join(self.t, "run", "kiwi-client-watch", "tried"))
-        self.look(1070)
-        self.assertEqual(self.policy()["verified"], {"gateway": "mango", "device": "enp1s0", "activation": ACT + "7",
-                                                     "nm_invocation": NM_RUN, "link_losses": 0})
-        self.assertEqual((self.read("state/exit"), self.nd()[0]), ("gw\n", "yes"))
-        self.assertIn("exit gateway mango\n", self.read("run/kiwi-client/connect"))
-
-    def test_a_network_without_a_gateway_that_can_be_checked(self):
-        f = network_folder(two=False)
-        f.hosts["damson"].cfg["network"] = {"dhcp": True}                        # no control node there, no page of its own
-        self.give(clientagent.profile(f, "desk", gateways=[MANGO]))
-        self.apply()
-        self.assertNotIn("check", self.policy()["gateways"][0])
-        self.w("active", "kiwi-home\n")
-        self.trusts()
-        self.at_home()
-        self.w("curl-check", "")
-        self.look(1000)
-        self.assertEqual((self.read("curl-check"), "verified" in self.policy(), self.nd()[0]), ("", False, "no"))
 
     def test_the_watch_looks_without_a_second_master(self):
         self.apply()

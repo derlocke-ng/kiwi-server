@@ -86,7 +86,7 @@ def resolve_settings(role, host, modset=None):
     try:
         out = _resolver.resolve_settings(role, host, modset)
     except KiwiError as e:
-        if re.search(r"(vpn-client\.wireguard_config|mesh\.config_a): file not found", str(e)):      # (its master issues it: the first set-up)
+        if re.search(r"(vpn-client\.wireguard_config|mesh\.config_[ab]): file not found", str(e)):      # (its master issues it: the first set-up)
             raise util.NamedError(util.NOT_INSTALLED, str(e), "%s is not installed yet" % host.name)
         raise
     privacy.fill(host)

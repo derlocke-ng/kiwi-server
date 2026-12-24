@@ -4,7 +4,7 @@ module:
   name: cloud
   title: Files (Nextcloud)
   summary: "Files, calendar and contacts (Nextcloud)"
-  version: 2.8.0
+  version: 2.8.1
   description: "Nextcloud from the AIO project's containers, without the AIO master container: no docker socket, runs on podman, secrets generated at render, updates and backups through kiwi-stack. Collabora, Talk, Imaginary, ClamAV, full-text search and the whiteboard are switches."
   category: productivity
   node_types: [node]
@@ -400,14 +400,16 @@ settings:
   - key: turn_secret
     type: secret
     generate: true
-    # Talk keeps it with the server's address. One that a person entered for a server of their own stays.
+    # Talk keeps it with the server's address. One that a person entered for a server of their own stays. 77: Talk has servers and
+    # neither value is with one of them
     rotate:
       name: nextcloud-aio-nextcloud
       run: |-
         : "${OLD:?}"
         su-exec www-data php -r 'require "/var/www/html/lib/base.php"; $c = \OCP\Server::get(\OCP\IConfig::class);
           $v = $c->getAppValue("spreed", "turn_servers", "");
-          if (str_contains($v, getenv("OLD"))) $c->setAppValue("spreed", "turn_servers", str_replace(getenv("OLD"), getenv("NEW"), $v));'
+          if (str_contains($v, getenv("OLD"))) $c->setAppValue("spreed", "turn_servers", str_replace(getenv("OLD"), getenv("NEW"), $v));
+          elseif (!str_contains($v, getenv("NEW")) && !in_array($v, ["", "[]"])) exit(77);'
     group: Generated
     help: "Shared by Nextcloud and Talk's TURN server, which lets callers through with it. Empty: generated from the network's seed."
   - key: signaling_secret
@@ -419,7 +421,8 @@ settings:
         : "${OLD:?}"
         su-exec www-data php -r 'require "/var/www/html/lib/base.php"; $c = \OCP\Server::get(\OCP\IConfig::class);
           $v = $c->getAppValue("spreed", "signaling_servers", "");
-          if (str_contains($v, getenv("OLD"))) $c->setAppValue("spreed", "signaling_servers", str_replace(getenv("OLD"), getenv("NEW"), $v));'
+          if (str_contains($v, getenv("OLD"))) $c->setAppValue("spreed", "signaling_servers", str_replace(getenv("OLD"), getenv("NEW"), $v));
+          elseif (!str_contains($v, getenv("NEW")) && !in_array($v, ["", "[]"])) exit(77);'
     group: Generated
     help: "Shared by Nextcloud and Talk's signaling server. Empty: generated from the network's seed."
   - key: talk_internal_secret

@@ -4,7 +4,7 @@ module:
   name: dns
   title: DNS server (Pi-hole)
   summary: "DNS server that blocks ads and trackers"
-  version: 1.5.0
+  version: 1.6.0
   description: "Pi-hole v6 — the DNS server for the VPN or the LAN, which blocks ads, forwarding to the VPN client's DNS-over-TLS; serves the network's own names and, optionally, the Mullvad SOCKS5 proxies'"
   category: core
 
@@ -22,8 +22,10 @@ derived:
   # the second master's too with the mesh app), the fallbacks (over TLS) while none does, switched by a small
   # resolver in front of Pi-hole (Corefile.j2).
   # Pi-hole's own order switched only when a client asked a second time: while the master was down
-  # a lookup took five seconds, or got no answer (the master-down drill, 20 Nov 2026)
-  dns_up: "{{ 'yes' if node_type != 'master' and master_ip and fallback_dns and not upstream_dns and not legacy_env else '' }}"
+  # a lookup took five seconds, or got no answer (the master-down drill, 20 Nov 2026).
+  # A master without a VPN client has the same resolver, with the fallbacks alone: over TLS, so that its hosting provider
+  # does not read what the network looks up (the owner, 24 Dec 2026). With a VPN client that one asks over TLS
+  dns_up: "{{ 'yes' if fallback_dns and not upstream_dns and not legacy_env and (master_ip if node_type != 'master' else (fallback_tls_name and not vpn_client_ip)) else '' }}"
   # names of parts that can move (kept ready on another machine): in a file of their own (moving.hosts.j2)
   moving: "{{ 'yes' if fleet_records and moving_names else '' }}"
 
@@ -145,20 +147,20 @@ settings:
     help: "Empty: generated from the network's seed."
   - key: upstream_dns
     label: Upstream resolvers
-    help: "Semicolon separated, overrides the chain. Empty: on a node the masters' Pi-holes in order (the stack setting master_ip, then the second master's with the mesh app), so the whole network shares one blocklist and leaves through the master's exit; on a master the VPN client's DNS-over-TLS resolver; in a network without a master (vpn: false) the fallback resolvers below, asked unencrypted from your home line: set your own here (your router's, say) if you would rather. Names under the network's domain always go to the masters and never leave them."
+    help: "Semicolon separated, overrides the chain. Empty: on a node the masters' Pi-holes in order (the stack setting master_ip, then the second master's with the mesh app), so the whole network shares one blocklist and leaves through the master's exit; on a master the VPN client's DNS-over-TLS resolver, or without a VPN client the fallback resolvers below, over TLS; in a network without a master (vpn: false) the fallback resolvers below, asked unencrypted from your home line: set your own here (your router's, say) if you would rather. Names under the network's domain always go to the masters and never leave them."
     default: ""
   - key: fallback_dns
     label: Fallback resolvers
-    help: "Semicolon separated. On a node: asked while no master answers, from the node's own line (the tunnels are down then), by the resolver in front of Pi-hole. On the master: tried in order after its VPN client's resolver; the master's traffic all leaves through its exit, so these help only when that resolver fails, not when the exit is down. Empty: none."
+    help: "Semicolon separated. On a node: asked while no master answers, from the node's own line (the tunnels are down then), by the resolver in front of Pi-hole. On the master: tried in order after its VPN client's resolver; the master's traffic all leaves through its exit, so these help only when that resolver fails, not when the exit is down. On a master without a VPN client: the resolvers it asks. Empty: none."
     default: 1.1.1.1;1.0.0.1
   - key: fallback_tls_name
     label: Fallback resolvers over TLS
-    help: "On a node, the fallback resolvers are asked over TLS (port 853) and must show a certificate for this name, so the home line's provider does not read the names while the master is away. Empty: asked in plain text on port 53."
+    help: "On a node, and on a master without a VPN client, the fallback resolvers are asked over TLS (port 853) and must show a certificate for this name, so neither the home line's provider nor the master's hosting provider reads the names. Empty: asked in plain text on port 53, for a provider that blocks port 853."
     default: cloudflare-dns.com
   - key: up_image
     group: Advanced
     label: Image of the resolver in front of Pi-hole
-    help: "On a node: CoreDNS, which asks the masters while one answers and the fallbacks while none does."
+    help: "CoreDNS. On a node it asks the masters while one answers and the fallbacks while none does; on a master without a VPN client it asks the fallbacks over TLS."
     default: docker.io/coredns/coredns:1.15.0
   - key: network_mode
     group: Advanced

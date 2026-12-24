@@ -10796,7 +10796,7 @@ class TestUnlock(Base):
         f, h = self.tunnel_host()
         seen = []
 
-        def runner(argv, input=None, capture_output=True):
+        def runner(argv, input=None, capture_output=True, timeout=None):
             seen.append((argv, input))
             return subprocess.CompletedProcess(argv, 0, b"", b"")
         with mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: True):
@@ -10809,7 +10809,7 @@ class TestUnlock(Base):
         f, h = self.tunnel_host()
         tries = []
 
-        def runner(argv, input=None, capture_output=True):
+        def runner(argv, input=None, capture_output=True, timeout=None):
             tries.append(1)
             return subprocess.CompletedProcess(argv, 255 if len(tries) < 3 else 0, b"", b"banner exchange")
         with mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: addr == "192.168.2.61"):
@@ -10824,7 +10824,7 @@ class TestUnlock(Base):
             out.write("theonetimekey")
         seen = []
 
-        def runner(argv, input=None, capture_output=True):
+        def runner(argv, input=None, capture_output=True, timeout=None):
             seen.append((argv, input))
             if len(seen) == 1:      # the pinned key is the old installation's
                 return subprocess.CompletedProcess(argv, 255, b"", b"@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\nHost key verification failed.\n")
@@ -10857,7 +10857,7 @@ class TestUnlock(Base):
         f, h = self.tunnel_host()
         now = [0.0]
 
-        def runner(argv, input=None, capture_output=True):
+        def runner(argv, input=None, capture_output=True, timeout=None):
             now[0] += 5
             return subprocess.CompletedProcess(argv, 255, b"", b"Connection reset by peer")
         with mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: True), \
@@ -10868,7 +10868,7 @@ class TestUnlock(Base):
         f, h = self.tunnel_host()
         count = []
 
-        def runner(argv, input=None, capture_output=True):
+        def runner(argv, input=None, capture_output=True, timeout=None):
             count.append(1)
             return subprocess.CompletedProcess(argv, 1, b"", b"")
         with mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: True), self.assertRaisesRegex(KiwiError, "counts tries"):
@@ -10958,7 +10958,7 @@ class TestUnlock(Base):
         self.assertEqual(luks.shown_key(h), luks.one_time_key(h))                   # what its page shows: somebody types it at another site
         seen = []
 
-        def runner(argv, input=None, capture_output=True):
+        def runner(argv, input=None, capture_output=True, timeout=None):
             seen.append((argv, input))
             return subprocess.CompletedProcess(argv, 0, b"", b"")
         with mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: True):

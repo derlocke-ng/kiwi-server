@@ -46,11 +46,16 @@ class TestTheProgram(Login):
         write(self.at("facts"), "\n".join(bootallow.facts(self.master) + ["control plain"]) + "\n")     # (the control node: plain)
         self.lines = ["knock damson %s %d %d" % (self.NEW, self.now - 60, self.now - 5), "was damson " + self.OLD]
         write(self.at("machines"), "plain\tKEYplain=\ndamson\tKEYdamson=\nfar\tKEYfar=\n")
-        # the gate: its list out of a file; an address it allows is on that list from then on
-        write(self.at("gate"), '#!/bin/sh\necho "$*" >> %(d)s/asked\n[ ! -e %(d)s/refuses ] || [ "$1" = list ] || { cat %(d)s/refuses >&2; exit 1; }\n'
-                               '[ "$1" != allow ] || echo "allowed $2 $3 %(now)d %(until)d" >> %(d)s/list\ncat %(d)s/list\n'
-              % {"d": self.d, "now": self.now, "until": self.now + 1740})
-        os.chmod(self.at("gate"), 0o755)
+        # the gates: a list out of a file; an address one allows is on that list from then on, one it ends is not. And `ssh`
+        # to the other master, whose program asks its gate; without `other` that one does not answer
+        self.other = None
+        for name, before in (("", ""), ("-b", '[ ! -e %(d)s/ends-not ] || [ "$1" != end ] || exit 1\n')):
+            write(self.at("gate" + name), ('#!/bin/sh\necho "$*" >> %(d)s/asked%(n)s\n[ ! -e %(d)s/refuses ] || [ "$1" = list ] || { cat %(d)s/refuses >&2; exit 1; }\n' + before +
+                                           '[ "$1" != allow ] || { echo "allowed $2 $3 %(now)d %(until)d" >> %(d)s/list%(n)s; [ ! -e %(d)s/meanwhile ] || cat %(d)s/meanwhile >> %(d)s/list-b; }\n'
+                                           '[ "$1" != end ] || { grep -v "^allowed $2 " %(d)s/list%(n)s > %(d)s/list.new; mv %(d)s/list.new %(d)s/list%(n)s; }\ncat %(d)s/list%(n)s\n')
+                  % {"d": self.d, "n": name, "now": self.now, "until": self.now + 1740})
+            os.chmod(self.at("gate" + name), 0o755)
+        self.stand_ins(self.d, ssh='echo "$*" >> %(d)s/ssh\n[ -e %(d)s/list-b ] || exit 255\nfor a; do r=$a; done\nexec %(d)s/gate-b $r\n' % {"d": self.d})
         text = bootallow.program().replace("/etc/ssh/kiwi-relay/machines", self.at("machines")).replace("/etc/ssh/kiwi-allow", self.d)
         write(self.at("program"), text.replace("/var/lib/kiwi-allow", self.at("kept")).replace(bootrelay.GATE_PATH, self.at("gate"))
               .replace("export LC_ALL=C PATH=", "export LC_ALL=C; UNUSED="))
@@ -60,13 +65,19 @@ class TestTheProgram(Login):
 
     def ask(self, request, who="lime"):
         """(it did what was asked, its answer)"""
-        write(self.at("list"), "".join(x + "\n" for x in ["now %d" % self.now] + self.lines))
-        r = subprocess.run(["sh", self.at("program"), who, request], capture_output=True, text=True, timeout=60)
+        r = self.run_it(request, who)
         self.assertEqual(r.stdout.count("\n"), 1, r.stdout + r.stderr)                 # one line, always JSON
         return r.returncode == 0, json.loads(r.stdout)
 
-    def asked(self):
-        return tunnel.read(self.at("asked")).splitlines() if os.path.exists(self.at("asked")) else []
+    def run_it(self, request, who):
+        write(self.at("list"), "".join(x + "\n" for x in ["now %d" % self.now] + self.lines))
+        if self.other is not None:          # (its clock is 500 s ahead)
+            write(self.at("list-b"), "".join(x + "\n" for x in ["now %d" % (self.now + 500)] + self.other))
+        return subprocess.run(["sh", self.at("program"), who, request], capture_output=True, text=True, timeout=60,
+                              env=dict(os.environ, PATH=self.at("bin") + ":" + os.environ["PATH"]))
+
+    def asked(self, of=""):
+        return tunnel.read(self.at("asked" + of)).splitlines() if os.path.exists(self.at("asked" + of)) else []
 
     def kept(self):
         p = os.path.join(self.at("kept"), "allowed")
@@ -103,7 +114,7 @@ class TestTheProgram(Login):
     def test_an_address_is_allowed_once_and_written_down(self):
         ok, got = self.ask("allow damson " + self.NEW)
         self.assertTrue(ok, got)
-        self.assertEqual(got, {"master": "crumble", "allowed": {"machine": "damson", "address": self.NEW, "until": self.now + 1740}})
+        self.assertEqual(got, {"master": "crumble", "allowed": {"machine": "damson", "address": self.NEW, "until": self.now + 1740}, "silent": ["crumble-b"]})
         self.assertEqual(self.asked()[-1], "allow damson %s KEYplain=,KEYdamson=" % self.NEW)       # who stands where it stands, never `far`
         self.assertRegex(self.kept()[0], r"^\d+ lime damson %s$" % re.escape(self.NEW))
         self.lines.append("allowed damson %s %d %d" % (self.NEW, self.now, self.now + 900))
@@ -137,6 +148,62 @@ class TestTheProgram(Login):
         self.lines[-1] = "seen plain %s %d" % (self.NEW, self.now - 200)
         self.assertEqual(self.ask("dials")[1]["control"], "")
         self.assertTrue(self.ask("allow damson " + self.NEW)[0])
+
+    def test_both_masters_are_asked_and_judged_as_one(self):
+        self.other = ["knock damson %s %d %d" % (self.NEW, self.now + 400, self.now + 498), "seen plain %s %d" % (self.OLD, self.now + 491)]
+        ok, got = self.ask("dials")
+        self.assertEqual((ok, got["silent"]), (True, []))
+        x = got["addresses"][0]
+        self.assertEqual((x["masters"], x["site"]), (["crumble", "crumble-b"], [{"machine": "plain", "address": self.OLD}]))
+        self.assertLessEqual(abs(x["last"] - (self.now - 2)), 20)                       # by this master's clock
+        # the control node (plain) is on the VPN at the other master alone: it allows, not this one
+        self.assertEqual(got["control"], "plain")
+        self.assertIn("allow it there", self.ask("allow damson " + self.NEW)[1]["error"])
+        said = tunnel.read(self.at("ssh")).splitlines()[0]
+        for part in ("StrictHostKeyChecking=yes", "HostKeyAlias=crumble-b", "BatchMode=yes", "UserKnownHostsFile=%s/peer_hosts" % self.d, "kiwi-allow@203.0.113.20 list"):
+            self.assertIn(part, said)
+
+    def test_a_silent_master_is_named_and_stops_nobody(self):
+        ok, got = self.ask("allow damson " + self.NEW)
+        self.assertEqual((ok, got["silent"]), (True, ["crumble-b"]))
+        # unless this one allowed another address before: the silent one may still let that in
+        self.lines.append("allowed damson %s %d %d" % (self.THIEF, self.now - 60, self.now + 600))
+        ok, got = self.ask("allow damson " + self.NEW)
+        self.assertFalse(ok)
+        self.assertRegex(got["error"], "^crumble-b does not answer and may let damson in from the address allowed before: allow another one in 1[01] minutes$")
+        self.assertEqual(len(self.kept()), 1)
+
+    def test_one_address_at_a_time_over_both(self):
+        self.other = ["allowed damson %s %d %d" % (self.THIEF, self.now + 440, self.now + 2000)]
+        ok, got = self.ask("allow damson " + self.NEW)
+        self.assertEqual((ok, got.get("silent")), (True, []), got)
+        self.assertIn("end damson", self.asked("-b"))                                   # taken back there first
+        self.assertNotIn("allow", " ".join(self.asked("-b")))                           # and never allowed there
+        # it does not end it: nothing is allowed here
+        write(self.at("ends-not"), "")
+        before = len(self.kept())
+        ok, got = self.ask("allow damson " + self.NEW)
+        self.assertEqual((ok, got), (False, {"error": "crumble-b lets damson in from another address and did not end that: try again"}))
+        self.assertEqual((len(self.kept()), self.asked()[-1]), (before, "list"))
+
+    def test_two_at_the_same_time_and_neither_counts(self):
+        self.other = []
+        write(self.at("meanwhile"), "allowed damson %s %d %d\n" % (self.THIEF, self.now + 499, self.now + 2200))
+        ok, got = self.ask("allow damson " + self.NEW)
+        self.assertEqual((ok, got), (False, {"error": "damson: another address was allowed at crumble-b at the same time: look again"}))
+        self.assertEqual(self.asked()[-1], "end damson")
+        self.assertEqual(self.kept(), [])
+
+    def test_what_another_master_may_ask(self):
+        r = self.run_it("list", "@crumble-b")
+        self.assertEqual((r.returncode, r.stdout.splitlines()), (0, ["now %d" % self.now] + self.lines))
+        self.assertEqual(self.run_it("end damson", "@crumble-b").returncode, 0)
+        self.assertEqual(self.asked(), ["list", "end damson"])
+        for bad in ("allow damson " + self.NEW, "dials", "tunnel damson", "cut", "watch", "end", "end nobody", "end damson x", "list x", "end damson;id"):
+            self.assertEqual(self.run_it(bad, "@crumble-b").returncode, 1, bad)
+        for bad in ("list", "end damson"):                                              # and a phone may not ask that
+            self.assertEqual(self.run_it(bad, "lime").returncode, 1, bad)
+        self.assertEqual(self.asked(), ["list", "end damson"])
 
     def test_a_refusal_of_the_gate_is_said_and_not_written_down(self):
         write(self.at("refuses"), 'damson does not dial from this "address" now\n')
@@ -205,6 +272,26 @@ class TestWhoMayUseIt(Login):
         bootallow.set_may(self.f, [])
         self.applied(self.f)
         self.assertEqual(bootallow.behind(self.f), [])
+
+    def test_the_masters_let_each_other_in_for_that_alone(self):
+        bootallow.set_may(self.f, ["lime"])
+        keys = {"crumble": tunnel.RELAY_KEY, "crumble-b": tunnel.RELAY_KEY.replace("AAAAC3", "AAAAC4", 1)}
+        ran = []
+
+        def run(tgt, script, data=None, **kw):
+            ran.append(tgt)
+            return ("peer %s\nallow 1\n" % " ".join(keys[tgt].split()[:2])).encode()
+        with mock.patch.object(bootallow.remote, "answering", lambda m: m.name):
+            self.assertEqual(bootallow.follow(self.f, run), (["crumble", "crumble-b"], {}))
+        self.assertLessEqual(len(ran), 4)
+        self.assertEqual(bootallow.behind(self.f), [])                                  # each one's key is at the other, in one go
+        got = bootallow.files(self.f.hosts["crumble"])
+        self.assertEqual(got["peers"], 'restrict,from="203.0.113.20",command="exec sudo -n /usr/local/sbin/kiwi-allow @crumble-b \\"$SSH_ORIGINAL_COMMAND\\"" %s kiwi-allow-at-crumble-b'
+                         % " ".join(keys["crumble-b"].split()[:2]))
+        self.assertEqual(got["peer_hosts"], "crumble-b " + tunnel.SPARE_KEY)
+        self.assertIn("peer crumble-b 203.0.113.20 22", got["facts"])
+        self.assertNotIn(PHONE, got["peers"])                                           # no phone at the public SSH
+        self.assertNotIn("kiwi-allow-at", got["keys"])
 
     def test_a_place_no_machine_can_have(self):
         self.assertEqual(bootallow.address(self.f), "10.8.248.7")

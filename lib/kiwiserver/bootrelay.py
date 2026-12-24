@@ -50,7 +50,7 @@ BOOT_BITS = 20                              # the boot names' range: the last /2
 BOOT_PORT = 22                              # where a boot name answers, whatever port the boot system has on its LAN
 ALLOW_PORT = BASE + SPAN + MASTERS          # no machine's: the masters' login for Allow once (bootallow.py)
 PORTS = "%d-%d" % (BASE + 1, ALLOW_PORT)
-# {masters: {name: {host_key, keys, vpn, allow}}, machines: {name: {key, port, dials}}, allowed: {name: {address, until, masters}}}
+# {masters: {name: {host_key, keys, vpn, allow, peer}}, machines: {name: {key, port, dials}}, allowed: {name: {address, until, masters}}}
 RECORD = "secrets/boot_relay.json"
 LOCKS = "secrets/boot_relay.d"              # one writer of the record, and of each master's side, at a time
 # a machine's own WireGuard endpoint counts this long after its last handshake: it waits at boot for a night, and its
@@ -425,14 +425,20 @@ Match User kiwi-relay
 \tMaxSessions 0
 \tClientAliveInterval 15
 \tClientAliveCountMax 4
-# (the login for Allow once, bootallow.py: an sshd of its own on the VPN has its keys, this one lets it in with none)
+# (the login for Allow once, bootallow.py: the phones' keys count at an sshd of its own on the VPN alone. Here the other
+# masters ask for this gate's list, or that it lets a machine in from nowhere any more, each with its one forced command)
 Match User kiwi-allow
-\tAuthorizedKeysFile none
+\tAuthorizedKeysFile /etc/ssh/kiwi-allow/peers
 \tAuthorizedKeysCommand none
 \tTrustedUserCAKeys none
 \tAuthorizedPrincipalsFile none
+\tAuthenticationMethods publickey
 \tPasswordAuthentication no
 \tKbdInteractiveAuthentication no
+\tDisableForwarding yes
+\tPermitTTY no
+\tPermitUserRC no
+\tMaxSessions 1
 """
 
 # keys: one line a machine, "NAME<tab>PEERS<tab>ADDRESSES<tab>NAMES<tab>FINGERPRINT<tab>SITE<tab>KEY LINE", "-" for none (sources())
@@ -948,7 +954,7 @@ def setup_master(master, tgt=None, vpn=None, run=None):
         def change(rec):
             was = rec["masters"].get(master.name) or {}
             passes = sorted(int(p) for p in vpn) if vpn is not None else (was.get("vpn") if isinstance(was.get("vpn"), list) else [])
-            rec["masters"][master.name] = dict({"host_key": host_key, "keys": took, "vpn": passes}, **({"allow": was["allow"]} if was.get("allow") else {}))
+            rec["masters"][master.name] = dict({"host_key": host_key, "keys": took, "vpn": passes}, **{k: was[k] for k in ("allow", "peer") if was.get(k)})
         _update(fleet, change)
     return took
 

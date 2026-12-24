@@ -226,7 +226,7 @@ admin's phone asks the master its VPN goes through. The login can do three thing
 |---|---|
 | `dials` | `{master, control, addresses, allowed, silent}`: `addresses` and `allowed` as in `GET /api/unlock`, each address with `words`, the sentences a person should read before allowing it. `control`: the control node's machine while it is on the VPN, else empty. `silent`: the masters whose state is not in this answer |
 | `tunnel NAME` | `{master, safe, why}`: may the LUKS password go through this master now. Asked right before *Unlock disk* |
-| `allow NAME ADDRESS` | `{master, allowed: {machine, address, until}}`, for 30 minutes, for the unlock tunnel alone |
+| `allow NAME ADDRESS` | `{master, allowed: {machine, address, until}, silent}`, for 30 minutes, for the unlock tunnel alone. At this master: when `allowed` of `dials` has the address, but not this master in its `masters`, it is asked for once more |
 
 What is refused comes as `{error}`, with exit status 1. Kiwi shows the sentences as they are.
 
@@ -243,8 +243,16 @@ What is refused comes as `{error}`, with exit status 1. Kiwi shows the sentences
 - **The master judges**, with the same program as kiwi-server (`bootrelay.JUDGE`). For that it has a
   list of which machines dial and which others tell where each one stands. It has no LUKS password
   and nothing that opens a disk.
+- **Two masters.** The phone's master alone allows, since the phone's way to the boot system goes
+  through it. It asks the other masters for their lists first and judges by all of them. One that let the
+  machine in from another address has to end that before. After it allowed the address, it looks once
+  more: when somebody else allowed another one meanwhile, it takes its own back and says so. A master
+  that does not answer is named (`silent`) and stops nobody, except when another address was allowed here
+  in the last 30 minutes: that one may still count there. The masters ask each other over their public
+  SSH, each with a key of its own, from its own address, for two things: the list, and that a
+  machine is let in from nowhere any more. A master cannot allow anything at another one.
 - **The control node stays the one that allows.** The master sees it on the VPN, whatever the phone
-  believes: with a handshake of the last three minutes, `allow` is refused and says where to do it.
+  believes: with a handshake of the last three minutes at any master that answers, `allow` is refused and says where to do it.
 - **Who.** The controllers whose person is an admin. A shared controller names no person by itself, so
   it is never one of them. When a controller goes, or its person's role ends here, the control node
   takes its line out at every master at once, without an apply. A master that does not answer is named

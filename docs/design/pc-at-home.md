@@ -163,10 +163,10 @@ neither has a session of before, and any handshake after it means one thing: the
 `UNTIL` is later. Every ten minutes is enough. Without one the address goes back to the PC's own peer at `UNTIL`.
 
 **The way over the link.** A gateway node without a tunnel of its own to one master reaches it through the other one, at its own VPN address
-alone (the range for phones does not lead there), and for every group both masters let a ticket and a ping pass, nothing more. The address a
-ticket comes from is as good there as on `wg0`: the other master's WireGuard took it from the peer that has it, so a node cannot send as
-anybody it does not carry. But that master may not know yet that the PC has left, so a ticket over the link never moves the address of a PC
-that has its own tunnel to this one.
+(the range for phones does not lead there): both masters let a ticket and a ping pass for every group, and the group's rules decide the
+rest. The address a ticket comes from is as good there as on `wg0`: the other master's WireGuard took it from the peer that has it, so a
+node cannot send as anybody it does not carry. That master may not know yet that the PC has left, so a ticket over the link never moves
+the address of a PC that has its own tunnel to this one.
 
 **4. Leaving.** The PC removes the masters' peers and adds them again as its profile has them, with ranges and keepalive. Its first
 packet is a handshake, and each master takes the address back within a second. No word is needed, no ticket.

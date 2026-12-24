@@ -98,6 +98,8 @@ rules_del() {
     # restart (found on paper, 13 Dec 2026)
     iptables -D FORWARD -i "$PUB_IFACE" -o kiwi-mesh-+ -j ACCEPT 2>/dev/null || true
     iptables -D FORWARD -i kiwi-mesh-+ -o "$PUB_IFACE" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
+    iptables -D FORWARD -i kiwi-mesh-site -o kiwi-mesh-+ -j ACCEPT 2>/dev/null || true
+    iptables -D FORWARD -i kiwi-mesh-+ -o kiwi-mesh-site -j ACCEPT 2>/dev/null || true
     iptables -t nat -D POSTROUTING -o kiwi-mesh-+ -j MASQUERADE 2>/dev/null || true
     iptables -t mangle -D FORWARD -o kiwi-mesh-+ -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || true
     iptables -F KIWI_GW_LAN 2>/dev/null || true
@@ -246,6 +248,13 @@ if systemctl is-active -q firewalld 2>/dev/null; then
     # that: containers could no longer reach each other. Made permanent before any reload.
     firewall-cmd -q --permanent --zone=trusted --query-source="$DOCKER_SUBNET" || firewall-cmd -q --permanent --zone=trusted --add-source="$DOCKER_SUBNET"
     firewall-cmd -q --zone=trusted --query-source="$DOCKER_SUBNET" || firewall-cmd -q --zone=trusted --add-source="$DOCKER_SUBNET"
+{% if mesh %}
+    # What a PC at home sends comes in on kiwi-mesh-site and goes on from there: firewalld refuses that in the default zone.
+    # Who is a peer there, and what he reaches, says the mesh app (mesh.sh, vpn-ports.sh), before firewalld looks.
+    for r in --permanent ''; do
+        firewall-cmd -q $r --zone=trusted --query-interface=kiwi-mesh-site || firewall-cmd -q $r --zone=trusted --change-interface=kiwi-mesh-site
+    done
+{% endif %}
     # firewalld judges forwarded packets itself, whatever the rules below say, and refuses
     # LAN clients unless a policy lets them through. Made once: it takes a reload.
     if ! firewall-cmd -q --permanent --info-policy=kiwi-lan-gateway >/dev/null 2>&1; then
@@ -278,6 +287,9 @@ iptables -I FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j ACCEPT
 {% if mesh %}
 iptables -I FORWARD -i kiwi-mesh-+ -o "$PUB_IFACE" -m state --state RELATED,ESTABLISHED -j ACCEPT
 iptables -I FORWARD -i "$PUB_IFACE" -o kiwi-mesh-+ -j ACCEPT
+# A PC at home comes through this machine with its VPN address (mesh.sh: who may, and what its group reaches)
+iptables -I FORWARD -i kiwi-mesh-site -o kiwi-mesh-+ -j ACCEPT
+iptables -I FORWARD -i kiwi-mesh-+ -o kiwi-mesh-site -j ACCEPT
 {% endif %}
 {% if lan_groups %}
 # The groups of the home network (kiwi-server docs/design/lans.md): what each may reach in the

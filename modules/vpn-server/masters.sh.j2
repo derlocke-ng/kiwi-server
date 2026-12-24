@@ -16,6 +16,7 @@ port={{ masters_port | int }} mtu={{ wg_mtu | int }} mark={{ '65' if has_vpn_cli
 conf=/etc/wireguard/masters.conf
 link=wg-masters table=203 list=51825         # (the table and its mark: start.sh)
 run=/dev/shm/kiwi-masters           # (in memory only: it is written every two seconds)
+home=/dev/shm/kiwi-home             # PCs that come through their site's node (home.sh)
 EVERY=${KIWI_MASTERS_EVERY:-2}
 SESSION=185     # seconds after a handshake in which a peer's session holds (WireGuard gives it up after 180)
 FAST=2          # heard within so many seconds at every look: a machine whose mesh app sends every second
@@ -73,9 +74,12 @@ hear() {
 }
 tell() {        # for the other master: a number that grows with every look, whom this one hears, and the end. Not whom it reaches
     # over the link: so never do both send one address to each other
+    local a t
     {
         echo "at $1"
         for a in "${!here[@]}"; do if (( ${here[$a]} <= SLOW )) && [ -z "${via[$a]:-}" ]; then echo "$a ${here[$a]}"; fi; done
+        # a PC that was at home and shook hands here since: the other master's peer for its node lets the address go (home.sh)
+        for a in "$home"/left/*; do if [ -e "$a" ] && read -r t < "$a" && (( EPOCHSECONDS - t < 3700 )); then echo "left ${a##*/} $t"; else rm -f "$a"; fi; done
         echo end
     } > "$run/heard.new" && mv -f "$run/heard.new" "$run/heard"
 }
@@ -146,12 +150,13 @@ holds() {       # what may come over the link and go into it belongs to the key 
 declare -A told=() fast=() theirs=()     # by address: seconds there; goes over the link; looks in a row
 up=0 missed=0 stamp=''
 ask() {         # 0: the other master said its whole list, and it is another one than before
-    local a s first='' last=''
+    local a s b first='' last=''
     told=()
     timeout 2 bash -c 'exec 3<>"/dev/tcp/$1/$2" && head -c 262144 <&3' _ "$other" "$list" > "$run/told" 2>/dev/null
-    while read -r a s; do
+    while read -r a s b; do
         last=$a
         if [ "$a" = at ]; then first=$s; continue; fi
+        if [ "$a" = left ]; then [[ $s =~ $ip_re ]] && [ -e "$home/at/$s" ] && bash /etc/wireguard/home.sh left "$s" "$b" < /dev/null; continue; fi
         # only a peer of this master's own wg0: the other one cannot name a master, a range or an address nobody has
         [[ $a =~ $ip_re && $s =~ ^[0-9]{1,3}$ ]] && [ -n "${ours[$a]:-}" ] && [ "$a" != "$other" ] && [ "$a" != "$me" ] || continue
         told[$a]=$s

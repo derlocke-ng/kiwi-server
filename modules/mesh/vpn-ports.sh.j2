@@ -20,11 +20,19 @@ table inet kiwi_vpn_ports {
         type filter hook prerouting priority -158; policy accept;
         iifname != { "kiwi-mesh-a", "kiwi-mesh-b", "kiwi-mesh-site" } accept
         ct state established,related accept
+{% if 'gateway' in modules %}
+        # a PC at home that this gateway node carries: what it sends on, and its answers (mesh.sh says who may, and what)
+        ct state untracked fib daddr type != local accept
+{% endif %}
         fib daddr type local jump open
         counter drop
     }
     chain open {
         meta l4proto { icmp, ipv6-icmp } accept
+{% if 'gateway' in modules and 'dns' in modules %}
+        # the names, for the PCs at home that come through this gateway node
+        iifname "kiwi-mesh-site" meta l4proto { tcp, udp } th dport 53 accept
+{% endif %}
 {% for w in vpn_ways %}
         {{ 'ip saddr ' ~ w.source ~ ' ' if w.source else '' }}{{ w.proto }} dport { {{ w.ports | join(', ') }} } accept comment "{{ w.app }}"
 {% endfor %}
@@ -66,6 +74,10 @@ table inet kiwi_vpn_ports {
         type filter hook prerouting priority -158; policy accept;
         iifname != { "kiwi-mesh-a", "kiwi-mesh-b", "kiwi-mesh-site" } accept
         ct state established,related accept
+{% if 'gateway' in modules %}
+        # a PC at home that this gateway node carries: what it sends on, and its answers (mesh.sh says who may, and what)
+        ct state untracked fib daddr type != local accept
+{% endif %}
         meta l4proto { icmp, ipv6-icmp } accept
 {% if mesh_ssh %}
         tcp dport { {{ [22, ssh_port | int] | unique | join(', ') }} } accept

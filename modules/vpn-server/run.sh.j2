@@ -57,6 +57,8 @@ next() {        # each machine with a next key: its address to the key that sent
     shook=$(wg show wg0 latest-handshakes); holds=$(wg show wg0 allowed-ips); got=$(wg show wg0 transfer)
     while read -r _ _ _ old new addr; do
       [ -n "$addr" ] || continue
+      # (a PC at home: neither of its keys has the address, its site's node has. home.sh sees to it)
+      if [ -e "/dev/shm/kiwi-home/at/${addr%/32}" ]; then said+="$old $new $addr $([ "${at[$old]:-}" = "$new" ] && echo new || echo old)"$'\n'; continue; fi
       ro=$(awk -v k="$old" '$1 == k {print $2}' <<< "$got"); rn=$(awk -v k="$new" '$1 == k {print $2}' <<< "$got")
       [ -n "$ro" ] && [ -n "$rn" ] || continue          # (not both on wg0: a conf that did not load)
       if [ "${at[$old]:-}" = "$new" ]; then to=$new; else to=$old; fi
@@ -70,7 +72,7 @@ next() {        # each machine with a next key: its address to the key that sent
       # a tie, and silence since: what a key without the address sends is not counted, so each has it in turn until one is heard
       elif [ -n "${tie[$old]:-}" ]; then if [ "$to" = "$new" ]; then to=$old; else to=$new; fi; fi
       seen[$old]=$ro; seen[$new]=$rn
-      if ! awk -v k="$to" -v a="$addr" '$1 == k && $2 == a {f = 1} END {exit !f}' <<< "$holds"; then
+      if ! awk -v k="$to" -v a="$addr" '$1 == k {for (i = 2; i <= NF; i++) if ($i == a) f = 1} END {exit !f}' <<< "$holds"; then
         wg set wg0 peer "$to" allowed-ips "$addr" || continue
         echo "vpn-server: $addr answers through its $([ "$to" = "$new" ] && echo next || echo first) WireGuard key now"
       fi
@@ -91,6 +93,7 @@ while :; do
     drop
     have=$now
     next            # (the conf put each address back on the first key: it goes to the one that had it)
+    [ ! -s /etc/wireguard/home.conf ] || bash /etc/wireguard/home.sh again      # (and a PC's at home to its node)
     echo "vpn-server: wg0 has the peers of $conf now ($(wg show wg0 peers | grep -c .))"
   else
     echo "vpn-server: wg syncconf refused $conf; wg0 keeps the peers it had" >&2

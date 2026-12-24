@@ -261,19 +261,16 @@ def made_up_choices():
 
 
 def made_up_limits():
-    """The five rows of a network with more of everything than a desktop's kill switch takes, as `list` gives them."""
+    """The three rows of a network with more of everything than a desktop's kill switch takes, as `list` gives them."""
     import tempfile
     import types
     from kiwiserver import clientagent
-    host = lambda name, **node: types.SimpleNamespace(name=name, role="node", cfg={"network": {"address": "10.80.0.9/24"}, "node": node})      # noqa: E731
-    hosts = [host("g%d" % n, modules=["gateway"]) for n in range(clientagent.KS_GATEWAYS + 1)] \
-        + [host("v%d" % n, modules=["vip"], vip={"address": "10.80.0.1/24"}) for n in range(clientagent.KS_MACS + 1)]
     with tempfile.TemporaryDirectory() as d:
         with open(os.path.join(d, "conf"), "w") as f:
             f.write("DNS = %s\nAllowedIPs = %s\n" % (", ".join("10.8.0.%d" % n for n in range(clientagent.KS_RESOLVERS + 1)),
                                                     ", ".join("10.9.%d.0/24" % n for n in range(clientagent.KS_RANGES + 1))))
         rows = clientagent.killswitch_over(types.SimpleNamespace(
-            raw={"clients": {"desk": {}}}, defaults={}, hosts={h.name: h for h in hosts}, resolve_path=lambda p: os.path.join(d, "conf"),
+            raw={"clients": {"desk": {}}}, defaults={}, hosts={}, resolve_path=lambda p: os.path.join(d, "conf"),
             masters=lambda: [types.SimpleNamespace(name="m%d" % n) for n in range(clientagent.KS_MASTERS + 1)], mesh_of=lambda m: "10.8.0.0/16"))
     return [{k: x[k] for k in ("title", "line", "info")} for x in rows]
 

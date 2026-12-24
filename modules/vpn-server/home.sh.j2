@@ -1,0 +1,200 @@
+#!/bin/bash
+# A PC at home (kiwi-server docs/design/pc-at-home.md): it keeps its one VPN address, and its site's gateway node carries it. WireGuard
+# takes an address from one peer only, so this master gives the PC's address to that node's peer while the PC is there. Started by
+# start.sh whenever wg0 comes up; it ends when a newer start took over.
+#
+# - The PC says so itself, with a ticket the control node signed for this master: this PC, these nodes, until then. It comes from the
+#   PC's own address on the VPN (TCP {{ home_port }}), so through its own tunnel; a newer ticket also through the node that has the address.
+# - The PC's own peer is made anew then, without a session. A handshake of its key means that the PC is elsewhere: the address goes
+#   back to it within a second. It goes back when the ticket is over, too.
+# - Only that one address moves. No other peer is touched, and a machine's own address never goes to anybody.
+# - In memory only: after a restart no address is at a node, and the PC, which notices, hands its ticket over again.
+#
+# home.sh: the service. home.sh take: one ticket, on stdin. home.sh again: wg0.conf was loaded, each address back to its node.
+# home.sh left ADDRESS TIME: the other master took this address back then (masters.sh)
+set -u
+me={{ server_ip }} port={{ home_port | int }}
+{% raw %}
+conf=/etc/wireguard/wg0.conf
+keyfile=/etc/wireguard/home.conf    # "key HEX": this master's key for tickets, and nobody's but the control node's
+run=/dev/shm/kiwi-home              # at/ADDRESS: "NODE UNTIL SINCE", SINCE its last ticket came; left/ADDRESS: when it left. All in Unix time
+LIFE=3600                           # no ticket holds longer, whatever it says
+WAIT=1                              # seconds the PC has to close its connection before its address moves
+umask 077
+mkdir -p "$run/at" "$run/left"
+ip_re='^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$'; key_re='^[A-Za-z0-9+/]{43}=$'
+say() { echo "vpn-server: $*" > /proc/1/fd/1 2>/dev/null || echo "vpn-server: $*" >&2; }
+
+# ---- what wg0 has -----------------------------------------------------------------------------------------------------------
+declare -A holder=() shook=()       # by address: the key that has it (as a /32); by key: its last handshake, 0 for none
+look() {
+    local key b a
+    holder=(); shook=()
+    while read -r key b; do
+        for a in $b; do [ "${a#*/}" != 32 ] || holder[${a%/*}]=$key; done
+    done < <(wg show wg0 allowed-ips 2>/dev/null)
+    while read -r key a; do [ -z "$a" ] || shook[$key]=$a; done < <(wg show wg0 latest-handshakes 2>/dev/null)
+}
+declare -A keys=()                  # by address: its own key in wg0.conf, and the next one while it is rotated
+read_keys() {
+    local a k
+    keys=()
+    while read -r a k; do [[ $a =~ $ip_re && $k =~ $key_re ]] && keys[$a]+="$k "; done < <(awk '
+        /^# Next = / && NF >= 6 { sub(/\/32$/, "", $6); print $6, $4; print $6, $5 }
+        /^\[/ { key = "" }
+        /^PublicKey *= */ { key = $0; sub(/^PublicKey *= */, "", key) }
+        /^AllowedIPs *= */ && key != "" { sub(/^AllowedIPs *= */, ""); n = split($0, a, / *, */); for (i = 1; i <= n; i++) if (sub(/\/32$/, "", a[i])) print a[i], key }' "$conf" 2>/dev/null)
+}
+own_of() {      # ADDRESS: its own keys that wg0 has: OWN
+    local k
+    OWN=()
+    for k in ${keys[$1]:-}; do
+        if [ -n "${shook[$k]:-}" ] && [[ " ${OWN[*]:-} " != *" $k "* ]]; then OWN+=("$k"); fi
+    done
+}
+
+# ---- an address goes to a node, and back ----------------------------------------------------------------------------------------
+give() {        # ADDRESS KEY: to this peer, besides what it has. No other address of anybody is touched
+    # (an older `wg` does not know the +: the peer's whole list then, which it had already)
+    wg set wg0 peer "$2" allowed-ips "+$1/32" 2>/dev/null && return 0
+    local have
+    have=$(wg show wg0 allowed-ips 2>/dev/null | awk -F '\t' -v k="$2" '$1 == k && $2 != "(none)" {gsub(/ /, ",", $2); print $2; exit}')
+    wg set wg0 peer "$2" allowed-ips "${have:+$have,}$1/32" 2>/dev/null
+}
+anew() {        # KEY: the same peer without a session, an endpoint or an address: its next handshake is one the PC began
+    local psk
+    psk=$(wg show wg0 preshared-keys 2>/dev/null | awk -v k="$1" '$1 == k {print $2; exit}')
+    [ -n "$psk" ] || return 1                                               # (cut off meanwhile: it does not come back)
+    if [[ $psk =~ $key_re ]]; then wg set wg0 peer "$1" remove peer "$1" preshared-key <(printf '%s\n' "$psk") allowed-ips ""
+    else wg set wg0 peer "$1" remove peer "$1" allowed-ips ""; fi
+}
+to_node() {     # ADDRESS NODE: 1: the PC or the node is not on wg0
+    local k node_key=${holder[$2]:-}
+    own_of "$1"
+    [ -n "$node_key" ] && [ "${#OWN[@]}" != 0 ] || return 1
+    for k in "${OWN[@]}"; do [ "$k" != "$node_key" ] || return 1; done
+    give "$1" "$node_key" || return 1
+    for k in "${OWN[@]}"; do anew "$k"; done
+}
+back() {        # ADDRESS [KEY] WHY: to its own peer (without KEY: the one wg0.conf names), or to none when that one is gone
+    local pc=$1 key=$2 none=''
+    if [ -z "$key" ]; then own_of "$pc"; key=${OWN[0]:-}; fi
+    if [ -n "$key" ]; then give "$pc" "$key"
+    else        # its peer was removed or cut off: nobody has the address. (A key of nobody takes it and goes)
+        none=$(head -c 32 /dev/urandom | base64)
+        wg set wg0 peer "$none" allowed-ips "$pc/32" 2>/dev/null; wg set wg0 peer "$none" remove 2>/dev/null
+    fi
+    rm -f "$run/at/$pc"
+    say "$pc $3"
+}
+locked() { exec 9> "$run/lock"; flock 9; }
+
+# ---- one ticket -----------------------------------------------------------------------------------------------------------------
+hmac() {        # KEY TEXT: HMAC-SHA256, the key 64 characters (the hash's block): no program sees it in its arguments
+    local i c in='' out='' x sum
+    for (( i = 0; i < 64; i++ )); do
+        printf -v c '%d' "'${1:i:1}"
+        printf -v x '\\x%02x' $(( c ^ 0x36 )); in+=$x
+        printf -v x '\\x%02x' $(( c ^ 0x5c )); out+=$x
+    done
+    # shellcheck disable=SC2059
+    sum=$( { printf "$in"; printf '%s' "$2"; } | sha256sum); sum=${sum%% *}; x=''
+    for (( i = 0; i < 64; i += 2 )); do x+="\\x${sum:i:2}"; done
+    # shellcheck disable=SC2059
+    sum=$( { printf "$out"; printf "$x"; } | sha256sum); echo "${sum%% *}"
+}
+from() {        # the address at the other end of stdin, as /proc/net/tcp writes it (nc does not say it)
+    local at; at=$(readlink "/proc/$$/fd/0"); at=${at#socket:[}; at=${at%]}
+    [[ $at =~ ^[0-9]+$ ]] || return 1
+    awk -v i="$at" '$10 == i {sub(/:.*/, "", $3); print $3; exit}' /proc/net/tcp
+}
+hex_of() { local -a o; IFS=. read -r -a o <<< "$1"; printf '%02X%02X%02X%02X\n' "${o[3]}" "${o[2]}" "${o[1]}" "${o[0]}"; }
+take() {
+    local k node pc until nodes sig rest key='' wall have='' had_until='' _
+    read -r -t 3 -n 1024 node pc until nodes sig rest || [ -n "$sig" ] || { echo "no form"; return; }
+    sig=${sig%$'\r'}
+    [[ $node =~ $ip_re && $pc =~ $ip_re && $until =~ ^[1-9][0-9]{9}$ && $sig =~ ^[0-9a-f]{64}$ && -z $rest
+        && ${#nodes} -le 512 && $nodes =~ ^[0-9.]+(,[0-9.]+)*$ ]] || { echo "no form"; return; }
+    read -r _ key 2>/dev/null < <(grep '^key ' "$keyfile" 2>/dev/null)
+    [[ $key =~ ^[A-Za-z0-9]{64}$ ]] && [ "$(hmac "$key" "$(printf 'kiwi-home\n%s\n%s\n%s\n%s' "$me" "$pc" "$until" "$nodes")")" = "$sig" ] || { echo "no signature"; return; }
+    wall=$EPOCHSECONDS
+    (( until > wall )) || { echo "no old"; return; }
+    (( until <= wall + LIFE )) || until=$(( wall + LIFE ))
+    [ "$(from)" = "$(hex_of "$pc")" ] || { echo "no address"; return; }
+    [[ ",$nodes," == *",$node,"* ]] && [ "$node" != "$pc" ] || { echo "no node"; return; }
+    locked
+    look; read_keys; own_of "$pc"
+    [ -n "${holder[$node]:-}" ] && [ -z "$(cat "$run/at/$node" 2>/dev/null)" ] && [ "${#OWN[@]}" != 0 ] || { echo "no node"; return; }
+    if [ -e "$run/at/$pc" ]; then       # it is at a node: this one came through that node, and makes it longer, nothing else
+        read -r have had_until _ < "$run/at/$pc"
+        for k in "${OWN[@]}"; do    # (its own key shook hands since the last look: it is elsewhere, and that counts first)
+            if [ "${shook[$k]:-0}" != 0 ]; then check; echo "no elsewhere"; return; fi
+        done
+        [ "$have" = "$node" ] || { echo "no elsewhere"; return; }
+        (( until > had_until )) || until=$had_until
+        keep "$pc" "$node" "$until"
+        echo "ok $(( until - wall ))"
+        return
+    fi
+    echo "ok $(( until - wall ))"
+    flock -u 9
+    read -r -t "$WAIT" -n 1 _           # (the answer reaches the PC through its own tunnel: it closes, then the address moves)
+    flock 9
+    look; read_keys
+    [ ! -e "$run/at/$pc" ] || return
+    if to_node "$pc" "$node"; then keep "$pc" "$node" "$until"; rm -f "$run/left/$pc"; say "$pc is at home: it comes through $node"; fi
+}
+keep() { echo "$2 $3 $EPOCHSECONDS" > "$run/new.$$" && mv -f "$run/new.$$" "$run/at/$1"; }
+
+# ---- each look: is every address where it belongs ---------------------------------------------------------------------------------
+check() {       # (under the lock)
+    local f pc node until since k gone
+    look
+    for f in "$run"/at/*; do
+        [ -e "$f" ] || continue
+        pc=${f##*/}; read -r node until since < "$f"
+        own_of "$pc"; gone=''
+        if [ "${#OWN[@]}" = 0 ]; then back "$pc" "" "is no peer any more: it is at no node"; continue; fi
+        for k in "${OWN[@]}"; do if [ "${shook[$k]:-0}" != 0 ]; then gone=$k; fi; done
+        if [ -n "$gone" ]; then echo "$EPOCHSECONDS" > "$run/left/$pc"; back "$pc" "$gone" "has its own tunnel again"
+        elif (( until <= EPOCHSECONDS )); then back "$pc" "" "has no newer ticket: its own tunnel again"
+        elif [ -z "${holder[$node]:-}" ]; then back "$pc" "" "is at $node, which is no peer any more: its own tunnel again"
+        elif [ "${holder[$pc]:-}" != "${holder[$node]}" ]; then give "$pc" "${holder[$node]}"; fi     # (wg0.conf was loaded, or the node has another key)
+    done
+}
+case ${1:-} in
+    take) take; exit 0 ;;
+    again) locked; read_keys; check; exit 0 ;;
+    left)       # the PC shook hands with the other master after it was last heard of here through the node: it is elsewhere
+        [[ ${2:-} =~ $ip_re && ${3:-} =~ ^[1-9][0-9]{9}$ ]] && [ -e "$run/at/$2" ] || exit 0
+        locked; read -r _ _ since 2>/dev/null < "$run/at/$2" || exit 0
+        # (the other master takes its word back with the PC's new ticket, and its list is up to 4 s old here: a word in the first seconds
+        # may be from before the PC came home. What it says later holds, though both times are whole seconds)
+        if (( $3 >= since && EPOCHSECONDS - since >= 6 )); then look; read_keys; back "$2" "" "left its node, says the other master"; fi
+        exit 0 ;;
+esac
+old=''; read -r old _ 2>/dev/null < "$run/loop"
+mine="$$ $(cat /proc/uptime)"; echo "$mine" > "$run/loop"
+for _ in 1 2 3 4 5; do if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then sleep 1; else break; fi; done
+read -r old 2>/dev/null < "$run/nc" && grep -qa busybox "/proc/$old/cmdline" 2>/dev/null && kill "$old" 2>/dev/null
+serving='' served=0 conf_was=''
+serve() {
+    if [ -n "$serving" ] && kill -0 "$serving" 2>/dev/null; then return 0; fi
+    served=$(( served + 1 ))
+    if [ "$served" = 5 ]; then say "busybox's nc does not listen on port $port in this image: no PC at home comes through its node"; fi
+    busybox nc -lk -p "$port" -s 0.0.0.0 -e bash /etc/wireguard/home.sh take < /dev/null > /dev/null 2>&1 &
+    serving=$!; echo "$serving" > "$run/nc"
+}
+( locked; read_keys; check )
+while [ "$(cat "$run/loop" 2>/dev/null)" = "$mine" ]; do
+    serve
+    if [ -n "$(ls "$run/at")" ]; then
+        c=$(stat -c '%Y %s %i' "$conf" 2>/dev/null)
+        if [ "$c" != "$conf_was" ]; then read_keys; conf_was=$c; fi
+        exec 9> "$run/lock"; flock 9; check; exec 9>&-
+        sleep 0.5
+    else sleep 1; fi
+done
+[ -z "$serving" ] || kill "$serving" 2>/dev/null
+exit 0
+{% endraw %}

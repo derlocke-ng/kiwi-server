@@ -587,6 +587,7 @@ class Renderer:
             rolesmod.resolve_settings(role, host, self.ms)
             master_range_settings(self.fleet, host)
             mastersmod.link(self.fleet, host)
+            mastersmod.home(self.fleet, host)
             # its own copy: resolved values can be a module's default or the fleet file's block itself,
             # and a render writes into them (access rules), which then leaked into every later machine
             host.module_settings = copy.deepcopy(dict(host.module_settings))

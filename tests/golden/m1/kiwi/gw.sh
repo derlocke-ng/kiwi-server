@@ -74,6 +74,8 @@ rules_del() {
     # restart (found on paper, 13 Dec 2026)
     iptables -D FORWARD -i "$PUB_IFACE" -o kiwi-mesh-+ -j ACCEPT 2>/dev/null || true
     iptables -D FORWARD -i kiwi-mesh-+ -o "$PUB_IFACE" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
+    iptables -D FORWARD -i kiwi-mesh-site -o kiwi-mesh-+ -j ACCEPT 2>/dev/null || true
+    iptables -D FORWARD -i kiwi-mesh-+ -o kiwi-mesh-site -j ACCEPT 2>/dev/null || true
     iptables -t nat -D POSTROUTING -o kiwi-mesh-+ -j MASQUERADE 2>/dev/null || true
     iptables -t mangle -D FORWARD -o kiwi-mesh-+ -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || true
     iptables -F KIWI_GW_LAN 2>/dev/null || true

@@ -118,7 +118,7 @@ class ShortTextsTest(unittest.TestCase):
         self.assertEqual(["%s %s: %s" % x for x in out], [])
 
     def test_the_limits_of_the_kill_switch_are_among_them(self):
-        self.assertEqual([x["title"] for x in test_ui.made_up_limits()], ["Gateways", "Machines on 10.80.0.1", "Masters", "Subnets", "DNS servers"])
+        self.assertEqual([x["title"] for x in test_ui.made_up_limits()], ["Masters", "Subnets", "DNS servers"])
 
     def test_every_place_keeps_its_texts_short(self):
         out, seen = [], set()

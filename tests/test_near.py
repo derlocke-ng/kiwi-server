@@ -20,7 +20,7 @@ sys.path.insert(0, HERE)
 import desktop_keys  # noqa: E402
 from test_kiwiserver import Base, have, write  # noqa: E402
 
-from kiwiserver import clientagent, config, control as controlmod, facts, machineagent as agent, near, offboard, pieces, wgeasy  # noqa: E402
+from kiwiserver import cli, clientagent, config, control as controlmod, facts, machineagent as agent, near, offboard, pieces, roles, wgeasy  # noqa: E402
 
 
 def read(path):
@@ -243,13 +243,16 @@ class TestNeighbours(AtSite):
 
 
 class TestAtHome(AtSite):
-    """A desktop on a LAN its agent checked (docs/design/one-address.md, "A PC at home"; backlog 389): it is told the nodes
-    there, and they are told it; only where the masters let everything of the pair through."""
+    """A PC at home (docs/design/pc-at-home.md; backlog 389): a gateway node carries it, by its group's rules and a ticket for each
+    master; the nodes at that site that its group is given whole are its direct peers."""
 
-    def with_desk(self, groups=None, lan_groups=None, block=None, at="10.8.6.2", **desks):
+    def with_desk(self, groups=None, lan_groups=None, block=None, at="10.8.6.2", gateways=("kumquat", "papaya"), **desks):
         f = self.network(groups=groups, lan_groups=lan_groups)
         data = yaml.safe_load(read(f.path))
         data["clients"] = dict({"desk": block or {}}, **desks)
+        for name in gateways:
+            data["hosts"][name]["node"]["modules"] = ["mesh", "gateway"]
+        data["hosts"]["kumquat"]["network"] = {"dhcp": False, "address": "192.168.1.77/24", "gateway": "192.168.1.1"}
         write(f.path, yaml.safe_dump(data, sort_keys=False))
         for name, ip in (("desk", at), ("other", "10.8.6.3")):
             write(os.path.join(self.tmp, "secrets", "devices", name + ".conf"),
@@ -257,60 +260,78 @@ class TestAtHome(AtSite):
                   "AllowedIPs = 10.8.0.0/16\n" % (key_of("pc-" + name), ip, wgeasy.public_key(key_of("gate"))))
         c = self.control(config.Fleet.load(f.path))
         self.reported(lime=report(HOME, lan="192.168.1.20"), nashi=report(HOME, lan="192.168.1.21"),
-                      papaya=report(OFFICE, lan="192.168.2.30"))
+                      kumquat=report(HOME, lan="192.168.1.77"), papaya=report(OFFICE, lan="192.168.2.30"))
         self.says(c)
         return c
 
-    def says(self, c, name="desk", place=HOME, agent=near.NEAR_AGENT, near_on=True, age=0):
+    def says(self, c, name="desk", home="kumquat", agent=near.HOME_AGENT, near_on=True, age=0):
         path = clientagent.report_path(c.reports_dir, name)
-        write(path, "hostname x\n%s%sagent %s\n" % ("place %s\n" % place if place else "", "near on\n" if near_on else "", agent))
+        write(path, "hostname x\n%s%sagent %s\n" % ("home %s\n" % home if home else "", "near on\n" if near_on else "", agent))
         os.utime(path, (time.time() - age,) * 2)
 
+    def lines(self, c, node, start=""):
+        return [x for x in c.near_text(node).splitlines() if x.startswith(start)]
+
     def told_to(self, c, node):
-        """The desktops a node is told."""
-        return [x.split()[0] for x in c.near_text(node).splitlines() if x.endswith(" -")]
+        """The desktops that are a node's own peers."""
+        return [x.split()[0] for x in c.near_text(node).splitlines() if not x.startswith("-A ") and x.split()[4] == "-"]
 
     def nodes_of(self, c, name="desk"):
-        return [x.split()[0] for x in c._client_near(name).splitlines() if not x.startswith("at ")]
+        """(the gateway nodes, its direct peers) it is told."""
+        got = [x.split() for x in c._client_near(name).splitlines()]
+        return [x[0] for x in got if len(x) == 6], [x[0] for x in got if len(x) == 5]
 
     def test_both_ends_are_told_the_same_pair(self):
         c = self.with_desk()
-        lines = c._client_near("desk").splitlines()
-        self.assertEqual(lines[0], "at " + HOME)
-        self.assertEqual([x.split()[0] for x in lines[1:]], ["lime", "nashi"])          # (papaya stands at the office)
-        _n, public, psk, vpn, lan = lines[1].split()
-        self.assertEqual((public, vpn, lan), (wgeasy.public_key(key_of("lime")), "10.8.0.5", "192.168.1.20:51830"))
-        mine = [x for x in c.near_text("lime").splitlines() if x.startswith("desk ")]
-        self.assertEqual(mine, ["desk %s %s 10.8.6.2 -" % (wgeasy.public_key(key_of("pc-desk")), psk)])
-        self.assertNotEqual(psk, lines[2].split()[2])                                   # another key for every pair
-        self.assertNotIn("-", [x.split()[4] for x in c.near_text("lime").splitlines() if x.startswith("nashi ")])
-        self.assertEqual(self.told_to(c, "papaya"), [])
+        lines = {x.split()[0]: x.split() for x in c._client_near("desk").splitlines()}
+        self.assertEqual(self.nodes_of(c), (["kumquat", "papaya"], ["lime", "nashi"]))      # (every gateway node, papaya at the office too)
+        self.assertEqual(lines["kumquat"][1:2] + lines["kumquat"][3:], [wgeasy.public_key(key_of("kumquat")), "10.8.0.7", "192.168.1.77:51830", "192.168.1.1"])
+        self.assertEqual(lines["papaya"][5], "-")               # (on DHCP: the network's file knows no router)
+        mine = self.lines(c, "lime", "desk ")
+        self.assertEqual(mine, ["desk %s %s 10.8.6.2 -" % (wgeasy.public_key(key_of("pc-desk")), lines["lime"][2])])
+        self.assertEqual(self.lines(c, "kumquat", "desk "), ["desk %s %s 10.8.6.2 - full -" % (wgeasy.public_key(key_of("pc-desk")), lines["kumquat"][2])])
+        self.assertEqual(len({x[2] for x in lines.values()}), 4)                            # another key for every pair
+        self.assertEqual(self.told_to(c, "papaya"), ["desk"])                               # (it may come there at any time)
+        self.assertEqual(self.told_to(c, "gate"), [])
 
-    def test_only_on_a_lan_it_checked_and_only_as_long(self):
+    def test_the_nodes_it_reaches_directly_are_those_where_it_is(self):
         c = self.with_desk()
-        for change in ({"near_on": False}, {"place": ""}, {"place": "c" * 16}, {"agent": near.NEAR_AGENT - 1}, {"age": near.DESK_FRESH + 60}):
+        for change, direct in (({"home": ""}, []), ({"home": "papaya"}, []), ({"home": "lime"}, []), ({"home": "nobody"}, []), ({}, ["lime", "nashi"])):
             self.says(c, **change)
-            self.assertEqual((self.nodes_of(c), self.told_to(c, "lime")), ([], []), change)
-        self.says(c, age=near.DESK_FRESH - 60)                  # (one that slept at home is direct at once)
-        self.assertEqual((self.nodes_of(c), self.told_to(c, "lime")), (["lime", "nashi"], ["desk"]))
-        self.says(c, place=OFFICE)                              # another site of the network: the nodes there
-        self.assertEqual((self.nodes_of(c), self.told_to(c, "lime"), self.told_to(c, "papaya")), (["papaya"], [], ["desk"]))
+            self.assertEqual(self.nodes_of(c), (["kumquat", "papaya"], direct), change)
+            self.assertEqual((self.told_to(c, "lime"), self.told_to(c, "kumquat")), (["desk"] if direct else [], ["desk"]), change)
+        self.says(c, age=near.DESK_FRESH + 60)                  # (long gone: the gateway nodes know it still)
+        self.assertEqual((self.told_to(c, "lime"), self.told_to(c, "kumquat"), self.told_to(c, "papaya")), ([], ["desk"], ["desk"]))
+        for change in ({"near_on": False}, {"agent": near.HOME_AGENT - 1}):
+            self.says(c, **change)
+            self.assertEqual((self.nodes_of(c), self.told_to(c, "lime"), self.told_to(c, "kumquat")), (([], []), [], []), change)
+            self.assertEqual((c._client_tickets("desk"), self.lines(c, "kumquat", "-A ")), ([], []))
 
     def test_auto_connect_off_is_off_at_both_ends(self):
         for block, there in (({"kind": "managed"}, False), ({"kind": "managed", "tunnel_choice": True}, True), ({}, True)):
             c = self.with_desk(block=dict(block, auto_connect=False))
             # (its report says that it uses it: its person's own choice, where they have one, else a report from before)
-            self.assertEqual((self.nodes_of(c), self.told_to(c, "lime")), (["lime", "nashi"], ["desk"]) if there else ([], []), block)
-            self.says(c, near_on=False)
-            self.assertEqual((self.nodes_of(c), self.told_to(c, "lime")), ([], []), block)
+            self.assertEqual((self.nodes_of(c)[0], self.told_to(c, "kumquat"), bool(c._client_tickets("desk"))),
+                             (["kumquat", "papaya"], ["desk"], True) if there else ([], [], False), block)
+        c = self.with_desk(block={"kind": "managed", "tunnel": "off"})          # (no VPN at all)
+        self.assertEqual((self.nodes_of(c), self.told_to(c, "kumquat")), (([], []), []))
 
-    def test_a_group_given_less_than_everything_gets_none(self):
-        """The masters' rules would not see what goes over the LAN: fail closed."""
+    def test_its_internet_goes_through_the_node_with_a_full_tunnel_only(self):
+        for block, want in (({}, "full"), ({"kind": "managed"}, "full"), ({"kind": "managed", "tunnel": "split"}, "split"),
+                            ({"kind": "managed", "tunnel": "split", "tunnel_choice": True}, "full")):
+            self.assertEqual(self.lines(self.with_desk(block=block), "kumquat", "desk ")[0].split()[5], want, block)
+
+    def test_a_group_given_less_goes_through_the_gateway_node_alone(self):
         def ends(**kw):
             c = self.with_desk(**kw)
-            got = self.nodes_of(c)
-            self.assertEqual([n for n in ("lime", "nashi") if self.told_to(c, n)], got, kw)
-            return got
+            direct = self.nodes_of(c)[1]
+            self.assertEqual([n for n in ("lime", "nashi") if self.told_to(c, n)], direct, kw)
+            # the others take the PC's address from the gateway node, and that one hands it on to exactly those
+            at = {"lime": "10.8.0.5", "nashi": "10.8.0.6"}
+            come = [n for n in at if self.lines(c, n, "kumquat ") and self.lines(c, n, "kumquat ")[0].split()[5:] == ["10.8.6.2"]]
+            self.assertEqual(come, [n for n in at if n not in direct], kw)
+            self.assertEqual(self.lines(c, "kumquat", "desk ")[0].split()[6], ",".join(at[n] for n in come) or "-", kw)
+            return direct
         staff = lambda **g: {"staff": dict({"subnet": "10.8.6.0/24"}, **g)}         # noqa: E731
         self.assertEqual(ends(groups=staff()), ["lime", "nashi"])                   # (nothing said: everything)
         self.assertEqual(ends(groups=staff(reach=["nodes"])), ["lime", "nashi"])
@@ -320,44 +341,112 @@ class TestAtHome(AtSite):
         # in two groups, the narrower one counts; another group's limits are not this desktop's
         self.assertEqual(ends(groups=dict(staff(), one={"subnet": "10.8.6.2/32", "reach": []})), [])
         self.assertEqual(ends(groups=dict(staff(), one={"subnet": "10.8.7.0/24", "reach": []})), ["lime", "nashi"])
-        # the node's side: a node in a group of its own that may not reach everything, by its VPN or its LAN address
-        self.assertEqual(ends(groups=dict(staff(), dmz={"subnet": "10.8.0.5/32", "reach": ["nashi"]})), ["nashi"])
-        self.assertEqual(ends(lan_groups={"iot": {"subnet": "192.168.1.21/32", "reach": ["apps"]}}), ["lime"])
-        # what cannot be read is no permission
-        self.assertEqual(ends(groups=staff(subnet="10.8.6.0/ab", reach=["apps"])), [])
         # the older setting for devices that reach no other peer
         self.assertEqual(near.may_desk(near.vpn_groups([{"isolated_subnet": "10.8.6.0/24"}]), None, "10.8.6.2", None, "10.8.0.5", "192.168.1.20"), False)
         # and a second master's own group
         self.assertEqual(list(near.vpn_groups([{"groups": {"a": {"reach": []}}}, {"groups": {"a": {}}}])), ["0/a", "1/a"])
 
-    def test_a_network_that_names_no_groups_has_the_modules_own(self):
-        """The network's file names VPN groups only after the first change on Access rules. Until then the masters are set up with
-        the module's own: guests (no other peers), pentest (nothing) and family (apps) get no direct connection."""
-        for at, want in (("10.8.1.2", []), ("10.8.2.2", []), ("10.8.5.2", []), ("10.8.3.2", ["lime", "nashi"]), ("10.8.6.2", ["lime", "nashi"])):
-            c = self.with_desk(at=at)
-            self.assertEqual((self.nodes_of(c), self.told_to(c, "lime")), (want, ["desk"] if want else []), at)
+    def test_one_gateway_node_of_a_site_hands_pcs_to_the_nodes_there(self):
+        """WireGuard takes an address from one peer: with two gateway nodes the first by name has it, the other one goes through a master."""
+        c = self.with_desk(groups={"staff": {"subnet": "10.8.6.0/24", "reach": ["apps"]}}, gateways=("kumquat", "nashi", "papaya"))
+        self.assertEqual(self.lines(c, "lime", "kumquat ")[0].split()[5:], ["10.8.6.2"])
+        self.assertEqual(self.lines(c, "lime", "nashi ")[0].split()[5:], [])
+        self.assertEqual(self.lines(c, "nashi", "kumquat ")[0].split()[5:], [])             # (a gateway node has every PC as its own peer)
+        self.assertEqual([self.lines(c, n, "desk ")[0].split()[6] for n in ("kumquat", "nashi", "papaya")], ["10.8.0.5", "-", "-"])
 
-    def test_a_masters_settings_that_cannot_be_read_mean_no_direct_way(self):
-        from kiwiserver import roles
+    def test_the_gateway_node_has_the_masters_own_rules(self):
+        c = self.with_desk(groups={"staff": {"subnet": "10.8.6.0/24", "reach": ["lime:443"], "peers": False, "internet": False}})
+        got = self.lines(c, "kumquat", "-A ")
+        self.assertEqual(got[:4], ["-A -d 10.8.0.7 -p udp --dport 53 -j RETURN", "-A -d 10.8.0.7 -p tcp --dport 53 -j RETURN",
+                                   "-A -d 10.8.0.7 -p icmp --icmp-type echo-request -j RETURN", "-A -d 10.8.0.1 -j RETURN"])
+        for want in ("-A -s 10.8.6.0/24 -d 10.8.0.5 -p tcp --dport 443 -j RETURN", "-A -s 10.8.6.0/24 -d 10.8.0.0/16 -j DROP",
+                     "-A -s 10.8.6.0/24 ! -d 10.8.0.0/16 -j DROP"):
+            self.assertIn(want, got)
+        self.assertLess(got.index("-A -s 10.8.6.0/24 -d 10.8.0.5 -p tcp --dport 443 -j RETURN"), got.index("-A -s 10.8.6.0/24 -d 10.8.0.0/16 -j DROP"))
+        self.assertEqual([x for x in got if "eth0" in x or "ACCEPT" in x or "KIWI" in x], [])
+        self.assertEqual(self.lines(c, "lime", "-A "), [])
+        # a rule nobody here understands: no gateway node carries a PC, and no master is given a ticket
+        with self.assertRaisesRegex(controlmod.KiwiError, "cannot keep to"):
+            near.carried_rules("-A KIWI_GROUPS_FWD -s 10.8.6.0/24 -j LOG\n", ["10.8.0.1"])
+        with mock.patch.object(near, "carried_rules", side_effect=controlmod.KiwiError("x")), mock.patch.object(controlmod.util, "warn"):
+            c2 = self.with_desk(groups={"staff": {"subnet": "10.8.6.0/24", "reach": ["lime:443"]}})
+            self.assertEqual((self.told_to(c2, "kumquat"), self.lines(c2, "kumquat", "-A "), c2._client_tickets("desk")), ([], [], []))
+            self.assertEqual(self.lines(c2, "lime", "kumquat ")[0].split()[5:], [])
+
+    def test_a_gateway_node_that_is_silent_stays_named(self):
+        """Off for a while, it was on no desktop's list any more, which then found it again a minute and more after it was back."""
+        def named(c):
+            lines = [x.split() for x in c._client_near("desk").splitlines()]
+            return {x[0]: x[4] for x in lines if len(x) == 6}
+
+        def in_tickets(c):
+            return {a for x in c._client_tickets("desk") for a in x.split()[4].split(",")}
+        c = self.with_desk()
+        everyone = named(c)
+        self.assertEqual(everyone, {"kumquat": "192.168.1.77:51830", "papaya": "192.168.2.30:51830"})
+        self.assertEqual(in_tickets(c), {"10.8.0.7", "10.8.0.30"})
+        for name in ("kumquat", "papaya"):                      # both off, and their last reports old
+            os.utime(os.path.join(self.reports, name + ".txt"), (time.time() - 4000,) * 2)
+        self.assertEqual((named(c), in_tickets(c)), (everyone, {"10.8.0.7", "10.8.0.30"}))
+        # the control node started again meanwhile: by the address in the network's data; one on DHCP waits for its report
+        c2 = self.control(config.Fleet.load(c.fleet_path))
+        self.assertEqual((named(c2), in_tickets(c2)), ({"kumquat": "192.168.1.77:51830"}, {"10.8.0.7"}))
+        # it hands nobody to the machines: what is silent is no neighbour
+        self.assertNotIn("kumquat", [x.split()[0] for x in c2.near_text("lime").splitlines()])
+
+    def test_a_ticket_for_each_master_and_site(self):
+        c = self.with_desk()
+        fleet = config.Fleet.load(c.fleet_path)
+        got = [x.split() for x in c._client_tickets("desk")]
+        self.assertEqual([x[:3] + x[4:5] for x in got], [["home", "10.8.0.1", "10.8.6.2", "10.8.0.7"], ["home", "10.8.0.1", "10.8.6.2", "10.8.0.30"]])
+        until = int(got[0][3])
+        self.assertTrue(3500 < until - time.time() <= 3600)
+        key = near.home_key(fleet, "gate")
+        self.assertRegex(key, "^[A-Za-z0-9]{64}$")
+        said = "kiwi-home\n10.8.0.1\n10.8.6.2\n%d\n10.8.0.7" % until
+        self.assertEqual(got[0][5], hmac.new(key.encode(), said.encode(), hashlib.sha256).hexdigest())
+        # a second master: its own key, and asked in its range for phones
+        two = near.tickets(fleet, near.fresh(c.reports_dir, time.time(), list(fleet.hosts)), "desk", 1766620800,
+                           [{"name": "gate", "address": "10.8.0.1", "dns": "10.8.0.1"}, {"name": "lime", "address": "10.8.0.2", "dns": "10.9.0.2"}])
+        self.assertEqual([x.split()[1] for x in two], ["10.8.0.1", "10.8.0.1", "10.9.0.2", "10.9.0.2"])
+        self.assertEqual({x.split()[3] for x in two}, {"1766624400"})
+        self.assertEqual(len({x.split()[5] for x in two}), 4)
+        self.assertEqual(near.tickets(fleet, {}, "desk", 1766620800, [{"name": "gate", "address": "10.8.0.1", "dns": ""}]), [])      # (no gateway node reports)
+
+    def test_the_masters_check_them_with_their_own_key(self):
+        c = self.with_desk()
+        fleet = config.Fleet.load(c.fleet_path)
+        with mock.patch.object(controlmod.util, "warn"):
+            r = cli.Renderer(fleet, roles.discover(), None, None, cli.modset(fleet))
+            r.prepare(fleet.hosts["gate"])
+        self.assertEqual(fleet.hosts["gate"].module_settings["vpn-server"]["home_key"], near.home_key(fleet, "gate"))
+        c = self.with_desk(gateways=())                         # a network without a gateway node: no key, and no ticket
+        fleet = config.Fleet.load(c.fleet_path)
+        r = cli.Renderer(fleet, roles.discover(), None, None, cli.modset(fleet))
+        r.prepare(fleet.hosts["gate"])
+        self.assertFalse(fleet.hosts["gate"].module_settings["vpn-server"].get("home_key"))
+        self.assertEqual((c._client_tickets("desk"), self.nodes_of(c)), ([], ([], [])))
+
+    def test_a_masters_settings_that_cannot_be_read_mean_no_way_through_a_node(self):
         c = self.with_desk()
         fails = mock.patch.object(roles, "resolve_settings", side_effect=controlmod.KiwiError("vpn-server: no such setting"))
         with fails, mock.patch.object(controlmod.util, "warn") as warned:
-            self.assertEqual((self.nodes_of(c), c.near_text("lime")), ([], ""))          # (nor its neighbours there)
+            self.assertEqual((self.nodes_of(c), c.near_text("lime"), c._client_tickets("desk")), (([], []), "", []))     # (nor its neighbours there)
             self.assertEqual(c.near_line("lime").split(" ")[1], "-")
-        self.assertIn("VPN groups cannot be read", warned.call_args[0][0])
-        self.assertEqual((self.nodes_of(c), self.told_to(c, "lime")), (["lime", "nashi"], ["desk"]))     # (not kept)
+        self.assertIn("VPN groups cannot be read", warned.call_args_list[0][0][0])
+        self.assertEqual((self.nodes_of(c)[1], self.told_to(c, "lime")), (["lime", "nashi"], ["desk"]))     # (not kept)
 
     def test_a_removal_ends_it(self):
         c = self.with_desk()
-        self.assertEqual((self.nodes_of(c), self.told_to(c, "lime")), (["lime", "nashi"], ["desk"]))
+        self.assertEqual((self.nodes_of(c)[1], self.told_to(c, "kumquat")), (["lime", "nashi"], ["desk"]))
         for state, there in (("waiting", False), ("failed", False), ("ok", False), ("skipped", True)):
             with mock.patch.object(offboard.Offboarding, "under_way", lambda _s, name=None: [{"name": "anna", "steps": [{"key": "device:desk", "state": state}]}]):
-                self.assertEqual(bool(self.told_to(c, "lime")), there, state)
+                self.assertEqual((bool(self.told_to(c, "lime")), bool(self.told_to(c, "kumquat")), bool(c._client_tickets("desk"))), (there,) * 3, state)
         data = yaml.safe_load(read(c.fleet_path))
         del data["clients"]["desk"]
         write(c.fleet_path, yaml.safe_dump(data, sort_keys=False))
         c2 = self.control(config.Fleet.load(c.fleet_path))
-        self.assertEqual((self.nodes_of(c2), self.told_to(c2, "lime")), ([], []))
+        self.assertEqual((self.nodes_of(c2), self.told_to(c2, "lime"), self.told_to(c2, "kumquat")), (([], []), [], []))
 
     def test_an_address_in_the_second_masters_range_goes_with_it(self):
         self.assertEqual(near._parallel("10.8.0.5", "10.8.0.0/16", "10.9.0.0/16"), "10.9.0.5")
@@ -387,21 +476,21 @@ class TestAtHome(AtSite):
             self.assertIn("near -", c.client_answer("desk", "", b""))
             self.assertEqual(c.client_near("desk", *asked), (None, "no node at its site"))
 
-    def test_a_report_from_another_lan_counts_at_once(self):
-        """The agent reports as soon as it checked a LAN. Ten seconds after another report that was dropped, and the PC heard
+    def test_a_report_from_a_node_counts_at_once(self):
+        """The agent reports as soon as a gateway node carries it. Ten seconds after another report that was dropped, and the PC heard
         of the nodes a minute later (lab, 23 Dec 2026)."""
         c = self.with_desk()
-        self.says(c, near_on=False)
-        self.assertEqual(self.nodes_of(c), [])
-        home = read(clientagent.report_path(c.reports_dir, "desk"))
+        self.says(c, home="")
+        away = read(clientagent.report_path(c.reports_dir, "desk"))
         with mock.patch.object(c, "_client_asks", lambda *_a: ("key", None)), mock.patch.object(c, "_has_new"), mock.patch.object(c, "_desk_joined"):
-            self.assertIsNone(c.client_report("desk", "", "", "", home.encode()))
-            self.assertIsNone(c.client_report("desk", "", "", "", (home + "near on\n").encode()))
-            self.assertEqual(self.nodes_of(c), ["lime", "nashi"])
-            self.assertIsNone(c.client_report("desk", "", "", "", home.encode()))
-            self.assertEqual(self.nodes_of(c), [])
-            # the same LAN: the ten seconds hold
-            self.assertIsNone(c.client_report("desk", "", "", "", (home + "uptime 7\n").encode()))
+            self.assertIsNone(c.client_report("desk", "", "", "", away.encode()))
+            self.assertEqual(self.nodes_of(c)[1], [])
+            self.assertIsNone(c.client_report("desk", "", "", "", (away + "home kumquat\n").encode()))
+            self.assertEqual(self.nodes_of(c)[1], ["lime", "nashi"])
+            self.assertIsNone(c.client_report("desk", "", "", "", away.encode()))
+            self.assertEqual(self.nodes_of(c)[1], [])
+            # the same place: the ten seconds hold
+            self.assertIsNone(c.client_report("desk", "", "", "", (away + "uptime 7\n").encode()))
             self.assertNotIn("uptime 7", read(clientagent.report_path(c.reports_dir, "desk")))
 
 

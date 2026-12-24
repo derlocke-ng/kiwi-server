@@ -10,7 +10,7 @@
 #   VMHOST=sh3 tests/drills/second-disk-vm.sh [uefi|bios] [WORKDIR]
 #
 # Touches no fleet but its own (WORKDIR/fleet, keys as plain files: a test) and no machine but its VM
-# (VMHOST:/mnt/nvme_2tb/share/virt/kiwi-second-disk-FW, or WORKDIR/vm here). About 10 minutes. One PASS or FAIL line per check.
+# (VMHOST:/mnt/nvme_2tb/share/virt/kiwi-second-disk-FW, or WORKDIR/vm here). About 5 minutes. One PASS or FAIL line per check.
 set -u
 {
 here=$(cd "$(dirname "$0")/../.." && pwd)

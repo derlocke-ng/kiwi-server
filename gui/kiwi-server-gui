@@ -2090,7 +2090,9 @@ class UnlockDialog(Area):
         """Disk unlock from kiwiserver.ui (Kiwi Server's own drawing behind KIWI_UI=classic)."""
         if CLASSIC_UI:
             return self.show_classic(got, err)
-        rows = None if got is None else got.get("machines") or []
+        self.got = got, err
+        rows = None if got is None else [dict(m, self_unlock=selfunlockmod.shown(m, self.reported(m["name"]))) for m in got.get("machines") or []]
+        self.drawn = {m["name"]: m["self_unlock"] for m in rows or []}
         said = (got or {}).get("summary")
         if rows and not said:               # (an older kiwi-server: the power cut worked out here, as it does)
             from kiwiserver import unlock as unlockmod
@@ -2099,6 +2101,16 @@ class UnlockDialog(Area):
         place = uimod.nbde(rows, said, (err.splitlines() or [""])[-1], waiting)
         shared_column(self.stack, self.win.ui_draw(place["parts"]))
         return False
+
+    def reported(self, name):
+        """What the machine's last report said."""
+        return (self.win.live.get(name) or {}).get("facts")
+
+    def looked(self):
+        """The machines were asked again: drawn anew when Self-unlock went on or off on one."""
+        if getattr(self, "drawn", None) and any(selfunlockmod.shown({"self_unlock": s}, self.reported(n)).get("until") != s.get("until")
+                                                for n, s in self.drawn.items()):
+            self.show(*self.got)
 
     def show_classic(self, got, err):
         """One line per machine in plain words (unlock.line), the power cut said once on top."""
@@ -4798,7 +4810,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
 # control page's, from kiwiserver's plain modules
 from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, machtable, wgeasy  # noqa: E402
 # each shared place said once (kiwiserver.ui): drawn here with libadwaita's widgets, by the page as HTML in its measures
-from kiwiserver import bootrelay as relaymod, fleetstate, people as peoplemod, rotate as rotatemod, ui as uimod  # noqa: E402
+from kiwiserver import bootrelay as relaymod, fleetstate, people as peoplemod, rotate as rotatemod, selfunlock as selfunlockmod, ui as uimod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
 from kiwiserver.form import BASE_GROUPS, SECTION_TARGETS  # noqa: E402
 from kiwiserver.util import KiwiError, NAMES_ASKED, NAME_LINES, at as timed, network_zone, said as split_names, told  # noqa: E402
@@ -11354,6 +11366,9 @@ class Window(Adw.ApplicationWindow):
                                 self.areas_stale.add("unlock"))
             if run in ("nbde-off", "nbde-on"):
                 return lambda: self.nbde(run[len("nbde-"):], host)
+            if run in ("self-unlock-on", "self-unlock-off"):
+                state = run[len("self-unlock-"):]
+                return lambda: self.spawn(["unlock", path, host, "--self", state], "%s: Self-unlock %s…" % (host, state))
             if not host:                # the whole network (Check names)
                 return lambda: self.spawn([run, path], "%s…" % label)
             return lambda: self.spawn([run, path, host], "%s: %s…" % (host, label))
@@ -11507,7 +11522,7 @@ class Window(Adw.ApplicationWindow):
 
     # (what asks by itself before it does anything: the model's question is that one)
     UI_ASKS_ITSELF = ("apply", "firmware", "machine", "remove-controller", "revoke-invite", "device-tunnel", "device-remove",
-                      "desk-remove", "ticked:apply", "ticked:update", "ticked:reboot")         # (these three name the ticked machines)
+                      "desk-remove", "controller-roles", "ticked:apply", "ticked:update", "ticked:reboot")         # (these three name the ticked machines)
 
     def area_do(self, key, then):
         """An area's own dialogs and commands (Devices' QR code, Module sources' update) for a `do` of its rows: the
@@ -11828,6 +11843,9 @@ class Window(Adw.ApplicationWindow):
         then = self.ui_action(sw["do"], r["title"]) if sw else None
         if then is not None:
             w = Gtk.Switch(active=bool(sw.get("on")), valign=Gtk.Align.CENTER, tooltip_text=sw.get("tip") or None)
+            if sw.get("ask") and sw["do"].split(":")[0] not in self.UI_ASKS_ITSELF:      # (Cancel: the switch as it was)
+                then = lambda go=then, w=w, on=bool(sw.get("on")): self.ui_ask(sw["ask"], go).connect(      # noqa: E731
+                    "response", lambda _d, a: a != "go" and w.set_active(on))
             w.connect("notify::active", lambda s, _p, on=bool(sw.get("on")), then=then: s.get_active() != on and then())
             row.add_suffix(w)
         mark = r.get("mark") or (None, None)
@@ -12633,13 +12651,14 @@ class Window(Adw.ApplicationWindow):
             "Installing firmware updates on %s…" % name))
         dlg.present(self)
 
-    def power_ask(self, name, act, label):
-        """`name`: a machine, or several to restart one after the other."""
+    def power_ask(self, name, act, label, self_unlock=False):
+        """`name`: a machine, or several to restart one after the other. `self_unlock`: Reboot with self-unlock."""
         names = [name] if isinstance(name, str) else list(name)
-        what = names[0] if len(names) == 1 else "%d machines" % len(names)
+        what = (names[0] if len(names) == 1 else "%d machines" % len(names)) + (" with self-unlock" if self_unlock else "")
+        more = ["--self-unlock"] if self_unlock else []
 
         def work():
-            rc, out, err = run_cli(self.cli, ["power", self.doc.path] + names + [act, "--porcelain"])
+            rc, out, err = run_cli(self.cli, ["power", self.doc.path] + names + [act, "--porcelain"] + more)
             try:
                 words = json.loads(out)["what"] if rc == 0 else None
             except (ValueError, KeyError):
@@ -12656,7 +12675,7 @@ class Window(Adw.ApplicationWindow):
             dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
             dlg.set_close_response("cancel")
             dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
-                ["power", self.doc.path] + names + [act, "--yes"],
+                ["power", self.doc.path] + names + [act, "--yes"] + more,
                 "%s %s…" % ("Rebooting" if act == "restart" else "Powering off", ", ".join(names))))
             dlg.present(self)
             return False
@@ -13376,6 +13395,9 @@ class Window(Adw.ApplicationWindow):
         self._last_live = None
         self.update_rows()
         self.render_current()
+        unlock = self.area_bins["unlock"].get_child() if "unlock" in self.area_bins else None
+        if isinstance(unlock, UnlockDialog):
+            unlock.looked()
         self.notify_waits()
         return False
 
@@ -13442,6 +13464,7 @@ class Window(Adw.ApplicationWindow):
         m = self.ui_machine(name)
         answers = bool(m["ok"])
         then = {"reboot": (lambda: self.power_ask(name, "restart", "Reboot")) if answers else None,
+                "reboot-self": (lambda: self.power_ask(name, "restart", "Reboot", self_unlock=True)) if answers else None,
                 "poweroff": (lambda: self.power_ask(name, "off", "Power off")) if answers else None,
                 "mtu": lambda: self.spawn(["mtu", self.doc.path, name], "Measuring %s's MTU…" % name),
                 "apply": lambda: self.confirm_apply(name),

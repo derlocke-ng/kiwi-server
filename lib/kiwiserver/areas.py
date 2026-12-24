@@ -83,6 +83,8 @@ ADD_APP = "To which machine?"           # the App entry's own list: the machines
 # (key, name, one line, section). A line between sections (GNOME HIG: what destroys stands last, in a section of its
 # own; the UX review of 8 Dec 2026); Kiwi Server's Install media and Inspect come before the last one.
 MACHINE_MENU = (("reboot", "Reboot…", "Down a few minutes", 1),
+                # (its question says what a theft means meanwhile; not for a machine without a TPM 2.0: ui.machine_menu)
+                ("reboot-self", "Reboot with self-unlock…", "Its TPM unlocks its disk, once", 1),
                 ("poweroff", "Power off…", "It stays off until someone powers it on", 1),
                 # a rented server that hangs: off and on at its hosting provider (the research of 13 Dec 2026: Help said
                 # "reboot it in its hosting provider's panel"). Only for a machine with a provider (vps.provider)
@@ -106,7 +108,7 @@ MACHINE_MENU = (("reboot", "Reboot…", "Down a few minutes", 1),
                 ("rebuild", "Rebuild…", "For a machine that is lost or was replaced", 4),
                 ("remove", "Remove…", "Permanent", 4))
 # of these, what runs on the machine: no entries of one that is not installed yet (its Next step sets it up)
-MACHINE_MENU_INSTALLED = ("reboot", "poweroff", "apply", "update", "mtu")
+MACHINE_MENU_INSTALLED = ("reboot", "reboot-self", "poweroff", "apply", "update", "mtu")
 # what is made of a machine's settings, under its ⋮ before the last section: Kiwi Server's two submenus, the control
 # page's two places with their entries (14 Dec 2026, page parity): (key, name, one line, section, [(key, name)]). The
 # entries' keys are Kiwi Server's actions (build-host …); the page offers the ones it can, a file as a download

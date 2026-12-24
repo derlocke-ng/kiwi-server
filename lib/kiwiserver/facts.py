@@ -955,6 +955,7 @@ ACTIONS = {
                    {"label": "Log", "do": "container:logs:{target}:{host}", "more": True}],
     "image-moved": [{"label": "Restart", "do": "container:restart:{target}:{host}"}],
     "restart-held": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
+    "self-unlock-stuck": [{"label": "Turn off", "do": "run:self-unlock-off:{host}"}],
     "restart-held-backup": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "reboot-waits": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "image-failed": [{"label": "Update…", "do": "machine:update:{host}"}],     # (image-waits too, where Update can: renew.told)

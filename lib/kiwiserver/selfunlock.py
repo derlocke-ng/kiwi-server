@@ -45,6 +45,7 @@ WHY_NOT = {
     "password": "No LUKS password came.",
 }
 INFO = "Through the TPM. Not secure if the machine is stolen: it unlocks its own disk."
+THEFT = "Whoever steals the machine while this is on gets an open disk, also if it was switched off meanwhile."      # (before each yes)
 FIRMWARE_WAITS = "A firmware update installs with this reboot: its TPM may not unlock the disk after it."
 
 # The bindings of a disk without Self-unlock's own (`bindings DEV`): what lists, counts, renews or removes a disk's Clevis
@@ -363,6 +364,13 @@ def cannot(way, facts):
     if "tpm2" not in facts:
         return "It has not reported its TPM yet."
     return "" if facts["tpm2"] else WHY_NOT["tpm"]
+
+
+def ask(name, s):
+    """The question before it is turned on for the next reboot, [heading, body, verb], on every surface. `s`: shown()'s."""
+    n = s.get("hours") or HOURS
+    return ["Turn on Self-unlock for %s?" % name, "Its TPM unlocks its disk at the next reboot, once, within %d hour%s. %s" % (
+        n, "" if n == 1 else "s", " ".join([THEFT] + ([s["firmware"]] if s.get("firmware") else []))), "Turn on"]
 
 
 def shown(row, facts):

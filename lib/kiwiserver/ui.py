@@ -50,7 +50,7 @@ import re
 import time
 import urllib.parse
 
-from . import addflow, addone, areas, bootopen, facts, health, luks as luksmod, machtable, may, scim, timeline, util
+from . import addflow, addone, areas, bootopen, facts, health, luks as luksmod, machtable, may, scim, selfunlock, timeline, util
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
@@ -723,6 +723,7 @@ def machine_menu(m):
             if (e[0] != "mtu" or m["role"] == "node") and (e[0] != "in-use" or m["standby_of"] or m.get("going_back"))
             and (e[0] != "standby" or m["second_of"])
             and (e[0] not in ("vps-restart", "vps-server") or m.get("provider"))
+            and (e[0] != "reboot-self" or not selfunlock.cannot(m.get("opens"), m.get("facts")))
             and (e[0] != "luks" or m.get("luks_kept"))
             and (e[0] != "luks-new" or m.get("luks_kept") or m["new"] and m.get("luks_disk"))
             and not (m["new"] and e[0] in areas.MACHINE_MENU_INSTALLED)]
@@ -2234,6 +2235,25 @@ def tang_rows(machines):
     return rows
 
 
+def self_unlock_rows(m):
+    """Self-unlock (selfunlock.py) inside a machine's row of Disk unlock: its switch for the next reboot, and whether the
+    reboot of an update has it, which is a setting. Without a TPM 2.0: why it has none."""
+    s, name = m.get("self_unlock") or {}, m["name"]
+    if not s or m["way"] in ("in RAM", "not encrypted"):
+        return []
+    if not s.get("can"):
+        return [row("Self-unlock once", s.get("why") or "", off=True)]
+    on = bool(s.get("until") or s.get("stuck"))
+    sub = "Still on: its key slot was not removed" if s.get("stuck") else \
+        "On for %s, until %s" % ("its update" if s.get("for") == selfunlock.UPDATE else "the next reboot", clock_at(s["until"])) if on else \
+        "Off. On: its TPM unlocks it at the next reboot, within %d h" % (s.get("hours") or selfunlock.HOURS)
+    return [row("Self-unlock once", sub, lines=0, info=info_of(selfunlock.INFO, s.get("firmware")),
+                switch=dict({"on": on, "do": "run:self-unlock-%s:%s" % ("off" if on else "on", name), "tip": "Self-unlock once"},
+                            **({} if on else {"ask": selfunlock.ask(name, s)}))),
+            row("Self-unlock for updates", "Its TPM unlocks it after an update's reboot", value="On" if s.get("updates") else "Off",
+                go="/hosts/%s?tab=settings&section=%s" % (name, urllib.parse.quote("base:Disk unlock")))]
+
+
 def nbde(machines, said, error="", waiting=()):
     """Disk unlock as Kiwi Server has it (`unlock --porcelain`, unlock.picture): what a power cut does, said once on top; then
     each machine, how its disk opens (unlock.line), its switch (its dedicated Tang server's, or its own Clevis binding), and the Tang
@@ -2314,6 +2334,9 @@ def nbde(machines, said, error="", waiting=()):
             r["switch"] = {"on": bool(on), "do": "run:nbde-%s:%s" % ("off" if on else "on", m["name"]),
                            "tip": "Network unlock: its Tang servers unlock it at boot, or it waits for %s" % (
                                "you" if m.get("over_ssh", True) else "its LUKS password at its screen")}
+        inside += self_unlock_rows(m)
+        if (m.get("self_unlock") or {}).get("until"):
+            r["tag"] = "Self-unlock until %s" % clock_at(m["self_unlock"]["until"])
         if inside:
             r["expand"] = inside
         rows.append(r)

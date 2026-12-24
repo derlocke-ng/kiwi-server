@@ -2786,14 +2786,15 @@ def make_app(control: Control):
 
     env.globals.update(engine_words=uimod.engine_words, uimod=uimod)
 
-    def power_ask(m, action):
+    def power_ask(m, action, self_unlock=False):
         """The page's question before Reboot or Power off, in power.words' sentences: the same on every surface, true
         for this machine (its disk may wait for its LUKS password after), and without a command."""
         from . import power as powermod
         said = powermod.words(action, master=m.get("role") == "master", control="control" in (m.get("modules") or []),
                               opens=m.get("opens") or "", ssh=bool(m.get("unlock_ssh")), wol=bool(m.get("wol")),
-                              rented=bool(m.get("provider")))
-        return "%s %s? %s" % ("Reboot" if action == "restart" else "Power off", m.get("name") or "it", " ".join(said))
+                              rented=bool(m.get("provider")), self_unlock=self_unlock)
+        return "%s %s%s? %s" % ("Reboot" if action == "restart" else "Power off", m.get("name") or "it",
+                                " with self-unlock" if self_unlock else "", " ".join(said))
     env.globals.update(power_ask=power_ask)
 
     def join_card(name, code):
@@ -6456,7 +6457,8 @@ def make_app(control: Control):
         try:
             jid = control.start(action, hosts, user=u,
                                 at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "rotate-seed", "rotate-machine-key", "rotate-ca",
-                                                    "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "ai-load", "remove-erase") else "",
+                                                    "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "ai-load", "remove-erase",
+                                                    "reboot", "self-unlock-on") else "",
                                 module=module if action in ("remove-erase", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "switch",
                                                             "ring-on", "ring-off", "ring-window") else "",
                                 only=bool(only) and action == "setup")
@@ -9289,6 +9291,8 @@ def make_app(control: Control):
                 if key == "inspect":
                     return {"href": "/hosts/%s/inspect" % host}
                 m = (by.get(host) or {}).get("page") or {}
+                if key == "reboot-self":
+                    return dict(run("reboot", at="self"), confirm=power_ask(dict(m, name=host), "restart", True))
                 ask = {"reboot": power_ask(dict(m, name=host), "restart"), "poweroff": power_ask(dict(m, name=host), "off"),
                        "vps-restart": "Restart %s at its hosting provider? It is switched off and on: what it was doing "
                                       "stops, as with a power cut." % host,

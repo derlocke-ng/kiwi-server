@@ -308,7 +308,7 @@ class TestRemoveAndErase(Base):
                 self.assertEqual(rc, 1)
                 self.assertIn("photos (No backup)", said)
                 self.assertEqual(self.m.slots()[SYS], 2)
-            rc, said = self.cli("remove", f.path, "quince", "--porcelain")
+            rc, said = self.cli("remove", f.path, "quince", "--erase", "--dry-run", "--porcelain")
             self.assertEqual((rc, json.loads(said)["lost"]), (0, lost))
             self.assertTrue(self.there(f))
             rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", "--lose", "cloud,photos")

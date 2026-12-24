@@ -1831,15 +1831,13 @@ def cmd_remove(args):
         raise KiwiError("%s is the master of %d other machine(s): they would lose their network. Remove them first, or "
                         "set up another master" % (name, len(others)))
     erase, lose = getattr(args, "erase", None), []
-    if erase is None and getattr(args, "porcelain", False):
-        erase = ""                      # (it only says what an erase would lose)
     if erase is not None:
         if wipe.never(h):
             raise KiwiError(wipe.never(h))
         lose = [x for x in str(getattr(args, "lose", "") or "").split(",") if x]
         seen = wipe.asked(fleet, [name] + [x.name for x in others if name in backs_up_to(x)] + backs_up_to(h))
         lost = wipe.only_here(fleet, roles, ms, name, seen)
-        if getattr(args, "porcelain", False):
+        if getattr(args, "porcelain", False) and getattr(args, "dry_run", False):       # (Kiwi Server's question)
             print(json.dumps({"host": name, "lost": lost, "answers": bool((seen.get(name) or {}).get("ok")), "stays": wipe.stays(h, ms)}))
             return
         for x in lost:
@@ -12996,7 +12994,6 @@ def build_parser():
                    help="first erase it: its disks lose their LUKS keys and it powers off; a rented server's disks are formatted "
                         "at its provider. NAME: the machine's name once more")
     s.add_argument("--lose", metavar="A,B", help="with --erase: the data that is only on this machine and may go, as it is named")
-    s.add_argument("--porcelain", action="store_true", help="with --erase: what is only on it, as JSON. Nothing is done")
     s.add_argument("--dry-run", action="store_true", help=DRY_RUN)
     s.add_argument("--master", help="which master, when the network has more than one")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the master")

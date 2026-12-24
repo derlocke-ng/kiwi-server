@@ -98,7 +98,6 @@ ignore the fields). The agent writes in the version 2 network file, beside what 
 |---|---|---|
 | `nodes`: `[{"name": "mango", "key": "WIREGUARD-PUBLIC-KEY", "endpoint": "10.79.0.30:51821"}]`, up to 256, private addresses only | the nodes of every site whose handshake the agent may try | in `full`, on any LAN, WireGuard's packets get out to exactly these addresses and ports, and only with the mark of a master's connection |
 | `lan_allow`: `[{"name": "Printer", "address": "192.168.1.50"}]`, an address or a network, private only, up to 64; `"anywhere": true` lifts the limit to home | what a managed PC may reach on the LAN in `full` | opens it at home, or anywhere |
-| `other_names`: `"lan"` or `"network"` | split tunnel: where names outside the network are asked | `lan`: only the domains in `ipv4.dns-search` go to the network's resolvers, every other name to what the LAN's DHCP gave. Split tunnel gets `lan` |
 
 - The masters are the peers in the connection's profile, by key. The session that counts is that of the peer with the range; when
   its key is in `nodes`, the status names that node as the exit ("at home through mango").
@@ -106,8 +105,9 @@ ignore the fields). The agent writes in the version 2 network file, beside what 
 - `wireguard.fwmark` is in the profile of every master's connection in every mode, never-default too. Without a mark there is no
   rule for the nodes, and the kill switch's status says so.
 - The agent writes the file again after every change of peers: the kill switch looks every 15 seconds only.
-- In split tunnel the agent never takes a master's connection down, not for a moment either: systemd-resolved would ask the LAN's
-  DNS for the network's names.
+- Every DNS query goes to the network's DNS inside WireGuard, in full and in split tunnel; the LAN's real router carries traffic
+  only. So in split tunnel too the agent never takes a master's connection down, not for a moment either: systemd-resolved would
+  ask the LAN's DNS.
 
 **7. Other devices.**
 - **A PC that is not managed**: the same, with Kiwi Agent, a signing key and reports. Its person switches Auto-connect in the kill

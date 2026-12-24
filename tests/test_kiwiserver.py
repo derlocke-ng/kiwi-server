@@ -8876,6 +8876,18 @@ class TestAsleep(Base):
         self.assertIsNone(self.run_script(hm(-5), hm(5), busy="restic"))   # a backup runs: not now
         self.assertIsNone(self.run_script(hm(-5), hm(5), busy="kiwi-role"))
 
+    def test_a_machine_off_on_demand_that_waits_for_its_password_says_so(self):
+        """lemonaide (24 Dec 2026): switched on, its boot system waited for the LUKS password, and the apps said Suspended:
+        no Unlock disk there. Off, it is its normal state as before."""
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"desk": {"role": "bare", "on_demand": True}}})
+        for place, state in ((None, "asleep"), ("192.168.2.68", "locked")):
+            with mock.patch.object(remote, "answering", lambda h: None), \
+                    mock.patch.object(unlock, "boot_key_unknown", lambda h: None), \
+                    mock.patch.object(unlock, "waiting_place", lambda h, p=place: (p, 22, None) if p else None):
+                rc, out, err = TestManage.run_cli(self, "status", f.path, "--porcelain")
+            h = json.loads(out)["hosts"][0]
+            self.assertEqual((h["state"], bool(h["locked"])), (state, place is not None), h)
+
     def test_asleep_in_its_window_is_no_problem_in_the_status(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
             "fig": {"role": "bare", "asleep": {"from": "00:00", "until": "23:59"}}}})
@@ -8893,18 +8905,6 @@ class TestAsleep(Base):
 class TestCompletion(unittest.TestCase):
     """Bash completion knows every command the help names (11 were missing by 2.241)."""
     PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "bash-completion", "kiwi-server")
-
-    def test_a_machine_off_on_demand_that_waits_for_its_password_says_so(self):
-        """lemonaide (24 Dec 2026): switched on, its boot system waited for the LUKS password, and the apps said Suspended:
-        no Unlock disk there. Off, it is its normal state as before."""
-        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"desk": {"role": "bare", "on_demand": True}}})
-        for place, state in ((None, "asleep"), ("192.168.2.68", "locked")):
-            with mock.patch.object(remote, "answering", lambda h: None), \
-                    mock.patch.object(unlock, "boot_key_unknown", lambda h: None), \
-                    mock.patch.object(unlock, "waiting_place", lambda h, p=place: (p, 22, None) if p else None):
-                rc, out, err = TestManage.run_cli(self, "status", f.path, "--porcelain")
-            h = json.loads(out)["hosts"][0]
-            self.assertEqual((h["state"], bool(h["locked"])), (state, place is not None), h)
 
     def complete(self, *words):
         # what the commands and actions take is kiwi-server's to say (`kiwi-server completion`): this checkout's answer

@@ -320,6 +320,21 @@ def places():
     yield ui.linked_networks(made_up_partners(), made_up_cas(), saved=True, apply=["sorbet", "papaya"]), ("page",)    # (after Save)
     yield ui.accounts(made_up_accounts()), ("app", "page")
     yield ui.accounts({"available": False}), ("app", "page")
+    # Remove… of a machine (Kiwi Server draws it as its dialog, with the same fields)
+    disk = {"at": "", "size": "", "fate": "goes"}
+    q = {"host": "quince", "can": "", "instead": [], "stays": [], "unsure": False, "erased": False, "rented": False, "answers": True,
+         "apps": ["cloud"], "opens": "by a person", "lost": [{"what": "cloud", "why": "store does not answer"}],
+         "disks": [dict(disk, dev="/dev/vda4", what="system"), dict(disk, dev="/dev/sdb1", at="/mnt/data", what="data"),
+                   dict(disk, dev="/dev/sdc1", size="931.5G", fate="stays", what="other"), dict(disk, dev="", at="/mnt/old", fate="stays", what="missing"),
+                   dict(disk, dev="/dev/sdd1", size="20G", fate="readable", what="plain"), dict(disk, dev="/dev/vda3", fate="readable", what="boot")],
+         "others": [{"who": "papaya", "what": "Its disk needs its LUKS password at boot"}]}
+    yield ui.remove_place(q), ("page",)
+    yield ui.remove_place(dict(q, lost=[], others=[])), ("page",)
+    yield ui.remove_place(dict(q, can="quince does not answer", answers=False, disks=[], instead=["Power it on and erase it then."])), ("page",)
+    yield ui.remove_place(dict(q, can="The system disk of quince is not encrypted (/dev/vda1)",
+                               disks=[dict(disk, dev="/dev/vda1", at="/", fate="readable", what="system")])), ("page",)
+    yield ui.remove_place(dict(q, erased=True, answers=False, disks=[])), ("page",)
+    yield ui.remove_place({"host": "quince", "asking": True}), ("page",)
     # SCIM token… (Accounts ⋮): none yet, one made, a new one shown once
     yield ui.scim_place({"url": "https://control.papaya.example/scim/v2", "made": None}), ("app", "page")
     steps = [{"key": "ssh", "title": "SSH keys", "why": "They held the network's data", "on": True},

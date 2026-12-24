@@ -356,6 +356,30 @@ class TestTheMastersSide(Tunnel):
                            capture_output=True, text=True)
         self.assertNotIn("maxsessions 0\n", r.stdout.lower())                 # nobody else is touched
 
+    def test_a_machine_that_leaves_loses_its_place_on_every_master(self):
+        """Its tunnel key stays on its unencrypted boot partition: the masters take it no longer (cmd_remove)."""
+        from kiwiserver import roles as rolesmod, setup as setupmod
+        f = self.network()
+        self.boot_ssh(f, "damson", [])
+        self.applied(f)
+        self.assertIn("damson", json.loads(read(f.resolve_path(bootrelay.RECORD)))["masters"]["crumble"]["keys"])
+        setupmod.remove_host(f.path, "damson")
+        ran, answer = [], self.runner([])
+
+        def run(tgt, script, data=None, **kw):
+            if "crumble-b" in tgt:
+                raise KiwiError("no way there")
+            ran.append((tgt, data))
+            return answer(tgt, script, data)
+        with mock.patch.object(remote, "reach", lambda h, override=None: "core@" + h.name), mock.patch("builtins.print"):
+            silent = bootrelay.take_back(f, rolesmod.discover(), cli.modset(f), "damson", run=run)
+        self.assertEqual((silent, [t for t, _d in ran]), (["crumble-b"], ["core@crumble"]))
+        self.assertNotIn(b"kiwi-relay-damson", ran[0][1])
+        rec = json.loads(read(f.resolve_path(bootrelay.RECORD)))
+        self.assertNotIn("damson", rec["machines"])
+        self.assertNotIn("damson", rec["masters"]["crumble"]["keys"])
+        self.assertIn("damson", rec["masters"]["crumble-b"]["keys"])        # (its next apply takes it)
+
     def test_a_masters_apply_sets_it_up_or_takes_it_away(self):
         f = self.network()
         self.boot_ssh(f, "damson", [])

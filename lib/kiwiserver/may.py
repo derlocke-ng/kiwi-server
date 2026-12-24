@@ -80,7 +80,7 @@ JOBS = {
     "update": "updates", "self-update": "updates", "firmware": "updates", "firmware-now": "updates",
     # what changes the network's data, or brings data back over what is there (a restore of the accounts app to a day
     # when one was an admin would make one again)
-    "setup": "settings", "build": "settings", "remove": "settings", "restore": "settings", "start-new": "settings",
+    "setup": "settings", "build": "settings", "remove": "settings", "remove-erase": "settings", "restore": "settings", "start-new": "settings",
     "start-anyway": "settings", "backup-to": "settings", "prune": "settings", "mtu-write": "settings",
     "vps-revert": "settings",
     "adopt": "settings", "adopt-debian": "settings", "router": "settings", "netboot": "settings", "ai-load": "settings",
@@ -206,6 +206,7 @@ ROUTES.update(_routes(
     "POST:/machines/take-in GET:/api/machines/add POST:/api/machines/add POST:/api/machines/adopt POST:/api/machines/take-in",
     "POST:/api/routers POST:/api/masters POST:/api/hosters/{provider}/login GET:/api/hosters/{provider}/login/{handle}",
     "GET:/hosts/{name}/disks POST:/hosts/{name}/disks GET:/hosts/{name}/move POST:/hosts/{name}/move",
+    "GET:/hosts/{name}/remove POST:/hosts/{name}/remove GET:/api/hosts/{name}/erase",
     "POST:/hosts/{name}/switch POST:/hosts/{name}/keep-ready POST:/api/hosts/{name}/keep-ready",
     "GET:/hosts/{name}/master POST:/hosts/{name}/master POST:/hosts/{name}/master/places",
     "GET:/hosts/{name}/master/standby POST:/hosts/{name}/master/standby",

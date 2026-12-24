@@ -51,6 +51,8 @@ WG = {"damson": 1, "kumquat": 2, "plain": 3, "lime": 4, "nashi": 5}       # each
 
 
 class Tunnel(Base):
+    AWK = "gawk"            # what a master's scripts run with: Fedora's here, Debian's in the classes named after it
+
     def node(self, name, **more):
         """A node with a WireGuard config of its own."""
         write(os.path.join(self.tmp, "secrets", "%s.conf" % name), "[Interface]\nPrivateKey = %s\nAddress = 10.8.0.%d/24\n"
@@ -120,6 +122,8 @@ class Tunnel(Base):
         """Commands for a script, in a folder of their own: name -> shell text."""
         b = os.path.join(d, "bin")
         os.makedirs(b, exist_ok=True)
+        if have(self.AWK) and not os.path.lexists(os.path.join(b, "awk")):
+            os.symlink(shutil.which(self.AWK), os.path.join(b, "awk"))
         for name, text in tools.items():
             write(os.path.join(b, name), "#!/bin/sh\n" + text)
             os.chmod(os.path.join(b, name), 0o755)
@@ -1036,6 +1040,24 @@ class TestAnAddressNotKnown(Tunnel):
         self.assertRegex(log, r"(?m)^Accepted publickey for \S+ from 127\.0\.0\.1 port \d+ ssh2: ED25519 SHA256:[A-Za-z0-9+/]{43}\r?$")
         self.assertEqual(dial('from="127.0.0.1",expiry-time="%s",%s' % (stamp(60), full))[0], "open")
         self.assertEqual(dial('from="127.0.0.1",expiry-time="%s",%s' % (stamp(-5), full))[0], "refused")      # sshd ends it itself
+
+
+@unittest.skipUnless(have("mawk"), "mawk not installed")
+class TestTheMastersSideOnDebian(TestTheMastersSide):
+    """The same with the awk a Debian master has. It is another program: what one takes for granted the other does not."""
+    AWK = "mawk"
+
+
+@unittest.skipUnless(have("mawk"), "mawk not installed")
+class TestAnAddressNotKnownOnDebian(TestAnAddressNotKnown):
+    AWK = "mawk"
+
+
+class TestBothAwks(unittest.TestCase):
+    def test_ci_has_both(self):
+        """The two classes above are left out where there is no mawk: never by CI's own computer without anybody seeing it."""
+        if os.environ.get("GITHUB_ACTIONS"):
+            self.assertEqual([x for x in ("gawk", "mawk") if not have(x)], [])
 
 
 class TestAllowOnce(Tunnel):

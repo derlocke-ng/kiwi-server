@@ -32,8 +32,9 @@ jobs:
           mkdir -p ~/apt-archives/partial
           keep=(-o Dir::Cache::Archives="$HOME/apt-archives" -o APT::Keep-Downloaded-Packages=true)
           sudo apt-get update -q
+          # (gawk, mawk: a master's scripts run with either one, Fedora's and Debian's)
           # (systemd-journal-remote: the SSH logins' test makes a journal file with it and reads it with the real journalctl)
-          sudo apt-get install -y -q "${keep[@]}" shellcheck xorriso cpio python3-yaml python3-jinja2 docker-compose-v2 age python3-fastapi python3-uvicorn python3-multipart qrencode restic systemd-journal-remote
+          sudo apt-get install -y -q "${keep[@]}" shellcheck xorriso cpio python3-yaml python3-jinja2 docker-compose-v2 age python3-fastapi python3-uvicorn python3-multipart qrencode restic systemd-journal-remote gawk mawk
           sudo apt-get autoclean -q "${keep[@]}"         # (a version the mirror no longer has leaves the kept ones)
           # out of the project's own image: GitHub's release downloads kept answering 504
           docker create --name butane quay.io/coreos/butane:release

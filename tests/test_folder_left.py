@@ -277,7 +277,7 @@ class TestSomebodyLeft(Case):
             for p in (self.f.path, self.laptop):
                 self.assertNotIn("theirs", util.read_text(p))
         self.assertEqual([os.path.isfile(p) for p in (conf, conf_there)], [merged] * 2)
-        self.assertEqual([util.read_text(p) if os.path.isfile(p) else "" for p in (hosts, hosts_there)], ["b ssh-ed25519 ours\n" if merged else ""] * 2)
+        self.assertEqual([util.read_text(p) if os.path.isfile(p) else None for p in (hosts, hosts_there)], ["b ssh-ed25519 ours\n" if merged else None] * 2)
         self.assertEqual(self.listed(), ["desktop", "laptop", "recovery"])
 
     def test_what_came_through_the_folder_is_left_out(self):

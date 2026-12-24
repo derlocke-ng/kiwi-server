@@ -475,6 +475,8 @@ class TestWithASyncedFolder(unittest.TestCase):
         self.assertEqual(yaml.safe_load(left["fleet.yaml"]), {"hosts": {"a": a}})
         self.assertEqual((left["secrets/known_hosts"], json.loads(left[merge.PINS])), (b"a key\n", {}))
         self.assertEqual(sorted(left), ["fleet.yaml", "secrets/known_hosts", merge.PINS])
+        none = {"fleet.yaml": first["fleet.yaml"]}          # (nor an empty file where the other side has none)
+        self.assertEqual(sorted(merge.without(after, merge.in_doubt(merge.came(none, after), after, none), none)), ["fleet.yaml"])
         # changed or made here since: not in doubt, and the note lasts over what comes next
         here = tree({"hosts": {"a": {**a, "admin": {"keys": ["k", "own"]}}, "b": b, "c": c}}, "a key\nb key\nc key\n", {"x": 2, "y": 3}, one_conf="own", two_conf="1")
         note = merge.came(here, {**here, "secrets/three.conf": b"1"}, note)
@@ -489,6 +491,7 @@ class TestWithASyncedFolder(unittest.TestCase):
         doubt = merge.in_doubt(merge.came(first, after), after, there)
         self.assertEqual(merge.doubt_words(doubt, after, there)[:2], ["the settings a.admin, dns", "the setting b.port"])
         self.assertEqual(yaml.safe_load(merge.without({"fleet.yaml": b"hosts: {a: {x: 1}}"}, [("fleet.yaml", "hosts", "a", "x")], there)["fleet.yaml"]), {"hosts": {"a": {}}})
+        self.assertEqual(merge.without({"fleet.yaml": b"# mine\n# too\na: 1\nb: 2\n"}, [("fleet.yaml", "b")], there)["fleet.yaml"], b"# mine\n# too\na: 1\n")
 
     def test_the_note_of_what_came_through_the_folder(self):
         """Nothing is missing in it: not after a cut before the files came, not with odd keys, and not what a control node wrote."""

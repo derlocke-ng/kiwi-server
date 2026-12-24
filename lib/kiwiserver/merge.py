@@ -12,6 +12,7 @@ import contextlib
 import json
 import hashlib
 import difflib
+import itertools
 import os
 import re
 import shutil
@@ -162,13 +163,13 @@ def merge_yaml(b, h, t, keep=None):
         return h
     if out == td:
         return t
-    head = []
-    for line in h.decode(errors="replace").splitlines():
-        if not line.startswith("#"):
-            break
-        head.append(line)
-    text = yaml.safe_dump(out, sort_keys=False, allow_unicode=True, width=1000)
-    return (("\n".join(head) + "\n") if head else "").encode() + text.encode()
+    return _head(h) + yaml.safe_dump(out, sort_keys=False, allow_unicode=True, width=1000).encode()
+
+
+def _head(data):
+    """The leading comment lines of a file."""
+    lines = data.decode(errors="replace").splitlines()
+    return "".join(x + "\n" for x in itertools.takewhile(lambda x: x.startswith("#"), lines)).encode()
 
 
 WAYS, SALT = "secrets.recipients", "control/salt"
@@ -411,15 +412,18 @@ def _without(tree, gone, there):
         if (path,) in gone:
             out.pop(path, None)
         elif path in LISTS:
-            out[path] = "".join(x + "\n" for x in tree[path].decode(errors="replace").splitlines() if (path, x) not in gone).encode()
+            got = [x for x in tree[path].decode(errors="replace").splitlines() if (path, x) not in gone]
+            out[path] = "".join(x + "\n" for x in got).encode()
         else:
             def left(value, at):
                 kept = {k: left(v, at + (str(k),)) if isinstance(v, dict) and v else v for k, v in value.items() if at + (str(k),) not in gone}
                 # (a map that is empty now goes with its last setting, unless the other side has it)
                 return {k: v for k, v in kept.items() if v != {} or value[k] == {} or any(x[:len(at) + 1] == at + (str(k),) for x in there)}
             got = left((json.loads if path in JSONS else yaml.safe_load)(tree[path].decode()), (path,))
-            out[path] = (json.dumps(got, indent=1, sort_keys=True) + "\n" if path in JSONS
-                         else yaml.safe_dump(got, sort_keys=False, allow_unicode=True, width=1000)).encode()
+            out[path] = (json.dumps(got, indent=1, sort_keys=True) + "\n").encode() if path in JSONS else _head(tree[path]) + \
+                yaml.safe_dump(got, sort_keys=False, allow_unicode=True, width=1000).encode()
+        if path in out and not got and not any(k[0] == path for k in there):
+            del out[path]                       # (as such a map: an empty file goes too)
     return out
 
 

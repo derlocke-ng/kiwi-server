@@ -14564,6 +14564,11 @@ class FakeNetcup:
                     fake.snaps.append({"name": body["name"], "description": body.get("description"), "online": body["onlineSnapshot"],
                                        "creationTime": "2026-11-20T13:%02d:00Z" % len(fake.snaps)})
                     return self._send(202, task)
+                if path == API + "/servers/7/disks/sda:format":     # as netcup: only while it is off and without snapshots
+                    if fake.state != "SHUTOFF" or fake.snaps:
+                        return self._send(400, {"message": "Disk format is not possible"})
+                    fake.formatted = getattr(fake, "formatted", 0) + 1
+                    return self._send(202, task)
                 if path.startswith(API + "/servers/7/snapshots/") and path.endswith("/revert"):
                     fake.reverted = urllib.parse.unquote(path.split("/")[-2])
                     return self._send(202, task)

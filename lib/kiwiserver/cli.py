@@ -1819,10 +1819,35 @@ def cmd_add(args):
         util.say("next: kiwi-server build %s %s" % (fname, name))
 
 
+def erase_question(args, fleet, roles, ms, name, say=None):
+    """What a person reads before an erase (wipe.question), asked now: by the control node where there is one, which erases it
+    then and reaches every machine, else from here."""
+    from . import controlsync, wipe
+    if not (args.master or args.ssh or args.api) and to_control_node(fleet.dir):
+        if say:
+            say("the control node asks %s for its disks, and the other machines for their copies" % name)
+        return controlsync.erase_question(fleet.dir, name)
+    return wipe.question(fleet, roles, ms, name, wipe.ask(fleet, roles, ms, name, say=say))
+
+
+def say_erase_question(q):
+    """The same as the page's place, as lines: each disk and what becomes of it, who counts on the machine, what is only there."""
+    from . import ui as uimod
+    for title, sub in uimod.disk_rows(q):
+        util.say("%s: %s" % (title, sub))
+    if q["can"]:            # (nothing goes: said by itself)
+        return
+    for x in q["others"]:
+        util.warn("%s: %s" % (x["who"], x["what"]))
+    for x in q["lost"]:
+        util.warn("only on %s: %s (%s)" % (q["host"], x["what"], x["why"]))
+
+
 def cmd_remove(args):
     """A machine leaves the network for good: its place on the VPN, its keys here, its block
-    in the fleet file. The machine itself is not touched: wipe it, or switch it off."""
-    from . import partmove
+    in the fleet file. The machine itself is not touched: wipe it, or switch it off. With --erase
+    its disks lose their LUKS keys first and it powers off (wipe.py)."""
+    from . import partmove, wipe
     fleet, roles, ms = load(args)
     name = args.host
     h = fleet.hosts.get(name)
@@ -1838,10 +1863,35 @@ def cmd_remove(args):
     if is_master(h) and not any(is_master(x) for x in others):
         raise KiwiError("%s is the master of %d other machine(s): they would lose their network. Remove them first, or "
                         "set up another master" % (name, len(others)))
+    erase, lose = getattr(args, "erase", None), []
+    if erase is not None:
+        if wipe.never(h) and not getattr(args, "dry_run", False):
+            raise KiwiError(wipe.never(h))
+        lose = [x for x in str(getattr(args, "lose", "") or "").split(",") if x]
+        quiet = getattr(args, "porcelain", False) and getattr(args, "dry_run", False)       # (JSON alone)
+        q = erase_question(args, fleet, roles, ms, name, None if quiet else util.say)
+        if quiet:
+            print(json.dumps(q))
+            return
+        say_erase_question(q)
+        if q["can"] and not getattr(args, "dry_run", False):
+            raise KiwiError(wipe.refusal(q))
+        lost = q["lost"]
     if getattr(args, "dry_run", False):
-        util.say("%s would leave the network for good: off the VPN, out of the fleet file. Nothing done" % name)
+        if erase is not None and q["can"]:
+            util.say(wipe.refusal(q))
+            return
+        util.say("%s would leave the network for good: %soff the VPN, out of the fleet file. Nothing done"
+                 % (name, "its disks without their LUKS keys, " if erase is not None else ""))
         return
-    if not args.yes:
+    if erase is not None:               # (its name typed, always: --yes does not stand for it)
+        if not erase and sys.stdin.isatty():
+            erase = input("%s is erased for good: nothing opens its disks any more. Type its name to go ahead: " % name)
+            lose = [x["what"] for x in lost]            # (it named them right above)
+        if erase.strip() != name:
+            raise KiwiError("not confirmed, nothing touched: --erase takes the machine's name, %s" % name)
+        wipe.refuse_unnamed(name, lost, lose)
+    elif not args.yes:
         if not sys.stdin.isatty():
             raise KiwiError("this takes %s out of the network for good: add --yes to go ahead" % name)
         if input("%s leaves the network for good. Type its name to go ahead: " % name).strip() != name:
@@ -1853,9 +1903,16 @@ def cmd_remove(args):
     # a network with a control node: it takes the machine out, and keeps what that changes (notes on the control
     # node's data as the truth, step 2: a change goes to the node, not into a copy that is pushed later). --master,
     # --ssh and --api are this computer's ways to the master: then here, as before
-    if not (args.master or args.ssh or args.api) and forward_to_control(fleet, "remove", [name], ""):
+    if not (args.master or args.ssh or args.api) and (
+            forward_to_control(fleet, "remove-erase", [name], ",".join(lose), name) if erase is not None else forward_to_control(fleet, "remove", [name], "")):
         files_here()
         return 0
+    # first, while it can still be reached: cut off after this, the same command goes on with the rest
+    was = wipe.record(fleet_state(fleet), name)
+    rest = wipe.run(fleet, ms, h) if erase is not None else []
+    erased = erase is not None or (was.get("step") == wipe.ERASED and not remote.answering(h))
+    if erased and erase is None:
+        rest = list(was.get("rest") or [])
     # who still counts on it: said, not changed (their settings are the owner's)
     for x in others:
         raw = x.role_settings_raw
@@ -1928,7 +1985,7 @@ def cmd_remove(args):
         util.say("%d kept secret(s) of %s set aside in the secret store (secrets/pins.json, removed/%s/…): a machine added "
                  "later under its name does not get them" % (mine, name, day))
     # and its disk's keys, the same way (until 2.328.1 they stayed, and a new machine of that name took them)
-    moved = luks.set_aside(fleet, name, day)
+    moved = luks.drop(fleet, name) if erased else luks.set_aside(fleet, name, day)
     if moved:
         util.say("its LUKS passwords set aside in the secret store (secrets/luks/removed/%s/: %s): the disk still unlocks with "
                  "them until it is wiped" % (day, ", ".join(moved)))
@@ -1940,7 +1997,7 @@ def cmd_remove(args):
     # of that name counted as set up)
     def forget(state):
         for key in ("applied", "backup_clients", "backed_up", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "hold",
-                    "hold_parts", "off", "installed_media", "lost", "seen_ok", "gone", "acted", "cases", renewmod.KEY, renewmod.FAILED):
+                    "hold_parts", "off", "installed_media", "lost", "seen_ok", "gone", "acted", "cases", "erase", renewmod.KEY, renewmod.FAILED):
             if isinstance(state.get(key), dict):
                 state[key].pop(name, None)
         partmove.forget_moves(state, name)
@@ -1961,7 +2018,15 @@ def cmd_remove(args):
         if left:
             util.say("%s: no longer unlocked by %s; the Tang servers that are left unlock %s" % (
                 ", ".join(left), name, "it" if len(left) == 1 else "them"))
-    util.say("%s is out of %s. The machine itself still has what it had: wipe it, or power it off" % (name, shown_path(fleet.path)))
+    from . import bootrelay
+    for m in bootrelay.take_back(fleet, roles, ms, name):
+        util.warn("%s does not answer: it takes the key of %s's unlock tunnel until its next Apply" % (m, name))
+    for x in rest:
+        util.warn("%s: %s" % (name, x))
+    if erased:
+        util.say("%s is erased and out of %s" % (name, shown_path(fleet.path)))
+    else:
+        util.say("%s is out of %s. The machine itself still has what it had: wipe it, or power it off" % (name, shown_path(fleet.path)))
     if is_master(h):            # (they take its key, and the other master its link, until they have their new files)
         util.say("Now apply the other machines: until then they still take %s for a master" % name)
 
@@ -7938,8 +8003,13 @@ def cmd_status(args):
                 heard = {m.name: agentmod.fresh_report_at(getattr(args, "reports", None), m.name) for m in relaymod.carriers(fleet)}
                 dialled.update(relaymod.ask_dials(fleet, heard=heard))
         return tuple([x for x in dialled[k] if x["machine"] == h.name] for k in ("asks", "allowed"))
+    from . import wipe
+    remembered = fleet_state(fleet)
 
     def ask(h):
+        return wipe.shown(asked(h), wipe.record(remembered, h.name))
+
+    def asked(h):
         got = agentmod.fresh_report_at(getattr(args, "reports", None), h.name) if not args.ssh else None
         # its agent's report of the last minutes is enough; without one a login, but only where it
         # answers: a machine that is off is said at once, no login waits for it (1 Dec 2026)
@@ -11058,7 +11128,7 @@ def allow_at_control(fleet, name, address):
     return False
 
 
-def forward_to_control(fleet, action, hosts, part):
+def forward_to_control(fleet, action, hosts, part, at=""):
     """A move, a switchover or a machine's removal as a job on the control node, when this copy belongs to one and this is not it: the
     control node keeps what it changes, and the machines that keep themselves current follow its copy (recovery
     audit, 9 Dec 2026: done here, the next pieces took the app away from its new machine again). True when sent
@@ -11067,7 +11137,7 @@ def forward_to_control(fleet, action, hosts, part):
     if not to_control_node(fleet.dir):
         return False
     util.say("the control node does it, and keeps what it changes")
-    if not controlsync.run_api(fleet.dir, os.path.basename(fleet.path), action, list(hosts), None, module=part):
+    if not controlsync.run_api(fleet.dir, os.path.basename(fleet.path), action, list(hosts), None, module=part, **({"at": at} if at else {})):       # (at: a name typed for it)
         sys.exit(1)
     return True
 
@@ -12958,7 +13028,7 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
                                                 network unlock of the machines whose dedicated Tang server it is: off, on,
                                                 or on for an unlock window (docs/design/unlock.md)
   kiwi-server runbook <network> [--dry-run]     unreachable machines and what their runbook allows done (old name: gone)
-  kiwi-server remove <network> <machine> [--yes]
+  kiwi-server remove <network> <machine> [--yes] [--erase]
                                                 a machine leaves for good: off the VPN, out of the fleet file
   kiwi-server connect <network> [--name N] [--remove]
                                                 this computer on the network: VPN connection, names, certificates
@@ -13076,7 +13146,7 @@ COMMON = {
     "toolchain": "adopt apply build bundle check connect desktop doctor netboot next preview ram-watch render script "
                  "take-in toolchain update",
     "porcelain": "access ai apply backups ca control desktop device disks doctor firmware history list logins masters modules "
-                 "move mtu nbde netboot network notify onion parts power preview recovery renumber roles rotate runbook "
+                 "move mtu nbde netboot network notify onion parts power preview recovery remove renumber roles rotate runbook "
                  "secrets show sources status targets toolchain unlock update validate vps warm-standby",
     "verbose": "modules roles",     # (and where --toolchain means something: the build tools' command lines)
 }
@@ -13160,6 +13230,10 @@ def build_parser():
     s.add_argument("--board", metavar="NAME", help="with --os armbian: the board's name at dl.armbian.com")
     s = sub("remove", cmd_remove); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s.add_argument("--yes", action="store_true", help="do not ask")
+    s.add_argument("--erase", nargs="?", const="", metavar="NAME",
+                   help="erase it first: its disks lose their LUKS keys (rented: formatted at its provider), and it powers off. NAME: "
+                        "its name again")
+    s.add_argument("--lose", metavar="A,B", help="with --erase: the data that is only on this machine and may go, as it is named")
     s.add_argument("--dry-run", action="store_true", help=DRY_RUN)
     s.add_argument("--master", help="which master, when the network has more than one")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the master")

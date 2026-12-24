@@ -196,6 +196,10 @@ class Netcup:
     def disks(self, sid):
         return self.api("GET", "/servers/%d/disks" % sid) or []
 
+    def format_disk(self, sid, name):
+        """All data on it is gone. netcup refuses it while the server runs, or while it has a snapshot."""
+        self.wait(self.api("POST", "/servers/%d/disks/%s:format" % (sid, urllib.parse.quote(name, safe=""))), "formatting the disk %s" % name)
+
     def state(self, sid):
         return (self.server(sid).get("serverLiveInfo") or {}).get("state")
 

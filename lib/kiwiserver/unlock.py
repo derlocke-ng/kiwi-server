@@ -1107,13 +1107,13 @@ def _boot_key_of(host):
 
 
 def kit(fleet, controller):
-    """{made, sum, machines: [{name, addresses, port, host_key, password, ready, dropbear, pq, boot}]} for one
-    controller: the machines whose boot system takes the LUKS password over SSH. `addresses`, `port`: its boot system on
+    """{made, sum, machines: [{name, addresses, port, host_key, password, ready, dropbear, pq, boot}], allow} for one
+    controller. `allow`: the masters' login for Allow once (bootallow.kit), null when it may not use it. The machines: the machines whose boot system takes the LUKS password over SSH. `addresses`, `port`: its boot system on
     its own LAN, which needs no master and no VPN. `boot`: {name, address, port}, where the same boot system, with the
     same host key, answers through a master on the VPN while it waits (bootrelay.boot: its NAME-boot); null for a
     machine no master carries a tunnel for. `ready`: that controller's SSH key is in the machine's boot system. `sum`
     changes when anything in it does (not the time)."""
-    from . import bootrelay
+    from . import bootallow, bootrelay
     mine = controller_keys(fleet).get(controller) or ""
     installed = _json_at(fleet, CONTROLLER_KEYS_IN)
     versions = _json_at(fleet, BOOT_DROPBEAR)
@@ -1133,8 +1133,9 @@ def kit(fleet, controller):
                          # from outside its LAN: its boot name, through a master, on the VPN, with the same host key
                          "boot": bootrelay.boot(h)})
     machines.sort(key=lambda m: m["name"])
-    total = hashlib.sha256(json.dumps([machines, mine], sort_keys=True).encode()).hexdigest()[:32]
-    return {"made": int(time.time()), "sum": total, "machines": machines}
+    allow = bootallow.kit(fleet, controller)
+    total = hashlib.sha256(json.dumps([machines, mine, allow], sort_keys=True).encode()).hexdigest()[:32]
+    return {"made": int(time.time()), "sum": total, "machines": machines, "allow": allow}
 
 
 def dropbear_conf(host):

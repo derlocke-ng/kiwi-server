@@ -158,7 +158,7 @@ class TestPorts(Tunnel):
         self.assertTrue(all(lo <= p <= hi for p in got.values()))
         self.assertTrue(lo > 60999 and hi < 65536)                     # above Linux's ephemeral ports
         # what each master's VPN server passes on: the ports of the others, no range
-        self.assertEqual(bootrelay.ports_on(f.hosts["crumble"]), [61009, 61012, 63049])
+        self.assertEqual(bootrelay.ports_on(f.hosts["crumble"]), [61009, 61012, 63049, bootrelay.ALLOW_PORT])
 
     def test_a_master_alone_dials_nobody(self):
         f = self.network(standby=False)

@@ -183,7 +183,9 @@ that it has it when the control node is not.
   controller's SSH key is in that boot system yet (`ready`), its dropbear version (`dropbear`), and
   whether it offers a hybrid post-quantum key exchange (`pq`; null: not known). And `boot`: `{name, address, port}`,
   its boot name, where the same boot system answers through a master on the VPN, with the same
-  host key, whichever master the VPN goes through; null means no master carries its tunnel.
+  host key, whichever master the VPN goes through; null means no master carries its tunnel. Beside
+  the machines, `allow`: [the masters' login](#the-masters-login-for-allow-once), as `{address, port, user,
+  masters: [{name, host_key}]}`; null means this controller may not use it.
 - **`GET /api/unlock`** has, for admins, `addresses`: the machines that wait and dial a master from an
   address no master knows (`machine`, `address`, `was`: the addresses before, `near`: `same`, `range` or
   empty, `site`: `machine` and `address` of those of the same place that are on the VPN from elsewhere,
@@ -214,6 +216,47 @@ command `unlock` and nothing else, no forwarding, no terminal.
 A boot system is rebuilt when its machine is applied. So the control node applies those machines
 by itself when a key comes or goes, and the kit says `ready` for a machine once its boot system
 has the key. Removing a controller takes its line out the same way.
+
+## The masters' login for Allow once
+
+After a power cut the control node may wait at boot as well, behind the home's new address. Then an
+admin's phone asks the master its VPN goes through. The login can do three things:
+
+| Request | Answer, one line of JSON |
+|---|---|
+| `dials` | `{master, control, addresses, allowed, silent}`: `addresses` and `allowed` as in `GET /api/unlock`, each address with `words`, the sentences a person should read before allowing it. `control`: the control node's machine while it is on the VPN, else empty. `silent`: the masters whose state is not in this answer |
+| `tunnel NAME` | `{master, safe, why}`: may the LUKS password go through this master now. Asked right before *Unlock disk* |
+| `allow NAME ADDRESS` | `{master, allowed: {machine, address, until}}`, for 30 minutes, for the unlock tunnel alone |
+
+What is refused comes as `{error}`, with exit status 1. Kiwi shows the sentences as they are.
+
+- **The way.** Port 22 of an address of the boot names' range that no machine can have (the place of
+  port 63063). The VPN server passes it on under the boot names' rule: for the control node and the
+  groups with `admin: true`. The master's firewall lets nobody else there, and nothing of it is
+  reachable from the Internet. The address has no DNS name. It leads to the master the VPN goes through.
+- **The key.** The phone's own SSH key, the one it has for the boot systems. A second key would lie
+  beside the first one on the same phone and protect nothing more. The master's line for it has
+  another forced command, so neither line can do what the other one does.
+- **The user** `kiwi-allow` has no password, no terminal, no forwarding and no command but the
+  forced one. `sudo` lets it start one program, which takes the controller's name from the key's line
+  and one request of at most 100 characters. The master's public SSH lets nobody in as this user.
+- **The master judges**, with the same program as kiwi-server (`bootrelay.JUDGE`). For that it has a
+  list of which machines dial and which others tell where each one stands. It has no LUKS password
+  and nothing that opens a disk.
+- **The control node stays the one that allows.** The master sees it on the VPN, whatever the phone
+  believes: with a handshake of the last three minutes, `allow` is refused and says where to do it.
+- **Who.** The controllers whose person is an admin. A shared controller names no person by itself, so
+  it is never one of them. When a controller goes, or its person's role ends here, the control node
+  takes its line out at every master at once, without an apply. A master that does not answer is named
+  in the audit log and asked again every minute. A role that ends in the accounts app follows
+  when the control node reads the roles: every ten minutes while somebody works with the network, else
+  every hour. Without the control node, `kiwi-server secrets remove FLEET CONTROLLER` on a computer does it.
+- **Host keys.** Each master's SSH host key is in the kit, and the phone accepts no other. A master
+  that was installed anew, or a standby master that is newer than the kit, shows one the phone does not
+  know. Then it sends nothing and says so: a new kit is needed, or a computer with the network's data.
+- **Limits.** Four connections at a time, ten seconds to log in, two minutes for one connection. A
+  master writes down who allowed what before it allows it, 100 entries at most. After that it
+  refuses until the control node has taken them.
 
 ## At rest on the phone
 
@@ -247,10 +290,10 @@ Nothing of it is on the phone's storage in plain text.
   DNS name, or until an admin allows the new address once. A machine at another site has no names
   of its own yet. A machine whose own last handshake is more than a day old counts only through
   its site's gateway.
-- **The control node waits too.** Then there is no page and no API, so nobody is told and Kiwi
-  cannot allow an address: it has no way to a master of its own. A computer with the network's data can:
-  `kiwi-server unlock NAME --addresses` and `--allow-address ADDRESS` ask the masters over SSH.
-  After that Kiwi unlocks the disk through the tunnel, as from anywhere.
+- **The control node waits too.** Then there is no page and no API, and nobody is told. An admin's
+  phone asks the master itself ([the masters' login](#the-masters-login-for-allow-once)), and so does a
+  computer with the network's data: `kiwi-server unlock NAME --addresses` and
+  `--allow-address ADDRESS`. After that Kiwi unlocks the disk through the tunnel, as from anywhere.
 - **Over IPv4.** The boot systems dial the masters over IPv4, and `relay_names` counts with its
   IPv4 address only: a home whose name has IPv6 alone needs *Allow once*
   ([ipv6.md](ipv6.md)).

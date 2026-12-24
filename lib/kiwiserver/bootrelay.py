@@ -45,11 +45,12 @@ import time
 from . import remote, unitsh, util
 from .util import KiwiError
 
-BASE, SPAN, MASTERS = 61000, 2048, 16       # 61000-65535 is SELinux's unreserved_port_t, above Linux's ephemeral ports
+BASE, SPAN, MASTERS = 61000, 2048, 15       # 61000-65535 is SELinux's unreserved_port_t, above Linux's ephemeral ports
 BOOT_BITS = 20                              # the boot names' range: the last /20 of the VPN subnet (kiwi-modules' vpn-server too)
 BOOT_PORT = 22                              # where a boot name answers, whatever port the boot system has on its LAN
-PORTS = "%d-%d" % (BASE + 1, BASE + SPAN + MASTERS - 1)
-# {masters: {name: {host_key, keys, vpn}}, machines: {name: {key, port, dials}}, allowed: {name: {address, until, masters}}}
+ALLOW_PORT = BASE + SPAN + MASTERS          # no machine's: the masters' login for Allow once (bootallow.py)
+PORTS = "%d-%d" % (BASE + 1, ALLOW_PORT)
+# {masters: {name: {host_key, keys, vpn, allow}}, machines: {name: {key, port, dials}}, allowed: {name: {address, until, masters}}}
 RECORD = "secrets/boot_relay.json"
 LOCKS = "secrets/boot_relay.d"              # one writer of the record, and of each master's side, at a time
 # a machine's own WireGuard endpoint counts this long after its last handshake: it waits at boot for a night, and its
@@ -182,8 +183,9 @@ def _ssh_port(master):
 
 
 def ports_on(master):
-    """The ports this master's VPN server passes on: those of every machine whose boot system dials it, and no other."""
-    return sorted(p for n, p in participants(master.fleet).items() if n != master.name)
+    """The ports this master's VPN server passes on: those of every machine whose boot system dials it, its login for Allow
+    once (nobody listens there while no phone may use it), and no other."""
+    return sorted(p for n, p in participants(master.fleet).items() if n != master.name) + [ALLOW_PORT]
 
 
 # ---- what is on record --------------------------------------------------------------------------------------------------
@@ -423,6 +425,14 @@ Match User kiwi-relay
 \tMaxSessions 0
 \tClientAliveInterval 15
 \tClientAliveCountMax 4
+# (the login for Allow once, bootallow.py: an sshd of its own on the VPN has its keys, this one lets it in with none)
+Match User kiwi-allow
+\tAuthorizedKeysFile none
+\tAuthorizedKeysCommand none
+\tTrustedUserCAKeys none
+\tAuthorizedPrincipalsFile none
+\tPasswordAuthentication no
+\tKbdInteractiveAuthentication no
 """
 
 # keys: one line a machine, "NAME<tab>PEERS<tab>ADDRESSES<tab>NAMES<tab>FINGERPRINT<tab>SITE<tab>KEY LINE", "-" for none (sources())
@@ -851,6 +861,12 @@ exec 9> /run/kiwi-relay.lock
 flock -w 120 9 || true
 systemctl disable --now -q @GATE_UNIT@.timer @GATE_UNIT@.service @WATCH_UNIT@.service 2>/dev/null || true
 rm -f /etc/ssh/kiwi-relay/authorized_keys /etc/ssh/kiwi-relay/keys /etc/ssh/kiwi-relay/machines /run/kiwi-relay.lines
+# the login for Allow once (bootallow.py)
+if [ -e /etc/ssh/kiwi-allow ]; then
+    rm -rf /etc/ssh/kiwi-allow
+    systemctl disable --now -q kiwi-allow.socket 2>/dev/null || true
+    rm -f /etc/systemd/system/kiwi-allow.socket /etc/systemd/system/kiwi-allow@.service /usr/local/sbin/kiwi-allow /etc/sudoers.d/kiwi-allow
+fi
 # its tunnels end now: no line gives anybody a port any more
 if [ -x @GATE_PATH@ ]; then KIWI_RELAY_LOCKED=1 @GATE_PATH@ cut || true; fi
 rm -f @GATE_PATH@ /etc/systemd/system/@GATE_UNIT@.service /etc/systemd/system/@GATE_UNIT@.timer /etc/systemd/system/@WATCH_UNIT@.service
@@ -932,7 +948,7 @@ def setup_master(master, tgt=None, vpn=None, run=None):
         def change(rec):
             was = rec["masters"].get(master.name) or {}
             passes = sorted(int(p) for p in vpn) if vpn is not None else (was.get("vpn") if isinstance(was.get("vpn"), list) else [])
-            rec["masters"][master.name] = {"host_key": host_key, "keys": took, "vpn": passes}
+            rec["masters"][master.name] = dict({"host_key": host_key, "keys": took, "vpn": passes}, **({"allow": was["allow"]} if was.get("allow") else {}))
         _update(fleet, change)
     return took
 
@@ -956,6 +972,9 @@ def after_apply(master, tgt, run=None):
         took = setup_master(master, tgt, vpn=passes, run=run)
         if took:
             util.say("%s: carries the unlock tunnels of %s" % (master.name, ", ".join(sorted(took))))
+        from . import bootallow
+        if master in bootallow.behind(master.fleet):
+            bootallow.setup(master, tgt, run)
     except KiwiError as e:
         util.warn("%s: its side of the unlock tunnels was not set up: %s" % (master.name, str(e).splitlines()[-1][:160]))
 

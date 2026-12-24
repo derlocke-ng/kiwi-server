@@ -8203,7 +8203,7 @@ class Control:
             desks = self._near_desks(fleet)
             if name not in desks or groups is None:
                 return ""
-            told = near.fresh(self.reports_dir, self.clock(), list(fleet.hosts))
+            told = near.with_gateways(fleet, near.fresh(self.reports_dir, self.clock(), list(fleet.hosts)), self.__dict__.setdefault("_near_gateways", {}))
             masters = fleet.masters()
             phones = next((fleet.mesh_of(m) for m in masters[1:] if fleet.mesh_of(m) != fleet.mesh_default()), "")
             return near.text(near.desk_lines(fleet, told, name, desks[name][0], groups, lan_groups, phones))
@@ -8218,7 +8218,8 @@ class Control:
         fleet, groups, _lan = self._near_data()
         if groups is None or name not in self._near_desks(fleet) or not self._near_rules():
             return []
-        return near.tickets(fleet, near.fresh(self.reports_dir, self.clock(), list(fleet.hosts)), name, self.clock(), cli.masters_seen(fleet))
+        told = near.with_gateways(fleet, near.fresh(self.reports_dir, self.clock(), list(fleet.hosts)), self.__dict__.setdefault("_near_gateways", {}))
+        return near.tickets(fleet, told, name, self.clock(), cli.masters_seen(fleet))
 
     def client_near(self, name, when, held, sign):
         """(what the answer to its report named with `near SUM`, its signature) for a desktop that asks with its own key; else

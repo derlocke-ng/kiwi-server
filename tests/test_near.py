@@ -373,6 +373,27 @@ class TestAtHome(AtSite):
             self.assertEqual((self.told_to(c2, "kumquat"), self.lines(c2, "kumquat", "-A "), c2._client_tickets("desk")), ([], [], []))
             self.assertEqual(self.lines(c2, "lime", "kumquat ")[0].split()[5:], [])
 
+    def test_a_gateway_node_that_is_silent_stays_named(self):
+        """Off for a while, it was on no desktop's list any more, which then found it again a minute and more after it was back."""
+        def named(c):
+            lines = [x.split() for x in c._client_near("desk").splitlines()]
+            return {x[0]: x[4] for x in lines if len(x) == 6}
+
+        def in_tickets(c):
+            return {a for x in c._client_tickets("desk") for a in x.split()[4].split(",")}
+        c = self.with_desk()
+        everyone = named(c)
+        self.assertEqual(everyone, {"kumquat": "192.168.1.77:51830", "papaya": "192.168.2.30:51830"})
+        self.assertEqual(in_tickets(c), {"10.8.0.7", "10.8.0.30"})
+        for name in ("kumquat", "papaya"):                      # both off, and their last reports old
+            os.utime(os.path.join(self.reports, name + ".txt"), (time.time() - 4000,) * 2)
+        self.assertEqual((named(c), in_tickets(c)), (everyone, {"10.8.0.7", "10.8.0.30"}))
+        # the control node started again meanwhile: by the address in the network's data; one on DHCP waits for its report
+        c2 = self.control(config.Fleet.load(c.fleet_path))
+        self.assertEqual((named(c2), in_tickets(c2)), ({"kumquat": "192.168.1.77:51830"}, {"10.8.0.7"}))
+        # it hands nobody to the machines: what is silent is no neighbour
+        self.assertNotIn("kumquat", [x.split()[0] for x in c2.near_text("lime").splitlines()])
+
     def test_a_ticket_for_each_master_and_site(self):
         c = self.with_desk()
         fleet = config.Fleet.load(c.fleet_path)

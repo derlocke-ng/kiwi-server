@@ -49,6 +49,7 @@ KIND = "near"
 NONE = "-"
 FRESH = machineagent.FRESH
 HOME_AGENT = 55                 # the first desktop agent whose VPN goes to its site's gateway node
+SITE_PORT = 51830               # the mesh app's own, where a node's settings name none (its module.yaml, site_port)
 DESK_FRESH = 12 * 3600          # seconds a desktop stays named to the nodes it reaches directly after its last report: one that slept is direct at once
 ON_MACHINE = "/var/lib/kiwi-server/engine/site/peers"   # where a machine's agent keeps it (the mesh app's KIWI_MESH_NEAR)
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*$")
@@ -330,6 +331,29 @@ def _router(host):
         return "-" if net.get("dhcp", True) else str(ipaddress.IPv4Address(str(net.get("gateway") or "")))
     except ValueError:
         return "-"
+
+
+def with_gateways(fleet, told, had):
+    """`told` with every gateway node of the network, also one that is silent now: as its last report had it (`had`, {name: said()},
+    kept up here), else at its fixed LAN address. For what a desktop is told (desk_lines, tickets), not for the machines: a desktop
+    that no longer heard of a node that was off found it again only a minute and more after it was back (drill, 24 Dec 2026). A
+    node that is not there costs a handshake that nobody answers."""
+    out = dict(told)
+    for n in carriers(fleet):
+        s = told.get(n)
+        if s and s["port"] and s["place"]:
+            had[n] = s
+            continue
+        s = had.get(n)
+        if not s:
+            h = fleet.hosts[n]
+            lan, mesh = machineagent.lan_address(h), (h.role_settings_raw or {}).get("mesh") or {}
+            port = str(mesh.get("site_port") or SITE_PORT)
+            if lan is None or not port.isdigit() or not any(lan.ip in net for net in _LANS) or mesh.get("direct") is False:
+                continue
+            s = {"port": int(port), "lan": str(lan.ip), "place": "at " + n, "here": "", "ways": {}}         # (a site of its own: nothing says which)
+        out[n] = s
+    return out
 
 
 def desk_lines(fleet, told, desk, home, groups=None, lan_groups=None, phones=""):

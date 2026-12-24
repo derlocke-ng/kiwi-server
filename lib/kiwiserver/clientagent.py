@@ -183,9 +183,7 @@ KS_MANAGED=0.7.0        # and on a managed computer: its app and switch for ever
 st=/var/lib/kiwi-client; mkdir -p -m 0700 "$st" 2>/dev/null
 ks_needs() { if [ "$(cat "$st/kind" 2>/dev/null)" = managed ]; then echo "$KS_MANAGED"; else echo "$KS_NEEDS"; fi; }
 ks_new() { local n; n=$(ks_needs); [ -n "$1" ] && [ "$(printf '%%s\n%%s\n' "$n" "$1" | sort -V | head -n 1)" = "$n" ]; }      # VERSION: new enough
-# With the kill switch in full, the control node's LAN address is reached while the network's gateway is trusted and the address
-# is on this computer's own LAN. While a master carries the Internet, only the gateways' check addresses are open on the
-# LAN, and only to root
+# With the kill switch in full, the control node's LAN address is not reached (the LAN is closed): its VPN address is, at home too
 ''' + machineagent.WAYS.strip("\n").replace("%", "%%") + r'''
 luks() {        # the LUKS disk the system starts from (under /sysroot on Fedora Atomic, else /), and once bound the one with
     # its UUID: not the first one lsblk lists, which may be a stick or a second encrypted disk (the outside review of

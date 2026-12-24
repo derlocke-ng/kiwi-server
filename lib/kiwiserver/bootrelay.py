@@ -38,6 +38,7 @@ import os
 import re
 import shlex
 import socket
+import subprocess
 import time
 
 from . import remote, unitsh, util
@@ -970,17 +971,129 @@ def _an_address(text):
         return ""
 
 
+# What a person is asked, from what all masters know together: one program, in awk, because a master has nothing else (CoreOS
+# has no Python). In gawk and in mawk it says the same (the tests run both). A row of its input is words with one space between:
+#   now T; ours ADDRESS: a master's own public one; speaks NAME WHO: where WHO is on the VPN from says where NAME stands
+#   (evidence); part NAME: it dials masters at boot; typed NAME ADDRESS: named by a person; near ADDRESS [WAS...]: say only how
+#   near it is. Then of each master, by name: master NAME TIME (when it was heard), and out of its list (GATE), with the times
+#   by this clock: knock NAME ADDRESS FIRST LAST, more NAME N RANGES, allowed NAME ADDRESS FROM UNTIL, up NAME ADDRESS,
+#   open|was NAME ADDRESS, seen WHO ADDRESS TIME
+# It prints JSON: {"asks": [...], "allowed": [...]} as dials() says.
+JUDGE = r'''
+function range(a,    g) {       # the /16 of an IPv4 address, the /32 of an IPv6 one
+    split(a, g, a ~ /:/ ? ":" : "."); return a ~ /:/ ? "6:" (g[1] == "" ? 0 : g[1]) ":" (g[2] == "" || g[1] == "" ? 0 : g[2]) : "4:" g[1] "." g[2]
+}
+function family(a) { return a ~ /:/ ? 6 : 4 }
+function near(a, before,    n, i, w, got) {
+    n = split(before, w, " "); got = ""
+    for (i = 1; i <= n; i++) { if (w[i] == a) return "same"; if (range(w[i]) == range(a)) got = "range" }
+    return got
+}
+function text(x) { return "\"" x "\"" }          # (names and addresses alone come here: nothing in them has to be written otherwise)
+function list(words,    n, i, w, got) { n = split(words, w, " "); got = ""; for (i = 1; i <= n; i++) got = got (i > 1 ? ", " : "") text(w[i]); return "[" got "]" }
+function truth(x) { return x ? "true" : "false" }
+function add(words, x) { return index(" " words " ", " " x " ") ? words : words (words == "" ? "" : " ") x }
+function sorted(words,    n, i, j, w, x, got) {
+    n = split(words, w, " ")
+    for (i = 2; i <= n; i++) { x = w[i] ""; for (j = i - 1; j > 0 && w[j] "" > x; j--) w[j + 1] = w[j]; w[j + 1] = x }
+    got = ""; for (i = 1; i <= n; i++) got = add(got, w[i])
+    return got
+}
+$1 == "now" { now = $2 }
+$1 == "near" { before = ""; for (i = 3; i <= NF; i++) before = add(before, $i); print near($2, before); only = 1; exit }
+$1 == "ours" { ours[$2] = 1 }
+$1 == "part" { part[$2] = 1 }
+$1 == "speaks" { speaks[$2] = add(speaks[$2], $3) }
+$1 == "typed" { typed_name = $2; typed_at = $3 }
+$1 == "master" { m = $2; at = $3 }
+$1 == "more" { if (!($2 in more) || $3 > more[$2]) more[$2] = $3 + 0; if (!($2 in ranges) || $4 > ranges[$2]) ranges[$2] = $4 + 0 }
+$1 == "up" { k = $2 " " $3; if (!(k in up)) { ups[$2] = add(ups[$2], $3); up[k] = at + 0 } else if (at > up[k]) up[k] = at + 0 }
+$1 == "seen" { n_seen++; s_who[n_seen] = $2; s_at[n_seen] = $3; s_time[n_seen] = $4 + 0 }
+!($2 in part) { next }
+$1 == "open" { known[$2 " " $3] = 1; was[$2] = add(was[$2], $3) }
+$1 == "was" { was[$2] = add(was[$2], $3) }
+$1 == "allowed" && $5 > now { k = $2 " " $3; if (!(k in until) || $5 > until[k]) until[k] = $5 + 0; let_by[k] = add(let_by[k], m) }
+$1 == "knock" {
+    k = $2 " " $3
+    if (!(k in first) || $4 < first[k]) first[k] = $4 + 0
+    if (!(k in last) || $5 > last[k]) last[k] = $5 + 0
+    by[k] = add(by[k], m)
+    if ($5 > at - REDIAL) still[k] = 1
+}
+END {
+    if (only) exit
+    if (typed_name in part && !((typed_name " " typed_at) in first)) { k = typed_name " " typed_at; first[k] = last[k] = now; by[k] = "" }
+    n = 0
+    for (k in first) { split(k, x, " "); if (!(k in until) && !(k in known) && !(x[2] in ours)) { n++; ask[n] = k; is_ask[k] = 1 } }
+    # the last heard first, then by name and address
+    for (i = 2; i <= n; i++) {
+        k = ask[i]
+        for (j = i - 1; j > 0 && (last[ask[j]] < last[k] || (last[ask[j]] == last[k] && ask[j] "" > k "")); j--) ask[j + 1] = ask[j]
+        ask[j + 1] = k
+    }
+    printf "{\"asks\": ["
+    for (i = 1; i <= n; i++) {
+        k = ask[i]; split(k, x, " "); name = x[1]; a = x[2]
+        here = live = recent = 0; site = ""
+        for (s = 1; s <= n_seen; s++) {
+            if (!index(" " speaks[name] " ", " " s_who[s] " ") || family(s_at[s]) != family(a)) continue
+            if (s_time[s] > first[k]) { live = 1; site = add(site, s_who[s] "!" s_at[s]); if (s_at[s] == a) here = 1 }
+            if (s_time[s] > now - LIVE) {
+                if (s_at[s] == a) here = 1
+                w = s_who[s] "!" s_at[s]
+                if (!recent || s_time[s] > recent || (s_time[s] == recent && w "" > whose "")) { recent = s_time[s]; whose = w }
+            }
+        }
+        others = beside = ""
+        for (j = 1; j <= n; j++) {
+            o = ask[j]; split(o, y, " ")
+            if (y[1] == name && y[2] != a && (((o in still) && (k in still)) || (last[o] >= first[k] && last[k] >= first[o]))) others = add(others, y[2])
+            if (y[1] != name && y[2] == a && index(" " speaks[name] " ", " " y[1] " ")) beside = add(beside, y[1])
+        }
+        n_ups = split(ups[name], y, " ")
+        for (j = 1; j <= n_ups; j++) if (y[j] != a && last[k] > up[name " " y[j]] - REDIAL) others = add(others, y[j])
+        n_more = (name in more) ? more[name] : 0
+        copied = (name in ranges) && ranges[name] > 1
+        n_others = split(others, y, " ")
+        for (j = 1; j <= n_others; j++) if (range(y[j]) != range(a)) copied = 1
+        printf "%s{\"machine\": %s, \"address\": %s, \"first\": %d, \"last\": %d, \"masters\": %s, \"was\": %s, \"here\": %s, \"site\": [", \
+            (i > 1 ? ", " : ""), text(name), text(a), first[k], last[k], list(by[k]), list(was[name]), truth(here)
+        if (!here) {
+            n_site = split(sorted(site), y, " ")
+            for (j = 1; j <= n_site; j++) { split(y[j], w2, "!"); printf "%s{\"machine\": %s, \"address\": %s}", (j > 1 ? ", " : ""), text(w2[1]), text(w2[2]) }
+        }
+        printf "], \"wait\": "
+        if (here || live || !recent) printf "null"
+        else { split(whose, w2, "!"); printf "{\"machine\": %s, \"address\": %s, \"until\": %d}", text(w2[1]), text(w2[2]), recent + LIVE + 1 }
+        printf ", \"beside\": %s, \"others\": %s, \"more\": %d, \"copied\": %s, \"changes\": %s, \"near\": %s}", \
+            list(sorted(beside)), list(sorted(others)), n_more, truth(copied), truth((others != "" || n_more) && !copied), text(near(a, was[name]))
+    }
+    printf "], \"allowed\": ["
+    lets = ""
+    for (k in until) { split(k, x, " "); lets = add(lets, x[1] "!" x[2]) }
+    n = split(sorted(lets), y, " ")
+    for (j = 1; j <= n; j++) {
+        split(y[j], w2, "!"); k = w2[1] " " w2[2]
+        printf "%s{\"machine\": %s, \"address\": %s, \"until\": %d, \"masters\": %s}", (j > 1 ? ", " : ""), text(w2[1]), text(w2[2]), until[k], list(let_by[k])
+    }
+    print "]}"
+}
+'''
+
+
+def _judge(rows):
+    """What JUDGE says to these rows (lists of words)."""
+    r = subprocess.run(["awk", "-v", "REDIAL=%d" % REDIAL, "-v", "LIVE=%d" % LIVE, JUDGE], input="".join(" ".join(map(str, x)) + "\n" for x in rows),
+                       capture_output=True, text=True, timeout=30, env=dict(os.environ, LC_ALL="C"))
+    if r.returncode != 0:
+        raise KiwiError("awk could not judge what the masters say: %s" % (r.stderr.strip().splitlines() or ["no answer"])[-1][:160])
+    return r.stdout
+
+
 def nearness(address, was):
     """How near an address is to those the machine had before: "same", "range" (the same /16, of IPv6 the same /32) or "". A
     provider often gives the next address out of the same range: something to know, never a proof."""
-    if address in was:
-        return "same"
-    try:
-        new = ipaddress.ip_address(address)
-        net = ipaddress.ip_network("%s/%d" % (new, 16 if new.version == 4 else 32), strict=False)
-        return "range" if any(ipaddress.ip_address(a) in net for a in was if ipaddress.ip_address(a).version == new.version) else ""
-    except ValueError:
-        return ""
+    return _judge([["near", address] + list(was)]).strip()
 
 
 def gate_said(text, came=None):
@@ -1048,12 +1161,6 @@ def evidence(host, now=None):
     return out
 
 
-def _range(address):
-    """The range an address is in: the /16 of an IPv4 address, the /32 of an IPv6 one."""
-    a = ipaddress.ip_address(address)
-    return ipaddress.ip_network("%s/%d" % (a, 16 if a.version == 4 else 32), strict=False)
-
-
 def dials(fleet, said, now=None, typed=None):
     """The question for a person, from what all masters know together. `said`: {master: (what its gate says, when)}.
     {asks: [...], allowed: [{machine, address, until, masters}], silent: [masters that carry tunnels and said nothing]}. An
@@ -1068,53 +1175,19 @@ def dials(fleet, said, now=None, typed=None):
     there), a machine this network does not have. `typed`: (machine, address) that a person named: judged too."""
     now, parts = now or time.time(), participants(fleet)
     heard = {m: got for m, got in ((m, gate_said(*x)) for m, x in said.items()) if got}
-    ours = {_public(m) for m in _masters(fleet)}
-    asks, allowed, known, was, seen, more, up = {}, {}, {}, {}, {}, {}, {}
+    asking = {x["machine"] for got in heard.values() for x in got["asks"]} | ({typed[0]} if typed else set())
+    rows = [["now", now]] + [["part", n] for n in sorted(parts)]
+    rows += [["ours", a] for a in sorted({_public(m) for m in _masters(fleet)}) if a]
+    rows += [["speaks", n, who] for n in sorted(asking & set(parts)) for who in evidence(fleet.hosts[n], now)]
+    rows += [["typed"] + list(typed)] if typed else []
     for m, got in sorted(heard.items()):
-        for name, (n, ranges) in got["more"].items():
-            more[name] = tuple(map(max, more.get(name, (0, 1)), (n, ranges)))
-        for name, (address, _on) in got["up"].items():
-            up.setdefault(name, {})[address] = max(up.get(name, {}).get(address, 0), got["at"])
-        for name in parts:
-            known.setdefault(name, set()).update(got["open"].get(name, []))
-            was.setdefault(name, []).extend(got["open"].get(name, []) + got["was"].get(name, []))
-        for name, address, at in got["seen"]:
-            seen.setdefault(name, []).append((address, at))
-        for x in got["allowed"]:
-            if x["machine"] in parts and x["until"] > now:
-                a = allowed.setdefault((x["machine"], x["address"]), dict(x, masters=[]))
-                a.update(until=max(a["until"], x["until"]), masters=a["masters"] + [m])
-        for x in got["asks"]:
-            if x["machine"] in parts:
-                a = asks.setdefault((x["machine"], x["address"]), dict(x, masters=[]))
-                a.update(first=min(a["first"], x["first"]), last=max(a["last"], x["last"]), masters=a["masters"] + [m],
-                         dials=a.get("dials") or x["last"] > got["at"] - REDIAL)       # (it still does)
-    if typed and typed[0] in parts:
-        asks.setdefault(typed, {"machine": typed[0], "address": typed[1], "first": now, "last": now, "masters": [], "dials": False})
-    asks = {k: x for k, x in asks.items() if k not in allowed and x["address"] not in known.get(x["machine"], ()) and x["address"] not in ours}
-    speak = {name: evidence(fleet.hosts[name], now) for name in {n for n, _a in asks}}
-    for (name, address), x in asks.items():
-        there = [(at, n, a) for n in speak[name] for a, at in seen.get(n, []) if (":" in a) == (":" in address)]
-        live = [y for y in there if y[0] > x["first"]]
-        recent = [y for y in there if y[0] > now - LIVE]
-        here = any(a == address for _at, _n, a in live + recent)
-        others = {a for (n, a), y in asks.items() if n == name and a != address
-                  and (y["dials"] and x["dials"] or y["last"] >= x["first"] and x["last"] >= y["first"])}
-        others |= {a for a, at in up.get(name, {}).items() if a != address and x["last"] > at - REDIAL}
-        n_more, n_ranges = more.get(name, (0, 1))
-        copied = n_ranges > 1 or len({_range(a) for a in others | {address}}) > 1
-        x.update(was=list(dict.fromkeys(was.get(name, []))), here=here,
-                 site=[] if here else [{"machine": n, "address": a} for n, a in sorted({(n, a) for _at, n, a in live})],
-                 wait=None if here or live or not recent else dict(zip(("until", "machine", "address"), max(recent)), until=int(max(recent)[0]) + LIVE + 1),
-                 beside=sorted(n for n, a in asks if a == address and n != name and n in speak[name]),
-                 others=sorted(others), more=n_more, copied=copied, changes=bool(others or n_more) and not copied)
-        x["near"] = nearness(address, x["was"])
-    for x in asks.values():
-        x.pop("dials")
-    return {"asks": sorted(asks.values(), key=lambda x: (-x["last"], x["machine"], x["address"])),
-            "allowed": sorted(({k: x[k] for k in ("machine", "address", "until", "masters")} for x in allowed.values()),
-                              key=lambda x: (x["machine"], x["address"])),
-            "silent": sorted(m.name for m in carriers(fleet) if m.name not in heard)}
+        rows.append(["master", m, got["at"]])
+        rows += [["knock", x["machine"], x["address"], x["first"], x["last"]] for x in got["asks"]]
+        rows += [["allowed", x["machine"], x["address"], x["since"], x["until"]] for x in got["allowed"]]
+        rows += [["more", n] + list(x) for n, x in got["more"].items()] + [["up", n, a] for n, (a, _on) in got["up"].items()]
+        rows += [[kind, n, a] for kind in ("open", "was") for n, at in got[kind].items() for a in at]
+        rows += [["seen"] + list(x) for x in got["seen"]]
+    return dict(json.loads(_judge(rows)), silent=sorted(m.name for m in carriers(fleet) if m.name not in heard))
 
 
 # what a person compares an address with before it is allowed: on every surface

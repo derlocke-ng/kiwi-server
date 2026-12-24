@@ -51,7 +51,16 @@ WG = {"damson": 1, "kumquat": 2, "plain": 3, "lime": 4, "nashi": 5}       # each
 
 
 class Tunnel(Base):
-    AWK = "gawk"            # what a master's scripts run with: Fedora's here, Debian's in the classes named after it
+    AWK = "gawk"            # what a master's scripts and the judgement run with: Fedora's here, Debian's in the classes named after it
+
+    def setUp(self):
+        super().setUp()
+        if have(self.AWK):
+            b = tempfile.mkdtemp(dir=self.tmp)
+            os.symlink(shutil.which(self.AWK), os.path.join(b, "awk"))
+            path = mock.patch.dict(os.environ, PATH=b + os.pathsep + os.environ["PATH"])
+            path.start()
+            self.addCleanup(path.stop)
 
     def node(self, name, **more):
         """A node with a WireGuard config of its own."""
@@ -122,8 +131,6 @@ class Tunnel(Base):
         """Commands for a script, in a folder of their own: name -> shell text."""
         b = os.path.join(d, "bin")
         os.makedirs(b, exist_ok=True)
-        if have(self.AWK) and not os.path.lexists(os.path.join(b, "awk")):
-            os.symlink(shutil.which(self.AWK), os.path.join(b, "awk"))
         for name, text in tools.items():
             write(os.path.join(b, name), "#!/bin/sh\n" + text)
             os.chmod(os.path.join(b, name), 0o755)
@@ -1055,7 +1062,7 @@ class TestAnAddressNotKnownOnDebian(TestAnAddressNotKnown):
 
 class TestBothAwks(unittest.TestCase):
     def test_ci_has_both(self):
-        """The two classes above are left out where there is no mawk: never by CI's own computer without anybody seeing it."""
+        """The classes named after Debian are left out where there is no mawk: never by CI's own computer without anybody seeing it."""
         if os.environ.get("GITHUB_ACTIONS"):
             self.assertEqual([x for x in ("gawk", "mawk") if not have(x)], [])
 
@@ -1525,6 +1532,11 @@ class TestAllowOnce(Tunnel):
         self.assertIn("sed 's/^/boot_gate=/' /run/kiwi-relay.list", facts.PROBE)
         # what a master's own report makes of it: nothing (its Full status is read by viewers)
         self.assertNotIn(self.NEW, json.dumps(facts.parse("now=1\nboot_gate=" + self.knock() + "\n"), default=str))
+
+
+@unittest.skipUnless(have("mawk"), "mawk not installed")
+class TestAllowOnceOnDebian(TestAllowOnce):
+    AWK = "mawk"
 
 
 class TestTheBootSystem(Tunnel):

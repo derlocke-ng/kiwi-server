@@ -12536,6 +12536,7 @@ def cmd_doctor(args):
     add("python3-jinja2 (renders the modules)", modmod.jinja2 is not None,
         "" if modmod.jinja2 else "pip install --user jinja2  or  rpm-ostree install python3-jinja2")
     add("openssl (the network's CA and host certificates)", bool(util.which("openssl")))
+    add("awk (unlock tunnels: a new address of a site)", bool(util.which("awk")))
     add("ssh (apply, status, device add and the network backup reach the machines over it)", bool(util.which("ssh")),
         "" if util.which("ssh") else "install openssh-clients (Fedora) / openssh-client (Debian)")
     try:

@@ -596,7 +596,7 @@ cip=
 case $cip in
     *[!0-9.]*|'') only='' pass='' ;;
     # (the login for Allow once, bootallow.py, is sshd's own port behind one of them)
-    *) only="ip saddr != $cip " pass="ip saddr $cip ip daddr @LISTEN@ tcp dport @ALLOW@ dnat ip to @LISTEN@:@SSH@" ;;
+    *) only="ip saddr != $cip " pass="ip saddr $cip ip daddr @LISTEN@ tcp dport @LOGIN@ dnat ip to @LISTEN@:@SSH@" ;;
 esac
 rules="table inet kiwi_relay
 delete table inet kiwi_relay
@@ -943,7 +943,7 @@ def machine_lines(master):
 
 def master_script(master):
     lo, _, hi = PORTS.partition("-")
-    gate = GATE.replace("@LISTEN@", listen_address(master)).replace("@RANGE@", "%s-%s" % (lo, hi)).replace("@CUTOFF@", str(CUTOFF)).replace("@ALLOW@", str(ALLOW_PORT)).replace("@SSH@", str(_ssh_port(master)))
+    gate = GATE.replace("@LISTEN@", listen_address(master)).replace("@RANGE@", "%s-%s" % (lo, hi)).replace("@CUTOFF@", str(CUTOFF)).replace("@LOGIN@", str(ALLOW_PORT)).replace("@SSH@", str(_ssh_port(master)))
     gate = gate.replace("@KNOCK@", str(KNOCK)).replace("@ALLOW@", str(ALLOW)).replace("@LIVE@", str(LIVE)).replace("@REDIAL@", str(REDIAL))
     return (MASTER_SCRIPT.replace("@DROP_IN@", DROP_IN).replace("@GATE_SERVICE@", GATE_SERVICE).replace("@GATE_TIMER@", GATE_TIMER)
             .replace("@WATCH_SERVICE@", WATCH_SERVICE).replace("@WATCH_UNIT@", WATCH_UNIT).replace("@GATE_UNIT@", GATE_UNIT).replace("@GATE_PATH@", GATE_PATH).replace("@GATE@", gate)

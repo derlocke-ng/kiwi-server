@@ -46,6 +46,10 @@ LOCKS = "secrets/boot_relay.d"              # one writer of the record, and of e
 # a machine's own WireGuard endpoint counts this long after its last handshake: it waits at boot for a night, and its
 # site's gateway, which stays up, keeps the site's address current beyond that
 CUTOFF = 86400
+# a machine that waits at boot and dials from an address its master does not know (backlog 395): how long it is named after
+# its last try, and how long an address an admin allowed counts at most
+KNOCK = 600
+ALLOW = 1800
 DROP_IN = "/etc/ssh/sshd_config.d/45-kiwi-relay.conf"
 GATE_PATH = "/usr/local/sbin/kiwi-relay-gate"
 GATE_UNIT = "kiwi-relay-gate"
@@ -201,6 +205,15 @@ def _update(fleet, change):
 def _print(key):
     from . import unlock
     return unlock.key_print(key)
+
+
+def _fingerprint(key):
+    """A tunnel key's fingerprint as sshd logs it, "-" for one that is none (it proves nothing then)."""
+    from . import unlock
+    try:
+        return unlock.ssh_fingerprint(key)
+    except (ValueError, IndexError):
+        return "-"
 
 
 def boot_range(fleet):
@@ -394,17 +407,41 @@ Match User kiwi-relay
 \tClientAliveCountMax 4
 """
 
-# keys: one line a machine, "NAME<tab>PEERS<tab>ADDRESSES<tab>NAMES<tab>KEY LINE", "-" for none (sources())
+# keys: one line a machine, "NAME<tab>PEERS<tab>ADDRESSES<tab>NAMES<tab>FINGERPRINT<tab>KEY LINE", "-" for none (sources())
 GATE = r'''#!/bin/sh
 # kiwi-server: who may open an unlock tunnel on this master (backlog 209, 18 Dec 2026). Each machine's key from its own
 # place only: its WireGuard peer's endpoint while its last handshake is recent, its site's gateway's, the home's names,
-# a master's own address. A stolen machine that boots elsewhere is refused before anyone sees it waiting. And the
-# tunnels' ports on the stack network for the VPN server's container alone, which hands them on from the VPN.
+# a master's own address. A stolen machine that boots elsewhere opens nothing. And the tunnels' ports on the stack network
+# for the VPN server's container alone, which hands them on from the VPN.
+#   kiwi-relay-gate                       the gate as it is now (every 30 s)
+#   kiwi-relay-gate list                  the machines that dial from an address not known here, and the addresses allowed
+#   kiwi-relay-gate allow NAME ADDRESS    that address for that machine, once: @ALLOW@ s, or until it is on the VPN again
+# After a power cut a home may come back with a new address (backlog 395): there a machine's key opens nothing, but sshd
+# takes it (a line with no right at all), so the machine has proven that it holds the key. Only that makes a line in "list".
 d=/etc/ssh/kiwi-relay
+run=/run/kiwi-relay
+ask=${1:-} who=${2:-} address=${3:-}
+umask 077
+case $ask in
+    ''|list) ;;
+    allow)
+        case $who in ''|*[!A-Za-z0-9._-]*) echo "which machine?" >&2; exit 2 ;; esac
+        case $address in ''|*[!0-9a-fA-F.:]*) echo "which address?" >&2; exit 2 ;; esac ;;
+    *) echo "list, or allow NAME ADDRESS" >&2; exit 2 ;;
+esac
 if [ -z "${KIWI_RELAY_LOCKED:-}" ]; then
-    exec 9> /run/kiwi-relay.lock
-    flock -w 30 9 || exit 0
+    exec 9> $run.lock
+    if ! flock -w 30 9; then
+        [ -n "$ask" ] || exit 0
+        echo "the gate is busy: try again" >&2
+        exit 1
+    fi
 fi
+say() {
+    [ -n "$ask" ] || return 0
+    sed 's/^/knock /' $run.knocks
+    sed 's/^/allowed /' $run.allowed
+}
 rt=
 for x in podman docker; do if command -v $x >/dev/null 2>&1; then rt=$x; break; fi; done
 # nobody but the VPN server's container reaches the ports (another container, the host itself); not known: nobody at all
@@ -420,18 +457,70 @@ table inet kiwi_relay {
     }
 }"
 if command -v nft >/dev/null 2>&1; then
-    if [ "$rules" != "$(cat /run/kiwi-relay.nft 2>/dev/null)" ] || ! nft list table inet kiwi_relay >/dev/null 2>&1; then
-        printf '%s\n' "$rules" | nft -f - && printf '%s' "$rules" > /run/kiwi-relay.nft
+    if [ "$rules" != "$(cat $run.nft 2>/dev/null)" ] || ! nft list table inet kiwi_relay >/dev/null 2>&1; then
+        printf '%s\n' "$rules" | nft -f - && printf '%s' "$rules" > $run.nft
     fi
 fi
+now=$(date +%s)
+tab=$(printf '\t')
+for x in knocks allowed places; do [ -e $run.$x ] || : > $run.$x; done
+# who dialed since the last look, with a key of the network and from an address its line did not name then
+# (expr: an older shellcheck read an arithmetic expansion here as a command)
+since=$(cat $run.since 2>/dev/null)
+case $since in ''|*[!0-9]*) since=$(expr "$now" - 60) ;; esac
+echo "$now" > $run.since
+journalctl -q --no-pager -o short-unix --since "@$since" _UID=0 -t sshd -t sshd-session 2>/dev/null |
+    sed -n 's/^[0-9.]* [^ ]* sshd[a-z-]*\[\([0-9]*\)\]: Accepted publickey for kiwi-relay from \([0-9a-fA-F.:]*\) port [0-9]* ssh2: ED25519 \(SHA256:[A-Za-z0-9+/]*\)$/\1 \2 \3/p' |
+    while read -r pid at key; do
+        name=$(awk -F"$tab" -v k="$key" '$5 == k { print $1; exit }' $d/keys)
+        [ -n "$name" ] || continue
+        from=$(awk -v n="kiwi-relay-$name" '$NF == n && /^from="/ { split($0, x, "\""); print x[2] }' $d/authorized_keys 2>/dev/null | paste -sd, -)
+        case ",$from," in *",$at,"*) continue ;; esac
+        # it has no right here: its connection does not stay either
+        if { tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q '^sshd.*kiwi-relay'; } 2>/dev/null; then kill "$pid" 2>/dev/null; fi
+        echo "$name $at"
+    done > $run.new
+# each for @KNOCK@ s after its last try, three addresses a machine at most
+cat $run.knocks $run.new | awk -v now="$now" -v keep=@KNOCK@ '
+    NF >= 4 { if ($4 > now - keep) { first[$1 " " $2] = $3; last[$1 " " $2] = $4 } next }
+    { if (!(($1 " " $2) in last)) first[$1 " " $2] = now; last[$1 " " $2] = now }
+    END { for (k in last) print k, first[k], last[k] }' | sort -k1,1 -k4,4nr -k3,3n | awk '++n[$1] <= 3' > $run.knocks.new
+mv -f $run.knocks.new $run.knocks
+rm -f $run.new
 dump=
 [ -z "$rt" ] || dump=$($rt exec km-vpn-server wg show wg0 dump 2>/dev/null) || dump=
 # nothing known just now (its VPN server starts): the gate stays as it was
-[ -n "$dump" ] || exit 0
-since=$(expr "$(date +%s)" - @CUTOFF@)          # (expr: older shellcheck read an arithmetic expansion here as a command)
-tab=$(printf '\t')
+if [ -z "$dump" ]; then
+    say
+    [ "$ask" != allow ] || { echo "the VPN server does not answer: try again" >&2; exit 1; }
+    exit 0
+fi
+if [ "$ask" = allow ]; then
+    # never an address that machine's key did not come from just now
+    if ! awk -v n="$who" -v a="$address" '$1 == n && $2 == a { found = 1 } END { exit !found }' $run.knocks; then
+        echo "$who does not dial from $address now" >&2
+        exit 1
+    fi
+    { awk -v n="$who" '$1 != n' $run.allowed; echo "$who $address $now $(expr "$now" + @ALLOW@)"; } > $run.allowed.new
+    mv -f $run.allowed.new $run.allowed
+fi
+# an allowed address ends with its time, or once that machine or its site's gateway is on the VPN again: its place is known
+ended=
+while read -r name at from_then until; do
+    peers=$(awk -F"$tab" -v n="$name" '$1 == n { print $2 }' $d/keys)
+    if [ -n "$peers" ] && [ "$until" -gt "$now" ] && ! printf '%s\n' "$dump" | awk -v want=",$peers," -v since="$from_then" \
+        'NR > 1 && index(want, "," $1 ",") && $5 > since { found = 1 } END { exit !found }'; then
+        echo "$name $at $from_then $until"
+    else
+        ended=1
+    fi
+done < $run.allowed > $run.allowed.new
+mv -f $run.allowed.new $run.allowed
+since=$(expr "$now" - @CUTOFF@)
 tmp=$(mktemp $d/authorized_keys.XXXXXX)
-while IFS=$tab read -r _name peers ips names line; do
+: > $run.open
+: > $run.places.new
+while IFS=$tab read -r name peers ips names _key line; do
     [ -n "$line" ] || continue
     from=$( {
         [ "$peers" = - ] || printf '%s\n' "$dump" | awk -v want=",$peers," -v since="$since" \
@@ -441,10 +530,36 @@ while IFS=$tab read -r _name peers ips names line; do
             for n in $(printf '%s' "$names" | tr , ' '); do getent ahostsv4 "$n" 2>/dev/null | awk '{print $1}'; done
         fi
     } | grep -E '^[0-9]+(\.[0-9]+){3}$' | sort -u | paste -sd, -)
-    # no place of its own known just now: refused, never let in from anywhere
-    [ -z "$from" ] || printf 'from="%s",%s\n' "$from" "$line"
+    # no place of its own known just now: it opens nothing, never let in from anywhere
+    if [ -n "$from" ]; then
+        printf 'from="%s",%s\n' "$from" "$line"
+        echo "$name $from" >> $run.places.new
+        echo "$name $from" >> $run.open
+    else
+        awk -v n="$name" '$1 == n' $run.places >> $run.places.new
+    fi
+    # the address an admin allowed, on a line that sshd itself ends (its own clock and time zone, as date's)
+    once=$(awk -v n="$name" '$1 == n { print $2, $4; exit }' $run.allowed)
+    if [ -n "$once" ]; then
+        printf 'from="%s",expiry-time="%s",%s\n' "${once% *}" "$(date -d "@${once#* }" +%Y%m%d%H%M%S)" "$line"
+        echo "$name ${once% *}" >> $run.open
+    fi
+    # from anywhere else its key proves itself, and may do nothing
+    printf 'restrict %s\n' "${line#* }"
 done < $d/keys > "$tmp"
 if chgrp kiwi-relay "$tmp" && chmod 0640 "$tmp"; then mv -f "$tmp" $d/authorized_keys; else rm -f "$tmp"; exit 1; fi
+# the address each had before beside the new one; an address that is let in is no question any more
+mv -f $run.places.new $run.places
+{ sed 's/^/open /' $run.open; sed 's/^/was /' $run.places; sed 's/^/knock /' $run.knocks; } | awk '
+    $1 == "open" { open[$2] = open[$2] "," $3 ","; next }
+    $1 == "was" { was[$2] = $3; next }
+    index(open[$2], "," $3 ",") == 0 { print $2, $3, $4, $5, (was[$2] == "" ? "-" : was[$2]) }' > $run.knocks.new
+mv -f $run.knocks.new $run.knocks
+rm -f $run.open
+# what an ended address let in is cut: every tunnel is, and the boot systems that may dial again do so within 20 s
+[ -z "$ended" ] || pkill -u kiwi-relay 2>/dev/null
+say
+exit 0
 '''
 GATE_SERVICE = ("[Unit]\nDescription=kiwi-server: who may open an unlock tunnel on this master\nAfter=network.target\n\n"
                 "[Service]\nType=oneshot\nExecStart=%s\n\n[Install]\nWantedBy=multi-user.target\n" % GATE_PATH)
@@ -518,7 +633,7 @@ fi
 # its tunnels end now (their keys are gone already), then the account
 pkill -u kiwi-relay 2>/dev/null || true
 if command -v nft >/dev/null 2>&1; then nft delete table inet kiwi_relay 2>/dev/null || true; fi
-rm -f /run/kiwi-relay.nft
+rm -f /run/kiwi-relay.nft /run/kiwi-relay.since /run/kiwi-relay.knocks /run/kiwi-relay.allowed /run/kiwi-relay.places
 if id -u kiwi-relay >/dev/null 2>&1; then userdel kiwi-relay 2>/dev/null || true; fi
 echo removed
 '''.replace("@DROP_IN@", DROP_IN).replace("@GATE_UNIT@", GATE_UNIT).replace("@GATE_PATH@", GATE_PATH)
@@ -542,7 +657,7 @@ def master_keys(master):
         got = rec["machines"].get(name) or {}
         if got.get("key") and isinstance(got.get("port"), int):
             peers, ips, names = sources(fleet.hosts[name], master)
-            lines.append("\t".join([name, ",".join(peers) or "-", ",".join(ips) or "-", ",".join(names) or "-",
+            lines.append("\t".join([name, ",".join(peers) or "-", ",".join(ips) or "-", ",".join(names) or "-", _fingerprint(got["key"]),
                                     key_line(master, name, got["key"], got["port"])]))
             took[name] = {"key": _print(got["key"]), "port": got["port"]}
     return lines, took
@@ -551,6 +666,7 @@ def master_keys(master):
 def master_script(master):
     lo, _, hi = PORTS.partition("-")
     gate = GATE.replace("@LISTEN@", listen_address(master)).replace("@RANGE@", "%s-%s" % (lo, hi)).replace("@CUTOFF@", str(CUTOFF))
+    gate = gate.replace("@KNOCK@", str(KNOCK)).replace("@ALLOW@", str(ALLOW))
     return (MASTER_SCRIPT.replace("@DROP_IN@", DROP_IN).replace("@GATE_SERVICE@", GATE_SERVICE).replace("@GATE_TIMER@", GATE_TIMER)
             .replace("@GATE_UNIT@", GATE_UNIT).replace("@GATE_PATH@", GATE_PATH).replace("@GATE@", gate)
             .replace("@MATCH@", MATCH.replace("@LISTEN@", listen_address(master))))

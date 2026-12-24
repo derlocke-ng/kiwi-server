@@ -39,9 +39,9 @@ def public(n):
     return wgeasy.public_key(private(n))
 
 
-MASTER_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMasterMasterMasterMasterMasterMasterMaster"
-SPARE_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISpareSpareSpareSpareSpareSpareSpareSpare12"
-RELAY_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIRelayRelayRelayRelayRelayRelayRelayRelay12"
+MASTER_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMasterMasterMasterMasterMasterMasterMaster3"
+SPARE_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISpareSpareSpareSpareSpareSpareSpareSpare123"
+RELAY_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIRelayRelayRelayRelayRelayRelayRelayRelay123"
 BOOT = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBootBootBootBootBootBootBootBootBootBootBoot"
 PHONE = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK0wmN/Cr3JXqmLW7u+g9pTh+wyqDHpSQEIQczXkVx9q"
 WG = {"damson": 1, "kumquat": 2, "plain": 3, "lime": 4, "nashi": 5}       # each machine's WireGuard key
@@ -107,6 +107,12 @@ class Tunnel(Base):
             with mock.patch("builtins.print"):
                 bootrelay.after_apply(f.hosts[m], "core@" + m, run=self.runner([]))
 
+    def gate(self, d):
+        """The master's gate with its files in the folder d."""
+        return (bootrelay.master_script(self.network().hosts["crumble"]).split("kiwi_put /usr/local/sbin/kiwi-relay-gate.tmp <<'KIWI_EOF'\n")[1]
+                .split("KIWI_EOF")[0].replace("d=/etc/ssh/kiwi-relay", "d=" + d).replace("chgrp kiwi-relay", "true")
+                .replace("/run/kiwi-relay", d + "/run"))
+
     def stand_ins(self, d, **tools):
         """Commands for a script, in a folder of their own: name -> shell text."""
         b = os.path.join(d, "bin")
@@ -157,8 +163,8 @@ class TestTheMastersSide(Tunnel):
         self.boot_ssh(f, "damson", ran)
         crumble = f.hosts["crumble"]
         lines, took = bootrelay.master_keys(crumble)
-        self.assertEqual(lines, ['damson\t%s\t-\t-\trestrict,port-forwarding,permitlisten="172.64.0.1:61009" %s kiwi-relay-damson'
-                                 % (public(1), RELAY_KEY)])
+        self.assertEqual(lines, ['damson\t%s\t-\t-\t%s\trestrict,port-forwarding,permitlisten="172.64.0.1:61009" %s kiwi-relay-damson'
+                                 % (public(1), unlock.ssh_fingerprint(RELAY_KEY), RELAY_KEY)])
         self.assertEqual(took, {"damson": {"key": unlock.key_print(RELAY_KEY), "port": 61009}})
         script = bootrelay.master_script(crumble)
         match = script[script.index("Match User kiwi-relay"):]
@@ -208,17 +214,17 @@ class TestTheMastersSide(Tunnel):
                              nft='cat >> %s/nft\n' % d)
         key = 'restrict,port-forwarding,permitlisten="172.64.0.1:%d" ' + RELAY_KEY + " kiwi-relay-%s"
         write(os.path.join(d, "keys"), "\n".join([
-            "damson\t%s,%s\t-\thome.example.org\t%s" % (public(1), public(4), key % (61009, "damson")),
-            "kumquat\t%s\t-\t-\t%s" % (public(2), key % (61012, "kumquat")),
-            "crumble\t-\t203.0.113.10\t-\t%s" % (key % (63048, "crumble"))]) + "\n")
-        gate = (bootrelay.master_script(self.network().hosts["crumble"]).split("kiwi_put /usr/local/sbin/kiwi-relay-gate.tmp <<'KIWI_EOF'\n")[1]
-                .split("KIWI_EOF")[0].replace("d=/etc/ssh/kiwi-relay", "d=" + d).replace("chgrp kiwi-relay", "true")
-                .replace("/run/kiwi-relay", d + "/run"))
+            "damson\t%s,%s\t-\thome.example.org\tSHA256:d\t%s" % (public(1), public(4), key % (61009, "damson")),
+            "kumquat\t%s\t-\t-\tSHA256:k\t%s" % (public(2), key % (61012, "kumquat")),
+            "crumble\t-\t203.0.113.10\t-\tSHA256:c\t%s" % (key % (63048, "crumble"))]) + "\n")
+        gate = self.gate(d)
         r = subprocess.run(["sh", "-c", gate], capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
         got = read(os.path.join(d, "authorized_keys")).splitlines()
+        nothing = "restrict " + RELAY_KEY + " kiwi-relay-%s"        # from anywhere else: the key proves itself, and has no right
         self.assertEqual(got, ['from="192.0.2.44,198.51.100.7",' + key % (61009, "damson"),        # its own, its gateway, the home's name
-                               'from="203.0.113.10",' + key % (63048, "crumble")])                # kumquat: not seen for days, refused
+                               nothing % "damson", nothing % "kumquat",                           # kumquat: not seen for days, opens nothing
+                               'from="203.0.113.10",' + key % (63048, "crumble"), nothing % "crumble"])
         self.assertIn("ip daddr 172.64.0.1 tcp dport 61001-63063 ip saddr != 172.64.0.2 drop", read(os.path.join(d, "nft")))
         self.assertEqual(oct(os.stat(os.path.join(d, "authorized_keys")).st_mode & 0o777), "0o640")
         self.assertEqual([x for x in os.listdir(d) if x.startswith("authorized_keys.")], [])          # no temporary file left
@@ -266,6 +272,7 @@ class TestTheMastersSide(Tunnel):
         self.assertEqual(master(lines), [])                                    # the same keys: no tunnel cut
         self.assertEqual(master([]), ["pkill -u kiwi-relay"])                  # damson's key went: its tunnel ends now
         self.assertEqual(read(ak), "")
+        self.assertEqual(read(os.path.join(d, "etc", "ssh", "kiwi-relay", "keys")), "")
         self.assertIn("pkill -u kiwi-relay", bootrelay.REMOVE.split("userdel")[0])     # and before the account goes
 
     def test_two_applies_give_one_master_their_keys_one_after_the_other(self):
@@ -388,6 +395,179 @@ class TestTheMastersSide(Tunnel):
                                                           "node": self.node("damson", vpn_ip="10.8.0.9")}})
         _g, text = start(f2)
         self.assertNotIn("KIWI_BOOT", text)
+
+
+class TestAnAddressNotKnown(Tunnel):
+    """After a power cut a home may come back with a new public address: the masters' gate knows none of its machines there
+    (backlog 395). A machine that proves its key from such an address is named, and an admin allows that address once."""
+    OLD, NEW, THIEF = "198.51.100.7", "198.51.33.20", "192.0.2.66"
+
+    def setUp(self):
+        super().setUp()
+        self.d = tempfile.mkdtemp(dir=self.tmp)
+        self.now = int(time.time())
+        self.peers = {1: (self.OLD, self.now - 3600), 2: (self.OLD, self.now - 3600)}         # damson and kumquat, before the power cut
+        self.tries = []
+        key = 'restrict,port-forwarding,permitlisten="172.64.0.1:%d" %s kiwi-relay-%s'
+        self.lines = {"damson": key % (61009, RELAY_KEY, "damson"), "kumquat": key % (61012, SPARE_KEY, "kumquat")}
+        self.prints = {"damson": unlock.ssh_fingerprint(RELAY_KEY), "kumquat": unlock.ssh_fingerprint(SPARE_KEY)}
+        write(os.path.join(self.d, "keys"), "".join("%s\t%s\t-\t-\t%s\t%s\n" % (n, public(WG[n]), self.prints[n], self.lines[n])
+                                                    for n in ("damson", "kumquat")))
+        self.script = self.gate(self.d)
+
+    def dials(self, name, address, said="Accepted publickey for kiwi-relay from %s port 40112 ssh2: ED25519 %s"):
+        """What sshd writes when a boot system logs in with its key."""
+        self.tries.append("%d.123456 crumble sshd-session[999999]: %s" % (self.now, said % (address, self.prints.get(name, name))))
+
+    def look(self, *ask, dump=True, ok=True):
+        """The gate runs once, as its timer does, or asked for something."""
+        write(os.path.join(self.d, "dump"), "PRIVATE=\tSERVER=\t51820\toff\n" + "".join(
+            "%s\t(none)\t%s:51820\t10.8.0.%d/32\t%d\t1\t1\t25\n" % (public(n), a, n, seen) for n, (a, seen) in self.peers.items()) if dump else "")
+        write(os.path.join(self.d, "journal"), "".join(t + "\n" for t in self.tries))
+        env = self.stand_ins(self.d, podman='[ "$1" = inspect ] && { echo 172.64.0.2; exit 0; }\ncat %s/dump\n' % self.d, nft="cat > /dev/null\n",
+                             getent="exit 0\n", journalctl='echo "$*" >> %s/asked\ncat %s/journal\n' % (self.d, self.d),
+                             pkill='echo "$*" >> %s/cut\n' % self.d, date='[ "$*" = +%%s ] && { echo %d; exit 0; }\nexec /bin/date "$@"\n' % self.now)
+        r = subprocess.run(["sh", "-c", self.script, "gate"] + list(ask), capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode == 0, ok, r.stderr)
+        self.tries = []
+        return (r.stdout if ok else r.stderr).splitlines()
+
+    def let_in(self, name):
+        """The from= lists of a machine's lines that give it its port."""
+        return [ln.split('"')[1] for ln in read(os.path.join(self.d, "authorized_keys")).splitlines()
+                if ln.endswith("kiwi-relay-" + name) and "permitlisten=" in ln]
+
+    def test_a_known_key_from_an_unknown_address_is_named_and_opens_nothing(self):
+        self.look()
+        self.dials("damson", self.NEW)
+        self.assertEqual(self.look("list"), ["knock damson %s %d %d %s" % (self.NEW, self.now, self.now, self.OLD)])
+        self.assertEqual(self.let_in("damson"), [self.OLD])                    # named, nothing more
+        asked = read(os.path.join(self.d, "asked"))
+        self.assertIn("_UID=0 -t sshd -t sshd-session", asked)                 # sshd's own lines, not a user's logger
+        first = self.now
+        self.now += 300
+        self.dials("damson", self.NEW)
+        self.assertEqual(self.look("list"), ["knock damson %s %d %d %s" % (self.NEW, first, self.now, self.OLD)])
+        self.assertIn("--since @%d" % first, read(os.path.join(self.d, "asked")))
+        self.now += 601                                                        # it dials no more: forgotten
+        self.assertEqual(self.look("list"), [])
+
+    def test_a_stranger_never_makes_a_question(self):
+        self.look()
+        self.dials("SHA256:" + "x" * 43, self.THIEF)                           # a key that is not a machine's
+        # what sshd writes before anybody proved the key: whoever knows the public key can make it
+        self.dials("damson", self.THIEF, "/etc/ssh/kiwi-relay/authorized_keys:1: Authentication tried for kiwi-relay with correct key but not "
+                                         "from a permitted host (host=%s, ip=x, required=x). %s")
+        self.dials("damson", self.THIEF, "Failed publickey for kiwi-relay from %s port 4 ssh2: ED25519 %s")
+        self.dials("damson", self.THIEF, "Accepted publickey for core from %s port 4 ssh2: ED25519 %s")
+        self.dials("damson", self.THIEF, "Invalid user Accepted publickey for kiwi-relay from %s port 4 ssh2: ED25519 %s")
+        self.dials("damson", self.OLD)                                         # a tunnel as it should be
+        self.assertEqual(self.look("list"), [])
+
+    def test_a_key_in_wrong_hands_makes_three_lines_at_most(self):
+        self.look()
+        for i in range(40):
+            self.dials("damson", "192.0.2.%d" % (i + 1))
+        self.dials("kumquat", self.NEW)
+        got = self.look("list")
+        self.assertEqual(len([x for x in got if x.startswith("knock damson ")]), 3)
+        self.assertEqual([x for x in got if x.startswith("knock kumquat ")], ["knock kumquat %s %d %d %s" % (self.NEW, self.now, self.now, self.OLD)])
+
+    def test_an_address_is_allowed_once_for_one_machine_and_ends(self):
+        self.look()
+        self.dials("damson", self.NEW)
+        self.dials("kumquat", self.NEW)
+        until = self.now + bootrelay.ALLOW
+        self.assertEqual(self.look("allow", "damson", self.NEW),
+                         ["knock kumquat %s %d %d %s" % (self.NEW, self.now, self.now, self.OLD),
+                          "allowed damson %s %d %d" % (self.NEW, self.now, until)])
+        self.assertEqual((self.let_in("damson"), self.let_in("kumquat")), ([self.OLD, self.NEW], [self.OLD]))
+        line = [ln for ln in read(os.path.join(self.d, "authorized_keys")).splitlines() if ln.startswith('from="%s"' % self.NEW)]
+        self.assertEqual(line, ['from="%s",expiry-time="%s",%s' % (self.NEW, time.strftime("%Y%m%d%H%M%S", time.localtime(until)), self.lines["damson"])])
+        self.dials("damson", self.NEW)                                         # its tunnel now: no question
+        self.now += 60
+        self.assertEqual([x for x in self.look("list") if " damson " in x], ["allowed damson %s %d %d" % (self.NEW, self.now - 60, until)])
+        self.assertFalse(os.path.exists(os.path.join(self.d, "cut")))
+        self.now = until                                                       # its time is over: gone, and its tunnel cut
+        self.look()
+        self.assertEqual(self.let_in("damson"), [self.OLD])
+        self.assertEqual(read(os.path.join(self.d, "cut")), "-u kiwi-relay\n")
+        self.assertEqual(self.look("list"), [])
+
+    def test_an_allowed_address_ends_once_the_machine_is_on_the_vpn_again(self):
+        self.look()
+        self.dials("damson", self.NEW)
+        self.look("allow", "damson", self.NEW)
+        self.now += 120
+        self.peers[1] = (self.NEW, self.now - 5)
+        self.assertEqual(self.look("list"), [])
+        self.assertEqual(self.let_in("damson"), [self.NEW])                    # its own peer says so now
+        self.assertNotIn("expiry-time", read(os.path.join(self.d, "authorized_keys")))
+
+    def test_only_an_address_the_machine_dials_from_is_allowed(self):
+        self.look()
+        self.dials("damson", self.NEW)
+        self.look()
+        for ask in (("allow", "damson", self.THIEF), ("allow", "kumquat", self.NEW), ("allow", "nobody", self.NEW), ("allow", "damson", ""),
+                    ("allow", "damson", "0.0.0.0/0"), ("allow", "damson", "*"), ("allow", "damson", self.NEW.replace(".", "x", 1)),
+                    ("allow", "a b", self.NEW), ("open", "damson", self.NEW)):
+            said = self.look(*ask, ok=False)
+            self.assertTrue(said, ask)
+            self.assertEqual((self.let_in("damson"), self.let_in("kumquat")), ([self.OLD], [self.OLD]), ask)
+        self.look("allow", "damson", self.NEW, dump=False, ok=False)           # its VPN server is away: said, nothing allowed
+        self.look()
+        self.assertEqual(self.let_in("damson"), [self.OLD])
+
+    def test_a_second_address_takes_the_place_of_the_first(self):
+        self.look()
+        self.dials("damson", self.NEW)
+        self.look("allow", "damson", self.NEW)
+        self.dials("damson", "198.51.33.21")
+        self.look("allow", "damson", "198.51.33.21")
+        self.assertEqual(self.let_in("damson"), [self.OLD, "198.51.33.21"])
+
+    @unittest.skipUnless(shutil.which("sshd") and shutil.which("ssh"), "no sshd here: tests/drills has none either, CI's runner has")
+    def test_sshd_itself(self):
+        """The lines the gate writes, to a real sshd: which one gives the port, and what it writes when none does."""
+        import getpass
+        import socket
+        me = getpass.getuser()
+        for n in ("hk", "k"):
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(self.d, n)], check=True)
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        key = " ".join(read(os.path.join(self.d, "k.pub")).split()[:2])
+        write(os.path.join(self.d, "conf"), "HostKey %s/hk\nPidFile none\nListenAddress 127.0.0.1\nPort %d\nStrictModes no\n%s" % (
+            self.d, port, bootrelay.MATCH.replace("@LISTEN@", "127.0.0.1").replace("User kiwi-relay", "User " + me)
+            .replace("/etc/ssh/kiwi-relay", self.d)))
+        full = 'restrict,port-forwarding,permitlisten="127.0.0.1:61009" %s kiwi-relay-damson' % key
+        stamp = lambda s: time.strftime("%Y%m%d%H%M%S", time.localtime(time.time() + s))      # noqa: E731
+
+        def dial(*lines):
+            write(os.path.join(self.d, "authorized_keys"), "\n".join(lines + ("restrict %s kiwi-relay-damson" % key,)) + "\n")
+            with open(os.path.join(self.d, "log"), "w") as log:
+                sshd = subprocess.Popen([shutil.which("sshd"), "-D", "-e", "-f", os.path.join(self.d, "conf")], stderr=log)
+                try:
+                    time.sleep(1)
+                    subprocess.run(["ssh", "-F", "none", "-i", os.path.join(self.d, "k"), "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+                                    "-o", "UserKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=no", "-o", "BatchMode=yes", "-o",
+                                    "ExitOnForwardFailure=yes", "-N", "-p", str(port), "-R", "127.0.0.1:61009:127.0.0.1:9", me + "@127.0.0.1"],
+                                   capture_output=True, timeout=4)
+                    out = "refused"
+                except subprocess.TimeoutExpired:
+                    out = "open"
+                finally:
+                    sshd.terminate()
+                    sshd.wait()
+            return out, read(os.path.join(self.d, "log"))
+        got, log = dial('from="198.51.100.7",' + full)
+        if "Accepted publickey" not in log:
+            self.skipTest("this sshd takes no key for %s: %s" % (me, log[-200:]))
+        self.assertEqual(got, "refused")
+        self.assertRegex(log, r"(?m)^Accepted publickey for \S+ from 127\.0\.0\.1 port \d+ ssh2: ED25519 SHA256:[A-Za-z0-9+/]{43}\r?$")
+        self.assertEqual(dial('from="127.0.0.1",expiry-time="%s",%s' % (stamp(60), full))[0], "open")
+        self.assertEqual(dial('from="127.0.0.1",expiry-time="%s",%s' % (stamp(-5), full))[0], "refused")      # sshd ends it itself
 
 
 class TestTheBootSystem(Tunnel):

@@ -842,6 +842,9 @@ def machine_banner(m, now=None):
     if m["locked"]:
         return {"kind": "banner", "title": "Its disk waits for unlock at boot",
                 "level": "warn", "button": button("Unlock disk", "run:unlock:%s" % name, "suggested")}
+    if any(p.get("key") == "new-address" for p in m.get("problems") or []):     # (no master lets its tunnel in until then)
+        return {"kind": "banner", "title": "Waits for unlock: new address", "level": "warn",
+                "button": button("New address…", "machine:new-address:%s" % name, "suggested")}
     if m["answered"] and not m["ok"] and m["state"] == "down" and m.get("provider") and not m["locked"]:
         # a rented server that does not answer: off and on at its hosting provider is the next step there
         seen = " · seen %s ago" % short(now - m["last_seen"]) if m["last_seen"] else ""
@@ -850,9 +853,6 @@ def machine_banner(m, now=None):
     if any(p.get("key") == "boot-key" for p in m.get("problems") or []):     # (unlock would not send it the disk's key)
         return {"kind": "banner", "title": "Waits for unlock: boot key not on record", "level": "bad",
                 "button": button("Boot key…", "machine:boot-key:%s" % name, "suggested")}
-    if any(p.get("key") == "new-address" for p in m.get("problems") or []):     # (no master lets its tunnel in until then)
-        return {"kind": "banner", "title": "Waits for unlock: new address", "level": "warn",
-                "button": button("New address…", "machine:new-address:%s" % name, "suggested")}
     if m["answered"] and not m["ok"] and m["state"] not in machtable.RESTS + ("new",):
         seen = " · seen %s ago" % short(now - m["last_seen"]) if m["last_seen"] else ""
         if m["wol"]:            # (Wake: another machine of its LAN wakes it)

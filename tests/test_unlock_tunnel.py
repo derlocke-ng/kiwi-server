@@ -415,9 +415,9 @@ class TestAnAddressNotKnown(Tunnel):
                                                     for n in ("damson", "kumquat")))
         self.script = self.gate(self.d)
 
-    def dials(self, name, address, said="Accepted publickey for kiwi-relay from %s port 40112 ssh2: ED25519 %s"):
+    def dials(self, name, address, said="Accepted publickey for kiwi-relay from %s port 40112 ssh2: ED25519 %s", pid=999999999):
         """What sshd writes when a boot system logs in with its key."""
-        self.tries.append("%d.123456 crumble sshd-session[999999]: %s" % (self.now, said % (address, self.prints.get(name, name))))
+        self.tries.append("%d.123456 crumble sshd-session[%d]: %s" % (self.now, pid, said % (address, self.prints.get(name, name))))
 
     def look(self, *ask, dump=True, ok=True):
         """The gate runs once, as its timer does, or asked for something."""
@@ -427,7 +427,7 @@ class TestAnAddressNotKnown(Tunnel):
         env = self.stand_ins(self.d, podman='[ "$1" = inspect ] && { echo 172.64.0.2; exit 0; }\ncat %s/dump\n' % self.d, nft="cat > /dev/null\n",
                              getent="exit 0\n", logger="exit 0\n", journalctl='echo "$*" >> %s/asked\ncat %s/journal\n' % (self.d, self.d),
                              pkill='echo "$*" >> %s/cut\n' % self.d, date='[ "$*" = +%%s ] && { echo %d; exit 0; }\nexec /bin/date "$@"\n' % self.now)
-        r = subprocess.run(["sh", "-c", self.script, "gate"] + list(ask), capture_output=True, text=True, env=env)
+        r = subprocess.run(["sh", "-c", self.script, "gate"] + list(ask), stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode == 0, ok, r.stderr)
         self.tries = []
         return (r.stdout if ok else r.stderr).splitlines()
@@ -472,6 +472,24 @@ class TestAnAddressNotKnown(Tunnel):
         got = self.look("list")
         self.assertEqual(len([x for x in got if x.startswith("knock damson ")]), 3)
         self.assertEqual([x for x in got if x.startswith("knock kumquat ")], ["knock kumquat %s %d %d %s -" % (self.NEW, self.now, self.now, self.OLD)])
+
+    def test_its_connection_without_a_right_does_not_stay(self):
+        """Whoever holds a machine's key could keep logins open that may do nothing: ended with the note. A tunnel from the
+        machine's own place is not touched, nor is another process that has the number by now."""
+        def process(title):
+            p = subprocess.Popen([title, "-c", "import time; time.sleep(60)"], executable=sys.executable)
+            self.addCleanup(p.wait)
+            self.addCleanup(p.kill)
+            return p
+        self.look()
+        new, tunnel, other = process("sshd-session: kiwi-relay [priv]"), process("sshd-session: kiwi-relay [priv]"), process("python3")
+        self.dials("damson", self.NEW, pid=new.pid)
+        self.dials("kumquat", self.OLD, pid=tunnel.pid)
+        self.dials("damson", self.NEW, pid=other.pid)
+        time.sleep(0.5)                                                        # (their titles are theirs)
+        self.look()
+        self.assertEqual(new.wait(timeout=10), -15)
+        self.assertEqual((tunnel.poll(), other.poll()), (None, None))
 
     def test_an_address_is_allowed_once_for_one_machine_and_ends(self):
         self.look()

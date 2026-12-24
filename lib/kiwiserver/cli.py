@@ -7898,7 +7898,7 @@ def cmd_status(args):
                         "details": [{"title": "Off", "line": "Runs on demand", "info": ""}]}
             at = unlock.place_text(place) if place else None
             stranger = None if at else unlock.boot_key_unknown(h)
-            new, let = ([], []) if at or stranger else dials_from(h)
+            new, let = dials_from(h) if not at and not stranger and h.name in relaymod.participants(fleet) else ([], [])
             shown = e                   # a problem is read in the apps: their buttons; the terminal's lines: commands
             if at:
                 e = "waiting for unlock: its disk is locked, the machine waits at %s: %s" % (at, unlock.locked_advice(h, args.fleet))

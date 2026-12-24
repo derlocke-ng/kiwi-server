@@ -229,7 +229,8 @@ class TestApiForms(WebBase):
         let = {"machine": "papaya", "address": "198.51.33.21", "until": 9, "masters": ["crumble"]}
         seen = {"hosts": [{"host": "papaya", "ok": False, "state": "down", "problems": [
             {"key": "new-address", "level": "bad", "text": "waiting", "dials": [x], "allowed": [let]}, {"key": "unreachable", "text": ""}]}]}
-        with mock.patch.object(self.c, "unlock_picture", lambda: []), mock.patch.object(self.c, "status", lambda *a, **k: seen):
+        with mock.patch.object(self.c, "unlock_picture", lambda: []), mock.patch.object(self.c, "status", lambda *a, **k: seen), \
+                mock.patch.object(self.c, "unlock_kit_state", lambda who: {}):
             st, got, _h = self.call("GET", "/api/unlock")
         self.assertEqual((st, got["addresses"], got["allowed"]), (200, [x], [let]))
         started = []

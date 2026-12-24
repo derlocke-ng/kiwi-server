@@ -8108,28 +8108,28 @@ class Control:
         return "names %s %d %s" % (zone["sum"], at, pieces.names_signature(key, name, zone["sum"], at))
 
     def _near_data(self):
-        """What the neighbours are worked out from besides the reports, kept while the fleet's files stay: the fleet, the
-        VPN groups (the first master's) and the groups of the local network."""
-        from . import config
+        """What the neighbours are worked out from besides the reports, kept while the fleet's files stay: the fleet, the VPN
+        groups as each master is set up with them (near.vpn_groups: a network whose file names none has the module's own) and
+        the groups of the local network. The VPN groups are None when a master's settings cannot be read: no direct
+        connection then, for nobody (not kept: asked again with the next report)."""
+        from . import cli, config, near, roles as rolesmod
         key = (self._gen, self._rev())
         hit = self.__dict__.get("_near_kept")
         if hit and hit[0] == key:
             return hit[1]
-        fleet = config.Fleet.load(self.fleet_path)
-        first = (fleet.masters() or [None])[0]
-        raw = (getattr(first, "role_settings_raw", None) or {}) if first is not None else {}
-        groups = dict(((fleet.defaults.get("master") or {}).get("vpn-server") or {}).get("groups") or {})
-        groups.update((raw.get("vpn-server") or {}).get("groups") or {})
+        fleet, groups = config.Fleet.load(self.fleet_path), None
+        try:
+            roles, ms, servers = rolesmod.discover(), cli.modset(fleet), []
+            for m in fleet.masters():
+                rolesmod.resolve_settings(roles[m.role], m, ms)
+                servers.append(m.module_settings["vpn-server"])
+            groups = near.vpn_groups(servers)
+        except (KiwiError, OSError, ValueError, TypeError, AttributeError, KeyError) as e:
+            util.warn("control: no direct connections, a master's VPN groups cannot be read: %s" % e)
         value = (fleet, groups, dict((fleet.defaults.get("lan") or {}).get("groups") or {}))
-        self._near_kept = (key, value)
+        if groups is not None:
+            self._near_kept = (key, value)
         return value
-
-    def _near_desk_groups(self, fleet):
-        """The VPN groups a desktop's direct connection goes by: those of every master, and the older `isolated_subnet`, whose
-        devices reach no other peer. (A desktop has its address on each master: the narrowest one counts.)"""
-        from . import near
-        return near.desk_groups([((fleet.defaults.get("master") or {}).get("vpn-server") or {})]
-                                + [((getattr(m, "role_settings_raw", None) or {}).get("vpn-server") or {}) for m in fleet.masters()])
 
     def _near_desks(self, fleet):
         """{desktop: the place its last report came from} of the desktops that have direct connections at their site (near.py):
@@ -8161,10 +8161,12 @@ class Control:
         there. "" without one."""
         from . import near
         fleet, groups, lan_groups = self._near_data()
+        if groups is None:
+            return ""
         told = near.fresh(self.reports_dir, self.clock(), list(fleet.hosts))
         lines = near.neighbours(fleet, told, name, groups, lan_groups)
         try:
-            lines = lines + near.desks_of(fleet, told, name, self._near_desks(fleet), self._near_desk_groups(fleet), lan_groups)
+            lines = lines + near.desks_of(fleet, told, name, self._near_desks(fleet), groups, lan_groups)
         except (KiwiError, OSError, ValueError, TypeError, AttributeError) as e:     # (a rule that cannot be read: no desktop)
             util.warn("control: the desktops at the site of %s: %s" % (name, e))
         return near.text(lines)
@@ -8172,15 +8174,15 @@ class Control:
     def _client_near(self, name):
         """What a desktop is told of the nodes at its site (near.desk_lines), "" for none."""
         from . import near
-        fleet, _groups, lan_groups = self._near_data()
+        fleet, groups, lan_groups = self._near_data()
         try:
             place = self._near_desks(fleet).get(name)
-            if not place:
+            if not place or groups is None:
                 return ""
             told = near.fresh(self.reports_dir, self.clock(), list(fleet.hosts))
             masters = fleet.masters()
             phones = next((fleet.mesh_of(m) for m in masters[1:] if fleet.mesh_of(m) != fleet.mesh_default()), "")
-            return near.text(near.desk_lines(fleet, told, name, place, self._near_desk_groups(fleet), lan_groups, phones))
+            return near.text(near.desk_lines(fleet, told, name, place, groups, lan_groups, phones))
         except (KiwiError, OSError, ValueError, TypeError, AttributeError) as e:
             util.warn("control: the nodes at the site of %s: %s" % (name, e))
             return ""

@@ -12529,6 +12529,10 @@ def cmd_device(args):
             for m, done in cut.items():
                 util.say("%s on %s: %s" % (args.name, m, ("on its VPN server again" if args.undo else "off its VPN server") if done
                                            else "no answer: still %s it" % ("off" if args.undo else "on")))
+            from . import clientagent
+            if not args.undo and args.name.strip().lower() in clientagent.names(fleet):       # (near.py: the nodes know no cut)
+                util.say("A PC at home stays connected to the nodes of its site until it is removed: kiwi-server device remove %s %s"
+                         % (typed_path(args.fleet), args.name.strip().lower()))
         return 0 if all(cut.values()) else 1
     if args.action == "qr":
         args.file, args.fleet = args.fleet, None        # no fleet: nothing for save_store to write

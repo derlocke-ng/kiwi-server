@@ -1315,7 +1315,7 @@ near_off() {    # none any more: another LAN, one that counts as checked no more
     if [ -s "$wst/near.on" ]; then
         while read -r ifc pub v; do
             wg set "$ifc" peer "$pub" remove 2>/dev/null
-            [ "${NG[$v]:-}" != direct ] || { NEAR_LEFT[$v]=$ifc; NEAR_LEFT_N=10; }
+            [ "${NG[$v]:-direct}" != direct ] || { NEAR_LEFT[$v]=$ifc; NEAR_LEFT_N=10; }     # (forget knows no NG: each is told)
         done < "$wst/near.on"
         rm -f "${wst:?}/near.on"
         NG=(); near_names

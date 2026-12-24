@@ -185,9 +185,11 @@ class TestDirect(Watched):
         # the second master's address for lime means the same node
         self.assertIn("ip daddr 10.9.0.5 dnat to 10.8.0.5;", self.read("nft-in"))
         self.assertNotIn("cHNr", self.read("wg") + self.read("logged"))            # (a pre-shared key is on no command line, in no log)
-        # stopped: its peers go (ExecStopPost)
+        # stopped: its peers go (ExecStopPost), and each node hears it through the master, from a run that knew none of them
+        self.w("pinged", "")
         self.run_agent("forget")
         self.assertEqual(self.peers(), {})
+        self.assertEqual(sorted(self.pings()), ["10.8.0.5", "10.8.0.7"])
         # the translation has no rule any more; its chains stay, for the connections that are open
         last = self.read("nft-in").rsplit("delete table", 1)[1]
         self.assertIn("hook output priority -110; policy accept; tcp flags & syn != syn accept; ct state new accept; }", last)

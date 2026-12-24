@@ -262,6 +262,19 @@ def node_digest(fleet_dir):
     return h.hexdigest() if found and os.path.isfile(os.path.join(fleet_dir, "secrets.age")) else ""
 
 
+CONNECT_TAKES = 5       # seconds a control node gets to take a connection; what it is asked may take longer
+
+
+def _dial(address, timeout=None, *more):
+    """A connection within CONNECT_TAKES, then `timeout` for each answer: a control node that is off cost the whole time of
+    an answer, 60 s, before its machines were asked from here (the owner's network, 24 Dec 2026: 94 s for 8 machines, and the
+    app had given up at 90)."""
+    limit = timeout if isinstance(timeout, (int, float)) else None
+    sock = socket.create_connection(address, min(limit, CONNECT_TAKES) if limit else CONNECT_TAKES, *more)
+    sock.settimeout(limit)
+    return sock
+
+
 class _At(http.client.HTTPSConnection):
     """Connect to an address, check the certificate for the name."""
 
@@ -270,8 +283,21 @@ class _At(http.client.HTTPSConnection):
         self._at, self._ctx = address, ctx
 
     def connect(self):
-        self.sock = self._ctx.wrap_socket(socket.create_connection((self._at, self.port), self.timeout),
-                                          server_hostname=self.host)
+        self.sock = self._ctx.wrap_socket(_dial((self._at, self.port), self.timeout), server_hostname=self.host)
+
+
+class _Http(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = _dial((self.host, self.port), self.timeout)
+
+
+class _Https(http.client.HTTPSConnection):
+    def __init__(self, name, port, ctx, timeout=60):
+        super().__init__(name, port, timeout=timeout, context=ctx)
+        self._ctx = ctx
+
+    def connect(self):
+        self.sock = self._ctx.wrap_socket(_dial((self.host, self.port), self.timeout), server_hostname=self.host)
 
 
 class Api:
@@ -291,11 +317,11 @@ class Api:
         host, port = self.u.hostname, self.u.port
         timeout = timeout or self.timeout
         if self.u.scheme == "http":
-            return http.client.HTTPConnection(self.address or host, port or 80, timeout=timeout)
+            return _Http(self.address or host, port or 80, timeout=timeout)
         ctx = ssl.create_default_context(cafile=self.ca_file) if self.verify else ssl._create_unverified_context()
         if self.address:
             return _At(host, self.address, port or 443, ctx, timeout)
-        return http.client.HTTPSConnection(host, port or 443, timeout=timeout, context=ctx)
+        return _Https(host, port or 443, ctx, timeout)
 
     def call(self, method, path, body=None, timeout=None):
         """(status, parsed JSON or {}). `timeout`: seconds for this call (default 60)."""
@@ -1738,6 +1764,14 @@ def activity_api(fleet_dir, key=None):
 
 AWAY = (0, 502, 503, 504)       # no answer, or its proxy answers for it: the control page is not up
 PATIENCE = 300                  # seconds to wait for a control page that went away during a job
+
+
+def erase_question(fleet_dir, name):
+    """What the control node says a person has to read before a machine is erased (wipe.question). It asks the machines first."""
+    status, out = api_for(fleet_dir, timeout=300)[0].call("GET", "/api/hosts/%s/erase" % urllib.parse.quote(name, safe=""))
+    if status != 200:
+        raise KiwiError(_said(status, out))
+    return out
 
 
 def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=1.0, again=True, module="", at=""):

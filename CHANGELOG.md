@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.428.0 — A phone at home, and Unlock disk after an update
+
+- **A phone at home:** a phone with Kiwi reaches the machines at home through its site's gateway node, as a PC does since 2.427.0, and keeps its one VPN address and its one name server. It asks the control node for the way with a key of its own VPN config (`GET /api/device/near`). Needs a Kiwi for Android with the same feature; until then nothing changes for phones.
+- **Unlock disk after an update:** an update renews the Boot SSH of a machine also when its Tang servers do not answer, and says so when it could not. A rebuild of a Debian machine's boot system that failed is done again with the next update. Until now such a machine could keep a boot system that takes no password over the network.
+- **Checking your machines:** the app shows each machine as soon as it answers. One that is off, or a control node that is off, no longer keeps the others back: a network of eight machines with six of them off now shows a machine that waits for its LUKS password after 5 seconds instead of not at all.
+- Machines and PCs whose control node was replaced by its spare go on to the next address with their question for the way home (421 instead of 409).
+- Needs kiwi-modules 0.232.0 (mesh 0.9.0, control 1.10.0, control-spare 1.2.0).
+
 ## 2.427.0 — A PC at home
 
 - **A PC at home:** a PC keeps its VPN and its one address at home too. There its site's gateway node is the other end of its VPN, over the LAN; away from home, or when that node is silent, the masters are again, within seconds. Home is where the gateway node answers with its key: no LAN is trusted for its router any more.

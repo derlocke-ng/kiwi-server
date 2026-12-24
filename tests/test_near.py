@@ -10,6 +10,8 @@ import subprocess
 import sys
 import time
 import unittest
+import urllib.error
+import urllib.request
 from unittest import mock
 
 import yaml
@@ -18,7 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 sys.path.insert(0, HERE)
 import desktop_keys  # noqa: E402
-from test_kiwiserver import Base, have, write  # noqa: E402
+from test_kiwiserver import Base, WebBase, _have_web, have, write  # noqa: E402
 
 from kiwiserver import cli, clientagent, config, control as controlmod, facts, machineagent as agent, near, offboard, pieces, roles, wgeasy  # noqa: E402
 
@@ -242,10 +244,7 @@ class TestNeighbours(AtSite):
         self.assertIsNone(c2.near_line("lime"))
 
 
-class TestAtHome(AtSite):
-    """A PC at home (docs/design/pc-at-home.md; backlog 389): a gateway node carries it, by its group's rules and a ticket for each
-    master; the nodes at that site that its group is given whole are its direct peers."""
-
+class AtHome(AtSite):
     def with_desk(self, groups=None, lan_groups=None, block=None, at="10.8.6.2", gateways=("kumquat", "papaya"), **desks):
         f = self.network(groups=groups, lan_groups=lan_groups)
         data = yaml.safe_load(read(f.path))
@@ -280,6 +279,11 @@ class TestAtHome(AtSite):
         """(the gateway nodes, its direct peers) it is told."""
         got = [x.split() for x in c._client_near(name).splitlines()]
         return [x[0] for x in got if len(x) == 6], [x[0] for x in got if len(x) == 5]
+
+
+class TestAtHome(AtHome):
+    """A PC at home (docs/design/pc-at-home.md; backlog 389): a gateway node carries it, by its group's rules and a ticket for each
+    master; the nodes at that site that its group is given whole are its direct peers."""
 
     def test_both_ends_are_told_the_same_pair(self):
         c = self.with_desk()
@@ -494,6 +498,244 @@ class TestAtHome(AtSite):
             self.assertNotIn("uptime 7", read(clientagent.report_path(c.reports_dir, "desk")))
 
 
+PIXEL = wgeasy.public_key(key_of("pixel"))
+
+
+class Asker:
+    """A phone's side of GET /api/device/near as the Kiwi app has it: written from the protocol's words, not with near.py's functions."""
+    def __init__(self, shared, public=PIXEL):
+        self.shared, self.public = base64.b64decode(shared), public
+        self.key = hmac.new(self.shared, b"kiwi-near", hashlib.sha256).digest()
+
+    def headers(self, when=None, nonce="0123456789abcdef" * 2, **other):
+        when = str(int(time.time()) if when is None else when)
+        said = "kiwi-near-ask\n%s\n%s\n%s" % (self.public, when, nonce)
+        return dict({"X-Kiwi-Key": self.public, "X-Kiwi-Time": when, "X-Kiwi-Nonce": nonce,
+                     "X-Kiwi-Sign": hmac.new(self.key, said.encode(), hashlib.sha256).hexdigest()}, **other)
+
+    def signed(self, nonce, body):
+        return hmac.new(self.key, ("kiwi-near-answer\n%s\n%s" % (nonce, hashlib.sha256(body).hexdigest())).encode(), hashlib.sha256).hexdigest()
+
+    def pair(self, node_public):
+        return base64.b64encode(hmac.new(self.shared, ("kiwi-near-psk\n" + node_public).encode(), hashlib.sha256).digest()).decode()
+
+
+class TestPhoneAtHome(AtHome):
+    """A phone at home (docs/design/pc-at-home.md, Other devices): it asks for the gateway nodes, signed with a pre-shared key of its own
+    WireGuard config, and goes by them from then on, without a direct peer."""
+    A, B = (base64.b64encode(bytes([n]) * 32).decode() for n in (7, 8))     # the pre-shared keys of its two peers
+
+    def with_phone(self, split=False, address="10.8.6.9/16", tunnel_choice=None, two=True, **kw):
+        """with_desk's network with a second master, and the phone pixel, whose WireGuard key was made on it."""
+        c = self.with_desk(**kw)
+        data = yaml.safe_load(read(c.fleet_path))
+        if two:
+            data["hosts"]["gate-b"] = {"role": "master", "network": {"dhcp": True}, "master": self.master(
+                mesh_subnet="10.9.0.0/16", **{"vpn-server": {"wg_host": "vpn-b.example.org", "wg_password": "w"}})}
+        write(c.fleet_path, yaml.safe_dump(data, sort_keys=False))
+        self.phone(split, address)
+        write(os.path.join(self.tmp, "secrets", "devices", "pixel.pub"), PIXEL + "\n")
+        c = self.control(config.Fleet.load(c.fleet_path))
+        os.makedirs(c.dir, exist_ok=True)
+        if tunnel_choice is not None:
+            c._whose = lambda: {"controllers": {"pixel": {"device": {"name": "pixel", "tunnel_choice": tunnel_choice}}}}
+        return c
+
+    def phone(self, split=False, address="10.8.6.9/16", a=None):
+        write(os.path.join(self.tmp, "secrets", "devices", "pixel.conf"),
+              "[Interface]\nPrivateKey =\nAddress = %s\nDNS = 10.8.254.53\n\n"
+              "[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = %s\nEndpoint = vpn.example.org:51820\n\n"
+              "[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = 10.9.0.0/16\nEndpoint = vpn-b.example.org:51820\n"
+              % (address, wgeasy.public_key(key_of("gate")), a or self.A, "10.8.0.0/16" if split else "0.0.0.0/0, ::/0",
+                 wgeasy.public_key(key_of("gate-b")), self.B))
+
+    def asks(self, c, shared=None, **kw):
+        """(body, its signature) or (None, why)."""
+        h = Asker(shared or self.A).headers(**kw)
+        return c.device_near(*(h["X-Kiwi-" + k] for k in ("Key", "Time", "Nonce", "Sign")), address="10.8.6.9")
+
+    def test_it_is_told_the_gateway_nodes_and_its_tickets_signed(self):
+        c = self.with_phone()
+        fleet = config.Fleet.load(c.fleet_path)
+        for shared in (self.A, self.B):             # (with either pre-shared key: the answer is signed with the same one)
+            phone = Asker(shared)
+            body, sign = self.asks(c, shared, nonce="ab" * 16)
+            self.assertEqual(sign, phone.signed("ab" * 16, body))
+            lines = [x.split() for x in body.decode().splitlines()]
+            self.assertEqual([x for x in lines if x[0] != "home"],
+                             [["kumquat", wgeasy.public_key(key_of("kumquat")), "-", "10.8.0.7,10.9.0.7", "192.168.1.77:51830", "192.168.1.1"],
+                              ["papaya", wgeasy.public_key(key_of("papaya")), "-", "10.8.0.30,10.9.0.30", "192.168.2.30:51830", "-"]])
+            tickets = [x for x in lines if x[0] == "home"]
+            self.assertEqual([x[1:3] + x[4:5] for x in tickets],
+                             [["10.8.0.1", "10.8.6.9", "10.8.0.7"], ["10.8.0.1", "10.8.6.9", "10.8.0.30"],
+                              ["10.9.0.2", "10.8.6.9", "10.8.0.7"], ["10.9.0.2", "10.8.6.9", "10.8.0.30"]])
+            _h, _ask, pc, until, over, signed = tickets[2]
+            self.assertEqual(signed, hmac.new(near.home_key(fleet, "gate-b").encode(), ("kiwi-home\n10.8.0.2\n%s\n%s\n%s" % (pc, until, over)).encode(),
+                                              hashlib.sha256).hexdigest())
+            # no key of the phone's or of a pair is in it
+            for key in (self.A, self.B, phone.pair(lines[0][1])):
+                self.assertNotIn(key, body.decode())
+
+    def test_both_sides_work_out_the_pairs_key(self):
+        c = self.with_phone()
+        self.assertNotIn("pixel", self.told_to(c, "kumquat"))               # (it did not ask yet)
+        node = wgeasy.public_key(key_of("kumquat"))
+        for shared in (self.A, self.B, self.A):                             # the one that signed the latest question
+            self.asks(c, shared)
+            self.assertEqual(self.lines(c, "kumquat", "pixel ")[0].split()[:6], ["pixel", PIXEL, Asker(shared).pair(node), "10.8.6.9", "-", "full"])
+        self.assertNotEqual(self.lines(c, "papaya", "pixel ")[0].split()[2], Asker(self.A).pair(node))      # another one for every node
+        # nothing of it but names, public keys and times is on the disk
+        kept = read(os.path.join(c.dir, c.PHONES))
+        self.assertEqual(sorted(yaml.safe_load(kept)["pixel"]), ["by", "key", "near"])
+        self.assertEqual((yaml.safe_load(kept)["pixel"]["by"], yaml.safe_load(kept)["pixel"]["key"]), ("gate", PIXEL))
+        # its config given again with another pre-shared key: the pair follows it, as the phone does
+        other = base64.b64encode(b"x" * 32).decode()
+        self.phone(a=other)
+        self.assertEqual(self.lines(c, "kumquat", "pixel ")[0].split()[2], Asker(other).pair(node))
+
+    def test_what_the_masters_were_told_of_it_stays(self):
+        c = self.with_phone()
+        c.note_phone("pixel", [{"new": "K"}])
+        self.asks(c)
+        self.assertEqual(c.kiwi_phones(), {"pixel": ["K"]})
+        c.note_phone("pixel", [{"new": "L"}])
+        self.assertEqual((c.kiwi_phones(), self.told_to(c, "kumquat")), ({"pixel": ["K", "L"]}, ["desk", "pixel"]))
+
+    def test_a_wrong_or_an_old_question_is_refused_and_marks_nothing(self):
+        c = self.with_phone()
+        good, now = Asker(self.A), int(time.time())
+        desk = read(os.path.join(self.tmp, "secrets", "devices", "desk.conf")).replace("Endpoint", "PresharedKey = %s\nEndpoint" % self.A)
+        for name, text in (("desk", desk), ("pixel-join", desk.replace(key_of("pc-desk"), key_of("one-time")))):
+            write(os.path.join(self.tmp, "secrets", "devices", name + ".conf"), text)
+        cases = {"another key's": Asker(base64.b64encode(b"z" * 32).decode()).headers(),
+                 "a device nobody knows": Asker(self.A, wgeasy.public_key(key_of("nobody"))).headers(),
+                 "a desktop": Asker(self.A, wgeasy.public_key(key_of("pc-desk"))).headers(),
+                 "a phone's one-time place": Asker(self.A, wgeasy.public_key(key_of("one-time"))).headers(),
+                 "too old": good.headers(when=now - near.ASK_SKEW - 5), "too new": good.headers(when=now + near.ASK_SKEW + 5),
+                 "another time than signed": dict(good.headers(when=now), **{"X-Kiwi-Time": str(now + 1)}),
+                 "another nonce than signed": dict(good.headers(), **{"X-Kiwi-Nonce": "f" * 32}),
+                 "nothing": {}, "a short nonce, signed": good.headers(nonce="ab"), "a nonce in capitals, signed": good.headers(nonce="AB" * 16),
+                 "a time with a sign, signed": good.headers(when="+%d" % now)}
+        for header, values in (("Key", ("", "x", PIXEL + "\n")), ("Time", ("", "now", "-1", "1e9", "%d\n" % now)), ("Nonce", ("", "ab", "g" * 32)),
+                               ("Sign", ("", "0" * 64, good.headers()["X-Kiwi-Sign"].upper(), "\u00e9" * 64))):
+            for v in values:
+                cases["%s %r" % (header, v)] = dict(good.headers(), **{"X-Kiwi-" + header: v})
+        c.PHONE_ASKS = 1000
+        for what, h in cases.items():
+            self.assertEqual(c.device_near(*(h.get("X-Kiwi-" + k, "") for k in ("Key", "Time", "Nonce", "Sign"))), (None, "refused"), what)
+        self.assertFalse(os.path.exists(os.path.join(c.dir, c.PHONES)))
+        self.assertIsNotNone(self.asks(c, when=now - near.ASK_SKEW + 20)[0])            # (within five minutes)
+
+    def test_a_removed_device_is_refused_and_gone_at_once(self):
+        c = self.with_phone()
+        self.assertIsNotNone(self.asks(c)[0])
+        self.assertEqual(self.told_to(c, "kumquat"), ["desk", "pixel"])
+        for state, there in (("waiting", False), ("failed", False), ("ok", False), ("skipped", True)):          # being offboarded
+            with mock.patch.object(offboard.Offboarding, "under_way", lambda _s, name=None: [{"name": "anna", "steps": [{"key": "device:pixel", "state": state}]}]):
+                self.assertEqual(("pixel" in self.told_to(c, "kumquat"), self.asks(c)[0] is not None), (there, there), state)
+        for end in ("conf", "pub"):
+            os.remove(os.path.join(self.tmp, "secrets", "devices", "pixel." + end))
+        self.assertEqual((self.told_to(c, "kumquat"), self.asks(c)), (["desk"], (None, "refused")))
+        # another one of its name later: it did not ask
+        self.phone()
+        write(os.path.join(self.tmp, "secrets", "devices", "pixel.pub"), wgeasy.public_key(key_of("pixel-2")) + "\n")
+        self.assertEqual(self.told_to(c, "kumquat"), ["desk"])
+
+    def test_one_device_that_cannot_be_read_takes_nobody_else_away(self):
+        c = self.with_phone()
+        self.asks(c)
+        write(os.path.join(self.tmp, "secrets", "devices", "broken.conf"), "[Interface]\nPrivateKey = x\nAddress = 10.8.6.20/16\n")
+        c._phone_put("broken", near=time.time(), key="", by="gate")
+        with mock.patch.object(controlmod.util, "warn") as warned:
+            self.assertEqual(self.told_to(c, "kumquat"), ["desk", "pixel"])
+            self.assertIsNotNone(self.asks(c)[0])
+        self.assertIn("broken", str(warned.call_args_list))
+
+    def test_a_closed_store(self):
+        c = self.with_phone()
+        with mock.patch.object(controlmod.Control, "locked", lambda _self: True):
+            self.assertEqual(self.asks(c), (None, "closed"))
+
+    def test_so_many_questions_from_one_address(self):
+        c = self.with_phone()
+        self.assertEqual([self.asks(c)[1] for _ in range(c.PHONE_ASKS + 2)][-3:].count("many"), 2)
+        h = Asker(self.A).headers()
+        self.assertIsNotNone(c.device_near(h["X-Kiwi-Key"], h["X-Kiwi-Time"], h["X-Kiwi-Nonce"], h["X-Kiwi-Sign"], address="10.8.6.10")[0])
+
+    def test_it_goes_by_the_nodes_for_twelve_hours_after_a_question(self):
+        c = self.with_phone()
+        self.asks(c)
+        now = time.time()
+        for later, there in ((near.DESK_FRESH - 60, True), (near.DESK_FRESH + 60, False)):
+            c._phone_put("pixel", near=now - later)
+            self.assertEqual("pixel" in self.told_to(c, "kumquat"), there, later)
+
+    def test_split_or_full_as_a_desktop(self):
+        for split, choice, want in ((False, None, "full"), (True, None, "split"), (True, False, "split"), (True, True, "full")):
+            c = self.with_phone(split=split, tunnel_choice=choice)
+            self.asks(c)
+            self.assertEqual(self.lines(c, "kumquat", "pixel ")[0].split()[5], want, (split, choice))
+
+    def test_one_with_an_address_for_each_master_stays_with_them(self):
+        for address in ("10.8.6.9/32, 10.9.6.9/32", "10.9.6.9/32"):
+            c = self.with_phone(address=address)
+            body, sign = self.asks(c, nonce="ab" * 16)
+            self.assertEqual((body, sign), (b"", Asker(self.A).signed("ab" * 16, b"")), address)        # (nothing for it, and that signed)
+            self.assertEqual(self.told_to(c, "kumquat"), ["desk"])
+
+    def test_nothing_for_it_without_a_gateway_node_or_the_groups_rules(self):
+        c = self.with_phone(gateways=())
+        self.assertEqual(self.asks(c, nonce="ab" * 16), (b"", Asker(self.A).signed("ab" * 16, b"")))
+        c = self.with_phone()
+        with mock.patch.object(near, "carried_rules", side_effect=controlmod.KiwiError("x")), mock.patch.object(controlmod.util, "warn"):
+            self.assertEqual((self.asks(c)[0], self.told_to(c, "kumquat")), (b"", []))
+
+    def test_every_node_at_the_site_takes_it_from_the_gateway_node(self):
+        """Also one that its group is given whole, which a PC has as its own peer: a phone's tunnel has the gateway node alone."""
+        staff = lambda **g: {"staff": dict({"subnet": "10.8.6.0/24"}, **g)}         # noqa: E731
+        for groups in (None, staff(), staff(reach=["lime"]), staff(reach=[], peers=False)):
+            c = self.with_phone(groups=groups)
+            self.asks(c)
+            whole = [n for n in ("lime", "nashi") if self.told_to(c, n)]
+            self.assertEqual(whole, ["lime", "nashi"] if groups in (None, staff()) else ["lime"] if groups == staff(reach=["lime"]) else [], groups)
+            for n in ("lime", "nashi"):
+                self.assertEqual(self.lines(c, n, "pixel "), [], (groups, n))                    # no peer of its own
+                come = self.lines(c, n, "kumquat ")[0].split()[5].split(",")
+                self.assertEqual(come, (["10.8.6.2"] if n not in whole else []) + ["10.8.6.9"], (groups, n))     # (the PC only where it is none)
+            self.assertEqual(self.lines(c, "kumquat", "pixel ")[0].split()[6], "10.8.0.5,10.8.0.6", groups)
+            self.assertEqual(self.lines(c, "papaya", "pixel ")[0].split()[6], "-")               # (no other node at that site)
+
+
+@unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
+class TestPhoneAsksOverHttp(WebBase):
+    """GET /api/device/near as a phone sends it: no login, every refusal the same, a closed store said apart."""
+    def near(self, headers):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(self.url + "/api/device/near", headers=headers), timeout=20) as r:
+                return r.status, r.read(), r.headers
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, e.read(), e.headers
+
+    def test_what_it_gets(self):
+        phone = Asker(TestPhoneAtHome.A)
+        self.assertEqual(self.near(phone.headers())[0], 503)                    # (the store is closed: the node just started)
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        refused = {self.near(h)[:2] for h in ({}, phone.headers(), phone.headers(when=1766000000), dict(phone.headers(), **{"X-Kiwi-Sign": "0" * 64}))}
+        self.assertEqual(refused, {(403, b'{"error":"refused"}')})
+        body = b"kumquat KEY - 10.8.0.7 192.168.1.77:51830 -\nhome 10.8.0.1 10.8.6.9 1766620800 10.8.0.7 5f0c\n"
+        for answer in (body, b""):
+            asked = []
+            with mock.patch.object(self.c, "device_near", lambda *a, address: asked.append((a, address)) or (answer, "5160")):
+                status, got, headers = self.near(phone.headers())
+            self.assertEqual((status, got, headers["X-Kiwi-Sign"], headers["Cache-Control"]), (200, answer, "5160", "no-store"))
+            self.assertTrue(headers["Content-Type"].startswith("text/plain"))
+            h = phone.headers()
+            self.assertEqual((asked[0][0][0], asked[0][0][2], asked[0][1]), (PIXEL, h["X-Kiwi-Nonce"], "127.0.0.1"))
+        with mock.patch.object(self.c, "device_near", lambda *a, address: (None, "many")):
+            self.assertEqual(self.near(phone.headers())[0], 429)
+
+
 CURL = r"""
 # a stand-in control node: the report gets the answer in %(t)s/answer; the near piece what %(t)s/near holds
 url="${@: -1}"; echo "$url" >> %(t)s/asked
@@ -645,6 +887,18 @@ class TestAgentTakesItsNeighbours(unittest.TestCase):
         """The agent keeps the folder it runs and the one before, and removes every other one beside them: not the zone,
         and not its neighbours."""
         self.assertIn('"$plain-$secret"|"$prev"|names|site) ;;', agent.SCRIPT)
+
+
+
+class NotInCharge(unittest.TestCase):
+    def test_both_questions_go_on_to_the_next_address(self):
+        """A control node that is not in charge answers them as an agent's report (421), not a person's program (409 with
+        the other one's name, for anybody who asks)."""
+        from kiwiserver import charge
+        for path in ("/api/client/near", "/api/device/near", "/api/client/report"):
+            self.assertTrue(charge.AGENTS.fullmatch(path), path)
+        for path in ("/api/device/nearby", "/api/device/near/x", "/api/devices", "/api/status"):
+            self.assertFalse(charge.AGENTS.fullmatch(path), path)
 
 
 if __name__ == "__main__":

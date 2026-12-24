@@ -3076,7 +3076,8 @@ def make_app(control: Control):
             LANS.append(ipaddress.ip_network(_n, strict=False))
         except ValueError:
             pass
-    LAN_OPEN = ("/api/controller/hello", "/api/ca", "/healthz", "/api/report", "/api/client-report", "/api/agent/first-key", "/api/charge")
+    LAN_OPEN = ("/api/controller/hello", "/api/ca", "/healthz", "/api/report", "/api/client-report", "/api/agent/first-key", "/api/charge",
+                "/api/device/near")
     # (GET /api/watch comes with a token too: its watch token, which the gate below lets through as any Bearer)
     LAN_SIGNED = ("/api/pieces/", "/api/client/", "/api/netboot/")
 
@@ -5823,9 +5824,24 @@ def make_app(control: Control):
         if not HOST.fullmatch(name) or not any(x["name"] == name for x in page_net()[0]["machines"]):
             return RedirectResponse("/machines", status_code=303)
         try:
-            return shared_place(request, "/machines", uimod.remove_place(control.erase_question(name)))
+            q = control.erase_asked(name)
         except KiwiError as e:
             return went(request, "/hosts/" + name, error=e)
+        answer = shared_place(request, "/machines", uimod.remove_place(q or {"host": name, "asking": True}))
+        if q is None:           # (asked in the background: this page looks again by itself)
+            answer.headers["Refresh"] = "2"
+        return answer
+
+    @app.get("/api/hosts/{name}/erase")
+    def api_erase_question(request: Request, name: str):
+        """What a person reads before Remove and erase (wipe.question), asked now: every disk and what becomes of it, what no other
+        place has, who counts on the machine. It asks the machines first, which can take a minute. Changes nothing."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        try:
+            return JSONResponse(control.erase_question(name), headers={"Cache-Control": "no-store"})
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
 
     @app.post("/hosts/{name}/remove")
     async def remove_erase_do(request: Request, name: str):
@@ -6888,6 +6904,17 @@ def make_app(control: Control):
                                         h.get("x-kiwi-sign") or "")
         if body is None:
             return JSONResponse({"error": sig}, status_code=503 if "locked" in sig else 404 if sig.startswith("no node") else 403)
+        return PlainTextResponse(body.decode(), headers={"X-Kiwi-Sign": sig, "Cache-Control": "no-store"})
+
+    @app.get("/api/device/near")
+    def device_near(request: Request):
+        """The gateway nodes and the tickets for a phone at home (near.desk_lines, near.tickets), no login: signed with the pre-shared key
+        of its WireGuard config, and so is the answer. No key is in it. Every refusal reads the same."""
+        h = request.headers
+        body, sig = control.device_near(*(h.get("x-kiwi-" + k) or "" for k in ("key", "time", "nonce", "sign")), address=address(request))
+        if body is None:
+            status, why = {"closed": (503, "the control node is locked"), "many": (429, "too many at once: try again")}.get(sig, (403, "refused"))
+            return JSONResponse({"error": why}, status_code=status, headers={"Retry-After": "60"} if status == 429 else None)
         return PlainTextResponse(body.decode(), headers={"X-Kiwi-Sign": sig, "Cache-Control": "no-store"})
 
     def desktop_rows():

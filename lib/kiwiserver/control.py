@@ -442,6 +442,7 @@ class Control:
         self._busy = None                     # the machines the running job works on; EVERY: all of them
         self._retrying = set()                # machines whose waiting apply this node started and that has not ended
         self._book = threading.Lock()         # for _retrying
+        self._erase_lock, self._erase_asks = threading.Lock(), {}       # {machine: what erase_asked was told, and when}
         self._boots = {}                      # machine -> the boot its last report came from
         self._opened = None                   # who opened each machine's disk at its last start (opened)
         self._opened_ask = {}                 # machine -> until when a Tang server's report may still tell it
@@ -492,6 +493,8 @@ class Control:
         self._refused = {}                    # name -> until when a refused one is told so
         self._phone_lock = threading.Lock()   # phone-codes.json (a phone's one-time place on the VPN)
         self._own_lock = threading.Lock()       # one phone's own place at a time (add_own_device)
+        self._phones_lock = threading.RLock()   # kiwi-phones.json, and who asked how often (device_near)
+        self._phone_asks = {}                   # address -> times of the phones' questions from it in the last minute
         self._moved_lock = threading.Lock()   # moved.json (what moves left behind, partmove.py)
         self._sweeping = threading.Lock()     # one sweep of the one-time places at a time (sweep_soon)
         self._netboot_lock = threading.Lock()     # the installers that wait: a report's word or the sweep, one at a time
@@ -6310,17 +6313,45 @@ class Control:
             raise util.failed(r.stderr, "no answer")
 
     def erase_question(self, name):
-        """What Remove and erase asks first for a machine (wipe.question), by the last look. Changes nothing."""
+        """What Remove and erase asks first for a machine (wipe.question): the machines are asked now, which can take a minute.
+        Changes nothing."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         if not HOST.match(name or ""):
             raise KiwiError("no such machine: %s" % name)
-        r = subprocess.run(list(self.kiwi) + ["remove", self.fleet_path, name, "--erase", "--dry-run", "--porcelain"] + self._last_look(),
-                           capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=120)
+        try:
+            r = subprocess.run(list(self.kiwi) + ["remove", self.fleet_path, name, "--erase", "--dry-run", "--porcelain"],
+                               capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=280)
+        except subprocess.TimeoutExpired:
+            raise KiwiError("asking %s and the other machines took too long" % name)
         try:
             return dict(json.loads(r.stdout))
         except ValueError:
             raise util.failed(r.stderr, "no answer")
+
+    ERASE_KEPT = 120        # seconds the answers count for the page that shows them; the erase asks again
+
+    def erase_asked(self, name):
+        """erase_question for a page that does not wait for it: None while the machines are asked (in a thread), then what they said."""
+        with self._erase_lock:
+            got = self._erase_asks.get(name)
+            if got is None or got.get("at") and time.time() - got["at"] > self.ERASE_KEPT:
+                got = self._erase_asks[name] = {}
+
+                def ask():
+                    try:
+                        got["said"] = self.erase_question(name)
+                    except (KiwiError, OSError) as e:
+                        got["error"] = e if isinstance(e, KiwiError) else KiwiError(str(e))
+                    got["at"] = time.time()
+                threading.Thread(target=ask, daemon=True, name="erase-question").start()
+        if not got.get("at"):
+            return None
+        if got.get("error"):
+            with self._erase_lock:
+                self._erase_asks.pop(name, None)        # (the next look asks again)
+            raise got["error"]
+        return got["said"]
 
     # ---- the unlock kit (docs/design/unlock-kit.md): what a controller's phone needs to open a waiting machine itself ----
     def _kit(self, name):
@@ -8201,11 +8232,7 @@ class Control:
         said. None whose removal waits with the person it belongs to (offboard.py): the masters cut its key then, and it has no other
         way in (device_cut)."""
         from . import clientagent, near
-        leaves = set()
-        for rec in self.offboarding().under_way():
-            leaves |= {s["key"].partition(":")[2] for s in rec.get("steps") or [] if str(s.get("key")).startswith("device:")
-                       and s.get("state") != "skipped"}
-        out = {}
+        leaves, out = self._leaving(), {}
         for name, block in clientagent.names(fleet).items():
             # (its person's own choice, where they have one: its report says what counts there)
             if name in leaves or not (clientagent.auto_connect(block) or clientagent.auto_connect_own(block)):
@@ -8221,6 +8248,54 @@ class Control:
             out[name] = (home, tunnel is None or tunnel[0] == "full" or tunnel[1], age <= near.DESK_FRESH)
         return out
 
+    def _leaving(self):
+        """The devices and desktops whose removal waits with the person they belong to (offboard.py)."""
+        return {s["key"].partition(":")[2] for rec in self.offboarding().under_way() for s in rec.get("steps") or []
+                if str(s.get("key")).startswith("device:") and s.get("state") != "skipped"}
+
+    def _phones_by_key(self, fleet):
+        """{WireGuard public key: name} of the devices that are no desktop, without the phones' one-time places. Kept while they stay."""
+        from . import clientagent, near
+        desks = clientagent.names(fleet)
+        names = [n for n in self.devices() if n not in desks and n not in fleet.hosts and not n.endswith("-join")]
+
+        def read():
+            out = {}
+            for n in names:
+                try:
+                    out[near.device_public(fleet, n, self.device_config(n) or "")] = n
+                except (KiwiError, OSError, ValueError) as e:       # (one that cannot be read is no reason to know none)
+                    util.warn("control: the WireGuard key of the device %s: %s" % (n, e))
+            return out
+        try:
+            changed = os.stat(os.path.join(self.fleet_dir, "secrets", "devices")).st_mtime_ns
+        except OSError:
+            changed = 0
+        return self._read_once("phones-by-key", read, also=(tuple(names), changed))
+
+    def _near_phones(self, fleet):
+        """{phone: (whether its Internet may go through a gateway node, the pre-shared key it asked with last)} of the phones that asked
+        for the nodes within near.DESK_FRESH (device_near), have one address and are not being removed."""
+        from . import cli, clientagent, near
+        out, now, leaves, desks, masters = {}, self.clock(), self._leaving(), clientagent.names(fleet), cli.masters_seen(fleet)
+        own = {(e.get("device") or {}).get("name") for e in (self._whose() or {"controllers": {}})["controllers"].values()
+               if (e.get("device") or {}).get("tunnel_choice") is True}
+        for name, e in sorted(self._phones_kept().items()):
+            if not isinstance(e, dict) or now - (e.get("near") or 0) > near.DESK_FRESH or name in leaves or name in desks:
+                continue
+            try:
+                config = self.device_config(name)
+                if config is None or near.device_public(fleet, name, config) != e.get("key"):      # (removed; another one of its name)
+                    continue
+                place = near.phone(config, masters, fleet.mesh_default())
+            except (KiwiError, OSError, ValueError) as err:         # (the PCs and the other phones stay)
+                util.warn("control: the phone %s stays with the masters: %s" % (name, err))
+                continue
+            shared = dict(place["keys"]).get(e.get("by")) if e.get("by") else None
+            if place["one"] and shared:         # (full where its person may change it, as for a desktop)
+                out[name] = (place["full"] or name in own, shared)
+        return out
+
     def near_text(self, name):
         """The piece of `name`'s neighbours now (near.py): the machines that report from the same site, each with its
         WireGuard public key, the pair's pre-shared key, its VPN address and where it listens in the LAN; and the desktops
@@ -8232,7 +8307,8 @@ class Control:
         told = near.fresh(self.reports_dir, self.clock(), list(fleet.hosts))
         lines = near.neighbours(fleet, told, name, groups, lan_groups)
         try:
-            lines = near.with_desks(fleet, told, name, lines, self._near_desks(fleet), groups, lan_groups, self._near_rules())
+            lines = near.with_desks(fleet, told, name, lines, self._near_desks(fleet), groups, lan_groups, self._near_rules(),
+                                    self._near_phones(fleet))
         except (KiwiError, OSError, ValueError, TypeError, AttributeError) as e:     # (a rule that cannot be read: no desktop)
             util.warn("control: the desktops at the site of %s: %s" % (name, e))
         return near.text(lines)
@@ -8274,6 +8350,52 @@ class Control:
         if not text:
             return None, "no node at its site"
         return self._signed_for(key, "near", name, text.encode())
+
+    PHONE_ASKS = 30         # questions of a phone a minute from one address, at most
+
+    def device_near(self, public, when, nonce, sign, address=""):
+        """What a phone is told that asks for the gateway nodes and its tickets (GET /api/device/near; docs/design/pc-at-home.md): (the
+        answer, its signature), else (None, "closed", "many" or "refused"): why it was refused is not said. A question that counts marks
+        the phone as one that goes by the nodes, and the pre-shared key it signed with as the one its pairs' keys come from."""
+        from . import cli, near
+        if self.locked() or self.charge.holds():        # (another machine may be the control node)
+            return None, "closed"
+        now = self.clock()
+        with self._phones_lock:
+            asked = [t for t in self._phone_asks.get(address, []) if now - t < 60]
+            if len(asked) >= self.PHONE_ASKS:
+                return None, "many"
+            self._phone_asks[address] = asked + [now]
+            if len(self._phone_asks) > 1000:
+                self._phone_asks = {a: ts for a, ts in self._phone_asks.items() if ts and now - ts[-1] < 60}
+        if not near.asked_well(public, when, nonce, sign, now):
+            return None, "refused"
+        try:
+            fleet, groups, lan_groups = self._near_data()
+            name = self._phones_by_key(fleet).get(public)
+            config = self.device_config(name) if name and name not in self._leaving() else None
+            masters = cli.masters_seen(fleet)
+            place = near.phone(config, masters, fleet.mesh_default()) if config else None
+        except (KiwiError, OSError, ValueError) as e:
+            util.warn("control: a phone's question was not answered: %s" % e)
+            return None, "closed"
+        # (nobody's key where there is none: one round of work there too. What is left, well under a millisecond, could tell
+        # only somebody who has the public key already that this network knows it)
+        found = near.asked_with(place["keys"] if place else [("", pysecrets.token_bytes(32))], public, when, nonce, sign)
+        if found is None:
+            return None, "refused"
+        self._phone_put(name, near=now, key=public, by=found[0])
+        body = ""
+        try:
+            if place["one"] and groups is not None and self._near_rules():
+                told = near.with_gateways(fleet, near.fresh(self.reports_dir, now, list(fleet.hosts)), self.__dict__.setdefault("_near_gateways", {}))
+                tickets = near.tickets(fleet, told, name, now, masters)
+                if tickets:
+                    second = next((m["mesh"] for m in masters[1:] if m["mesh"] != masters[0]["mesh"]), "")
+                    body = near.text(near.desk_lines(fleet, told, name, "", groups, lan_groups, second, phone=True) + tickets)
+        except (KiwiError, OSError, ValueError, TypeError, AttributeError) as e:
+            util.warn("control: the gateway nodes for the phone %s: %s" % (name, e))
+        return body.encode(), near.answer_signature(near.phone_key(found[1]), nonce, body.encode())
 
     def near_line(self, name):
         """The line that names a machine its neighbours, `near SUM AT SIGNATURE`, signed with its key as the names line is
@@ -10648,23 +10770,31 @@ class Control:
     def note_phone(self, name, vpn_next):
         """A device fetched its config through the API (only Kiwi does): when, and the new WireGuard keys of the masters
         it has been told (vpn_next). Names and public keys only."""
-        path = os.path.join(self.dir, self.PHONES)
-        try:
-            got = json.loads(util.read_text(path))
-        except (OSError, ValueError):
-            got = {}
-        e = got.get(name) if isinstance(got.get(name), dict) else {}
-        told = [k for k in e.get("told") or [] if isinstance(k, str)]
-        told += [x["new"] for x in vpn_next or [] if x.get("new") and x["new"] not in told]
-        got[name] = {"seen": self.clock(), "told": told[-8:]}
-        util.write_text(path, json.dumps(got) + "\n", 0o600)
+        with self._phones_lock:
+            e = self._phones_kept().get(name)
+            told = [k for k in (e.get("told") if isinstance(e, dict) else None) or [] if isinstance(k, str)]
+            told += [x["new"] for x in vpn_next or [] if x.get("new") and x["new"] not in told]
+            self._phone_put(name, seen=self.clock(), told=told[-8:])
 
-    def kiwi_phones(self, now=None):
-        """{name: [the new keys it was told]}: the devices Kiwi carries, seen within PHONE_DAYS and still on the VPN."""
+    def _phones_kept(self):
+        """What PHONES says: {name: {seen, told}} (note_phone), and of one that asked for the gateway nodes (device_near) `near`, when,
+        `key`, its own public key, and `by`, the master whose pre-shared key signed that question."""
         try:
             got = json.loads(util.read_text(os.path.join(self.dir, self.PHONES)))
         except (OSError, ValueError):
             return {}
+        return got if isinstance(got, dict) else {}
+
+    def _phone_put(self, name, **what):
+        """This of a phone, beside what is kept of it. Never a secret: the file is on this machine's disk."""
+        with self._phones_lock:
+            got = self._phones_kept()
+            got[name] = dict(got[name] if isinstance(got.get(name), dict) else {}, **what)
+            util.write_text(os.path.join(self.dir, self.PHONES), json.dumps(got) + "\n", 0o600)
+
+    def kiwi_phones(self, now=None):
+        """{name: [the new keys it was told]}: the devices Kiwi carries, seen within PHONE_DAYS and still on the VPN."""
+        got = self._phones_kept()
         now = self.clock() if now is None else now
         known = set(self.devices())
         return {n: list(e.get("told") or []) for n, e in got.items() if isinstance(e, dict) and n in known

@@ -168,7 +168,13 @@ if ! dpkg -s dropbear-initramfs >/dev/null 2>&1; then
     DEBIAN_FRONTEND=noninteractive apt-get install -y -q dropbear-initramfs >/dev/null
 fi
 d=/etc/dropbear/initramfs
+# the files below first, then the boot system made with them: the mark stays until that worked. Without it a second run after a
+# failed update-initramfs (/boot full) or a cut found the files right and said all is well (the review of 24 Dec 2026)
+due=/var/lib/kiwi-server/boot-ssh.due
+mkdir -p /var/lib/kiwi-server
 changed=
+[ ! -e $due ] || changed=1
+: > $due
 if [ "$(cat $d/authorized_keys 2>/dev/null)" != "$keys" ]; then
     printf '%%s\n' "$keys" > $d/authorized_keys; chmod 0600 $d/authorized_keys; changed=1
 fi
@@ -183,6 +189,7 @@ if [ "$(cat $h 2>/dev/null)" != "$hook" ]; then
 fi
 %s
 [ -z "$changed" ] || { update-initramfs -u >/dev/null 2>&1; echo updated >&2; }
+rm -f $due
 dropbearkey -y -f $d/dropbear_ed25519_host_key | grep '^ssh-ed25519' | cut -d' ' -f1,2
 v=$(dropbear -V 2>&1 | grep -o 'v[0-9][0-9.]*' | head -1); echo "dropbear ${v#v}"
 '''

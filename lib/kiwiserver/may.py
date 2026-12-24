@@ -145,6 +145,8 @@ ROUTES.update(_routes(
     "GET:/api/netboot/{mac} POST:/api/client/report POST:/api/desktops/report POST:/api/client-report",
     "GET:/api/client/join/{code} GET:/api/desktops/enrol/{code} GET:/api/client/code/{code_id} GET:/api/client/agent",
     "GET:/api/client/profile GET:/api/client/near POST:/api/client/first-key",
+    # a phone, signed with the pre-shared key of its WireGuard config
+    "GET:/api/device/near",
     # a controller that joins or proves its key
     "POST:/api/controller/hello POST:/api/join POST:/api/controller/join",
     # the game page: its own login and group
@@ -203,7 +205,7 @@ ROUTES.update(_routes(
     "POST:/machines/take-in GET:/api/machines/add POST:/api/machines/add POST:/api/machines/adopt POST:/api/machines/take-in",
     "POST:/api/routers POST:/api/masters POST:/api/hosters/{provider}/login GET:/api/hosters/{provider}/login/{handle}",
     "GET:/hosts/{name}/disks POST:/hosts/{name}/disks GET:/hosts/{name}/move POST:/hosts/{name}/move",
-    "GET:/hosts/{name}/remove POST:/hosts/{name}/remove",
+    "GET:/hosts/{name}/remove POST:/hosts/{name}/remove GET:/api/hosts/{name}/erase",
     "POST:/hosts/{name}/switch POST:/hosts/{name}/keep-ready POST:/api/hosts/{name}/keep-ready",
     "GET:/hosts/{name}/master POST:/hosts/{name}/master POST:/hosts/{name}/master/places",
     "POST:/api/machines/{name}/keep-ready POST:/hosts/{name}/netboot POST:/hosts/{name}/netboot/cancel",

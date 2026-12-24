@@ -4,7 +4,7 @@ module:
   name: control
   title: Control node (kiwi-server)
   summary: "The control page of your network"
-  version: 1.9.0
+  version: 1.10.0
   description: "The control node (design/control-plane.md in kiwi-server): kiwi-server with the control page at control.<domain>, for the VPN only. It keeps the fleet file and the secrets in the secret store, which its password opens into RAM; then it runs a status check on every machine by itself, applies the role of RAM masters, and runs the applies started from a phone."
   category: system
   node_types: [node]
@@ -84,6 +84,11 @@ nginx:
     - path: "^~ /api/client/"
       proxy: true
       config: "allow all; client_max_body_size 1m;"
+    # a phone at home asks for its site's gateway node (kiwi-server's near.py): signed with the pre-shared key of its own WireGuard
+    # config, no login. From any VPN group, as a computer's report
+    - path: "= /api/device/near"
+      proxy: true
+      config: "allow all; client_max_body_size 1k;"
     # a machine fetches the pieces it should run (kiwi-server's pieces.py). Its request is signed with
     # its own key and so is the answer, and the secrets bundle is sealed for that machine: no login
     # and no address rule, as for its report (found in the lab, 7 Dec 2026: the proxy answered 403)

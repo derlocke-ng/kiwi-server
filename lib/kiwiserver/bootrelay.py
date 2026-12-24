@@ -1033,6 +1033,12 @@ def allow(host, address, run=None):
         raise KiwiError("not an IP address")
     if name not in participants(fleet):
         raise KiwiError("%s dials no master at boot" % name)
+    with _lock(fleet, "allow-" + name):         # (two people at once: the later one's address counts, on every master)
+        return _allow(host, at, run)
+
+
+def _allow(host, at, run):
+    fleet, name = host.fleet, host.name
     got = ask_dials(fleet, run)
     x = next((x for x in got["asks"] if (x["machine"], x["address"]) == (name, at)), None)
     has = [a for a in got["allowed"] if a["machine"] == name]
@@ -1041,19 +1047,19 @@ def allow(host, address, run=None):
     if x and x["site"]:
         raise KiwiError("%s: its site is on the VPN from another address, nothing is allowed" % name)
     before = _record(fleet)["allowed"].get(name) or {}
-    if before.get("address") not in (None, at) and before.get("until", 0) > time.time():
-        away = [m for m in before.get("masters") or [] if m in got["silent"]]
-        if away:
-            raise KiwiError("%s does not answer and may let %s in from the address allowed before, until %s: allow another one then"
-                            % (", ".join(away), name, util.at(before["until"])))
+    away = [m for m in before.get("masters") or [] if m in got["silent"]] if before.get("until", 0) > time.time() else []
+    if away and before.get("address") != at:
+        raise KiwiError("%s does not answer and may let %s in from the address allowed before, until %s: allow another one then"
+                        % (", ".join(away), name, util.at(before["until"])))
     done, until, why = [], 0, []
     for a in has:
         for m in a["masters"] if a["address"] != at else []:
             _ask_gate(fleet.hosts[m], ["end", name], run)
     here = [m.name for m in carriers(fleet) if m.name != name and m.name not in got["silent"]]
-    note = lambda until, masters: _update(fleet, lambda rec: rec["allowed"].__setitem__(        # noqa: E731
-        name, {"address": at, "until": int(until), "masters": masters}))
-    note(time.time() + ALLOW, here)         # (before any master lets it in: broken off here, the next one knows where to look)
+    # on record before any master lets it in, with each that may: one whose answer is lost has it too, and one that is silent
+    # now may have the same address from before
+    _update(fleet, lambda rec: rec["allowed"].__setitem__(name, {
+        "address": at, "masters": sorted(set(here + away)), "until": int(max([time.time() + ALLOW + 60] + [before["until"] for _ in away]))}))
     for m in carriers(fleet):
         if m.name not in here:
             continue
@@ -1068,7 +1074,6 @@ def allow(host, address, run=None):
                 until = max(until, a["until"])
     if not done:
         raise KiwiError("%s: not allowed: %s" % (name, "; ".join(why) or "no master carries its unlock tunnel"))
-    note(until, done)
     return {"address": at, "until": int(until), "masters": done}, got["silent"]
 
 

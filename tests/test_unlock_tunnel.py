@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -957,10 +958,59 @@ class TestAllowOnce(Tunnel):
         with a, b, self.assertRaisesRegex(KiwiError, "crumble-b does not answer and may let damson in from the address allowed before"):
             bootrelay.allow(f.hosts["damson"], self.NEW)
         self.assertEqual({s for _t, s in asked}, {"list"})
-        self.NOW += bootrelay.ALLOW + 1                                        # its time is over there too
+        self.NOW += bootrelay.ALLOW + 61                                       # its time is over there too, with the gate's next look
         a, b = self.masters(asked, crumble=self.gate(self.knock()), crumble_b=None)
         with a, b:
             self.assertEqual(bootrelay.allow(f.hosts["damson"], self.NEW)[0]["masters"], ["crumble"])
+
+    def test_a_master_that_may_let_an_address_in_is_not_forgotten(self):
+        """Its answer was lost, or it is silent while the same address is allowed again on the others."""
+        f = self.carried()
+        both = [self.knock(), self.knock(self.THIEF)]
+        lost = self.gate(*both)
+
+        def silent_after(ask):
+            said = lost(ask)
+            if ask.startswith("allow"):
+                raise KiwiError("timed out")
+            return said
+        a, b = self.masters([], crumble=self.gate(*both), crumble_b=silent_after)
+        with a, b:
+            self.assertEqual(bootrelay.allow(f.hosts["damson"], self.THIEF)[0]["masters"], ["crumble"])
+        a, b = self.masters([], crumble=self.gate(*both), crumble_b=None)
+        with a, b:
+            bootrelay.allow(f.hosts["damson"], self.THIEF)                     # the same again
+            with self.assertRaisesRegex(KiwiError, "crumble-b does not answer and may let damson in"):
+                bootrelay.allow(f.hosts["damson"], self.NEW)
+
+    def test_two_people_at_once_allow_one_address_everywhere(self):
+        """The second one comes while the first has asked one master of two: else each master lets another address in."""
+        f = self.carried()
+        both = [self.knock(), self.knock(self.THIEF)]
+        first, second = self.gate(*both), self.gate(*both)
+        half, over = threading.Event(), threading.Event()
+
+        def crumble(ask):
+            said = first(ask)
+            if ask == "allow damson " + self.NEW:
+                half.set()
+                over.wait(1)
+            return said
+
+        def crumble_b(ask):
+            said = second(ask)
+            if ask == "allow damson " + self.THIEF:
+                over.set()
+            return said
+        a, b = self.masters([], crumble=crumble, crumble_b=crumble_b)
+        with a, b:
+            one = threading.Thread(target=bootrelay.allow, args=(f.hosts["damson"], self.NEW))
+            one.start()
+            self.assertTrue(half.wait(20))
+            bootrelay.allow(f.hosts["damson"], self.THIEF)
+            one.join(20)
+            got = bootrelay.ask_dials(f)["allowed"]
+        self.assertEqual([(x["address"], x["masters"]) for x in got], [(self.THIEF, ["crumble", "crumble-b"])])
 
     def test_nothing_is_allowed_while_its_site_is_on_the_vpn_at_another_master(self):
         f = self.carried()

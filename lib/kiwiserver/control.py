@@ -4576,7 +4576,7 @@ class Control:
             if at != hosts[0]:
                 raise KiwiError("Type the machine's name, %s, to erase it. Nothing was done" % hosts[0])
             lose = [x for x in (module or "").split(",") if x]
-            if not all(MODULE.match(x) for x in lose):
+            if not all(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,100}", x) for x in lose):
                 raise KiwiError("which data is only there?")
             return list(self.kiwi) + ["remove", self.fleet_path, hosts[0], "--erase", at] + (["--lose", ",".join(lose)] if lose else [])
         if action in ("reboot", "poweroff"):    # the page asked first, with what it means

@@ -164,7 +164,9 @@ class OnMachine(unittest.TestCase):
     def test_a_disk_that_went_away_since_the_look_stops_it_before_the_first(self):
         m = self.machine()
         found = wipe.look(self.host, "x")
-        found["data"][0]["uuid"] = "99999999-dddd"
+        m2 = m.state
+        m2["luks"]["/dev/sdb1"]["uuid"] = "99999999-dddd"           # another disk under its name
+        write(m.path, json.dumps(m2))
         with self.assertRaises(wipe.Nothing):
             wipe.erase(self.host, "x", found)
         self.assertEqual(m.slots()[SYS], 2)
@@ -202,6 +204,8 @@ class TestRemoveAndErase(Base):
         write(f.resolve_path("secrets/luks/quince.key"), "its-password")
         return f
 
+    LOSE = ("--lose", "disk-mnt-data")
+
     def cli(self, *args):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.object(sys, "stdin", io.StringIO("")):
@@ -228,7 +232,7 @@ class TestRemoveAndErase(Base):
     def test_only_with_its_name_typed(self):
         f = self.net()
         for words in (["--erase"], ["--erase", "--yes"], ["--erase", "quinc", "--yes"], ["--erase", "a"]):
-            rc, said = self.cli("remove", f.path, "quince", *words)
+            rc, said = self.cli("remove", f.path, "quince", *words, *self.LOSE)
             self.assertEqual(rc, 1, said)
             self.assertIn("not confirmed", said)
         self.assertEqual(self.m.slots()[SYS], 2)
@@ -236,7 +240,7 @@ class TestRemoveAndErase(Base):
 
     def test_erased_then_out_of_the_network_and_its_password_gone(self):
         f = self.net()
-        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince")
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 0, said)
         self.assertEqual(self.m.slots(), {SYS: 0, DATA: 0, USB: 1})
         self.assertIn("quince is erased and out of", said)
@@ -255,7 +259,7 @@ class TestRemoveAndErase(Base):
 
     def test_a_silent_machine_stays_and_what_is_on_its_disk_is_said(self):
         f, self.up = self.net(), False
-        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince")
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 1)
         for words in ("quince does not answer: nothing was erased, it is still in the network", "On its disk stay", "LUKS password",
                       "Power it on and erase it again"):
@@ -266,35 +270,35 @@ class TestRemoveAndErase(Base):
     def test_cut_off_before_its_answer_it_is_shown_and_the_same_command_ends_it(self):
         f = self.net()
         self.m.cut = "erase"
-        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince")
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 1)
         self.assertIn("did not confirm", said)
         self.assertTrue(self.there(f))
         self.assertEqual(self.first_problem(f), "Erase not confirmed")
         self.up = False
-        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince")
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 1)
         self.assertIn("has not answered since: not confirmed", said)
         self.up, self.m.cut = True, ""
-        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince")
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 0, said)
         self.assertFalse(self.there(f))
 
     def test_cut_off_after_its_answer_it_is_shown_as_erased_and_not_asked_again(self):
         f = self.net()
         with mock.patch.object(cli.luks, "drop", side_effect=KiwiError("cut off")):
-            self.assertEqual(self.cli("remove", f.path, "quince", "--erase", "quince")[0], 1)
+            self.assertEqual(self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)[0], 1)
         self.assertTrue(self.there(f))
         self.assertEqual(self.first_problem(f), "Erased")
         self.up = False
-        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince")
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 0, said)
         self.assertFalse(self.there(f))
 
     def test_a_disk_that_is_not_encrypted_is_refused(self):
         f = self.net()
         write(self.m.path, json.dumps(disks(mounts={"/": "/dev/vda4"}, under={}, luks={})))
-        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince")
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 1)
         self.assertIn("not encrypted", said)
         self.assertTrue(self.there(f))
@@ -303,7 +307,7 @@ class TestRemoveAndErase(Base):
     def test_never_the_control_node(self):
         f = self.net()
         with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "quince"}):
-            rc, said = self.cli("remove", f.path, "quince", "--erase", "quince")
+            rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 1)
         self.assertIn("control node", said)
         self.assertEqual(self.m.slots()[SYS], 2)
@@ -336,26 +340,26 @@ class TestRemoveAndErase(Base):
 
     def test_a_rented_server_that_is_silent_is_erased_by_its_provider(self):
         (f, api), self.up = self.rented(), False
-        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince")
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 0, said)
         self.assertEqual((api.state, api.snaps, api.formatted), ("SHUTOFF", [], 1))
         self.assertFalse(self.there(f))
 
     def test_a_rented_server_that_answers_loses_its_keys_and_its_snapshots(self):
         f, api = self.rented()
-        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince")
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 0, said)
         self.assertEqual((self.m.slots()[SYS], api.snaps, api.formatted), (0, [], 1))
 
     def test_a_provider_that_fails_leaves_it_in_the_network_and_goes_on(self):
         f, api = self.rented()
         api.fail_task = True
-        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince")
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 1)
         self.assertIn("its server at the provider is not", said)
         self.assertTrue(self.there(f))
         api.fail_task, self.up = False, False
-        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince")
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 0, said)
         self.assertEqual(api.formatted, 1)
 
@@ -363,12 +367,12 @@ class TestRemoveAndErase(Base):
         (f, api), self.up = self.rented(), False
         text = util.read_text(f.path)
         util.write_text(f.path, text.replace("203.0.113.9/24", "203.0.113.77/24"))
-        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince")
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 1)
         self.assertEqual((api.state, len(api.snaps), getattr(api, "formatted", 0)), ("RUNNING", 1, 0))
         with mock.patch.dict(os.environ, {"KIWI_NEVER": "7"}):
             util.write_text(f.path, text)
-            self.assertEqual(self.cli("remove", f.path, "quince", "--erase", "quince")[0], 1)
+            self.assertEqual(self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)[0], 1)
         self.assertEqual((api.state, len(api.snaps)), ("RUNNING", 1))
 
 
@@ -407,6 +411,12 @@ class TestOnlyHere(Base):
         for said in ({}, {"quince": self.seen(ok=False)}, {"quince": self.seen(age=30 * 86400, copies=[dict(copy, age=30 * 86400)])},
                      {"quince": self.seen(copies=[])}):
             self.assertEqual([w for w, _y in self.lost(h, said, [s])], ["cloud"], said)
+
+    def test_a_data_disk_is_named_whatever_its_apps_back_up(self):
+        h, s = self.host("quince", ["cloud", "backup"], ["store"]), self.host("store", ["backup-server"])
+        h.cfg = {"mounts": ["LABEL=data /mnt/data"]}
+        copy = {"server": "backup.store.home", "last": 1, "age": 3600}
+        self.assertEqual([w for w, _y in self.lost(h, {"quince": self.seen(copies=[copy])}, [s])], ["disk-mnt-data"])
 
     def test_a_backup_only_on_itself_does_not_count(self):
         h = self.host("quince", ["cloud", "backup", "backup-server"], ["quince"])

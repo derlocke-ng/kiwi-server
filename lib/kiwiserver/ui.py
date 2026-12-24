@@ -2446,7 +2446,7 @@ ERASE_SILENT = "It did not answer at the last check. If it is still off, nothing
 
 def lost_label(what):
     """What is only on a machine (wipe.only_here), as its row: an app by its name, else in words."""
-    return "Backups of " + what[len("backups-of-"):] if what.startswith("backups-of-") else "Network backup" if what == "network-backup" else what
+    return "Backups of " + what[len("backups-of-"):] if what.startswith("backups-of-") else "Network backup" if what == "network-backup" else "Data disk" if what.startswith("disk-") else what
 
 
 def erase_fields(q):

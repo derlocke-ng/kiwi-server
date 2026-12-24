@@ -59,20 +59,18 @@ done
 echo looked
 '''
 
-# The end: stdin, one line a disk, the system's first: KIND<tab>UUID. Every disk is found before the first one goes. A
+# The end: stdin, one line a disk, the system's first: KIND<tab>UUID<tab>DEV, as the look gave them. Every disk is found before the first one goes. A
 # closed connection does not stop it (the signals are left out), and it answers before the machine powers off.
 #   gone UUID | left UUID | absent UUID | off
 ERASE = _DISKS + r'''
 trap '' HUP INT TERM PIPE
 list=$(cat)
-found=
-for u in $(printf '%s\n' "$list" | cut -f2); do
-    d=$(blkid -c /dev/null -o device -t UUID="$u" 2>/dev/null)
-    if [ "$(printf '%s\n' "$d" | grep -c .)" != 1 ] || ! cryptsetup isLuks "$d" 2>/dev/null; then echo "absent $u"; exit 0; fi
-    found="$found$(printf '%s\n' "$list" | awk -F '\t' -v u="$u" '$2 == u { print $1; exit }') $u $d
-"
-done
-bad=
+while read -r _kind u d; do
+    [ -n "$d" ] || continue
+    [ "$(uuid "$d")" = "$u" ] || { echo "absent $u"; exit 0; }
+done <<EOF
+$list
+EOF
 while read -r kind u d; do
     [ -n "$d" ] || continue
     if [ "$(slots "$d")" != 0 ]; then
@@ -81,11 +79,11 @@ while read -r kind u d; do
     fi
     if cryptsetup isLuks "$d" 2>/dev/null && [ "$(slots "$d")" = 0 ]; then echo "gone $u"
     else
-        echo "left $u"; bad=1
+        echo "left $u"
         [ "$kind" = system ] && exit 0
     fi
 done <<EOF
-$found
+$list
 EOF
 ''' + "mkdir -p /run/kiwi-server && echo 'erased by kiwi-server remove' > /run/kiwi-server/going-down\n" + r'''
 systemd-run --quiet --collect --on-active=5 --timer-property=AccuracySec=1s systemctl poweroff >/dev/null 2>&1 \
@@ -115,8 +113,8 @@ def asked(fleet, names, ssh=None):
 
 
 def only_here(fleet, roles, ms, name, said=None, looked=None, now=None, state=None):
-    """[{"what", "why"}]: what this machine keeps that no other place is known to have. Its apps' data, the backups of others
-    that only it holds, the network's backup. [] when all of it is elsewhere, seen by the last look. What nobody could say
+    """[{"what", "why"}]: what this machine keeps that no other place is known to have. Its apps' data, its data disks, the
+    backups of others that only it holds, the network's backup. [] when all of it is elsewhere, seen by the last look. What nobody could say
     is in it too: the machine is about to lose it."""
     now = time.time() if now is None else now
     hosts = recovery._resolved(fleet, roles, ms)
@@ -137,6 +135,8 @@ def only_here(fleet, roles, ms, name, said=None, looked=None, now=None, state=No
                     why = "No fresh copy seen on another machine"
             if why:
                 out += [{"what": m, "why": why} for m in apps]
+    for _dev, at, _fmt, _enc in config.mounts_of(h.cfg):        # (a person's own files there: no app backs them up)
+        out.append({"what": "disk" + re.sub(r"[^a-z0-9]+", "-", at.lower()), "why": "%s: files no app keeps are in no backup" % at})
     if "backup-server" in h.modules:
         for x in hosts.values():
             if x.name == name or "backup" not in x.modules:
@@ -228,13 +228,15 @@ def erase(host, tgt, found):
     """The LUKS key slots of its disks, the system's first, then it powers off: {"gone": [uuid], "left": [uuid]}. A
     KiwiError when nothing was erased for sure."""
     disks = [("system", d) for d in found["system"]] + [("data", d) for d in found["data"]]
-    said = remote.run(tgt, ERASE, "".join("%s\t%s\n" % (k, d["uuid"]) for k, d in disks).encode()).decode(errors="replace")
+    said = remote.run(tgt, ERASE, "".join("%s\t%s\t%s\n" % (k, d["uuid"], d["dev"]) for k, d in disks).encode()).decode(errors="replace")
     rows = [line.split() for line in said.splitlines() if line.strip()]
     gone, left = [w[1] for w in rows if w[0] == "gone"], [w[1] for w in rows if w[0] == "left"]
     absent = [w[1] for w in rows if w[0] == "absent"]
     if absent or (left and not gone):
         raise Nothing("%s: %s. Nothing was erased, it works as before" % (
             host.name, "a disk it named is not there any more" if absent else "cryptsetup did not drop the LUKS keys of its system disk"))
+    if ["off"] not in rows and left:            # (more than one disk holds the system: the first is gone, this one is not)
+        raise KiwiError("%s: one of its system disks still has its LUKS keys" % host.name)
     if ["off"] not in rows:
         raise KiwiError("%s: the connection ended before it said that it is done" % host.name)
     return {"gone": gone, "left": left}
@@ -340,11 +342,13 @@ def run(fleet, ms, host, ssh=None, say=util.say):
         if why:
             raise KiwiError("%s: %s. Nothing was erased, it is still in the network" % (name, why))
         if found["system"] or found["ram"]:
-            note(fleet, name, SENT, disks=len(found["system"]) + len(found["data"]))
+            note(fleet, name, SENT)
+            cli.mark_off(fleet, name, True)         # (its silence is asked for: the watchdog restarts nothing and moves nothing)
             try:
                 got = erase(host, tgt, found)
             except Nothing:
                 forget(fleet, name)
+                cli.mark_off(fleet, name, False)
                 raise
             except KiwiError as e:
                 if server is None:
@@ -367,19 +371,20 @@ def run(fleet, ms, host, ssh=None, say=util.say):
             raise KiwiError("%s was told to erase its disks %s ago and has not answered since: not confirmed. If it is erased, its "
                             "disk refuses its LUKS password at the next start. Remove takes it out of the network"
                             % (name, recovery.age(time.time() - int(rec.get("at") or 0))))
-        raise KiwiError("%s does not answer: nothing was erased, it is still in the network. %s" % (name, " ".join(stays(host, ms))))
+        raise KiwiError("%s does not answer: nothing was erased, it is still in the network. %s" % (
+            name, " ".join((["Its provider was not asked: %s." % why_not] if why_not else []) + stays(host, ms))))
     elif done:
         rest = list(rec.get("rest") or rest)
     if server is not None and not rec.get("provider"):
         if not done:
             note(fleet, name, SENT)
+            cli.mark_off(fleet, name, True)
         try:
-            at_provider(host, client, server, say)
+            at_provider(host, client, server, say, wait=done)
         except KiwiError as e:
             raise KiwiError("%s. %s, and it is still in the network: Remove and erase it again" % (
                 e, "%s itself is erased, its server at the provider is not" % name if done else "%s is not confirmed as erased" % name))
         note(fleet, name, ERASED, provider=True, rest=rest)
-    cli.mark_off(fleet, name, True)
     return rest
 
 
@@ -420,12 +425,13 @@ def rented(fleet, host, client):
     return server
 
 
-def at_provider(host, client, server, say=util.say, clock=time.time, sleep=time.sleep):
+def at_provider(host, client, server, say=util.say, wait=True):
     """Off, its server snapshots away, its disks formatted: [what was formatted]. The provider formats a disk only without
-    snapshots and while the server is off. Said step by step: each one stands when the next is cut off."""
-    sid, until = server["id"], clock() + OFF_SECONDS
-    while client.state(sid) != "SHUTOFF" and clock() < until:       # (it powers off by itself after it answered)
-        sleep(netcup.TASK_SECONDS)
+    snapshots and while the server is off. Said step by step: each one stands when the next is cut off. `wait`: it powers
+    off itself, it said so."""
+    sid, until = server["id"], time.time() + OFF_SECONDS
+    while wait and client.state(sid) != "SHUTOFF" and time.time() < until:
+        time.sleep(netcup.TASK_SECONDS)
     if client.state(sid) != "SHUTOFF":
         client.power(sid, False)
     for s in client.snapshots(sid):

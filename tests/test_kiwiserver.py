@@ -11403,6 +11403,20 @@ class TestManage(Base):
         self.assertEqual(sorted(os.listdir(os.path.join(self.tmp, "secrets", "devices"))),
                          ["annas-phone.conf", "annas-phone@gate-b.conf", "laptop@gate-b.conf"])
 
+    def test_a_new_node_waits_for_its_keys_from_two_masters(self):
+        """A second laptop for the test network (24 Dec 2026): with two masters in use, Add machine ended in "Its settings are not
+        complete: node.mesh.config_b: file not found", without the button Connect to VPN. It waits for its place on both."""
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")},
+                                  "sh3": {"role": "node", "node": {"preset": "minimal", "modules": ["mesh", "reverse-proxy"]}}}})
+        for there in ((), ("sh3.kiwi.conf",)):          # (none of them yet; the first master's only)
+            for name in there:
+                write(os.path.join(self.tmp, "secrets", name), "[Interface]\nPrivateKey = %s\nAddress = 10.8.0.5/16\n\n[Peer]\nPublicKey = %s\n"
+                      "PresharedKey = %s\nEndpoint = 192.0.2.1:51820\nAllowedIPs = 0.0.0.0/0\n" % (("k" * 43 + "=",) * 3))
+            rc, out, err = self.run_cli("list", f.path, "--porcelain")
+            self.assertEqual({h["name"]: h["phase"] for h in json.loads(out)["hosts"]}["sh3"], "enroll", out + err)
+
     def test_a_phone_on_two_masters_has_one_key_and_one_config(self):
         """docs/design/two-masters.md: a phone has one interface. The second master's wg-easy gets the key the
         first one made (in its state file, the VPN server started again), and the phone's config carries both

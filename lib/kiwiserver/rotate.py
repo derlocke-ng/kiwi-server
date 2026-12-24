@@ -467,7 +467,7 @@ def note_given(fleet, ms, hosts):
     if hosts and fleet.has_seed():
         _moved_back(fleet, hosts)
         have = {GIVEN + k: v for k, v in _kept_of(fleet, ms, hosts).items()}
-        fleet.change_pins(lambda pins: pins.update(have))
+        fleet.change_pins(lambda pins: (pins.update(have), seedline.note(pins, fleet, hosts)))
 
 
 def set_aside(fleet, ms, host):
@@ -484,8 +484,8 @@ def set_aside(fleet, ms, host):
             have.setdefault(k[len(GIVEN):], pins.pop(k))
         for k in of(pins) + of(pins, TRIED):
             have[k] = pins.pop(k)
-        for k in of(pins, THEIRS) + of(pins, seedline.HAD):
-            del pins[k]
+        for k in of(pins, THEIRS) + of(pins, seedline.HAD) + [seedline.NOTED + host.hostname]:
+            pins.pop(k, None)
         for k in of(pins, config.MOVED):
             have.setdefault(k[len(config.MOVED):], pins.pop(k))
         for k, v in have.items():
@@ -828,17 +828,15 @@ def seed(fleet, ms, apply, names=(), waive=(), why="", say=util.say, before=None
     worked; `before(name)` runs ahead of it, False when there is to be none; `keep` writes the open secret store to the disk, first of all before
     a machine or desktop hears of the new seed. Returns the machines that still wait. A rotation that came with an older network
     backup, or with a spare control node: its new seed may be one the machines had and left since (seedline.Older, from
-    `before` or, for a machine that is done, from `ask(name)`). It ends there, and one with another new seed begins. Once for a
-    machine, until a rotation has come to its end (`older` in secrets/rotation.json): what it says is no reason to rotate
-    everybody's again and again."""
-    while True:
-        try:
-            return _seed(fleet, ms, apply, names, waive, why, say, before, keep, asked, ask)
-        except seedline.Older as e:
-            n, asked = str(e), ""
-            say("%s has newer service secrets than this network: another rotation begins, for every machine" % n)
-            _change(fleet, lambda s: s.update(seed=None, older=[x for x in s.get("older") or [] if x != n] + [n]))
-            seed_begin(fleet, ms, why)
+    `before` or, for a machine that is done, from `ask(name)`). It ends there, and one with another new seed begins: that one no
+    machine has had."""
+    try:
+        return _seed(fleet, ms, apply, names, waive, why, say, before, keep, asked, ask)
+    except seedline.Older as e:
+        say("%s has newer service secrets than this network: another rotation begins, for every machine" % e)
+        _change(fleet, lambda s: s.update(seed=None))
+        seed_begin(fleet, ms, why)
+        return _seed(fleet, ms, apply, names, waive, why, say, before, keep, "", None)
 
 
 def _seed(fleet, ms, apply, names, waive, why, say, before, keep, asked, ask):
@@ -864,25 +862,14 @@ def _seed(fleet, ms, apply, names, waive, why, say, before, keep, asked, ask):
             state = done(n, applied=False)
             say("%s: skipped (its next apply brings the new service secrets)" % n)
     keep()
-    older = state.get("older") or []            # (another rotation began for these already: seed)
-    for n in [n for n in state["seed"]["done"] if ask and n in fleet.hosts and n not in (state["seed"].get("skipped") or []) + older]:
+    for n in [n for n in state["seed"]["done"] if ask and n in fleet.hosts and n not in (state["seed"].get("skipped") or [])]:
         if ask(n):
             raise seedline.Older(n)
-
-    def ready(n):
-        try:
-            return not before or before(n) is not False
-        except seedline.Older:
-            if n not in older:
-                raise
-            say("%s: it says that it has newer service secrets once more. Rotate without it (Skip on the page, or --skip %s), and "
-                "then again" % (n, n))
-            return False
     todo = [n for n in (names or seed_pending(fleet, state)) if n not in state["seed"]["done"]]
     me = os.environ.get("KIWI_CONTROL_HOST")        # this node last: its apply may restart what runs this
     for n in [x for x in todo if x != me] + [x for x in todo if x == me]:
         # (before: what is changed where it lives, before the files follow)
-        if not ready(n) or apply(n) != 0:
+        if (before and before(n) is False) or apply(n) != 0:
             say("%s: not changed" % n)
             continue
         half = _half(fleet, load(fleet), n, ms)
@@ -910,7 +897,6 @@ def _seed(fleet, ms, apply, names, waive, why, say, before, keep, asked, ask):
                 _finished(s, "seed", s["seed"].get("started"))
                 s["last"]["seed_from"] = s["seed"]["from"]
                 s["seed"] = None
-                s.pop("older", None)
         skipped = [n for n in fleet.hosts if n in (state["seed"].get("skipped") or [])]
         state = _change(fleet, end)
         keep()

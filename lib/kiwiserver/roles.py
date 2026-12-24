@@ -159,9 +159,10 @@ def mount_lines(mounts, keys=None):
     leaves the files again, and mounted before the role's own steps. A new, empty disk is put
     in LUKS first unless its entry says otherwise; its key comes from the seed (`keys`: {where:
     key}), so a machine installed anew opens it again, and is kept on the system disk, which is
-    encrypted itself. A disk that is not there, or has no filesystem where none may be made,
-    ends the script with what to do: services writing into an empty folder on the system disk
-    would look like lost data later."""
+    encrypted itself. One that does not open the disk never takes the place of the key there.
+    A disk that is not there, or has no filesystem where none may be made, ends the script with
+    what to do: services writing into an empty folder on the system disk would look like lost
+    data later."""
     keys = keys or {}
     if not mounts:
         return ["# ---- data disks (fleet.yaml mounts): none, and none left from before -----",
@@ -210,8 +211,17 @@ def mount_lines(mounts, keys=None):
            "        [[ -n $real ]] || ks_die \"the data disk $dev is not there: plug it in, or take it out of mounts in the fleet file\"",
            "        name=kiwi-data$(tr / - <<< \"$at\")",
            "        kf=$etc/kiwi-server/disks/$name.key",
-           "        (umask 077; base64 -d <<< \"$key\" > \"$kf.new\" && mv \"$kf.new\" \"$kf\") || ks_die \"the key of the data disk $dev was not written\"",
            "        fs=$(blkid -o value -s TYPE \"$real\" 2>/dev/null || true)",
+           "        # on the disk before it takes the old one's place, and only when it opens this disk: the key here may be the only",
+           "        # one that does, and while the disk is open nobody notices",
+           "        (umask 077; base64 -d <<< \"$key\" > \"$kf.new\" && sync \"$kf.new\") || ks_die \"the key of the data disk $dev was not written\"",
+           "        if [[ $fs == crypto_LUKS && -s $kf ]] && ! cmp -s \"$kf.new\" \"$kf\" \\",
+           "            && ! cryptsetup open --test-passphrase --key-file \"$kf.new\" \"$real\" 2>/dev/null; then",
+           "            rm -f \"$kf.new\"",
+           "            ks_warn \"the network's key does not open the data disk $dev: this machine keeps the key it has. The usual reason: the network's secrets/seed was lost. Restore that file from the network backup\"",
+           "        else",
+           "            mv -f \"$kf.new\" \"$kf\" || ks_die \"the key of the data disk $dev was not written\"",
+           "        fi",
            "        if [[ -z $fs ]]; then",
            "            [[ -n $fmt ]] || ks_die \"the data disk $dev has no filesystem: format: xfs in its mounts entry makes one\"",
            "            [[ -z $(wipefs -n \"$real\" 2>/dev/null) ]] || ks_die \"the data disk $dev is not empty and has no filesystem kiwi-server knows: look at it first\"",

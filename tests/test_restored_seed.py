@@ -32,8 +32,10 @@ class Cut(BaseException):
 ROLE = r'''
 set +e
 for f in ks_watchdog ks_journal_days ks_motd ks_stack_snapshot ks_took ks_ensure_user ks_ensure_podman ks_app_tools \
-         ks_stack_host_prep ks_stack_hosts ks_local_cache ks_retire_docker mount systemctl cryptsetup; do eval "$f() { :; }"; done
+         ks_stack_host_prep ks_stack_hosts ks_local_cache ks_retire_docker mount systemctl; do eval "$f() { :; }"; done
 ks_stack_preflight() { exit 0; }
+(( ${KS_STACK:-0} )) || ks_role_apply_role() { exit 0; }
+cryptsetup() { local k; while (( $# )); do [[ $1 != --key-file ]] || k=$2; shift; done; [[ ! -e $KS_ETC/disk ]] || cmp -s "$k" "$KS_ETC/disk"; }
 findfs() { echo /dev/null; }; findmnt() { return 0; }
 blkid() { [[ $* == *TYPE* ]] && echo crypto_LUKS || echo 1111-2222; }
 KS_STACK_ENV=$KS_ETC/stack.env
@@ -53,7 +55,7 @@ class World(sk.Seeds):
         self.f = self.fleet({"defaults": self.base_defaults(), "hosts": {
             "fig": dict(node("10.8.0.25", "immich"), mounts=["LABEL=data /srv/data xfs"]), "plum": node("10.8.0.26", "paperless")}})
         self.m = {n: {"seed": "", "given": "", "has": {}, "data": {}} for n in self.HOSTS}
-        self.off, self.broken, self.cut, self.n = set(), set(), 0, 0
+        self.off, self.broken, self.cut, self.n, self.banner = set(), set(), 0, 0, ""
         for target, new in ((remote, {"run": self.run_there, "put": self.put, "reach": lambda h, *_a, **_k: "core@" + h.name}),
                             (cli, {"share": lambda *_a: False, "out_dir_for": lambda *_a: os.path.join(self.tmp, "out")}),
                             (storemod.Store, {"exists": lambda _s: True, "is_open": lambda _s: True, "sync": self.sync})):
@@ -125,6 +127,8 @@ class World(sk.Seeds):
         key = os.path.join(etc, "kiwi-server", "disks", "kiwi-data%s.key" % at.replace("/", "-"))
         if m["has"].get("disk"):
             util.write_text(key, m["has"]["disk"])
+        if m["data"].get("disk"):
+            util.write_text(os.path.join(etc, "disk"), m["data"]["disk"])
         script = os.path.join(etc, "role.sh")
         util.write_text(script, self.sent[:self.sent.rindex("if [[ ${1:-} == --window ]]")] + ROLE)
         r = subprocess.run(["bash", script], capture_output=True, text=True, env=dict(os.environ, KS_ETC=etc))
@@ -138,7 +142,7 @@ class World(sk.Seeds):
             raise KiwiError("%s: unreachable" % n)
         m = self.m[n]
         if "STACK_SEED_ID" in script:
-            return ("%s\n%s" % (m["seed"], m["given"])).encode()
+            return ("%skiwi-seed %s\n%s" % (self.banner, m["seed"], m["given"])).encode()
         if "exec -e NEW" not in script:
             return b""
         c = script.split("exec -e NEW -e OLD ")[1].split()[0].strip("'")
@@ -181,7 +185,7 @@ class World(sk.Seeds):
         g, bad = self.now(), []
         for n in of or self.HOSTS:
             m, h = self.m[n], g.hosts[n]
-            if m["seed"] != g.seed_id():
+            if m["seed"] != (g.seed_id() if h.role != "bare" else ""):
                 bad.append("%s: another seed" % n)
             for what, v in m["data"].items():
                 if what == "disk":
@@ -307,38 +311,74 @@ class TestRestoredSeed(World):
             h = g.hosts[n]
             self.assertEqual(rotate.resolve(g, cli.rolesmod.discover(), ms), [])
             self.assertEqual(seedline.given_text(g, ms, h), self.m[n]["given"])
-            ids, kept = seedline.parse(self.m[n]["given"])
+            has, ids, kept = seedline.look(g, h, "core@" + n)
+            self.assertEqual(has, g.seed_id())
             self.assertEqual((ids[0], bool(kept)), (g.seed_id(), True))
             self.assertLessEqual(set(kept.values()), set(masking.known(g, h, ms)))
             self.assertTrue(all(k.startswith(h.hostname + "/") for k in kept), kept)
 
-    def test_only_a_machines_own_secrets_are_taken_from_it(self):
+    def test_a_machine_whose_login_shell_prints_something(self):
         self.between()
-        self.m["plum"]["given"] += "x" * 32 + " fig/immich/db_password\n"
+        self.banner = "Welcome to this machine\n\n0123456789ab\n"
+        self.assertEqual(self.apply("fig"), 1, self.said)
+        self.assertIn("rotate %s seed" % self.f.path, self.said)
         self.assertEqual(self.turn_all(), 0, self.out)
-        self.assertNotIn("x" * 32, self.now().pins().values())
+        self.assertEqual(self.wrong(), [], self.out)
+        self.assertEqual(self.turn_all(), 0, self.out)
         self.assertEqual(self.wrong(), [], self.out)
 
-    def says(self, n, *lines, older=()):
-        """What this machine says it has is written by somebody else: a later seed than the network's, and these secrets."""
-        self.m[n]["given"] = "seed %s\n%s" % (" ".join([*older, self.now().seed_id()]), "".join("%s %s\n" % x for x in lines))
+    def test_a_file_the_network_did_not_write_for_this_machine_counts_for_nothing(self):
+        """After a network restore: one with a line more, another machine's, one without its end. The others go on; with its own
+        file the machine is taken in."""
+        self.between()
+        own, x = self.m["plum"]["given"], "x" * 32
+        body, signed = own.rsplit("signed ", 1)
+        for given in (own + x + " plum.kiwi/immich/db_password\n", body + x + " plum.kiwi/immich/db_password\nsigned " + signed,
+                      self.m["fig"]["given"], own[:len(own) // 2], body, body + "signed \n"):
+            self.m["plum"]["given"] = given
+            data = dict(self.m["plum"]["data"])
+            self.assertEqual(self.turn_all(), 1, self.out)
+            self.assertIn("plum: its service secrets are of a seed this network does not know", self.out)
+            self.assertEqual((self.m["plum"]["data"], self.wrong(["fig"])), (data, []), self.out)
+            self.assertNotIn(x, self.now().pins().values())
+        self.m["plum"]["given"] = own
+        self.assertEqual(self.turn_all(), 0, self.out)
+        self.assertEqual(self.wrong(), [], self.out)
 
-    def test_a_machine_says_only_what_it_is_given(self):
-        """Whatever a machine names besides: it follows the network's seed at the next rotation, as everything of the others."""
+    def says(self, n, *lines, older=(), sign=lambda _text: "0" * 64):
+        """What this machine says it has is written by somebody else: a later seed than the network's, and these secrets."""
+        text = "seed %s\n%s" % (" ".join([*older, self.now().seed_id()]), "".join("%s %s\n" % x for x in lines))
+        self.m[n]["given"] = "%ssigned %s\n" % (text, sign(text))
+
+    def test_a_machine_leaves_nothing_behind_for_a_rotation(self):
+        """Whatever it says: its own secrets follow the network's seed, also those of apps, disks and onion services it does not
+        have yet, and what never changes (the password of its backups) is still what the network knows."""
+        self.edit_host("fig", lambda h: (h["node"]["modules"].append("backup"), h["node"].update(backup={"server": "https://backup.home"})))
+        self.assertEqual(self.apply("fig"), 0, self.said)
         host, x = self.now().hosts["fig"].hostname, "x" * 32
-        self.assertTrue([s for s in self.ms.get("vpn-client").settings if s.key == "wireguard_private_key" and s.type == "secret"])
-        lies = [host + "/" + k for k in ("agent/key", "paperless/secret_key", "vpn-client/wireguard_private_key", "immich/any_name", "x/seed/ab", "disk/any",
-                                         "immich/db_password/more", "nothing-like-it/key", "")] + ["seed", "box/salt", ".seed-from/ab",
-                                                                                                  "onion/fig/web", "removed/x/seed/ab"]
-        for n in range(2):
-            self.says("fig", *[(x, k) for k in lies], (x + '"', host + "/disk//srv/data"), older=[("%04d" % n) * 3])
+        repo, seeds = self.now().derive_secret(host, "backup", "repo_password"), {self.now().seed_id()}
+        lies = [host + "/" + k for k in ("agent/key", "paperless/secret_key", "immich/db_password", "immich/admin_password",
+                                         "cloud/admin_password", "backup/repo_password", "x/seed/ab", "disk//srv/data", "disk//srv/later",
+                                         "games/server_passwords/any", "vpn-server/federation_secret")]
+        lies += ["seed", "box/salt", ".seed-from/ab", "onion/fig/web", "removed/x/seed/ab"]
+        for n, sign in enumerate((lambda _t: "0" * 64, lambda _t: "", lambda t: seedline._sign(self.now(), self.now().hosts["plum"], t))):
+            self.says("fig", *[(x, k) for k in lies], older=[("%04d" % n) * 3], sign=sign)
             agent = machineagent.key(self.now(), self.now().hosts["fig"])
             self.assertEqual(self.turn_all(), 0, self.out)
             g = self.now()
+            seeds.add(g.seed_id())
             self.assertEqual([k for k, v in g.pins().items() if x in str(v)], [])
             self.assertEqual(machineagent.key(g, g.hosts["fig"]), derive_secret(g.seed(), host, "agent", "key"))
             self.assertNotEqual(machineagent.key(g, g.hosts["fig"]), agent)
-            self.assertEqual(self.wrong(), [], self.out)
+            self.assertEqual((g.derive_secret(host, "backup", "repo_password"), self.wrong()), (repo, []), self.out)
+        self.assertEqual((len(seeds), len(config.old_seeds(self.now().pins()))), (4, 3))        # (one new seed for each rotation)
+
+    def test_no_file_of_a_role_has_what_the_network_signs_with(self):
+        self.assertEqual(self.apply("fig"), 0, self.said)
+        key = self.now().derive_secret("box", "salt")
+        files = [base64.b64decode(x) for x in re.findall(r"^KS_FILES\[[^\]]+\]='?([^'\n]*)'?$", self.sent, re.M)]
+        self.assertGreater(len(files), 5)
+        self.assertEqual([f for f in [self.sent.encode(), *files] if key.encode() in f or base64.b64encode(key.encode()) in f], [])
 
     def test_a_kept_secret_with_seed_in_its_name_stops_no_rotation(self):
         """A data disk mounted under /srv/seed/…, taken out of the network: its key is set aside under that name."""
@@ -350,31 +390,26 @@ class TestRestoredSeed(World):
         self.assertEqual([seed_id(bytes.fromhex(self.now().pins()[k])) for k in old], [k.split("/")[-1] for k in old])
         self.assertEqual(len(old), 1)
 
-    def test_one_machine_starts_another_rotation_once(self):
+    def test_a_rotation_that_waits_goes_on_with_its_seed(self):
         """plum is off; fig says at each press that it has a later seed than the network's, whether it has taken the last or not."""
         for refuses in (False, True):
             with self.subTest(refuses):
                 self.off, seeds = {"plum"}, []
-                for n in range(4):
+                for n in range(3):
                     self.assertEqual(self.turn_all(), 1, self.out)
                     seeds.append(self.now().seed_id())
                     self.says("fig", older=[("%d%03d" % (refuses, n)) * 3])
                     if refuses:
                         rotate._change(self.now(), lambda s: s["seed"]["done"].clear())
-                self.assertEqual(len(set(seeds)), 2, seeds)
+                self.assertEqual(len(set(seeds)), 1, seeds)
                 self.off = set()
-                if refuses:             # (it still says so: the others go on, and the next rotation takes it in)
-                    self.assertEqual(self.turn_all(), 1, self.out)
-                    self.assertIn("--skip fig", self.out)
-                    self.assertEqual(self.turn_all("--skip", "fig"), 0, self.out)
                 self.assertEqual(self.turn_all(), 0, self.out)
-                self.assertEqual(self.turn_all(), 0, self.out)
-                self.assertEqual(self.wrong(), [], self.out)
+                self.assertEqual((self.now().seed_id(), self.wrong()), (seeds[0], []), self.out)
 
     def test_the_problem_a_machine_shows_until_then(self):
         self.between()
         def shown(n):       # noqa: E306
-            m = {"seeds": seedline.parse(self.m[n]["given"])[0]}
+            m = {"seeds": self.m[n]["given"].split("\n")[0].split()[1:]}
             seedline.newer(self.now(), self.now().hosts[n], m)
             return m
         self.assertEqual([shown(n) for n in self.HOSTS], [{"newer_secrets": True}] * 2)
@@ -406,6 +441,131 @@ class TestRestoredSeed(World):
             self.assertEqual(self.apply(n), 0, self.said)
         self.assertEqual(self.wrong(), [])
         self.assertEqual(self.turn_all(), 0, self.out)
+        self.assertEqual(self.wrong(), [], self.out)
+
+    def test_a_lost_seed_while_no_machine_answers(self):
+        """They were given another one: the network says so without them. Not after a plain apply either, which was refused."""
+        for before in (lambda: None, lambda: self.assertEqual(self.turn_all(), 0), lambda: [self.off.add("plum"), self.turn_all()]):
+            before()
+            self.save("backup")
+            os.remove(os.path.join(self.tmp, "secrets", "seed"))
+            self.now().seed()
+            self.off = set()
+            self.assertEqual((self.apply("fig"), len(self.sent)), (1, 0), self.said)
+            self.off = set(self.HOSTS)
+            pins, seed = self.now().pins(), self.now().seed_id()
+            self.assertEqual(self.turn_all(), 1, self.out)
+            self.assertIn("Restore that file from the network backup", self.out)
+            self.assertEqual((self.now().pins(), self.now().seed_id()), (pins, seed))
+            self.off = set()
+            shutil.copy(os.path.join(self.tmp, "backup", "seed"), os.path.join(self.tmp, "secrets", "seed"))
+            self.assertEqual(self.turn_all(), 0, self.out)
+            self.assertEqual(self.wrong(), [], self.out)
+
+    def test_a_lost_seed_and_a_machine_that_still_has_an_older_one(self):
+        """plum was off, or skipped, in the last rotation: the network knows its seed, which says nothing about the one lost since."""
+        for skipped in (False, True):
+            with self.subTest(skipped):
+                self.off = {"plum"}
+                self.assertEqual(self.turn_all(*["--skip", "plum"] * skipped), 0 if skipped else 1, self.out)
+                self.save("backup")
+                os.remove(os.path.join(self.tmp, "secrets", "seed"))
+                self.now().seed()
+                there, seed = {n: (dict(m["data"]), m["seed"]) for n, m in self.m.items()}, self.now().seed_id()
+                for off in (set(), {"fig"}):
+                    self.off = off
+                    self.assertEqual((self.apply("plum"), len(self.sent)), (1, 0), self.said)
+                    for more in ((), ("--again",)):
+                        self.assertEqual(self.turn_all(*more), 1, self.out)
+                        self.assertIn("Restore that file from the network backup", self.out)
+                self.assertEqual(({n: (dict(m["data"]), m["seed"]) for n, m in self.m.items()}, self.now().seed_id()), (there, seed))
+                self.off = set()
+                shutil.copy(os.path.join(self.tmp, "backup", "seed"), os.path.join(self.tmp, "secrets", "seed"))
+                self.assertEqual(self.apply("plum"), 0, self.said)
+                self.assertEqual(self.turn_all(), 0, self.out)
+                self.assertEqual(self.wrong(), [], self.out)
+
+    def test_a_lost_seed_and_a_new_machine_that_has_the_one_made_anew(self):
+        """fig was installed anew since, and takes an apply: that says nothing about plum, which was given another one."""
+        self.save("backup")
+        os.remove(os.path.join(self.tmp, "secrets", "seed"))
+        self.now().seed()
+        self.m["fig"] = {"seed": "", "given": "", "has": {}, "data": {}}
+        self.assertEqual(self.apply("fig"), 0, self.said)
+        pins, seed = self.now().pins(), self.now().seed_id()
+        for off in (set(), {"plum"}, {"fig", "plum"}):
+            self.off = off
+            self.assertEqual(self.turn_all(), 1, self.out)
+            self.assertIn("Restore that file from the network backup", self.out)
+        self.assertEqual((self.now().pins(), self.now().seed_id()), (pins, seed))
+        # there is no backup of it: plum leaves the network, is installed anew and added again
+        self.off = set()
+        g = self.now()
+        rotate.resolve(g, cli.rolesmod.discover(), self.ms)
+        rotate.set_aside(g, self.ms, g.hosts["plum"])
+        self.m["plum"] = {"seed": "", "given": "", "has": {}, "data": {}}
+        self.assertEqual(self.apply("plum"), 0, self.said)
+        self.assertEqual(self.turn_all(), 0, self.out)
+        self.assertEqual(self.wrong(), [], self.out)
+        self.off = set(self.HOSTS)                      # nothing of it is left: the next one begins without them
+        self.assertEqual(self.turn_all(), 1, self.out)
+        self.assertIn("still on the old service secrets: fig, plum", self.out)
+
+    def test_a_network_that_lost_its_own_notes_too(self):
+        """The seed and the pins: then the machines say it."""
+        self.assertEqual(self.turn_all(), 0, self.out)
+        self.save("backup")
+        for f in ("seed", "pins.json"):
+            os.remove(os.path.join(self.tmp, "secrets", f))
+        seed = self.now().seed_id()
+        self.assertEqual(self.turn_all(), 1, self.out)
+        self.assertIn("Restore that file from the network backup", self.out)
+        self.assertEqual(self.now().seed_id(), seed)
+        self.restore("backup")
+        self.assertEqual(self.turn_all(), 0, self.out)
+        self.assertEqual(self.wrong(), [], self.out)
+
+    def test_a_rotation_while_no_machine_answers(self):
+        """The network's own seed, and one of an older state: every machine takes the new one when it is back."""
+        for before in (lambda: None, self.between):
+            before()
+            self.off = set(self.HOSTS)
+            self.assertEqual(self.turn_all(), 1, self.out)
+            self.assertIn("still on the old service secrets: fig, plum", self.out)
+            self.off = set()
+            self.assertEqual(self.turn_all(), 0, self.out)
+            self.assertEqual(self.wrong(), [], self.out)
+
+    def test_a_data_disk_of_a_machine_without_apps(self):
+        """Nothing there says which seed it was given. With another one its disk's key stays the one that opens it."""
+        self.edit_host("plum", lambda h: (h.pop("node"), h.update(role="bare", mounts=["LABEL=data /srv/data xfs"])))
+        self.m["plum"].update(seed="", given="", has={}, data={})
+        self.assertEqual(self.apply("plum"), 0, self.said)
+        self.assertEqual(self.wrong(), [])
+        self.save("backup")
+        os.remove(os.path.join(self.tmp, "secrets", "seed"))
+        self.now().seed()
+        self.assertEqual(self.apply("plum"), 0, self.said)
+        self.assertIn("does not open the data disk LABEL=data: this machine keeps the key it has", self.said)
+        self.assertEqual(self.m["plum"]["has"]["disk"], self.m["plum"]["data"]["disk"])
+        self.off = {"fig"}                              # the only one that answers cannot say it: the network knows
+        self.assertEqual(self.turn_all(), 1, self.out)
+        self.assertIn("Restore that file from the network backup", self.out)
+        self.off = set()
+        shutil.copy(os.path.join(self.tmp, "backup", "seed"), os.path.join(self.tmp, "secrets", "seed"))
+        self.assertEqual(self.apply("plum"), 0, self.said)
+        self.assertNotIn("this machine keeps the key it has", self.said)
+        self.assertEqual(self.turn_all(), 0, self.out)
+        self.assertEqual(self.wrong(), [], self.out)
+
+    def test_an_app_of_a_module_the_older_network_does_not_have(self):
+        """Its module source came after the network backup. What the app has is taken in all the same, and waits for it."""
+        self.between()
+        g = self.now()
+        body = self.m["fig"]["given"].rsplit("signed ", 1)[0] + "y" * 32 + " fig.kiwi/wiki/db_password\n"
+        self.m["fig"]["given"] = "%ssigned %s\n" % (body, seedline._sign(g, g.hosts["fig"], body))        # (as that network wrote it)
+        self.assertEqual(self.turn_all(), 0, self.out)
+        self.assertEqual(self.now().derive_secret("fig.kiwi", "wiki", "db_password"), "y" * 32)
         self.assertEqual(self.wrong(), [], self.out)
 
     def test_an_app_and_a_disk_added_after_the_backup_keep_what_they_have(self):

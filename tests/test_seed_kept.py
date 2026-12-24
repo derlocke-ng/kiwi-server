@@ -141,7 +141,7 @@ class TestSeedKept(Seeds):
 
         def run(_t, script, data=None, **_kw):
             if "STACK_SEED_ID" in script:
-                return (has[0] + "\n").encode()
+                return ("kiwi-seed %s\n" % has[0]).encode()
             ran.append(script)
             return b""
         real = cli.main
@@ -338,7 +338,8 @@ class TestSeedKept(Seeds):
         self.assertLessEqual({util.b64(x) for x in [self.password(), *older()]}, set(hidden))
 
     def test_what_a_secret_of_a_moved_app_was_before(self):
-        """Its older backups have what it had on the machine it left. Not what that machine's own one has now."""
+        """Its older backups have what it had on the machine it left: that came along. Nothing else of that machine's, and nothing
+        for another one that runs an Immich of its own."""
         self.moved()
         first = self.there("plum")
         self.turn(before=self.changed)
@@ -349,17 +350,40 @@ class TestSeedKept(Seeds):
         self.assertLessEqual({first, second}, set(older()))
         self.on("fig", "plum")                          # another Immich on fig, on the data it left there, then with one of its own
         self.assertEqual(self.there("fig"), first)
-        self.assertNotIn(first, older())
         self.now().change_pins(lambda p: [p.pop(k) for k in list(p) if k.startswith((".moved/", "fig.kiwi/"))])
-        self.assertNotIn(self.there("fig"), older())
-        self.assertNotIn(self.there("plum"), older("fig") + older())
-        pins = self.now().pins()
-        self.now().change_pins(lambda p: p.update({"removed/2026-01-01/fig.kiwi/immich/db_password": "of-fig-once"}))
-        # (first: plum has that one from the move)
-        figs = {"of-fig-once"} | {derive_secret(bytes.fromhex(pins[k]), "fig.kiwi", "immich", "db_password") for k in config.old_seeds(pins)}
-        self.assertEqual((figs & set(older()) - {first}, figs <= {*older("fig"), self.there("fig")}), (set(), True))
-        self.on("plum")                                 # (off on fig: its data may have come here)
-        self.assertIn("of-fig-once", older())
+        self.now().change_pins(lambda p: p.update({"removed/2026-01-01/fig.kiwi/immich/db_password": "of-fig-since"}))
+        self.turn(before=self.changed)
+        self.assertEqual({"of-fig-since", self.there("fig"), *older("fig")} & {self.there("plum"), *older()}, {first})      # (from the move)
+        self.on("plum")
+        self.assertNotIn("of-fig-since", older())
+
+    def test_a_moved_app_takes_all_it_had_along_and_nobody_else_gets_it(self):
+        keys = self.two()
+        d = yaml.safe_load(util.read_text(self.f.path))
+        d["hosts"]["sh3"] = {"role": "node", "node": dict(d["hosts"]["fig"]["node"], modules=["vpn-client", "immich"], vpn_ip="10.8.0.27")}
+        util.write_text(self.f.path, yaml.safe_dump(d), 0o600)
+        had = {k: [self.now().derive_secret("fig.kiwi", "immich", k)] for k in keys}
+        for _ in range(2):
+            self.turn(before=self.changed)
+            for k in keys:
+                had[k].append(self.now().derive_secret("fig.kiwi", "immich", k))
+        was, g = self.now().pins(), self.now()
+        self.assertEqual(len({v for vs in had.values() for v in vs}), 3 * len(keys))
+        _n, before = partmove.pin_secrets(g, "immich", g.hosts["fig"], g.hosts["plum"], keys)
+        of = lambda n, k: {self.now().derive_secret(n + ".kiwi", "immich", k), *self.now().older_secrets(n + ".kiwi", "immich", k)}     # noqa: E731
+        for k in keys:
+            self.assertLessEqual(set(had[k]), of("plum", k), k)
+        partmove.put_back(self.now(), "immich", g.hosts["plum"], before)        # undone: plum has nothing of fig's then
+        self.assertEqual({k: v for k, v in self.now().pins().items() if not k.startswith(".moved/")}, was)
+        for k in keys:
+            self.assertEqual(set(self.now().older_secrets("plum.kiwi", "immich", k)) & set(had[k]), set(), k)
+        partmove.pin_secrets(g, "immich", g.hosts["fig"], g.hosts["plum"], keys)
+        self.on("plum")
+        partmove.leave_secrets(self.now(), "immich", g.hosts["fig"], keys)
+        self.turn(before=self.changed)
+        for k in keys:
+            self.assertLessEqual(set(had[k]), of("plum", k), k)
+            self.assertEqual(of("sh3", k) & (of("fig", k) | of("plum", k)), set(), k)
 
     # ---- an app that was moved (partmove)
     def two(self):

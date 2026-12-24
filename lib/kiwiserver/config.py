@@ -1253,23 +1253,16 @@ class Fleet:
     def older_secrets(self, hostname, module, key):
         """What this generated secret of an app was before, the newest first: an app that is restored from an older backup has one of
         them in its data, and the machine sets the one in force there (kiwi-modules' backup.sh; rotate.in_place). From the seeds
-        before this one, and values that were set aside; also under the names of the machines the app was moved from. Nothing of a
-        machine that runs one of its own, and never what another one has in force."""
+        before this one, and values that were set aside. Of this machine alone: what a moved app had where it was before came along
+        under this one's name (partmove.pin_secrets)."""
         from kiwimodules.machine import derive_secret
-        pins, tail = self.pins(), "/%s/%s" % (module, key)
-
-        def runs(h):
-            mods = h.modules or (h.role_settings_raw or {}).get("modules")      # (as written, while they are not worked out)
-            return mods is None or module in (mods.split() if isinstance(mods, str) else mods)
-        theirs = {h.hostname for h in self.hosts.values() if h.hostname != hostname and runs(h)}
-        aside = {k: m.group(1) for k, m in ((k, re.fullmatch(r"(?:removed/[^/]+/|%s)([^/]+)%s" % (re.escape(MOVED), re.escape(tail)), k))
-                                            for k in sorted(pins, reverse=True)) if m and m.group(1) not in theirs}
-        names = list(dict.fromkeys([hostname, *aside.values()]))
-        out = (pins.get(".tried/" + hostname + tail) or "").split()[::-1] + [pins.get(".given/" + hostname + tail)]
-        out += [derive_secret(bytes.fromhex(pins[k]), n, module, key) for k in reversed(old_seeds(pins)) for n in names]
+        pins, own = self.pins(), "%s/%s/%s" % (hostname, module, key)
+        aside = [k for k in sorted(pins, reverse=True) if re.fullmatch(r"(?:removed/[^/]+/|%s)%s" % (re.escape(MOVED), re.escape(own)), k)]
+        out = (pins.get(".tried/" + own) or "").split()[::-1] + [pins.get(".given/" + own)]
+        out += [derive_secret(bytes.fromhex(pins[k]), hostname, module, key) for k in reversed(old_seeds(pins))]
         out += [pins[k] for k in aside]
-        now = [self.derive_secret(n, module, key) for n in [hostname, *theirs]]
-        return [x for x in dict.fromkeys(out) if x and x not in now]
+        now = self.derive_secret(hostname, module, key)
+        return [x for x in dict.fromkeys(out) if x and x != now]
 
     def name_mark(self, kind, name):
         """What the report key of a machine ("machine", its host name) or the LUKS password of a desktop ("desktop", its name) is

@@ -110,7 +110,7 @@ def merge_json(b, h, t, keep=None):
         v = _merge_value(bd.get(k, _MISSING), hv, tv)
         if hv is _MISSING and v is tv and _pin_is_over(k, bd, hd, td) or tv is _MISSING and v is hv and _pin_is_over(k, bd, td, hd):
             continue
-        if v is _CONFLICT and k.startswith((".given/", ".tried/")):      # (the pins: what a machine was given; its next apply notes it again)
+        if v is _CONFLICT and k.startswith((".given/", ".tried/", ".seed-given/")):      # (the pins: what a machine was given; its next apply notes it again)
             v = tv if hv is _MISSING or (tv is not _MISSING and _seeds(td) > _seeds(hd)) else hv
         if v is _CONFLICT:
             wh, wt = _when(hv), _when(tv)

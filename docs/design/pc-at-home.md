@@ -36,7 +36,7 @@ tries their handshake. The check of the default gateway stays for the kill switc
   site's gateway nodes, valid for one hour. The master checks it, answers and moves the address.
 - A newer ticket for an address that is there already also counts through the node; the PC gets one with each report. So a node
   that was taken over cannot pull an address to itself, and keeps one that was there for an hour at most.
-- At home the PC sends the masters nothing. A handshake of its own key means that it is elsewhere, and the master takes the
+- At home the PC sends the masters nothing: their peers keep their endpoints and lose their ranges and their keepalive. A handshake of its own key means that it is elsewhere, and the master takes the
   address back within a second. A key rotation moves addresses the same way today.
 - A master that restarted, one in RAM or a standby master knows no ticket: the PC's echo through the node fails, it goes back to
   its own tunnel and comes home again, in about 10 seconds. A master the node does not reach uses the link to the other one.
@@ -73,6 +73,10 @@ gateway node is a peer of its own, tried right after the masters; a moving addre
   would drop the rule for their servers: leaving in `full` would block.
 - Every other peer is a node, also one with the whole range: no rule of its own, reached while the gateway is trusted.
 - The session that counts is the one of the peer with the range. The status names the node as the exit then.
+- Home is found by the node's handshake, so in `full` on a LAN nobody checked exactly one thing has to get out: WireGuard's
+  own packets to the site's nodes at their LAN addresses. By the interface's mark, not by address and port alone, so that no
+  other program can send there (0.5.0 had such a rule by address; 0.6.0 took it away).
+- The same mark lets WireGuard reach the masters' public addresses through the real router, at home too.
 
 **7. Other devices.**
 - **A PC that is not managed**: the same, with Kiwi Agent, a signing key and reports. Its person switches Auto-connect in the kill

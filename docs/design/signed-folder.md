@@ -77,7 +77,8 @@ join NETWORK --dir FOLDER` in the copy it has. After **Accept** on another contr
 meanwhile. By hand: `kiwi-server secrets add NETWORK NAME KEY` on a controller that is in, then `control push`. A copy that is
 beyond repair is replaced by a new one: `control pull --dir FOLDER --identity FILE` into an empty folder, with the recovery key.
 
-`tests/test_folder_rules.py` plays random orders of saves, answers and absences and checks these rules after every step.
+`tests/test_folder_rules.py` plays random orders of saves, answers and absences and checks these rules after every step. An order is
+the same one on every computer: `KIWI_FOLDER_ORDERS=38` plays order 38 again, `45-200` plays others.
 
 ## A power cut
 
@@ -99,3 +100,7 @@ audit log.
 
 It does not stop anybody with access to the folder from deleting it or putting back an older save. A save put back is merged:
 who was removed stays out, and what only one side has is kept and named.
+
+It does not protect from a wrong yes. When the one who was removed saves with a recovery key or network password of its own, and a person
+says yes to it, that one opens the store again and has every signing key. From then on its saves count as any controller's, and one of
+them can put an older value of a secret back without a question. Removing it, with a new recovery key and network password, ends that.

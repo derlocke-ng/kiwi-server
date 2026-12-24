@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import types
 import unittest
 import urllib.error
 import urllib.parse
@@ -1341,6 +1342,21 @@ class TestMastersApi(StoreBase):
             self.assertIn("%s is the standby master of %s again" % (name, first), ask(where, {"csrf": tok})[1])
             self.assertNotIn(name, self.fleet_file()["hosts"])
             self.assertIn("is a standby master already", ask(where, {"csrf": tok})[1])
+
+
+
+class NoPlaceYet(unittest.TestCase):
+    def test_an_app_says_which_step_is_missing(self):
+        """Apply all right after a second master came into use: "kumquat is not installed yet", of a machine that runs."""
+        from kiwiserver import roles as rolesmod
+        host = types.SimpleNamespace(name="kumquat")
+        for missing, says in (("mesh.config_b", "Give addresses"), ("mesh.config_a", "is not installed yet"), ("vpn-client.wireguard_config", "is not installed yet")):
+            with self.subTest(missing=missing), mock.patch.object(rolesmod.riseup, "settle"), \
+                    mock.patch.object(rolesmod._resolver, "resolve_settings", side_effect=KiwiError("node.%s: file not found" % missing)), \
+                    self.assertRaises(util.NamedError) as e:
+                rolesmod.resolve_settings(None, host)
+            self.assertIn(says, e.exception.page)
+            self.assertIn("file not found", e.exception.cli)
 
 
 if __name__ == "__main__":

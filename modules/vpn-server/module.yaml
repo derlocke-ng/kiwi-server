@@ -4,7 +4,7 @@ module:
   name: vpn-server
   title: VPN server (WireGuard)
   summary: "The VPN your devices connect to"
-  version: 1.16.0
+  version: 1.16.1
   description: "WireGuard — the entry point for every device, desktop and node; its default route points at the VPN client for the multihop. Plain WireGuard, its peers from the network's data, or wg-easy (wg_easy on)"
   category: core
   node_types: [master]
@@ -224,7 +224,7 @@ settings:
     type: int
     group: Advanced
     label: Port for a PC at home (TCP)
-    help: "Where a PC that is at home hands over its ticket. On the VPN only."
+    help: "Where a PC that is at home hands over its ticket. On the VPN only. With two masters the next port too, for the link between them."
     default: 51826
   - key: federation
     type: object

@@ -52,6 +52,7 @@ DEFAULTS = {
     # TPM open it at boot. false: installed plain, by choice, and said so on every page
     "encryption": True,
     "standby": {},        # a master's standby machines (docs/design/standby.md)
+    "becomes_standby": False,     # a second master in use on its way back to a standby master (masters.stand_by writes it)
     "keep_ready": {},     # parts of this machine another machine keeps ready: {part: machine} (partstandby.py)
     "admin": {
         "user": "core",
@@ -945,6 +946,11 @@ class Fleet:
         ms = [h for h in self.hosts.values() if h.role == "master" and not h.standby_of]
         return sorted(ms, key=lambda h: (self.mesh_of(h) != own, h.name))
 
+    def going_back(self):
+        """The second master in use that becomes a standby master again (masters.stand_by), else None. It is a master in use with
+        its own keys and peers until the first one was seen to carry the network without it."""
+        return next((m for m in self.masters()[1:] if m.cfg.get("becomes_standby") is True), None)
+
     def mesh_default(self):
         return str(((self.defaults.get("master") or {}).get("mesh_subnet")) or "10.8.0.0/16")
 
@@ -1270,6 +1276,18 @@ class Fleet:
         the pieces made for it, its secrets among them: by the name alone, a removed one held its successor's."""
         mark = self.pins().get(".again/%s/%s" % (kind, name))
         return (mark,) if mark else ()
+
+    def machine_mark(self, host):
+        """The line a machine keeps that says which one it is, of which network (roles.whose_lines), or "" where this network has
+        no secret yet. It stays through a rotation of the service secrets; a machine that gets a removed one's name has another.
+        An id, not a secret (it opens nothing), and as short as one: the page's mask for key material leaves it readable."""
+        import hmac
+        try:
+            salt = self.derive_secret("box", "salt")
+        except KiwiError:
+            return ""
+        text = "/".join(("machine", host.name, host.hostname) + tuple(self.name_mark("machine", host.hostname)))
+        return "%s %s" % (host.name, hmac.new(salt.encode(), text.encode(), hashlib.sha256).hexdigest()[:16])
 
     def name_is_free(self, kind, name):
         """One of that name leaves the network: the next one derives others (name_mark), and the keys it had before a

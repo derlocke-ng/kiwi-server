@@ -206,7 +206,7 @@ class TestTheFirstFile(lab.Harness):
         nothing could bring a better one. The watch, which the profile starts first, does not write it either."""
         nmcli = self.read("bin/nmcli")
         self.w("bin/nmcli", nmcli.replace("\n", "\n[ -e %s/sys/kiwi-killswitch/network.json ] && echo \"$*\" >> %s/after-the-file\n" % (self.t, self.t), 1), 0o755)
-        self.w("state/masters", "a crumble 10.10.0.1 home 10.10.0.1\nb crumble-b 10.11.0.2 home 10.11.0.2\n")
+        self.w("state/masters", "a crumble 10.10.0.1 home 10.10.0.1 10.10.0.1\nb crumble-b 10.11.0.2 home 10.11.0.2 10.10.0.2\n")
         self.w("state/vpn.name", "kiwi-home\n")
         self.w("state/ks.json", json.dumps({"dns": ["10.10.0.1"]}))
         self.run_agent("forget")                                # (the watch's start)
@@ -245,7 +245,7 @@ class TestHome(AtHome):
             p = json.loads(self.read("wg." + ifc))[key]
             self.assertEqual((p["ep"], p.get("ka"), p["hs"], p["psk"]), (ep, None, 0, "bWFzdGVy"))
             self.assertIn("wg set %s peer %s remove peer %s" % (ifc, key, key), self.read("wg"))
-        # each master: the node, then the ticket for it, at its own VPN address
+        # each master: the node, then the ticket for it, where the PC's own connection reaches it
         self.assertEqual(sorted(x.split()[:2] for x in self.read("handed").splitlines()), [["10.10.0.1", G], ["10.11.0.2", G]])
         # first without an address, then its own alone and a ping of full size, before anything goes there
         mango = [x for x in self.read("wg").splitlines() if x.startswith("wg set kiwi-home peer " + MANGO)]
@@ -305,7 +305,7 @@ class TestHome(AtHome):
             self.wait_for(self.home)
             self.assertTrue(self.home())
             went["at"] = time.time()
-            self.w("silent", "10.10.0.1\n10.11.0.2\n")
+            self.w("silent", "10.10.0.1\n10.10.0.2\n10.11.0.2\n")
             self.wait_for(lambda: not self.home())
             went["took"] = time.time() - went["at"]
             time.sleep(6)
@@ -324,7 +324,7 @@ class TestHome(AtHome):
             self.wait_for(self.home)
             for m in ("10.10.0.1", "10.11.0.2"):
                 self.w("says." + m, "")
-            self.w("silent", "10.10.0.1\n10.11.0.2\n")
+            self.w("silent", "10.10.0.1\n10.10.0.2\n10.11.0.2\n")
             time.sleep(12)
         self.watching(2, then=away)
         self.assertTrue(self.home(), self.read("logged"))
@@ -416,7 +416,7 @@ class TestHome(AtHome):
             self.wait_for(self.home)
             self.w("handed", "")
             self.w("anew", "")
-            self.w("silent", "10.11.0.2\n")
+            self.w("silent", "10.10.0.2\n")
             self.wait_for(lambda: "has its ticket again" in self.read("logged"))
         self.watching(3, then=anew)
         self.assertTrue(self.home())
@@ -424,6 +424,43 @@ class TestHome(AtHome):
         self.assertIn("wg set kiwi-home-b peer %s remove peer %s preshared-key PSK endpoint 192.168.2.70:51820 allowed-ips 10.11.0.2/32" % (GATE_B, GATE_B), self.read("wg"))
         self.assertEqual(self.peers("kiwi-home-b"), {GATE_B: ""})
         self.assertIn("the master crumble-b has its ticket again", self.read("logged"))
+
+    def test_a_master_the_node_has_no_way_to_is_asked_through_the_other_one(self):
+        """The gateway node reaches the second master through the first one alone, so nothing leads to that master's range for phones: the PC
+        asks at its own VPN address, and hands its newer tickets over there. Never through its own tunnel: the first master would
+        hear of that, and take the PC's address back."""
+        agent = os.path.join(self.t, "bin", "kiwi-client-agent")
+        with open(agent) as f:
+            text = f.read()
+        self.assertEqual(text.count("SECONDS + 600"), 3)
+        with open(agent, "w") as f:                             # (a newer ticket every second, not every ten minutes)
+            f.write(text.replace("SECONDS + 600", "SECONDS + 1").replace("HT[$m]=$((SECONDS + 60))", "HT[$m]=$((SECONDS + 1))"))
+        self.arrive()
+
+        def renews():
+            self.wait_for(self.home)
+            self.w("silent", "10.11.0.2\n")
+            self.w("handed", "")
+            self.w("wg", "")
+            self.tickets(time.time() + 7200)
+            self.wait_for(lambda: len(self.read("handed").splitlines()) >= 2)
+            time.sleep(8)
+        self.watching(3, then=renews)
+        self.assertTrue(self.home(), self.read("logged"))
+        self.assertEqual(sorted(x.split()[:2] for x in self.read("handed").splitlines()), [["10.10.0.1", G], ["10.10.0.2", G]])
+        self.assertNotIn("wg set kiwi-home-b peer", self.read("wg"))
+        self.assertNotIn("has its ticket again", self.read("logged"))
+        # away again: its own connection, and that master at the address it has there
+        self.w("silent", "")
+        self.w("pinged", "")
+        self.w("handed", "")
+        self.lan("10.0.0.1", net="10.0.0.0")
+        self.watching(3, until=lambda: not self.home())
+        self.assertFalse(self.home())
+        self.assertEqual(self.peers("kiwi-home-b"), {GATE_B: "10.11.0.0/16,0.0.0.0/0"})
+        self.arrive()
+        self.watching(4, until=self.home)
+        self.assertEqual(sorted(x.split()[0] for x in self.read("handed").splitlines()), ["10.10.0.1", "10.11.0.2"])
 
     def test_nothing_is_done_where_no_node_of_the_network_is_or_may_be(self):
         cases = {"another LAN": lambda: self.lan("10.0.0.1", net="10.0.0.0"), "home's addresses, nobody shakes hands": lambda: self.w("there", ""),

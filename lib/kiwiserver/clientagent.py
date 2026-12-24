@@ -58,7 +58,7 @@ LIMIT = 64 * 1024
 # a kill switch it checks the LAN too, for that alone
 # 55: at home the site's node is the other end of its VPN, found by its handshake, and no LAN is trusted any more; the kill
 # switch's file names the nodes; every name is asked inside WireGuard (docs/design/pc-at-home.md)
-VERSION = 55        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+VERSION = 56        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -940,13 +940,14 @@ forget() {      # the masters are the other end of its VPN again: when its watch
 clock() { printf -v NOW '%%(%%s)T' -1; }                               # NOW: the time in seconds
 line() { local l_=; [ ! -e "$2" ] || IFS= read -r l_ 2>/dev/null < "$2"; printf -v "$1" %%s "$l_"; }       # VAR FILE: its first line
 note() { local n_; line n_ "$1"; [ "$n_" = "$2" ] || echo "$2" > "$1"; }                                       # FILE WORD: written only when it is another
-declare -A MN=() MA=() MC=()
-masters_read() { # the masters of its profile: MN its name, MA its own VPN address, MC its connection, each by its letter
-    local l n a c
-    MN=() MA=() MC=(); line c "$st/vpn.name"; MC[a]=$c MC[b]=$c-b
+declare -A MN=() MA=() MH=() MC=()
+masters_read() { # the masters of its profile, each by its letter: MN its name, MC its connection, MA its address there (a second master's is in its
+    # range for phones), MH its own VPN address: at home everything asks it there, a node that has no way to it goes through the other one
+    local l n a h c
+    MN=() MA=() MH=() MC=(); line c "$st/vpn.name"; MC[a]=$c MC[b]=$c-b
     [ -e "$st/masters" ] || return 0
-    while read -r l n _ _ a _; do
-        case $l in a|b) [ -n "${MN[$l]:-}" ] || { MN[$l]=$n; MA[$l]=$a; } ;; esac
+    while read -r l n _ _ a h _; do
+        case $l in a|b) [ -n "${MN[$l]:-}" ] || { MN[$l]=$n; MA[$l]=$a; MH[$l]=$h; } ;; esac
     done 2>/dev/null < "$st/masters"
 }
 conn_of() { local c; c=$(cat "$st/vpn.name" 2>/dev/null); [ "$1" = b ] && c=$c-b; echo "$c"; }       # LETTER: its connection
@@ -969,7 +970,7 @@ dns_of() {      # LETTER: its master's DNS server (the profile's), else its conn
     if [ -n "$ip" ] && [ "$ip" != - ]; then echo "$ip"; return 0; fi
     asked_of "$(conn_of "$1")"
 }
-echoes() {      # LETTER: its master answers an ICMP echo at its own VPN address, through its own connection, within a second. An
+echoes() {      # LETTER: its master answers an ICMP echo at its address there, through its own connection, within a second. An
     # echo and nothing else: a check that falls back to TCP takes a refusal for an answer (kiwi-app's finding). Every group
     # of the VPN may ping its master (kiwi-modules' vpn-server)
     # (MISS: asked in this very turn already, without an answer: still)
@@ -1263,9 +1264,9 @@ ticket() {      # LETTER ADDRESS: TK, what that master is given so that it moves
         case ",$nodes," in *",$2,"*) TK="$2 $pc $until $nodes $sign" TK_ENDS=$until ;; esac
     done 2>/dev/null < "$wst/tickets"
 }
-hand() {        # LETTER: the ticket in TK to this master (its own VPN address, as the routes and the peers lead there now); its answer in hand.LETTER
+hand() {        # LETTER ADDRESS: the ticket in TK to this master, at MA through its own connection, at MH through the node; its answer in hand.LETTER
     # shellcheck disable=SC2016
-    timeout 2 bash -c 'exec 8<>"/dev/tcp/$1/51826" && printf "%%s\n" "$2" >&8 && IFS= read -r x <&8 && printf "%%s\n" "$x"' _ "${MA[$1]}" "$TK" > "$wst/hand.$1" 2>/dev/null
+    timeout 2 bash -c 'exec 8<>"/dev/tcp/$1/51826" && printf "%%s\n" "$2" >&8 && IFS= read -r x <&8 && printf "%%s\n" "$x"' _ "$2" "$TK" > "$wst/hand.$1" 2>/dev/null
 }
 master_keep() { # LETTER: this master's peer as it is now, kept for the way back ($wst/home.LETTER: CONNECTION KEY ENDPOINT RANGES, its
     # pre-shared key in $wst/psk.LETTER). 1: no such peer
@@ -1416,7 +1417,7 @@ home_on() {     # ADDRESS DEVICE: the node there has shaken hands and answered: 
         t[$l]=$TK ends[$l]=$TK_ENDS
     done
     for l in "${!t[@]}"; do master_keep "$l" || { rm -f "${wst:?}"/home.[ab] "${wst:?}"/psk.[ab]; return 1; }; done
-    for l in "${!t[@]}"; do TK=${t[$l]}; rm -f "${wst:?}/hand.$l"; hand "$l" & p[$l]=$!; done
+    for l in "${!t[@]}"; do TK=${t[$l]}; rm -f "${wst:?}/hand.$l"; hand "$l" "${MA[$l]}" & p[$l]=$!; done
     for l in "${!p[@]}"; do
         wait "${p[$l]}"; line x "$wst/hand.$l"
         case $x in
@@ -1476,7 +1477,7 @@ home_stays() {  # is the node still the other end? An echo to it, one to a maste
     case ,${DA[$key]:-}, in *,"$v"/32,*/*) ;; *) HOME_WHY="its connection was made anew"; return 1 ;; esac
     if [ $((HOME_N %% 2)) = 0 ] && [ -n "${MN[b]:-}" ]; then m=b; else m=a; fi
     ping -n -q -c 1 -W 1 -I "$NEAR_IF" "$v" >/dev/null 2>&1 & p=$!
-    ping -n -q -c 1 -W 1 -I "$NEAR_IF" "${MA[$m]}" >/dev/null 2>&1 & q=$!
+    ping -n -q -c 1 -W 1 -I "$NEAR_IF" "${MH[$m]}" >/dev/null 2>&1 & q=$!
     if ! wait "$p"; then
         near_ping 56 3 0.5 "$v"
         case $SAID in *" $v "*) ;; *) wait "$q"; HOME_WHY="${NN[$v]} does not answer"; return 1 ;; esac
@@ -1486,12 +1487,12 @@ home_stays() {  # is the node still the other end? An echo to it, one to a maste
         # a newer ticket the same way, through the node, every ten minutes: the last one ends an hour after it was made
         if [ "$SECONDS" -ge "${HT[$m]:-0}" ]; then
             HT[$m]=$((SECONDS + 60)); ticket "$m" "$v"
-            if [ "$TK_ENDS" -gt "${HW[$m]:-0}" ]; then hand "$m"; line x "$wst/hand.$m"; case $x in "ok "*) HW[$m]=$TK_ENDS HT[$m]=$((SECONDS + 600)) ;; esac; fi
+            if [ "$TK_ENDS" -gt "${HW[$m]:-0}" ]; then hand "$m" "${MH[$m]}"; line x "$wst/hand.$m"; case $x in "ok "*) HW[$m]=$TK_ENDS HT[$m]=$((SECONDS + 600)) ;; esac; fi
         fi
     else
         HM[$m]=$((${HM[$m]:-0} + 1)); HOME_MUTE=$((HOME_MUTE + 1))
         # (just come home: every master is asked at once, so that a node that passes nothing on is left with the first look)
-        if [ "$HOME_N" = 1 ]; then near_ping 56 3 0.5 "${MA[a]}" ${MN[b]:+"${MA[b]}"}; if [ "$SAID" = " " ]; then HOME_MUTE=2; else HOME_MUTE=0; fi; fi
+        if [ "$HOME_N" = 1 ]; then near_ping 56 3 0.5 "${MH[a]}" ${MN[b]:+"${MH[b]}"}; if [ "$SAID" = " " ]; then HOME_MUTE=2; else HOME_MUTE=0; fi; fi
     fi
     # a master that does not answer through the node while the node does: it is away, or it started anew and knows no ticket. It is given
     # one through its own tunnel, which carries its own address alone meanwhile; the pause between two tries doubles, up to five minutes
@@ -1499,11 +1500,11 @@ home_stays() {  # is the node still the other end? An echo to it, one to a maste
         [ -n "${MN[$l]:-}" ] && { [ "${HM[$l]:-0}" -ge 2 ] || [ "$HOME_MUTE" -ge 2 ]; } && [ "$SECONDS" -ge "${HP[$l]:-0}" ] || continue
         ticket "$l" "$v"; [ -n "$TK" ] || continue
         [ "$l" = "$HOME_L" ] || ip route replace "${MA[$l]}/32" dev "${MC[$l]}" proto "$HOME_ROUTES" metric 1 2>/dev/null
-        master_peer "$l" "${MA[$l]}/32"; hand "$l"; line x "$wst/hand.$l"; master_peer "$l"
+        master_peer "$l" "${MA[$l]}/32"; hand "$l" "${MA[$l]}"; line x "$wst/hand.$l"; master_peer "$l"
         wg set "$NEAR_IF" peer "$key" allowed-ips "${DA[$key]}" 2>/dev/null
         [ "$l" = "$HOME_L" ] || ip route del "${MA[$l]}/32" dev "${MC[$l]}" proto "$HOME_ROUTES" 2>/dev/null
         # (it takes the ticket, so it is there: does it answer through the node now? Its address moves within a second)
-        case $x in "ok "*) near_ping 56 7 0.5 "${MA[$l]}"; case $SAID in *" ${MA[$l]} "*) ;; *)
+        case $x in "ok "*) near_ping 56 7 0.5 "${MH[$l]}"; case $SAID in *" ${MH[$l]} "*) ;; *)
             if [ "$HOME_MUTE" -ge 2 ]; then
                 HOLD_N[$v]=$((${HOLD_N[$v]:-0} + 1)); x=$((60 << (HOLD_N[$v] < 5 ? HOLD_N[$v] - 1 : 4))); clock
                 HOLD[$v]=$((NOW + x)); HOLD_LAN[$v]=$HOME_LAN; HOME_WHY="no master answers through ${NN[$v]}, tried again in $((x / 60)) min"
@@ -3522,8 +3523,9 @@ def with_range(data, mesh):
 
 
 def master_address(fleet, master):
-    """Where a desktop's connection reaches a master (cli.master_asked): the first master at its own VPN address, a second
-    one at that address's place in its own range. A desktop's agent sends its echoes there (the script's `echoes`)."""
+    """Where a desktop's own connection reaches a master (cli.master_asked): the first master at its own VPN address, a second
+    one at that address's place in its own range. A desktop's agent sends its echoes there (the script's `echoes`), and its tickets
+    when it comes home. Through a node at home it asks each at its own VPN address (cli.master_address)."""
     from . import cli
     try:
         return cli.master_asked(fleet, master)
@@ -3597,11 +3599,12 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, agent=None, page=
             texts = [with_range(util.read_bytes(at(m)), fleet.mesh_of(m)).decode(errors="replace") for m in mine]
             policy = killswitch_masters(net, block, [(m.name, conn + ("-b" if i else ""), t, fleet.mesh_of(m))
                                                     for i, (m, t) in enumerate(zip(mine, texts))])
-            at_vpn = {m.name: master_address(fleet, m) for m in mine}
+            from . import cli
+            at_vpn = {m.name: (master_address(fleet, m), cli.master_address(fleet, m)) for m in mine}
             for letter, m in zip("ab", policy["masters"]):
                 # (the network's domain: the agent asks each master's DNS server whether it stops in a moment, `leaves`;
-                # its own VPN address: where the agent's echoes go, `echoes`)
-                lines.append("master %s %s %s %s %s" % (letter, m["name"], ",".join(m["dns"]) or "-", domain, at_vpn.get(m["name"]) or "-"))
+                # where the agent's echoes go, `echoes`; and its own VPN address, where a node at home reaches it too)
+                lines.append(" ".join(["master", letter, m["name"], ",".join(m["dns"]) or "-", domain] + [a or "-" for a in at_vpn[m["name"]]]))
             lines.append("killswitch " + base64.b64encode(json.dumps(policy, sort_keys=True).encode()).decode())
             if len(policy["masters"]) < len(mine):      # (a master the file leaves out: no connection to it either)
                 lines = [x for x in lines if not x.startswith(("vpn_b ", "vpn_next b "))]

@@ -3,6 +3,7 @@ other side. Everything that reaches a node goes through here — the fleet
 backup, `apply`, `status`, the tunnel `enroll` uses to reach the master's
 wg-easy — so one place knows how a host is addressed and how a failure reads.
 """
+import hashlib
 import os
 import re
 import shlex
@@ -64,6 +65,20 @@ def ssh_opts(identities=True):
     return opts
 
 
+def _whose():
+    """Which network's connection a kept one is: its known hosts and its login keys, as they are now. %C of ssh knows user, name
+    and port only, so a command for one network's `lime.home` went through the connection kept for another's, which nothing checks
+    again (24 Dec 2026). A key that was exchanged logs in anew too."""
+    said = [KNOWN_HOSTS or ""]
+    for i in IDENTITIES or []:
+        try:
+            st = os.stat(i)
+            said.append("%s %d %d" % (i, st.st_ino, st.st_mtime_ns))
+        except OSError:
+            said.append(str(i))
+    return hashlib.sha256("\n".join(said).encode()).hexdigest()[:10]
+
+
 def _reused(opts):
     """`opts` with one connection per machine kept for two minutes (ControlMaster): an apply makes
     some twenty calls to one machine, and a login is most of each one's second. Only for the plain
@@ -81,7 +96,7 @@ def _reused(opts):
         return opts
     out = []
     for o in opts:          # ssh takes the first value of an option: the "no" ones are replaced, not followed
-        out.append("ControlMaster=auto" if o == "ControlMaster=no" else "ControlPath=%s/%%C" % d if o == "ControlPath=none" else o)
+        out.append("ControlMaster=auto" if o == "ControlMaster=no" else "ControlPath=%s/%s-%%C" % (d, _whose()) if o == "ControlPath=none" else o)
     return out + ["-o", "ControlPersist=120"]
 
 
@@ -128,6 +143,12 @@ def own_name(host):
                             "endpoint in its standby block" % (host.name, host.standby_of))
         return host.standby_endpoint
     return host.hostname
+
+
+def _strict(opts):
+    """Only a host key that is on record, or that the network's CA vouches for: no first contact. In front: ssh takes the first
+    value of an option."""
+    return ["-o", "StrictHostKeyChecking=yes"] + list(opts)
 
 
 def run_ok(tgt, timeout=30):
@@ -356,8 +377,7 @@ def _ca_known():
 def _certified(tgt):
     """Does the machine there show a host certificate of the fleet's CA? Strict, so a key
     nobody vouches for is refused rather than recorded."""
-    opts = ["StrictHostKeyChecking=yes" if o == "StrictHostKeyChecking=accept-new" else o for o in ssh_opts()]
-    argv = ["ssh"] + opts + ["-o", "ConnectTimeout=8", tgt, "true"]
+    argv = ["ssh"] + _strict(ssh_opts()) + ["-o", "ConnectTimeout=8", tgt, "true"]
     try:
         return subprocess.run(argv, capture_output=True, timeout=30).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
@@ -424,11 +444,13 @@ def _timed(tgt, script, began):
             print("[times] %5.1f s  %s  %s" % (time.time() - began, tgt, first[:90]), file=sys.stderr, flush=True)
 
 
-def run(tgt, script, data=None, runner=subprocess.run, options=(), timeout=None):
+def run(tgt, script, data=None, runner=subprocess.run, options=(), timeout=None, strict=False):
     """A shell script as root on the machine; stdout as bytes. `options` are more for ssh.
-    `timeout`: seconds for all of it, then a KiwiError (a look at a machine must end)."""
+    `timeout`: seconds for all of it, then a KiwiError (a look at a machine must end). `strict`: a connection of its own, to a
+    machine whose host key is on record already: for what cannot be taken back."""
     # with options of its own (a forward of a ring): a connection of its own, the forward ends with it
-    argv = ["ssh"] + (ssh_opts() if options else _reused(ssh_opts())) + list(options) + [tgt, "sudo sh -c " + shlex.quote(script)]
+    opts = _strict(ssh_opts()) if strict else ssh_opts() if options else _reused(ssh_opts())
+    argv = ["ssh"] + opts + list(options) + [tgt, "sudo sh -c " + shlex.quote(script)]
     began = time.time()
     try:
         r = runner(argv, input=data, capture_output=True, **({"timeout": timeout} if timeout else {}))

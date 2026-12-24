@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import stat
@@ -1613,6 +1614,8 @@ class TestTheBootSystem(Tunnel):
             write(p, text if text.startswith("#!") else "#!/bin/sh\n" + text)
             r = subprocess.run(["sh", "-n", p], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, name + ": " + r.stderr)
+            # Debian's mawk makes the element it assigns before it reads the right side, gawk after: this one is two programs
+            self.assertEqual(re.findall(r"(\w+)\[(\w+)\] = [^;\n]*\(\2 in \1\)", text), [], name)
             if have("shellcheck"):
                 r = subprocess.run(["shellcheck", "-S", "warning", "-s", "sh", p], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, name + ": " + r.stdout)

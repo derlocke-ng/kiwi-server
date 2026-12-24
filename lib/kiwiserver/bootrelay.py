@@ -502,7 +502,7 @@ holders() {     # "PORT PID ADDRESS N" for each process that holds a boot port h
                 pid = substr(s, RSTART + 4, RLENGTH - 4)
                 if (ours && $1 == "LISTEN") { held[++n] = port; by[n] = pid }
                 else if (ours && $1 == "ESTAB") on[pid]++
-                else if ($1 == "ESTAB") peer[pid] = (pid in peer) && peer[pid] != from ? "-" : from
+                else if ($1 == "ESTAB") { if (!(pid in peer)) peer[pid] = from; else if (peer[pid] != from) peer[pid] = "-" }
             }
         }
         END { for (i = 1; i <= n; i++) print held[i], by[i], (by[i] in peer) ? peer[by[i]] : "-", on[by[i]] + 0 }'

@@ -133,6 +133,11 @@ installed anew finds its data disk again this way, with nobody mounting it by
 hand. When the disk is not there, the apply stops and says so: apps writing into
 an empty folder on the system disk would look like lost data later.
 
+When the disk is missing at a boot, the apps with data on it stay down, and
+nothing of them is backed up or restored. The other apps run. `kiwi-stack
+status` on the machine names the disk. Once it is mounted again, `kiwi-stack
+start` starts them.
+
 A new, empty disk needs a filesystem once: `"LABEL=…"` cannot name it yet, so
 give its by-id path and a third word, `xfs` or `ext4`. That is only ever done on
 a disk with nothing on it, and it is encrypted first, as the system disk is:

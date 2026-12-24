@@ -191,8 +191,43 @@ class TestTheProbe(unittest.TestCase):
 
 @unittest.skipUnless(have("bash"), "bash not installed")
 class TestClevisWord(unittest.TestCase):
-    """The hook that keeps what Clevis says in Debian's boot system, on its script as Debian 13 has it (clevis 20)."""
-    SCRIPT = """#!/bin/bash
+    """The hook that keeps when Clevis gave the disk its key in Debian's boot system, on Clevis's script as Debian 12 and 13 have it
+    (clevis 19, 20) and as the next Debian does (25). In the older one luks2_decrypt always ends with 1, whether it opened the disk
+    or not: `return 0` leaves the pipe's subshell only. So "Unlocked … with clevis" is never said there."""
+    OLD = """#!/bin/bash
+luks2_decrypt() {
+    local CRYPTTAB_SOURCE=$1
+    local PASSFIFO=$2
+    cryptsetup luksDump "$CRYPTTAB_SOURCE" | sed -rn 's|^\\s+([0-9]+): clevis|\\1|p' | while read -r id; do
+        decrypted=$(clevis decrypt "$id" 2>/dev/null)
+        [ $? -eq 0 ] || continue
+
+        # Fail safe
+        [ "$decrypted" != "" ] || continue
+
+        echo -n "${decrypted}" >"$PASSFIFO"
+        return 0
+    done
+
+    return 1
+}
+"""
+    NEW = """#!/bin/bash
+luks2_decrypt() {
+    local CRYPTTAB_SOURCE=$1
+    local PASSFIFO=$2
+    local pt
+
+    if pt=$(clevis decrypt "${CRYPTTAB_SOURCE}"); then
+        echo -n "${pt}" >"${PASSFIFO}"
+        return 0
+    else
+        return 1
+    fi
+}
+"""
+    LOOP = """cryptsetup() { printf '  0: clevis\\n'; }
+clevis() { [ -n "$OPENS" ] && echo key; }
 clevisloop() {
             if luks2_decrypt "${CRYPTTAB_SOURCE}" "${PASSFIFO}"; then
                 echo "Unlocked ${CRYPTTAB_SOURCE} with clevis"
@@ -200,8 +235,7 @@ clevisloop() {
                 OLD_CRYPTTAB_SOURCE=""
             fi
 }
-luks2_decrypt() { [ -n "$OPENS" ]; }
-CRYPTTAB_SOURCE=/dev/vda3 PASSFIFO=x
+CRYPTTAB_SOURCE=/dev/vda3 PASSFIFO=$FIFO
 
 clevisloop &
 echo $! >/run/clevis.pid
@@ -219,25 +253,44 @@ echo $! >/run/clevis.pid
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
         return util.read_text(self.path)
 
-    def run_script(self, text, opens, kept="kept"):
-        text = text.replace("/run/", os.path.join(self.tmp, kept) + "/")
-        r = subprocess.run(["bash", "-c", text + "wait\n"], capture_output=True, text=True, env=dict(os.environ, OPENS=opens))
-        self.assertEqual(r.stdout, "Unlocked /dev/vda3 with clevis\n" if opens else "")
+    def run_script(self, text, opens, kept="kept", asks=True):
+        """What the disk got. `asks`: askpass still waits at its FIFO; else the disk was opened meanwhile."""
+        where = os.path.join(self.tmp, kept)
+        text = text.replace("/run/", where + "/").replace("echo $! >%s/clevis.pid\n" % where, "")
+        fifo = os.path.join(self.tmp, "passfifo")
+        if os.path.exists(fifo):
+            os.remove(fifo)
+        if asks:
+            os.mkfifo(fifo)
+        askpass = subprocess.Popen(["timeout", "5", "cat", fifo], stdout=subprocess.PIPE, text=True) if asks and opens else None
+        r = subprocess.run(["bash", "-c", text + "wait\n"], capture_output=True, text=True, timeout=20, env=dict(os.environ, OPENS=opens, FIFO=fifo))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        return askpass.communicate(timeout=20)[0] if askpass else ""
 
-    def test_what_it_says_is_kept(self):
-        text = self.hook(self.SCRIPT)
-        os.makedirs(os.path.join(self.tmp, "kept"))
-        self.run_script(text, "")
+    def test_when_it_gave_the_key_is_kept(self):
         path = os.path.join(self.tmp, "kept", "kiwi-opened")
-        self.assertEqual(util.read_text(path), "kept\n")
-        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
-        self.run_script(text, "1")
-        self.assertRegex(util.read_text(path), r"^kept\n\d+\.\d+\n$")
-        self.run_script(text, "1", kept="nowhere")                      # nowhere to keep it: the disk opens all the same
+        os.makedirs(os.path.dirname(path))
+        for script in (self.OLD, self.NEW):
+            text = self.hook(script + self.LOOP)
+            self.assertEqual(self.run_script(text, ""), "")
+            self.assertEqual(util.read_text(path), "kept\n")
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            self.assertEqual(self.run_script(text, "1"), "key")
+            self.assertRegex(util.read_text(path), r"^kept\n\d+\.\d+\n$")
+            self.assertEqual(self.run_script(text, "1", kept="nowhere"), "key")     # nowhere to keep it: the disk opens all the same
+
+    def test_a_key_that_came_too_late_is_no_word(self):
+        """Someone typed the LUKS password while Clevis still asked a Tang server: askpass is gone, and its FIFO with it."""
+        path = os.path.join(self.tmp, "kept", "kiwi-opened")
+        os.makedirs(os.path.dirname(path))
+        for script in (self.OLD, self.NEW):
+            self.run_script(self.hook(script + self.LOOP), "1", asks=False)
+            self.assertEqual(util.read_text(path), "kept\n")
 
     def test_another_script_stays_as_it_is(self):
-        for script in (self.SCRIPT.replace("with clevis", "by clevis"), self.SCRIPT.replace("clevisloop &", "run clevisloop &")):
-            self.assertEqual(self.hook(script), script)
+        script = self.OLD + self.LOOP
+        for other in (script.replace("echo -n", "printf %s"), script.replace("clevisloop &", "run clevisloop &")):
+            self.assertEqual(self.hook(other), other)
         os.remove(self.path)
         r = subprocess.run(["sh", "-c", bootopen.CLEVIS_HOOK], capture_output=True, text=True, env=dict(os.environ, DESTDIR=os.path.join(self.tmp, "image")))
         self.assertEqual((r.returncode, r.stderr), (0, ""))

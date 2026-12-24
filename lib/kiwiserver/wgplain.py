@@ -64,9 +64,11 @@ class Peers:
         except ValueError as e:
             raise KiwiError("%s: %s is not a WireGuard state (%s)" % (self.name, self.path, e))
         if not self.state:                  # a master that never ran wg-easy: its own key, made here
+            from . import cli
             private, public = new_key()
             self.state = {"server": {"privateKey": private, "publicKey": public,
-                                     "address": str(self.vs.get("server_ip") or "10.8.0.1")}, "clients": {}}
+                                     "address": str(self.vs.get("server_ip") or cli.master_address(fleet, master) or "10.8.0.1")},
+                          "clients": {}}
         self.state.setdefault("clients", {})
 
     def login(self):

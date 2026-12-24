@@ -215,7 +215,8 @@ address, which any LAN can copy (the security scan's K1 and K3). Machine agent 3
 above say about version 1, about a kill switch that refuses version 2, and about a profile that
 differs with one master no longer holds:
 
-- **The profile** carries `killswitch` (the file version 2), `master a|b NAME DNS DOMAIN`,
+- **The profile** carries `killswitch` (the file version 2), `master a|b NAME DNS DOMAIN ADDRESS OWN`
+  (where its connection reaches the master, and the master's own VPN address, asked at home: [pc-at-home.md](pc-at-home.md)),
   `gateway IP MACS CHECKS NAME`, and `auto_connect off` when the desktop's block says so.
 - **The masters' connections are the agent's** in every case, also without kiwi-killswitch:
   each routes its master's VPN subnet and may carry the Internet, and `never-default` decides
@@ -270,8 +271,8 @@ Machine agent 43, after kiwi-killswitch's own drills against agent 39:
   its connection files) and makes a missing connection again at the next look (`conns_again`).
   A master that is named is made again at the address it last had when its name has none.
 - **A master that is gone without a word.** The tunnels' byte counters took 30 seconds and more.
-  Now `pick` sends an ICMP echo to the master's own VPN address (`master … ADDRESS` in the
-  profile, the fifth field) through its connection with every look, 2 seconds apart, counted
+  Now `pick` sends an ICMP echo to the master where its connection reaches it (`master … ADDRESS` in the
+  profile, the fifth field) through that connection with every look, 2 seconds apart, counted
   from when the look before began. Three in a row without an answer, and the other master takes
   over if it answers one. Only an echo counts: a check that falls back to TCP takes a refusal
   for an answer. A master that answers no echo is asked at a whole look whether it stops in a

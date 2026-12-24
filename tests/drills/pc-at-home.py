@@ -319,8 +319,8 @@ class Home(lab.Drill):
         address = near.identity(fleet, fleet.hosts["kumquat"])[1]
         conf = "kumquat.home.conf" if n == "gate" else "kumquat.home@gate-b.conf"
         key = wgeasy.config_public(open(os.path.join(self.net, "secrets", conf)).read())
-        if n in getattr(self, "ticketers", {}):
-            at(n, "pkill -f tickets.p[y]", check=False)
+        if n in getattr(self, "ticketers", {}):     # (this one alone: a namespace shares the VM's processes)
+            self.ticketers[n].kill(); self.ticketers[n].wait()
         log = open(os.path.join(self.w, n + ".tickets"), "a")
         self.ticketers = dict(getattr(self, "ticketers", {}), **{n: subprocess.Popen(
             lab.inside(n, [sys.executable, "-u", os.path.join(self.w, "tickets.py"), self.address[PC], self.keys[n], "%s=%s" % (address, key)]), stdout=log, stderr=log)})
@@ -328,7 +328,7 @@ class Home(lab.Drill):
 
     def forgets(self, n):
         """The master started anew: every address is at its own peer, and nobody knows a ticket."""
-        at(n, "pkill -f tickets.p[y]", check=False)
+        self.ticketers[n].kill(); self.ticketers[n].wait()
         at(n, "for k in $(wg show wg0 peers); do wg set wg0 peer $k remove; done; wg syncconf wg0 <(wg-quick strip %s)" % os.path.join(self.w, n, "km-vpn-server/wg0.conf"))
         self.tickets(n)
 
@@ -554,11 +554,12 @@ def case_master(d):
     print("== a master off, and one that started anew")
     d.cable("home")
     home(d, 60, "home after, s")
-    p = d.reads(d.address["nashi"], 100)
+    p = d.reads(d.address["nashi"], 20)         # (a master that starts anew interrupts nashi's own way too: not read then)
     time.sleep(2)
     d.link("h1", "down")
     time.sleep(12)
     same(d.carrier(), "kumquat", "gate gone 12 s: the other end")
+    d.ends(p, 15, "nashi read all the while")
     d.link("h1", "up")
     time.sleep(12)
     d.forgets("gate")
@@ -566,19 +567,18 @@ def case_master(d):
     same(d.carrier(), "kumquat", "the other end")
     d.forgets("gate-b")
     under(until(lambda: d.rtt("10.9.0.2") is not None, 40), 20, "gate-b too, after, s")
-    d.ends(p, 15, "nashi read all the while")
 
 
 def case_router(d):
     print("== the LAN's gateway is its router, by DHCP: home all the same")
     d.cable("")
-    d.named.kill(); at("kumquat", "pkill dnsmasq -f 'dhcp-rang[e]'", check=False)
+    d.named.kill(); d.named.wait()
     d.named = d.dhcp("kumquat", "lan", "192.168.1", "192.168.1.1")
     until(lambda: d.carrier() == "", 10)
     d.cable("home", wait=False)
     home(d, 40, "home after, s")
     d.cable("")
-    d.named.kill(); at("kumquat", "pkill -f 'dhcp-rang[e]'", check=False)
+    d.named.kill(); d.named.wait()
     d.named = d.dhcp("kumquat", "lan", "192.168.1", "192.168.1.21")
 
 

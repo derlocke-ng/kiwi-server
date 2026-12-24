@@ -1504,6 +1504,7 @@ near_out() {    # ADDRESS: its peer goes; the master carries it from the next pa
 }
 near_off() {    # none any more: not at home any more, Auto-connect off, the watch stops
     local ifc pub v
+    [ -n "$NEAR_IF${!NP[*]}" ] || [ -s "$wst/near.on" ] || return 0             # (none known: nothing is started for that every 2 s)
     if [ -s "$wst/near.on" ]; then
         while read -r ifc pub v; do
             wg set "$ifc" peer "$pub" remove 2>/dev/null

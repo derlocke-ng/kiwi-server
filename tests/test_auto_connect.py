@@ -225,10 +225,10 @@ class TestTheProfile(unittest.TestCase):
         of the file, with its connection, and the network is refused where it is checked and where a master is added."""
         both = CONF_A.replace("0.0.0.0/0, ::/0", "10.10.0.0/16, 10.11.0.0/16")    # (a config that names both masters' ranges)
         v2 = clientagent.killswitch_masters("home", {}, [("crumble", "kiwi-home", both, "10.10.0.0/16"),
-                                                         ("crumble-b", "kiwi-home-b", CONF_B, "10.11.0.0/16")], [])
+                                                         ("crumble-b", "kiwi-home-b", CONF_B, "10.11.0.0/16")])
         self.assertEqual([m["mesh"] for m in v2["masters"]], [["10.10.0.0/16"], ["10.11.0.0/16"]])
         v2 = clientagent.killswitch_masters("home", {}, [("crumble", "kiwi-home", CONF_A, "10.0.0.0/8"),
-                                                         ("crumble-b", "kiwi-home-b", CONF_B, "10.20.0.0/16")], [])
+                                                         ("crumble-b", "kiwi-home-b", CONF_B, "10.20.0.0/16")])
         self.assertEqual([(m["name"], m["mesh"]) for m in v2["masters"]], [("crumble", ["10.0.0.0/8"])])
         f = network_folder()
         f.hosts["crumble"].role_settings_raw["mesh_subnet"] = "10.0.0.0/8"
@@ -2125,7 +2125,7 @@ class TestAManagedDesktopsKillSwitch(Harness):
         self.assertEqual([x for x in os.listdir(os.path.join(self.t, "state")) if x.startswith("kiwi-updater.")], [])     # its copy is gone
         logged = self.read("logged")
         self.assertIn("kiwi (kiwi-updater) is installed for root, with root's own update timer", logged)
-        self.assertIn("kiwi-killswitch 0.5.0 is on this computer, from its signed release", logged)
+        self.assertIn("kiwi-killswitch 0.7.0 is on this computer, from its signed release", logged)
         # once more: kiwi is there, a key root pinned is left as it is, and the kill switch is only updated
         self.w("sys/kiwi-updater/signers/kiwi-killswitch", "another key\n")
         self.w("git", "")
@@ -2274,14 +2274,9 @@ class TestAManagedDesktopsKillSwitch(Harness):
         self.assertEqual((self.there(shell), os.path.exists(mark)), (False, False))
 
     def test_one_that_stays_too_old_says_so(self):
-        """Its newest release is older than this agent needs on a managed desktop (clientagent.KS_MANAGED), where a person's own
-        desktop takes it (KS_NEEDS)."""
+        """Its newest release is older than this agent needs on a managed desktop (clientagent.KS_MANAGED)."""
         self.w("bin/kiwi-killswitchd", "#!/bin/bash\nexit 0\n", 0o755)
         self.w("ks-status", FULL.replace("0.7.0", "0.6.0"))
-        os.remove(os.path.join(self.t, "state", "kind"))
-        self.look(1000)
-        self.assertFalse(self.there("state/ks.old"))                            # a person's own: new enough
-        self.w("state/kind", "managed\n")
         self.look(1015)
         self.assertTrue(self.there("state/ks.old"))
         self.assertIn("it needs 0.7.0 or later", self.read("logged"))

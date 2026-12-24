@@ -4,7 +4,7 @@ module:
   name: vpn-server
   title: VPN server (WireGuard)
   summary: "The VPN your devices connect to"
-  version: 1.15.0
+  version: 1.16.0
   description: "WireGuard — the entry point for every device, desktop and node; its default route points at the VPN client for the multihop. Plain WireGuard, its peers from the network's data, or wg-easy (wg_easy on)"
   category: core
   node_types: [master]
@@ -35,6 +35,8 @@ templates:
   fed_link_conf: fed-link.json.j2
   masters_script: masters.sh.j2
   masters_conf: masters.conf.j2
+  home_script: home.sh.j2
+  home_conf: home.conf.j2
   wg_conntrack_service: kn-wg-conntrack.service.j2
 
 derived:
@@ -62,6 +64,9 @@ outputs:
   # the link to the other master in use (its keys and place are read again when they change: a rotation restarts nothing)
   masters_script: { path: "{{ container_prefix }}-vpn-server/masters.sh", mode: 0755, when: other_master }
   masters_conf: { path: "{{ container_prefix }}-vpn-server/masters.conf", mode: 0600, when: other_master, live: true }
+  # a PC at home comes through its site's gateway node (the key of its tickets is read with each: a new one restarts nothing)
+  home_script: { path: "{{ container_prefix }}-vpn-server/home.sh", mode: 0755, when: home_key }
+  home_conf: { path: "{{ container_prefix }}-vpn-server/home.conf", mode: 0600, when: home_key, live: true }
   wg_conntrack_service: { kind: host_unit, name: kn-wg-conntrack.service }
 
 storage:
@@ -210,6 +215,17 @@ settings:
     label: Port of the link between the masters (UDP)
     help: "Where each of two masters in use listens for the other one. A firewall in front of one of the two at least must let it through."
     default: 51823
+  - key: home_key
+    type: secret
+    group: Generated
+    label: Key of the PCs' tickets
+    help: "The control node signs with it that a PC at home comes through its site's gateway node. This master's own, from the network's seed. kiwi-server fills it in."
+  - key: home_port
+    type: int
+    group: Advanced
+    label: Port for a PC at home (TCP)
+    help: "Where a PC that is at home hands over its ticket. On the VPN only."
+    default: 51826
   - key: federation
     type: object
     label: Linked networks

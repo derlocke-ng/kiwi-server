@@ -82,6 +82,16 @@ iptables -t nat -A POSTROUTING -j KIWI_GROUPS_NAT
   done ) > /proc/1/fd/1 2>&1 &
 echo $! > /run/kiwi-groups.pid
 
+{% if home_key %}
+# A PC at home (kiwi-server docs/design/pc-at-home.md): it comes through its site's gateway node, and home.sh gives that node's peer
+# the PC's address for a ticket the control node signed. The PC hands it over here, from its own address, whatever its group may
+# reach; WireGuard says that the address is its own, so only what comes in on wg0 counts
+iptables -I INPUT 1 -p tcp --dport {{ home_port }} -j DROP
+iptables -I INPUT 1 -i wg0 -s {{ mesh_subnet }} -p tcp --dport {{ home_port }} ! --syn -j ACCEPT
+iptables -I INPUT 1 -i wg0 -s {{ mesh_subnet }} -p tcp --dport {{ home_port }} --syn -m hashlimit --hashlimit-upto 60/min --hashlimit-burst 30 --hashlimit-mode srcip --hashlimit-name kiwi_home -j ACCEPT
+( until bash /etc/wireguard/home.sh; do sleep 5; done ) > /proc/1/fd/1 2>&1 &
+
+{% endif %}
 # the nodes this master hands visitors on to ask its port 80 for the addresses the network's own
 # machines come from (fail2ban there never bans them): port 80 has nothing else but redirects
 {% for ip in ((exposed or {}).get('names') or {}).values() | unique %}

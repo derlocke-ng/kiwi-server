@@ -36,6 +36,9 @@ MARKS=0x00ff0000
 # A gateway node carries the PCs that are at home (kiwi-server docs/design/pc-at-home.md): what they send into the VPN looks in table
 # 154 (out), which knows the masters only, and what they send to the Internet in the LAN's table 128
 CARRIES={{ '1' if gateway else '' }}
+# The one name server of a phone on the VPN, the same on every master (kiwi-server docs/design/one-address.md). For whom this machine
+# carries its own DNS server answers there (DNS_OWN, a container's address) while it does; else the question goes on to a master
+DNS_AT="{{ (mesh_a | names_address) if gateway else '' }}" DNS_OWN="{{ dns_ip if gateway and 'dns' in modules and not (module_config.get('dns') or {}).get('network_mode') else '' }}"
 # Where the first master answers, then each of its standby masters: address:WireGuard port:SSH port. A standby master has
 # its master's WireGuard key and VPN address (kiwi-server docs/design/standby.md). Which one the tunnel goes to now is
 # kept across a restart: the master may still be away then
@@ -371,6 +374,8 @@ N
         local rules
         rules=$(sed -n 's/^-A /-A KIWI_HOME /p' "$near" 2>/dev/null) || return 1
         [ -n "$rules" ] && ! grep -qvE '^-A KIWI_HOME( [A-Za-z0-9./:,!_-]+)+$' <<<"$rules" || return 1
+        # (every group asks the network's names, as at a master: before a narrow group's rules, which close the rest of the VPN)
+        [ -z "$DNS_AT" ] || rules=$(printf -- '-A KIWI_HOME -d %s -p %s --dport 53 -j RETURN\n' "$DNS_AT" udp "$DNS_AT" tcp)$'\n'$rules
         if [ "$rules" = "$home_had" ] && iptables -t mangle -C PREROUTING -i "$SITE" -j KIWI_HOME 2>/dev/null; then return 0; fi
         home_had=''
         iptables-restore -w 5 --noflush 2>/dev/null <<<"$(printf '*mangle\n:KIWI_HOME - [0:0]\n%s\nCOMMIT' "$rules")" || return 1
@@ -404,10 +409,21 @@ N
         if [ -n "$CARRIES" ]; then gate_set pcs "${all%, }" && gate_set back "${answers%, }" || return 1; fi
         pc_said="$all|$from|$lan|$full"
     }
-    pc_said=none
+    pc_said=none dns_said=none
+    dns_here() {    # is this machine's own DNS server there for whom it carries? Its TCP port says so, and nothing is asked that it would log
+        local x=''
+        [ -n "$pc_on" ] && [ -n "$DNS_AT" ] && [ -n "$DNS_OWN" ] || return 0
+        # shellcheck disable=SC2016
+        if timeout 1 bash -c 'exec 6<>"/dev/tcp/$1/$2"' _ "$DNS_OWN" "${KIWI_MESH_DNS_PORT:-53}" 2>/dev/null; then x=$DNS_AT; fi
+        [ "$x" != "$dns_said" ] || return 0
+        nft -f - 2>/dev/null <<<"flush set inet kiwi_mesh_pc dns
+$( [ -z "$x" ] || echo "add element inet kiwi_mesh_pc dns { $x }")" || return 0
+        case $dns_said-$x in none-|*-"$DNS_AT") ;; *) echo "mesh: the DNS server here does not answer: a phone at home asks a master's" ;; esac
+        dns_said=$x
+    }
     pc_none() {     # (nothing to take away while there was no PC. What a watch before this one left went with it: ExecStopPost)
         [ -n "$pc_on" ] || return 0
-        pc_on=''; pc_said=none; home_had=''
+        pc_on=''; pc_said=none; dns_said=none; home_had=''
         nft delete table inet kiwi_mesh_pc 2>/dev/null || true
         if [ -n "$CARRIES" ]; then
             gate_set pcs '' || true; gate_set back '' || true
@@ -429,6 +445,7 @@ N
     # with a full tunnel. It never leaves by any other card: not into this LAN, not to a container
     chain passes {
         type filter hook prerouting priority raw + 1; policy accept;
+        iifname \"$SITE\" ip saddr @pcs ip daddr @dns meta l4proto { tcp, udp } th dport 53 accept
         iifname \"kiwi-mesh-*\" ip saddr @pcs ip daddr != $own notrack
         iifname \"kiwi-mesh-*\" ip daddr @pcs ip saddr != $own notrack
     }
@@ -439,11 +456,16 @@ N
         ip daddr @pcs ip daddr @here meta mark set meta mark and $(( ~MARKS & 0xffffffff )) or ${MARK[pc]} return
         ip saddr != @pcs return
         ip daddr $own return
+        ip daddr @dns meta l4proto { tcp, udp } th dport 53 return
         # (its other addresses, on the LAN and to its containers, and broadcasts: the groups' rules do not name them)
         ip saddr @pcs fib daddr type != unicast drop
         ip saddr . ip daddr @lan return
         meta mark set meta mark and $(( ~MARKS & 0xffffffff )) or ${MARK[out]}
-    }
+    }$( [ -z "$DNS_OWN" ] || echo "
+    chain names {
+        type nat hook prerouting priority -110; policy accept;
+        iifname \"$SITE\" ip saddr @pcs ip daddr @dns meta l4proto { tcp, udp } th dport 53 dnat ip to $DNS_OWN
+    }")
     chain only {
         type filter hook forward priority filter - 1; policy accept;
         iifname != \"$SITE\" return
@@ -464,6 +486,7 @@ table inet kiwi_mesh_pc {
     set from { type ipv4_addr; }
     set full { type ipv4_addr; }
     set lan { type ipv4_addr . ipv4_addr; }
+    set dns { type ipv4_addr; }
     set here { type ipv4_addr; size 4096; flags dynamic,timeout; }
     chain came {
         type filter hook prerouting priority mangle + 2; policy accept;
@@ -479,7 +502,7 @@ table inet kiwi_mesh_pc {
     }$carry
 }
 N
-        pc_on=1; pc_said=none; pc_rule
+        pc_on=1; pc_said=none; dns_said=none; pc_rule
         ip rule add pref "${WAY[pc]}" fwmark "${MARK[pc]}/$MARKS" lookup "${WAY[pc]}" 2>/dev/null || { pc_none; return 1; }
         if [ -n "$CARRIES" ]; then      # (no route in either table: nowhere. The machine's own table leads out of its own line)
             { ip rule add pref "${WAY[out]}" fwmark "${MARK[out]}/$MARKS" lookup "${WAY[out]}" && ip rule add pref 155 fwmark "${MARK[out]}/$MARKS" lookup 128; } 2>/dev/null || { pc_none; return 1; }
@@ -678,9 +701,10 @@ N
             if [ -n "$pc_on" ] && ! pc_table; then pcs_count=0; fi
             if [ -n "$CARRIES" ] && [ -n "${!n_pc[*]}" ] && ! home_rules; then pcs_count=0; fi       # (nor a PC here without its group's rules)
          # (somebody took the table away, and it does not come back)
-            pc_quiet
+            pc_quiet; dns_here
         fi
         neighbours
+        [ "$dns_said" != none ] || dns_here
         # ---- one packet to each master and each neighbour, all at once ----
         pids=(); who=()
         for x in a b; do

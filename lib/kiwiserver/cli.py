@@ -5838,6 +5838,7 @@ def cmd_apply(args):
                 # its disk first (over SSH, nothing restarts): the starter's TPM gives way to the rings or the console key
                 if unlock.wanted(h) and ringsmod.switched_off(fleet, h, servers or {}):
                     util.say("%s: its network unlock is off: its Clevis binding stays as it is" % h.name)
+                    renew_boot_ssh(h, tgt, servers)
                 elif unlock.wanted(h):
                     try:
                         unlock.bind(h, tgt, servers)
@@ -5849,6 +5850,7 @@ def cmd_apply(args):
                                   "after they answer" % (h.name, e))
                         if h.target in ("coreos", "ucore"):
                             unlock.drop_standin(h, tgt)
+                        renew_boot_ssh(h, tgt, servers)
                 elif h.target in ("coreos", "ucore"):
                     unlock.drop_standin(h, tgt)
                 if not unlock.wanted(h) and (h.target in ("debian", "coreos", "ucore")
@@ -5907,34 +5909,12 @@ def cmd_apply(args):
                               % (h.name, util.do("Update on its page tries again", "sudo kiwi-stack update on the machine")))
             if unlock.wanted(h) and ringsmod.switched_off(fleet, h, servers or {}):
                 util.say("%s: its network unlock is off: its Clevis binding stays as it is" % h.name)
+                renew_boot_ssh(h, tgt, servers)
             elif unlock.wanted(h):
                 try:
                     unlock.bind(h, tgt, servers)
                 except KiwiError as e:
-                    # its rings are not there yet (the machine that serves them comes later): the disk
-                    # keeps the key for its screen until an apply after they answer
-                    try:
-                        bound = unlock.rings_bound(h, tgt)
-                    except KiwiError:
-                        bound = []
-                    if bound:
-                        # bound before, and a ring is only away now (22 Nov 2026: lychee off, and lime and papaya
-                        # were put to "its key only" for good): the binding stays as it is
-                        util.warn("%s: not all of its Tang servers answered (%s): its disk's Clevis binding stays as it was; the next "
-                                  "apply checks it again" % (h.name, str(e).splitlines()[-1][:120]))
-                    else:
-                        util.warn("%s: its disk has no Clevis binding to its Tang servers yet: %s. It unlocks with its LUKS password until an apply "
-                                  "after they answer" % (h.name, e))
-                    if not bound and h.target in ("coreos", "ucore"):
-                        unlock.drop_standin(h, tgt)
-                    elif not bound:
-                        remote.run(tgt, unlock.INSTALL_KEY_ONLY)
-                        if h.cfg["unlock"].get("ssh"):
-                            # who may reach its boot system (the openers) does not wait for every ring to answer
-                            try:
-                                unlock._initramfs_ssh(h, tgt, servers)
-                            except KiwiError as e2:
-                                util.warn("%s: its Boot SSH keys were not updated: %s" % (h.name, e2))
+                    tang_away(h, tgt, servers, e)
             elif h.target in ("coreos", "ucore"):      # the starter's TPM, on a machine with no rings: the console key instead
                 unlock.drop_standin(h, tgt)
             elif h.target == "debian" and luks.uses_one_time_key(h):    # encrypted, no ring: its key only
@@ -6164,6 +6144,44 @@ def cmd_apply(args):
         raise KiwiError("; ".join(([("were unreachable and skipped: %s" % ", ".join(away))] if away else [])
                                   + ([("left alone as the only master: %s" % ", ".join(alone))] if alone else [])
                                   + ([("not on the newest OS image: %s" % ", ".join(behind))] if behind else [])))
+
+
+def renew_boot_ssh(h, tgt, servers):
+    """SSH in its boot system brought up to date though not all of its Tang servers answer: that is when Unlock disk is
+    needed, and a boot system from an older release may not take the LUKS password (the owner's lemonaide, 24 Dec 2026: an
+    update left it as it was, and after the restart only its keyboard opened the disk)."""
+    if not h.cfg["unlock"].get("ssh"):
+        return
+    try:
+        if not unlock.debian_like(h):       # CoreOS brings up no network there unless its boot is told to
+            remote.run(tgt, unlock.BOOT_NETWORK_COREOS, ("\n".join(unlock.boot_network_kargs(h)) + "\n").encode())
+        unlock._initramfs_ssh(h, tgt, servers)
+    except KiwiError as e:
+        util.warn("%s: its Boot SSH was not updated (%s): after a restart Unlock disk may not open it, its LUKS password at its "
+                  "console does" % (h.name, str(e).splitlines()[-1][:160]))
+
+
+def tang_away(h, tgt, servers, e):
+    """An apply whose Clevis binding was not made or checked, as not every Tang server of the machine answered (`e`)."""
+    # its rings are not there yet (the machine that serves them comes later): the disk
+    # keeps the key for its screen until an apply after they answer
+    try:
+        bound = unlock.rings_bound(h, tgt)
+    except KiwiError:
+        bound = []
+    if bound:
+        # bound before, and a ring is only away now (22 Nov 2026: lychee off, and lime and papaya
+        # were put to "its key only" for good): the binding stays as it is
+        util.warn("%s: not all of its Tang servers answered (%s): its disk's Clevis binding stays as it was; the next "
+                  "apply checks it again" % (h.name, str(e).splitlines()[-1][:120]))
+    else:
+        util.warn("%s: its disk has no Clevis binding to its Tang servers yet: %s. It unlocks with its LUKS password until an apply "
+                  "after they answer" % (h.name, e))
+    if not bound and h.target in ("coreos", "ucore"):
+        unlock.drop_standin(h, tgt)
+    elif not bound:
+        remote.run(tgt, unlock.INSTALL_KEY_ONLY)
+    renew_boot_ssh(h, tgt, servers)
 
 
 def at_once(n, asked=None):
@@ -7815,6 +7833,23 @@ def status_from_control(fleet, args):
             "silent": seen.get("silent") or []}         # (the services that do not answer: Overview's Services down)
 
 
+CONTROL_SOON = 3        # seconds the control node gets before the machines are asked from here too
+
+
+def control_soon(fleet, args, got):
+    """status_from_control, or None after CONTROL_SOON: one that is off must not keep the machines' own answers back. One that
+    is only slow (found at its LAN address, busy) still says it into `got`."""
+    def ask():
+        try:
+            got.append(status_from_control(fleet, args))
+        except Exception as e:      # noqa: BLE001     (the machines are asked from here then)
+            util.warn("the control node did not say how the machines are (%s)" % str(e)[:120])
+    t = threading.Thread(target=ask, daemon=True)
+    t.start()
+    t.join(CONTROL_SOON)
+    return got[0] if got else None
+
+
 # a machine's look ends: one that hangs (switched off under an open connection) is unreachable after
 # this, and the control page's look over every machine finishes (1 Dec 2026: it stayed on "Checking")
 STATUS_TIMEOUT = 90
@@ -7846,9 +7881,11 @@ def cmd_status(args):
     is doing, and what is wrong with it. Every host at once, so one that is
     off costs the others nothing."""
     fleet, roles, ms = load(args)
-    seen = status_from_control(fleet, args)
+    each = getattr(args, "as_they_answer", False)
+    late = []           # the control node's look, when it comes while the machines are asked from here
+    seen = control_soon(fleet, args, late) if each else status_from_control(fleet, args)
     if seen is not None:
-        print(json.dumps(seen, indent=2))
+        print(json.dumps(seen, indent=None if each else 2), flush=True)
         return
     hosts = fleet.select(args.hosts)
     if args.ssh and len(hosts) != 1:
@@ -7933,7 +7970,7 @@ def cmd_status(args):
                 notes.append(facts.Note(text, "Prune", *backupmod.prune_words(fleet, h.name)))
         return {"host": h.name, "target": tgt, "ok": True, "output": human, "state": state,
                 "problems": problems, "notes": notes, "details": facts.details(notes), "facts": measured}
-    if getattr(args, "stream", False):  # each machine's row as one line of JSON, as it answers (the control node's look)
+    if each or getattr(args, "stream", False):  # each machine's row as one line of JSON, as it answers (the control node's look)
         with concurrent.futures.ThreadPoolExecutor(max_workers=at_once(len(hosts))) as pool:
             for fut in concurrent.futures.as_completed([pool.submit(ask, h) for h in hosts]):
                 o = fut.result()
@@ -7943,6 +7980,8 @@ def cmd_status(args):
                 if any(p.get("key") in facts.CONTAINER_KEYS for p in o["problems"]):
                     name_under_parts(fleet.hosts[o["host"]], roles, ms, o["problems"])
                 print(json.dumps(o), flush=True)
+        if late and late[0]:        # it knows more than the machines say here: its emergencies, services that do not answer
+            print(json.dumps(late[0]), flush=True)
         return
     with concurrent.futures.ThreadPoolExecutor(max_workers=at_once(len(hosts))) as pool:
         out = list(pool.map(ask, hosts))
@@ -12624,10 +12663,11 @@ def cmd_device(args):
             for m, done in cut.items():
                 util.say("%s on %s: %s" % (args.name, m, ("on its VPN server again" if args.undo else "off its VPN server") if done
                                            else "no answer: still %s it" % ("off" if args.undo else "on")))
-            from . import clientagent
-            if not args.undo and args.name.strip().lower() in clientagent.names(fleet):       # (near.py: the nodes know no cut)
-                util.say("A PC at home stays connected to the nodes of its site until it is removed: kiwi-server device remove %s %s"
-                         % (typed_path(args.fleet), args.name.strip().lower()))
+            from . import clientagent, near
+            if not args.undo and near.carriers(fleet):       # (near.py: the nodes know no cut)
+                util.say("A %s at home stays connected to the nodes of its site until it is removed: kiwi-server device remove %s %s"
+                         % ("PC" if args.name.strip().lower() in clientagent.names(fleet) else "phone", typed_path(args.fleet),
+                            args.name.strip().lower()))
         return 0 if all(cut.values()) else 1
     if args.action == "qr":
         args.file, args.fleet = args.fleet, None        # no fleet: nothing for save_store to write
@@ -13254,6 +13294,8 @@ def build_parser():
     s.add_argument("--stream", action="store_true", help="each machine as one line of JSON, as it answers")
     s.add_argument("--reports", metavar="DIR", help="the folder with the machines' own reports (the machine agent): a machine "
                    "that reported in the last minutes is not logged in to")
+    s.add_argument("--as-they-answer", action="store_true", help="--porcelain, one line of JSON each: the control node's last "
+                   "status check whole, else each machine as it answers (the app)")
     s.add_argument("--direct", action="store_true", help="--porcelain: ask the machines from here even when this controller "
                    "has joined a control node (whose last status check is read otherwise)")
     s = sub("connect", cmd_connect); s.add_argument("fleet", metavar="network")

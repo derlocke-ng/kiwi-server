@@ -125,7 +125,7 @@ def pages(fleet_dir):
 
 # What the agents of machines and computers ask of the control node (web.py). One that is not in charge answers 421, and they
 # go on to their next address (machineagent.WAYS)
-AGENTS = re.compile(r"/api/(report|machines/report|client-report|client/report|desktops/report|client/(ca|agent|profile)|client/(join|code)/.*"
+AGENTS = re.compile(r"/api/(report|machines/report|client-report|client/report|desktops/report|client/(ca|agent|profile|near)|device/near|client/(join|code)/.*"
                     r"|desktops/enrol/.*|(pieces|bundle|netboot|agent)/.*)")
 
 

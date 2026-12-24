@@ -2055,6 +2055,8 @@ def cmd_list(args):
             master_ip if h.role in roles and roles[h.role].node_type == "master" else "")
         nxt = next_step(fleet, roles, h, errs, o)
         rows.append({"name": h.name, "hostname": h.hostname, "target": h.target, "role": h.role, "standby_of": h.standby_of or "",
+                     # the second master in use: the first one's name, whose standby master it can become again (masters.stand_by)
+                     "second_of": masters[0]["name"] if h.name in [m["name"] for m in masters[1:]] else "",
                      "site": site_of(h, written=True),       # (its settings'; where it reports from: `reported`)
                      # another site than its settings say, where it reports from, and since when: {site, since} or None
                      "reported": reported_sites(fleet).get(h.name) if site_of(h) != site_of(h, written=True) else None,

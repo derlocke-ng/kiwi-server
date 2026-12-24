@@ -208,6 +208,7 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
         elif phase in ("build", "install") and not new:
             pending = "Not applied yet"
     return {"name": name, "role": listed.get("role") or "bare", "standby_of": listed.get("standby_of") or "",
+            "second_of": listed.get("second_of") or "",           # the second master in use: the first one's name
             "hostname": listed.get("hostname") or "", "modules": listed.get("modules") or [], "phase": phase,
             "site": listed.get("site") or "home", "vpn_ip": listed.get("vpn_ip") or "", "applied": applied,
             # another site than its settings say, where it reports from, and since when ({site, since}: `list`'s reported)
@@ -718,6 +719,7 @@ def machine_menu(m):
     return [("luks-new", "LUKS password…", "Your own, or a generated one", e[3]) if m["new"] and e[0] == "luks-new" else e
             for e in areas.MACHINE_MENU
             if (e[0] != "mtu" or m["role"] == "node") and (e[0] != "in-use" or m["standby_of"])
+            and (e[0] != "standby" or m["second_of"])
             and (e[0] not in ("vps-restart", "vps-server") or m.get("provider"))
             and (e[0] != "luks" or m.get("luks_kept"))
             and (e[0] != "luks-new" or m.get("luks_kept") or m["new"] and m.get("luks_disk"))
@@ -808,7 +810,7 @@ def away_words(first, name):
 def master_ask(rep):
     """The one question before a standby master is put in use: [heading, body, verb]."""
     return ["Use %s as a master?" % rep["name"],
-            "It stops being the standby master of %s. Nothing is applied yet. There is no button for the way back." % rep["first"],
+            "It stops being the standby master of %s. Nothing is applied yet. Use as standby is the way back." % rep["first"],
             "Use as master"]
 
 
@@ -832,6 +834,61 @@ def master_place(name, rep, away=""):
                             row("Use as master", "Changes the settings, applies nothing",
                                 buttons=[button("Use as master…", "master-use:%s" % name, "suggested", master_ask(rep))])])]
     return {"key": "master-use", "title": "Use as master", "sub": name, "back": {"to": "/hosts/%s" % name, "label": name}, "parts": parts}
+
+
+def standby_rows(rep):
+    """The second master in use a standby master again, before it is done (masters.plan): (what changes, what comes after), as rows."""
+    name, first, places = rep["name"], rep["first"], rep.get("places") or {}
+    waits = [row(x["machine"], x["text"], dot="bad", lines=0) for x in rep.get("blocked") or []]
+    exits = [row("Internet through %s" % first, "For %s" % facts.listed(rep["groups"], 50))] if rep.get("groups") else []
+    if rep["stage"] == "devices":
+        who = facts.listed(rep["devices"], 40)
+        return waits + exits + [row("New WireGuard configs", who), row("%s stays in use" % name, "Until they have them")], \
+            [row("New QR codes", "%s scan again" % who if len(rep["devices"]) > 1 else "%s scans again" % who),
+             row("Use as standby", "Once more, for the rest")]
+    if rep["stage"] == "rest":
+        return [row("Its old keys and places", "What is left of them goes")], [row("Apply %s" % first, "%s after it" % name)]
+    count = ["%d %s" % (len(places[k]), k if len(places[k]) > 1 else k[:-1]) for k in ("machines", "desktops", "devices") if places.get(k)]
+    now = waits + [row("Standby master", "Of %s, no longer beside it" % first)] + exits
+    now += [row("Public endpoint", value=str(rep["endpoint"]))] if rep.get("endpoint") else []
+    now += [row("Places on it go", ", ".join(count))] if count else []
+    now += [row("Keeps its own", ", ".join(rep["kept"]), lines=0)] if rep.get("kept") else []
+    now += [row("Takes from %s" % first, ", ".join(rep["goes"]), lines=0)] if rep.get("goes") else []
+    now += [row("Old configs end", "%s: with the new one only" % facts.listed(rep["waiting"], 30), dot="warn")] if rep.get("waiting") else []
+    then = [row("Apply %s" % first, "%s after it, with the keys of %s" % (name, first))]
+    if places.get("machines"):
+        then.append(row("Apply the nodes", facts.listed(places["machines"], 50)))
+    if rep.get("configs"):
+        then.append(row("New QR codes", "When it suits: the VPN goes on"))
+    return now, then
+
+
+def standby_ask(rep):
+    """The one question before the way back: [heading, body, verb]."""
+    return ["Use %s as a standby?" % rep["name"],
+            "%s stays in use until the devices have their new configs. Nothing is applied yet." % rep["name"] if rep["stage"] == "devices" else
+            "%s carries everyone then. Nothing is applied yet. Use as master is the way back." % rep["first"], "Use as standby"]
+
+
+def standby_preview_text(rep):
+    """The preview as lines, for Kiwi Server's question."""
+    line = lambda r: "%s: %s" % (r["title"], r["sub"] or r.get("value") or "")      # noqa: E731
+    now, then = standby_rows(rep)
+    return "\n".join([line(r) for r in now] + ["", "Next steps:"] + ["%d. %s" % (i, line(r)) for i, r in enumerate(then, 1)])
+
+
+def standby_place(name, rep):
+    """The second master's ⋮, Use as standby…: what changes, what comes after, and the one button; none while somebody would lose
+    the VPN by it (rep's blocked). `rep`: masters.plan as the command says it, or {error}."""
+    if rep.get("error"):
+        parts = [{"kind": "banner", "title": rep["error"], "level": "bad"}]
+    else:
+        now, then = standby_rows(rep)
+        parts = [group("What changes", now), group("Next steps", then, desc="Yours, after it"),
+                 group("", [row("Use as standby", "Not now: somebody would lose the VPN", off=True) if rep.get("blocked") else
+                            row("Use as standby", "Changes the settings, applies nothing",
+                                buttons=[button("Use as standby…", "standby-use:%s" % name, "suggested", standby_ask(rep))])])]
+    return {"key": "standby-use", "title": "Use as standby", "sub": name, "back": {"to": "/hosts/%s" % name, "label": name}, "parts": parts}
 
 
 def machine_banner(m, now=None):

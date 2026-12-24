@@ -112,6 +112,8 @@ WORDS = (
     (r"a running Debian machine adopted", "{host} adopted", "A running Debian machine"),
     (r"a router's script made", "Router script made", "{host}"),
     (r"a standby master made a second master in use", "Standby in use", "{host} is the second master now"),
+    (r"a second master in use made a standby master again", "Standby again", "{host} is no second master any more"),
+    (r"a second master in use gives up its devices", "Devices moved", "Their Internet leaves {host}: new QR codes"),
     (r"places on a second master in use", "VPN addresses added", "{host}, on the second master"),
     (r"settings changed", "Settings changed", "{host}"),
     (r"stopped a job", "Job stopped", "{host}"),

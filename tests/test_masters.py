@@ -843,7 +843,11 @@ class TestMasters(Base):
 # the control node runs `masters` and what the page's first run and a standby master need for real; any other command says
 # what it was asked and does nothing (no machine is reached from a test)
 KIWI = ("import sys\nif sys.argv[1:2] in (['list'], ['masters'], ['roles'], ['targets']):\n"
-        "    sys.path.insert(0, %r)\n    from kiwiserver import cli\n    sys.exit(cli.main(sys.argv[1:]))\n"
+        "    sys.path.insert(0, %r)\n    from kiwiserver import cli, remote\n"
+        # (the way back asks both masters who goes through them: they answer, and nobody does)
+        "    if '--standby' in sys.argv:\n        remote.answering = lambda h: 'core@' + h.name\n"
+        "        remote.run = lambda *a, **k: b'started 2026-12-24T01:00:00Z\\nheard\\n'\n"
+        "    sys.exit(cli.main(sys.argv[1:]))\n"
         "print('ran', *sys.argv[1:])\n" % os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 
@@ -928,6 +932,19 @@ class TestMastersApi(StoreBase):
         self.assertEqual(st, 200, out)
         self.assertEqual(sorted(out), ["done", "failed"])
         self.assertEqual(self.call({"name": "lychee", "places": True})[0], 400)
+        # and back (backlog 204): not while somebody goes through it alone, and the network's file is as it was
+        self.assertEqual(next(h for h in self.c.fleet_info()["hosts"] if h["name"] == name)["second_of"], first)
+        blocked = util.NamedError("master-carries", "not now: papaya: only %s hears it" % name)
+        with mock.patch.object(self.c, "_master_standby", mock.Mock(side_effect=blocked)):
+            self.assertEqual(self.call({"name": name, "standby": True})[0], 409)
+        self.assertEqual(self.call({"name": first, "standby": True})[0], 400)
+        self.assertEqual(self.call({"name": name, "standby": True}, token=None)[0], 401)
+        st, out = self.call({"name": name, "standby": True})
+        self.assertEqual((st, out.get("stage"), out.get("first"), out.get("endpoint")), (200, "standby", first, "45.0.0.8"), out)
+        data = self.fleet_file()
+        self.assertNotIn(name, data["hosts"])
+        self.assertEqual(data["hosts"][first]["standby"][name]["endpoint"], "45.0.0.8")
+        self.assertEqual((self.c.audit_tail(1)[0]["what"], self.c.fleet_info()["masters"][1:]), ("a second master in use made a standby master again", []))
 
     def test_the_page_shows_what_changes_and_asks_once(self):
         """A standby master's Use as master…: its place changes nothing; its button puts it in use, once."""
@@ -946,7 +963,7 @@ class TestMastersApi(StoreBase):
             self.assertNotIn("/hosts/%s/master" % first, ask("/hosts/%s" % first)[1])
             before = self.fleet_file()
             body = ask("/hosts/%s/master" % name)[1]
-            for said in ("What changes", "45.0.0.8", "No standby master", "Apply %s" % name, "There is no button for the way back"):
+            for said in ("What changes", "45.0.0.8", "No standby master", "Apply %s" % name, "Use as standby is the way back"):
                 self.assertIn(said, body)
             self.assertIn("is no standby master", ask("/hosts/%s/master" % next(n for n, h in before["hosts"].items() if h["role"] == "node"))[1])
             self.assertEqual(self.fleet_file(), before)
@@ -964,6 +981,18 @@ class TestMastersApi(StoreBase):
             self.assertEqual((data["hosts"][name]["role"], "standby" in data["hosts"][first]), ("master", False))
             self.assertIn("in use already", ask("/hosts/%s/master" % name, {"csrf": tok})[1])      # pressed twice
             self.assertEqual(self.fleet_file(), data)
+            # its way back, the same way: its place says what changes and changes nothing, its button does it once
+            where = "/hosts/%s/master/standby" % name
+            self.assertIn(where, ask("/hosts/%s" % name)[1])
+            self.assertNotIn("/hosts/%s/master/standby" % first, ask("/hosts/%s" % first)[1])
+            body = ask(where)[1]
+            for said in ("What changes", "Of %s, no longer beside it" % first, "45.0.0.8", "Apply %s" % first):
+                self.assertIn(said, body)
+            ask(where, {"csrf": "wrong"})
+            self.assertEqual(self.fleet_file(), data)
+            self.assertIn("%s is the standby master of %s again" % (name, first), ask(where, {"csrf": tok})[1])
+            self.assertNotIn(name, self.fleet_file()["hosts"])
+            self.assertIn("is a standby master already", ask(where, {"csrf": tok})[1])
 
 
 if __name__ == "__main__":

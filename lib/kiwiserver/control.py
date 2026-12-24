@@ -5980,6 +5980,38 @@ class Control:
         self.fleet_info(fresh=True)
         return out
 
+    def standby_preview(self, name):
+        """What master_standby would do now to the second master in use `name`, and who would lose the VPN by it (`--standby
+        --dry-run`; both masters are asked). Nothing is changed. KiwiError: why it cannot be."""
+        return self._master_standby(name, "--dry-run")
+
+    def master_standby(self, name, user="admin"):
+        """The second master in use `name` a standby master again, as far as it can go now (`kiwi-server masters NAME --standby`,
+        masters.stand_by, backlog 204): what the command says, {name, first, stage, devices, places, ...}."""
+        with self.lock:
+            try:
+                out = self._master_standby(name)
+            finally:
+                self.save_fleet()           # (cut off half way too: what is done is kept, and the next one goes on from there)
+        self.audit(user, "a second master in use gives up its devices" if out.get("stage") == "devices" else
+                   "a second master in use made a standby master again", hosts=[name])
+        self.fleet_info(fresh=True)
+        return out
+
+    def _master_standby(self, name, *more):
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        if not HOST.match(name or ""):
+            raise KiwiError("which master?")
+        r = subprocess.run(list(self.kiwi) + ["masters", self.fleet_path, name, "--standby", "--porcelain"] + list(more), capture_output=True,
+                           text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=300)
+        if r.returncode:
+            raise util.failed(r.stderr or r.stdout, "not done")
+        try:
+            return json.loads(r.stdout)
+        except ValueError:
+            raise KiwiError("no answer")
+
     def master_places(self, name, user="admin"):
         """Every machine, desktop and device without a place on the master in use `name` gets one, with the key it has
         (`kiwi-server masters NAME --places`, backlog 60): {done, failed: [{name, error}]}. The masters' VPN servers

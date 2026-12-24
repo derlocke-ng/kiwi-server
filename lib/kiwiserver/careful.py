@@ -394,7 +394,7 @@ def order(fleet, roles, hosts, renderer, holds=holds, me=None):
     rest = [h for h in hosts if h.name != me]
     masters = [h for h in rest if master(h) and not h.standby_of]
     standbys = [h for h in rest if h.standby_of]
-    late = [h for h in standbys if h in mastersmod.changing(fleet)]
+    late = mastersmod.changing(fleet) if fleet is not None else []
     nodes = [h for h in rest if h not in masters and h not in standbys]
     core = [h for h in nodes if {"dns", "tang", "vip", "gateway"} & set(h.modules or [])]
     leaves = [h for h in nodes if h not in core]
@@ -406,7 +406,7 @@ def order(fleet, roles, hosts, renderer, holds=holds, me=None):
             address = str(((h.role_settings_raw or {}).get("vip") or {}).get("address") or "").split("/")[0]
             holding[h.name] = bool(holds(h, address)) if address else False
     core.sort(key=lambda h: (1 if holding.get(h.name) else 0, h.name))
-    return sorted(leaves, key=lambda h: h.name) + core + [h for h in standbys if h not in late] + masters + late + mine
+    return sorted(leaves, key=lambda h: h.name) + core + [h for h in standbys if h not in late] + masters + [h for h in standbys if h in late] + mine
 
 
 def network_names(renderer):

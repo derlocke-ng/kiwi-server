@@ -245,7 +245,7 @@ READS = {
     "disks": lambda g, d: True,                     # a machine's disks
     "parts": lambda g, d: True,                     # what happens to each app when its machine stops
     "warm-standby": lambda g, d: True,              # the apps kept ready, and how old each replica is
-    "masters": lambda g, d: "dry_run" in d or not {"in_use", "places"} & set(d),       # --in-use and --places change the network
+    "masters": lambda g, d: "dry_run" in d or not {"in_use", "places", "standby"} & set(d),       # these change the network
     "recovery": lambda g, d: True,                  # the readiness report
     "nbde": lambda g, d: True,                      # which Tang servers unlock which machine
     "renumber": lambda g, d: True,                  # a preview only

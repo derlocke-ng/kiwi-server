@@ -11372,7 +11372,7 @@ class Window(Adw.ApplicationWindow):
             "take-site": lambda: self.take_site(host, rest.rpartition(":")[0]),
             "firmware-now": lambda: self.firmware_ask(host),        # (its question offers Install and reboot now)
             "luks": lambda: self.show_luks(host), "master-use": lambda: self.master_use_ask(host),
-            "master-places": lambda: self.master_places(host),
+            "master-places": lambda: self.master_places(host), "standby-use": lambda: self.master_back_ask(host),
             "ack": lambda: self.spawn(["control", "ack", path, rest], "Acknowledging the emergency…"),
             "protect": self.protect, "connect": self.connect_dialog, "store": self.toggle_store,
             "add-controller": self.move_dialog,
@@ -13446,7 +13446,7 @@ class Window(Adw.ApplicationWindow):
                 "update": lambda: self.update_ticked([name]),
                 "vps-restart": lambda: self.vps_restart_ask(name),
                 "vps-server": lambda: ServerDialog(self, name).present(self),
-                "in-use": lambda: self.master_use_ask(name),
+                "in-use": lambda: self.master_use_ask(name), "standby": lambda: self.master_back_ask(name),
                 "luks": lambda: self.show_luks(name),
                 "luks-new": (lambda: self.luks_new_ask(name)) if answers or m["new"] else None,
                 "rebuild": lambda: RebuildDialog(self, name).present(self),
@@ -14309,6 +14309,33 @@ class Window(Adw.ApplicationWindow):
             self.spawn(["masters", path, name, "--in-use"], "Putting %s in use as a master…" % name)
         path = self.doc.path
         run_cli_then(self.cli, ["masters", path, name, "--in-use", "--dry-run", "--porcelain"], got, timeout=60)
+
+    def master_back_ask(self, name):
+        """The second master's Use as standby…: what changes and what comes after (masters --standby --dry-run, both masters
+        asked), then the one question, or why not now."""
+        if self.doc.dirty and not self.save():
+            return
+
+        def got(rc, out, err):
+            try:
+                rep = json.loads(out) if rc == 0 else None
+            except ValueError:
+                rep = None
+            if not rep:
+                self.toast((err.strip().splitlines() or ["No answer"])[-1], "bad")
+                return
+            ask = uimod.standby_ask(rep)
+            if rep.get("blocked"):
+                x = rep["blocked"][0]
+                self.toast("Not now: %s: %s" % (x["machine"], x["text"]), "warn")
+                return
+            self.ui_ask([ask[0], uimod.standby_preview_text(rep) + "\n\n" + ask[1], ask[2]], go)
+
+        def go():
+            self._after_spawn = lambda: self.open_path(path)        # as after Use as master: shown, and sent to the control node
+            self.spawn(["masters", path, name, "--standby"], "Making %s a standby master…" % name)
+        path = self.doc.path
+        run_cli_then(self.cli, ["masters", path, name, "--standby", "--dry-run", "--porcelain"], got, timeout=120)
 
     def master_places(self, name):
         """A second master in use: every machine, desktop and device without a VPN address on it gets it."""

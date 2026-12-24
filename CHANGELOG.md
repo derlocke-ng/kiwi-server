@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.425.0 — PCs at home use the LAN, and synced folders are signed
+
+- **A PC at home uses the LAN:** a managed desktop on the LAN of one of the network's sites reaches the nodes there directly, encrypted, at the same VPN addresses and names, with the kill switch and without it. When a node does not answer there, the master takes over within seconds. A VPN group that is not given all of a node stays with the master and its rules. It belongs to *Auto-connect*. Needs the mesh app 0.7.0 (kiwi-modules 0.230.0).
+- **Auto-connect** is part of *The person may change it* now, with full and split tunnel. Its info text says what off means.
+- **Synced folders are signed:** a controller takes only what a controller of the network saved, asks when it was saved by one that does not know who was removed, and names whom it lets in or takes out. A controller that asks to join shows its key's fingerprint, and *Accept* lets in only that key. What is saved on a controller during a sync goes with the next one.
+- **Unlock disk** works on Fedora CoreOS and uCore when no Tang server answers: the LUKS password goes to the boot system's SSH on port 22. A machine with `on_demand` that was switched on and waits for its password says so, with *Unlock disk*, not Suspended.
+- **Add machine:** with two masters in use a new node's next step is *Connect to VPN* again, not a setting that is missing.
+- `kiwi-server ai load` no longer reports a failure when the model was loaded already.
+
 ## 2.424.0 — DNS over TLS on every master, and restores that survive a rotation
 
 - **DNS on a master without a VPN client** goes over TLS (Cloudflare, port 853), as through a VPN client: the hosting provider no longer reads the names the network looks up. Apply the masters. A provider that blocks port 853: empty *Fallback resolvers over TLS* in the DNS app's settings.

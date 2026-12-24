@@ -48,6 +48,16 @@ goes through it. The other nodes at home take the PC's address from the node's p
 **3. A narrower group**, web pages only for example, goes through the node for everything: the node keeps to the ports, and each
 node's web server to the names, by the PC's address.
 
+**The rule** (the owner, 24 December 2026: "why not force everything through WireGuard?"):
+
+| | The network | The Internet | Other devices on the LAN (a printer) |
+|---|---|---|---|
+| Full tunnel | WireGuard, at home to the nodes | WireGuard | closed, unless allowed one by one or as a whole |
+| Split tunnel | WireGuard, at home to the nodes | the LAN's own gateway | open |
+| A device without WireGuard | the node as its gateway, translated | the node as its gateway | open |
+
+The kill switch enforces it; in `full` nothing leaves past WireGuard, at home either.
+
 **4. Internet and names.** Full tunnel: to the node inside WireGuard, then out as the node sends the home; a group without
 Internet has none here either. Split tunnel: the LAN's way, as any device. Names: the site's DNS node first, then the masters.
 

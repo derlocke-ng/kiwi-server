@@ -13,8 +13,10 @@ Checks, one PASS or FAIL line each: iot opens 443 and asks DNS, not 22 and not t
     python3 tests/drills/lan-netns.py [--lib roles/common/lib.sh]
 """
 import argparse
+import atexit
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -29,10 +31,29 @@ opts = ap.parse_args()
 lib = os.path.abspath(opts.lib)
 
 if os.environ.get("KIWI_NETNS_INNER") != "1":
-    sys.exit(subprocess.run(["unshare", "-rnm", "--propagation", "private", sys.executable] + sys.argv,
-                            env=dict(os.environ, KIWI_NETNS_INNER="1")).returncode)
+    os.execvpe("unshare", ["unshare", "-rnm", "--propagation", "private", sys.executable] + sys.argv,
+               dict(os.environ, KIWI_NETNS_INNER="1"))
 
 work = tempfile.mkdtemp(prefix="kiwi-lan-")
+procs = []
+
+
+def cleanup():
+    for p in procs:
+        p.kill()
+        p.wait()
+    shutil.rmtree(work, ignore_errors=True)
+
+
+atexit.register(cleanup)
+
+
+def stop(signum, frame):
+    raise SystemExit(128 + signum)
+
+
+signal.signal(signal.SIGINT, stop)
+signal.signal(signal.SIGTERM, stop)
 fails = 0
 
 
@@ -96,9 +117,9 @@ listen = textwrap.dedent('''
         threading.Thread(target=tcp if kind == "tcp" else udp, args=(int(n),), daemon=True).start()
     import time; time.sleep(600)
 ''')
-procs = [subprocess.Popen(["ip", "netns", "exec", "node", sys.executable, "-c", listen, "tcp:22", "tcp:443", "udp:53"]),
-         subprocess.Popen(["ip", "netns", "exec", "ct", sys.executable, "-c", listen, "tcp:443"]),
-         subprocess.Popen(["ip", "netns", "exec", "mesh", sys.executable, "-c", listen, "tcp:22", "tcp:443"])]
+procs.append(subprocess.Popen(["ip", "netns", "exec", "node", sys.executable, "-c", listen, "tcp:22", "tcp:443", "udp:53"]))
+procs.append(subprocess.Popen(["ip", "netns", "exec", "ct", sys.executable, "-c", listen, "tcp:443"]))
+procs.append(subprocess.Popen(["ip", "netns", "exec", "mesh", sys.executable, "-c", listen, "tcp:22", "tcp:443"]))
 time.sleep(1)
 
 probe = textwrap.dedent('''
@@ -137,8 +158,7 @@ check(all(opens("iot", k, p) for k, p in everything), "all for iot: everything a
 import jinja2  # noqa: E402
 tpl = open(os.path.join(os.path.abspath(opts.modules), "gateway", "gw.sh.j2")).read()
 part = tpl[tpl.index("{% if lan_groups %}"):]
-part = part[:part.index('iptables -I FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j KIWI_GW_LAN\n{% endif %}') +
-            len('iptables -I FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j KIWI_GW_LAN\n{% endif %}')]
+part = part[:part.index("# LAN clients must not reach")]
 chain = jinja2.Environment(trim_blocks=True, lstrip_blocks=True).from_string(part).render(
     lan_groups=["192.168.20.0/24 to 10.8.0.25 tcp:443,tcp:80", "192.168.20.0/24 drop"])
 with open(os.path.join(work, "gw.sh"), "w") as fh:
@@ -150,8 +170,5 @@ check(not opens("iot", "tcp", 22, "10.8.0.25"), "but not papaya's 22")
 check(not opens("iot", "tcp", 443, "10.8.0.10"), "and not another machine (10.8.0.10)")
 check(opens("pc", "tcp", 22, "10.8.0.10"), "pc, in no group, reaches the mesh as before")
 
-for p in procs:
-    p.kill()
 print("%d wrong" % fails)
-shutil.rmtree(work, ignore_errors=True)
 sys.exit(1 if fails else 0)

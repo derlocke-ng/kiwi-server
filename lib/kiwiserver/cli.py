@@ -12919,7 +12919,7 @@ COMMON = {
     "toolchain": "adopt apply build bundle check connect desktop doctor netboot next preview ram-watch render script "
                  "take-in toolchain update",
     "porcelain": "access ai apply backups ca control desktop device disks doctor firmware history list logins masters modules "
-                 "move mtu nbde netboot network notify onion parts power preview recovery renumber roles rotate runbook "
+                 "move mtu nbde netboot network notify onion parts power preview recovery remove renumber roles rotate runbook "
                  "secrets show sources status targets toolchain unlock update validate vps warm-standby",
     "verbose": "modules roles",     # (and where --toolchain means something: the build tools' command lines)
 }

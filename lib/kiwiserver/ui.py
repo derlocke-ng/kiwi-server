@@ -2438,6 +2438,42 @@ def luks_new_place(m):
     return {"key": "luks-new", "title": title, "sub": name, "back": {"to": "/hosts/" + name, "label": name}, "parts": parts}
 
 
+REMOVE_INFO = "Off the VPN and out of the settings. Its disk keeps its data and its secrets."
+ERASE_INFO = "For good: its disks lose their LUKS keys, and it powers off. Nothing opens them again."
+ERASE_RENTED_INFO = "For good: its disks are formatted at its hosting provider, and its server snapshots go."
+ERASE_SILENT = "It did not answer at the last check. If it is still off, nothing is erased, and it stays in the network."
+
+
+def lost_label(what):
+    """What is only on a machine (wipe.only_here), as its row: an app by its name, else in words."""
+    return "Backups of " + what[len("backups-of-"):] if what.startswith("backups-of-") else "Network backup" if what == "network-backup" else what
+
+
+def erase_fields(q):
+    """Remove and erase's fields, on the page and in Kiwi Server: what is lost for good, each ticked, and its name typed."""
+    return [{"kind": "check", "name": "lose:" + x["what"], "label": "Lose " + lost_label(x["what"]), "hint": x["why"], "value": ""}
+            for x in q["lost"]] + [{"name": "typed", "label": "Type %s" % q["host"], "required": True}]
+
+
+def remove_place(q):
+    """Remove…: a machine out of the network, and beside it the same with its disks erased first (wipe.question)."""
+    name = q["host"]
+    parts = [{"kind": "form", "title": "Remove", "do": "run:remove:" + name, "key": "remove", "info": REMOVE_INFO, "fields": [],
+              "submit": dict(button("Remove", "run:remove:" + name, "destructive"),
+                             ask=["Remove %s?" % name, "It leaves the network for good. Its disk stays as it is.", "Remove"])}]
+    if q["can"]:
+        parts.append({"kind": "note", "text": "Remove and erase: not here. " + q["can"], "links": []})
+    else:
+        parts.append({"kind": "form", "title": "Remove and erase", "do": "remove-erase:" + name, "key": "erase",
+                      "info": ERASE_RENTED_INFO if q["rented"] else ERASE_INFO, "fields": erase_fields(q),
+                      "submit": button("Remove and erase", "remove-erase:" + name, "destructive")})
+        if q["lost"]:
+            parts.insert(1, {"kind": "note", "text": "%s keeps what no other place is known to have. Back it up first, or tick it." % name, "links": []})
+        if q["answers"] is False and not q["rented"]:
+            parts.append({"kind": "note", "text": " ".join([ERASE_SILENT] + q["stays"][:-1]), "links": []})
+    return {"key": "remove", "title": "Remove", "sub": name, "back": {"to": "/hosts/" + name, "label": name}, "parts": parts}
+
+
 MACHINE_LUKS_INFO = ("What opens its disk when nothing else can: typed at its screen, or sent by Unlock disk. "
                      "Keep it where you would keep a house key.")
 DESK_LUKS_INFO = "Fallback when no Tang server answers at boot."

@@ -1040,7 +1040,7 @@ WORDS = {
     "data-disk-plain": ("Data disk unencrypted", "Readable by whoever takes it"),
     "swap-plain": ("Swap not encrypted", "Memory can land on the disk in the clear"),
     "rings-bind": ("Tang binding waits", "Bound to its former Tang servers"),
-    "erased": ("Erased", "Remove it to finish"),
+    "erased": ("Erased", "Remove it to finish"),        # (wipe.shown: an erase that was cut off)
     "erase-sent": ("Erase not confirmed", "Erase it again"),
     "rebuilt": ("Being installed", ""),             # (lifecycle.story's own words)
 }

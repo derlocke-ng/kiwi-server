@@ -6309,6 +6309,19 @@ class Control:
         except ValueError:
             raise util.failed(r.stderr, "no answer")
 
+    def erase_question(self, name):
+        """What Remove and erase asks first for a machine (wipe.question), by the last look. Changes nothing."""
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        if not HOST.match(name or ""):
+            raise KiwiError("no such machine: %s" % name)
+        r = subprocess.run(list(self.kiwi) + ["remove", self.fleet_path, name, "--erase", "--dry-run", "--porcelain"] + self._last_look(),
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=120)
+        try:
+            return dict(json.loads(r.stdout))
+        except ValueError:
+            raise util.failed(r.stderr, "no answer")
+
     # ---- the unlock kit (docs/design/unlock-kit.md): what a controller's phone needs to open a waiting machine itself ----
     def _kit(self, name):
         from . import config, unlock

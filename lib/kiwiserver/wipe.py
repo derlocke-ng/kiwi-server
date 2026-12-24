@@ -177,6 +177,19 @@ def never(host):
     return ""
 
 
+def question(fleet, roles, ms, name, said, looked=None):
+    """What a person is asked before, on every surface: {"host", "can": why it cannot be erased, or "", "lost": only_here,
+    "rented": its provider formats its disks, "answers": None where nobody looked, "stays": what is there if it is not}."""
+    from . import unlock
+    lost = only_here(fleet, roles, ms, name, said, looked)      # (it resolves the machine's settings)
+    h = fleet.hosts[name]
+    client, _why = client_of(fleet, h)
+    can = never(h) or ("Its disk is not encrypted: there are no LUKS keys to drop." if client is None and unlock._way(h) == "not encrypted" else "")
+    row = (said or {}).get(name)
+    return {"host": name, "can": can, "lost": lost, "rented": client is not None, "answers": bool(row.get("ok")) if row else None,
+            "stays": stays(h, ms)}
+
+
 # ---- the machine ----------------------------------------------------------------------------------------------
 def look(host, tgt):
     """Its disks, as the machine says them; nothing is changed: {"ram", "system", "data", "plain", "missing", "other"}."""

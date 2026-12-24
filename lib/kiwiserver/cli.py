@@ -1832,13 +1832,20 @@ def cmd_remove(args):
                         "set up another master" % (name, len(others)))
     erase, lose = getattr(args, "erase", None), []
     if erase is not None:
-        if wipe.never(h):
+        if getattr(args, "status", None) and not getattr(args, "dry_run", False):
+            raise KiwiError("--status goes with --dry-run: before an erase the machines are asked anew")
+        if wipe.never(h) and not getattr(args, "dry_run", False):
             raise KiwiError(wipe.never(h))
         lose = [x for x in str(getattr(args, "lose", "") or "").split(",") if x]
-        seen = wipe.asked(fleet, [name] + [x.name for x in others if name in backs_up_to(x)] + backs_up_to(h))
-        lost = wipe.only_here(fleet, roles, ms, name, seen)
-        if getattr(args, "porcelain", False) and getattr(args, "dry_run", False):       # (Kiwi Server's question)
-            print(json.dumps({"host": name, "lost": lost, "answers": bool((seen.get(name) or {}).get("ok")), "stays": wipe.stays(h, ms)}))
+        if getattr(args, "status", None):       # (the page's question: from the last look)
+            st = json.loads(util.read_text(args.status))
+            seen, looked = {o.get("host"): o for o in st.get("hosts") or [] if isinstance(o, dict)}, st.get("time")
+        else:
+            seen, looked = wipe.asked(fleet, [name] + [x.name for x in others if name in backs_up_to(x)] + backs_up_to(h)), None
+        q = wipe.question(fleet, roles, ms, name, seen, looked)
+        lost = q["lost"]
+        if getattr(args, "porcelain", False) and getattr(args, "dry_run", False):
+            print(json.dumps(q))
             return
         for x in lost:
             util.say("only on %s: %s (%s)" % (name, x["what"], x["why"]))
@@ -12999,6 +13006,7 @@ def build_parser():
     s.add_argument("--erase", nargs="?", const="", metavar="NAME",
                    help="first erase it: its disks lose their LUKS keys and it powers off; a rented server's disks are formatted "
                         "at its provider. NAME: the machine's name once more")
+    s.add_argument("--status", metavar="FILE", help="with --erase --dry-run: what `status --porcelain` said, instead of asking the machines")
     s.add_argument("--lose", metavar="A,B", help="with --erase: the data that is only on this machine and may go, as it is named")
     s.add_argument("--dry-run", action="store_true", help=DRY_RUN)
     s.add_argument("--master", help="which master, when the network has more than one")

@@ -14,7 +14,7 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-from kiwiserver import cli, control, facts, luks, remote, util, wipe  # noqa: E402
+from kiwiserver import cli, control, facts, remote, ui, util, wipe  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 from test_kiwiserver import Base, FakeNetcup, write  # noqa: E402
 
@@ -416,6 +416,36 @@ class TestOnlyHere(Base):
         h = self.host("store", ["backup-server"])
         one, two = self.host("fig", ["cloud", "backup"], ["store"]), self.host("plum", ["cloud", "backup"], ["store", "fig"])
         self.assertEqual([w for w, _y in self.lost(h, {}, [one, two])], ["backups-of-fig"])
+
+
+class TestThePlace(unittest.TestCase):
+    Q = {"host": "quince", "can": "", "lost": [{"what": "cloud", "why": "No backup"}, {"what": "backups-of-fig", "why": "Kept only here"}],
+         "rented": False, "answers": True, "stays": ["On its disk stay: x.", "The disk is encrypted.", "Power it on."]}
+
+    def part(self, key, **more):
+        return next((p for p in ui.remove_place(dict(self.Q, **more))["parts"] if p.get("key") == key), None)
+
+    def test_two_choices_and_the_second_wants_every_loss_ticked_and_the_name(self):
+        self.assertEqual(self.part("remove")["fields"], [])
+        fields = self.part("erase")["fields"]
+        self.assertEqual([(f["name"], f["label"]) for f in fields],
+                         [("lose:cloud", "Lose cloud"), ("lose:backups-of-fig", "Lose Backups of fig"), ("typed", "Type quince")])
+        self.assertEqual([bool(f.get("value")) for f in fields], [False, False, False])         # nothing is ticked beforehand
+        self.assertIn("LUKS keys", self.part("erase")["info"])
+        self.assertIn("hosting provider", self.part("erase", rented=True)["info"])
+
+    def test_where_it_cannot_be_erased_only_remove_is_there_with_the_reason(self):
+        self.assertIsNone(self.part("erase", can="quince is the control node: it is not erased this way"))
+        said = [p["text"] for p in ui.remove_place(dict(self.Q, can="quince is the control node"))["parts"] if p["kind"] == "note"]
+        self.assertIn("control node", said[0])
+
+    def test_a_silent_machine_is_said_with_what_stays(self):
+        said = " ".join(p["text"] for p in ui.remove_place(dict(self.Q, answers=False))["parts"] if p["kind"] == "note")
+        self.assertIn("On its disk stay", said)
+
+    def test_the_texts_are_short(self):
+        for t in (ui.REMOVE_INFO, ui.ERASE_INFO, ui.ERASE_RENTED_INFO, ui.ERASE_SILENT):
+            self.assertLessEqual(len(t), 140, t)
 
 
 class TestTheJob(unittest.TestCase):

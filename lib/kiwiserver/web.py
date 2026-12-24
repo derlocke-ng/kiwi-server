@@ -1097,7 +1097,8 @@ touched: wipe it, or power it off. A machine that is the backup server of others
 is named first.</span></p>
 <form method="post" action="/run" onsubmit="return confirm('Remove {{ m.name }} from the network for good?')">{{ tok }}
 <input type="hidden" name="action" value="remove"><input type="hidden" name="host" value="{{ m.name }}">
-<button>Remove {{ m.name }}</button></form></div></details>
+<button>Remove {{ m.name }}</button></form>
+<p><a href="/hosts/{{ m.name }}/remove#erase">Remove and erase…</a></p></div></details>
 {% endmacro %}{% macro overview_extras() %}{% if m.state in ["asleep", "restarting", "off"] %}<div class="list"><div class="row"><span class="dot"></span><span class="rt">{{ {"restarting": "Restarting. ", "off": "Switched off. "}.get(m.state, "") }}{{ (m.notes or ["Suspended"])[0] | capitalize }}.</span>
 {% if m.wol %}<form class="ra" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="wake">
 <input type="hidden" name="host" value="{{ m.name }}"><button>Power on</button></form>{% endif %}</div></div>{% endif %}
@@ -5814,6 +5815,32 @@ def make_app(control: Control):
                         "None of your own: its first apply gives it a generated one.")
         return RedirectResponse("/jobs/" + jid, status_code=303)
 
+    @app.get("/hosts/{name}/remove")
+    def remove_page(request: Request, name: str):
+        """Remove… of a machine: out of the network, or erased first (kiwiserver.ui.remove_place): a place, for the page and Kiwi."""
+        if not user(request):
+            return login_page()
+        if not HOST.fullmatch(name) or not any(x["name"] == name for x in page_net()[0]["machines"]):
+            return RedirectResponse("/machines", status_code=303)
+        try:
+            return shared_place(request, "/machines", uimod.remove_place(control.erase_question(name)))
+        except KiwiError as e:
+            return went(request, "/hosts/" + name, error=e)
+
+    @app.post("/hosts/{name}/remove")
+    async def remove_erase_do(request: Request, name: str):
+        """Remove and erase: its name as it was typed, and the data that is only there, ticked (lose:APP)."""
+        form = await request.form()
+        u = posted(request, str(form.get("csrf") or ""))
+        if not u:
+            return login_page()
+        try:
+            jid = control.start("remove-erase", [name], user=u, at=str(form.get("typed") or ""),
+                                module=",".join(sorted(k[len("lose:"):] for k in form if k.startswith("lose:"))))
+        except KiwiError as e:
+            return went(request, "/hosts/%s/remove" % name, error=e)
+        return RedirectResponse("/jobs/" + jid, status_code=303)
+
     @app.post("/hosts/{name}/netboot")
     def netboot_do(request: Request, name: str, restart: str = Form(""), csrf: str = Form("")):
         """Reinstall over the network…, asked with its switch (ui.netboot_ask): the API's control.netboot_request."""
@@ -9134,12 +9161,16 @@ def make_app(control: Control):
             if verb == "rotate":            # Rotate keys' steps (kiwiserver.ui.rotate_job): /run as the page's buttons
                 j = uimod.rotate_job(rest)
                 return {"post": "/run", "fields": j["fields"]} if j else None
+            if verb == "remove-erase":
+                return {"post": "/hosts/%s/remove" % host}
             if verb == "luks-new-save":
                 return {"post": "/hosts/%s/luks-new" % host}
             if verb == "machine":
                 key = rest.split(":")[0]
-                if key in ("rebuild", "remove"):
-                    return {"href": "/hosts/%s#%s" % (host, key)}
+                if key == "rebuild":
+                    return {"href": "/hosts/%s#rebuild" % host}
+                if key == "remove":         # two choices, one with its name typed: a place of its own
+                    return {"href": "/hosts/%s/remove" % host}
                 if key == "boot-key":       # a boot key not on record: its fingerprint, Accept… (a place of its own)
                     return {"href": "/hosts/%s/boot-key" % host}
                 if key == "in-use":         # a standby master put in use: what changes first (a place of its own)

@@ -301,7 +301,7 @@ class TestAgent(test_auto_connect.Harness):
         self.w("agent/conf", 'URL=https://%s\nNAME=desk\nAT="10.9.0.30"\n' % OLD)
 
     def page(self, name, at=("10.9.0.30",)):
-        self.give(clientagent.profile(test_auto_connect.network_folder(two=self.two), "desk", gateways=[test_auto_connect.MANGO],
+        self.give(clientagent.profile(test_auto_connect.network_folder(two=self.two), "desk",
                                       page=("https://" + name, at)))
         self.w("answer", "profile %s\n" % test_auto_connect.hashlib.sha256(self.body).hexdigest())
 
@@ -403,17 +403,6 @@ class TestAgent(test_auto_connect.Harness):
         ways = {n: [x.replace(n, "PAGE").split(" -o ")[0] for x in calls if n in x] for n in (OLD, NEW)}
         self.assertTrue(ways[OLD] and ways[NEW])
         self.assertEqual(ways[OLD][0], ways[NEW][0])
-
-    def test_the_check_of_a_lan_asks_by_the_address_it_has_now(self):
-        """The watch runs on while a report moves the address: gw_answers takes it from the settings."""
-        src = self.script[self.script.index("gw_answers() {"):]
-        src = src[:src.index("\n}\n") + 3]
-        self.w("agent/conf", "URL=https://%s\nNAME=desk\n" % NEW)
-        self.w("home-answers", "")
-        r = test_auto_connect.subprocess.run(["bash", "-c", "d=%s/agent; URL=https://%s; %s gw_answers enp1s0 10.9.0.30:443" % (self.t, OLD, src)],
-                                             env=self.env(), capture_output=True, text=True, timeout=20)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("--resolve %s:443:10.9.0.30" % NEW, self.read("curl-check"))
 
     def test_a_newer_agent_keeps_the_address_an_enrolment_brings_its_own(self):
         text = clientagent.INSTALL

@@ -485,7 +485,9 @@ def case_nm(d):
     same((d.carrier(), d.way("nashi")), ("", "master"), "it is killed: the masters are the other end")
     home(d, 40, "home after, s")
     sh("systemctl stop kiwi-client-watch")
-    same((d.carrier(), d.way("nashi"), sh("ip route show proto 76", check=False)), ("", "master", ""), "it is stopped: the masters, nothing left")
+    same((d.carrier(), d.way("nashi")), ("", "master"), "it is stopped: the masters")
+    # (of this LAN: without it the Internet of split tunnel went to kumquat, DHCP's gateway, the moment the agent stopped)
+    same("default via 192.168.1.1" in sh("ip route show proto 76", check=False), True, "and the Internet stays with the LAN's router")
     sh("systemctl start kiwi-client-watch")
 
 

@@ -68,7 +68,13 @@ Internet has none here either. Split tunnel: the LAN's way, as any device. Names
 LAN's router too, so the agent keeps a route to each master's public address through the real router at all times, not
 only once the node is silent. The control node knows that router: it is the gateway node's own `network.gateway`. The kill
 switch in `full` lets exactly these addresses out past the node. So a dead node costs the PC seconds, never the Internet;
-devices without a VPN behind a dead gateway node have none until a second gateway node holds its address (the `vip` app). A second
+devices without a VPN behind a dead gateway node have none until a second gateway node holds its address (the `vip` app).
+
+**The LAN's own gateway** (the owner: "does the gateway change itself for the LAN or Wi-Fi interfaces?") stays the one DHCP gave
+in every normal case: the agent adds routes, it does not replace the default gateway of a card. With full tunnel that gateway
+carries WireGuard's packets only. One exception, proposed: split tunnel, the node is the LAN's gateway and dead. Then the
+Internet would be gone although the router works, so the agent puts the real router in its place until the node answers again,
+as the kill switch did in its first versions. The Internet shows the home's address then, as split tunnel does everywhere. A second
 gateway node is a peer of its own, tried right after the masters; a moving address plays no part.
 
 **6. The kill switch** has to change this (its branch `nodes-as-peers` leaves out only peers with a single address):

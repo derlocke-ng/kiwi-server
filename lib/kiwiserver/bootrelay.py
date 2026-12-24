@@ -31,6 +31,7 @@ a key that opens anything. What a boot system holds that it did not before: the 
 unencrypted boot partition, as its SSH host key is). Whoever takes it can listen on that machine's port on a master, from
 that machine's own place, and nothing else.
 """
+import contextlib
 import ipaddress
 import json
 import os
@@ -482,7 +483,8 @@ if [ "$ask" = watch ]; then
     done
     exit 1
 fi
-holders() {     # "PORT PID ADDRESS" for each process that holds a boot port here: where its login came from (-: not known)
+holders() {     # "PORT PID ADDRESS N" for each process that holds a boot port here: where its login came from (-: not known), and
+                # how many connections it hands on to that boot system now
     ss -Htanp 2>/dev/null | awk -v at="@LISTEN@:" -v range=@RANGE@ '
         BEGIN { split(range, r, "-") }
         {
@@ -492,14 +494,15 @@ holders() {     # "PORT PID ADDRESS" for each process that holds a boot port her
             for (s = $0; match(s, /pid=[0-9]+/); s = substr(s, RSTART + RLENGTH)) {
                 pid = substr(s, RSTART + 4, RLENGTH - 4)
                 if (ours && $1 == "LISTEN") { held[++n] = port; by[n] = pid }
-                else if (!ours && $1 == "ESTAB") peer[pid] = (pid in peer) && peer[pid] != from ? "-" : from
+                else if (ours && $1 == "ESTAB") on[pid]++
+                else if ($1 == "ESTAB") peer[pid] = (pid in peer) && peer[pid] != from ? "-" : from
             }
         }
-        END { for (i = 1; i <= n; i++) print held[i], by[i], (by[i] in peer) ? peer[by[i]] : "-" }'
+        END { for (i = 1; i <= n; i++) print held[i], by[i], (by[i] in peer) ? peer[by[i]] : "-", on[by[i]] + 0 }'
 }
 strays() {      # SECONDS: the logins that have no right here: each that holds a port no line gives its address, or holds none after so long
     held=$(holders)
-    fine=$(printf '%s\n' "$held" | while read -r port pid at; do ! right ":$port" "$at" 2>/dev/null || echo " $pid "; done)
+    fine=$(printf '%s\n' "$held" | while read -r port pid at _on; do ! right ":$port" "$at" 2>/dev/null || echo " $pid "; done)
     ps -u kiwi-relay -o pid=,etimes=,args= 2>/dev/null | while read -r pid age title; do
         case $title in sshd*) ;; *) continue ;; esac
         case $fine in *" $pid "*) continue ;; esac
@@ -706,7 +709,10 @@ sweep
 held=$(holders)
 while IFS=$tab read -r name _peers _ips _names _key _site line; do
     port=${line#*permitlisten=\"@LISTEN@:}
-    printf '%s\n' "$held" | grep -q "^${port%%\"*} " && echo "$name"
+    printf '%s\n' "$held" | while read -r at_port _pid at on; do
+        [ "$at_port" = "${port%%\"*}" ] || continue
+        if right "$name" "$at" 2>/dev/null; then echo "up $name $at $on"; else echo "wrong $name"; fi
+    done
 done < $d/keys > $run.up
 # the last place known of each, beside a new address
 { cat $run.open; awk 'NR == FNR { open[$1] = 1; next } !($1 in open)' $run.open $run.places; } | awk '!had[$1]++' > $run.places.new
@@ -718,7 +724,7 @@ mv -f $run.places.new $run.places
     sed 's/^/knock /' $run.knocks
     cut -d' ' -f1 $run.more | sed 's/^/more /'
     cut -d' ' -f1-4 $run.allowed | sed 's/^/allowed /'
-    sed 's/^/up /' $run.up
+    cat $run.up
     sed 's/^/open /' $run.open
     sed 's/^/was /' $run.places
     while IFS=$tab read -r site peers; do
@@ -937,10 +943,11 @@ def nearness(address, was):
 
 def gate_said(text, came=None):
     """What a master's gate knows (`kiwi-relay-gate list`, and boot_gate= in its agent's report): {asks: [{machine, address,
-    first, last}], more: {machine}, up: {machine whose tunnel is open}, allowed: [{machine, address, until}], open, was: {machine:
+    first, last}], more: {machine}, up: {machine whose tunnel is open: (the address it comes from, how many connections it hands
+    on now)}, wrong: {machine whose port somebody without a right holds}, allowed: [{machine, address, until}], open, was: {machine:
     [address]}, seen: [(site, address, time)], away: its VPN server does not answer, at: when}; {} when it said nothing.
     `came`: when it said so; the times are by this clock then, not by the master's."""
-    out = {"asks": [], "more": set(), "up": set(), "allowed": [], "open": {}, "was": {}, "seen": [], "away": False, "at": came or time.time()}
+    out = {"asks": [], "more": set(), "up": {}, "wrong": set(), "allowed": [], "open": {}, "was": {}, "seen": [], "away": False, "at": came or time.time()}
     now = off = None
     for ln in str(text or "").splitlines():
         f = (ln[len("boot_gate="):] if ln.startswith("boot_gate=") else ln).split()
@@ -951,8 +958,10 @@ def gate_said(text, came=None):
             continue
         elif kind == "away":
             out["away"] = True
-        elif kind in ("more", "up") and len(f) == 2:
+        elif kind in ("more", "wrong") and len(f) == 2:
             out[kind].add(f[1])
+        elif kind == "up" and len(f) == 4 and _an_address(f[2]) and f[3].isdigit():
+            out["up"][f[1]] = (_an_address(f[2]), int(f[3]))
         elif kind in ("knock", "allowed") and len(f) == 5 and _an_address(f[2]) and f[3].isdigit() and f[4].isdigit():
             row, a, b = {"machine": f[1], "address": _an_address(f[2])}, int(f[3]) + off, int(f[4]) + off
             if kind == "knock":
@@ -1055,6 +1064,51 @@ def _ask_gate(master, args, run=None):
     if not tgt:
         raise KiwiError("%s does not answer" % master.name)
     return ((run or remote.run)(tgt, " ".join(shlex.quote(a) for a in [GATE_PATH] + list(args)), timeout=60) or b"").decode(errors="replace")
+
+
+@contextlib.contextmanager
+def _through(address, port):
+    """A connection to a boot system held open meanwhile, which the master that hands it on counts; whether there is one."""
+    conn = None
+    if not remote.jump_opts():
+        with contextlib.suppress(OSError):
+            conn = socket.create_connection((address, port), timeout=8)
+            conn.settimeout(8)
+            conn.recv(64)                   # (its SSH server's greeting: it has come all the way)
+    try:
+        yield conn is not None
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def tunnel_doubt(host, address, port, run=None):
+    """Why nothing may be sent through a master to this machine's boot system at `address` now, or "". Asked right before a
+    LUKS password or a Tang server goes there: every master that passes its port on says which connection holds it, and that
+    has to come from an address with a right there now: its own place, or the one allowed once. The gate ends every other
+    one in the same look. A master that says nothing is no doubt only when another one is seen to hand this very connection
+    on. What it says names no address: a job's log has more readers."""
+    fleet, name = host.fleet, host.name
+    rec, want = _record(fleet)["masters"], ports(fleet).get(name)
+    said, silent = {}, []
+    with _through(address, port) as open_now:
+        for m in carriers(fleet):
+            passes = (rec.get(m.name) or {}).get("vpn")
+            if m.name == name or (isinstance(passes, list) and want not in passes):
+                continue
+            try:
+                said[m.name] = gate_said(_ask_gate(m, ["list"], run))
+            except KiwiError:
+                said[m.name] = {}
+            if not said[m.name]:
+                silent.append(m.name)
+    wrong = [m for m, got in said.items() if got and name in got["wrong"]]
+    held = {m: got["up"][name][1] for m, got in said.items() if got and name in got["up"]}
+    if wrong:
+        return "its unlock tunnel at %s comes from an address that is not allowed" % ", ".join(wrong)
+    if silent and not (open_now and any(held.values())):
+        return "%s say%s nothing, so it is not known where its unlock tunnel comes from" % (", ".join(silent), "s" if len(silent) == 1 else "")
+    return "" if held else "no master says where its unlock tunnel comes from"
 
 
 def ask_dials(fleet, run=None, heard=None):

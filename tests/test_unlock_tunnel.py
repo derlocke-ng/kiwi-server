@@ -9,6 +9,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -719,7 +720,7 @@ class TestAnAddressNotKnown(Tunnel):
         self.logins = [(idle.pid, 40, "sshd-session: kiwi-relay"), (tunnel.pid, 4000, "sshd-session: kiwi-relay"),
                        (fresh.pid, 3, "sshd-session: kiwi-relay")]
         self.held = [(tunnel.pid, self.OLD)]
-        self.assertEqual(self.said("up"), ["damson"])
+        self.assertEqual(self.said("up"), ["damson %s 1" % self.OLD])           # (and what it hands on now: one connection)
         self.assertEqual(idle.wait(timeout=10), -9)
         self.assertEqual((tunnel.poll(), fresh.poll()), (None, None))
 
@@ -733,8 +734,12 @@ class TestAnAddressNotKnown(Tunnel):
         self.look()
         self.assertEqual((thief.wait(timeout=10), dark.wait(timeout=10)), (-9, -9))
         self.assertEqual((good.poll(), mapped.poll()), (None, None))
+        other = self.process("nginx: worker")                                  # none of sshd's: not ended here, and said
+        time.sleep(0.5)
+        self.held = [(other.pid, self.OLD), (thief.pid, self.NEW)]
+        self.assertEqual(self.said("wrong"), ["damson"])
+        self.logins, self.held = [(good.pid, 5, "sshd-session: kiwi-relay")], [(good.pid, self.OLD)]
         self.peers = {1: ("203.0.113.77", self.now), 2: ("203.0.113.77", self.now)}      # its site has another address by now
-        self.logins, self.held = self.logins[:1], self.held[:1]
         self.assertEqual(self.said("open"), ["damson 203.0.113.77", "kumquat 203.0.113.77"])
         self.assertEqual(good.wait(timeout=10), -9)
 
@@ -751,7 +756,6 @@ class TestAnAddressNotKnown(Tunnel):
         parent ends (24 Dec 2026): after the cut nobody holds a port that no line gives its address."""
         import getpass
         import signal
-        import socket
         me, d = getpass.getuser(), self.d
         for n in ("hk", "k"):
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(d, n)], check=True)
@@ -878,7 +882,6 @@ class TestAnAddressNotKnown(Tunnel):
     def test_sshd_itself(self):
         """The lines the gate writes, to a real sshd: which one gives the port, and what it writes when none does."""
         import getpass
-        import socket
         me = getpass.getuser()
         for n in ("hk", "k"):
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(self.d, n)], check=True)
@@ -1028,13 +1031,13 @@ class TestAllowOnce(Tunnel):
         self.assertEqual([bootrelay.copied(x) for x in now], [True, True])
         # beside an address that is allowed; more than are kept; beside a tunnel that is open
         let = "allowed damson %s %d %d" % (self.NEW, self.NOW - 60, self.NOW + 900)
-        for more in ([let], ["more damson"], ["up damson"]):
+        for more in ([let], ["more damson"], ["up damson 198.51.100.7 1"]):
             x = self.dials(f, self.says(self.knock(self.THIEF), *more))["asks"][0]
             self.assertTrue(bootrelay.copied(x), more)
         # one after the other: the home's address changed twice
         one = self.dials(f, self.says(self.knock(first=500, last=300), self.knock("198.51.33.99", first=200)))["asks"]
         self.assertEqual([bootrelay.copied(x) for x in one], [False, False])
-        self.assertFalse(bootrelay.copied(self.dials(f, self.says(self.knock(last=200), "up damson"))["asks"][0]))   # it stopped there
+        self.assertFalse(bootrelay.copied(self.dials(f, self.says(self.knock(last=200), "up damson 198.51.100.7 1"))["asks"][0]))   # it stopped there
 
     def test_the_other_machines_of_its_site_at_the_same_address_are_named(self):
         f = self.carried()
@@ -1196,10 +1199,10 @@ class TestAllowOnce(Tunnel):
     def test_a_machine_that_waits_through_a_master_is_warned_of_too(self):
         """An address was allowed, its tunnel is open, Unlock disk is offered: and its key is used at another address."""
         f = self.carried()
-        said = self.says(self.knock(), "up damson", "allowed damson %s %d %d" % (self.THIEF, self.NOW - 60, self.NOW + 900))
+        said = self.says(self.knock(), "up damson 198.51.100.7 1", "allowed damson %s %d %d" % (self.THIEF, self.NOW - 60, self.NOW + 900))
         keys = [p["key"] for p in self.status(f, said, waits=("10.8.240.9", 61009, "crumble-b"))["problems"]]
         self.assertEqual(keys, ["new-addresses", "locked"])
-        self.assertEqual([p["key"] for p in self.status(f, self.says("up damson"), waits=("10.8.240.9", 61009, "crumble-b"))["problems"]], ["locked"])
+        self.assertEqual([p["key"] for p in self.status(f, self.says("up damson 198.51.100.7 1"), waits=("10.8.240.9", 61009, "crumble-b"))["problems"]], ["locked"])
 
     def test_the_control_node_hears_it_from_the_masters_agents(self):
         f = self.carried()
@@ -1466,8 +1469,21 @@ class TestTheSender(Tunnel):
         self.boot_ssh(self.f, "damson", [])
         self.applied(self.f)
         self.h = self.f.hosts["damson"]
+        self.said = {"crumble": "up damson 198.51.100.7 0", "crumble-b": ""}   # what each master's gate says, None: nothing
+        self.asked = []
 
-    def send(self, answers, results, tunnels=True):
+        def gate(master, args, run=None):
+            self.asked.append((master.name, args))
+            if self.said[master.name] is None:
+                raise KiwiError("%s does not answer" % master.name)
+            return "now 5\n%s\n" % self.said[master.name]
+        self.through = bootrelay._through
+        for p in (mock.patch.object(bootrelay, "_ask_gate", gate),
+                  mock.patch.object(bootrelay, "_through", lambda a, port: contextlib.nullcontext(False))):       # (never the network)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def send(self, answers, results, tunnels=True, by=None):
         ran = []
 
         def runner(argv, input=None, capture_output=True, **kw):
@@ -1475,7 +1491,76 @@ class TestTheSender(Tunnel):
             return mock.Mock(**dict({"stdout": b"", "stderr": b""}, **results.pop(0)))
         t = iter(range(0, 100000, 5))
         with mock.patch.object(remote, "_answers", lambda a, p=22, timeout=2: (a, int(p)) in answers), mock.patch("builtins.print"):
-            return unlock.type_key(self.h, runner=runner, clock=lambda: next(t), sleep=lambda s: None, timeout=60, tunnels=tunnels), ran
+            by = by or (lambda **kw: unlock.type_key(self.h, **kw))
+            return by(runner=runner, clock=lambda: next(t), sleep=lambda s: None, timeout=300, tunnels=tunnels), ran
+
+    def refused(self, *said, by=None, answers=()):
+        """Nothing was started towards its boot system: what is said instead."""
+        self.said.update(zip(("crumble", "crumble-b"), said))
+        with self.assertRaises(KiwiError) as e:
+            self.send({("10.8.240.9", 22), *answers}, [], by=by)               # (a runner called has no result to give)
+        self.assertNotRegex(str(e.exception), r"\d+\.\d+\.\d+\.\d+")          # a job's log has more readers
+        return str(e.exception)
+
+    def test_nothing_is_sent_unless_the_masters_say_whose_tunnel_it_is(self):
+        """The LUKS password goes through a master only while the connection that holds the machine's port there comes from
+        an address with a right: asked right before, every master that passes the port on."""
+        ok, ran = self.send({("10.8.240.9", 22)}, [{"returncode": 0}])
+        self.assertEqual((ok, len(ran), self.asked), (True, 1, [("crumble", ["list"]), ("crumble-b", ["list"])]))
+        text = self.refused("wrong damson")
+        self.assertIn("damson: nothing sent: its unlock tunnel at crumble comes from an address that is not allowed", text)
+        self.assertIn("not allowed", self.refused("up damson 198.51.100.7 1", "wrong damson"))      # at one of them
+        self.assertIn("no master says where", self.refused("", ""))
+        self.assertIn("no master says where", self.refused("up kumquat 198.51.100.7 1", ""))
+        self.assertIn("crumble says nothing, so it is not known", self.refused(None, ""))
+        self.assertIn("crumble-b says nothing", self.refused("up damson 198.51.100.7 1", None))     # perhaps it goes through that one
+        self.said.update({"crumble": "wrong damson", "crumble-b": ""})
+        ok, ran = self.send({("192.168.2.71", 2222), ("10.8.240.9", 22)}, [{"returncode": 0}])
+        self.assertEqual([a[-2] for a, _i in ran], ["root@192.168.2.71"])                       # at home: its LAN, no question
+
+    def test_no_tang_server_is_forwarded_there_either(self):
+        def by(**kw):
+            return unlock.open_disk(self.h, [], **kw)
+        with mock.patch.object(unlock, "_forward", lambda *a: ("lime", "127.0.0.1:7500:127.0.0.1:7500")):
+            self.assertIn("damson: no Tang server forwarded: its unlock tunnel at crumble", self.refused("wrong damson", by=by))
+            self.said["crumble"] = "up damson 198.51.100.7 0"
+            ok, ran = self.send({("10.8.240.9", 22)}, [{"returncode": 0, "stdout": unlock._CONNECTED.encode()}], by=by)
+        self.assertEqual((ok, len(ran)), (True, 1))
+
+    def test_a_tunnel_that_becomes_right_is_used(self):
+        """The gate ends one without a right in the same look, and the boot system dials again within 20 s."""
+        answers = ["wrong damson", "", "up damson 198.51.100.7 0"]
+        with mock.patch.object(bootrelay, "_ask_gate", lambda m, args, run=None: "now 5\n%s\n" % (
+                answers.pop(0) if m.name == "crumble" and len(answers) > 1 else answers[0] if m.name == "crumble" else "")):
+            ok, ran = self.send({("10.8.240.9", 22)}, [{"returncode": 0}])
+        self.assertEqual((ok, len(ran), len(answers)), (True, 1, 1))
+
+    def test_a_silent_master_is_no_doubt_when_another_hands_this_connection_on(self):
+        """One of two masters is off: its tunnel at the other one opens the disk. That one sees this very connection."""
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            s.listen(1)
+            taken = []
+
+            def boot():
+                c, _a = s.accept()
+                taken.append(c)
+                c.sendall(b"SSH-2.0-dropbear\r\n")
+            threading.Thread(target=boot, daemon=True).start()
+            self.said.update({"crumble": None, "crumble-b": "up damson 198.51.33.20 1"})
+            real = bootrelay._ask_gate
+            open_then = []
+
+            def gate(master, args, run=None):
+                open_then.append(bool(taken))
+                return real(master, args, run)
+            with mock.patch.object(bootrelay, "_ask_gate", gate), mock.patch.object(bootrelay, "_through", self.through):
+                self.assertEqual(bootrelay.tunnel_doubt(self.h, "127.0.0.1", s.getsockname()[1]), "")
+                self.assertEqual(open_then, [True, True])                      # it was open while they were asked
+                taken[0].settimeout(5)
+                self.assertEqual(taken[0].recv(10), b"")                       # and nothing went through it
+                taken[0].close()
+        self.assertIn("crumble says nothing", bootrelay.tunnel_doubt(self.h, "127.0.0.1", 1))       # no connection to see
 
     def test_the_lan_first_then_the_tunnel(self):
         ok, ran = self.send({("10.8.240.9", 22)}, [{"returncode": 0}])

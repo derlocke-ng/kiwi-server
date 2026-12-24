@@ -1764,6 +1764,32 @@ def _goes_away(address, port, clock=time.monotonic, sleep=time.sleep, within=60)
 TYPED_TAKES = 150    # seconds a boot system gets to open the disk with the password it was sent (it gives up itself after 90)
 
 
+DOUBTED = 45        # seconds a tunnel through a master may stay unproven: the boot system dials again within 20 s
+
+
+def _not_sure(host, a, sshport, doubts, clock):
+    """Before anything goes through a master: do the masters say that the connection which holds this machine's tunnel comes
+    from an address that is let in (bootrelay.tunnel_doubt)? True: not now, nothing may be sent there; asked again after a
+    while. `doubts`: {(address, port): (since, asked, why)}."""
+    from . import bootrelay
+    since, asked, _why = doubts.get((a, sshport)) or (clock(), None, "")
+    if asked is not None and (asked - since > DOUBTED or clock() - asked < 10):
+        return True
+    why = bootrelay.tunnel_doubt(host, a, sshport)
+    if not why:
+        doubts.pop((a, sshport), None)
+        return False
+    if asked is None:
+        util.warn("%s: nothing sent through a master: %s" % (host.name, why))
+    doubts[(a, sshport)] = (since, clock(), why)
+    return True
+
+
+def _given_up(doubts):
+    """Did a tunnel stay unproven for good?"""
+    return any(asked - since > DOUBTED for since, asked, _why in doubts.values())
+
+
 def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, clock=time.monotonic, sleep=time.sleep,
              tunnels=True):
     """The disk's key, handed to the initramfs over SSH, for when no ring can help. It goes
@@ -1787,10 +1813,12 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
         deadline = min(deadline, clock() + 30)
     # tunnels where another key answered: nothing sent there, and not asked again; the others and the LAN are tried on,
     # one wrong tunnel does not stop the unlock (the review of 18 Dec 2026)
-    wrong = {}
+    wrong, doubts = {}, {}
     while clock() < deadline:
         for a, sshport, via in ways:
             if (a, sshport) in wrong or not remote._answers(a, sshport):
+                continue
+            if via and _not_sure(host, a, sshport, doubts, clock):
                 continue
             try:
                 r = runner(_initramfs_ssh_argv(host, a, ["-p", str(sshport)], ["unlock"], via), input=key.encode(),
@@ -1823,9 +1851,11 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
                 util.say("%s: the disk is open; the machine goes on booting" % host.name)
                 return True
             raise KiwiError("%s: the initramfs did not take the LUKS password (%s) — it counts tries; see the console before trying again" % (host.name, said[0]))
-        if wrong and all((a, p) in wrong for a, p, _v in ways):
+        if _given_up(doubts) or (wrong and all((a, p) in wrong for a, p, _v in ways)):
             break
         sleep(3)
+    if doubts:
+        raise KiwiError("%s: nothing sent: %s" % (host.name, next(iter(doubts.values()))[2]))
     if wrong:
         raise KiwiError("%s: at %s an SSH host key that is not on record answered, and nowhere else did its boot system: "
                         "nothing sent" % (host.name, " and ".join(sorted(set(wrong.values())))))
@@ -1853,10 +1883,12 @@ def open_disk(host, servers, ring=None, address=None, port=None, timeout=300, ru
     # ends when the initramfs does, which can be seconds later: how long it lasted says nothing.
     command = ["wait"]
     deadline, last = clock() + timeout, ""
-    wrong = {}          # tunnels where another key answered: no Tang server forwarded there, the others tried on
+    wrong, doubts = {}, {}      # tunnels where another key answered: no Tang server forwarded there, the others tried on
     while clock() < deadline:
         for a, sshport, via in ways:
             if (a, sshport) in wrong or not remote._answers(a, sshport):
+                continue
+            if via and _not_sure(host, a, sshport, doubts, clock):
                 continue
             options = ["-p", str(sshport), "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3",
                        "-R", forward]
@@ -1884,9 +1916,11 @@ def open_disk(host, servers, ring=None, address=None, port=None, timeout=300, ru
             if _CONNECTED.encode() in r.stdout:
                 util.say("%s: the disk is open; the machine goes on booting" % host.name)
                 return True
-        if wrong and all((a, p) in wrong for a, p, _v in ways):
+        if _given_up(doubts) or (wrong and all((a, p) in wrong for a, p, _v in ways)):
             break
         sleep(3)
+    if doubts:
+        raise KiwiError("%s: no Tang server forwarded: %s" % (host.name, next(iter(doubts.values()))[2]))
     if wrong:
         raise KiwiError("%s: through %s an SSH host key that is not on record answered, and nowhere else did its boot system: "
                         "no Tang server forwarded" % (host.name, " and ".join(sorted(set(wrong.values())))))

@@ -385,6 +385,16 @@ def _change(fleet, name, subnet=""):
 
 
 # ---- what comes next ------------------------------------------------------------------------------------------------
+def home(fleet, host):
+    """The key with which a master (and its standby master) checks the tickets of the PCs that come through their site's gateway node
+    (vpn-server.home_key; near.py, docs/design/pc-at-home.md). None in a network without a gateway node that carries PCs."""
+    from . import near
+    vs = (getattr(host, "module_settings", None) or {}).get("vpn-server")
+    name = host.standby_of or host.name
+    if isinstance(vs, dict) and name in fleet.hosts and any(near.is_gateway(h) for h in fleet.hosts.values()):
+        vs["home_key"] = near.home_key(fleet, name)
+
+
 def link(fleet, host):
     """The link between two masters in use (docs/design/two-masters.md): what this one's VPN server knows of the other
     (vpn-server.other_master): its name, VPN address, endpoint and WireGuard public key, and the second key it answers

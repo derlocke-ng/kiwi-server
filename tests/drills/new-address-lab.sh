@@ -775,7 +775,7 @@ part10() {
     ks unlock $F --allow-log sorbet=2 --porcelain >/dev/null; is "[]" "$(ks unlock $F --allow-log --porcelain | said 'd["entries"]')" "and is gone from the master once it is in there"
     opened damson "allowed by the phone"; opened kumquat "allowed by the phone"
     say "    the control node on the VPN (fig): it allows, not the phone"
-    ph control fig && logins_now; fig on; waits damson; wait_for 240 listed "knock damson $NEW" || true; wait_for 60 sh -c "true"
+    ph control fig && logins_now; m "bash /root/address.sh $OLD"; fig on; wait_for 60 heard fig
     is fig "$(phone dials | said 'd["control"]')" "the master sees it"
     x=$(phone "allow damson $NEW" | said 'd["error"]'); [[ $x == *"allow it there"* ]]; check $? "$x"
     say "    the phone's key goes"
@@ -786,7 +786,8 @@ part10() {
     ph no-key pixel && logins_now; check $? "it is taken away at the master"
     none_open; check $? "its open login has ended"
     x=$(phone dials); [ $? != 0 ]; check $? "it does not get in any more ($(tail -n 1 <<<"$x" | cut -c1-80))"
-    m '[ ! -e /etc/ssh/kiwi-allow ] && [ ! -e /etc/sudoers.d/kiwi-allow ] && ! systemctl is-active -q kiwi-allow.socket'; check $? "nothing of the login is left"
+    m '[ ! -e /etc/ssh/kiwi-allow ] && [ ! -e /etc/sudoers.d/kiwi-allow ] && [ ! -e /usr/local/sbin/kiwi-allow ]'; check $? "nothing of the login is left"
+    ph control nobody
 }
 
 part11() {      # (kumquat runs CoreOS: the login there, beside SELinux; it is no master, so its gate knows nobody)
@@ -821,6 +822,7 @@ SH
     is "sorbet" "$(said 'd.get("master") or d' <<<"$x")" "it answers"
     x=$(on kumquat 'bash /root/t/ask.sh 22 '${IP[kumquat]}); [[ $x == *"Permission denied"* ]]; check $? "at the machine's own address it does not let the phone in"
     is "" "$(on kumquat 'bash /root/t/avc.sh')" "SELinux refused nothing of it"
+    ph no-key pixel; ph control nobody
 }
 
 allowed_at() { on "$1" '/usr/local/sbin/kiwi-relay-gate list' | awk '$1 == "allowed" && $2 == "damson" { print $3 }'; }
@@ -848,6 +850,7 @@ part12() {
     x=$(phone "allow damson $one" | said 'd["error"]'); [[ $x == "sorbet-b does not answer and may let damson in"* ]]; check $? "$x"
     start standby; wait_for 240 on standby true
     ph no-key pixel && logins_now; check $? "the key goes at both"
+    ph control nobody; again damson; m "bash /root/address.sh $OLD"        # (the gateway stays away: part 7 starts with that)
 }
 
 trial() { [ $# -gt 0 ] || set -- 1 2 3 4 5 6; m 'mkdir -p /root/t'; local n; for n in "$@"; do "part$n"; done; }
@@ -860,7 +863,7 @@ trial) shift; trial "$@" ;;
 down) down ;;
 on) shift; on "$@"; exit $? ;;
 part) shift; "$@" ;;
-all) up; trial 1 2 3 4 5 6 10 11; second; trial 7 8 9 12; down ;;
+all) up; trial 1 2 3 4 5 6 10 11; second; trial 12 7 8 9; down ;;
 *) echo "all, up, trial, second, down, or on NAME COMMAND" >&2; exit 2 ;;
 esac
 say "$([ "$fails" = 0 ] && echo "all passed" || echo "$fails failed")"

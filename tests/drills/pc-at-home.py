@@ -319,7 +319,7 @@ class Home(lab.Drill):
             self.tickets(n)
         self.procs.append(subprocess.Popen(lab.inside("kumquat", ["bash", os.path.join(self.w, "carry.sh"), k[1], pc])))
         self.procs.append(subprocess.Popen(lab.inside("kumquat", ["dnsmasq", "--conf-file=/dev/null", "--no-daemon", "--no-resolv", "--no-hosts", "--user=root", "--port=53",
-            "--listen-address=" + k[1], "--bind-dynamic", "--local=/home/", "--hostsdir=" + os.path.join(self.w, "gate", "names"), "--txt-record=who.home,kumquat"]),
+            "--listen-address=" + k[1], "--bind-dynamic", "--local=/home/", "--address=/example.org/203.0.113.80", "--hostsdir=" + os.path.join(self.w, "gate", "names"), "--txt-record=who.home,kumquat"]),
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
 
     def tickets(self, n):
@@ -649,7 +649,7 @@ class Watch:
         time.sleep(1)
         self.dump.terminate(); self.dump.wait()
         d, frames = self.d, []
-        gate_mac = at("r1", "cat /sys/class/net/lan/address")
+        node_mac = at("kumquat", "cat /sys/class/net/lan/address")
         text = sh("tcpdump -r %s -nn -e -tt 2>/dev/null" % self.pcap)
         for x in text.splitlines():
             m = re.match(r"([0-9.]+) \S+ > (\S+), (?:ethertype )?(\S+)", x)
@@ -674,7 +674,7 @@ class Watch:
                 elif self.mode == "full" or ip.startswith(("10.8.", "10.9.")) or kind not in ("IPv4", "IPv6"):
                     what = "%s %s:%d" % (kind, ip, port) if ip else "%s %s" % (kind, rest[:60])
                     bad[what] = bad.get(what, 0) + 1
-                elif may.get("router") and ip.startswith("203.0.113.") and when > a + may["router"] and mac != gate_mac:
+                elif ip.startswith("203.0.113.") and mac == node_mac:
                     wrong += 1
             if may.get("anything"):
                 # with the kill switch off all of it has to show up here, or this capture proves nothing of the stretches before
@@ -684,8 +684,10 @@ class Watch:
             total += sum(names_out.values()) + sum(bad.values())
             same(names_out, {}, "%s, %s: names asked past WireGuard" % (self.mode, name))
             same(bad, {}, "%s, %s: what else left past it" % (self.mode, name))
-            if "router" in may:
-                same(wrong, 0, "%s, %s: Internet frames to another machine than the LAN's router" % (self.mode, name))
+            # (the LAN that pretends to be home has a router with the node's addresses: there it is the only way out)
+            if self.mode == "network" and "home's addresses" not in name and "from there" not in name:
+                same(wrong, 0, "%s, %s: Internet frames that went to the node as the gateway" % (self.mode, name))
+                total += wrong
             gaps = {}
             for kind in ("name-network", "name-outside", "node", "internet"):
                 good = [float(t) for t, k, got in busy if k == kind and a <= float(t) < b and (got.startswith("rcode") and not got.startswith("rcode2") or got == "yes" or got.startswith("203."))]
@@ -757,7 +759,6 @@ def leaks(d, mode):
     same(ks_says("network_error"), "", mode + ": what the kill switch has against its file")
     same(ks_says("network_nodes"), "allowed", mode + ": the way to the nodes")
     time.sleep(5)
-    full = {"not_for": ()} if mode == "full" else {"router": 6}
     w = Watch(d, mode)
     try:
         w.stage("at the office", gap=4)
@@ -769,7 +770,7 @@ def leaks(d, mode):
         if mode == "full":
             same(ks_says("network_exit"), "kumquat", "the kill switch names the other end")
         same(sh("dig +short +time=2 TXT who.home", check=False).strip('"'), "kumquat", mode + ": who answers its names at home")
-        w.stage("at home", gap=4, **full)
+        w.stage("at home", gap=4)
         time.sleep(20)
         w.stage("the node dead", gap=9, not_for=("internet",) if mode != "full" else ())
         at("kumquat", "ip link set lan down")
@@ -779,7 +780,8 @@ def leaks(d, mode):
         at("kumquat", "ip link set lan up; ip route replace default via 192.168.1.1")
         home(d, 60, mode + ": home again after, s")
         time.sleep(3)
-        w.stage("a master dead", gap=9)
+        # (kumquat's gateway app would move the home's Internet to the second master: the stand-in does not)
+        w.stage("a master dead", gap=9, not_for=("internet",) if mode == "full" else ())
         d.link("h1", "down")
         time.sleep(20)
         w.stage("the master back")
@@ -819,6 +821,10 @@ def leaks(d, mode):
         sh("systemctl restart NetworkManager; sleep 3; systemctl restart systemd-resolved")
         time.sleep(12)
         home(d, 60, mode + ": home after, s")
+        w.stage("the agent's watch stopped and started at home")
+        sh("systemctl stop kiwi-client-watch; sleep 5; systemctl start kiwi-client-watch")
+        home(d, 60, mode + ": home after, s")
+        time.sleep(3)
         w.stage("switched off", anything=True)
         ks(d, "off")
         under(until(lambda: not sh("nmcli -t -f NAME connection show --active | grep '^kiwi'", check=False), 40), 40, "off: the masters' connections are down after, s")

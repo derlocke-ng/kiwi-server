@@ -274,6 +274,16 @@ renders and whose neighbours it names from their reports.
 
 A PC at home: `tests/drills/pc-at-home.py`, its results in [A PC at home](pc-at-home.md).
 
+The first version of the check asked a neighbour at its normal address. Once both sides had given the
+direct connection up, each answered through a master, and it never came back. The second had no IPv4
+address on `kiwi-mesh-site`: what a container or a LAN client behind a gateway sent to a neighbour left
+from the LAN card's address, which the neighbour's WireGuard refuses (found in review). And its check
+was a small packet, which a LAN stretch that carries less than the tunnel needs still passes.
+The third left the source address of a container and of a LAN client behind a gateway to the masquerade
+rules of podman and the gateway app: the kernel drops a masqueraded connection when its way out becomes
+another interface, so an open one stood still for good. The mesh app sets that address itself now, in a
+rule before theirs.
+
 ## What gets worse
 
 - **Encryption on the LAN.** Machines with fixed addresses talked without WireGuard at one site. A

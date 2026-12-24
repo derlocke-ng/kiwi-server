@@ -363,7 +363,7 @@ if [ "${1:-}" = leave ]; then
     # this computer leaves the network: everything the agent put on it goes, the agent last
     [ "$(id -u)" = 0 ] || { echo "as root: sudo $0 leave" >&2; exit 2; }
     systemctl disable --now -q kiwi-client-agent.timer 2>/dev/null; systemctl disable --now -q kiwi-client-watch.service 2>/dev/null
-    nft delete table ip kiwi_client_near 2>/dev/null
+    nft delete table ip kiwi_client_near 2>/dev/null; nft delete table ip kiwi_client_way 2>/dev/null; ip route flush proto 76 2>/dev/null
     dev=$(luks); slot=$(cat "$st/unlock.slot" 2>/dev/null)
     if [ -n "$slot" ] && [ -n "$dev" ]; then clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1 && echo "the disk no longer unlocks by the network's Tang servers (its LUKS password does, as before)"; fi
     con=$(cat "$st/vpn.name" 2>/dev/null)     # the one it made, not one of the same name made by hand
@@ -919,7 +919,7 @@ ks_look() {     # the peers changed: the kill switch looks every 15 s only, and 
 }
 forget() {      # the masters are the other end of its VPN again: when its watch starts and when it stops (no peer of a node outlives it)
     mkdir -m 0700 "$wst" 2>/dev/null
-    masters_read; home_off "its watch starts or stops"; near_off; near_tell; ip route flush proto "$HOME_ROUTES" 2>/dev/null; rm -f "${wst:?}/lan"
+    masters_read; home_off "its watch starts or stops"; near_off; near_tell; near_ways_off
     ks_again
 }
 # The watch is this agent's one part that never rests, and each program it starts costs a laptop's battery 1 to 10 ms of CPU time:
@@ -1203,7 +1203,8 @@ declare -A NG=() NT=() NW=() NR=() NQ=() NS=()  # and: "try" or "direct", when i
 declare -A NEAR_LEFT=()                         # to be told that this computer is reached through the master again: its interface
 declare -A HM=() HT=() HP=() HB=() HW=()       # at home, by the master's letter: echoes missed, when its ticket is renewed, when it is given again, the pause for that, the ticket's end
 NEAR_IF='' NEAR_TX=0 NEAR_LEFT_N=0 NEAR_ASKED=0 NEAR_TOLD='' NEAR_MORE=0 NEAR_AT=0 NEAR_TRIES=''
-HOME_V='' HOME_LAN='' HOME_DEV='' HOME_L='' HOME_N=0 HOME_LIST=''
+HOME_V='' HOME_LAN='' HOME_DEV='' HOME_L='' HOME_N=0 HOME_LIST='' SHUT=none
+declare -A NO=()                                # by VPN address: a node that is not on this LAN, or has no router beside it (ways_shut)
 HOME_ROUTES=76                                  # the mark (`proto`) of the routes it sets, by which they go again
 lan_of() {      # ADDRESS: DEV, the card on whose LAN it is, by the kernel's routes (/proc/net/route); nothing: none. The shell's own
     local d to gw fl _r _u _m mask _x n o=$IFS
@@ -1307,10 +1308,35 @@ home_ways() {   # ADDRESS DEVICE: the masters' servers through the LAN's real ro
         (echo > "/dev/udp/$r/9") 2>/dev/null; sleep 0.2                       # (is there one? The kernel asks for its MAC address)
         case $(ip neigh show "$r" dev "$2" 2>/dev/null) in
             *lladdr*) ip route replace default via "$r" dev "$2" proto "$HOME_ROUTES" metric 1 2>/dev/null && say "split tunnel: the Internet goes through this LAN's router $r, not through the node $gw" ;;
-            *) say "this LAN's router $r does not answer: the Internet stays with the gateway DHCP named ($gw)" ;;
+            *) say "this LAN's router $r does not answer: the Internet stays with the gateway DHCP named ($gw)"; NO[$1]=1; ways_shut ;;
         esac
     else ip route del default proto "$HOME_ROUTES" 2>/dev/null; fi
     return 0
+}
+ways_shut() {   # split tunnel never sends the Internet to a node that DHCP names as the gateway, also not in the second before home is proven
+    # and home_ways put the LAN's router in its place (measured, 24 Dec 2026: 20 to 33 packets each time). So whatever has a node as
+    # its next hop is dropped and sent again by its program; not what goes to the node itself, nor WireGuard's packets. It stays while
+    # this agent does not run. Lifted for a node that did not shake hands on this LAN (another LAN with these addresses), or that has
+    # no router beside it
+    local v a=
+    if near_want; then
+        for v in $HOME_LIST; do
+            [ -n "${NL[$v]:-}" ] || continue
+            [ "${ND[$v]}" = - ] || [ -n "${NO[$v]:-}" ] || a="$a${a:+, }${NL[$v]%%%%:*}"
+        done
+    fi
+    [ "$a" != "$SHUT" ] || return 0
+    SHUT=$a
+    if [ -z "$a" ]; then nft delete table ip kiwi_client_way 2>/dev/null; return 0; fi
+    nft -f - 2>/dev/null <<N || SHUT=none
+table ip kiwi_client_way
+delete table ip kiwi_client_way
+table ip kiwi_client_way {
+    set nodes { type ipv4_addr; elements = { $a }; }
+    chain out { type filter hook output priority -5; policy accept; meta mark 51820 accept; rt nexthop @nodes ip daddr != @nodes drop; }
+    chain on { type filter hook forward priority -5; policy accept; rt nexthop @nodes ip daddr != @nodes drop; }
+}
+N
 }
 names_at() {    # ADDRESS: does a DNS server answer there for the network's domain? (a question by way of a file: one write, one packet)
     local dom q l got
@@ -1466,7 +1492,7 @@ home_find() {   # is a gateway node of the network on a LAN this computer is on?
         lan_of "${NL[$v]%%:*}"
         if [ -z "$DEV" ]; then [ -z "${NG[$v]:-}" ] || near_out "$v"; continue; fi
         NEAR_TRIES=1; lan_now "$DEV"
-        if [ "$LAN_IS" != "${NS[$v]:-}" ]; then NS[$v]=$LAN_IS; NT[$v]=0; NW[$v]=0; fi
+        if [ "$LAN_IS" != "${NS[$v]:-}" ]; then NS[$v]=$LAN_IS; NT[$v]=0; NW[$v]=0; NO[$v]=; fi
         if [ -z "${NG[$v]:-}" ]; then
             clock; [ "$NOW" -ge "${NT[$v]:-0}" ] || continue
             wg set "$NEAR_IF" peer "${NP[$v]}" preshared-key <(printf '%%s\n' "${NK[$v]}") endpoint "${NL[$v]}" persistent-keepalive 25 allowed-ips "" 2>/dev/null || { near_later "$v"; continue; }
@@ -1480,13 +1506,13 @@ home_find() {   # is a gateway node of the network on a LAN this computer is on?
     for v in $there; do
         x=${NP[$v]}
         if [ "${DH[$x]:-0}" = 0 ]; then
-            [ $((NOW - NT[$v])) -lt 6 ] || { near_out "$v"; near_later "$v"; }
+            [ $((NOW - NT[$v])) -lt 6 ] || { near_out "$v"; near_later "$v"; NO[$v]=1; ways_shut; }
             continue
         fi
         wg set "$NEAR_IF" peer "$x" allowed-ips "$v/32" 2>/dev/null || continue
         line m "/sys/class/net/$NEAR_IF/mtu"; m=${m:-1280}
         near_ping $((m - 28)) 1 1 "$v"; lan_of "${NL[$v]%%:*}"
-        case $SAID in *" $v "*) if home_on "$v" "$DEV"; then near_keep; return 0; fi ;; esac
+        case $SAID in *" $v "*) if home_on "$v" "$DEV"; then for m in $there; do [ "$m" = "$v" ] || near_out "$m"; done; near_keep; return 0; fi ;; esac
         near_out "$v"; near_later "$v"
     done
     return 1
@@ -1570,7 +1596,7 @@ near_ready() {  # the nodes the control node named, and the connection that lead
             unset "NN[$v]" "NP[$v]" "NK[$v]" "NX[$v]" "NL[$v]" "ND[$v]" "NT[$v]" "NW[$v]" "NS[$v]"
         done
         HOME_LIST=$(printf '%%s\n' "${!ND[@]}" | LC_ALL=C sort | tr '\n' ' ')
-        near_keep; ks_again                     # (the kill switch lets WireGuard's packets out to the ones in its file)
+        near_keep; ways_shut; ks_again          # (the kill switch lets WireGuard's packets out to the ones in its file)
     fi
     [ -n "${!NP[*]}" ] || return 1
     if ! command -v wg >/dev/null 2>&1; then
@@ -1606,7 +1632,7 @@ near_turn() {   # [quick]: after a look. At home the node is asked for an echo, 
     # on the LANs it is on. A quick one starts no program while no LAN here has one that is due
     local v x due='' odd='' ok='' new='' was m
     LOST=
-    if ! near_want; then line x "$st/auto"; if [ "$x" = off ]; then x="Auto-connect is off"; else x="its VPN is not in use"; fi; home_off "$x"; near_off; near_ways_off; near_ask; near_tell; return 0; fi
+    if ! near_want; then line x "$st/auto"; if [ "$x" = off ]; then x="Auto-connect is off"; else x="its VPN is not in use"; fi; home_off "$x"; near_off; near_ways_off; ways_shut; near_ask; near_tell; return 0; fi
     WHOLE_TURN=; [ "${1:-}" = quick ] || WHOLE_TURN=1
     if ! near_ready; then home_off "no connection leads to the nodes"; near_tell; return 0; fi
     if [ -n "$HOME_V" ] && ! home_stays; then home_off "$HOME_WHY"; near_ready || return 0; fi

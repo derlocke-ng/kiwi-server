@@ -4,6 +4,7 @@ there become peers for their one address. tests/drills/pc-at-home.py proves it w
 import hashlib
 import json
 import os
+import re
 import time
 import unittest
 
@@ -221,8 +222,26 @@ class TestHome(AtHome):
         self.run_agent("forget")
         self.assertEqual((self.peers(), self.peers("kiwi-home-b")), ({GATE: "10.10.0.0/16,0.0.0.0/0"}, {GATE_B: "10.11.0.0/16,0.0.0.0/0"}))
         self.assertEqual(json.loads(self.read("wg.kiwi-home"))[GATE]["ka"], 25)
-        self.assertIn("ip route flush proto 76\n", self.read("ip"))
+        self.assertIn("ip route flush proto 76 dev kiwi-home\n", self.read("ip"))
+        self.assertNotIn("ip route flush proto 76\n", self.read("ip"))        # (the ways by this LAN's router stay, and what keeps the Internet from the node)
         self.assertFalse([x for x in os.listdir(os.path.join(self.t, "run/kiwi-client-watch")) if x.startswith(("home", "psk"))])
+
+    def test_the_internet_never_goes_to_a_node_that_is_the_lans_gateway(self):
+        """Not in the seconds before home is proven either: what has a node as its next hop is dropped until the LAN's router has it."""
+        def shut():
+            got = self.read("nft-in").rsplit("delete table ip kiwi_client_way", 1)[-1] if "kiwi_client_way" in self.read("nft-in") else ""
+            return re.findall(r"elements = \{ (.*?) \}", got)
+        self.w("there", "")
+        self.watching(3, until=shut)                            # no LAN yet: ready for the next one
+        self.assertEqual(shut(), ["192.168.1.30, 192.168.7.30"])
+        self.assertIn("meta mark 51820 accept; rt nexthop @nodes ip daddr != @nodes drop;", self.read("nft-in"))
+        self.w("nft-in", "")
+        self.arrive()                                           # another LAN with home's addresses: after six seconds without a handshake
+        self.watching(7, until=lambda: shut() == ["192.168.7.30"])
+        self.assertEqual(shut(), ["192.168.7.30"])
+        self.w("state/auto", "off\n")
+        self.watching(3)
+        self.assertIn("nft delete table ip kiwi_client_way", self.read("nft"))
 
     def test_a_node_that_is_silent_gives_it_back_to_the_masters(self):
         self.arrive()

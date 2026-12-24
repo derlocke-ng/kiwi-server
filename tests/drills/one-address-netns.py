@@ -270,7 +270,7 @@ class Drill:
         self.put("%s/names/zone.hosts" % n, "".join("%s %s\n" % (a, x[1]) for x in self.names for a in dict.fromkeys([x[5], x[5 + i]])), 0o644)
         os.chmod(os.path.join(self.w, n, "names"), 0o755)
         self.procs.append(subprocess.Popen(inside(n, ["dnsmasq", "--conf-file=/dev/null", "--no-daemon", "--no-resolv", "--no-hosts", "--user=root",
-            "--hostsdir=" + os.path.join(self.w, n, "names"), "--localise-queries", "--local-ttl=30", "--txt-record=who.home," + n]),
+            "--hostsdir=" + os.path.join(self.w, n, "names"), "--localise-queries", "--local-ttl=30", "--address=/example.org/203.0.113.80", "--txt-record=who.home," + n]),
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
 
     def machine(self, n):

@@ -1541,8 +1541,10 @@ home_find() {   # is a gateway node of the network on a LAN this computer is on?
     return 1
 }
 near_want() {   # Auto-connect on, the kill switch's mode full or network, the network's nodes known? The shell's own, no program
+    [ -s "$st/near" ] && near_mode
+}
+near_mode() {   # the first two of it
     local v
-    [ -s "$st/near" ] || return 1
     line v "$st/auto"; [ "$v" != off ] || return 1
     line v "$wst/mode"; case $v in full|network) return 0 ;; esac
     return 1
@@ -1733,7 +1735,9 @@ near_ways_off() {       # the ways through a LAN's router (home_ways) go when th
     # (or its router is on none of this card's networks any more: another address on the same card, without a lost link)
     local x r=-; read -r x r 2>/dev/null < "$wst/lan" || return 0
     lan_now "${x%%%%|*}"; DEV=${x%%%%|*}; [ "$r" = - ] || lan_of "$r"
-    if [ "$LAN_IS" != "$x" ] || [ "$DEV" != "${x%%%%|*}" ] || ! near_want; then rm -f "${wst:?}/lan"; ip route flush proto "$HOME_ROUTES" 2>/dev/null; fi
+    # (not because no node is named now: without the way by its router the Internet of split tunnel went to the node that DHCP names,
+    # 1523 packets while the control node had left a silent one out; drill, 24 Dec 2026)
+    if [ "$LAN_IS" != "$x" ] || [ "$DEV" != "${x%%%%|*}" ] || ! near_mode; then rm -f "${wst:?}/lan"; ip route flush proto "$HOME_ROUTES" 2>/dev/null; fi
     return 0
 }
 connect_state() {       # MODE: what the agent does with its VPN now, for Kiwi Agent and anyone who looks; no secret in it

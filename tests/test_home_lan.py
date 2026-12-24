@@ -294,6 +294,22 @@ class TestHome(AtHome):
         self.watching(3)
         self.assertIn("nft delete table ip kiwi_client_way", self.read("nft"))
 
+    def test_the_lans_router_keeps_the_internet_when_no_node_is_named_any_more(self):
+        self.arrive()
+
+        def unnamed():
+            self.wait_for(self.home)
+            self.assertTrue(self.home())
+            os.remove(os.path.join(self.t, "state/near"))
+            self.wait_for(lambda: not self.home())
+        self.watching(3, then=unnamed)
+        self.assertFalse(self.home())
+        self.assertTrue(self.there("run/kiwi-client-watch/lan"))
+        self.assertNotIn("ip route flush proto 76\n", self.read("ip"))
+        self.w("state/auto", "off\n")                          # Auto-connect off: nothing of it stays
+        self.watching(3)
+        self.assertIn("ip route flush proto 76\n", self.read("ip"))
+
     def test_a_node_that_is_silent_gives_it_back_to_the_masters(self):
         self.arrive()
         went = {}

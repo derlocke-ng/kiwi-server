@@ -1810,6 +1810,30 @@ def cmd_add(args):
         util.say("next: kiwi-server build %s %s" % (fname, name))
 
 
+def erase_question(args, fleet, roles, ms, name, say=None):
+    """What a person reads before an erase (wipe.question), asked now: by the control node where there is one, which erases it
+    then and reaches every machine, else from here."""
+    from . import controlsync, wipe
+    if not (args.master or args.ssh or args.api) and to_control_node(fleet.dir):
+        if say:
+            say("the control node asks %s for its disks, and the other machines for their copies" % name)
+        return controlsync.erase_question(fleet.dir, name)
+    return wipe.question(fleet, roles, ms, name, wipe.ask(fleet, roles, ms, name, say=say))
+
+
+def say_erase_question(q):
+    """The same as the page's place, as lines: each disk and what becomes of it, who counts on the machine, what is only there."""
+    from . import ui as uimod
+    for title, sub in uimod.disk_rows(q):
+        util.say("%s: %s" % (title, sub))
+    if q["can"]:            # (nothing goes: said by itself)
+        return
+    for x in q["others"]:
+        util.warn("%s: %s" % (x["who"], x["what"]))
+    for x in q["lost"]:
+        util.warn("only on %s: %s (%s)" % (q["host"], x["what"], x["why"]))
+
+
 def cmd_remove(args):
     """A machine leaves the network for good: its place on the VPN, its keys here, its block
     in the fleet file. The machine itself is not touched: wipe it, or switch it off. With --erase
@@ -1832,24 +1856,22 @@ def cmd_remove(args):
                         "set up another master" % (name, len(others)))
     erase, lose = getattr(args, "erase", None), []
     if erase is not None:
-        if getattr(args, "status", None) and not getattr(args, "dry_run", False):
-            raise KiwiError("--status goes with --dry-run: before an erase the machines are asked anew")
         if wipe.never(h) and not getattr(args, "dry_run", False):
             raise KiwiError(wipe.never(h))
         lose = [x for x in str(getattr(args, "lose", "") or "").split(",") if x]
-        if getattr(args, "status", None):       # (the page's question: from the last look)
-            st = json.loads(util.read_text(args.status))
-            seen, looked = {o.get("host"): o for o in st.get("hosts") or [] if isinstance(o, dict)}, st.get("time")
-        else:
-            seen, looked = wipe.asked(fleet, [name] + [x.name for x in others if name in backs_up_to(x)] + backs_up_to(h)), None
-        q = wipe.question(fleet, roles, ms, name, seen, looked)
-        lost = q["lost"]
-        if getattr(args, "porcelain", False) and getattr(args, "dry_run", False):
+        quiet = getattr(args, "porcelain", False) and getattr(args, "dry_run", False)       # (JSON alone)
+        q = erase_question(args, fleet, roles, ms, name, None if quiet else util.say)
+        if quiet:
             print(json.dumps(q))
             return
-        for x in lost:
-            util.say("only on %s: %s (%s)" % (name, x["what"], x["why"]))
+        say_erase_question(q)
+        if q["can"] and not getattr(args, "dry_run", False):
+            raise KiwiError(wipe.refusal(q))
+        lost = q["lost"]
     if getattr(args, "dry_run", False):
+        if erase is not None and q["can"]:
+            util.say(wipe.refusal(q))
+            return
         util.say("%s would leave the network for good: %soff the VPN, out of the fleet file. Nothing done"
                  % (name, "its disks without their LUKS keys, " if erase is not None else ""))
         return
@@ -1877,8 +1899,11 @@ def cmd_remove(args):
         files_here()
         return 0
     # first, while it can still be reached: cut off after this, the same command goes on with the rest
+    was = wipe.record(fleet_state(fleet), name)
     rest = wipe.run(fleet, ms, h) if erase is not None else []
-    erased = erase is not None or (wipe.record(fleet_state(fleet), name).get("step") == wipe.ERASED and not remote.answering(h))
+    erased = erase is not None or (was.get("step") == wipe.ERASED and not remote.answering(h))
+    if erased and erase is None:
+        rest = list(was.get("rest") or [])
     # who still counts on it: said, not changed (their settings are the owner's)
     for x in others:
         raw = x.role_settings_raw
@@ -1984,6 +2009,9 @@ def cmd_remove(args):
         if left:
             util.say("%s: no longer unlocked by %s; the Tang servers that are left unlock %s" % (
                 ", ".join(left), name, "it" if len(left) == 1 else "them"))
+    from . import bootrelay
+    for m in bootrelay.take_back(fleet, roles, ms, name):
+        util.warn("%s does not answer: it takes the key of %s's unlock tunnel until its next Apply" % (m, name))
     for x in rest:
         util.warn("%s: %s" % (name, x))
     if erased:
@@ -13046,7 +13074,6 @@ def build_parser():
     s.add_argument("--erase", nargs="?", const="", metavar="NAME",
                    help="erase it first: its disks lose their LUKS keys (rented: formatted at its provider), and it powers off. NAME: "
                         "its name again")
-    s.add_argument("--status", metavar="FILE", help="with --erase --dry-run: what `status --porcelain` said, instead of asking the machines")
     s.add_argument("--lose", metavar="A,B", help="with --erase: the data that is only on this machine and may go, as it is named")
     s.add_argument("--dry-run", action="store_true", help=DRY_RUN)
     s.add_argument("--master", help="which master, when the network has more than one")

@@ -5824,9 +5824,24 @@ def make_app(control: Control):
         if not HOST.fullmatch(name) or not any(x["name"] == name for x in page_net()[0]["machines"]):
             return RedirectResponse("/machines", status_code=303)
         try:
-            return shared_place(request, "/machines", uimod.remove_place(control.erase_question(name)))
+            q = control.erase_asked(name)
         except KiwiError as e:
             return went(request, "/hosts/" + name, error=e)
+        answer = shared_place(request, "/machines", uimod.remove_place(q or {"host": name, "asking": True}))
+        if q is None:           # (asked in the background: this page looks again by itself)
+            answer.headers["Refresh"] = "2"
+        return answer
+
+    @app.get("/api/hosts/{name}/erase")
+    def api_erase_question(request: Request, name: str):
+        """What a person reads before Remove and erase (wipe.question), asked now: every disk and what becomes of it, what no other
+        place has, who counts on the machine. It asks the machines first, which can take a minute. Changes nothing."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        try:
+            return JSONResponse(control.erase_question(name), headers={"Cache-Control": "no-store"})
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
 
     @app.post("/hosts/{name}/remove")
     async def remove_erase_do(request: Request, name: str):

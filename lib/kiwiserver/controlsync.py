@@ -1766,6 +1766,14 @@ AWAY = (0, 502, 503, 504)       # no answer, or its proxy answers for it: the co
 PATIENCE = 300                  # seconds to wait for a control page that went away during a job
 
 
+def erase_question(fleet_dir, name):
+    """What the control node says a person has to read before a machine is erased (wipe.question). It asks the machines first."""
+    status, out = api_for(fleet_dir, timeout=300)[0].call("GET", "/api/hosts/%s/erase" % urllib.parse.quote(name, safe=""))
+    if status != 200:
+        raise KiwiError(_said(status, out))
+    return out
+
+
 def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=1.0, again=True, module="", at=""):
     """An action as a job on the control node, as the page's buttons start one: this copy goes there
     first (the node applies what it has), then the job's log comes here as it is written, and what

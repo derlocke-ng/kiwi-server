@@ -1198,28 +1198,39 @@ a network.
 kiwi-server remove fleet.yaml lime --erase
 ```
 
-The command asks for the name of the machine. `--erase lime` gives the name on the command line; `--yes` does not
-replace it. On the page and in Kiwi Server it is "Remove and erase", under "Remove…" in the machine's menu.
+First it asks the machine for its disks, and the backup servers for their copies. Then it lists what follows, and asks for
+the name of the machine. `--erase lime` gives the name on the command line; `--yes` does not replace it. On the page and in
+Kiwi Server it is "Remove and erase", under "Remove…" in the machine's menu. `--erase --dry-run` lists it and changes
+nothing.
 
-- **What is only there** is listed first: apps without a backup on another machine that the last check saw, the backups
-  of other machines that only this one holds, a network backup that is stored nowhere else. Without a terminal, name
-  what may go: `--lose cloud,photos`. `--erase --dry-run` lists it and changes nothing.
-- **Its disks** lose all their LUKS key slots, the system disk first, then the data disks from its settings. Then it
-  powers off. Another LUKS disk at the machine is named and not touched. A disk that is not encrypted cannot be erased
-  this way, and is named.
+- **Every disk and what becomes of it.** The LUKS disks under `/` lose all their key slots, also under LVM, RAID or
+  btrfs, then the data disks from the machine's settings, each by the LUKS id that Kiwi wrote for it. Then the machine
+  powers off. Another LUKS disk is named and stays. A disk that is not encrypted is named and stays readable. When the
+  system disk is not encrypted, nothing is erased: the command says what is possible instead.
+- **What no other place has:** apps without a fresh copy on another machine, files on data disks, the backups of other
+  machines, the network backup. Each place that is supposed to hold a copy is asked at that moment. One that does not
+  answer counts as none. Without a terminal, name what may go: `--lose cloud,photos`.
+- **Who counts on it:** the machines and desktops whose disks its Tang servers open, a site whose only gateway or DNS
+  server it is, everybody when it is the last master in use.
+- **Which machine it is:** the machine has to say itself that it is this one, of this network, and its SSH host key has to
+  be on record. Every apply writes that mark (`/var/lib/kiwi-server/whose`). A machine without it has to be applied once
+  first.
 - **A rented server** whose provider Kiwi is logged in to is also powered off there, its server snapshots are deleted
-  and its disks are formatted. This works for a server that does not answer, too. It is done only when the server at
-  the provider has the public address of the machine, or, when its settings have no public address, is the one named in
-  `vps.server`.
+  and its disks are formatted. This works for a server that does not answer, too. It is done only when `vps.server` in its
+  settings is the id of the server at the provider, and its public address there is the one in its settings. A name in
+  the settings is resolved first.
 - **A machine that does not answer** is not erased, and stays in the network. The command says what is on its disk and
   the next steps.
 - **An erase that was cut off** is shown at the machine: "Erase not confirmed" when it did not answer after it was told,
   "Erased" when only the removal is left. The same command goes on from there.
 
+The boot partition stays readable: it has the kernel, and with *Disk unlock* the boot system's SSH host key and the key of
+its unlock tunnel. That key opens no disk. When a machine is removed, erased or not, the masters stop accepting it.
+
 The control node is not erased this way. A copy of the disk made earlier, by you or by a provider Kiwi is not logged in
 to, still opens with the old LUKS password.
 
-The machine itself is not touched. It still has what it had: wipe it, or power it off.
+`remove` alone does not touch the machine. It still has what it had: wipe it, or power it off.
 What the network kept for it is set aside in the secret store, not deleted: the passwords of its
 apps (`secrets/pins.json`, under `removed/<day>/`) and its disk's LUKS passwords
 (`secrets/luks/removed/<day>/`). The disk still unlocks with that LUKS password until it is

@@ -96,7 +96,7 @@ def known(fleet, host, ms):
         put(value, next((where[len(p):] for p in own if where.startswith(p)), where), least)
     for value, where in compliance.secret_values(fleet, {host.name: host}, ms).items():
         put(value, where.replace("%s." % host.name, "", 1) if where.startswith(host.name + ".") else where)
-    from . import config, machineagent
+    from . import config, machineagent, seedline
     secrets = getattr(host, "secrets", None)
     if secrets is not None:
         for _dev, at, _fmt, _enc in config.mounts_of(host.cfg):
@@ -104,6 +104,21 @@ def known(fleet, host, ms):
                 put(util.b64(secrets.derive_secret(host.hostname, "disk", at)), "disk key %s" % at)
             except (KiwiError, OSError, AttributeError):
                 pass
+    try:
+        if fleet.has_seed():        # (what the machine keeps of them itself, also of an app that is switched off)
+            for k, v in seedline.given(fleet, ms, host).items():
+                put(v, k.partition("/")[2].replace("/", ".", 1))
+    except (KiwiError, OSError, AttributeError):
+        pass
+    try:                            # what its apps keep in their own data, now and before (kiwi/backup/secrets, in base64)
+        for name, cfg in (getattr(host, "module_settings", None) or {}).items() if fleet.has_seed() else ():
+            for s in ms.get(name).settings if name in ms.modules else ():
+                if getattr(s, "rotate", "") == "exec" and cfg.get(s.key):
+                    for v in [str(cfg[s.key])] + fleet.older_secrets(host.hostname, name, s.key):
+                        put(v, "%s.%s" % (name, s.key))
+                        put(util.b64(v), "%s.%s" % (name, s.key))
+    except (KiwiError, OSError, AttributeError):
+        pass
     try:
         put(machineagent.key(fleet, host), "agent key")
     except (KiwiError, OSError, AttributeError):

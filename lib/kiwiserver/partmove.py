@@ -285,9 +285,11 @@ def _of(pins, host, part):
 
 
 def pin_secrets(fleet, part, src, dst, keys):
-    """The part's generated secrets as `src` has them, pinned under `dst`'s name. What `dst` had for the part itself (an older
-    copy of it) is set aside, and given back by put_back. Returns (how many, what put_back needs)."""
+    """The part's generated secrets as `src` has them, pinned under `dst`'s name, and the ones it had there before, set aside under
+    that name: its older backups have them (Fleet.older_secrets). What `dst` had for the part itself (an older copy of it) is set
+    aside too, and given back by put_back. Returns (how many, what put_back needs)."""
     new, was = {"%s/%s/%s" % (dst.hostname, part, key): fleet.derive_secret(src.hostname, part, key) for key in keys}, {}
+    before = {"%s/%s/%s" % (dst.hostname, part, key): fleet.older_secrets(src.hostname, part, key) for key in keys}
 
     def pin(pins):
         was.update(_of(pins, dst, part))
@@ -297,6 +299,11 @@ def pin_secrets(fleet, part, src, dst, keys):
                 if v != new[at] and not k.startswith((".tried/", ".theirs/")):
                     config.pin_aside(pins, at, v)
                 del pins[k]
+        there = set(pins)
+        for at, values in before.items():
+            for v in reversed(values):
+                config.pin_aside(pins, at, v)
+        was.update({k: None for k in set(pins) - there})        # (put_back takes these away again)
         pins.update(new)
         for key in keys:            # (a value that was set and never confirmed goes along: rotate.in_place)
             tried = pins.get(".tried/%s/%s/%s" % (src.hostname, part, key))
@@ -309,7 +316,11 @@ def pin_secrets(fleet, part, src, dst, keys):
 def put_back(fleet, part, dst, was):
     """The move was undone: `dst` has the secrets it had before. Ones it had not stay noted as a moved app's (config.MOVED):
     what is left there of the copy opens with them."""
+    came, was = [k for k, v in was.items() if v is None], {k: v for k, v in was.items() if v is not None}
+
     def back(pins):
+        for k in came:
+            pins.pop(k, None)
         now = _of(pins, dst, part)
         for k in now:
             del pins[k]

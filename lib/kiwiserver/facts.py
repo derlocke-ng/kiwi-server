@@ -150,12 +150,17 @@ if [ -f /etc/kiwi-server/stack.env ]; then
         tp=$("$rt" exec "$c" printenv TANG_PORT 2>/dev/null); case $tp in ""|*[!0-9]*) tp=7500 ;; esac
         kv tang_keys "${c#k?-tang-} $(timeout 10 "$rt" exec "$c" tang-show-keys "$tp" 2>/dev/null | grep -E '^[A-Za-z0-9_-]{20,}$' | tr '\n' ',' | sed 's/,$//')"
 """ + bootopen.TANG + r"""    done
+    # the seed its files are of and the ones before it, by their ids (seedline.py): a network restored from an older backup
+    # does not know them
+    kv seeds "$(head -n 1 "${STACK_DIR:-}/kiwi/env/given" 2>/dev/null | cut -c1-1000)"
     if [ -x "${STACK_DIR:-}/kiwi/backup.sh" ]; then
         kv backup "$(stat -c %Y "$STACK_DIR/kiwi/backup/last-success" 2>/dev/null || echo 0)"
         if [ -f "$STACK_DIR/kiwi/backup/held" ]; then kv backup_held "$(head -c 300 "$STACK_DIR/kiwi/backup/held" | tr '\n' ' ')"; fi
         # the apps kept down after a restore that broke off, and their services: down on purpose, not one by one
         kv backup_not_back "$(ls "$STACK_DIR/kiwi/backup/not-back" 2>/dev/null | tr '\n' ' ')"
         kv backup_kept_down "$(cat "$STACK_DIR"/kiwi/backup/not-back/* 2>/dev/null | tr '\n' ' ')"
+        # the restored apps that did not take the service secrets in force yet: their next start or backup tries again
+        kv backup_not_set "$(cat "$STACK_DIR/kiwi/backup/not-set" 2>/dev/null | tr ' \n' '. ')"
         for f in "$STACK_DIR"/kiwi/backup/last-success.*; do
             [ -f "$f" ] && kv backup_copy "${f##*/last-success.} $(stat -c %Y "$f")"
         done
@@ -747,11 +752,16 @@ def parse(data, local_now=None):
         "expected": sum(1 for s in services if s["stack"] and not s["asleep"]),     # asleep: not missing
         "asleep": [s["name"] for s in services if s["asleep"]],
     }
+    if re.fullmatch(r"seed( [0-9a-f]{6,64})+", raw.get("seeds", "").strip()):
+        out["seeds"] = raw["seeds"].split()[1:]
     if "backup" in raw:
         last = _int(raw["backup"])
         out["backup"] = {"last": last, "age": remote_now - last if last and remote_now else None,
                          "held": raw.get("backup_held", "").replace("backup: ", "", 1),
                          "not_back": [x for x in raw.get("backup_not_back", "").split() if re.fullmatch(r"[a-z0-9-]+", x)],       # kept down: their restore broke off
+                         # [app, setting, waits | unknown]: the service secrets that a restored app has not taken
+                         "not_set": [x.split(".") for x in raw.get("backup_not_set", "").split()
+                                     if re.fullmatch(r"[a-z0-9-]+\.[a-z0-9_]+\.(waits|unknown)", x)],
                          "copies": [dict(c, age=remote_now - c["last"] if c["last"] and remote_now else None) for c in copies]}
         if tests:
             out["backup"]["tests"] = [dict(t, age=remote_now - t["at"] if remote_now else None) for t in tests]
@@ -869,6 +879,9 @@ HINTS = {
     "clock-back": "It passes automatically at the time named. Sooner: restart the VPN at the other end (the master's VPN server, or this machine's VPN client).",
     "backups-held": "What holds them is said with its backups: restore them, or back up without restoring.",
     "restore-broke": "Only a part of its data came back, so it was not started. Nothing of it is backed up until then.",
+    "restore-secrets": "Its database or admin still has a password from its backup. Its next backup tries again to set the one shown here.",
+    "restore-unknown": "Its restore brought back a password the network never had. Set the one shown here in the app and back it up, or rotate the service secrets.",
+    "newer-secrets": "This network was restored from an older backup. Rotate the service secrets: every machine then has the same ones.",
     "backup-none": "Check that the backup server is reachable.",
     "backup-old": "Check that the backup server is reachable.",
     "copy-old": "Check that this backup server is reachable; the next backup goes there again.",
@@ -909,6 +922,9 @@ ACTIONS = {
                        "ask": ["Start {who} on half of its data?", "Files that did not come back are missing. Computers and phones that sync "
                                                                    "with it may delete theirs too.", "Start anyway"]},
                       dict(_ITS_BACKUPS, more=True)],
+    "restore-secrets": [_BACK_UP],
+    "restore-unknown": [_BACK_UP, {"label": "Rotate keys", "do": "lost"}],
+    "newer-secrets": [{"label": "Rotate keys", "do": "lost"}],
     "unreachable": [_BREAKS],
     "service": [{"label": "Restart", "do": "container:restart:{target}:{host}"}, {"label": "Log", "do": "container:logs:{target}:{host}"}],
     "unhealthy": [{"label": "Restart", "do": "container:restart:{target}:{host}"}, {"label": "Log", "do": "container:logs:{target}:{host}"}],
@@ -1006,6 +1022,9 @@ WORDS = {
     "image-waits": ("Update overdue", ""),
     "image-failed": ("OS update failed", ""),
     "restore-broke": ("{who} stays down", "Its restore broke off"),
+    "restore-secrets": ("{who}: older secrets", "Its restore brought them back"),
+    "restore-unknown": ("{who}: unknown password", "Set the one shown here in the app"),
+    "newer-secrets": ("Newer service secrets", "Rotate them: no apply works before"),
     "backups-held": ("Backups on hold", "Restore, or back up without restoring"),
     "backup-none": ("No backup yet", "None has succeeded so far"),
     "backup-old": ("Backup too old", ""),
@@ -1264,6 +1283,16 @@ def assess(f, quiet=(), now=None):
     b = f.get("backup")
     for part in (b or {}).get("not_back") or []:
         problems.append(bad("%s stays down: its restore broke off" % part, "restore-broke", who=part, target=part))
+    not_set = (b or {}).get("not_set") or []
+    for part in dict.fromkeys(m for m, _k, why in not_set if why == "waits"):
+        problems.append(warn("%s was restored and has not taken the service secrets in force yet" % part, "restore-secrets", who=part, target=part))
+    for part in dict.fromkeys(m for m, _k, why in not_set if why == "unknown"):
+        problems.append(warn("%s was restored and has another %s than any the network had: set the one shown here in the app"
+                             % (part, " and ".join(k for m, k, why in not_set if (m, why) == (part, "unknown"))),
+                             "restore-unknown", who=part, target=part))
+    if f.get("newer_secrets"):          # (seedline.newer: measured against the network's own)
+        problems.append(bad("newer service secrets than this network, which was restored from an older backup: rotate the service secrets",
+                            "newer-secrets"))
     if b:
         if b.get("held"):
             problems.append(warn("backups are held: %s" % b["held"], "backups-held"))

@@ -134,9 +134,10 @@ hand. When the disk is not there, the apply stops and says so: apps writing into
 an empty folder on the system disk would look like lost data later.
 
 When the disk is missing at a boot, the apps with data on it stay down, and
-nothing of them is backed up or restored. The other apps run. `kiwi-stack
-status` on the machine names the disk. Once it is mounted again, `kiwi-stack
-start` starts them.
+nothing of them is backed up or restored. The other apps run, and `kiwi-stack
+status` on the machine names the disk. Once it is mounted, the apps start by
+themselves. After a power cut, Docker can start such an app for some seconds
+before it is stopped; Podman does not.
 
 A new, empty disk needs a filesystem once: `"LABEL=…"` cannot name it yet, so
 give its by-id path and a third word, `xfs` or `ext4`. That is only ever done on

@@ -24,6 +24,10 @@ table inet kiwi_vpn_ports {
         # a PC at home that this gateway node carries: what it sends on, and its answers (mesh.sh says who may, and what)
         ct state untracked fib daddr type != local accept
 {% endif %}
+{% if 'gateway' in modules and 'dns' in modules and mesh_a | names_address %}
+        # the network's address for names, which this machine's DNS server answers for whom it carries (mesh.sh)
+        iifname "kiwi-mesh-site" ip daddr {{ mesh_a | names_address }} meta l4proto { tcp, udp } th dport 53 accept
+{% endif %}
         fib daddr type local jump open
         counter drop
     }

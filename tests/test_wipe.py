@@ -217,6 +217,14 @@ class TestRemoveAndErase(Base):
     def rec(self, f):
         return wipe.record(cli.fleet_state(f), "quince")
 
+    def first_problem(self, f):
+        """What `status` says of it first, on every surface, while it does not answer."""
+        with mock.patch.object(cli.unlock, "waiting_place", lambda h: None), mock.patch.object(cli.unlock, "boot_key_unknown", lambda h: None), \
+                mock.patch.object(remote, "answering", lambda h: None):
+            rc, said = self.cli("status", f.path, "quince", "--porcelain")
+        self.assertEqual(rc, 0, said)
+        return json.loads(said)["hosts"][0]["problems"][0]["title"]
+
     def test_only_with_its_name_typed(self):
         f = self.net()
         for words in (["--erase"], ["--erase", "--yes"], ["--erase", "quinc", "--yes"], ["--erase", "a"]):
@@ -262,7 +270,7 @@ class TestRemoveAndErase(Base):
         self.assertEqual(rc, 1)
         self.assertIn("did not confirm", said)
         self.assertTrue(self.there(f))
-        self.assertEqual(wipe.shown(self.rec(f))[0], "Erase not confirmed")
+        self.assertEqual(self.first_problem(f), "Erase not confirmed")
         self.up = False
         rc, said = self.cli("remove", f.path, "quince", "--erase", "quince")
         self.assertEqual(rc, 1)
@@ -277,7 +285,7 @@ class TestRemoveAndErase(Base):
         with mock.patch.object(cli.luks, "drop", side_effect=KiwiError("cut off")):
             self.assertEqual(self.cli("remove", f.path, "quince", "--erase", "quince")[0], 1)
         self.assertTrue(self.there(f))
-        self.assertEqual(wipe.shown(self.rec(f))[0], "Erased")
+        self.assertEqual(self.first_problem(f), "Erased")
         self.up = False
         rc, said = self.cli("remove", f.path, "quince", "--erase", "quince")
         self.assertEqual(rc, 0, said)

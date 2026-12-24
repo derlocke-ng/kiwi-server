@@ -278,13 +278,16 @@ def forget(fleet, name):
     cli.change_state(fleet, do)
 
 
-def shown(rec):
-    """(title, line) for a machine that an erase was sent to, or None."""
-    if rec.get("step") == ERASED:
-        return "Erased", "Remove it again to finish"
-    if rec.get("step") == SENT:
-        return "Erase not confirmed", "Remove and erase it again"
-    return None
+def shown(row, rec):
+    """A machine's row of `status`, with what an erase that was cut off left: it stands first, and says why it is silent."""
+    if rec.get("step") not in (SENT, ERASED):
+        return row
+    done = rec["step"] == ERASED
+    ago = recovery.age(time.time() - int(rec.get("at") or 0))
+    p = facts.problem("bad", ("its disks were erased %s ago, and it is still in the network" if done else
+                              "it was told to erase its disks %s ago and did not confirm it") % ago, "erased" if done else "erase-sent")
+    return dict(row, state=row["state"] if not row["ok"] else "bad",
+                problems=[p] + [x for x in row.get("problems") or [] if x.get("key") != "unreachable"])
 
 
 def client_of(fleet, host):

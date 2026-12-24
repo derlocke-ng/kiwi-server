@@ -7892,7 +7892,13 @@ def cmd_status(args):
             answered[name] = bool(remote.answering(fleet.hosts[name]))
         return answered[name]
 
+    from . import wipe
+    erases = fleet_state(fleet).get("erase") or {}
+
     def ask(h):
+        return wipe.shown(asked(h), erases.get(h.name) or {})
+
+    def asked(h):
         got = agentmod.fresh_report_at(getattr(args, "reports", None), h.name) if not args.ssh else None
         # its agent's report of the last minutes is enough; without one a login, but only where it
         # answers: a machine that is off is said at once, no login waits for it (1 Dec 2026)

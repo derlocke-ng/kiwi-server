@@ -10,6 +10,8 @@ import subprocess
 import sys
 import time
 import unittest
+import urllib.error
+import urllib.request
 from unittest import mock
 
 import yaml
@@ -18,7 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 sys.path.insert(0, HERE)
 import desktop_keys  # noqa: E402
-from test_kiwiserver import Base, have, write  # noqa: E402
+from test_kiwiserver import Base, WebBase, _have_web, have, write  # noqa: E402
 
 from kiwiserver import cli, clientagent, config, control as controlmod, facts, machineagent as agent, near, offboard, pieces, roles, wgeasy  # noqa: E402
 
@@ -687,6 +689,36 @@ class TestPhoneAtHome(AtHome):
                 self.assertEqual(come, (["10.8.6.2"] if n not in whole else []) + ["10.8.6.9"], (groups, n))     # (the PC only where it is none)
             self.assertEqual(self.lines(c, "kumquat", "pixel ")[0].split()[6], "10.8.0.5,10.8.0.6", groups)
             self.assertEqual(self.lines(c, "papaya", "pixel ")[0].split()[6], "-")               # (no other node at that site)
+
+
+@unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
+class TestPhoneAsksOverHttp(WebBase):
+    """GET /api/device/near as a phone sends it: no login, every refusal the same, a closed store said apart."""
+    def near(self, headers):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(self.url + "/api/device/near", headers=headers), timeout=20) as r:
+                return r.status, r.read(), r.headers
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, e.read(), e.headers
+
+    def test_what_it_gets(self):
+        phone = Asker(TestPhoneAtHome.A)
+        self.assertEqual(self.near(phone.headers())[0], 503)                    # (the store is closed: the node just started)
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        refused = {self.near(h)[:2] for h in ({}, phone.headers(), phone.headers(when=1766000000), dict(phone.headers(), **{"X-Kiwi-Sign": "0" * 64}))}
+        self.assertEqual(refused, {(403, b'{"error":"refused"}')})
+        body = b"kumquat KEY - 10.8.0.7 192.168.1.77:51830 -\nhome 10.8.0.1 10.8.6.9 1766620800 10.8.0.7 5f0c\n"
+        for answer in (body, b""):
+            asked = []
+            with mock.patch.object(self.c, "device_near", lambda *a, address: asked.append((a, address)) or (answer, "5160")):
+                status, got, headers = self.near(phone.headers())
+            self.assertEqual((status, got, headers["X-Kiwi-Sign"], headers["Cache-Control"]), (200, answer, "5160", "no-store"))
+            self.assertTrue(headers["Content-Type"].startswith("text/plain"))
+            h = phone.headers()
+            self.assertEqual((asked[0][0][0], asked[0][0][2], asked[0][1]), (PIXEL, h["X-Kiwi-Nonce"], "127.0.0.1"))
+        with mock.patch.object(self.c, "device_near", lambda *a, address: (None, "many")):
+            self.assertEqual(self.near(phone.headers())[0], 429)
 
 
 CURL = r"""

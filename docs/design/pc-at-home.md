@@ -114,7 +114,7 @@ ignore the fields). The agent writes in the version 2 network file, beside what 
   switch's GNOME extension (`auto_connect` in the network file, `network_auto_connect` and `network_auto_default` in the status).
   It lacks only the lock. The node goes by its VPN group. Without Kiwi Agent: the masters everywhere, as today.
 - **A phone with Kiwi**: the same change of peers in its one tunnel, and Android's *Block connections without VPN* works at home
-  too. It needs a ticket and a place among the node's peers.
+  too. It needs a ticket and a place among the node's peers: "A phone at home" below.
 - **TVs, printers, small computers**: translated by the node as today, with LAN groups for less. The node is their kill switch: what
   they send leaves through a master or not at all.
 
@@ -178,6 +178,42 @@ hands the ticket over, and makes the peer anew without ranges.
 - With five: a node at the site where the PC is that its group is given whole, reached directly (#1146). They come once a report said
   `home NAME`, the gateway node that carries the PC now.
 - The report's lines: `near on` (Auto-connect is on; no LAN is checked for it any more) and `home NAME`, left out while none carries it.
+
+## A phone at home
+
+A phone sends no reports and has no signing key. It has its WireGuard config, and every peer in it (a master) has a pre-shared key that
+the network keeps too. That key signs, and it is never sent.
+
+**1. It asks** `GET /api/device/near`, without a login:
+
+- `P`: the 32 bytes of the `PresharedKey` of one of its peers, any of them. `K` = HMAC-SHA256(key `P`, `kiwi-near`).
+- `X-Kiwi-Key`: its WireGuard public key. `X-Kiwi-Time`: Unix time, 300 s either way. `X-Kiwi-Nonce`: 32 hex digits.
+  `X-Kiwi-Sign`: HMAC-SHA256(key `K`) as hex digits over `kiwi-near-ask`, key, time and nonce, joined by newlines.
+- The answer is plain text: the gateway nodes' lines and the `home` lines from "The ticket", nothing else. Empty: nothing for this phone.
+  Its `X-Kiwi-Sign`: HMAC-SHA256(key `K`) over `kiwi-near-answer`, the nonce and the body's SHA-256 as hex digits, joined by newlines.
+- Whatever is wrong: 403, always with the same text. The secret store is closed: 503. More than 30 questions a minute from one address: 429.
+
+**2. The pair's key** is not in the answer (`-` in its place). Both sides work it out: base64(HMAC-SHA256(key `P`, `kiwi-near-psk`, a newline
+and the node's public key)), with the `P` that signed the latest question. The gateway node gets it with its own piece, as for a PC.
+
+**3. Whom a gateway node carries:** a device that is no desktop, has one address on every master and asked within the last twelve hours. The control node
+keeps when it asked, its public key and the name of the master whose key signed, no secret. A phone that is removed, or whose person is being offboarded, is refused and is
+out of the nodes' pieces at once. Full or split tunnel as in its config; full where its person may change it, as for a PC.
+
+**4. No direct peers.** The phone's tunnel has the gateway node as its one peer. Every node at the site takes its address from there, also one
+that its group is given whole.
+
+**5. Names.** A phone has one name server, `vpn_dns` (10.8.254.53), and Android ends every connection of a VPN whose name servers
+change. So the gateway node answers there itself, with its own DNS server, for all it carries and in every group. While it has none, or that one
+does not answer, the question goes on to a master in use.
+
+**6. The way to the control page** is the one of a PC's report: the control node's web server lets the question in from every VPN group. A group
+whose rules give it no web page of the control node's machine cannot send it there: neither a PC nor a phone in such a group comes through the
+gateway node.
+
+**7. A fresh tunnel each time.** Android starts a new tunnel for new peers. Coming home, the phone hands each master its ticket through its own
+tunnel, the one it uses last, then starts one with the gateway node alone. Leaving, it starts one with the masters:
+their first handshake takes the address back.
 
 ## The network's half as built (24 December 2026)
 

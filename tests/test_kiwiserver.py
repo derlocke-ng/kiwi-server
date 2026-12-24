@@ -4255,10 +4255,12 @@ class TestModules(Base):
                                        games={"eula": True, "servers": {"s": {"game": "minecraft"}}})
         dumps = d + "/kiwi/backup/dumps"
         got = self.backup_sources(script)
-        self.assertEqual(got[("FROZEN", "cloud")], ["nextcloud_aio_database", dumps + "/cloud"])
-        self.assertEqual(got[("FROZEN", "paperless")], ["paperless_db", dumps + "/paperless"])
-        self.assertEqual(got[("FROZEN", "immich")], ["immich_db", dumps + "/immich"])
-        self.assertEqual(got[("FROZEN", "firefox-sync")], [d + "/kn-ffsync/db", dumps + "/firefox-sync"])
+        # (and which service secrets its data holds, by their sums: a restore from before a rotation sets the ones in force)
+        holds = d + "/kiwi/backup/holds"
+        self.assertEqual(got[("FROZEN", "cloud")], ["nextcloud_aio_database", dumps + "/cloud", holds + "/cloud"])
+        self.assertEqual(got[("FROZEN", "paperless")], ["paperless_db", dumps + "/paperless", holds + "/paperless"])
+        self.assertEqual(got[("FROZEN", "immich")], ["immich_db", dumps + "/immich", holds + "/immich"])
+        self.assertEqual(got[("FROZEN", "firefox-sync")], [d + "/kn-ffsync/db", dumps + "/firefox-sync", holds + "/firefox-sync"])
         self.assertEqual(got[("FROZEN", "btcpay")][-1], dumps + "/btcpay")
         self.assertEqual(got[("FROZEN", "accounts")], [d + "/kn-accounts/" + x for x in ("data", "signup", "names")])   # no database: no dump
         for part, db in (("cloud", "nextcloud-aio-database"), ("immich", "kn-immich-db"), ("paperless", "kn-paperless-db"),
@@ -4267,7 +4269,7 @@ class TestModules(Base):
         # a standby keeps the part's data ready, not its dump: that is made at the backup's run
         from kiwiserver import partstandby
         self.assertEqual(partstandby.folders(types.SimpleNamespace(files={"kiwi/backup.sh": (script, 0o700)}), "firefox-sync")["frozen"],
-                         [d + "/kn-ffsync/db"])
+                         [d + "/kn-ffsync/db", holds + "/firefox-sync"])       # (with the data it speaks of)
         path = os.path.join(self.tmp, "backup.sh")
         write(path, script)
         self.assertEqual(subprocess.run(["bash", "-n", path]).returncode, 0)
@@ -26337,7 +26339,7 @@ class TestFirstRunPage(StoreBase):
 
         # the network changes: other pieces, and the machine follows with its next report
         path = os.path.realpath(self.c.fleet_path)
-        util.write_text(path, fleettext.put(util.read_text(path), ["hosts", name, "master", "dns", "upstream_dns"], "9.9.9.10"), 0o600)
+        util.write_text(path, fleettext.put(util.read_text(path), ["hosts", name, "master", "dns", "fallback_dns"], "1.0.0.1"), 0o600)
         self.c.publish(wait=True)
         second = pieces.read_sums(self.c.pieces_dir, name)
         self.assertNotEqual((first["plain"], first["secret"]), (second["plain"], second["secret"]))

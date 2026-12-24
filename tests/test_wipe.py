@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 from kiwiserver import cli, control, facts, remote, ui, util, wipe  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
-from test_kiwiserver import Base, FakeNetcup, write  # noqa: E402
+from test_kiwiserver import Base, FakeNetcup, WebBase, _have_web, have, write  # noqa: E402
 
 SYS, DATA, USB = "11111111-aaaa", "22222222-bbbb", "33333333-cccc"
 
@@ -458,6 +459,34 @@ class TestThePlace(unittest.TestCase):
     def test_the_texts_are_short(self):
         for t in (ui.REMOVE_INFO, ui.ERASE_INFO, ui.ERASE_RENTED_INFO, ui.ERASE_SILENT):
             self.assertLessEqual(len(t), 140, t)
+
+
+@unittest.skipUnless(have("age") and _have_web(), "age, fastapi or uvicorn not installed")
+class TestThePage(WebBase):
+    def test_remove_is_a_place_and_an_erase_wants_the_typed_name(self):
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        info = {"hosts": [{"name": "quince", "hostname": "quince.home", "role": "bare", "modules": [], "phase": "applied", "applied": 1}]}
+        with mock.patch.dict(os.environ, {"KIWI_UI": "shared"}), mock.patch.object(self.c, "fleet_info", lambda *a, **k: info), \
+                mock.patch.object(self.c, "erase_question", lambda name: dict(TestThePlace.Q)):
+            status, body = self.ask("/hosts/quince/remove")
+            self.assertEqual(status, 200, body[:200])
+            for words in ("Remove and erase", "Type quince", 'name="typed"', 'name="lose:cloud"', 'action="/hosts/quince/remove"'):
+                self.assertIn(words, body)
+            form = {"csrf": re.search(r'name="csrf" value="([^"]+)"', body).group(1), "lose:cloud": "1"}
+            for typed in ("", "quinc"):
+                status, where = self.ask("/hosts/quince/remove", dict(form, typed=typed))
+                self.assertFalse(where.startswith("/jobs/"), where)
+            self.assertEqual([j for j in self.c.jobs() if j["action"] == "remove-erase"], [])
+            self.assertFalse(self.ask("/hosts/quince/remove", {"typed": "quince"})[1].startswith("/jobs/"))    # no form of this page's
+            self.assertEqual([j for j in self.c.jobs() if j["action"] == "remove-erase"], [])
+            status, where = self.ask("/hosts/quince/remove", dict(form, typed="quince"))
+            self.assertTrue(where.startswith("/jobs/"), where)
+        job = where.split("/")[-1]
+        for _i in range(200):
+            if self.c.job(job)["state"] not in ("waiting", "running"):
+                break
+            time.sleep(0.05)
+        self.assertIn("--erase quince --lose cloud", str(self.c.log(job)))
 
 
 class TestTheJob(unittest.TestCase):

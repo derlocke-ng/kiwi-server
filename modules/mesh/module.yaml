@@ -4,7 +4,7 @@ module:
   name: mesh
   title: WireGuard interfaces
   summary: "One VPN address, through each master and directly at a site"
-  version: 0.9.0
+  version: 0.9.1
   description: "The machine's one VPN address by the kernel's WireGuard: an interface per master in use (systemd-networkd, or by the app itself where the system has none), the VPN subnet routed through the first master that answers, and the machines at the same site as direct peers at their LAN addresses (docs/design/one-address.md)."
   category: network
   node_types: [node]

@@ -1,6 +1,7 @@
 """A standby for a part (lib/kiwiserver/partstandby.py): what the sender lets a key do, what the
 fetcher does, what an apply installs. The scripts run here, with stand-ins for rsync and podman."""
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -335,6 +336,39 @@ class TestStandby(unittest.TestCase):
             self.assertEqual(ask(WEB="1", STATE=state), (1, ""))
         self.assertEqual(ask(WEB="1", STATE="exited"), (0, "read"))            # one that does not run lies still anyway
         self.assertEqual(ask(DB="running"), (1, "read"))                       # let go by someone else before the read was over
+
+    def test_a_disk_that_is_not_mounted_is_neither_copied_nor_copied_to(self):
+        """nofail starts a machine without its data disk: the empty folder, copied with --delete, emptied the standby's copy
+        (backlog 251)."""
+        there, here, log = (os.path.join(self.tmp, x) for x in ("there", "here", "log"))
+        os.makedirs(there)
+        os.makedirs(here)
+        with open(os.path.join(here, "photo"), "w") as fh:
+            fh.write("the copy")
+        conf = os.path.join(self.tmp, "send.conf")
+        with open(conf, "w") as fh:
+            fh.write("runtime podman\n%s bulk\n" % there)
+        send = ps.SEND.replace("/etc/kiwi-server/standby/send.conf", conf)
+        gone = "[[ $2 != ${GONE:-none}* ]] || { echo \"kiwi-stack: the disk of $GONE (LABEL=data) is not mounted\" >&2; exit 1; }"
+        # (the sender for real: what it lets through is a copy with --delete)
+        run, state = self.fetcher("cloud quince.home %s %s bulk\n" % (there, here),
+                                  'echo asked >> %s; SSH_ORIGINAL_COMMAND="rsync --server --sender -logDtpr . %s/" bash -c %s >&2 || exit 1\n'
+                                  '[[ $1 == --server ]] || rm -f %s/*' % (log, there, shlex.quote(send.replace("$cmd\n", "true\n", 1)), here),
+                                  **{"kiwi-stack": gone, "logger": "echo \"$*\" >> %s.logged" % log})
+        for _ in range(2):
+            self.assertEqual(run(GONE=there).returncode, 0)
+            self.assertEqual(os.listdir(here), ["photo"])
+            self.assertIn("the disk of %s (LABEL=data) is not mounted" % there, open(os.path.join(state, "cloud.said")).read())
+        self.assertFalse(os.path.exists(os.path.join(state, "cloud.ok")))
+        os.remove(log)
+        for _ in range(2):                                                      # here: nothing is asked for
+            run(GONE=here)
+        self.assertFalse(os.path.exists(log))
+        self.assertEqual(open(log + ".logged").read().count("the disk of %s " % here), 1)                # and said once
+        r = run("--last", "cloud", GONE=here)                                    # a switchover ends there
+        self.assertEqual((r.returncode, r.stderr), (1, "the disk of %s (LABEL=data) is not mounted\n" % here))
+        self.assertEqual(run().returncode, 0)
+        self.assertEqual((os.listdir(here), os.path.exists(os.path.join(state, "cloud.ok"))), ([], True))
 
     def test_a_folder_that_is_a_disk_of_its_own_keeps_what_it_held_inside(self):
         """Backlog 239: nothing can be linked to another disk, so it was never fetched over again after a switchover."""

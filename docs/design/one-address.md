@@ -217,11 +217,13 @@ connection goes on.
   agent starts as many programs with direct nodes as without: 142 in two minutes, 144 before.
 - **The return path.** A node cannot know which way the PC uses, and WireGuard on the PC drops what a node sends the
   other way. So the node answers a PC where it last heard it: a packet from the PC on `kiwi-mesh-site` sets the way,
-  a packet through a master takes it back, and so does a minute in which nothing of the PC came to `kiwi-mesh-site`. The
+  a packet through a master takes it back, and so does a minute in which nothing of the PC came to `kiwi-mesh-site`. A
+  connection in the second master's range, opened before the PC came, is answered through that master alone. The
   PC sends a ping through the master when it stops using a node's direct way: a PC that left is reached through the
   master at once.
 - **Nothing behind it.** A node takes a PC for the PC's own `/32` alone, and what comes in on `kiwi-mesh-site` may go to
-  the node's own VPN address alone: not to its LAN, its containers' addresses, another node or another PC. The PC takes
+  the node's own VPN address alone: not to its LAN, its containers' addresses, another node or another PC. Without the
+  firewall rule that says so the node has no direct connection at all. The PC takes
   a node for the node's `/32` alone.
 - **Who, and the access rules.** The control node names a PC to a node, and the node to the PC, only when the masters'
   rules give the PC's VPN group all of that node, and the node's groups everything: the rule machines at one site have.
@@ -230,8 +232,8 @@ connection goes on.
   gets no handshake.
 - **The end.** Both are named only while the PC's last report says that it checked this site's LAN, and for 12 hours at
   most after it. A node asks the control node every minute. So when a group's rule narrows, a PC is removed or waits
-  for its removal, its Auto-connect is turned off, or its LAN counts as checked no more, the node drops the peer within
-  a minute, whatever the PC does. A node that cannot reach the control node drops every PC after an hour. That is no
+  for its removal, its Auto-connect is turned off, or its LAN counts as checked no more, the node drops the peer with its
+  next report, whatever the PC does: 65 seconds and the time that report takes, at worst. A node that cannot reach the control node drops every PC after an hour. That is no
   worse than through a master: a master gets a cut key from the control node too, and one that cannot be reached keeps
   the key with no limit.
 - **Keys.** The pair's pre-shared key comes from the seed. The agent sets the peers, NetworkManager does not know them:
@@ -310,7 +312,7 @@ the nodes' agents (they ask every 5 seconds, not every minute), systemd-networkd
 |---|---|
 | The PC comes home, a connection to `lime` open | direct 8 to 24 s after the cable (DHCP, the check of the LAN and the nodes' next report among them); the same address and connection, longest silence 3.7 s |
 | It leaves, the connection open | through a master after 1.2 s, in both directions; the same connection, 3.7 s |
-| It comes home and leaves with connections open to `lime` in the second master's range, opened elsewhere and at home | the same connections, at most 3.7 s |
+| It comes home and leaves with connections open to `lime` in the second master's range, opened elsewhere and at home | the same connections, usually at most 3.7 s. One through the second master on which the PC only receives can stand still for up to its keepalive (25 s) and a retransmission: that master learns where the PC is with its next packet, on every change of network |
 | `lime` answers nothing on the LAN any more, then again | through the master after 6.6 s, direct again 4.7 s after it answers; `kumquat` stays direct |
 | The gateway goes off, and with it the way to the Internet | the PC drops its peers after 7 to 14 s; direct again 22 to 63 s after it is back |
 | A master goes off | the direct connections go on, 0.1 s of silence; the agent asks the other master within 7 s |
@@ -326,7 +328,8 @@ A cable moved to another LAN within a few seconds is no new activation to Networ
 there failed, which takes seconds when nobody answers. A lost link takes them away at once now. A report within ten seconds
 of the last one was dropped by the control node, so that a PC heard of the nodes a minute late now and then; one from
 another LAN counts at once. The table of the translation went when the PC left home, and a connection it had translated
-broke: its chains stay now, with a rule that needs connection tracking.
+broke: its chains stay now, with a rule that needs connection tracking. A node answered a connection of the second
+master's range over the LAN, and the PC refused the answer.
 
 The first version of the check asked a neighbour at its normal address. Once both sides had given the
 direct connection up, each answered through a master, and it never came back. The second had no IPv4

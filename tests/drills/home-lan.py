@@ -135,7 +135,10 @@ class Home(lab.Drill):
             "--dhcp-authoritative"]), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
 
     def cable(self, bridge, wait=True):
-        """The PC's cable out, and into this LAN ("" : nowhere)."""
+        """The PC's cable out, and into this LAN ("" : nowhere). Nothing where it is in it already."""
+        if bridge and bridge == getattr(self, "plugged", None):
+            return
+        self.plugged = bridge
         at("net", "ip link set vpc down; ip link set vpc nomaster")
         if bridge:
             time.sleep(1)
@@ -231,8 +234,8 @@ class Home(lab.Drill):
         m = re.search(r"= ([0-9.]+)/", got)
         return "none" if not m else "direct" if float(m.group(1)) < 10 else "master"
 
-    def reads(self, address, seconds):
-        return subprocess.Popen([sys.executable, os.path.join(self.w, "get.py"), address, str(seconds)], stdout=subprocess.PIPE, text=True)
+    def reads(self, address, seconds, silence=25):
+        return subprocess.Popen([sys.executable, os.path.join(self.w, "get.py"), address, str(seconds), str(silence)], stdout=subprocess.PIPE, text=True)
 
     def ends(self, p, longest, what):
         got = p.communicate()[0].split()
@@ -296,8 +299,10 @@ def case_range(d):
     d.cable("office")
     master(d, "lime", 40, "at the office: lime through a master after, s")
     until(lambda: d.rtt(other), 20)
-    p, q = d.reads(d.address["lime"], 70), d.reads(other, 70)
-    time.sleep(3)
+    p, q = d.reads(d.address["lime"], 70), []
+    for _ in range(8):                  # (each at another moment of the turn to the direct way)
+        q.append(d.reads(other, 110, 100))
+        time.sleep(0.31)
     d.cable("home", wait=False)
     direct(d, "lime", 50, "home: lime directly after, s")
     under(until(lambda: (d.rtt(other) or 99) < 10, 5), 5, "and at the second master's address, s")
@@ -308,7 +313,10 @@ def case_range(d):
     until(lambda: d.rtt(other), 20)
     same(d.rtt(other) > 10, True, "at the second master's address through that master")
     d.ends(p, 12, "opened away, at its VPN address")
-    d.ends(q, 12, "opened away, at the second master's address")
+    # (the second master learns where the PC is now with the next packet of the PC to it: WireGuard's keepalive after 25 s, when
+    # nothing else goes there. So does every PC with two masters that comes to another network)
+    for x in q:
+        d.ends(x, 60, "opened away, at the second master's address")
     d.ends(r, 12, "opened at home, at the second master's address")
 
 

@@ -8709,6 +8709,11 @@ class Control:
         except (KiwiError, OSError, ValueError) as e:
             util.warn("control: the profile of %s: %s" % (name, e))
             lines = []
+        try:
+            known = held in ((self._client_keys().get(name) or {}).get("answers") or [])
+            lines += self._orders_out(name, body, client=True, key=held) if known else []
+        except (KiwiError, OSError, ValueError) as e:
+            util.warn("control: the jobs for %s: %s" % (name, e))
         if not self.locked():
             from . import near
             try:                        # (kept until it fetched it, as a machine's: near_line)
@@ -8717,12 +8722,7 @@ class Control:
                 lines.append("near %s" % near.total(text))
             except (KiwiError, OSError, ValueError) as e:
                 util.warn("control: the nodes at the site of %s: %s" % (name, e))
-        try:
-            known = held in ((self._client_keys().get(name) or {}).get("answers") or [])
-            return lines + (self._orders_out(name, body, client=True, key=held) if known else [])
-        except (KiwiError, OSError, ValueError) as e:
-            util.warn("control: the jobs for %s: %s" % (name, e))
-            return lines
+        return lines
 
     # ---- a person's computer joins by a one-time command (docs/design/clients.md) -------------
     INVITE_HOURS = 24

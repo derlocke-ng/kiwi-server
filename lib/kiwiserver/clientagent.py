@@ -1337,6 +1337,8 @@ near_names() {  # a second master gives a node's name an address of its own rang
     local v r=
     for v in "${!NG[@]}"; do [ "${NG[$v]}" != direct ] || [ "${NX[$v]}" = - ] || r="$r ip daddr ${NX[$v]} dnat to $v;"; done
     [ -n "$r" ] || nft list table ip kiwi_client_near >/dev/null 2>&1 || return 0
+    # (a connection that is open already is never translated: it stays with the second master, which translates it)
+    r=" tcp flags & syn != syn accept;$r"
     nft -f - 2>/dev/null <<N
 table ip kiwi_client_near
 delete table ip kiwi_client_near

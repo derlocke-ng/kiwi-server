@@ -190,7 +190,7 @@ class TestDirect(Watched):
         self.assertEqual(self.peers(), {})
         # the translation has no rule any more; its chains stay, for the connections that are open
         last = self.read("nft-in").rsplit("delete table", 1)[1]
-        self.assertIn("hook output priority -110; policy accept; ct state new accept; }", last)
+        self.assertIn("hook output priority -110; policy accept; tcp flags & syn != syn accept; ct state new accept; }", last)
         self.assertNotIn("dnat", last)
 
     def test_nothing_is_done_on_any_other_lan(self):

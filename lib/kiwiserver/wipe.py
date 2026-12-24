@@ -175,18 +175,25 @@ def never(host):
     return ""
 
 
+def opens(host):
+    """How its disk opens at boot (unlock._way). "Not encrypted" only where the network writes it so: a disk in LUKS whose
+    password is not on record is no plain one, and the machine itself is asked before anything (look)."""
+    from . import unlock
+    way = unlock._way(host)
+    return "by a person" if way == "not encrypted" and atrest.written(host) else way
+
+
 def question(fleet, roles, ms, name, said, looked=None):
     """What a person is asked before, on every surface: {"host", "can": why it cannot be erased, or "", "lost": only_here,
     "rented": its provider formats its disks, "answers": None where nobody looked, "apps", "opens": what stays on its disk
     if it is not erased, and how that disk opens}."""
-    from . import unlock
     lost = only_here(fleet, roles, ms, name, said, looked)      # (it resolves the machine's settings)
     h = fleet.hosts[name]
     client, _why = client_of(fleet, h)
-    can = never(h) or ("Its disk is not encrypted: there are no LUKS keys to drop." if client is None and unlock._way(h) == "not encrypted" else "")
+    can = never(h) or ("Its disk is not encrypted: there are no LUKS keys to drop." if client is None and opens(h) == "not encrypted" else "")
     row = (said or {}).get(name)
     return {"host": name, "can": can, "lost": lost, "rented": client is not None, "answers": bool(row.get("ok")) if row else None,
-            "apps": [m for m in h.modules if recovery.keeps_data(ms.get(m))], "opens": unlock._way(h)}
+            "apps": [m for m in h.modules if recovery.keeps_data(ms.get(m))], "opens": opens(h)}
 
 
 # ---- the machine ----------------------------------------------------------------------------------------------
@@ -250,9 +257,8 @@ BY_HAND = "start it from a Linux live system and run cryptsetup erase on its par
 
 def stays(host, ms):
     """What is on the disk of a machine that was not erased, and what the person can do: [sentences]."""
-    from . import unlock
     apps = [m for m in host.modules or [] if recovery.keeps_data(ms.get(m))]
-    way = unlock._way(host)
+    way = opens(host)
     out = ["On its disk stay: %s, its secrets (its apps' passwords, its WireGuard key) and its logs."
            % ("the data of " + recovery.names(apps) if apps else "its system")]
     out.append("Nothing: it runs in RAM and is empty once it is off." if way == "in RAM"

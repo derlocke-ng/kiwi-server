@@ -84,7 +84,7 @@ control.Control._client_near, control.Control.client_answer = lines, answer
 """
 # a master's side: the ticket on port 51826 moves the PC's address to the node's peer, a handshake of its own key takes it back
 TICKETS = r"""
-import re, socket, subprocess, sys, threading, time
+import os, re, socket, subprocess, sys, threading, time
 pc, pub, nodes = sys.argv[1], sys.argv[2], dict(x.split("=", 1) for x in sys.argv[3:])      # (address=key)
 wg = lambda *a: subprocess.run(["wg", *a], capture_output=True, text=True).stdout
 at = [""]
@@ -94,7 +94,7 @@ def move(node):
     psk = next((x.split("\t")[1] for x in wg("show", "wg0", "preshared-keys").splitlines() if x.startswith(pub)), "(none)")
     a = []
     if psk != "(none)":
-        open("/run/psk", "w").write(psk + "\n"); a = ["preshared-key", "/run/psk"]
+        f = open("/run/psk-%d" % os.getpid(), "w"); f.write(psk + "\n"); f.close(); a = ["preshared-key", f.name]
     wg("set", "wg0", "peer", nodes[node], "allowed-ips", ranges(nodes[node]) + "," + pc + "/32")
     wg("set", "wg0", "peer", pub, "remove", "peer", pub, *a)
     at[0] = node

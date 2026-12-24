@@ -1,8 +1,11 @@
 """The list of the secret store's keys (secrets.recipients) when two copies of it changed: merge.merge_ways, and what every
 reader of the list makes of the lines for the keys that were removed."""
+import json
 import os
 import sys
 import unittest
+
+import yaml
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
@@ -313,6 +316,214 @@ class TestMergedList(unittest.TestCase):
         self.here.add("tablet")
         self.there.password("b")
         self.assertTrue(all(r["auto"] for r in merge.differences(self.base.tree(), self.here.tree(), self.there.tree())))
+
+
+class TestWithASyncedFolder(unittest.TestCase):
+    """The finished list of a merge with a synced folder (merge.folder_ways), and what the rules say of it (merge.list_rules). `here` and
+    `there` name the signing keys of each side: who lacks one of the other's did not know who was removed."""
+    FIRST = TestMergedList.FIRST
+
+    def setUp(self):
+        self.base = Copy(*self.FIRST, "old")
+        self.here, self.there = self.base.again(), self.base.again()
+
+    def merged(self, here="a", there="a", last=True):
+        """(who is in it, what the rules say)."""
+        def tree(copy, keys):
+            return {**copy.tree(), merge.FOLDER_KEYS: json.dumps({n: {"key": n * 64, "out": n} for n in keys}).encode()}
+        self.h, self.t = tree(self.here, here), tree(self.there, there)
+        ways = merge.folder_ways(self.h, self.t, self.base.text.encode() if last else b"")
+        self.m, _theirs, both = merge.merge(tree(self.base, "a") if last else {}, self.h, self.t, ways=ways)
+        self.assertEqual(both, [])
+        self.assertEqual({v["key"][0] for v in store.folder_keys_in(self.m[merge.FOLDER_KEYS]).values()}, set(here + there))
+        return dict(store.list_ways(self.m[LIST].decode())), merge.list_rules(self.m, self.h, self.t, key("desktop"))
+
+    def is_(self, got, *names, asks=(), who=(), without=(), **other):
+        want = {n: key(n) for n in self.FIRST + names if n not in without}
+        self.assertEqual(got, ({**want, **other}, (False, list(asks), ["the controller key of %s" % n for n in who], [])))
+
+    def test_the_other_side_did_not_know(self):
+        """Its list does not count, whatever it says; not one byte of this one's changes."""
+        self.here.remove("old").add("tablet")
+        for change in (lambda c: c.add("phone"), lambda c: c.remove("laptop"), lambda c: c.remove("desktop"),
+                       lambda c: c.recovery("new").password("newer"), lambda c: c.remove("laptop").add("laptop", key("another")),
+                       lambda c: c.set([(n, key(n, True)) for n in self.FIRST]), lambda c: c.remove("old").add("old")):
+            for last in (True, False):
+                self.there = change(self.base.again())
+                self.is_(self.merged("ab", "a", last), "tablet")
+                self.assertEqual([self.m[p] for p in (LIST, SALT, SIGNS)], [self.h[p] for p in (LIST, SALT, SIGNS)])
+
+    def test_this_side_did_not_know(self):
+        """The other one's list, and who joined here since the last sync."""
+        self.there.remove("old")
+        self.is_(self.merged("a", "ab"))
+        self.assertEqual(self.m[LIST], self.t[LIST])
+        self.here.add("tablet").remove("laptop")            # (a removal without a key of its own is none)
+        self.is_(self.merged("a", "ab"), "tablet")
+        self.is_(self.merged("a", "ab", last=False))
+        self.base.add("tablet")
+        self.is_(self.merged("a", "ab"))
+        self.assertEqual(merge.left_out(self.m, self.h, self.t), ["old", "tablet"])
+        # another recovery key or network password needs a yes
+        self.there.recovery("new").password("newer")
+        self.is_(self.merged("a", "ab"), asks=["the network password", "the recovery key"], recovery=key("new"), control=key("newer"))
+        self.assertEqual((self.m[SALT], self.m[SIGNS]), (b"salt of newer", b"signs for new"))
+        ways, sides, both = merge.own_ways(self.m, self.h, self.t)
+        self.assertEqual({n: k for n, k in store.list_ways(ways.decode())}, {n: key(n) for n in self.FIRST})
+        self.assertEqual((sides, both), ({"control": self.h, "recovery": self.h}, []))
+
+    def test_a_removal_on_each_side(self):
+        """Who is in both lists stays; whom the other side takes out is asked about by name."""
+        self.base.add("guest")
+        self.here, self.there = self.base.again().remove("old").add("tablet"), self.base.again().add("phone").remove("laptop")
+        self.is_(self.merged("ab", "ac"), "guest", "tablet", without=("laptop",), who=["laptop"])
+        self.there = Copy("recovery", "control", "laptop", "desktop", "old", text=None)
+        self.is_(self.merged("ab", "ac"), "tablet", who=["guest"])          # (it leaves guest out without saying so)
+        self.assertEqual(merge.left_out(self.m, self.h, self.t), ["guest", "old"])
+
+    def test_a_new_recovery_key_on_one_side_and_a_removal_on_the_other(self):
+        """The new one, seen from either side: where it is not known it is asked about, by name; the one that was replaced does not come back."""
+        self.here.remove("old")
+        self.there.recovery("new").password("newer")
+        new = {"recovery": key("new"), "control": key("newer")}
+        self.is_(self.merged("ab", "ac"), asks=["the network password", "the recovery key"], **new)
+        self.assertEqual((self.m[SALT], self.m[SIGNS]), (b"salt of newer", b"signs for new"))
+        self.assertEqual(merge.not_known(self.h, self.t), ("who was removed here", True))
+        self.here, self.there = self.there, self.here
+        self.is_(self.merged("ac", "ab"), who=["old"], **new)
+        self.assertEqual((self.m[SALT], self.m[SIGNS]), (b"salt of newer", b"signs for new"))
+        self.assertEqual(merge.not_known(self.h, self.t), ("the new network password and the new recovery key", False))
+        # one that was removed may say that it knows everything else; and with one signing key more nothing says what it was made for
+        self.here.remove("old")
+        self.merged("abc", "ab")
+        self.assertEqual(merge.not_known(self.h, self.t), ("the new network password and the new recovery key", True))
+        self.merged("abcd", "a")
+        self.assertEqual(merge.not_known(self.h, self.t)[0], "the new network password and the new recovery key, and maybe who was removed here")
+        self.here = self.base.again().recovery("new").password("newer")
+        # one on each side: the answer says
+        self.there.recovery("another")
+        self.is_(self.merged("ac", "ab"), asks=["the recovery key"], who=["old"], recovery=key("another"), control=key("newer"))
+
+    def test_no_signing_key_on_this_side(self):
+        """Then nothing says who was removed: who comes in or goes out is asked about."""
+        self.here.remove("old")
+        got, rules = self.merged("", "a")
+        self.assertEqual(rules, (False, [], [], ["the controller key of old"]))
+        self.there = self.here.again().remove("laptop")
+        self.assertEqual(self.merged("", "a")[1], (False, [], ["the controller key of laptop"], []))
+
+    def test_listed_and_noted_as_removed(self):
+        """The list counts: in both copies, and whichever has the note."""
+        self.here.remove("old")
+        note = "# removed: %s 0badf00d\n" % store.key_sum(key("desktop"))
+        for keys in (("ab", "ac"), ("a", "ab"), ("ab", "a")):
+            for here, there in ((note, ""), ("", note), (note, note)):
+                self.here, self.there = Copy(text=self.here.text + here), Copy(text=self.base.again().remove("old").text + there)
+                self.is_(self.merged(*keys))
+                self.here = self.base.again().remove("old")
+
+    def test_never_without_this_controller(self):
+        self.here.remove("old")
+        for change in (lambda c: c.remove("desktop"), lambda c: Copy("recovery", "laptop", "old")):
+            self.there = change(self.base.again())
+            self.assertTrue(self.merged("ab", "ac")[1][0])
+            self.assertTrue(self.merged("a", "ab")[1][0])
+            self.assertFalse(self.merged("ab", "a")[1][0])
+
+    def test_both_know_the_same(self):
+        """As with a control node, and another recovery key needs a yes."""
+        self.here.add("tablet")
+        self.there.add("phone").recovery("new")
+        self.is_(self.merged("ab", "ab"), "old", "tablet", "phone", asks=["the recovery key"], recovery=key("new"))
+
+    def test_what_changed_on_the_side_that_did_not_know(self):
+        """Its changes come in. A secret that has another value on each side is this side's, when it was changed here since the removal."""
+        def tree(keys, network, pins, **files):
+            return {"fleet.yaml": network, merge.PINS: json.dumps(pins).encode(), LIST: b"", "secrets/a.token": b'{"at": %d}' % len(network),
+                    merge.FOLDER_KEYS: json.dumps({n: {"key": n * 64, "out": n} for n in keys}).encode(),
+                    **{"secrets/%s.conf" % n: v.encode() for n, v in files.items()}}
+        first = tree("a", b"a: {b: 1, c: 1}\n", {"x": 1, "y": 1}, one="1", two="1", gone="1", left="1")
+        there = tree("a", b"a: {b: 1, c: 3, d: 3}\n", {"x": 1, "y": 1, "z": 3}, one="1", two="3", gone="1", new="3")
+        here = tree("ab", b"a: {b: 2, c: 1}\n", {"x": 2, "y": 1}, one="2", two="1", left="1")
+        want = {"one": "2", "two": "3", "left": "1", "new": "3"}
+        for base, two, network, gone in (
+                (first, "3", {"b": 2, "c": 3, "d": 3}, None),               # removed since the last sync: it says who changed what
+                (here, "1", {"b": 1, "c": 3, "d": 3}, "1"),                 # removed before it
+                ({}, "1", {"b": 1, "c": 3, "d": 3}, "1")):                  # nothing says it
+            m, _theirs, both = merge.merge(merge.base_of_late(base, here, there), here, there, keep="there")
+            self.assertEqual(both, [])
+            self.assertEqual({p[8:-5]: d.decode() for p, d in m.items() if p.endswith(".conf")},
+                             {**want, "two": two, **({"gone": gone} if gone else {})})
+            self.assertEqual(json.loads(m[merge.PINS]), {"x": 2, "y": 1, "z": 3})
+            self.assertEqual(yaml.safe_load(m["fleet.yaml"]), {"a": network})
+            self.assertEqual(m["secrets/a.token"], there["secrets/a.token"])            # (the newer login)
+
+    def test_what_came_through_the_folder(self):
+        """Noted setting by setting. What the other side does not have of it is named, and can be left out; what was changed here is not in it."""
+        def tree(network, hosts, pins, **files):
+            return {"fleet.yaml": yaml.safe_dump(network).encode(), "secrets/known_hosts": hosts.encode(), merge.PINS: json.dumps(pins).encode(),
+                    **{"secrets/" + n.replace("_", "."): v.encode() for n, v in files.items()}}
+        a, b, c = {"role": "node"}, {"role": "node", "port": 1}, {"role": "bare"}
+        first = tree({"hosts": {"a": a}}, "a key\n", {"x": 1}, one_conf="1")
+        after = tree({"hosts": {"a": {**a, "admin": {"keys": ["k"]}}, "b": b}, "dns": "x"}, "a key\nb key\n", {"x": 2, "y": 1}, one_conf="2", two_conf="1")
+        note = merge.came(first, after)
+        self.assertEqual(merge.in_doubt(note, after, after), [])
+        words = ["the machine b", "the settings a.admin, dns", "secrets/known_hosts", "secrets/pins.json", "secrets/one.conf", "secrets/two.conf"]
+        doubt = merge.in_doubt(note, after, first)
+        self.assertEqual(merge.doubt_words(doubt, after, first), words)
+        left = merge.without(after, doubt, first)
+        self.assertEqual(yaml.safe_load(left["fleet.yaml"]), {"hosts": {"a": a}})
+        self.assertEqual((left["secrets/known_hosts"], json.loads(left[merge.PINS])), (b"a key\n", {}))
+        self.assertEqual(sorted(left), ["fleet.yaml", "secrets/known_hosts", merge.PINS])
+        none = {"fleet.yaml": first["fleet.yaml"]}          # (nor an empty file where the other side has none)
+        self.assertEqual(sorted(merge.without(after, merge.in_doubt(merge.came(none, after), after, none), none)), ["fleet.yaml"])
+        # changed or made here since: not in doubt, and the note lasts over what comes next
+        here = tree({"hosts": {"a": {**a, "admin": {"keys": ["k", "own"]}}, "b": b, "c": c}}, "a key\nb key\nc key\n", {"x": 2, "y": 3}, one_conf="own", two_conf="1")
+        note = merge.came(here, {**here, "secrets/three.conf": b"1"}, note)
+        doubt = merge.in_doubt(note, {**here, "secrets/three.conf": b"1"}, first)
+        self.assertEqual(merge.doubt_words(doubt, {**here, "secrets/three.conf": b"1"}, first),
+                         ["the machine b", "secrets/known_hosts", "secrets/pins.json", "secrets/three.conf", "secrets/two.conf"])
+        left = merge.without(here, [k for k in doubt if k != ("secrets/three.conf",)], first)
+        self.assertEqual(yaml.safe_load(left["fleet.yaml"]), {"hosts": {"a": {**a, "admin": {"keys": ["k", "own"]}}, "c": c}})
+        self.assertEqual((left["secrets/known_hosts"], json.loads(left[merge.PINS])), (b"a key\nc key\n", {"y": 3}))
+        # another value there: named, and a machine that the other side has stays, empty or not
+        there = tree({"hosts": {"a": {}, "b": {"role": "node", "port": 2}}}, "", {})
+        doubt = merge.in_doubt(merge.came(first, after), after, there)
+        self.assertEqual(merge.doubt_words(doubt, after, there)[:2], ["the settings a.admin, dns", "the setting b.port"])
+        self.assertEqual(yaml.safe_load(merge.without({"fleet.yaml": b"hosts: {a: {x: 1}}"}, [("fleet.yaml", "hosts", "a", "x")], there)["fleet.yaml"]), {"hosts": {"a": {}}})
+        self.assertEqual(merge.without({"fleet.yaml": b"# mine\n# too\na: 1\nb: 2\n"}, [("fleet.yaml", "b")], there)["fleet.yaml"], b"# mine\n# too\na: 1\n")
+
+    def test_the_note_of_what_came_through_the_folder(self):
+        """Nothing is missing in it: not after a cut before the files came, not with odd keys, and not what a control node wrote."""
+        one, two, there = [{"fleet.yaml": b"set: {x: %d}" % n} for n in (1, 2, 3)]
+        note = merge.came(one, two, merge.came(there, one))
+        for here in (one, two):                 # (the files came, or not)
+            self.assertEqual(merge.in_doubt(note, here, there), [("fleet.yaml", "set", "x")])
+        self.assertEqual(merge.in_doubt(merge.came(two, there, note), one, there), [])
+        for more in ({"fleet.yaml": b"set: {80: theirs, '80': ours}"}, {"fleet.yaml": b"set: {80: ours, '80': theirs}"},
+                     {"fleet.yaml": b"set: [{80: x, y: z}]"}, {"secrets/controllers.json": b"{}"}):
+            there = {"fleet.yaml": b"set: {'80': ours}"}
+            here = {**there, **more}
+            doubt = merge.in_doubt(merge.came(there, here), here, there)
+            self.assertTrue(doubt, more)
+            self.assertNotIn(b"theirs", b"".join(merge.without(here, doubt, there).values()))
+        here = {"fleet.yaml": yaml.safe_dump({"set": {"x%02d" % n: 1 for n in range(14)}}).encode()}
+        there = {"fleet.yaml": here["fleet.yaml"].replace(b" 1", b" 2")}
+        words = lambda h, t: merge.doubt_words(merge.in_doubt(merge.came({}, h), h, t), h, t)          # noqa: E731
+        self.assertIn("x11 and 2 more", words(here, there)[0])
+        # each is named, whatever kind of value the other side has
+        for h, t, said in ((b"hosts: {a: {admin: {k: 1}}}", b"hosts: {a: {admin: x}}", ["the setting a.admin.k"]), (b"set: x", b"set: {y: 1}", ["the setting set"]),
+                           (b"hosts: {a: {admin: {k: 1}}}", b"hosts: {a: {}}", ["the setting a.admin"]), (b"hosts: {a: {}}", b"hosts: {}", ["the machine a"]),
+                           (b"hosts: {a: x}", b"hosts: {a: }", ["the setting a"]), (b"[]", b"set: {y: 1}", ["fleet.yaml"]), (b"{}", b"[]", ["fleet.yaml"])):
+            self.assertEqual(words({"fleet.yaml": h}, {"fleet.yaml": t}), said, h)
+
+    def test_who_is_new_in_words(self):
+        was = self.base.tree()
+        self.there.add("phone").recovery("new")
+        self.assertEqual(merge.new_ways(self.there.tree(), was), ["the controller key of phone", "the recovery key"])
+        self.assertEqual(merge.new_ways(was, was), [])
+        self.there.set([(n, key(n, True)) for n in self.FIRST + ("phone",)])
+        self.assertEqual(merge.new_ways(self.there.tree(), was), ["the controller key of phone"])
 
 
 class TestReaders(unittest.TestCase):

@@ -8858,6 +8858,18 @@ class TestAsleep(Base):
         self.assertIsNone(self.run_script(hm(-5), hm(5), busy="restic"))   # a backup runs: not now
         self.assertIsNone(self.run_script(hm(-5), hm(5), busy="kiwi-role"))
 
+    def test_a_machine_off_on_demand_that_waits_for_its_password_says_so(self):
+        """lemonaide (24 Dec 2026): switched on, its boot system waited for the LUKS password, and the apps said Suspended:
+        no Unlock disk there. Off, it is its normal state as before."""
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"desk": {"role": "bare", "on_demand": True}}})
+        for place, state in ((None, "asleep"), ("192.168.2.68", "down")):          # (down and locked: Waiting for unlock)
+            with mock.patch.object(remote, "answering", lambda h: None), \
+                    mock.patch.object(unlock, "boot_key_unknown", lambda h: None), \
+                    mock.patch.object(unlock, "waiting_place", lambda h, p=place: (p, 22, None) if p else None):
+                rc, out, err = TestManage.run_cli(self, "status", f.path, "--porcelain")
+            h = json.loads(out)["hosts"][0]
+            self.assertEqual((h["state"], bool(h["locked"])), (state, place is not None), h)
+
     def test_asleep_in_its_window_is_no_problem_in_the_status(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
             "fig": {"role": "bare", "asleep": {"from": "00:00", "until": "23:59"}}}})
@@ -10723,6 +10735,11 @@ class TestUnlock(Base):
         self.assertIn("HostKeyAlias=[%s]:%d" % (name, port), argv)
         self.assertEqual(argv[-2:], ["root@192.168.122.247", "unlock"])
         self.assertNotIn("HostKeyAlias=[%s]:%d" % (name, port), unlock._initramfs_ssh_argv(h, name, ["-p", str(port)]))   # its own: as before
+        # CoreOS: its boot system's SSH is on port 22, and ssh looks for the bare address there: every one was "not on record",
+        # and no password was sent to it (lemonaide, 24 Dec 2026)
+        write(f.resolve_path("secrets/known_hosts.initramfs"), "[%s]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey\n" % name)
+        for at in (name, "192.168.122.247"):
+            self.assertIn("HostKeyAlias=[%s]:22" % name, unlock._initramfs_ssh_argv(h, at, ["-p", "22"], ["unlock"]))
         write(f.resolve_path("secrets/known_hosts.initramfs"), "")
         self.assertFalse([x for x in unlock._initramfs_ssh_argv(h, "192.168.122.247") if x.startswith("HostKeyAlias")])   # none on record
 
@@ -10761,7 +10778,7 @@ class TestUnlock(Base):
         f, h = self.tunnel_host()
         seen = []
 
-        def runner(argv, input=None, capture_output=True):
+        def runner(argv, input=None, capture_output=True, timeout=None):
             seen.append((argv, input))
             return subprocess.CompletedProcess(argv, 0, b"", b"")
         with mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: True):
@@ -10774,7 +10791,7 @@ class TestUnlock(Base):
         f, h = self.tunnel_host()
         tries = []
 
-        def runner(argv, input=None, capture_output=True):
+        def runner(argv, input=None, capture_output=True, timeout=None):
             tries.append(1)
             return subprocess.CompletedProcess(argv, 255 if len(tries) < 3 else 0, b"", b"banner exchange")
         with mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: addr == "192.168.2.61"):
@@ -10789,7 +10806,7 @@ class TestUnlock(Base):
             out.write("theonetimekey")
         seen = []
 
-        def runner(argv, input=None, capture_output=True):
+        def runner(argv, input=None, capture_output=True, timeout=None):
             seen.append((argv, input))
             if len(seen) == 1:      # the pinned key is the old installation's
                 return subprocess.CompletedProcess(argv, 255, b"", b"@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\nHost key verification failed.\n")
@@ -10822,7 +10839,7 @@ class TestUnlock(Base):
         f, h = self.tunnel_host()
         now = [0.0]
 
-        def runner(argv, input=None, capture_output=True):
+        def runner(argv, input=None, capture_output=True, timeout=None):
             now[0] += 5
             return subprocess.CompletedProcess(argv, 255, b"", b"Connection reset by peer")
         with mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: True), \
@@ -10833,7 +10850,7 @@ class TestUnlock(Base):
         f, h = self.tunnel_host()
         count = []
 
-        def runner(argv, input=None, capture_output=True):
+        def runner(argv, input=None, capture_output=True, timeout=None):
             count.append(1)
             return subprocess.CompletedProcess(argv, 1, b"", b"")
         with mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: True), self.assertRaisesRegex(KiwiError, "counts tries"):
@@ -10923,7 +10940,7 @@ class TestUnlock(Base):
         self.assertEqual(luks.shown_key(h), luks.one_time_key(h))                   # what its page shows: somebody types it at another site
         seen = []
 
-        def runner(argv, input=None, capture_output=True):
+        def runner(argv, input=None, capture_output=True, timeout=None):
             seen.append((argv, input))
             return subprocess.CompletedProcess(argv, 0, b"", b"")
         with mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: True):
@@ -22363,7 +22380,8 @@ class TestControllers(StoreBase):
         self.assertEqual(sorted(yaml.safe_load(util.read_text(self.laptop))["clients"]), ["new-phone", "sold-phone"])
         self.assertEqual(util.read_text(fresh), "new")
         self.assertIn("the control node's network data is from before this controller's last sync (restored from a backup, say)", out)
-        self.assertIn("Only here: the device new-phone, 1 file in the secret store. Only there: the device sold-phone. Removed there again: lost-tablet.", out)
+        self.assertIn("Only here: the device new-phone, 1 file in the secret store. Only there: the device sold-phone. Removed on one side, and out now: "
+                      "lost-tablet.", out)
         self.assertEqual(n.reload_if_pushed(), None)
         self.assertNotIn("lost-tablet", [x for x, _k in n.controllers()])       # (its removal is known here)
         self.assertEqual(util.read_text(os.path.join(n.fleet_dir, "secrets", "made-since")), "new")
@@ -22766,7 +22784,15 @@ class TestFolderSync(StoreBase):
         self.assertEqual([r["name"] for r in json.loads(out)["requests"]], ["laptop"])
         rc, out, err = self.run_cli("control", "accept", self.f.path, "nobody")
         self.assertIn("nobody called nobody", err)
-        rc, out, err = self.run_cli("control", "accept", self.f.path, "laptop")
+        # only the key whose fingerprint a person was shown
+        shown = json.loads(self.run_cli("control", "requests", self.f.path, "--porcelain")[1])["requests"][0]["fingerprint"]
+        self.assertIn(shown, self.run_cli("control", "requests", self.f.path)[1])
+        self.assertIn(shown, self.laptop_does("join", "--dir", self.folder, "--name", "laptop", "--porcelain")[1])
+        for more in ((), ("--fingerprint", "AAAA-BBBB-CCCC-DDDD")):
+            rc, out, err = self.run_cli("control", "accept", self.f.path, "laptop", *more)
+            self.assertEqual((rc, shown in err), (1, True), err)
+            self.assertNotIn("laptop", dict(store.Store.for_fleet(self.f.path).ways()))
+        rc, out, err = self.run_cli("control", "accept", self.f.path, "laptop", "--fingerprint", shown)
         self.assertEqual(rc, 0, err)
         self.assertEqual(os.listdir(os.path.join(self.folder, "requests")), [])
         self.assertIn("laptop", [n for n, _k in store.Store.for_fleet(self.f.path).ways()])
@@ -22802,10 +22828,15 @@ class TestFolderSync(StoreBase):
         self.assertNotIn("stranger", [n for n, _k in store.Store.for_fleet(self.f.path).ways()])
         self.assertEqual(controlsync.requests(self.folder), [])
 
+    def accept(self, name):
+        """As a person who compared the fingerprint."""
+        shown = next(r["fingerprint"] for r in controlsync.requests(self.folder) if r["name"] == name)
+        return self.run_cli("control", "accept", self.f.path, name, "--fingerprint", shown)
+
     def both_joined(self):
         self.assertEqual(self.run_cli("control", "push", self.f.path, "--dir", self.folder)[0], 0)
         self.assertEqual(self.laptop_does("join", "--dir", self.folder, "--name", "laptop")[0], 0)
-        self.assertEqual(self.run_cli("control", "accept", self.f.path, "laptop")[0], 0)
+        self.assertEqual(self.accept("laptop")[0], 0)
         rc, out = self.laptop_does("join", "--dir", self.folder, "--name", "laptop")
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.run_cli("control", "pull", self.f.path)[0], 0)
@@ -23501,6 +23532,12 @@ class TestMerge(unittest.TestCase):
         there = y(hosts={"a": {"x": 1}, "old": {}}, zone="A")                   # an old value, or one changed there since
         self.assertEqual(merge.merge(merge.from_before(last, there), here, there)[2], ["fleet.yaml"])
         self.assertEqual(merge.from_before({"secrets/x": b"1", "secrets/y": b"1"}, {"secrets/x": b"1", "secrets/y": b"2"}), {"secrets/x": b"1"})
+        # what changed there counts where nothing changed here, and what only one side has stays
+        base, h, t = ({"secrets/%s" % n: v for n, v in x.items()} for x in ({"x": b"1", "y": b"1", "z": b"1"}, {"x": b"1", "y": b"2", "z": b"1"}, {"x": b"3", "y": b"1"}))
+        self.assertEqual(merge.merge(merge.from_before(base, t, changed=True), h, t)[::2], ({"secrets/x": b"3", "secrets/y": b"2", "secrets/z": b"1"}, []))
+        texts = [b"a: {b: 1, c: 1}\nd: 1\n", b"a: {b: 1, c: 2}\nd: 1\n", b"a: {b: 3, c: 1}\n"]
+        base, h, t = ({"fleet.yaml": x} for x in texts)
+        self.assertEqual(yaml.safe_load(merge.merge(merge.from_before(base, t, changed=True), h, t)[0]["fleet.yaml"]), {"a": {"b": 3, "c": 2}, "d": 1})
 
     def test_a_missing_fleet_file_is_no_removal(self):
         both = {"fleet.yaml": "hosts: {}\n", "secrets/seed": "s"}

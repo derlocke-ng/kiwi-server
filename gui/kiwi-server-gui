@@ -7451,6 +7451,15 @@ class InviteDialog(Adw.Dialog):
         self.set_child(box)
 
 
+def join_asks(out):
+    """What `control join --porcelain` says of a computer that asks: {"name", "fingerprint"}; None when it is in, or failed."""
+    try:
+        got = [json.loads(line) for line in (out or "").splitlines() if line.startswith("{")]
+    except ValueError:
+        return None
+    return next((x for x in got if x.get("state") == "asks"), None)
+
+
 class JoinDialog(Adw.Dialog):
     """Join a fleet that exists: paste the invite link from its control page. One field."""
 
@@ -7536,16 +7545,16 @@ class JoinDialog(Adw.Dialog):
                     r = subprocess.run([self.win.cli, "control", "join", path], input=link + "\n",
                                        capture_output=True, text=True, timeout=180, env=cli_env())
                 else:
-                    r = subprocess.run([self.win.cli, "control", "join", path, "--dir", shared],
+                    r = subprocess.run([self.win.cli, "control", "join", path, "--dir", shared, "--porcelain"],
                                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180, env=cli_env())
                 err = split_names(r.stderr)
-                rc, out = r.returncode, split_names(err or r.stdout, getattr(err, "names", ()))
+                rc, out, asked = r.returncode, split_names(err or r.stdout, getattr(err, "names", ())), join_asks(r.stdout)
             except (OSError, subprocess.TimeoutExpired) as e:
-                rc, out = 1, str(e)
-            GLib.idle_add(self.done, rc, out, path)
+                rc, out, asked = 1, str(e), None
+            GLib.idle_add(self.done, rc, out, path, asked)
         threading.Thread(target=work, daemon=True).start()
 
-    def done(self, rc, out, path):
+    def done(self, rc, out, path, asked=None):
         text = out.replace("error: ", "").replace(":: ", "").strip()
         waits = told(out, text, ("join-not-accepted", "unknown-controller"), "not accepted yet")
         if rc == 0 and os.path.isfile(path):
@@ -7556,7 +7565,9 @@ class JoinDialog(Adw.Dialog):
         if rc == 0 or waits:      # asked through the folder: the other computer answers
             self.note.set_css_classes([])
             self.note.set_label("This computer asked to join as controller. On a controller, open the Kiwi Server app "
-                                "and accept it; wait until the folder has synced, then press Join again here.")
+                                "and accept it%s; wait until the folder has synced, then press Join again here."
+                                % (" when it shows the same fingerprint: %s" % asked["fingerprint"] if asked else ""))
+            self.note.set_selectable(True)
         else:
             self.note.set_css_classes(["error"])
             self.note.set_label(text)
@@ -8210,7 +8221,7 @@ class Window(Adw.ApplicationWindow):
             for step in steps:
                 rc, out, err = run_cli(self.cli, ["control", step, path], timeout=180)
                 text = split_names((err or out).strip().replace("error: ", "").replace(":: ", ""), getattr(err, "names", ()))
-                if told(text, text, "one-sided-kept"):
+                if told(text, text, ("one-sided-kept", "controllers-changed")):
                     GLib.idle_add(self.one_sided, text)
                 if rc != 0:
                     break
@@ -8242,6 +8253,10 @@ class Window(Adw.ApplicationWindow):
                 return False
             if rc != 0 and told(text, text, "changed-both-sides", "changed on both sides"):
                 self.both_changed(path, text)
+            elif rc != 0 and (told(text, text, ("folder-not-signed", "removed-here")) or say and told(text, text, "folder-not-complete")):
+                self.this_ones(path, text)
+            elif rc != 0 and told(text, text, "join-not-accepted"):
+                self.no_access(path, say)
             elif rc != 0 and told(text, text, "unknown-controller", "does not know a controller"):
                 self.control_lost_copy(path)
             elif rc != 0 and told(text, text, ("store-locked", "key-has-password"), "is locked", "has a password"):
@@ -8279,14 +8294,16 @@ class Window(Adw.ApplicationWindow):
         return False
 
     def one_sided(self, text):
-        """No last sync to go by: what may have been removed on one side is there again; or an answer left something out."""
-        said = next((x for x in text.splitlines() if x.startswith("warning: ")), text)
-        self.toast("Both copies became one: look what is in it", "warn", said.replace("warning: ", ""))
+        """No last sync to go by: what may have been removed on one side is there again; or an answer left something out; or the
+        synced folder changed who can open the secret store."""
+        said = [x.replace("warning: ", "", 1) for x in text.splitlines() if x.startswith("warning: ")]
+        self.toast("Both copies became one: look what is in it" if told(text, text, "one-sided-kept") else "Controllers changed", "warn",
+                   ". ".join(said) or text)
         return False
 
     def merged(self, err, words):
         """After an answer to "Which side counts?": what came back or was left out is said, else `words`."""
-        if told(err, err, "one-sided-kept"):
+        if told(err, err, ("one-sided-kept", "controllers-changed")):
             self.one_sided(err)
         else:
             self.toast(words, "ok")
@@ -8322,16 +8339,78 @@ class Window(Adw.ApplicationWindow):
         dlg.connect("response", answer)
         dlg.present(self)
 
+    def this_ones(self, path, text):
+        """What is in the synced folder is not taken: nobody of this network signed it, it leaves out this controller, or it never becomes
+        complete. A person may put this one's there."""
+        heading, body = next(w for n, w in (
+            ("folder-not-signed", ("Folder not signed", "No controller of this network saved the data in the synced folder, so nothing was taken. "
+                                                        "Sync the controller that saved it last, or put this controller's data there.")),
+            ("removed-here", ("Not taken", "The data in the synced folder leaves out this controller, so nothing was taken. If you did not "
+                                           "remove it, put this controller's data there.")),
+            ("folder-not-complete", ("Folder not complete", "The synced folder is still syncing: wait, then sync again. Where it stays so, put this "
+                                                            "controller's data there."))) if told(text, text, n))
+        dlg = Adw.AlertDialog(heading=heading, body=body)
+        dlg.add_response("later", "Decide later")
+        dlg.add_response("mine", "This controller's")
+        dlg.set_default_response("later")
+
+        def answer(_d, r):
+            if r == "mine":
+                self.put_there(path)
+        dlg.connect("response", answer)
+        dlg.present(self)
+
+    def put_there(self, path):
+        """This controller's network data goes into the synced folder, whatever that holds."""
+        def done(rc, out, err):
+            self.toast("In sync" if rc == 0 else "Out of sync: %s" % ((err or out).strip().splitlines() or ["?"])[-1][:160])
+        run_cli_then(self.cli, ["control", "push", path, "--force"], done, timeout=180)
+
+    def no_access(self, path, say=False):
+        """This controller has the network and its key does not open the synced folder's data: it was removed, or nobody accepted it yet."""
+        if not say and getattr(self, "_no_access", None) == path:       # (once, then on Sync now)
+            return
+        self._no_access = path
+        dlg = Adw.AlertDialog(heading="No access",
+                              body="This controller's key does not open the data in the synced folder: it was removed, or not accepted yet. "
+                                   "It can ask to join again. If nobody removed it, put this controller's data there.")
+        dlg.add_response("later", "Not now")
+        dlg.add_response("mine", "This controller's")
+        dlg.add_response("ask", "Ask to join")
+        dlg.set_default_response("later")
+
+        def answer(_d, r):
+            if r == "mine":
+                self.put_there(path)
+            if r != "ask":
+                return
+
+            def done(rc, out, err):
+                asked = join_asks(out)
+                if asked:
+                    self.alert("Asked to join", "Accept %s on another controller, when it shows the same fingerprint: %s" % (
+                        asked["name"], asked["fingerprint"]))
+                else:
+                    self.toast("In sync" if rc == 0 else ((err or out).strip().splitlines() or ["?"])[-1].replace("error: ", "")[:160])
+            try:
+                with open(os.path.join(os.path.dirname(path), "control", "folder"), encoding="utf-8") as fh:
+                    folder = fh.read().strip()
+            except OSError:
+                return
+            run_cli_then(self.cli, ["control", "join", path, "--dir", folder, "--porcelain"], done, timeout=180)
+        dlg.connect("response", answer)
+        dlg.present(self)
+
     def join_request(self, path, r):
         """A computer asks, through the synced folder, to manage this network: the owner answers."""
-        if path != self.doc.path or r["name"] in getattr(self, "_asked", set()):
+        asked = r["name"], r["fingerprint"]
+        if path != self.doc.path or asked in getattr(self, "_asked", set()):
             return False
-        self._asked = getattr(self, "_asked", set()) | {r["name"]}
+        self._asked = getattr(self, "_asked", set()) | {asked}
         dlg = Adw.AlertDialog(
             heading="%s wants to join as controller" % r["name"],
-            body="The computer “%s” asks to manage this network, through your synced folder. Accept only if you "
-                 "set that computer up yourself just now: it will be able to open every key of the network."
-                 % r["host"])
+            body="The computer “%s” asks to manage this network, through your synced folder. Accept only if that computer "
+                 "shows the same fingerprint: it will be able to open every key of the network.\n\n%s" % (r["host"], r["fingerprint"]))
         dlg.add_response("deny", "Deny")
         dlg.add_response("later", "Not now")
         dlg.add_response("accept", "Accept")
@@ -8340,12 +8419,13 @@ class Window(Adw.ApplicationWindow):
         dlg.set_close_response("later")
 
         def answer(_d, what):
-            self._asked.discard(r["name"])
+            self._asked.discard(asked)
             if what not in ("accept", "deny"):
                 return
 
             def work():
-                rc, out, err = run_cli(self.cli, ["control", what, path, r["name"]], timeout=180)
+                rc, out, err = run_cli(self.cli, ["control", what, path, r["name"]] + (
+                    ["--fingerprint", r["fingerprint"]] if what == "accept" else []), timeout=180)
                 text = (err or out).replace("error: ", "").replace(":: ", "").strip().splitlines()
                 GLib.idle_add(self.toast, (text or ["Done"])[-1][:160])
             threading.Thread(target=work, daemon=True).start()

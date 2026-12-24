@@ -3827,15 +3827,19 @@ class Control:
         return [{k: w[k] for k in ("name", "fingerprint", "invite", "since", "from", "again")}
                 for w in sorted(self._waiting.values(), key=lambda w: w["since"])]
 
-    def answer_join(self, name, allow, user="admin"):
+    def answer_join(self, name, allow, user="admin", fingerprint=None):
         """A controller says yes or no to a request. Yes: the key joins the secret store, as a join did before; the other
-        requests with the same code are refused. Returns the name."""
+        requests with the same code are refused. `fingerprint`: of the key that was shown there; for another one nothing is done.
+        Returns the name."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         self._waiting_sweep()
-        w = self._waiting.pop(name or "", None)
+        w = self._waiting.get(name or "")
         if w is None:
             raise KiwiError("nobody asks as %s now" % name)
+        if allow and fingerprint and fingerprint != w["fingerprint"]:
+            raise KiwiError("%s asks with another key now, with the fingerprint %s: compare it again" % (name, w["fingerprint"]))
+        self._waiting.pop(name)
         if not allow:
             self._refused[name] = self.clock() + 900
             self.audit(user, "refused %s, who asked to manage the network" % name, host=name, fingerprint=w["fingerprint"])

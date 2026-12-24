@@ -497,6 +497,43 @@ def list_removals(before, ways, removed=None):
     return out
 
 
+# ---- the keys that sign a synced folder (docs/design/signed-folder.md) -------------------------
+FOLDER_KEYS = "folder-keys.json"        # in secrets/: {ID: {"key", "out": the removals in the list of keys it was made for}}; all of them sign
+
+
+def folder_keys_in(data):
+    """{ID: {"key", "out"}} of such a file, {} when it is none. A key's ID is worked out from the key: two keys never have the same."""
+    try:
+        got = json.loads(data or b"{}").values()
+    except (ValueError, AttributeError):
+        return {}
+    return {key_sum(v["key"]): {"key": str(v["key"]), "out": str(v.get("out") or "")} for v in got
+            if isinstance(v, dict) and re.fullmatch(r"[0-9a-f]{64}", str(v.get("key")))}
+
+
+def _folder_keys_text(keys):
+    return (json.dumps(keys, indent=1, sort_keys=True) + "\n").encode()
+
+
+def folder_keys(data, text, first=False, apart=False):
+    """The content of FOLDER_KEYS that goes with the list of keys `text`: `data`, with one key more unless one of them was made for
+    the removals in that list. None: as it is. Without any there is none, unless it is the `first`. `apart`: `data` is of two copies
+    that each had a key of their own; the one more is a key that nobody had who had only one of the two."""
+    keys = folder_keys_in(data)
+    out = hashlib.sha256("".join("%s %s\n" % r for r in sorted(list_removed(text))).encode()).hexdigest()
+    if not keys and not first or not apart and any(k["out"] == out for k in keys.values()):
+        return None
+    key = os.urandom(32).hex()
+    return _folder_keys_text({**keys, key_sum(key): {"key": key, "out": out}})
+
+
+def folder_keys_of_both(here, there):
+    """FOLDER_KEYS of two copies in one: every key of both."""
+    h, t = folder_keys_in(here), folder_keys_in(there)
+    both = {**t, **h}
+    return here if both == h else there if both == t else _folder_keys_text(both)
+
+
 class Store:
     def __init__(self, fleet_dir):
         self.dir = os.path.abspath(fleet_dir)
@@ -655,10 +692,19 @@ class Store:
         if not self.is_open():
             raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open first", page=util.STORE_CLOSED)
         self._unchanged_on_disk()
+        self._folder_keys(self._tree(), util.read_text(self.recipients))
         data = snapshot(self._tree())
         self._encrypt(data)
         with open(self._digest_file(), "w") as f:
             f.write(hashlib.sha256(data).hexdigest())
+
+    @staticmethod
+    def _folder_keys(tree, text, first=False):
+        """FOLDER_KEYS in the open `tree`, as they go with the list of keys `text`."""
+        path = os.path.join(tree, FOLDER_KEYS)
+        new = folder_keys(util.read_bytes(path) if os.path.isfile(path) else None, text, first)
+        if new:
+            util.write_bytes(path, new, 0o600)
 
     def join(self):
         """A key for this computer, kept in its keyring; the public half goes to a computer that
@@ -879,15 +925,18 @@ class Store:
         self._unchanged_on_disk()
         sid = self.store_id()
         tree = self._tree()
+        text = self._next_text(kept, sid)
         work = tempfile.mkdtemp(prefix="move-", dir=self.runtime())     # in RAM: the open tree as it will be
         try:
-            copy = os.path.join(work, "secrets")
+            copy, signs = os.path.join(work, "secrets"), None
             extract(snapshot(tree), copy)           # (all of it, also while something writes into the open one)
             self._write_copy_key(os.path.join(copy, COPY_KEY), (copy_key + "\n").encode())
+            self._folder_keys(copy, text)
+            if os.path.isfile(os.path.join(copy, FOLDER_KEYS)):
+                signs = util.read_bytes(os.path.join(copy, FOLDER_KEYS))
             data = snapshot(copy)
         finally:
             shutil.rmtree(work, ignore_errors=True)
-        text = self._next_text(kept, sid)
         # in the order they are put in place: the store first, the list of its keys after the files
         # encrypted for them, the salt last
         files = [self.file] + list(also) + [self.recipients] + list(writes)
@@ -942,6 +991,8 @@ class Store:
             raise
         # the open tree takes the new copy key: it is the store on disk again
         self._write_copy_key(os.path.join(tree, COPY_KEY), (copy_key + "\n").encode())
+        if signs:
+            util.write_bytes(os.path.join(tree, FOLDER_KEYS), signs, 0o600)
         with open(self._digest_file(), "w") as f:
             f.write(hashlib.sha256(data).hexdigest())
         self._remember_file()

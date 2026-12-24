@@ -65,6 +65,7 @@ pages:
   - design/federation.md: "Design: linked networks"
   - design/lans.md: "Design: LAN groups and VLANs"
   - design/local-first.md: "Design: local first"
+  - design/signed-folder.md: "Design: the synced folder is signed"
   - design/ai.md: "Design: a local AI"
   - design/recovery.md: "Design: autonomy and recovery"
   - design/emergency-channel.md: "Design: Tor, Nostr and answers from the road (a proposal)"

@@ -1615,15 +1615,19 @@ def _alias(host, address, port):
     its boot key is on record under its name, so ssh checks it there. Before, it was "not on record" (nashi, 17 Dec 2026)."""
     own = remote.addresses(host)
     if address in own:
-        return []
+        if str(port) != "22":       # (ssh looks for [address]:port itself then)
+            return []
+        own = [address]
     try:
         known = {line.split(" ", 1)[0] for line in util.read_text(_known_hosts(host)).splitlines() if line.strip()}
     except OSError:
         return []
     for name in own:
-        tag = name if str(port) == "22" else "[%s]:%s" % (name, port)
-        if any(tag in entry.split(",") for entry in known):
-            return ["-o", "HostKeyAlias=%s" % tag]
+        # (written with its port, 22 too, as _boot_key_of reads it: ssh itself would look for the bare address there, and no
+        # CoreOS machine, whose boot system has SSH on 22, could be sent its password: lemonaide, 24 Dec 2026)
+        for tag in ["[%s]:%s" % (name, port)] + ([name] if str(port) == "22" else []):
+            if any(tag in entry.split(",") for entry in known):
+                return ["-o", "HostKeyAlias=%s" % tag]
     return []
 
 
@@ -1749,6 +1753,9 @@ def _goes_away(address, port, clock=time.monotonic, sleep=time.sleep, within=60)
     return False
 
 
+TYPED_TAKES = 150    # seconds a boot system gets to open the disk with the password it was sent (it gives up itself after 90)
+
+
 def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, clock=time.monotonic, sleep=time.sleep,
              tunnels=True):
     """The disk's key, handed to the initramfs over SSH, for when no ring can help. It goes
@@ -1777,7 +1784,12 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
         for a, sshport, via in ways:
             if (a, sshport) in wrong or not remote._answers(a, sshport):
                 continue
-            r = runner(_initramfs_ssh_argv(host, a, ["-p", str(sshport)], ["unlock"], via), input=key.encode(), capture_output=True)
+            try:
+                r = runner(_initramfs_ssh_argv(host, a, ["-p", str(sshport)], ["unlock"], via), input=key.encode(),
+                           capture_output=True, timeout=TYPED_TAKES)
+            except subprocess.TimeoutExpired:
+                raise KiwiError("%s: its boot system took the connection and did not open the disk within %d s: type the LUKS "
+                                "password at its console, then update it" % (host.name, TYPED_TAKES))
             if _key_not_on_record(r) and via:
                 # through a tunnel only the boot key on record: a stranger there gets nothing, not even the one-time key
                 wrong[(a, sshport)] = via

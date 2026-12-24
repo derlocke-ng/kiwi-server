@@ -174,6 +174,18 @@ class TestNames(unittest.TestCase):
         from kiwiserver import credreset
         self.assertEqual(self.raised(credreset.CredentialReset._its_key, "age1its-public-half", ""), "reset-closed")
 
+    def test_master_carries(self):
+        """The second master a standby master again, while a machine goes through that one alone."""
+        from kiwiserver import masters
+        with mock.patch.object(masters, "plan", lambda *a: {"stage": "standby", "waiting": [], "proven": []}), \
+                mock.patch.object(masters, "waits", lambda *a: [{"machine": "papaya", "text": "only gate-b hears it", "must": False}]):
+            self.assertEqual(self.raised(masters.stand_by, None, None, None, "gate-b"), "master-carries")
+
+    def test_masters_changed(self):
+        """The network changed between the masters' answers and the change made by them: the control node asks again."""
+        from kiwiserver import config, masters
+        self.assertEqual(self.raised(masters.stand_by, config.Fleet.load(self.path), None, None, "gate-b", False, {"of": "x"}), "masters-changed")
+
     def test_swap_begun(self):
         """The disk fails while the files of a credential reset are put in place: both new ones count, and it is finished later."""
         from kiwiserver import store

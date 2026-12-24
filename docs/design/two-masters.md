@@ -501,8 +501,46 @@ a standby master into the second master in use, in the fleet file:
   in use, `backup.other_masters_keys`): its wg-easy makes keys of its own at its next start, and the network keeps
   those as its copy. A state that is another master's is never kept as its own.
 - Refused: no such machine, not a standby master, two masters in use already, no address of its own.
-- The way back (a second master in use to a standby master) is not built: the places on it, the phones' configs that
-  name it and the groups whose exit it is would have to go with it.
+
+Not tried on machines yet.
+
+### And back to a standby master (24 December 2026)
+
+`kiwi-server masters NETWORK NAME --standby` (`masters.stand_by`, backlog 204). The network's data changes, nothing is applied.
+
+- **One gate.** A bundle, an apply, a careful apply, a push of new peers and a cut all follow the fleet file. So the
+  fleet file is where it is decided: the second master stays a master in use there, with its own keys and peers, until
+  the first one was seen to carry the network without it. The first run marks it (`becomes_standby`), and that takes
+  the link away from the first master only (`masters.link`). `masters.waits` is the gate: the first master runs its newest settings (its last
+  apply, or its agent's report of its bundle), its VPN server and Pi-hole are up (`careful.look`), and nobody is
+  connected through the second one alone. Then the block goes back under the first master's `standby:`. By that
+  change nothing of the first master's VPN server restarts: only the groups' rules lose the second master's own pages, and
+  those load while it runs.
+- **Phones.** A plain WireGuard app knows only the config it scanned, not the one kept here. So the file
+  `secrets/devices/NAME@MASTER.exit` remembers that a config with that master's peer first was issued, whenever such a config is
+  written over (`access --exit`, a new config, this command). It goes when the phone shows another config: a device shakes hands with every
+  peer of its config every two minutes, so one whose last handshake with the first master is ten minutes newer
+  than with the second has no peer for that one. Traffic would say less: an idle phone sends keepalives only. A second
+  master that was started a short time before does not count. What is not known waits, by name.
+- **A phone at home** signs its question for the gateway nodes with the pre-shared key of its first peer. While that
+  file is there, the control node takes the key of the config from before too (`masters.issued_before`).
+- **After the change, until its apply,** the second master still runs with its own keys and peers. They stay in the network's data
+  until then (`secrets/wg-easy/NAME.json`, the configs it issued): a cut or a removal goes there with the key the
+  device has there, and `--in-use` gives it back the keys it runs with. An apply of both takes the first master
+  first, the careful one too, and leaves the second alone while that one is not well (a person who asks for
+  the second alone gets it). When its apply is known, they go.
+- **The steps.** `devices`, `first`, `standby`, `rest`: which one is next is read from the data, so a run that was cut off
+  goes on. The secret store is saved before the network's file: a cut between the two leaves the step to be
+  done again, and no key is lost by it.
+- **The control node** goes on alone after the first run (`Control.standby_tick`, every two minutes), except that it
+  changes no phone's config unasked. It asks the masters without holding its lock, and does the step only when
+  the data is still what the answers were about.
+- **Its settings.** `--in-use` copied the first master's settings into its block. What still equals them goes, what
+  differs stays and is named: nobody can tell a wish from a leftover. Of the VPN server's settings only its own
+  `public_ip` stays, because a standby master is its first master there.
+- `--anyway` passes devices that may lose the VPN and a second master that is lost, never the first master's state.
+- Refused: the first master, a master with a standby master of its own, one whose Tang server unlocks a machine or a desktop, a
+  rotation of the masters' WireGuard keys under way, somebody who has a place on the second master only.
 
 Not tried on machines yet.
 

@@ -593,6 +593,27 @@ class TestPhoneAtHome(AtHome):
         self.phone(a=other)
         self.assertEqual(self.lines(c, "kumquat", "pixel ")[0].split()[2], Asker(other).pair(node))
 
+    def test_a_phone_with_its_config_of_before_is_answered(self):
+        """While the second master becomes a standby master (masters.stand_by), the config kept here names the first one alone. The phone
+        signs with the key of the one it scanned, whose first peer is the second master, until it has the new one."""
+        c = self.with_phone()
+        one = os.path.join(self.tmp, "secrets", "devices", "pixel.conf")
+        head, first, second = read(one).split("[Peer]")
+        write(one, head + "[Peer]" + first)
+        write(one.replace(".conf", "@gate-b.conf"), head + "[Peer]" + second)
+        self.assertEqual(self.asks(c, self.B), (None, "refused"))               # (nothing says that it may still have that one)
+        write(one.replace(".conf", "@gate-b.exit"), "")
+        c = self.control(config.Fleet.load(c.fleet_path))
+        body, sign = self.asks(c, self.B, nonce="ab" * 16)
+        self.assertEqual(sign, Asker(self.B).signed("ab" * 16, body))
+        node = wgeasy.public_key(key_of("kumquat"))
+        self.assertEqual(self.lines(c, "kumquat", "pixel ")[0].split()[2], Asker(self.B).pair(node))
+        self.assertEqual(self.asks(c, base64.b64encode(b"z" * 32).decode()), (None, "refused"))
+        self.assertIsNotNone(self.asks(c, self.A)[0])                           # it scanned the new one
+        os.remove(one.replace(".conf", "@gate-b.exit"))                         # and that was seen: the key of before is nobody's
+        self.assertEqual(self.asks(c, self.B), (None, "refused"))
+        self.assertEqual(self.lines(c, "kumquat", "pixel ")[0].split()[2], Asker(self.A).pair(node))
+
     def test_what_the_masters_were_told_of_it_stays(self):
         c = self.with_phone()
         c.note_phone("pixel", [{"new": "K"}])

@@ -5982,6 +5982,92 @@ class Control:
         self.fleet_info(fresh=True)
         return out
 
+    def standby_preview(self, name):
+        """What master_standby would do now to the second master in use `name`, and what that waits for (`--standby --dry-run`; both
+        masters are asked). Nothing is changed. KiwiError: why it cannot be."""
+        return self._master_standby(name, "--dry-run")
+
+    def master_standby(self, name, user="admin", wait=True):
+        """The second master in use `name` a standby master again, as far as it can go now (`kiwi-server masters NAME --standby`,
+        masters.stand_by, backlog 204): what the command says, {name, first, stage, devices, places, ...}. It asks both masters, up
+        to minutes: its writes alone hold up what else changes the network. `wait` False: None while a job runs."""
+        if self.locked():                   # (before anything is saved)
+            raise KiwiError("the secret store is closed: log in")
+        for again in (True, True, False):
+            asked = self.standby_preview(name)
+            if not self.lock.acquire(blocking=wait):
+                return None
+            try:                            # (nothing changed since the masters were asked, or they are asked again)
+                out = self._master_standby(name, "--asked", said=asked)
+                break
+            except util.NamedError as e:
+                if e.name != "masters-changed" or not again:
+                    raise
+            finally:
+                self.save_fleet()           # (cut off half way too: what is done is kept, and the next one goes on from there)
+                self.lock.release()
+        self.__dict__.get("_standby_waits", {}).clear()         # (what the last look found is over)
+        self.audit(user, self.STANDBY_STEPS[out.get("stage") or "standby"], hosts=[name])
+        self.fleet_info(fresh=True)
+        return out
+
+    STANDBY_STEPS = {"devices": "a second master in use gives up its devices",
+                     "first": "a second master in use becomes a standby master: the first one carries the network without it",
+                     "standby": "a second master in use made a standby master again",
+                     "rest": "the keys of a former second master in use are gone"}
+
+    def _master_standby(self, name, *more, said=None):
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        if not HOST.match(name or ""):
+            raise KiwiError("which master?")
+        r = subprocess.run(list(self.kiwi) + ["masters", self.fleet_path, name, "--standby", "--porcelain"] + list(more), capture_output=True,
+                           text=True, cwd=self.fleet_dir, env=dict(self._env(), **{util.NAMES_ASKED: "1"}), timeout=300,
+                           **({"stdin": subprocess.DEVNULL} if said is None else {"input": json.dumps(said)}))
+        if r.returncode:
+            raise util.failed(r.stderr or r.stdout, "not done")
+        try:
+            return json.loads(r.stdout)
+        except ValueError:
+            raise KiwiError("no answer")
+
+    STANDBY_TICK = 120      # seconds between two looks at a second master in use on its way back
+
+    def standby_tick(self, now=None):
+        """A second master in use that a person makes a standby master again (master_standby): its next step once nothing waits for it
+        any more. The first run marked it; its devices' configs are changed by a person's word only. What it waits for is kept for its
+        page (standby_waits). The step that was done, or None."""
+        if self.locked() or self.restored() is not None:
+            return None
+        rows = (self.fleet_info() or {}).get("hosts") or []
+        name = next((h["name"] for h in rows if h.get("going_back") or h.get("changing")), None)
+        now = self.clock() if now is None else now
+        kept = self.__dict__.setdefault("_standby_waits", {})
+        if name is None or (kept.get("name") == name and now - kept["at"] < self.STANDBY_TICK):
+            if name is None:
+                kept.clear()
+            return None
+        try:
+            rep = self.standby_preview(name)
+        except (KiwiError, OSError, subprocess.TimeoutExpired) as e:
+            rep = {"stage": "", "blocked": [{"machine": name, "text": str(e).splitlines()[-1][:200], "must": True}]}
+        kept.clear()
+        kept.update(name=name, at=now, stage=rep["stage"], blocked=rep["blocked"], devices=rep.get("devices") or [])
+        if rep["stage"] in ("", "devices") or (rep["blocked"] and not rep.get("proven")):
+            return None
+        try:
+            done = self.master_standby(name, "control", wait=False)
+        except util.NamedError as e:            # (a device showed its new config, others not yet)
+            if e.name not in ("master-carries", "masters-changed"):
+                raise
+            return None
+        return (done or {}).get("stage")
+
+    def standby_waits(self, name):
+        """What the second master in use `name` waits for on its way back, as the last look found it: {stage, blocked, devices}, None
+        for any other machine and before the first look."""
+        kept = self.__dict__.get("_standby_waits") or {}
+        return {k: kept[k] for k in ("stage", "blocked", "devices")} if kept.get("name") == name else None
     def master_places(self, name, user="admin"):
         """Every machine, desktop and device without a place on the master in use `name` gets one, with the key it has
         (`kiwi-server masters NAME --places`, backlog 60): {done, failed: [{name, error}]}. The masters' VPN servers
@@ -8218,6 +8304,16 @@ class Control:
             changed = 0
         return self._read_once("phones-by-key", read, also=(tuple(names), changed))
 
+    def _phone_place(self, fleet, name, config, masters):
+        """near.phone of the config kept here, with the pre-shared keys of the one a phone may still use besides: while a second master
+        becomes a standby master again, the config here names the first one alone, and the phone signs with the key of its first peer
+        until it scanned that (masters.issued_before)."""
+        from . import masters as mastersmod, near
+        place = near.phone(config, masters, fleet.mesh_default())
+        for text in mastersmod.issued_before(fleet, name):
+            place["keys"] += [k for k in near.phone(text, masters, fleet.mesh_default())["keys"] if k[0] not in dict(place["keys"])]
+        return place
+
     def _near_phones(self, fleet):
         """{phone: (whether its Internet may go through a gateway node, the pre-shared key it asked with last)} of the phones that asked
         for the nodes within near.DESK_FRESH (device_near), have one address and are not being removed."""
@@ -8232,7 +8328,7 @@ class Control:
                 config = self.device_config(name)
                 if config is None or near.device_public(fleet, name, config) != e.get("key"):      # (removed; another one of its name)
                     continue
-                place = near.phone(config, masters, fleet.mesh_default())
+                place = self._phone_place(fleet, name, config, masters)
             except (KiwiError, OSError, ValueError) as err:         # (the PCs and the other phones stay)
                 util.warn("control: the phone %s stays with the masters: %s" % (name, err))
                 continue
@@ -8320,7 +8416,7 @@ class Control:
             name = self._phones_by_key(fleet).get(public)
             config = self.device_config(name) if name and name not in self._leaving() else None
             masters = cli.masters_seen(fleet)
-            place = near.phone(config, masters, fleet.mesh_default()) if config else None
+            place = self._phone_place(fleet, name, config, masters) if config else None
         except (KiwiError, OSError, ValueError) as e:
             util.warn("control: a phone's question was not answered: %s" % e)
             return None, "closed"
@@ -11218,6 +11314,10 @@ class Control:
                     self.bind_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the master's Tang server: %s" % e)
+                try:                            # a second master in use on its way back to a standby master: its next step
+                    self.standby_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: the way back to a standby master: %s" % e)
                 try:                            # old snapshots off the backup servers, once a week
                     self.prune_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

@@ -389,12 +389,6 @@ def linked_apply(info, partners):
 
 
 
-def gateway_hosts(fleet):
-    """[(name, apps, LAN address, moving address)] of every machine (clientagent.gateway_hosts)."""
-    from . import clientagent
-    return clientagent.gateway_hosts(fleet)
-
-
 class Control:
     def __init__(self, fleet_path, kiwi_cmd=None, status_minutes=10, watch_seconds=60, clock=time.time, run_dir=None):
         self.fleet_path = os.path.abspath(fleet_path)
@@ -8627,17 +8621,13 @@ class Control:
             linked = [fedmod.seen(x)[1] for x in fedmod.partners(fleet.dir).values() if fedmod.seen(x)[1] and fedmod.seen(x)[1] != domain]
             block = clientagent.names(fleet).get(name) or {}
             managed = clientagent.managed_of(block, self._accounts_url(fleet)) if block.get("kind") == "managed" else None
-            hosts = gateway_hosts(fleet)
-            gateways = clientagent.gateways_of(hosts, lambda n: self._last_fact(n, "mac"))
-            # (where it reports from: with more gateways than its kill switch takes, its own site's first, clientagent.own_first)
-            place = str(self._desk_facts(name).get("place") or "") if len(gateways) > clientagent.KS_GATEWAYS else ""
-            body = clientagent.profile(fleet, name, linked, self._client_unlock(fleet, name), managed, gateways, agent, place,
+            body = clientagent.profile(fleet, name, linked, self._client_unlock(fleet, name), managed, agent,
                                        page=(machineagent.url(fleet, self._modules()), machineagent.addresses(fleet)))
             return {"body": body.decode(), "sum": hashlib.sha256(body).hexdigest()}
         # (the agent its last report names: one before 27 keeps the LUKS password its disk has, clientagent.disk_password_for)
         agent = str(self._desk_facts(name).get("agent") or "")
         agent = int(agent) if agent.isdigit() else None
-        got = self._read_once("client-profile:" + name, make, also=(agent, str(self._desk_facts(name).get("place") or "")))
+        got = self._read_once("client-profile:" + name, make, also=(agent,))
         return got["body"].encode(), got["sum"]
 
     def _client_unlock(self, fleet, name):

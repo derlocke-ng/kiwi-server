@@ -1011,6 +1011,7 @@ and is enrolled at its first start, once, within 14 days.</p>
 <dt>VM host</dt><dd>{{ box_of or ("bare metal" if f.box else "-") }}</dd>
 <dt>VPN</dt><dd>{% if f.vpn %}{{ f.vpn | map(attribute="link") | join(", ") }}{% else %}none{% endif %}</dd>
 {% if exit_master %}<dt>Exit{{ info("Full tunnel: all its traffic goes through the VPN and out through the master its group exits by (the first master, unless the group names another), and through the other while that one is unreachable. Its machine agent moves it.") }}</dt><dd>through {{ exit_master }}</dd>{% endif %}
+{% set en = enrol_words({"enrol": enrol}) %}{% if en %}<dt>Enrolment{{ info(en[2]) }}</dt><dd><span class="badge {{ en[1] }}">{{ en[0] }}</span></dd>{% endif %}
 {% set kw = killswitch_words({"facts": f, "kind": "managed" if managed else ""}) %}{% if kw %}<dt>Kill switch{{ info(kw[2]) }}</dt><dd><span class="badge {{ kw[1] }}">{{ kw[0] }}</span></dd>{% endif %}
 <dt>Disk</dt><dd>{% if f.crypt %}encrypted{% if f.clevis %}, network unlock (NBDE): bound to the network's Tang servers{% else %}, LUKS password only{% endif %}{% elif f.crypt == 0 %}not encrypted{% else %}-{% endif %}</dd>
 {% set u = f.updates %}<dt>OS updates</dt><dd>{{ "-" if not u else "one staged, applied at the next reboot" if u == "staged" else "none waiting" if u in ("none-staged", "0") else u ~ " waiting" }}</dd>
@@ -1436,7 +1437,7 @@ item("Full tunnel…", "Everything, the Internet too, goes through the VPN") if 
 installed operating system: one on a portable disk shows the hardware it runs on now.</p>
 <div class="scroll"><table class="tbl"><thead><tr><th>Desktop</th><th>State</th><th>VM host</th><th>Operating system</th><th>VPN</th><th>Disk</th><th>OS updates</th><th></th></tr></thead><tbody>
 {% for c in clients %}{% set f = c.facts %}<tr><td><b>{{ c.name }}</b>{% if f.hostname and f.hostname != c.name %}<br><span class="sm">{{ f.hostname }}</span>{% endif %}</td>
-<td>{% set ck = clock_words(c) %}{% if ck %}<span class="badge {{ ck[1] }}" title="Set its date and time to automatic.">{{ ck[0] }}</span><br>{% endif %}{% set kw = killswitch_words(c) %}{% if kw %}<span class="badge {{ kw[1] }}" title="{{ kw[2] }}">{{ kw[0] }}</span><br>{% endif %}<span class="badge {{ 'ok' if c.state == 'on' else '' }}" {% if c.seen %}title="Last report {{ age(now - c.seen) }} ago"{% endif %}>{{
+<td>{% set en = enrol_words(c) %}{% if en %}<span class="badge {{ en[1] }}" title="{{ en[2] }}">{{ en[0] }}</span><br>{% endif %}{% set ck = clock_words(c) %}{% if ck %}<span class="badge {{ ck[1] }}" title="Set its date and time to automatic.">{{ ck[0] }}</span><br>{% endif %}{% set kw = killswitch_words(c) %}{% if kw %}<span class="badge {{ kw[1] }}" title="{{ kw[2] }}">{{ kw[0] }}</span><br>{% endif %}<span class="badge {{ 'ok' if c.state == 'on' else '' }}" {% if c.seen %}title="Last report {{ age(now - c.seen) }} ago"{% endif %}>{{
 {"on": "Reporting", "away": "Away", "never": "Not enrolled"}[c.state] }}</span></td>
 <td>{{ c.box_of if c.box_of else ("bare metal" if f.box else "-") }}</td>
 <td>{{ f.os or "-" }}{% if f.profile %}<br><span class="sm" title="The profile it applied: the network's CA, its VPN">profile {{ f.profile[:7] }}</span>{% endif %}</td>
@@ -2776,7 +2777,7 @@ def make_app(control: Control):
     from .facts import QUIETABLE
     env.globals.update(quietable=QUIETABLE)
     from . import clientagent as clientagentmod
-    env.globals.update(clock_words=clientagentmod.clock_words, killswitch_words=clientagentmod.killswitch_words, desk_enforce=uimod.desk_enforce)
+    env.globals.update(clock_words=clientagentmod.clock_words, enrol_words=clientagentmod.enrol_words, killswitch_words=clientagentmod.killswitch_words, desk_enforce=uimod.desk_enforce)
 
     env.globals.update(engine_words=uimod.engine_words, uimod=uimod)
 
@@ -5538,7 +5539,7 @@ def make_app(control: Control):
                     desk_systems=clientiso.LABELS, inst=inst, inst_words=inst_words,
                     luks_password=desk_shown(request, name, control.desk_password(name)) if tab == "overview" and allowed(request, "secrets") else None,
                     when=lambda at: util.at(int(at or 0), "%d %b %H:%M"),
-                    seen=(time.time() - report["seen"]) if report and report.get("seen") else None, box_of=(report or {}).get("box_of"),
+                    seen=(time.time() - report["seen"]) if report and report.get("seen") else None, box_of=(report or {}).get("box_of"), enrol=bool((report or {}).get("enrol")),
                     takes=agent.isdigit() and int(agent) >= 2, managed=block.get("kind") == "managed",
                     vpn_place=("yes, as %s" % name) if os.path.isfile(conf) else ("its report shows the tunnel %s" % links) if links else "none",
                     desk_tunnel=clientagentmod.tunnel_shown(block) or ("", False),

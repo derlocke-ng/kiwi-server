@@ -6672,7 +6672,9 @@ class DeviceDialog(Area):
             return " · ".join(parts + [why or "asking the control node…"])
         f = report.get("facts") or {}
         parts.append({"on": "reporting", "away": "away", "never": "not enrolled"}.get(report.get("state"), report.get("state") or "?"))
-        clock = clientagent.clock_words(report)
+        enrol, clock = clientagent.enrol_words(report), clientagent.clock_words(report)
+        if enrol:                                       # (refused since the network was restored from an older backup)
+            parts.append(enrol[0][0].lower() + enrol[0][1:])
         if clock:
             parts.append(clock[0][0].lower() + clock[0][1:])
         ks = clientagent.killswitch_words(report)       # (missing on a managed desktop, a file it refused, too old)

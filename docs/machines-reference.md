@@ -1215,8 +1215,26 @@ replace it. On the page and in Kiwi Server it is "Remove and erase", under "Remo
 - **An erase that was cut off** is shown at the machine: "Erase not confirmed" when it did not answer after it was told,
   "Erased" when only the removal is left. The same command goes on from there.
 
-The control node is not erased this way. A copy of the disk made earlier, by you or by a provider Kiwi is not logged in
+The control node is not erased this way, only with the whole network (below). A copy of the disk made earlier, by you or by a provider Kiwi is not logged in
 to, still opens with the old LUKS password.
+
+### Delete a network
+
+```bash
+kiwi-server delete-network fleet.yaml --backup ~/Documents --dry-run
+kiwi-server delete-network fleet.yaml --backup ~/Documents
+```
+
+Every machine is erased as with `remove --erase`: the nodes first, then the masters, the control node last. Run it on a
+controller, in the LAN of the control node: without its master the control node is not reachable over the VPN.
+
+It asks for the name of the network (`--name NAME` gives it on the command line), and for one of two: `--backup FOLDER`
+keeps a network backup on the controller, written and read again before the first machine is erased; `--no-backup` keeps
+none. A network backup holds the settings and secrets, not the data of the apps.
+
+A machine that does not answer or whose disk is not encrypted stops it before anything is erased. `--leave quince`
+leaves that machine as it is, with its data. When it was cut off, the same command goes on with the machines that are
+left. The folder of the network on your controllers stays; delete it there.
 
 The machine itself is not touched. It still has what it had: wipe it, or power it off.
 What the network kept for it is set aside in the secret store, not deleted: the passwords of its

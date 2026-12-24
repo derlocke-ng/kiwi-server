@@ -104,7 +104,7 @@ THIS_COMPUTER = "--this-computer"       # device add|remove --this-computer: con
 
 # commands that never take the default network: the control node's own (it always names the network);
 # `names` without one gives names for any network (Kiwi Server's first run asks so)
-NO_DEFAULT = {"names", "notify", "bundle", "pieces"}
+NO_DEFAULT = {"names", "notify", "bundle", "pieces", "delete-network"}
 
 
 def short_help():

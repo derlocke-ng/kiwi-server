@@ -18,7 +18,7 @@ SUBS = {name: sub for name, sub in front._subs(PARSER).items() if sub.prog.split
 F = "/home/anna/kiwi/fleet.yaml"
 # every command that takes --dry-run, as somebody types it with --yes too
 BOTH = {
-    "remove": ["remove", F, "papaya"], "next": ["next", F], "vps": ["vps", "install", F, "sorbet"],
+    "delete-network": ["delete-network", F], "remove": ["remove", F, "papaya"], "next": ["next", F], "vps": ["vps", "install", F, "sorbet"],
     "runbook": ["runbook", F], "apply": ["apply", F, "papaya"], "update": ["update", F],
     "accounts": ["accounts", F, "erase", "anna"], "switchover": ["switchover", F, "vault"],
     "move": ["move", F, "vault", "papaya", "fig"], "netboot": ["netboot", F, "papaya"],

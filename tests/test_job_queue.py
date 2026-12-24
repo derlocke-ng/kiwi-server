@@ -163,6 +163,16 @@ class TestJobQueue(QueueBase):
         self.assertEqual(self.c.queue(), [])
         self.let("all")
 
+    def test_an_allowed_address_waits_for_nothing_and_is_in_the_audit_log(self):
+        """Allow once (backlog 395): a person waits for it, and it lets something past the masters' gate: who, which address."""
+        self.c.start("check", user="admin")
+        self.began("check")
+        self.c.start("address-allow", ["a"], at="198.51.33.20", user="pixel")
+        self.began("check", "unlock-a")
+        line = next(e for e in self.c.audit_tail(20) if e["what"] == "address-allow")
+        self.assertEqual((line["user"], line["hosts"], line["part"]), ("pixel", ["a"], "198.51.33.20"))
+        self.let("all")
+
     def test_a_restart_of_the_control_node_leaves_nothing_that_holds_the_next_job_up(self):
         self.c.start("apply", ["a"], user="admin")
         self.began("apply-a")

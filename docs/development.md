@@ -33,7 +33,9 @@ bash tests/cli.sh
 
 A pull request that changes only `docs/` and top-level `*.md` files runs the
 tests that read them (`python3 tests/run-parallel.py --docs`) and the version
-check, not the whole suite. A test that reads the documentation is named in
+check, not the whole suite. So does one that also changes the version's number,
+a release, when the code it stands on passed the whole suite already
+(`tools/ci-docs-only.sh`). A test that reads the documentation is named in
 `DOCS_TESTS` in `tests/run-parallel.py`; a run of every test fails when one is
 missing there. To run every check for such a pull request, give it the label
 `full-ci` or put `[full ci]` into its title, and start its checks again.

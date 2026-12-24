@@ -468,7 +468,7 @@ class TestWithASyncedFolder(unittest.TestCase):
         after = tree({"hosts": {"a": {**a, "admin": {"keys": ["k"]}}, "b": b}, "dns": "x"}, "a key\nb key\n", {"x": 2, "y": 1}, one_conf="2", two_conf="1")
         note = merge.came(first, after)
         self.assertEqual(merge.in_doubt(note, after, after), [])
-        words = ["the machine b", "the settings a.admin, dns", "secrets/known_hosts", "secrets/one.conf", "secrets/pins.json", "secrets/two.conf"]
+        words = ["the machine b", "the settings a.admin, dns", "secrets/known_hosts", "secrets/pins.json", "secrets/one.conf", "secrets/two.conf"]
         doubt = merge.in_doubt(note, after, first)
         self.assertEqual(merge.doubt_words(doubt, after, first), words)
         left = merge.without(after, doubt, first)

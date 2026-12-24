@@ -624,14 +624,12 @@ class Renderer:
         its vpn-server ships (server_config), and a master that never ran wg-easy gets its own key here. Before any
         setting is read: a conf first written while a machine rendered made its first script one without it, and the
         master counted as changed at once (backlog 181)."""
-        done = set()
-        for host in self.fleet.hosts.values():
-            if not wgplain.plain(host):
+        for master in self.fleet.masters():
+            if not master.modules:          # (what it runs is known once its settings were read; they are read again after this)
+                with reachmod.unwatched(), contextlib.suppress(KiwiError):
+                    self.prepare(master)
+            if not wgplain.plain(master):
                 continue
-            master = self.fleet.hosts.get(wgplain.owner(host)) or host
-            if master.name in done:
-                continue
-            done.add(master.name)
             if not os.path.isfile(wgplain.state_path(self.fleet, master.name)):
                 wgplain.Peers(self.fleet, master).save()
             wgplain.write_confs(self.fleet, master)
@@ -1214,6 +1212,7 @@ class Renderer:
         secret. None for a machine without a stack. `extra`: more files for its folder ({path: (bytes, mode)}),
         what its agent takes from there (its SSH host certificate)."""
         from . import machineagent
+        self.scan()             # (before its settings are read: it writes a master's wg0.conf, _plain_confs)
         seen = set()
         with reachmod.reading(host.name, seen):
             role = self.prepare(host)

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import types
 import unittest
 import urllib.error
 import urllib.parse
@@ -23,7 +24,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import yaml  # noqa: E402
 
 from test_kiwiserver import KEY, Base, StoreBase, _have_web, have, serve_app, write  # noqa: E402
-from kiwiserver import backup, careful, cli, config, facts, masters, rotate, setup as setupmod, ui, unlock, util, wgplain  # noqa: E402
+from kiwiserver import backup, careful, cli, config, facts, machineagent, masters, pieces, rotate, setup as setupmod, ui, unlock, util, wgplain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 
@@ -1340,7 +1341,55 @@ class TestMastersApi(StoreBase):
             ask(where, {"csrf": tok})
             self.assertIn("%s is the standby master of %s again" % (name, first), ask(where, {"csrf": tok})[1])
             self.assertNotIn(name, self.fleet_file()["hosts"])
+            self.assertIn("its keys of before are gone", ask(where, {"csrf": tok})[1])      # (it had its own from the change on)
             self.assertIn("is a standby master already", ask(where, {"csrf": tok})[1])
+
+
+
+class NoPlaceYet(unittest.TestCase):
+    def test_an_app_says_which_step_is_missing(self):
+        """Apply all right after a second master came into use: "kumquat is not installed yet", of a machine that runs."""
+        from kiwiserver import roles as rolesmod
+        host = types.SimpleNamespace(name="kumquat")
+        for missing, says in (("mesh.config_b", "Give addresses"), ("mesh.config_a", "is not installed yet"), ("vpn-client.wireguard_config", "is not installed yet")):
+            with self.subTest(missing=missing), mock.patch.object(rolesmod.riseup, "settle"), \
+                    mock.patch.object(rolesmod._resolver, "resolve_settings", side_effect=KiwiError("node.%s: file not found" % missing)), \
+                    self.assertRaises(util.NamedError) as e:
+                rolesmod.resolve_settings(None, host)
+            self.assertIn(says, e.exception.page)
+            self.assertIn("file not found", e.exception.cli)
+
+
+class FirstOwnFile(Base):
+    network, run_cli = TestMasters.network, TestMasters.run_cli
+
+    def test_its_first_pieces_have_its_own_vpn_file(self):
+        """kiwi2, 24 Dec 2026: the second master's agent installed pieces made right after the change, with the VPN file it had
+        as a standby master. Its VPN server came up with the first master's address, and the link between the two stayed down."""
+        f = self.network()
+        cli._master_of(f, self.roles, self.ms, "crumble")
+        wgplain.Peers(f, f.hosts["crumble"]).create("phone")
+        wgplain.write_confs(f, f.hosts["crumble"])
+        theirs = util.read_text(wgplain.conf_path(f, "crumble-b"))
+        self.assertIn("Address = 10.10.0.1/24", theirs)
+        masters.in_use(f, "crumble-b")
+        self.assertNotEqual(util.read_text(wgplain.conf_path(f, "crumble-b")), theirs)
+        for left in (False, True):              # the change itself writes it; and the pieces, where the old one is there still
+            if left:
+                util.write_text(wgplain.conf_path(f, "crumble-b"), theirs)
+                os.remove(wgplain.state_path(f, "crumble-b"))
+            rc, out, err = self.run_cli("pieces", f.path, "crumble-b", "--out", os.path.join(self.tmp, "pieces%d" % left))
+            self.assertEqual(rc, 0, out + err)
+            key = json.loads(util.read_text(wgplain.state_path(f, "crumble-b")))["server"]["privateKey"]
+            g = config.Fleet.load(f.path)
+            with open(os.path.join(self.tmp, "pieces%d" % left, "crumble-b", "secret"), "rb") as fh:
+                data = pieces.unseal(machineagent.key(g, g.hosts["crumble-b"]), fh.read())
+            with tarfile.open(fileobj=io.BytesIO(data)) as t:
+                conf = next(t.extractfile(m).read().decode() for m in t.getmembers() if m.name.endswith("vpn-server/wg0.conf"))
+            with self.subTest(left=left):
+                self.assertIn("Address = 10.10.0.2/24", conf)
+                self.assertIn(key, conf)
+                self.assertEqual(util.read_text(wgplain.conf_path(f, "crumble-b")), conf)
 
 
 if __name__ == "__main__":

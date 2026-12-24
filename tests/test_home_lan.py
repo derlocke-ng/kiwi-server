@@ -487,7 +487,8 @@ class TestHome(AtHome):
         def silent():
             self.wait_for(direct)
             self.assertTrue(direct())
-            # the second master's address for a node means the same node: lime, and the one that is the other end
+            # the second master's address for a node means the same node: lime, and the one that is the other end (written after the peers)
+            self.wait_for(lambda: "ip daddr 10.11.0.5 dnat to 10.10.0.5;" in self.read("nft-in"))
             self.assertIn("ip daddr 10.11.0.5 dnat to 10.10.0.5;", self.read("nft-in"))
             self.assertIn("ip daddr 10.11.0.30 dnat to %s;" % G, self.read("nft-in"))
             self.w("silent", "10.10.0.5\n")

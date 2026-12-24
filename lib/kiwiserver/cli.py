@@ -2043,6 +2043,7 @@ def cmd_list(args):
     from . import bootrelay as relaymod
     masters = masters_seen(fleet)   # two masters in use: each with its range (docs/design/two-masters.md)
     own_ip = {x["name"]: x["address"] for x in masters} if len(masters) > 1 else {}
+    changing = mastersmod.changing(fleet)
     for h in fleet.hosts.values():
         errs = h.validate(roles)
         if not errs:
@@ -2055,6 +2056,10 @@ def cmd_list(args):
             master_ip if h.role in roles and roles[h.role].node_type == "master" else "")
         nxt = next_step(fleet, roles, h, errs, o)
         rows.append({"name": h.name, "hostname": h.hostname, "target": h.target, "role": h.role, "standby_of": h.standby_of or "",
+                     # the second master in use: the first one's name, whose standby master it can become again (masters.stand_by)
+                     "second_of": masters[0]["name"] if h.name in [m["name"] for m in masters[1:]] else "",
+                     "going_back": h is fleet.going_back(),          # ... and it is on its way there (what it waits for: --standby --dry-run)
+                     "changing": h in changing,              # a standby master that still has the keys of its time in use, until its apply
                      "site": site_of(h, written=True),       # (its settings'; where it reports from: `reported`)
                      # another site than its settings say, where it reports from, and since when: {site, since} or None
                      "reported": reported_sites(fleet).get(h.name) if site_of(h) != site_of(h, written=True) else None,
@@ -5957,6 +5962,15 @@ def cmd_apply(args):
     if moves:
         util.say(moves)
     away, alone, behind = [], [], []
+
+    def first_not_well(h):
+        """{its first master: why} for a standby master that still runs with the keys of its time in use (masters.changing) and would give
+        them up now, while that one does not carry the network. Asked for by itself it is applied all the same: a person's word."""
+        if args.ssh or args.no_run or len(hosts) == 1 or h not in mastersmod.changing(fleet):
+            return {}
+        why = "is not well" if h.standby_of in failed + away else carefulmod.look(
+            fleet.hosts[h.standby_of], remote.run, remote.reach, carefulmod.WAIT if h.standby_of in [x.name for x in hosts] else 0)
+        return {h.standby_of: why} if why else {}
     if getattr(args, "careful", False) and not args.ssh and not args.no_run:
         # one machine after the other, the least important first, each asked before the next; the first
         # that fails stops it (careful.py)
@@ -6010,7 +6024,7 @@ def cmd_apply(args):
                 continue
             # the other master is away or not well: this one carries everyone and is left alone, unless asked for by itself
             gone = carefulmod.other_masters_gone(h, in_use, state, lambda m: carefulmod.look(m, remote.run, remote.reach)) \
-                if mine and not alone_asked else {}
+                if mine and not alone_asked else first_not_well(h)
             if gone:
                 alone.append(h.name)
                 util.warn("%s is the only master left: skipped, nothing changed there (%s; it gets its update when %s back and well)"
@@ -6123,6 +6137,12 @@ def cmd_apply(args):
                     util.error("not applied: %s is not well, and %s carries the network alone. Apply %s by itself to do it all the same"
                                % (" and ".join(gone), h.name, h.name), h.name + ": ")
                     continue
+                gone = first_not_well(h)
+                if gone:
+                    failed.append(h.name)
+                    util.error("not applied: %s, and %s keeps its own VPN server keys until it is well. Apply %s by itself to do it all the same"
+                               % (" ".join(next(iter(gone.items()))), h.name, h.name), h.name + ": ")
+                    continue
                 one(h, "")
             continue
         util.say("at once: %s" % ", ".join(h.name for h in wave))
@@ -6130,6 +6150,7 @@ def cmd_apply(args):
             list(pool.map(lambda h: one(h, h.name), wave))
     if not args.no_run:
         own_keys_heard(args, fleet, [h.name for h in hosts if h.name not in failed])
+        mastersmod.applied(fleet, [h.name for h in hosts if h.name not in failed + away + alone])
     for server, new in sorted(backup_untold(fleet).items()):
         util.warn("%s does not take the backups of %s yet: %s"
                   % (server, ", ".join(new), util.do("Apply on its page", "kiwi-server apply %s %s" % (shown_path(fleet.path), server))))
@@ -7859,9 +7880,9 @@ def name_masters_away(fleet, measured, now, answers):
     """Of the masters in use a machine gets no answer from (facts' masters_away: addresses), in place: the ones that answer elsewhere
     (`answers`: a master's name -> whether it does) and have not answered it for facts.MASTER_AWAY, with their name and
     the other master's. One that is down is said once, in its own row, not in every machine's. The same of a master's
-    link to the other one (masters_link)."""
+    link to the other one (masters_link), but not while the second one becomes a standby master: the first one has none then."""
     x = measured.pop("masters_link", None)
-    if x and now - x["at"] >= facts.MASTER_AWAY and len(fleet.masters()) > 1 and x["name"] in [m.name for m in fleet.masters()] and answers(x["name"]):
+    if x and not fleet.going_back() and now - x["at"] >= facts.MASTER_AWAY and len(fleet.masters()) > 1 and x["name"] in [m.name for m in fleet.masters()] and answers(x["name"]):
         measured["masters_link"] = dict(x, named=True)
     if not measured.get("masters_away"):
         return
@@ -8288,6 +8309,8 @@ def cmd_enroll(args):
         from . import clientagent
         device = args.name not in fleet.hosts and args.name not in clientagent.names(fleet) and not args.remove
         key = None
+        had = fleet.resolve_path("secrets/devices/%s.conf" % args.name)
+        had = util.read_text(had) if device and os.path.isfile(had) else ""
         if args.remove:         # off every master: one that has it no longer is passed, one that does not answer said
             gone, still = [], []
             for m in every:
@@ -8333,6 +8356,8 @@ def cmd_enroll(args):
             order = fleet.exit_order(accessmod.device_address(texts[every[0].name], fleet.mesh_of(every[0])))
             text = wgeasy.join_configs([(texts[m.name], fleet.mesh_of(m)) for m in order])
             dest = fleet.resolve_path("secrets/devices/%s.conf" % args.name)
+            if had:             # (with another key of its own, what it scanned before works nowhere)
+                (mastersmod.forget_exit if own else lambda f, n: mastersmod.note_exit(f, n, had))(fleet, args.name)
             util.write_text(dest, text, 0o600)
             util.say("%s: one WireGuard config with %s (the Internet, when it goes through the VPN, through %s)"
                      % (dest, " and ".join(m.name for m in order), order[0].name))
@@ -8478,6 +8503,11 @@ def cmd_enroll(args):
             raise KiwiError("%s is a machine of the network, not a device: remove it from the fleet file instead" % name)
         was = through(drop)
         give_back()
+        mastersmod.forget_exit(fleet, name)
+        for b in mastersmod.changing(fleet):        # a second master in use until lately: it runs with its own keys and peers yet
+            if mastersmod.key_left(fleet, b.name, name) and not cut_left(fleet, b, name):
+                util.warn("%s did not answer: its VPN server takes %s until its next apply" % (b.name, name))
+            mastersmod.drop_left(fleet, b.name, name)
         dest = fleet.resolve_path("secrets/devices/%s.conf" % conf_stem(fleet, master, name))
         had = os.path.isfile(dest)
         if had:
@@ -10032,6 +10062,7 @@ def _exit_moved(fleet, name, group):
                       % (f[:-5], e, typed_path(fleet.path), f[:-5]))
             continue
         if fresh != text:
+            mastersmod.note_exit(fleet, f[:-5], text)
             util.write_text(path, fresh, 0o600)
             util.say("%s: its WireGuard config has its exit through %s now; the device needs it again (its QR code)" % (f[:-5], to.name))
 
@@ -12571,12 +12602,29 @@ UNCUT_SH = _VPN_SERVER_SH + wgplain.LOAD_AGAIN_SH + """"$rt" exec "$c" bash -c '
 """
 
 
+# on a second master that is a standby master again, until its next apply: its VPN server may not run any more, and takes nobody then
+CUT_LEFT_SH, UNCUT_LEFT_SH = (sh.replace('"$rt" exec', """n=$("$rt" ps --format '{{.Names}}') || bad=1
+! printf '%s\\n' "$n" | grep -qxF "$c" || "$rt" exec""") for sh in (CUT_SH, UNCUT_SH))
+
+
+def cut_left(fleet, host, name, run=None, undo=False):
+    """A device or desktop off the VPN server of `host` (masters.changing), by the key it has there: whether that is done."""
+    script = (UNCUT_LEFT_SH if undo else CUT_LEFT_SH).replace("@KEY@", shlex.quote(mastersmod.key_left(fleet, host.name, name)))
+    try:
+        (run or remote.run)(remote.reach(host), script, timeout=30)
+        return True
+    except KiwiError:
+        return False
+
+
 def device_cut(fleet, name, run=None, undo=False):
     """A device off every master's VPN server now, and not loaded there again (wgplain.NEVER_LOAD_SH): {master: whether that is
     done}. Only what is on the masters: no file of the network changes, so this waits for no job. `device remove` then takes it
     out of the network's data. `undo`: it stays after all, its key is loaded again. The standby masters carry the same peers and
-    get the same list, for the day one takes over; they are not in the answer (a standby's VPN server does not run)."""
+    get the same list, for the day one takes over; they are not in the answer (a standby's VPN server does not run). One that was a
+    master in use until lately is: it runs with its own keys and peers until its next apply (masters.changing)."""
     run = run or remote.run
+    left = [b for b in mastersmod.changing(fleet) if mastersmod.key_left(fleet, b.name, name)]
 
     def one(m, of):
         try:
@@ -12590,7 +12638,8 @@ def device_cut(fleet, name, run=None, undo=False):
     asked = [(m, m) for m in masters] + [(b, m) for m in masters for b in fleet.standbys(m.name)]
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(asked))) as pool:     # (at once: one that is off takes its time)
         done = list(pool.map(lambda x: one(*x), asked))
-    return {m.name: ok for (m, _of), ok in zip(asked, done[:len(masters)])}
+        there = list(pool.map(lambda b: cut_left(fleet, b, name, run, undo), left))
+    return dict({m.name: ok for (m, _of), ok in zip(asked, done[:len(masters)])}, **{b.name: ok for b, ok in zip(left, there)})
 
 
 def cmd_update(args):
@@ -12932,9 +12981,10 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
                                                 how old each replica is (old name: standby)
   kiwi-server parts <network> [machine...]      for every app, what happens to it when its machine stops (defaults.parts)
   kiwi-server switchover <network> <app>        switch an app over to its warm standby (--yes: do it) (old name: switch)
-  kiwi-server masters <network> [standby --in-use]
+  kiwi-server masters <network> [master --in-use | --standby]
                                                 the masters in use and their standby masters; --in-use: the standby
-                                                master becomes a second master in use, with a range for phones
+                                                master becomes a second master in use, with a range for phones;
+                                                --standby: the second master becomes a standby master again
   kiwi-server renumber <network> --vpn-subnet S --domain D
                                                 what renumbering the whole network would change (a preview only;
                                                 also: move --mesh)
@@ -13483,12 +13533,17 @@ def build_parser():
     s.add_argument("--yes", action="store_true", help="do it (without: the preview)")
     s.add_argument("--dry-run", action="store_true", help="only the preview: nothing is changed, also with --yes")
     s = sub("masters", mastersmod.cmd); s.add_argument("fleet", metavar="network")
-    s.add_argument("name", nargs="?", metavar="standby", help="a standby master, with --in-use")
+    s.add_argument("name", nargs="?", metavar="master", help="a standby master, with --in-use; the second master in use, with --standby or --places")
     s.add_argument("--in-use", action="store_true",
                    help="the standby master becomes a second master in use: its own VPN server keys, a range for phones")
     s.add_argument("--vpn-subnet", metavar="SUBNET", help="with --in-use: its range for phones (default: the next free /16)")
-    s.add_argument("--dry-run", action="store_true", help="with --in-use: what it changes and what comes after; nothing is changed, also with --yes")
-    s.add_argument("--yes", action="store_true", help="with --in-use: do not ask")
+    s.add_argument("--standby", action="store_true",
+                   help="the way back: the second master in use becomes the first one's standby master again")
+    s.add_argument("--anyway", action="store_true", help="with --standby: also while a machine or device goes through that master only")
+    s.add_argument("--asked", action="store_true", help=argparse.SUPPRESS)      # stdin: what --standby --dry-run said just now (the control node)
+    s.add_argument("--dry-run", action="store_true",
+                   help="with --in-use or --standby: what it changes and what comes after; nothing is changed, also with --yes")
+    s.add_argument("--yes", action="store_true", help="with --in-use or --standby: do not ask")
     s.add_argument("--places", action="store_true",
                    help="every machine, desktop and device gets a place on this master in use, with the key it has")
     for name in ("move", "renumber"):

@@ -773,12 +773,13 @@ if [ "$out" = 200 ] && [ "$URL" != "$before" ]; then printf '%s\n' "$URL" > "$st
 if [ "$out" = 200 ]; then
     : > "$st/told"                  # it has them
     logins_taken
+    near_take "$resp"   # the machines and PCs at its site, for the mesh app's direct connections. First: one that lost its
+    #                     rights is out now, not after an order or an apply that takes minutes
     orders "$resp"
     engine_ran=""
     zone_take "$resp"   # a master or a site's gateway: the network's names
     engine "$resp"      # (a machine from its install media has no kiwi-stack yet: its first pieces bring the role)
     zone_view           # and its view of them, as its pieces say
-    near_take "$resp"   # the machines at its site, for the mesh app's direct connections
     opener_take "$resp" # a machine whose disk the control node opens at boot: it is there for it
     netboot "$resp"     # a netboot node: the installers that wait for its LAN's machines
     (ssh_cert) || true  # its SSH host certificate, as its pieces bring it

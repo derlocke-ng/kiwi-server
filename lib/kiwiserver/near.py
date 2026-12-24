@@ -163,7 +163,7 @@ def may(groups, lan_groups, a, b):
 
 def neighbours(fleet, told, name, groups=None, lan_groups=None):
     """The lines of `name`'s piece, sorted: its neighbours now. `told`: {machine: said()} of the machines whose reports
-    are fresh; `groups`: the VPN groups (the first master's vpn-server.groups); `lan_groups`: defaults' lan.groups."""
+    are fresh; `groups`: the VPN groups (vpn_groups); `lan_groups`: defaults' lan.groups."""
     me, mine = fleet.hosts.get(name), told.get(name)
     if me is None or not mine or not mine["port"] or me.role == "master" or me.standby_of:
         return []
@@ -221,9 +221,10 @@ def desk_identity(fleet, name):
     return (public, address) if wgeasy.is_public_key(public) else None
 
 
-def desk_groups(servers):
-    """The VPN groups of several `vpn-server:` blocks (the network's defaults, each master's own), and a group for each older
-    `isolated_subnet`, whose devices reach no other peer: what may_desk asks."""
+def vpn_groups(servers):
+    """The VPN groups that direct connections go by: those of every master's `vpn-server:` block, as it is set up with them
+    (the module's own where the network's file names none), and a group for each older `isolated_subnet`, whose devices reach
+    no other peer. The narrowest one counts (may, may_desk)."""
     out = {}
     for i, vs in enumerate(servers):
         for n, g in ((vs or {}).get("groups") or {}).items():

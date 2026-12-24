@@ -23,7 +23,7 @@ import urllib.parse
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy, wgplain
 from . import machineagent as agentmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
-from . import careful as carefulmod, linkinfo
+from . import careful as carefulmod, linkinfo, seedline as seedlinemod
 from . import baseline as baselinemod, front as frontmod, masters as mastersmod, may, thin, timeline, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod, shape as shapemod
 from . import osimage as osimagemod, renew as renewmod
 from .areas import NOT_REMOVED
@@ -1111,6 +1111,9 @@ class Renderer:
             b.hosts = [(a, n) for a, n in b.hosts if n in keep]
             b.hosts += control_on_others(self.fleet, b.hosts, masters)
         b.names_ask = ask           # (KS_STACK_NAMES_ASK: roles.stack_manifest, render_script)
+        if self.fleet.has_seed():
+            # what the machine keeps itself of its service secrets: a network restored from an older backup goes on from there
+            b.add_file(seedlinemod.GIVEN_FILE, seedlinemod.given_text(self.fleet, self.ms, host), 0o600)
         return b
 
     def leased_parts(self, host):
@@ -1499,6 +1502,26 @@ def warn_gateway_on_one(h):
         h.warnings.append(msg)
 
 
+def warn_provider_key_shared(h):
+    """A second master in use starts with the settings the first one has, the key at the VPN provider too. Providers give one per
+    device (Mullvad: "generate a separate key for each device. You will otherwise likely run into connectivity issues"). A
+    warning: it may hold for years with another provider, and nothing is refused."""
+    def key(m):
+        s = (m.role_settings_raw or {}).get("vpn-client")
+        s = s if isinstance(s, dict) else {}
+        return None if str(s.get("vpn_type") or "wireguard") != "wireguard" else s.get("wireguard_private_key") or s.get("wireguard_config")
+    every = h.fleet.masters() if h.fleet else []
+    if h not in every[1:] or not key(h):
+        return
+    other = next((m for m in every[:every.index(h)] if key(m) == key(h)), None)
+    if other is None:
+        return
+    msg = ("it uses the VPN provider key of %s. Give it a key of its own or take its VPN client out: with one key on two machines "
+           "connections may drop" % other.name)
+    if msg not in h.warnings:
+        h.warnings.append(msg)
+
+
 NOT_KNOWN_HERE = ("unknown setting", "unknown key", "unknown module")
 
 
@@ -1519,6 +1542,7 @@ def check(fleet, roles, ms, hosts, porcelain=False, strict=True):
         warn_data_on_master(h, roles, ms)
         warn_control_on_one(h)
         warn_gateway_on_one(h)
+        warn_provider_key_shared(h)
     if errs and any(k in e for e in errs for k in NOT_KNOWN_HERE):
         # a setting or module this release does not know: most often the fleet was saved by a newer
         # one (another computer, the control node), and the cure is an update, not an edit of the file
@@ -2024,6 +2048,7 @@ def cmd_list(args):
             errs = settings_errors(roles, ms, h)
         warn_control_on_one(h)          # the app shows a machine's warnings on its Settings
         warn_gateway_on_one(h)
+        warn_provider_key_shared(h)
         o = Outputs(out_dir, h, media_dir_for(args, fleet))
         mesh_ip = (h.role_settings or {}).get("vpn_ip") or own_ip.get(h.name) or (
             master_ip if h.role in roles and roles[h.role].node_type == "master" else "")
@@ -5380,7 +5405,7 @@ def cmd_plan(args):
         if not x.get("stack", True):
             print("%s: no Compose project" % x["host"])
             continue
-        head = "%s (%s -> %s): " % (x["host"], x["release"] or "?", VERSION)
+        head = "%s (%s): " % (x["host"], VERSION if x["release"] == VERSION else "%s -> %s" % (x["release"] or "?", VERSION))
         if not x["changed"] and not x["removed_services"]:
             print(head + "nothing changes")
             continue
@@ -5578,6 +5603,18 @@ def own_keys_again(args, fleet, hosts, roles, ms):
             util.warn("%s: %s" % (h.name, e))
 
 
+def newer_secrets(args, fleet, hosts):
+    """Before the roles are made, after a rotation of the service secrets: a machine that has not taken it yet may have newer ones
+    than the network had before (restored from an older backup, seedline.py). They are taken in, or its apply is refused."""
+    old = {k.split("/")[2] for k in fleet.pins() if k.startswith(".old-key/machine/")}
+    st = store.Store.for_fleet(fleet.path)
+    for h in [h for h in hosts if h.hostname in old]:
+        try:
+            seedlinemod.take(fleet, h, remote.reach(h, args.ssh), keep=lambda: st.exists() and st.sync())
+        except (KiwiError, seedlinemod.Older):
+            pass                    # not reachable, or older still: its apply says so
+
+
 def own_keys_heard(args, fleet, names):
     """The applied machines whose master heard their next WireGuard key: the one before goes."""
     from . import machinekey
@@ -5649,6 +5686,7 @@ def cmd_apply(args):
     check(fleet, roles, ms, hosts)
     if not args.no_run:
         own_keys_again(args, fleet, hosts, roles, ms)
+    newer_secrets(args, fleet, hosts)
     r = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet))
     refuse_names_left_out(fleet, r, hosts)
     failed = []
@@ -5700,6 +5738,7 @@ def cmd_apply(args):
             if not args.no_run and h.target == "ucore":
                 coreos_t.wait_for_ucore(h.name, tgt)    # a fresh one restarts twice by itself first
             refuse_older_page(h, tgt)       # before anything changes there
+            seedlinemod.refuse(fleet, h, tgt)
             if not args.no_run:
                 st = store.Store.for_fleet(args.fleet)
                 # before the role script: its secrets must not land on a disk the old key opens
@@ -7784,6 +7823,7 @@ def cmd_status(args):
             except (KiwiError, OSError):
                 measured.pop("gwmac", None)
         name_masters_away(fleet, measured, came or time.time(), answers)
+        seedlinemod.newer(fleet, h, measured)
         state, problems, notes = facts.assess(measured, quiet=h.cfg.get("quiet") or [])
         if measured.get("image"):       # it runs from RAM: whether Update brings it a newer image, or one did not work there
             if renewmod.told(measured["image"], renewmod.failed(fleet_state(fleet), h.name), problems, notes, h.cfg.get("quiet") or [],
@@ -8526,6 +8566,8 @@ def cmd_client(args):
             vpn = ", ".join(v["link"] for v in f.get("vpn") or []) or "no VPN"
             print("%-16s %-6s %-13s %-28s %s%s" % (r["name"], r["state"], seen, (f.get("os") or "")[:28], vpn,
                                                   ("  on VM host %s" % r["box_of"]) if r.get("box_of") else ""))
+            if clientagent.enrol_words(r):
+                print("%-16s ! %s. %s" % ("", *clientagent.enrol_words(r)[::2]))
         return
     name = args.name
     if not name:
@@ -9543,6 +9585,7 @@ def cmd_rotate(args):
         def keep():             # on the disk at every step: a power cut never brings a value back that is no more in use
             return st.exists() and st.sync()
         asked = args.asked or rotate.seed_asked(fleet)
+        seedlinemod.refuse_lost(fleet)
         if not args.again:
             rotate.seed_begin(fleet, ms, args.why or "", asked)
             keep()              # before the control node, a machine or a desktop hears of it
@@ -9557,15 +9600,26 @@ def cmd_rotate(args):
             if args.again:      # the control node knows which machine this is at, or nothing is changed there
                 share(args.fleet, "push")
             try:
-                why = rotate.seed_refused(fleet, remote.reach(h))
+                try:
+                    why = seedlinemod.take(fleet, h, remote.reach(h), keep=keep)
+                except seedlinemod.Older:
+                    if not args.again:
+                        raise               # (rotate.seed: with another new seed)
+                    why = "it has newer service secrets than this network: rotate them, not only what is left (rotate seed)"
                 if why:                 # its apply would refuse: nothing is changed in its databases
                     util.say("%s: %s" % (name, why))
                     return False
                 rotate.in_place(fleet, h, remote.reach(h), roles, ms, keep=keep)
             except KiwiError:
                 pass                    # not reachable: the apply says so
+
+        def ask(name):
+            try:
+                return seedlinemod.older(fleet, fleet.hosts[name], remote.reach(fleet.hosts[name]))
+            except KiwiError:
+                return False
         left = rotate.seed_again(fleet, ms, apply, before, args.hosts, keep=keep) if args.again else \
-            rotate.seed(fleet, ms, apply, args.hosts, args.waive or (), args.why or "", before=before, keep=keep, asked=asked)
+            rotate.seed(fleet, ms, apply, args.hosts, args.waive or (), args.why or "", before=before, keep=keep, asked=asked, ask=ask)
         if share(args.fleet, "push"):
             util.say("the other controllers and the control node have the result")
         if left:
@@ -12475,6 +12529,10 @@ def cmd_device(args):
             for m, done in cut.items():
                 util.say("%s on %s: %s" % (args.name, m, ("on its VPN server again" if args.undo else "off its VPN server") if done
                                            else "no answer: still %s it" % ("off" if args.undo else "on")))
+            from . import clientagent
+            if not args.undo and args.name.strip().lower() in clientagent.names(fleet):       # (near.py: the nodes know no cut)
+                util.say("A PC at home stays connected to the nodes of its site until it is removed: kiwi-server device remove %s %s"
+                         % (typed_path(args.fleet), args.name.strip().lower()))
         return 0 if all(cut.values()) else 1
     if args.action == "qr":
         args.file, args.fleet = args.fleet, None        # no fleet: nothing for save_store to write

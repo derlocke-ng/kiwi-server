@@ -1315,7 +1315,7 @@ near_off() {    # none any more: another LAN, one that counts as checked no more
     if [ -s "$wst/near.on" ]; then
         while read -r ifc pub v; do
             wg set "$ifc" peer "$pub" remove 2>/dev/null
-            [ "${NG[$v]:-}" != direct ] || { NEAR_LEFT[$v]=$ifc; NEAR_LEFT_N=10; }
+            [ "${NG[$v]:-direct}" != direct ] || { NEAR_LEFT[$v]=$ifc; NEAR_LEFT_N=10; }     # (forget knows no NG: each is told)
         done < "$wst/near.on"
         rm -f "${wst:?}/near.on"
         NG=(); near_names
@@ -2567,6 +2567,19 @@ def clock_path(folder, name):
     return os.path.join(folder, "clients", name + ".clock")
 
 
+def enrol_path(folder, name):
+    """There while this desktop checks the answers with a key that the network does not have (it was restored from an older network
+    backup): the sum of the LUKS password its disk takes, as its last refused report said."""
+    return os.path.join(folder, "clients", name + ".enrol")
+
+
+def enrol_words(row):
+    """(words, level, what to do) when only a new enrolment brings a desktop back, for its row on every surface; else None.
+    `row`: one of rows()."""
+    return ("Enrol it again", "bad", "The network was restored from an older backup. Make an enrolment code; until then the LUKS password "
+            "here may not open its disk.") if (row or {}).get("enrol") else None
+
+
 def clock_words(row):
     """(words, level) when a client's clock needs a look, for its row on every surface; else None. `row`: one of rows()."""
     off = (row or {}).get("clock_off") or 0
@@ -2714,6 +2727,9 @@ def rows(folder, clients, boxes=None, now=None):
             return int(util.read_text(path)) if now - os.path.getmtime(path) <= FRESH else 0
         except (OSError, ValueError):
             return 0
+
+    def refused(name):
+        return dict({"clock_off": off(name)} if off(name) else {}, **({"enrol": True} if os.path.exists(enrol_path(folder, name)) else {}))
     for name in sorted(clients):
         path = report_path(folder, name)
         try:
@@ -2721,11 +2737,11 @@ def rows(folder, clients, boxes=None, now=None):
             facts = parse(util.read_text(path))
         except OSError:
             out.append({"name": name, "state": "never", "seen": None, "facts": {}, "box_of": None, "kind": kind(name),
-                        **({"clock_off": off(name)} if off(name) else {})})
+                        **refused(name)})
             continue
         out.append({"name": name, "state": "on" if now - came <= FRESH else "away", "seen": int(came), "facts": facts,
                     "box_of": (boxes or {}).get(facts.get("box")), "kind": kind(name),
-                    **({"clock_off": off(name)} if off(name) else {})})
+                    **refused(name)})
     return out
 
 

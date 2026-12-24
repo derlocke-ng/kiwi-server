@@ -3,6 +3,8 @@ that report from the same site, each with its WireGuard public key, the pair's p
 where it listens in the LAN now; the machine's agent takes them, sealed as its secrets are, and keeps them where the
 mesh app reads them. kiwi-modules' tests/netns/one-address.sh proves what the mesh app does with them."""
 import base64
+import hashlib
+import hmac
 import os
 import subprocess
 import sys
@@ -183,6 +185,13 @@ class TestNeighbours(AtSite):
         self.assertEqual(got["lime"], ["guest", "nashi"])
         self.assertEqual(pairs(f, None, {"iot": {"subnet": "192.168.20.0/24", "reach": ["nashi"]}})["kumquat"], ["nashi"])
 
+    def test_a_machine_in_one_of_the_modules_own_groups_is_nobodys_neighbour(self):
+        """guest has an address of the module's own group guests, which the network's file does not name."""
+        c = self.control(self.network())
+        self.reported(lime=report(HOME, lan="192.168.1.20"), nashi=report(HOME, lan="192.168.1.21"), guest=report(HOME, lan="192.168.1.50"))
+        self.assertEqual([x.split()[0] for x in c.near_text("lime").splitlines()], ["nashi"])
+        self.assertEqual(c.near_text("guest"), "")
+
     @unittest.skipUnless(have("openssl"), "openssl not installed")
     def test_the_control_node_names_them_signed_and_sealed(self):
         f = self.network(groups={"guests": {"subnet": "10.8.1.0/24", "reach": ["cloud.lime"]}})
@@ -317,9 +326,26 @@ class TestAtHome(AtSite):
         # what cannot be read is no permission
         self.assertEqual(ends(groups=staff(subnet="10.8.6.0/ab", reach=["apps"])), [])
         # the older setting for devices that reach no other peer
-        self.assertEqual(near.may_desk(near.desk_groups([{"isolated_subnet": "10.8.6.0/24"}]), None, "10.8.6.2", None, "10.8.0.5", "192.168.1.20"), False)
+        self.assertEqual(near.may_desk(near.vpn_groups([{"isolated_subnet": "10.8.6.0/24"}]), None, "10.8.6.2", None, "10.8.0.5", "192.168.1.20"), False)
         # and a second master's own group
-        self.assertEqual(list(near.desk_groups([{"groups": {"a": {"reach": []}}}, {"groups": {"a": {}}}])), ["0/a", "1/a"])
+        self.assertEqual(list(near.vpn_groups([{"groups": {"a": {"reach": []}}}, {"groups": {"a": {}}}])), ["0/a", "1/a"])
+
+    def test_a_network_that_names_no_groups_has_the_modules_own(self):
+        """The network's file names VPN groups only after the first change on Access rules. Until then the masters are set up with
+        the module's own: guests (no other peers), pentest (nothing) and family (apps) get no direct connection."""
+        for at, want in (("10.8.1.2", []), ("10.8.2.2", []), ("10.8.5.2", []), ("10.8.3.2", ["lime", "nashi"]), ("10.8.6.2", ["lime", "nashi"])):
+            c = self.with_desk(at=at)
+            self.assertEqual((self.nodes_of(c), self.told_to(c, "lime")), (want, ["desk"] if want else []), at)
+
+    def test_a_masters_settings_that_cannot_be_read_mean_no_direct_way(self):
+        from kiwiserver import roles
+        c = self.with_desk()
+        fails = mock.patch.object(roles, "resolve_settings", side_effect=controlmod.KiwiError("vpn-server: no such setting"))
+        with fails, mock.patch.object(controlmod.util, "warn") as warned:
+            self.assertEqual((self.nodes_of(c), c.near_text("lime")), ([], ""))          # (nor its neighbours there)
+            self.assertEqual(c.near_line("lime").split(" ")[1], "-")
+        self.assertIn("VPN groups cannot be read", warned.call_args[0][0])
+        self.assertEqual((self.nodes_of(c), self.told_to(c, "lime")), (["lime", "nashi"], ["desk"]))     # (not kept)
 
     def test_a_removal_ends_it(self):
         c = self.with_desk()
@@ -513,6 +539,18 @@ class TestAgentTakesItsNeighbours(unittest.TestCase):
         self.assertIn("kiwi-engine near kumquat master\nkiwi-engine near nashi direct\n", sent)
         self.assertNotIn("../x", sent)
         self.assertEqual(near.said(sent)["ways"], {"kumquat": "master", "nashi": "direct"})
+
+    def test_a_pc_that_lost_its_rights_is_out_before_an_order_or_an_apply(self):
+        """Both take minutes, and the line that takes the PC away counts for fifteen (review of 24 Dec 2026)."""
+        write(self.peers, "desk %s %s 10.8.6.2 -\n" % ("K" * 43 + "=", "P" * 43 + "="))
+        stack = os.path.join(self.t, "bin/no-kiwi-stack")
+        write(stack, "#!/bin/bash\n[ -e %s ] && echo there >> %s/when || echo gone >> %s/when\n" % (self.peers, self.t, self.t))
+        os.chmod(stack, 0o755)
+        at = int(time.time())
+        text = "order\nlime\nab-1\nheld\n-\n%d" % at
+        self.run_agent("order ab-1 held - %d %s" % (at, hmac.new(self.KEY.encode(), text.encode(), hashlib.sha256).hexdigest()), self.line("-"))
+        self.assertEqual(set(self.read("when").split()), {"gone"})
+        self.assertIsNone(self.kept())
 
     def test_its_neighbours_stay_when_other_pieces_are_applied(self):
         """The agent keeps the folder it runs and the one before, and removes every other one beside them: not the zone,

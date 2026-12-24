@@ -227,15 +227,17 @@ connection goes on.
   a node for the node's `/32` alone.
 - **Who, and the access rules.** The control node names a PC to a node, and the node to the PC, only when the masters'
   rules give the PC's VPN group all of that node, and the node's groups everything: the rule machines at one site have.
+  The groups are those each master is set up with: the module's own where the network's file names none.
   A PC whose group is given one port, one web address or nothing gets no direct connection to that node and stays with
   the master, which enforces it. So does a rule nobody can read. The node decides, not the PC: a key it was not given
   gets no handshake.
 - **The end.** Both are named only while the PC's last report says that it checked this site's LAN, and for 12 hours at
   most after it. A node asks the control node every minute. So when a group's rule narrows, a PC is removed or waits
   for its removal, its Auto-connect is turned off, or its LAN counts as checked no more, the node drops the peer with its
-  next report, whatever the PC does: 65 seconds and the time that report takes, at worst. A node that cannot reach the control node drops every PC after an hour. That is no
-  worse than through a master: a master gets a cut key from the control node too, and one that cannot be reached keeps
-  the key with no limit.
+  next report, whatever the PC does: 65 seconds and the time that report takes, before its orders and its apply. While an
+  apply of that node runs already, once it ended. A node that cannot reach the control node drops every PC after an hour.
+  That is no worse than through a master: a master gets a cut key from the control node too, and one that cannot be
+  reached keeps the key with no limit. `kiwi-server device cut` alone takes the key off the masters only, and says so.
 - **Keys.** The pair's pre-shared key comes from the seed. The agent sets the peers, NetworkManager does not know them:
   the connection up again drops them, and everything goes through the master until the agent has set them again, about a
   second later. When the agent's watch ends, systemd takes the peers away.

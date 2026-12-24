@@ -5962,13 +5962,13 @@ class TestSetup(Base):
 
     def test_the_terminal_asks_little_and_enter_takes_the_suggestion(self):
         a, said = self.ask(["",                    # the hub: at netcup
-                            "198.51.100.4", "",    # its address, the Riseup exit
+                            "198.51.100.4", "",    # its address, the exit: its own connection
                             "", "", "", "",        # a machine on site: yes, files and passwords, its apps as they are, the address
                             "",                    # no second one
                             ""])                   # backups: later
         self.assertEqual(a["backup"], "later")
         self.assertEqual((a["timezone"], a["keyboard"], a["locale"], a["domain"]), ("Europe/Vienna", "at", "de_AT.UTF-8", "home"))
-        self.assertEqual((a["master_where"], a["exit"], a["master_disk"]), ("netcup", "riseup", "auto"))
+        self.assertEqual((a["master_where"], a["exit"], a["master_disk"]), ("netcup", "direct", "auto"))
         self.assertEqual(a["nodes"], [{"preset": "cloud", "apps": None, "address": "192.168.1.31/24", "name": "papaya",
                                        "target": "ucore", "disk": "auto"}])
         self.assertIn("You need three things", said)             # said before anything is asked
@@ -7767,6 +7767,48 @@ class TestMounts(Base):
         self.assertTrue(fstab.endswith("# kiwi-server mounts: end\n"))
         self.assertEqual(oct(os.stat(os.path.join(t, "etc", "fstab")).st_mode & 0o777), "0o644")
         self.assertFalse([f for f in os.listdir(os.path.join(t, "etc")) if f.endswith(".kiwi-new")])
+
+    def test_a_disks_key_gives_way_only_to_one_that_opens_the_disk(self):
+        """Another network's key, or one of a seed that was made anew: while the disk is open nobody would notice, and at the next
+        start it stays closed. Against stand-ins of the disk tools; tests/drills/disk-key-vm.sh has a real disk and real power cuts."""
+        t = os.path.join(self.tmp, "key")
+        for d in ("etc/kiwi-server/disks", "bin", "mnt"):
+            os.makedirs(os.path.join(t, d))
+        stubs = {"findfs": "echo /dev/fake-a\n", "findmnt": "exit 0\n", "systemctl": "exit 0\n",
+                 "blkid": 'case " $* " in *" -s TYPE "*) cat %(t)s/type 2>/dev/null ;; *) echo 1234-abcd ;; esac\n',
+                 # what opens it is in the file `opens`: a key a line
+                 "cryptsetup": 'echo "$*" >> %(t)s/said\nwhile (( $# )); do [[ $1 != --key-file ]] || k=$2; shift; done\ngrep -qxf "$k" %(t)s/opens\n'}
+        for n, body in stubs.items():
+            write(os.path.join(t, "bin", n), "#!/bin/bash\n" + body % {"t": t})
+            os.chmod(os.path.join(t, "bin", n), 0o755)
+        at = os.path.join(t, "mnt", "a")
+        key = os.path.join(t, "etc/kiwi-server/disks/kiwi-data%s.key" % os.path.realpath(at).replace("/", "-"))
+
+        def turn(new, there, opens, fs="crypto_LUKS", also=""):
+            """(ended well, the key after it, was the disk asked whether a key opens it, was the way out said)"""
+            for p, text in ((key, there), (os.path.join(t, "opens"), opens), (os.path.join(t, "type"), fs), (os.path.join(t, "said"), "")):
+                if os.path.exists(p):
+                    os.remove(p)
+                if text is not None:
+                    write(p, text)
+            rows = [("LABEL=a", at, None, True)]
+            script = ("ks_die() { echo \"died: $*\"; exit 1; }\nks_say() { :; }\nks_warn() { echo \"warning: $*\"; }\n" + also
+                      + "\n".join(rolesmod.mount_lines(rows, {at: util.b64(new)})) + "\nks_mounts\n")
+            r = subprocess.run(["bash", "-c", script], env=dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"],
+                                                                 KS_ETC=os.path.join(t, "etc")), capture_output=True, text=True)
+            self.assertEqual(os.path.exists(key + ".new"), bool(also), r.stdout + r.stderr)
+            return (r.returncode == 0, util.read_text(key) if os.path.exists(key) else None,
+                    "--test-passphrase" in util.read_text(os.path.join(t, "said")), "Restore that file" in r.stdout)
+        self.assertEqual(turn("new", "old", "new"), (True, "new", True, False))
+        self.assertEqual(turn("new", "old", "old\nnew"), (True, "new", True, False))
+        self.assertEqual(turn("new", "old", "old"), (True, "old", True, True))          # the disk opens with it, and is mounted
+        self.assertEqual(turn("new", "old", "typed"), (False, "old", True, True))       # with neither: it ends there, as before
+        self.assertEqual(turn("new", None, "new"), (True, "new", False, False))         # installed anew
+        self.assertEqual(turn("new", "", "new"), (True, "new", False, False))           # nothing in it after a power cut
+        self.assertEqual(turn("old", "old", "old"), (True, "old", False, False))        # every other apply asks nothing
+        self.assertEqual(turn("new", "old", "", fs="xfs"), (True, None, False, False))  # not encrypted: no key
+        for step in ("sync", "mv", "cryptsetup"):                                       # cut off there: the old one, and it opens
+            self.assertEqual(turn("new", "old", "old\nnew", also=step + "() { exit 7; }\n")[:2], (False, "old"), step)
 
     def test_disks_lists_them_and_says_the_line_for_one_that_is_not_mounted(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"x": {"role": "bare"}}})
@@ -12695,7 +12737,7 @@ class TestManage(Base):
     def luks_file(self, kind):
         return os.path.join(self.tmp, "secrets", "luks", "d." + kind)
 
-    def luks_apply(self, f, state="swapped /dev/vda5\n", reencrypt_fails=False, pending=True, flags=(), disks="uuid-of-the-old-disk"):
+    def luks_apply(self, f, state="swapped /dev/vda5\n", reencrypt_fails=False, pending=True, flags=(), disks="uuid-of-the-old-disk", seeds=""):
         if pending:
             write(self.luks_file("once"), self.ONCE)
         calls = []
@@ -12706,6 +12748,9 @@ class TestManage(Base):
                 return b""
             if script == luks.DISKS_SCRIPT:
                 return (disks + "\n").encode()
+            if "STACK_SEED_ID" in script:           # (asked first, and changes nothing: seedline.look)
+                self.assertEqual(calls, [])
+                return seeds.encode()
             calls.append((script, data))
             if "luksChangeKey" in script:
                 return state.encode()
@@ -12931,6 +12976,24 @@ class TestManage(Base):
         self.assertEqual(calls[0][1].decode().split("\n")[1], new)   # the same new key, not another
         self.assertTrue(self.sent_role(calls))
         self.assertFalse(os.path.exists(self.luks_file("once")))
+
+    def test_newer_service_secrets_stop_an_apply_before_anything_changes(self):
+        """The network was restored from an older backup (seedline.py): not even the disk's key is changed, and the way out is said."""
+        f = self.luks_host(role="master")
+        from kiwiserver import seedline
+        given = "seed cccc11112222 %s\n" % f.seed_id()
+        signed = given + "signed %s\n" % seedline._sign(f, f.hosts["d"], given)
+        for before in ("", "Welcome to this machine\n\n"):       # (what a login shell says first)
+            rc, _out, err, calls = self.luks_apply(f, seeds=before + "kiwi-seed cccc11112222\n" + signed)
+            self.assertEqual((rc, calls), (1, []), err)
+            self.assertIn("rotate %s seed" % f.path, err)
+            for unsigned in (given, given + "signed %s\n" % ("0" * 64), ""):
+                rc, _out, err, calls = self.luks_apply(f, seeds=before + "kiwi-seed cccc11112222\n" + unsigned)
+                self.assertEqual((rc, calls), (1, []), err)         # (nothing says that it is this network's: another way out)
+                self.assertNotIn("rotate %s seed" % f.path, err)
+                self.assertIn("secrets/seed was lost", err)
+            rc, _out, err, _calls = self.luks_apply(f, seeds=before + "kiwi-seed \n")
+            self.assertNotIn("does not know", err)
 
     def test_no_disk_that_opens_stops_before_the_role(self):
         rc, _out, err, calls = self.luks_apply(self.luks_host(), state="none\n")
@@ -28780,7 +28843,8 @@ class TestRecovery(Base):
         person = powermod.words("restart", opens="by a person", ssh=True)
         self.assertEqual(person, ["It is away for a few minutes.", "Its disk waits for its LUKS password: Unlock disk on its page sends it."])
         own = " ".join(powermod.words("restart", control=True, opens="by a person", ssh=True))        # the control node's own
-        self.assertIn("no page can send it then: Kiwi Server on a computer on site can, or type it at its screen", own)
+        self.assertIn("Its disk waits for its LUKS password: Kiwi or Kiwi Server sends it, or type it at its screen.", own)
+        self.assertNotIn("sends it", " ".join(powermod.words("restart", control=True, opens="by a person")))   # no SSH at boot: its screen
         self.assertIn("typed at its screen", " ".join(powermod.words("restart", opens="by a person")))
         self.assertIn("unlocks by its Tang servers", " ".join(powermod.words("restart", opens="by itself")))
         self.assertIn("sets it up again by itself", " ".join(powermod.words("restart", opens="in RAM", master=True)))

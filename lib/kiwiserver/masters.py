@@ -504,6 +504,7 @@ def report(fleet, roles, ms, done):
         had = list(h.warnings)
         cli.warn_control_on_one(h)          # validate's words for the control node and a gateway
         cli.warn_gateway_on_one(h)
+        cli.warn_provider_key_shared(h)
         warnings += [{"machine": h.name, "text": w} for w in h.warnings if w not in had]
     out["warnings"] = warnings + [{"machine": "", "text": w} for w in fleet.warnings if done["name"] in w or done["first"] in w]
     return out

@@ -1070,6 +1070,46 @@ class TestMasters(Base):
                         "      modules: [vpn-client, vpn-server, dns, reverse-proxy, tang]\n      tang: {rings: {away: '7501'}}"))
         rc, _out, err = self.run_cli("masters", f.path, "crumble-b", "--standby", "--dry-run")
         self.assertEqual((rc, "crumble-b runs the Tang server away" in err, "papaya would wait for the LUKS password" in err), (1, True, True), err)
+        # one that only a desktop uses
+        with_desk = util.read_text(f.path).replace("    unlock: {rings: [away]}\n", "") + "clients:\n  desk1: {managed: true, unlock: {rings: [away]}}\n  desk2: {}\n"
+        util.write_text(f.path, with_desk)
+        rc, _out, err = self.run_cli("masters", f.path, "crumble-b", "--standby", "--dry-run")
+        self.assertEqual((rc, "crumble-b runs the Tang server away, and a standby master runs none: desk1 would wait for the LUKS password at boot" in err), (1, True), err)
+
+    def test_what_a_master_is_asked(self):
+        """The scripts themselves, with a made-up podman and wg: who uses which master, and a cut on one that changes over."""
+        d = os.path.join(self.tmp, "bin")
+        for name, text in (("podman", 'case $1 in ps) cat "$D/ps" ;; exec) shift; [ "$1" = -i ] && shift; shift; echo "$*" >> "$D/ran"; exec "$@" ;; esac'),
+                           ("wg", 'case "$*" in "show wg0 latest-handshakes") cat "$D/shakes" ;; *remove) [ -e "$D/up" ] ;; esac')):
+            write(os.path.join(d, name), "#!/bin/sh\n%s\n" % text)
+            os.chmod(os.path.join(d, name), 0o755)
+        write(os.path.join(self.tmp, "ps"), "km-pihole\nkm-vpn-server\n")
+        write(os.path.join(self.tmp, "shakes"), "%s\t%d\n%s\t0\n" % (wg_key(1), time.time() - 700, wg_key(2)))
+        env = dict(os.environ, PATH=d + ":" + os.environ["PATH"], D=self.tmp, KIWI_STACK_ENV="/nonexistent", STACK_DIR=self.tmp)
+
+        def run(tgt, script, *a, **k):
+            r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
+            if r.returncode:
+                raise KiwiError(r.stderr or "it failed")
+            return r.stdout.encode()
+        up, peers = careful.shook(None, "x", run)
+        self.assertGreaterEqual(up, 0)                      # (this container's own start)
+        self.assertEqual((sorted(peers), peers[wg_key(2)]), (sorted([wg_key(1), wg_key(2)]), None))
+        self.assertTrue(699 <= peers[wg_key(1)] <= 705, peers)
+        write(os.path.join(self.tmp, "ps"), "km-pihole\n")          # no VPN server there
+        self.assertIsNone(careful.shook(None, "x", run))
+        self.assertIsNone(careful.shook(None, "x", mock.Mock(side_effect=KiwiError("no answer"))))
+        # the cut: where the VPN server runs it has to take it; where none runs, nobody is taken
+        f = self.network()
+        write(f.resolve_path("secrets/wg-easy/crumble-b.json"), json.dumps({"server": {}, "clients": {"a": {"name": "anna", "publicKey": wg_key(1)}}}))
+        with mock.patch.object(cli.remote, "reach", lambda h: h.name):
+            self.assertTrue(cli.cut_left(f, f.hosts["crumble-b"], "anna", run))
+            write(os.path.join(self.tmp, "ps"), "km-pihole\nkm-vpn-server\n")
+            self.assertFalse(cli.cut_left(f, f.hosts["crumble-b"], "anna", run))
+            write(os.path.join(self.tmp, "up"), "")
+            self.assertTrue(cli.cut_left(f, f.hosts["crumble-b"], "anna", run))
+            self.assertIn("wg set wg0 peer %s remove" % wg_key(1), util.read_text(os.path.join(self.tmp, "ran")))
+            self.assertTrue(cli.cut_left(f, f.hosts["crumble-b"], "anna", run, undo=True))
 
     def test_one_master_and_its_standby_are_as_before(self):
         f = self.network()
@@ -1083,9 +1123,10 @@ class TestMasters(Base):
 # what it was asked and does nothing (no machine is reached from a test)
 KIWI = ("import sys\nif sys.argv[1:2] in (['list'], ['masters'], ['roles'], ['targets']):\n"
         "    sys.path.insert(0, %r)\n    from kiwiserver import cli, remote\n"
-        # (the way back asks both masters who goes through them: they answer, and nobody does)
-        "    if '--standby' in sys.argv:\n        remote.answering = lambda h: 'core@' + h.name\n"
-        "        remote.run = lambda *a, **k: b'started 2026-12-24T01:00:00Z\\nheard\\n'\n"
+        # (the way back asks both masters who goes through them: they answer, nobody does, and each runs what the network says of it)
+        "    if '--standby' in sys.argv:\n        remote.answering = remote.reach = lambda h, *a: 'core@' + h.name\n"
+        "        remote.run = lambda *a, **k: b'up 86400\\nbad\\nstarted x\\nshook 0\\n'\n"
+        "        from kiwiserver import masters\n        masters._not_newest = lambda *a: ''\n"
         "    sys.exit(cli.main(sys.argv[1:]))\n"
         "print('ran', *sys.argv[1:])\n" % os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
@@ -1173,13 +1214,44 @@ class TestMastersApi(StoreBase):
         self.assertEqual(self.call({"name": "lychee", "places": True})[0], 400)
         # and back (backlog 204): not while somebody goes through it alone, and the network's file is as it was
         self.assertEqual(next(h for h in self.c.fleet_info()["hosts"] if h["name"] == name)["second_of"], first)
-        blocked = util.NamedError("master-carries", "not now: papaya: only %s hears it" % name)
-        with mock.patch.object(self.c, "_master_standby", mock.Mock(side_effect=blocked)):
-            self.assertEqual(self.call({"name": name, "standby": True})[0], 409)
+        seen = self.c.standby_preview(name)
+        with mock.patch.object(self.c, "standby_preview", lambda n: dict(seen, blocked=[{"machine": "papaya", "text": "only %s hears it" % name, "must": False}])):
+            st, out = self.call({"name": name, "standby": True})
+        self.assertEqual((st, out["error"]), (409, "Not now: papaya: only %s hears it" % name))
+        self.assertNotIn("becomes_standby", self.fleet_file()["hosts"][name])
         self.assertEqual(self.call({"name": first, "standby": True})[0], 400)
         self.assertEqual(self.call({"name": name, "standby": True}, token=None)[0], 401)
         st, out = self.call({"name": name, "standby": True})
-        self.assertEqual((st, out.get("stage"), out.get("first"), out.get("endpoint")), (200, "standby", first, "45.0.0.8"), out)
+        self.assertEqual((st, out.get("stage"), out.get("first"), out.get("endpoint")), (200, "first", first, "45.0.0.8"), out)
+        self.assertIs(self.fleet_file()["hosts"][name]["becomes_standby"], True)
+        self.assertTrue(next(h for h in self.c.fleet_info()["hosts"] if h["name"] == name)["going_back"])
+        # the control node takes the next step once nothing waits for it, and says until then what does
+        waits = [{"machine": first, "text": "its apply comes first", "must": True}]
+        real, asked = self.c._master_standby, []
+
+        def ask(name, *more, said=None):
+            asked.append((more, self.c.lock._alone))
+            return dict(real(name, *more, said=said), blocked=waits) if more == ("--dry-run",) else real(name, *more, said=said)
+        with mock.patch.object(self.c, "_master_standby", ask):
+            self.assertIsNone(self.c.standby_tick(now=1000))
+            self.assertEqual((self.c.standby_waits(name)["blocked"], self.c.standby_waits(first)), (waits, None))
+            self.assertIsNone(self.c.standby_tick(now=1000 + self.c.STANDBY_TICK - 1))
+            self.assertEqual(asked, [(("--dry-run",), False)])                              # (asked once, nothing done)
+        # the masters are asked without the lock, minutes long where one does not answer; what changed meanwhile is looked at again
+        del asked[:]
+
+        def ask(name, *more, said=None):
+            asked.append((more, self.c.lock._alone))
+            got = real(name, *more, said=said)
+            return dict(got, of="before") if len(asked) == 1 else got
+        with mock.patch.object(self.c, "_master_standby", ask):
+            with self.c.lock.machines([first]):                     # (a job runs: the timer does not wait for it)
+                self.assertIsNone(self.c.standby_tick(now=2000))
+            del asked[:]
+            self.assertEqual(self.c.master_standby(name)["stage"], "standby")
+        self.assertEqual(asked, [(("--dry-run",), False), (("--asked",), True)] * 2)
+        self.assertFalse(self.c.lock._alone)
+        self.assertIsNone(self.c.standby_waits(name))
         data = self.fleet_file()
         self.assertNotIn(name, data["hosts"])
         self.assertEqual(data["hosts"][first]["standby"][name]["endpoint"], "45.0.0.8")
@@ -1225,10 +1297,16 @@ class TestMastersApi(StoreBase):
             self.assertIn(where, ask("/hosts/%s" % name)[1])
             self.assertNotIn("/hosts/%s/master/standby" % first, ask("/hosts/%s" % first)[1])
             body = ask(where)[1]
-            for said in ("What changes", "Of %s, no longer beside it" % first, "45.0.0.8", "Apply %s" % first):
+            for said in ("What changes", "%s goes on alone" % first, "%s stays in use" % name, "45.0.0.8", "Apply %s" % first):
                 self.assertIn(said, body)
             ask(where, {"csrf": "wrong"})
             self.assertEqual(self.fleet_file(), data)
+            self.assertIn("%s becomes the standby master of %s: apply %s next" % (name, first, first), ask(where, {"csrf": tok})[1])
+            self.assertIn("Becomes a standby", ask("/hosts/%s" % name)[1])
+            self.assertIn("It stays beside %s" % first, ask("/hosts/%s/master" % name)[1])     # taken back
+            self.assertIn("%s stays a master beside %s" % (name, first), ask("/hosts/%s/master" % name, {"csrf": tok})[1])
+            self.assertEqual(self.fleet_file(), data)
+            ask(where, {"csrf": tok})
             self.assertIn("%s is the standby master of %s again" % (name, first), ask(where, {"csrf": tok})[1])
             self.assertNotIn(name, self.fleet_file()["hosts"])
             self.assertIn("is a standby master already", ask(where, {"csrf": tok})[1])

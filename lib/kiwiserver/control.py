@@ -5987,23 +5987,26 @@ class Control:
         masters are asked). Nothing is changed. KiwiError: why it cannot be."""
         return self._master_standby(name, "--dry-run")
 
-    def master_standby(self, name, user="admin"):
+    def master_standby(self, name, user="admin", wait=True):
         """The second master in use `name` a standby master again, as far as it can go now (`kiwi-server masters NAME --standby`,
         masters.stand_by, backlog 204): what the command says, {name, first, stage, devices, places, ...}. It asks both masters, up
-        to minutes: its writes alone hold up what else changes the network (`--held`)."""
+        to minutes: its writes alone hold up what else changes the network. `wait` False: None while a job runs."""
         if self.locked():                   # (before anything is saved)
             raise KiwiError("the secret store is closed: log in")
         for again in (True, True, False):
             asked = self.standby_preview(name)
-            with self.lock:                 # (only while it writes: the masters were asked just now, and nothing changed since)
-                try:
-                    out = self._master_standby(name, "--asked", said=asked)
-                    break
-                except util.NamedError as e:
-                    if e.name != "masters-changed" or not again:
-                        raise
-                finally:
-                    self.save_fleet()       # (cut off half way too: what is done is kept, and the next one goes on from there)
+            if not self.lock.acquire(blocking=wait):
+                return None
+            try:                            # (nothing changed since the masters were asked, or they are asked again)
+                out = self._master_standby(name, "--asked", said=asked)
+                break
+            except util.NamedError as e:
+                if e.name != "masters-changed" or not again:
+                    raise
+            finally:
+                self.save_fleet()           # (cut off half way too: what is done is kept, and the next one goes on from there)
+                self.lock.release()
+        self.__dict__.get("_standby_waits", {}).clear()         # (what the last look found is over)
         self.audit(user, self.STANDBY_STEPS[out.get("stage") or "standby"], hosts=[name])
         self.fleet_info(fresh=True)
         return out
@@ -6019,7 +6022,7 @@ class Control:
         if not HOST.match(name or ""):
             raise KiwiError("which master?")
         r = subprocess.run(list(self.kiwi) + ["masters", self.fleet_path, name, "--standby", "--porcelain"] + list(more), capture_output=True,
-                           text=True, cwd=self.fleet_dir, env=self._env(), timeout=300,
+                           text=True, cwd=self.fleet_dir, env=dict(self._env(), **{util.NAMES_ASKED: "1"}), timeout=300,
                            **({"stdin": subprocess.DEVNULL} if said is None else {"input": json.dumps(said)}))
         if r.returncode:
             raise util.failed(r.stderr or r.stdout, "not done")
@@ -6053,13 +6056,12 @@ class Control:
         if rep["stage"] in ("", "devices") or (rep["blocked"] and not rep.get("proven")):
             return None
         try:
-            done = self.master_standby(name, "control")
+            done = self.master_standby(name, "control", wait=False)
         except util.NamedError as e:            # (a device showed its new config, others not yet)
             if e.name not in ("master-carries", "masters-changed"):
                 raise
             return None
-        kept.clear()
-        return done["stage"]
+        return (done or {}).get("stage")
 
     def standby_waits(self, name):
         """What the second master in use `name` waits for on its way back, as the last look found it: {stage, blocked, devices}, None

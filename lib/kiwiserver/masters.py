@@ -1277,11 +1277,15 @@ def cmd(args):
     if args.porcelain:
         print(json.dumps(got, indent=1))
         return
+    back = fleet.going_back()
     for x in got["masters"]:
         print("%-14s master in use     VPN subnet %-15s %-12s %s" % (x["name"], x["mesh"], x["address"], x["wg_host"]))
+        if back is not None and x["name"] == back.name:
+            print("               becomes the standby master of %s; what that waits for: kiwi-server masters %s %s --standby --dry-run"
+                  % (got["masters"][0]["name"], util.typed_path(fleet.path), back.name))
     for x in got["standbys"]:
         print("%-14s standby master of %-26s %s" % (x["name"], x["standby_of"], x["endpoint"]))
-    if len(got["masters"]) == MOST:
+    if len(got["masters"]) == MOST and back is None:
         print("\nThe second master becomes a standby master again: kiwi-server masters %s %s --standby"
               % (util.typed_path(fleet.path), got["masters"][1]["name"]))
     if len(got["masters"]) < MOST and got["standbys"]:

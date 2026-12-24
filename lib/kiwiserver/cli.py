@@ -7865,9 +7865,9 @@ def name_masters_away(fleet, measured, now, answers):
     """Of the masters in use a machine gets no answer from (facts' masters_away: addresses), in place: the ones that answer elsewhere
     (`answers`: a master's name -> whether it does) and have not answered it for facts.MASTER_AWAY, with their name and
     the other master's. One that is down is said once, in its own row, not in every machine's. The same of a master's
-    link to the other one (masters_link)."""
+    link to the other one (masters_link), but not while the second one becomes a standby master: the first one has none then."""
     x = measured.pop("masters_link", None)
-    if x and now - x["at"] >= facts.MASTER_AWAY and len(fleet.masters()) > 1 and x["name"] in [m.name for m in fleet.masters()] and answers(x["name"]):
+    if x and not fleet.going_back() and now - x["at"] >= facts.MASTER_AWAY and len(fleet.masters()) > 1 and x["name"] in [m.name for m in fleet.masters()] and answers(x["name"]):
         measured["masters_link"] = dict(x, named=True)
     if not measured.get("masters_away"):
         return

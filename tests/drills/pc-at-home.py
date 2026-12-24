@@ -329,7 +329,7 @@ class Home(lab.Drill):
     def forgets(self, n):
         """The master started anew: every address is at its own peer, and nobody knows a ticket."""
         at(n, "pkill -f tickets.p[y]", check=False)
-        at(n, "wg set wg0 peer '%s' remove; wg set wg0 $(sed -n 's/^PublicKey = /peer /p' /etc/wireguard/wg0.conf | sed 's/$/ remove/' | tr '\\n' ' '); wg syncconf wg0 <(wg-quick strip /etc/wireguard/wg0.conf)" % self.keys[n])
+        at(n, "for k in $(wg show wg0 peers); do wg set wg0 peer $k remove; done; wg syncconf wg0 <(wg-quick strip %s)" % os.path.join(self.w, n, "km-vpn-server/wg0.conf"))
         self.tickets(n)
 
     def cable(self, bridge, wait=True):
@@ -574,6 +574,7 @@ def case_router(d):
     d.cable("")
     d.named.kill(); at("kumquat", "pkill dnsmasq -f 'dhcp-rang[e]'", check=False)
     d.named = d.dhcp("kumquat", "lan", "192.168.1", "192.168.1.1")
+    until(lambda: d.carrier() == "", 10)
     d.cable("home", wait=False)
     home(d, 40, "home after, s")
     d.cable("")

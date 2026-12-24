@@ -64,7 +64,7 @@ class AtHome(lab.Harness):
         super().setUp()
         self.w("bin/wg", WG.replace('T = sys.argv[1:], "T"', 'T = sys.argv[1:], "%s"' % self.t), 0o755)
         self.w("bin/nft", "#!/bin/bash\n" + NFT.replace("T/", self.t + "/"), 0o755)
-        self.w("bin/hand", '#!/bin/bash\necho "$*" >> T/handed; if [ -e "T/says.$1" ]; then cat "T/says.$1"; else echo "ok 3580"; fi\n'.replace("T/", self.t + "/"), 0o755)
+        self.w("bin/hand-over", '#!/bin/bash\necho "$*" >> T/handed; if [ -e "T/says.$1" ]; then cat "T/says.$1"; else echo "ok 3580"; fi\n'.replace("T/", self.t + "/"), 0o755)
         self.w("bin/curl", "#!/bin/bash\n" + lab.STUBS["curl"].replace(
             "  */api/client/ca)", '  */api/client/near) cp T/named "$o"; printf "HTTP/2 200\\r\\nX-Kiwi-Sign: %s\\r\\n" "$(cat T/named.sign)" > "$h"; printf 200 ;;\n  */api/client/ca)').replace("T/", self.t + "/"), 0o755)
         self.w("bin/ip", "#!/bin/bash\n" + (r'''echo "ip $*" >> T/ip
@@ -75,7 +75,7 @@ case "$*" in
   *) ''' + "true ;;\nesac\n").replace("T/", self.t + "/"), 0o755)
         assert HAND in self.script, "the ticket is handed over another way"
         with open(os.path.join(self.t, "bin", "kiwi-client-agent"), "w") as f:
-            f.write(self.script.replace(HAND, "hand "))
+            f.write(self.script.replace(HAND, "hand-over "))
         self.w("sys/net/kiwi-home/mtu", "1420\n")
         self.w("sys/net/kiwi-home/statistics/tx_packets", "10\n")
         self.w("sys/net/enp1s0/ifindex", "2\n")

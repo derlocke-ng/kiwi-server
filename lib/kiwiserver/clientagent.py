@@ -1333,6 +1333,19 @@ names_go() {    # [ADDRESS]: at home, where every name is asked: the site's DNS 
         resolvectl dns "${MC[$l]}" ${s:-""} >/dev/null 2>&1
     done
 }
+names_first() { # at home: systemd-resolved goes on with the server it asked last while that one is in the new list too, the master's. So the
+    # site's is given alone for a moment, when it is not the one asked now and answers; when it answers no more, the master's alone
+    local v
+    command -v resolvectl >/dev/null 2>&1 || return 0
+    line v "$wst/home.dns"; v=${v#* }
+    if [ -z "$v" ]; then names_at "$HOME_V" || return 0; names_go "$HOME_V"; ks_again; return 0; fi
+    case $'\n'$(resolvectl status "$NEAR_IF" 2>/dev/null | tr -d ' ')$'\n' in *$'\n'"CurrentDNSServer:$v"$'\n'*) return 0 ;; esac
+    if names_at "$v"; then
+        resolvectl dns "$NEAR_IF" "$v" >/dev/null 2>&1
+        # shellcheck disable=SC2046
+        resolvectl dns "$NEAR_IF" "$v" $(dns_of "$HOME_L") >/dev/null 2>&1
+    else names_go; ks_again; fi
+}
 home_on() {     # ADDRESS DEVICE: the node there has shaken hands and answered: the masters get their tickets, and it becomes the other end. 1: not now
     local l x v=$1 ok= no= key=${NP[$1]}; local -A p=() ends=() t=()
     HOME_L=a; [ "${MC[a]:-}" = "$NEAR_IF" ] || HOME_L=b
@@ -1595,6 +1608,7 @@ near_turn() {   # [quick]: after a look. At home the node is asked for an echo, 
     if [ -n "$WHOLE_TURN" ]; then           # (NetworkManager gives the links their DNS servers again with every change)
         home_ways "$HOME_V" "$HOME_DEV"; line x "$wst/home.dns"; names_go "${x#* }"
     fi
+    if [ -n "$WHOLE_TURN" ] || [ "$HOME_N" = 1 ]; then names_first; fi
     # ---- the other nodes at home, each a peer for its one address; without one the node that is the other end carries it. While something is
     # sent to it and nothing comes back it is asked, and goes when it does not answer
     clock; was="${!NG[*]} ${NG[*]}"
@@ -3161,6 +3175,27 @@ def lan_allow(block):
         if a.get("anywhere", False) not in (True, False) or set(a) - {"name", "address", "anywhere"}:
             raise KiwiError("lan_allow: %s: name, address and anywhere (true or false), nothing else" % name)
         out.append(dict({"name": name, "address": address}, **({"anywhere": True} if a.get("anywhere") else {})))
+    return out
+
+
+def gateway_hosts(fleet):
+    """[(name, apps, LAN address, moving address)] of every machine, to know the gateway nodes: its apps, or its preset's when it
+    names none (a gateway by its preset alone was never listed: kiwi2's mango, 18 Dec 2026)."""
+    from . import setup as setupmod
+    out, presets = [], {}
+    for h in fleet.hosts.values():
+        node = h.cfg.get(h.role) or {}
+        apps = node.get("modules")
+        if not apps:
+            preset = node.get("preset") or (fleet.defaults.get(h.role) or {}).get("preset")
+            if preset and h.role == "node" and preset not in presets:
+                try:
+                    presets[preset] = setupmod.preset_modules(preset)
+                except (KeyError, OSError, TypeError):
+                    presets[preset] = []
+            apps = presets.get(preset, []) if h.role == "node" else []
+        out.append((h.name, list(apps or []), str((h.cfg.get("network") or {}).get("address") or "").split("/")[0],
+                    str((node.get("vip") or {}).get("address") or "").split("/")[0]))
     return out
 
 

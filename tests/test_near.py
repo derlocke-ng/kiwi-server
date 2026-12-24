@@ -636,6 +636,16 @@ class TestPhoneAtHome(AtHome):
         write(os.path.join(self.tmp, "secrets", "devices", "pixel.pub"), wgeasy.public_key(key_of("pixel-2")) + "\n")
         self.assertEqual(self.told_to(c, "kumquat"), ["desk"])
 
+    def test_one_device_that_cannot_be_read_takes_nobody_else_away(self):
+        c = self.with_phone()
+        self.asks(c)
+        write(os.path.join(self.tmp, "secrets", "devices", "broken.conf"), "[Interface]\nPrivateKey = x\nAddress = 10.8.6.20/16\n")
+        c._phone_put("broken", near=time.time(), key="", by="gate")
+        with mock.patch.object(controlmod.util, "warn") as warned:
+            self.assertEqual(self.told_to(c, "kumquat"), ["desk", "pixel"])
+            self.assertIsNotNone(self.asks(c)[0])
+        self.assertIn("broken", str(warned.call_args_list))
+
     def test_a_closed_store(self):
         c = self.with_phone()
         with mock.patch.object(controlmod.Control, "locked", lambda _self: True):

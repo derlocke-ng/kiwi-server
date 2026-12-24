@@ -8205,7 +8205,13 @@ class Control:
         names = [n for n in self.devices() if n not in desks and n not in fleet.hosts and not n.endswith("-join")]
 
         def read():
-            return {near.device_public(fleet, n, self.device_config(n) or ""): n for n in names}
+            out = {}
+            for n in names:
+                try:
+                    out[near.device_public(fleet, n, self.device_config(n) or "")] = n
+                except (KiwiError, OSError, ValueError) as e:       # (one that cannot be read is no reason to know none)
+                    util.warn("control: the WireGuard key of the device %s: %s" % (n, e))
+            return out
         try:
             changed = os.stat(os.path.join(self.fleet_dir, "secrets", "devices")).st_mtime_ns
         except OSError:
@@ -8222,10 +8228,14 @@ class Control:
         for name, e in sorted(self._phones_kept().items()):
             if not isinstance(e, dict) or now - (e.get("near") or 0) > near.DESK_FRESH or name in leaves or name in desks:
                 continue
-            config = self.device_config(name)
-            if config is None or near.device_public(fleet, name, config) != e.get("key"):      # (removed; another one of its name)
+            try:
+                config = self.device_config(name)
+                if config is None or near.device_public(fleet, name, config) != e.get("key"):      # (removed; another one of its name)
+                    continue
+                place = near.phone(config, masters, fleet.mesh_default())
+            except (KiwiError, OSError, ValueError) as err:         # (the PCs and the other phones stay)
+                util.warn("control: the phone %s stays with the masters: %s" % (name, err))
                 continue
-            place = near.phone(config, masters, fleet.mesh_default())
             shared = dict(place["keys"]).get(e.get("by")) if e.get("by") else None
             if place["one"] and shared:         # (full where its person may change it, as for a desktop)
                 out[name] = (place["full"] or name in own, shared)
@@ -8305,23 +8315,30 @@ class Control:
                 self._phone_asks = {a: ts for a, ts in self._phone_asks.items() if ts and now - ts[-1] < 60}
         if not near.asked_well(public, when, nonce, sign, now):
             return None, "refused"
-        fleet, groups, lan_groups = self._near_data()
-        name = self._phones_by_key(fleet).get(public)
-        config = self.device_config(name) if name and name not in self._leaving() else None
-        masters = cli.masters_seen(fleet)
-        place = near.phone(config, masters, fleet.mesh_default()) if config else None
+        try:
+            fleet, groups, lan_groups = self._near_data()
+            name = self._phones_by_key(fleet).get(public)
+            config = self.device_config(name) if name and name not in self._leaving() else None
+            masters = cli.masters_seen(fleet)
+            place = near.phone(config, masters, fleet.mesh_default()) if config else None
+        except (KiwiError, OSError, ValueError) as e:
+            util.warn("control: a phone's question was not answered: %s" % e)
+            return None, "closed"
         # (nobody's key where there is none: as much work, so the time does not say which keys the network knows)
         found = near.asked_with(place["keys"] if place else [("", pysecrets.token_bytes(32))], public, when, nonce, sign)
         if found is None:
             return None, "refused"
         self._phone_put(name, near=now, key=public, by=found[0])
         body = ""
-        if place["one"] and groups is not None and self._near_rules():
-            told = near.with_gateways(fleet, near.fresh(self.reports_dir, now, list(fleet.hosts)), self.__dict__.setdefault("_near_gateways", {}))
-            tickets = near.tickets(fleet, told, name, now, masters)
-            if tickets:
-                second = next((m["mesh"] for m in masters[1:] if m["mesh"] != masters[0]["mesh"]), "")
-                body = near.text(near.desk_lines(fleet, told, name, "", groups, lan_groups, second, phone=True) + tickets)
+        try:
+            if place["one"] and groups is not None and self._near_rules():
+                told = near.with_gateways(fleet, near.fresh(self.reports_dir, now, list(fleet.hosts)), self.__dict__.setdefault("_near_gateways", {}))
+                tickets = near.tickets(fleet, told, name, now, masters)
+                if tickets:
+                    second = next((m["mesh"] for m in masters[1:] if m["mesh"] != masters[0]["mesh"]), "")
+                    body = near.text(near.desk_lines(fleet, told, name, "", groups, lan_groups, second, phone=True) + tickets)
+        except (KiwiError, OSError, ValueError, TypeError, AttributeError) as e:
+            util.warn("control: the gateway nodes for the phone %s: %s" % (name, e))
         return body.encode(), near.answer_signature(near.phone_key(found[1]), nonce, body.encode())
 
     def near_line(self, name):

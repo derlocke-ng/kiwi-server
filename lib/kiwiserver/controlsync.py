@@ -1848,6 +1848,47 @@ def recovery_api(fleet_dir, fleet_name, password, recovery, key=None):
                               "controller still opens with the old one, until a sync with it has gone through (%s)" % e)
 
 
+def reset_api(api, what="", body=None):
+    """The credential reset (credreset.py) as the control node has it, after `what`: ask, confirm or stop."""
+    status, out = api.call("POST", "/api/credential-reset/" + what, body or {}) if what else api.call("GET", "/api/credential-reset")
+    if status == 404 and "state" not in out:
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date first")
+    if status != 200:
+        raise util.NamedError("reset-closed" if out.get("closed") else "reset-refused", out.get("error") or "the control node refused (%d)" % status)
+    return out
+
+
+def reset_finish(fleet_dir, fleet_name, api, key, password, recovery, asked=0):
+    """The new network password and the public half of the new recovery key to the control node; this controller's own secret
+    key only when the store is closed there, which it opens for this one step. Then this copy takes the node's. `asked`: when it
+    was asked for, which tells this reset from an earlier one."""
+    body = {"password": password, "recovery": storemod.public_of(recovery), "copy_key": storemod.copy_key_from(recovery)}
+    try:
+        try:
+            reset_api(api, "finish", body)
+        except util.NamedError as e:
+            if util.error_name(e) != "reset-closed":
+                raise
+            reset_api(api, "finish", dict(body, key=key))
+    except util.NamedError as e:
+        if util.error_name(e) != "control-node-silent":
+            raise
+        # the answer is lost, not what was done: how it ended is asked
+        try:
+            last = reset_api(api).get("last") or {}
+        except (KiwiError, OSError):
+            last = None
+        if last is None:
+            raise util.NamedError("recovery-not-sent", "keep the new recovery key and password: the control node did not say whether it took them (%s)" % e)
+        if last.get("how") != "done" or last.get("asked") != asked:
+            raise KiwiError("the control node did not take them (%s): nothing changed" % e)
+    try:
+        pull_api(fleet_dir, fleet_name, key=key)
+    except (KiwiError, OSError) as e:
+        raise util.NamedError("recovery-not-sent", "the new network password and recovery key are in place. The network data of this "
+                              "controller is not in sync yet (%s)" % e)
+
+
 def push_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
     if settle_pending(fleet_dir, fleet_name):
         return 0

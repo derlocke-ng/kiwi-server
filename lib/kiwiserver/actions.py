@@ -135,6 +135,8 @@ ACTIONS = {
         "take-over": ("", "the spare becomes the control node, with the network password (a person's step)",
                       "--force --identity"),
         "new-password": ("", "a new network password for a forgotten one, with the recovery key (asked for, or on stdin)", "--identity"),
+        "credential-reset": ("[ask|confirm|stop|finish]", "network password and recovery key both lost: a controller asks, 24 hours later it sets both",
+                             "--identity --porcelain"),
         "charge": ("register|look|hand|undo|finish|swap|forget", "the control node's own steps of a takeover",
                    "--name --force --dir --ssh"),
         "spare-send": ("", "the control node's own step: its data to the spare, every minute", ""),

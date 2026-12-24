@@ -6454,6 +6454,44 @@ def control_new_password(fleet_dir, key):
     util.say("the new network password is set: log in on the control page with it")
 
 
+def control_credential_reset(args, fleet_dir, key):
+    """control credential-reset NETWORK [ask|confirm|stop|finish]: the network password and the recovery key are both lost
+    (credreset.py). Without a word: how it stands. finish: the new recovery key is made and kept here, then the new password;
+    on stdin (Kiwi Server) a line each."""
+    from . import controlsync, ui
+    what = args.link or ""
+    if what not in ("", "ask", "confirm", "stop", "finish"):
+        raise KiwiError("ask, confirm, stop or finish")
+    api, key = controlsync.api_for(fleet_dir, key, timeout=120)
+    if what != "finish":
+        r = controlsync.reset_api(api, what)
+        if args.porcelain:
+            print(json.dumps(r))
+            return
+        said = {"none": "no credential reset is under way", "ready": "%s can finish the credential reset now" % r.get("by"),
+                "waiting": "%s asked for a credential reset: %s left. Any controller can stop it" % (r.get("by"), ui.short(r.get("left") or 0))}
+        util.say({"ask": "asked: every controller and admin is told. ", "stop": "stopped: "}.get(what, "") + said[r["state"]])
+        return
+    r = controlsync.reset_api(api)
+    if "finish" not in r["can"]:
+        raise KiwiError("the credential reset cannot be finished here now: %s" % (
+            "none is under way" if r["state"] == "none" else "%s asked for it" % r["by"] if not r.get("mine") else "%s left" % ui.short(r["left"])))
+    st = store.Store(fleet_dir)
+    if sys.stdin.isatty():
+        secret = store.keygen(st.pq())[0]
+        new, again = [getpass.getpass(q) for q in ("new network password (12 or more): ", "the same again: ")]
+        if new.strip() != again.strip():
+            raise KiwiError("the two new passwords are not the same")
+        if not keeper(None)(secret):
+            raise KiwiError("nothing changed: the new recovery key was not typed back")
+    else:
+        secret, new = [sys.stdin.readline().strip() for _ in range(2)]
+    if not store.is_identity(secret) or store.is_pq(secret) != st.pq():
+        raise KiwiError("that is not a recovery key of this secret store's kind")
+    controlsync.reset_finish(fleet_dir, os.path.basename(args.fleet), api, key, new, secret, r["at"])
+    util.say("the new network password and the new recovery key are in place, and every login of the control page ended")
+
+
 def control_charge(args, fleet_dir):
     """control charge NETWORK register|look|hand|undo|finish|swap|forget: the steps of a takeover that reach a machine, or
     the fleet file. JSON for the process that asked."""
@@ -6632,6 +6670,9 @@ def cmd_control(args):
         return
     if args.action == "new-password":   # the network password is forgotten: a new one, with the recovery key
         control_new_password(fleet_dir, key)
+        return
+    if args.action == "credential-reset":       # both lost: a controller asks for new ones
+        control_credential_reset(args, fleet_dir, key)
         return
     if args.action == "charge":         # who is the control node (charge.py, takeover.py): run by the control node and its spare
         print(json.dumps(control_charge(args, fleet_dir)))
@@ -7716,7 +7757,7 @@ def status_from_control(fleet, args):
     if not rows or {h["host"] for h in rows} != names or not all(fresh(h) for h in rows):
         return None             # a machine it does not know yet, or an old word on one: asked from here
     # with the emergencies nobody has yet (Control.emergencies): the app shows them with "I have it"
-    return {"hosts": rows, "from": "control", "time": when, "emergencies": seen.get("emergencies") or [],
+    return {"hosts": rows, "from": "control", "time": when, "emergencies": seen.get("emergencies") or [], "reset": seen.get("reset"),
             "silent": seen.get("silent") or []}         # (the services that do not answer: Overview's Services down)
 
 
@@ -13023,7 +13064,7 @@ def build_parser():
     s = sub("control", cmd_control)
     s.add_argument("action", choices=["push", "pull", "diff", "join", "invite", "requests", "accept", "deny", "ring", "activity", "run",
                                       "events", "watch", "ack", "order", "orders", "add", "device", "invites", "controllers", "admins", "settings",
-                                      "scim", "spare", "former", "publish", "spare-send", "charge", "take-over", "new-password", "offboard"],
+                                      "scim", "spare", "former", "publish", "spare-send", "charge", "take-over", "new-password", "credential-reset", "offboard"],
                    help="events: the control node's events as they come (old name: watch); activity: the audit log; "
                         "ring: its Tang servers; order, orders: a job for a machine agent, and its jobs; add: a device or "
                         "desktop through the control node; device: its tunnel; invites: the controller invites that are out; controllers: the "
@@ -13033,12 +13074,14 @@ def build_parser():
                         "publish: a network restored from a network backup reaches the machines (without --yes: only shown); "
                         "take-over: that machine becomes the control node now (asks for the network password); "
                         "new-password: a new network password, with the recovery key; "
+                        "credential-reset: that password and the recovery key both lost: a controller asks for new ones; "
                         "offboard: an account's access ends and what it could know is rotated (without --yes: only listed)")
     s.add_argument("fleet", metavar="network")
     s.add_argument("link", nargs="?", help="join: the controller invite from the control page; accept, deny: the controller's name; "
                                            "run: the job (apply, update, status, plan, check, backup …); ack: the incident; "
                                            "order, orders: the machine; add: phone, vpn (a device), desktop or managed; device: its name; "
-                                           "scim: new (shown once) or withdraw; spare: the machine, or off")
+                                           "scim: new (shown once) or withdraw; spare: the machine, or off; "
+                                           "credential-reset: ask, confirm, stop or finish")
     s.add_argument("more", nargs="*", help="run: the machines; order: restart|start|stop CONTAINER, or update (a desktop: update, profile, restart, enforce); add: the name")
     s.add_argument("--group", help="add: the VPN group of the device or desktop")
     s.add_argument("--manage", action="store_true", help="add: also a controller (a phone: one QR code for the Kiwi app; a desktop: a controller invite for Kiwi Server)")

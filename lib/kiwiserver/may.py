@@ -238,6 +238,8 @@ ROUTES.update(_routes(
     "POST:/api/controllers/password GET:/api/controllers/waiting POST:/api/controllers/waiting/{name}",
     "DELETE:/api/controllers/{name} POST:/api/controllers/{name}/person POST:/api/controllers/{name}/admin-here",
     "POST:/api/control/password",
+    # the network password and the recovery key both lost (credreset.py); its stop and its state: every controller, below
+    "POST:/api/credential-reset",
     # the spare control node chosen, and "this is the control node" said again after another one took over
     "POST:/controllers/former-end GET:/api/control/former POST:/api/control/former",
     "POST:/controllers/spare POST:/api/spare POST:/controllers/act-again POST:/api/charge/again",
@@ -249,6 +251,10 @@ ROUTES.update(_routes(
     "POST:/lock POST:/api/store/lock POST:/api/store/close GET:/api/store POST:/api/store/delete-old",
     "POST:/api/store/move GET:/api/store/move/{move_id} POST:/api/store/move/{move_id}/cancel POST:/api/store/rekey POST:/api/store/recovery",
     "GET:/api/store/rekey/{move_id} POST:/api/store/rekey/{move_id}/cancel"))
+# (whoever is told of a credential reset may stop it: a controller of any role; the route asks for an admin's login)
+ROUTES[("POST", "/api/credential-reset/{what}")] = {"stop": SELF, "": "controllers"}
+ROUTES[("POST", "/credential-reset/{what}")] = {"stop": SELF, "": "controllers"}
+ROUTES[("GET", "/api/credential-reset")] = SELF
 ROUTES.update(_routes(
     "secrets",
     "GET:/api/fleet GET:/backups/network.tar GET:/hosts/{name}/media GET:/desktops/{name}/media",
@@ -268,6 +274,25 @@ SHOWS = {"/hosts/{name}": {"luks": "secrets"}, "/desktops/{name}": {"luks": "sec
          "/hosts/{name}/server": {"rescue": "secrets"}}
 # folds of a place that lead to a change: a button to one is for who may make it
 MARKS = {"rebuild": "settings", "remove": "settings", "move": "settings", "link": "settings"}
+
+# ---- while a credential reset is under way (credreset.py): who manages the network, how it is told and the store stay as
+# they are, or who asked for it could take everybody's say away meanwhile. What reads, runs jobs and updates goes on ------
+FROZEN = ("settings", "accounts", "controllers")
+# ...but the reset itself, what takes the network password or the recovery key (it ends the reset), removing the controller
+# that asked (the route checks the name), and what is no change by a person
+UNFROZEN = frozenset([("POST", "/api/credential-reset", ""), ("POST", "/api/credential-reset/{what}", ""), ("POST", "/credential-reset/{what}", ""),
+                      ("POST", "/api/control/password", ""), ("POST", "/api/store/recovery", ""), ("POST", "/recovery-kept", ""),
+                      ("POST", "/recovery/try", ""), ("POST", "/api/recovery/try", ""), ("DELETE", "/api/controllers/{name}", ""),
+                      ("POST", "/api/v1/state", ""), ("POST", "/api/charge/again", ""), ("POST", "/controllers/act-again", "")]
+                     + [("POST", "/controllers/{what}", w) for w in ("password", "recovery", "recovery-key", "remove")])
+
+
+def frozen(method, path, params=None):
+    """Is this route refused while a credential reset is under way? A job: by its action's word (JOBS), where it starts."""
+    if method in ("GET", "HEAD") or route_rule(method, path, params) not in FROZEN:
+        return False
+    return not {(method, path, ""), (method, path, str((params or {}).get("what") or ""))} & UNFROZEN
+
 
 WORDS = tuple(word for word, _least in MAY)
 SPECIAL = (OPEN, SELF, WATCH, JOB, ORDER)

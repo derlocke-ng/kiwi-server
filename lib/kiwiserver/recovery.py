@@ -862,11 +862,16 @@ def ways_in(fleet, roles, hosts):
     out = []
     if st.exists():
         out.append({"id": "recovery", "title": "Recovery key", "line": "The network data and every network backup",
-                    "info": "Keep it on paper or in a password manager that does not run on this network."})
+                    "info": "Keep it on paper or in a password manager that does not run on this network. "
+                            + ("Lost: the network password sets a new one." if any(n == "control" for n, _k in st.ways()) else
+                               "Lost: a controller sets a new one.")})
         names_ = [n for n, _k in st.ways() if n not in ("recovery", "control")]
         if any(n == "control" for n, _k in st.ways()):
             out.append({"id": "password", "title": "Network password", "line": "The control page and its secret store",
                         "info": "Forgotten: the recovery key sets a new one."})
+            if names_:
+                out.append({"id": "reset", "title": "Credential reset", "line": "When the password and recovery key are both lost",
+                            "info": "An admin controller asks for new ones (Controllers). It waits 24 hours, and any controller can stop it."})
         if names_:
             out.append({"id": "controllers", "title": "Controllers", "line": "The network data, each with its own key",
                         "info": "%s." % names(names_)})

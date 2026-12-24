@@ -7612,6 +7612,7 @@ class Window(Adw.ApplicationWindow):
         self.watching, self.watcher, self.watch_due, self.last_poll = None, None, False, 0     # control watch
         self.following = False    # a fetch after the control node said something changed (follow_there)
         self.writers = []         # the app's own commands that write the network's file right now (writing())
+        self.reset = None         # a credential reset as this controller sees it (credreset.py)
         self.emergencies = []     # the control node's emergencies: [{key, text, since, by}]
         self.silent = []          # the control node's services that do not answer: [{host, site, label, since}]
         self.busy = False
@@ -11193,6 +11194,7 @@ class Window(Adw.ApplicationWindow):
                 "asking": self.fleet_info.get("asking") or [], "restored": self.fleet_info.get("restored") if self.doc.path else None,
                 "polling": self.polling, "here": {"on_vpn": self.on_network}, "emergencies": self.emergencies if self.doc.path else [],
                 "silent": self.silent if self.doc.path else [], "device_count": self.device_count(),
+                "reset": self.reset if self.doc.path else None,
                 "controllers": ctl, "sshca": ca, "titles": self.part_titles(),
                 **({"admins": self._admins[1]} if getattr(self, "_admins", None) and self._admins[0] == self.doc.path
                    and self._admins[1] else {}),
@@ -11350,6 +11352,8 @@ class Window(Adw.ApplicationWindow):
             "spare-take": lambda typed: (self.spawn(["control", "take-over", path], "The spare control node takes over…",
                                                     secret=str((typed or {}).get("password") or "")),
                                          setattr(self, "_controllers_asked", False)),
+            "reset-ask": lambda: self.reset_do("ask"), "reset-confirm": lambda: self.reset_do("confirm"),
+            "reset-stop": lambda: self.reset_do("stop"), "reset-finish": lambda: self.reset_finish(),
             "network-password": lambda: self.new_network_password(), "recovery-try": self.try_recovery_key,
             "admins-login": lambda: self.spawn(["accounts", path, "connect", (getattr(self, "_admins", None) or ("", {}))[1].get("control_host") or "",
                                                 "control-page"], "Turning on account login…"),
@@ -11479,6 +11483,75 @@ class Window(Adw.ApplicationWindow):
                 said = ((err or out).strip().replace("error: ", "").replace(":: ", "").splitlines() or [""])[-1]
                 GLib.idle_add(lambda: (self.toast("The new network password is set") if rc == 0 else self.alert(
                     "Password not changed", said[:1].upper() + said[1:]), self.poll(), False)[-1])
+            threading.Thread(target=work, daemon=True).start()
+        dlg.connect("response", answer)
+        dlg.present(self)
+
+    def reset_do(self, what):
+        """The credential reset asked, confirmed or stopped with this controller's key (`control credential-reset`)."""
+        path = self.doc.path
+
+        def done(rc, out, err):
+            if rc == 0:
+                self.reset = json.loads(out)
+                self.toast({"ask": "Asked: every controller and admin is told", "confirm": "Confirmed"}.get(what, "Credential reset stopped"))
+                self.render_current()
+            else:
+                self.alert("Credential reset", (err or out).strip().replace("error: ", ""))
+            self.poll()
+            return False
+
+        def work():
+            got = run_cli(self.cli, ["control", "credential-reset", path, what, "--porcelain"], timeout=150)
+            GLib.idle_add(done, *got)
+        threading.Thread(target=work, daemon=True).start()
+
+    def reset_finish(self):
+        """The wait is over: the new recovery key made here, shown and typed back, with the new network password."""
+        path = self.doc.path
+
+        def made():
+            rc, out, err = run_cli(self.cli, ["secrets", "recovery", path, "--make"])
+            key = out.strip()
+            GLib.idle_add(lambda: (self.reset_show(key) if rc == 0 and re.fullmatch(r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+", key) else
+                                   self.alert("No new recovery key", (err or out).strip().replace("error: ", "")), False)[-1])
+        threading.Thread(target=made, daemon=True).start()
+
+    def reset_show(self, key):
+        dlg = Adw.AlertDialog(heading="Credential reset", body="Write the new recovery key down or put it in a password manager now. "
+                                                               "Then type its last 8 characters and a new network password.")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        shown = Gtk.Label(label=key, selectable=True, wrap=True, wrap_mode=Pango.WrapMode.CHAR, css_classes=["monospace"])
+        typed = Gtk.Entry(placeholder_text="Its last 8 characters")
+        new, again = [Gtk.PasswordEntry(show_peek_icon=True, placeholder_text=t) for t in ("New password", "New password again")]
+        for w in (shown, typed, new, again):
+            box.append(w)
+        for e in (typed, new, again):
+            e.connect("changed", lambda *_: dlg.set_response_enabled("go", typed.get_text().strip().upper() == key[-8:].upper() and len(
+                new.get_text().strip()) >= 12 and new.get_text() == again.get_text()))
+        dlg.set_extra_child(box)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", "Replace both")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_response_enabled("go", False)
+        dlg.set_close_response("cancel")
+        path = self.doc.path
+
+        def answer(_d, r):
+            given = "%s\n%s\n" % (key, new.get_text())       # on stdin, never among the arguments
+            shown.set_label("")
+            for e in (new, again):
+                e.set_text("")
+            if r != "go":
+                return
+
+            def work():
+                rc, out, err = run_cli(self.cli, ["control", "credential-reset", path, "finish"], input=given, timeout=300)
+                said = ((err or out).strip().replace("error: ", "").replace(":: ", "").splitlines() or [""])[-1]
+                # (a dialog that stays: a key written down that may be the one, or may open nothing)
+                GLib.idle_add(lambda: (self.toast("The new password and recovery key are in place") if rc == 0 else self.alert(
+                    "Keep the new key" if told(err, err, "recovery-not-sent", "keep the new recovery key") else "Nothing was replaced",
+                    said[:1].upper() + said[1:]), self.poll(), False)[-1])
             threading.Thread(target=work, daemon=True).start()
         dlg.connect("response", answer)
         dlg.present(self)
@@ -13111,6 +13184,7 @@ class Window(Adw.ApplicationWindow):
             now = time.time()
             before = {(h, p["text"]): p for h, a in self.live.items() for p in a.get("problems") or []}
             self.live = {h["host"]: h for h in live["hosts"]}
+            self.reset = live.get("reset")
             self.emergencies = live.get("emergencies") or []       # from the control node's look (Control.emergencies)
             self.silent = live.get("silent") or []                 # its services that do not answer (Overview: Services down)
             if self.checked:        # not at the first look: then everything would be new

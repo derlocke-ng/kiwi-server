@@ -32,7 +32,7 @@ from . import addflow, addone
 from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml
-from . import VERSION, charge as chargemod, firmware as firmwaremod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
+from . import VERSION, charge as chargemod, credreset, firmware as firmwaremod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
 from . import facts, may as maymod, scim as scimmod, store as storemod, thin, titles as titlesmod, windows as windowsmod
 from .control import ACTIONS, HOST, HOSTS_MOST, MANY, MODULE, PERSON, SAID_PERSON, Control
 
@@ -589,7 +589,9 @@ TEMPLATES = {
 <div class="actions"><button{% if not folded %} class="primary"{% endif %}>{{ "Open and log in" if locked else "Log in" }}</button></div></form>
 {% if folded %}</details>{% endif %}
 <details><summary>Forgot the password?</summary><p><a href="/recover">Reset with the recovery key</a>.</p>
-<p class="muted">Or in Kiwi Server: <em>Controllers</em>, <em>Network password</em>.</p></details>{% endblock %}""",
+<p class="muted">Or in Kiwi Server: <em>Controllers</em>, <em>Network password</em>.</p>
+<p class="muted">Recovery key lost too: <em>Controllers</em>, <em>Credential reset</em>, in Kiwi Server or Kiwi.</p></details>
+{% if reset %}<p class="warn"><strong>Credential reset under way.</strong> Any controller can stop it.</p>{% endif %}{% endblock %}""",
 
     "setup.html": """{% extends "base.html" %}{% set bar = {"title": "Start a new network"} %}{% block main %}
 {% macro field(q, name, value, err, preset="") %}{% if q.type == "choice" and q.options | length == 1 %}
@@ -824,7 +826,9 @@ nodes, then your phone{% endif %}.</p>{% endif %}{% endblock %}""",
 <input id="pw" type="password" name="password" autocomplete="new-password">
 <label for="pw2">The password again</label><input id="pw2" type="password" name="again" autocomplete="new-password">
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
-<div class="actions"><button class="primary">Set password</button></div></form>{% endblock %}""",
+<div class="actions"><button class="primary">Set password</button></div></form>
+<div class="card"><h2>Recovery key lost?</h2><p>A controller asks for a credential reset: Kiwi Server or Kiwi, <em>Controllers</em>.
+After 24 hours it sets a new network password and recovery key. A second admin controller can confirm it at once.</p></div>{% endblock %}""",
     "index.html": """{% extends "base.html" %}{% set bar = {"title": "Overview", "sub": checked_line(looked, looking),
 "tip": ("Checked " ~ ago(looked) ~ " ago. A status check runs every ten minutes by itself.") if looked else ""} %}{% block main %}
 {% set bad = machines|selectattr("state", "in", ["bad", "down"])|list %}{% set warn = machines|selectattr("state", "equalto", "warn")|list %}
@@ -2904,11 +2908,16 @@ def make_app(control: Control):
         if r is not None and not maymod.allows(r, word):
             raise Refused(word, r)
 
+    class Frozen(Exception):
+        """A change that is refused while a credential reset is under way (may.frozen)."""
+
     def need_job(request, action, at=""):
         """Refuses the start of a job its role may not start (may.JOBS). An action that is none: the route says so."""
         word = maymod.job_needs(action, at)
         if word:
             need(request, word)
+            if word in maymod.FROZEN and control.cred_reset().waits():
+                raise Frozen()
 
     @functools.lru_cache(maxsize=4096)
     def route_of(method, path):
@@ -2956,6 +2965,9 @@ def make_app(control: Control):
                     and not control.may_own(who, "GET", "/api/watch"):
                 raise Refused("read", control.role_of(who, controller=True, watch=True))
             return
+        if maymod.frozen(request.method, getattr(route, "path", ""), request.path_params) and control.cred_reset().waits() and asking(request):
+            need(request, rule)
+            raise Frozen()
         if not allowed(request, rule or maymod.WORDS[-1]) and own(request, getattr(route, "path", "")):
             return
         need(request, rule or maymod.WORDS[-1])     # (a route without a rule, which tests/test_may.py fails for: an admin's)
@@ -2977,6 +2989,13 @@ def make_app(control: Control):
             r = PlainTextResponse("Needs the role %s.\n" % needs)
         r.status_code = 403
         return r
+
+    @app.exception_handler(Frozen)
+    async def frozen(request: Request, exc):
+        """423 {"error", "reset": true}: a credential reset is under way (GET /api/credential-reset), and one click stops it."""
+        if wants_json(request) or request.url.path.startswith("/api/") or "authorization" in request.headers:
+            return JSONResponse({"error": credreset.FROZEN, "reset": True}, status_code=423, headers={"Cache-Control": "no-store"})
+        return went(request, "/", error=credreset.FROZEN)
 
     from . import bodylimit, machineagent
     # what a request may carry, where it is not bodylimit.DEFAULT (1 MiB)
@@ -3178,6 +3197,8 @@ def make_app(control: Control):
             tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">'
                                     % control.csrf(request.cookies.get(COOKIE)))
         kw.setdefault("alone", alone())
+        if template == "login.html":            # (nobody is logged in: that there is one, not who asked)
+            kw["reset"] = control.cred_reset().waits()
         if kw.get("live"):
             kw["mark"] = control.changes()
         # where the header bar's Check now comes back to: this page, or its area after a form was sent
@@ -6926,7 +6947,7 @@ def make_app(control: Control):
         asking = set(control.asking())
         engine = {n: e for n, e in control.engine().items() if n not in asking}
         hosts = [dict(h, engine=engine[h["host"]]) if h.get("host") in engine else h for h in st.get("hosts") or []]
-        return dict(st, hosts=hosts, emergencies=control.emergencies(), silent=silent, locked=control.locked(), down=control.down())
+        return dict(st, hosts=hosts, emergencies=control.emergencies(), reset=reset_state(request), silent=silent, locked=control.locked(), down=control.down())
 
     def without_secrets(row):
         """A machine as `list --porcelain` has it, without what only who may see secrets gets: its game servers'
@@ -8067,7 +8088,9 @@ def make_app(control: Control):
         if name in ("control", "recovery"):
             return JSONResponse({"error": "%s is %s: it is not removed here" % (name, CONTROLLER_WORDS[name])}, status_code=400)
         try:
+            control.cred_reset().may_remove(name)
             control.remove(name, who)
+            control.cred_reset().look()
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return {"removed": name, "controllers": controller_rows(who)}
@@ -9193,7 +9216,10 @@ def make_app(control: Control):
                 "backup-to": {"post": "/run", "fields": {"action": "backup-to", "host": host, "module": rest.split(":")[0]}},
                 "revoke-invite": {"post": "/controllers/withdraw", "fields": {"name": rest}}, "rekey": {"href": "/controllers/move"},
                 "delete-old-store": {"post": "/controllers/delete-old"}, "lost": {"href": "/controllers/lost"}, "recovery-try": {"href": "/recovery/try"},
-                "recovery-try-go": {"post": "/recovery/try"}, "page-password": {"post": "/controllers/password"},
+                "recovery-try-go": {"post": "/recovery/try"},
+                # (reset-finish: Kiwi makes the recovery key itself, POST /api/credential-reset/finish)
+                "reset-stop": {"post": "/credential-reset/stop"}, "reset-confirm": {"post": "/credential-reset/confirm"},
+                "reset-ask": {"post": "/credential-reset/ask"}, "reset-finish": None, "page-password": {"post": "/controllers/password"},
                 "rebuild": {"href": "/hosts/%s#rebuild" % host},
                 "device-qr": {"post": "/devices/show", "fields": {"name": host}},
                 "source-add": {"post": "/modules/add"}, "sources-check": {"href": "/modules?check=1"},
@@ -9318,7 +9344,7 @@ def make_app(control: Control):
                  "next": lambda _p: markupsafe.Markup(env.get_template("steps.html").render(**common)),
                  "picture": lambda p: slot_group(p, '<div class="card pic"><div class="wide">%s</div><div class="narrow">%s</div></div>'
                                                  % (wide, narrow)) if wide else ""}
-        place = uimod.home(dict(net, error=st.get("error")))
+        place = uimod.home(dict(net, error=st.get("error"), reset=reset_state(request)))
         body = uihtml.draw(place["parts"], PageCtx(request, net, slots, "/"))
         return page("ui.html", request, "/", live=True, adw=True, place=place, body=body)
 
@@ -9430,7 +9456,7 @@ def make_app(control: Control):
             net["viewer_own"] = [w.strip() for w in request.headers.get("x-kiwi-own", "")[:500].split(",")]
             for c in net["controllers"]:
                 c["me"] = c["name"] == me
-        net["spare"] = control.spare_state()
+        net["spare"], net["reset"] = control.spare_state(), reset_state(request)
         place = uimod.controllers(net)
         tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
         common = dict(kw, tok=tok, ca=control.sshca(), old_store=bool(control.store.old_files()), invites=control.invites_out(),
@@ -9832,7 +9858,9 @@ def make_app(control: Control):
                 link = control.new_invite(base_url(request), u)
                 return controllers_page(request, invite=link, invite_qr=markupsafe.Markup(control.qr_svg(link)))
             if what == "remove":
+                control.cred_reset().may_remove(name)
                 control.remove(name, u)
+                control.cred_reset().look()
                 return went(request, "/controllers", "%s is removed." % name, removed=name)
             if what == "person":
                 control.set_person(name, person, u, any(c for _w, c in asking(request)))    # (Kiwi posts the page's form with its token: a controller then)
@@ -9919,6 +9947,75 @@ def make_app(control: Control):
         except KiwiError as e:
             return JSONResponse(dict({"error": str(e)}, **({"both": True} if util.error_name(e) == "recovery-not-sent" else {})), status_code=400)
         return {"changed": True}
+
+    # ---- the network password and the recovery key both lost (credreset.py; docs/design/controllers.md) -----------------
+    def reset_state(request):
+        """The credential reset as who asks sees it (CredentialReset.state); None: nobody is logged in."""
+        who = asking(request)
+        if not who:
+            return None
+        name, controller = who[-1]
+        return control.cred_reset().state(name, controller, admin=role(request) == "admin")
+
+    def reset_do(request, what, who, body=None):
+        """One step of it. `who`: (its name, a controller?). KiwiError says why not."""
+        name, controller = who
+        reset, at = control.cred_reset(), address(request)
+        if what == "stop":
+            if not controller and role(request) != "admin":
+                raise KiwiError("stopping it takes a controller, or an admin's login")
+            if not reset.stop(name, at):
+                raise KiwiError("no credential reset is under way")
+            return
+        if not controller:
+            raise KiwiError("a controller does this with its own key: Kiwi Server, or Kiwi on a phone")
+        if what == "ask":
+            reset.ask(name, at)
+        elif what == "confirm":
+            reset.confirm(name, at)
+        elif what == "finish":
+            reset.finish(name, *[str((body or {}).get(k) or "") for k in ("password", "recovery", "copy_key", "key")], address=at)
+        else:
+            raise KiwiError("a credential reset is asked, confirmed, stopped or finished")
+
+    @app.get("/api/credential-reset")
+    def api_reset(request: Request):
+        """{state: none | waiting | ready, can: [ask, confirm, stop, finish], closed, hours, last; under way also by, person, at,
+        left (seconds), confirmed, mine}: what `can` names, who asks may do now. For every controller and login."""
+        got = reset_state(request)
+        if got is None:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return JSONResponse(got, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/credential-reset")
+    @app.post("/api/credential-reset/{what}")
+    async def api_reset_do(request: Request, what: str = "ask"):
+        """The network password and the recovery key are both lost. {} asks for new ones (an admin controller; 24 hours), confirm: a
+        second admin controller ends the wait, stop: every controller, and an admin's login. finish {password, recovery, copy_key,
+        key?}: by the controller that asked; `recovery` is the public half of the recovery key it made, `key` its own secret key, only
+        when `closed`. -> the state (GET). 409: not now."""
+        who = asking(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request) if what == "finish" else {}
+        if body is None:
+            return JSONResponse({"error": "a JSON object: {password, recovery, copy_key}"}, status_code=400)
+        try:
+            await run_in_threadpool(reset_do, request, what, who[-1], body)
+        except KiwiError as e:
+            return JSONResponse(dict({"error": str(e)}, **({"closed": True} if util.error_name(e) == "reset-closed" else {})), status_code=409)
+        return JSONResponse(await run_in_threadpool(reset_state, request), headers={"Cache-Control": "no-store"})
+
+    @app.post("/credential-reset/{what}")
+    def page_reset_do(request: Request, what: str, csrf: str = Form("")):
+        if not posted(request, csrf):
+            return login_page()
+        said = {"stop": "The credential reset is stopped.", "confirm": "The credential reset is confirmed.", "ask": "Asked: 24 hours from now."}
+        try:
+            reset_do(request, what if what in said else "", asking(request)[-1])
+        except KiwiError as e:
+            return went(request, "/", error=e)
+        return went(request, "/", said[what])
 
     @app.get("/api/store/move/{move_id}")
     @app.get("/api/store/rekey/{move_id}")          # the word list of 8 Dec 2026; the old name stays

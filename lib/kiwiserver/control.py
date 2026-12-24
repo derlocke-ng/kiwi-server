@@ -422,6 +422,7 @@ class Control:
         self._kept_logs = {}                  # a job that runs: its id -> what is kept of its log so far (_mirror)
         self._restarted_jobs()
         self.store = storemod.Store(self.fleet_dir)
+        self.store.finish_swap()              # (a credential reset a power cut stopped in its last step: before anything reads)
         self.kiwi = kiwi_cmd or [sys.executable, "-m", "kiwiserver"]
         # the newest kiwi-server release of this one's major: Update network brings it here first. And the newest there
         # is: a later major is said on Home, and taken by nobody but a person
@@ -520,6 +521,7 @@ class Control:
         self._looked = False                  # did it ask since its start whether another one took over (looks_first)
         self._named = False                   # the masters' DNS servers lead the control page's name here (names_tick)
         self._sums = {}                       # install media's SHA-256 by path, with the size and time they were taken at
+        self._cred_reset = None               # (cred_reset)
         self._ended = {}                      # account:<name> -> since when none of its logins counts (sessions_end)
         self._live = {}                       # account:<name> -> its login's last use (roles_tick looks at these)
         self._roles_lock = threading.Lock()   # roles.json: one writer at a time
@@ -1625,6 +1627,7 @@ class Control:
             self._for_the_keys_now()
         self._ended["admin"] = int(self.clock())        # whoever is logged in with the old one: no longer
         self.audit(user, "changed the control password")
+        self.cred_reset().proved(user)
         self.arm_auto()                     # the ring held the old password's key
 
     def again_token(self):
@@ -1659,6 +1662,7 @@ class Control:
             self._for_the_keys_now()
         self._ended["admin"] = int(self.clock())        # (as change_password: the old password's logins end)
         self.audit("admin", "the recovery key set a new control password", address=address)
+        self.cred_reset().proved("admin")
         self.arm_auto()
         return self.login(new, address)
 
@@ -1817,6 +1821,7 @@ class Control:
             util.write_text(self._keys_note, "", 0o600)
             self.store.take_recovery(public, copy_key)
             self.audit(user, "a new recovery key", address=address)
+            self.cred_reset().proved(user)
             try:
                 self._for_the_keys_now()    # (without them the new recovery key opened the store and not the network's settings)
             except (KiwiError, OSError) as e:       # (a full disk; the note stays)
@@ -2774,7 +2779,7 @@ class Control:
         return self._token(got[0], got[1])
 
     def _has_ended(self, got):
-        since = max(self._ended.get(got[0]) or 0, self.ended_since(got[0][8:]) if got[0].startswith("account:") else 0)
+        since = max(self._ended.get(got[0]) or 0, self._ended.get("*") or 0, self.ended_since(got[0][8:]) if got[0].startswith("account:") else 0)
         return bool(since) and (got[1] is None or got[1] <= since)
 
     def ended_since(self, name):
@@ -3430,6 +3435,14 @@ class Control:
             yield
         finally:
             DONE_FOR.reset(token)
+
+    def cred_reset(self):
+        """The network password and the recovery key both lost (credreset.py): one for this process, it counts the time."""
+        with self._book:
+            if self._cred_reset is None:
+                from . import credreset
+                self._cred_reset = credreset.CredentialReset(self)
+            return self._cred_reset
 
     def offboarding(self):
         """A person who managed the network leaves (offboard.py)."""
@@ -10210,6 +10223,9 @@ class Control:
     ODD = {"joined as controller with a controller invite": "A new controller joined the network",
            "changed the control password": "The network password was changed",
            "the recovery key set a new control password": "The network password was changed with the recovery key",
+           "asked for a credential reset": "A controller asked to replace the network password and recovery key: stop it if it is not one of you",
+           "stopped the credential reset": "The credential reset was stopped",
+           "a credential reset set a new network password and recovery key": "The network password and the recovery key were replaced",
            "disk password refused": "%s refused a LUKS password at boot", "boot key differs": "The boot system of %s shows another SSH key",
            "install file asked for again": "Somebody else may have %s's install file: it was asked for again after it went",
            "install file refused to another device": "Another device asked for %s's install file and was refused",
@@ -10939,6 +10955,13 @@ class Control:
                 self.netboot_sweep()        # an installer past its time goes, also while the store is closed
             except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                 util.warn("control: the installers that wait: %s" % e)
+            try:                            # a credential reset's waiting time: it counts with the store closed, too
+                if self.charge.holds():
+                    self.cred_reset().wait.pause()
+                else:
+                    self.cred_reset().look()
+            except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                util.warn("control: the credential reset: %s" % e)
             try:
                 if self.locked():           # nothing to do it with until someone logs in, or the ring answers
                     if self.try_auto():

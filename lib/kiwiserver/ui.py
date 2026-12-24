@@ -473,6 +473,8 @@ def home(net):
         tiles.append({"value": str(net["device_count"]), "label": "devices on your VPN", "go": "/devices", "tip": "Devices"})
     tiles += [t for t in [store_tile(net.get("store"), locked)] if t]
     parts = [group("", [failed("Machines not checked", net["error"])], where="page")] if net.get("error") else []
+    if (net.get("reset") or {}).get("state") in ("waiting", "ready"):
+        parts.append(reset_part(net["reset"]))
     parts += [dict(summary(net, n), key="summary"), {"kind": "tiles", "tiles": tiles, "most": len(tiles)}]
     two, carries = machtable.masters_now(machtable.masters_in_use(net.get("info") or {}), [] if locked else ms)
     if two:
@@ -581,6 +583,24 @@ def restored_part(r):
         [row("Controllers", ", ".join(who), lines=0, go="/controllers",
              info="Each opens the secret store again. Remove who was removed since that network backup, before you publish.")] if who else []),
         key="restored", where="app")
+
+
+RESET_INFO = "Password and recovery key both lost: an admin controller asks for new ones. It waits 24 hours; any controller can stop it."
+
+
+def reset_part(r):
+    """A credential reset under way (credreset.py): who asked, how long it waits, and what who looks may do: `can`. Nothing
+    is asked before Stop: one click ends it."""
+    left = r.get("left") or 0
+    said = "Confirmed by %s" % r["confirmed"] if r.get("confirmed") else "%s left" % short(left) if left else "Waited 24 hours"
+    buttons = {"finish": button("Finish…", "reset-finish", "suggested"),
+               "confirm": button("Confirm", "reset-confirm", ask=["Confirm the credential reset?", "%s can then replace the network password and "
+                                                                  "the recovery key at once." % r["by"], "Confirm"]),
+               "stop": button("Stop", "reset-stop", "destructive")}
+    return group("Credential reset", [row("Asked by %s" % r["by"], " · ".join(x for x in (r.get("person") or "", said) if x), dot="bad", lines=2,
+                                          buttons=[buttons[x] for x in ("finish", "confirm", "stop") if x in (r.get("can") or ())])],
+                 desc="Replaces the network password and the recovery key", info="Not one of you? Stop it, then remove that controller.",
+                 key="reset")
 
 
 def incident_row(e):
@@ -3904,6 +3924,17 @@ def spare_parts(s):
 FORGOTTEN = "Forgotten: a new one with the recovery key"
 
 
+def reset_rows(net):
+    """This controller's row for both lost: asked with its own key, so the page itself only says where."""
+    r = net.get("reset") or {}
+    if r.get("state") in ("waiting", "ready"):
+        return []
+    if "ask" in (r.get("can") or ()):
+        ask = ["Ask for a credential reset?", "Every controller and admin is told and can stop it for 24 hours. Then this controller sets both anew.", "Ask"]
+        return [row("Credential reset", "Password and recovery key both lost", info=RESET_INFO, buttons=[button("Ask…", "reset-ask", ask=ask)])]
+    return [row("Credential reset", "Both lost: ask in Kiwi Server or Kiwi", info=RESET_INFO)] if net.get("side") == "page" else []
+
+
 def controllers(net):
     """The controllers and what to do about them, as the owner approved them (8 Dec 2026, PR 576): a group's heading has
     its title, its ⓘ and small flat buttons; every row is a name and what it is. The same groups in the same order on
@@ -3942,7 +3973,8 @@ def controllers(net):
         rows.append(row("Pre-rekey store", "Kept beside it; the old keys open it",
                         buttons=[button("Delete…", "delete-old-store", "", ["Delete the secret store as it was before the rekey?",
                                                                             "The old keys open it.", "Delete"])], gap=True))
-    parts = ([admins_group(net["admins"])] if "admins" in net else []) + [group("Controllers", rows, info=CONTROLLERS_INFO,
+    parts = ([reset_part(net["reset"])] if (net.get("reset") or {}).get("state") in ("waiting", "ready") else []) + (
+        [admins_group(net["admins"])] if "admins" in net else []) + [group("Controllers", rows, info=CONTROLLERS_INFO,
                    buttons=[button("Add controller…", "add-controller", "flat", icon="list-add-symbolic")])]
     inv = net.get("invites")
     if inv:
@@ -3976,7 +4008,8 @@ def controllers(net):
                                                        "New…", "/controllers/recovery")]
                                                # (Kiwi: from the release on that has the form; an older one opens nothing)
                                                + ([go_row("Network password", FORGOTTEN, "New…", "/recover")]
-                                                  if not me or "recover" in (net.get("viewer_own") or ()) else []),
+                                                  if not me or "recover" in (net.get("viewer_own") or ()) else [])
+                                               + reset_rows(net),
                            info="Its key opens the secret store. The control page has none of its own: there the network password does."
                            if me else
                                 "No controller key: the password opens the store; it closes when idle."))
@@ -3985,7 +4018,7 @@ def controllers(net):
         parts.append(group("This controller", [go_row("Secret store", "Timeout, key password, recovery key",
                                                       "Open…", "store-dialog")] + (
                                               [go_row("Network password", FORGOTTEN, "New…", "network-password")]
-                                              if net.get("joined") else []),
+                                              if net.get("joined") else []) + reset_rows(net),
                            info="The secret store opens with this controller's key, in its keyring."))
     # a lost controller is rare: its steps are behind a controller's ⋮, under Recovery and in Find, not a group of their
     # own here (the owner, 9 Dec 2026: it "looks like it will crash by itself"); here only while a rotation waits

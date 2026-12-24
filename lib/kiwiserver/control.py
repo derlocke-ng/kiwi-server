@@ -54,6 +54,8 @@ ACTIONS = {
     "rotate-ca": ("rotate", False),     # the network's CA (docs/design/rotate-ca-vpn.md); at: "" begin, finish, undo
     "rotate-wireguard": ("rotate", False),  # a master's WireGuard key (module: the master); at: "" announce, switch, finish, back, cancel
     "restore": ("backups", True), "unlock": ("unlock", True), "remove": ("remove", True),
+    "remove-erase": ("remove", True),   # ...erased first (wipe.py): at: its name as the person typed it; module: the data that
+                                        # is only on it and that they gave up, a,b
     "window": ("unlock", True),         # auto-unlock off: it opens by itself for its unlock.window minutes
     "nbde-off": ("unlock", True),       # automated unlocking off for one machine on Tang servers that unlock others too
     "nbde-on": ("unlock", True),        # ...on again
@@ -110,7 +112,7 @@ AGAIN = {"apply", "update", "self-update", "setup", "remove", "status", "plan", 
 AGAIN_BARE = {"apply", "update", "status", "plan", "check", "backup", "save", "unlock", "wake", "reboot", "mtu", "prune", "doctor",
               "tell-test"}        # ...of these also a job from before it was kept what else was asked: there is nothing else
 CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-machine-key", "rotate-ring", "rotate-luks", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "desk-joined", "restore", "unlock", "window",
-           "ring-off", "ring-on", "ring-window", "nbde-off", "nbde-on", "nbde-tang", "remove",
+           "ring-off", "ring-on", "ring-window", "nbde-off", "nbde-on", "nbde-tang", "remove", "remove-erase",
            "start-new", "start-anyway", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
            "old-data",
            "netboot", "mtu-write", "ai-load",
@@ -4566,6 +4568,17 @@ class Control:
             if hosts[0] == os.environ.get("KIWI_CONTROL_HOST"):
                 raise KiwiError("this is the machine the control page runs on: it cannot remove itself")
             return list(self.kiwi) + ["remove", self.fleet_path, hosts[0], "--yes"]
+        if action == "remove-erase":        # its name typed, here as on the page; the command looks at the rest again
+            if len(hosts) != 1:
+                raise KiwiError("which machine?")
+            if hosts[0] == os.environ.get("KIWI_CONTROL_HOST"):
+                raise KiwiError("this is the machine the control page runs on: it is not erased this way")
+            if at != hosts[0]:
+                raise KiwiError("Type the machine's name, %s, to erase it. Nothing was done" % hosts[0])
+            lose = [x for x in (module or "").split(",") if x]
+            if not all(MODULE.match(x) for x in lose):
+                raise KiwiError("which data is only there?")
+            return list(self.kiwi) + ["remove", self.fleet_path, hosts[0], "--erase", at] + (["--lose", ",".join(lose)] if lose else [])
         if action in ("reboot", "poweroff"):    # the page asked first, with what it means
             if len(hosts) != 1 and (action == "poweroff" or not hosts):
                 raise KiwiError("which machine?")
@@ -5074,7 +5087,7 @@ class Control:
                     with contextlib.suppress(OSError, ValueError):
                         for h in meta["hosts"]:
                             self._unlocked(h, self.clock(), meta.get("person") or meta["user"])
-                if meta["action"] == "remove" and rc == 0:      # gone from the last look before the job says done:
+                if meta["action"] in ("remove", "remove-erase") and rc == 0:      # gone from the last look before the job says done:
                     try:                                        # a page that reads "ok" never sees it half there
                         self._forget_in_status(meta["hosts"])
                         self._forget_reports(meta["hosts"])
@@ -7411,7 +7424,7 @@ class Control:
             self._unwritten[meta["id"]] = json.loads(json.dumps(meta))
             util.warn("control: job %s: its state could not be written (%s): kept in memory" % (meta["id"], e.strerror or e))
 
-    SUMMED = ("apply", "update", "self-update", "setup", "remove")      # the jobs whose log says how each machine went
+    SUMMED = ("apply", "update", "self-update", "setup", "remove", "remove-erase")      # the jobs whose log says how each machine went
 
     def _summed(self, meta):
         """Does this job's log say how each of its machines went? Also a restart of several."""

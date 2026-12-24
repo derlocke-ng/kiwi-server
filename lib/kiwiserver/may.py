@@ -80,7 +80,7 @@ JOBS = {
     "update": "updates", "self-update": "updates", "firmware": "updates", "firmware-now": "updates",
     # what changes the network's data, or brings data back over what is there (a restore of the accounts app to a day
     # when one was an admin would make one again)
-    "setup": "settings", "build": "settings", "remove": "settings", "restore": "settings", "start-new": "settings",
+    "setup": "settings", "build": "settings", "remove": "settings", "remove-erase": "settings", "restore": "settings", "start-new": "settings",
     "start-anyway": "settings", "backup-to": "settings", "prune": "settings", "mtu-write": "settings",
     "vps-revert": "settings",
     "adopt": "settings", "adopt-debian": "settings", "router": "settings", "netboot": "settings", "ai-load": "settings",

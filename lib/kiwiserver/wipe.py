@@ -287,12 +287,96 @@ def shown(rec):
     return None
 
 
+def client_of(fleet, host):
+    """(its provider's client, "") where Kiwi is logged in there; else (None, why not, "" for a machine that is not rented)."""
+    import os
+    from . import providers
+    name = host.provider()
+    if not name:
+        return None, ""
+    if name != "netcup":            # (the disks of another provider: a method of its class in providers.py)
+        return None, "Kiwi cannot erase a server at %s" % name
+    token = fleet.resolve_path(providers.get(name).token_file())
+    if not os.path.isfile(token):
+        return None, "Kiwi is not logged in to %s" % name
+    return netcup.Netcup(token, os.environ.get("KIWI_NETCUP_API") or netcup.BASE), ""
+
+
+def run(fleet, ms, host, ssh=None, say=util.say):
+    """Erase it: [what is left somewhere, in sentences] when it is erased. A KiwiError says what stands instead: nothing was
+    erased and it works on, or it was told to and did not confirm it, or its provider's part is still to do. The same
+    command goes on from there."""
+    from . import cli
+    name, rec = host.name, record(fleet_state(fleet), host.name)
+    client, why_not = client_of(fleet, host)
+    server = None
+    if client is not None:
+        try:
+            server = rented(fleet, host, client)
+        except KiwiError as e:
+            why_not = str(e)
+    rest = ["Its server snapshots at the provider, if it has any, stay: %s. Delete them there." % why_not] if why_not else []
+    tgt = (ssh or remote.answering(host)) if rec.get("step") != ERASED else None
+    done = rec.get("step") == ERASED
+    if tgt:
+        found = look(host, tgt)
+        why = cannot(host, found, server is not None)
+        if why:
+            raise KiwiError("%s: %s. Nothing was erased, it is still in the network" % (name, why))
+        if found["system"] or found["ram"]:
+            note(fleet, name, SENT, disks=len(found["system"]) + len(found["data"]))
+            try:
+                got = erase(host, tgt, found)
+            except Nothing:
+                forget(fleet, name)
+                raise
+            except KiwiError as e:
+                if server is None:
+                    raise KiwiError("%s was told to erase its disks and did not confirm it (%s). It is still in the network: "
+                                    "Remove and erase it again" % (name, str(e).splitlines()[-1][:120]))
+                say("%s did not confirm that its disks are erased: its provider formats them" % name)
+            else:
+                more = [d["at"] or d["dev"] for d in found["data"] if d["uuid"] in got["left"]]
+                rest += ["Still opens with its LUKS key: the data disk at %s. Erase it yourself." % x for x in more]
+                if server is None:
+                    rest += ["Not encrypted, so still readable: %s (%s). Erase it yourself." % (d["at"], d["dev"]) for d in found["plain"]]
+                note(fleet, name, ERASED, rest=rest)
+                done = True
+                say("%s: the LUKS keys of %s are gone, it powers off" % (name, util.count(len(got["gone"]), "disk"))
+                    if got["gone"] else "%s runs in RAM: it powers off" % name)
+            rest += ["Not attached, so not erased: the data disk at %s." % x for x in found["missing"]]
+            rest += ["Not set up by Kiwi, so not touched: the LUKS disk %s." % x for x in found["other"]] if server is None else []
+    elif not done and server is None:
+        if rec.get("step") == SENT:
+            raise KiwiError("%s was told to erase its disks %s ago and has not answered since: not confirmed. If it is erased, its "
+                            "disk refuses its LUKS password at the next start. Remove takes it out of the network"
+                            % (name, recovery.age(time.time() - int(rec.get("at") or 0))))
+        raise KiwiError("%s does not answer: nothing was erased, it is still in the network. %s" % (name, " ".join(stays(host, ms))))
+    elif done:
+        rest = list(rec.get("rest") or rest)
+    if server is not None and not rec.get("provider"):
+        if not done:
+            note(fleet, name, SENT)
+        try:
+            at_provider(host, client, server, say)
+        except KiwiError as e:
+            raise KiwiError("%s. %s, and it is still in the network: Remove and erase it again" % (
+                e, "%s itself is erased, its server at the provider is not" % name if done else "%s is not confirmed as erased" % name))
+        note(fleet, name, ERASED, provider=True, rest=rest)
+    cli.mark_off(fleet, name, True)
+    return rest
+
+
 # ---- a rented server, at its hosting provider --------------------------------------------------------------------
+_INSIDE = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "127.0.0.0/8")]
+
+
 def _public(text):
     try:
-        return ipaddress.ip_address(str(text or "").split("/")[0]).is_global
+        ip = ipaddress.ip_address(str(text or "").split("/")[0])
     except ValueError:
         return False
+    return ip.version == 4 and not any(ip in n for n in _INSIDE)
 
 
 def rented(fleet, host, client):

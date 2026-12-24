@@ -388,11 +388,18 @@ class TestWithASyncedFolder(unittest.TestCase):
         new = {"recovery": key("new"), "control": key("newer")}
         self.is_(self.merged("ab", "ac"), asks=["the network password", "the recovery key"], **new)
         self.assertEqual((self.m[SALT], self.m[SIGNS]), (b"salt of newer", b"signs for new"))
-        self.assertEqual(merge.not_known(self.h, self.t), "who was removed here")
+        self.assertEqual(merge.not_known(self.h, self.t), ("who was removed here", True))
         self.here, self.there = self.there, self.here
         self.is_(self.merged("ac", "ab"), who=["old"], **new)
         self.assertEqual((self.m[SALT], self.m[SIGNS]), (b"salt of newer", b"signs for new"))
-        self.assertEqual(merge.not_known(self.h, self.t), "the new network password and the new recovery key")
+        self.assertEqual(merge.not_known(self.h, self.t), ("the new network password and the new recovery key", False))
+        # one that was removed may say that it knows everything else; and with one signing key more nothing says what it was made for
+        self.here.remove("old")
+        self.merged("abc", "ab")
+        self.assertEqual(merge.not_known(self.h, self.t), ("the new network password and the new recovery key", True))
+        self.merged("abcd", "a")
+        self.assertEqual(merge.not_known(self.h, self.t)[0], "the new network password and the new recovery key, and maybe who was removed here")
+        self.here = self.base.again().recovery("new").password("newer")
         # one on each side: the answer says
         self.there.recovery("another")
         self.is_(self.merged("ac", "ab"), asks=["the recovery key"], who=["old"], recovery=key("another"), control=key("newer"))
@@ -482,6 +489,30 @@ class TestWithASyncedFolder(unittest.TestCase):
         doubt = merge.in_doubt(merge.came(first, after), after, there)
         self.assertEqual(merge.doubt_words(doubt, after, there)[:2], ["the settings a.admin, dns", "the setting b.port"])
         self.assertEqual(yaml.safe_load(merge.without({"fleet.yaml": b"hosts: {a: {x: 1}}"}, [("fleet.yaml", "hosts", "a", "x")], there)["fleet.yaml"]), {"hosts": {"a": {}}})
+
+    def test_the_note_of_what_came_through_the_folder(self):
+        """Nothing is missing in it: not after a cut before the files came, not with odd keys, and not what a control node wrote."""
+        one, two, there = [{"fleet.yaml": b"set: {x: %d}" % n} for n in (1, 2, 3)]
+        note = merge.came(one, two, merge.came(there, one))
+        for here in (one, two):                 # (the files came, or not)
+            self.assertEqual(merge.in_doubt(note, here, there), [("fleet.yaml", "set", "x")])
+        self.assertEqual(merge.in_doubt(merge.came(two, there, note), one, there), [])
+        for more in ({"fleet.yaml": b"set: {80: theirs, '80': ours}"}, {"fleet.yaml": b"set: {80: ours, '80': theirs}"},
+                     {"fleet.yaml": b"set: [{80: x, y: z}]"}, {"secrets/controllers.json": b"{}"}):
+            there = {"fleet.yaml": b"set: {'80': ours}"}
+            here = {**there, **more}
+            doubt = merge.in_doubt(merge.came(there, here), here, there)
+            self.assertTrue(doubt, more)
+            self.assertNotIn(b"theirs", b"".join(merge.without(here, doubt, there).values()))
+        here = {"fleet.yaml": yaml.safe_dump({"set": {"x%02d" % n: 1 for n in range(14)}}).encode()}
+        there = {"fleet.yaml": here["fleet.yaml"].replace(b" 1", b" 2")}
+        words = lambda h, t: merge.doubt_words(merge.in_doubt(merge.came({}, h), h, t), h, t)          # noqa: E731
+        self.assertIn("x11 and 2 more", words(here, there)[0])
+        # each is named, whatever kind of value the other side has
+        for h, t, said in ((b"hosts: {a: {admin: {k: 1}}}", b"hosts: {a: {admin: x}}", ["the setting a.admin.k"]), (b"set: x", b"set: {y: 1}", ["the setting set"]),
+                           (b"hosts: {a: {admin: {k: 1}}}", b"hosts: {a: {}}", ["the setting a.admin"]), (b"hosts: {a: {}}", b"hosts: {}", ["the machine a"]),
+                           (b"hosts: {a: x}", b"hosts: {a: }", ["the setting a"]), (b"[]", b"set: {y: 1}", ["fleet.yaml"]), (b"{}", b"[]", ["fleet.yaml"])):
+            self.assertEqual(words({"fleet.yaml": h}, {"fleet.yaml": t}), said, h)
 
     def test_who_is_new_in_words(self):
         was = self.base.tree()

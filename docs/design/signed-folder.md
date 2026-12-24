@@ -65,7 +65,7 @@ The first four are asked of the finished list, right before it is taken, in one 
    not taken for that controller's own. That goes for the network file and the secrets. It is named, setting by setting, and a
    person says whether it stays: `--keep there` leaves it out. What was changed on that controller itself is not in question.
    So each controller notes what comes through the folder, before it takes it (`control/folder-came.age`, encrypted for the
-   store's keys).
+   store's keys): in a new copy that is everything. When the note does not open, everything here may have come through the folder.
 
 Whoever is new or out through a sync is named. When the other side counts although it did not know who was removed, its changes
 come in, and every secret that was changed here stays, so also what was rotated because of the removal. When each side has a

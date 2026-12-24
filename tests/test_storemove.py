@@ -26,7 +26,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import StoreBase, WebBase, _have_web, have, serve_app  # noqa: E402
-from kiwiserver import cli, config, control as controlmod, controlsync, remote, store, util  # noqa: E402
+from kiwiserver import cli, config, control as controlmod, controlsync, merge, remote, store, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 PW = "a long enough password"
@@ -136,6 +136,9 @@ class TestStoreMove(Moves, StoreBase):
                          {"keys": "classic", "can": True, "through": "here", "this": "desktop", "join_again": ["laptop"],
                           "control_password": True, "key_password": True, "sync": None, "pending": False})
         new_recovery = store.keygen(True)[0]
+        noted = (merge.BASE, merge.FOLDER_BASE, controlsync.FOLDER_CAME)         # (a sync's notes, encrypted for the same keys)
+        for name in noted:
+            merge.save_base(self.tmp, st, {"x": b"1"}, name)
         before = {p: util.read_bytes(p) for p in (st.file, st.recipients)}
         for given, why in (("wrong wrong wrong\npw-of-this-pc\n", "not the network password"),
                            (PW + "\nnot this one\n", "does not open this controller's key")):
@@ -165,6 +168,7 @@ class TestStoreMove(Moves, StoreBase):
         self.assertEqual(store.keyring_key(sid), new_desktop)     # the open store's copy of it too
         for key in (new_desktop, new_recovery):
             self.assertEqual(store.decrypt_file(key, st.file), data)
+        self.assertEqual([merge.load_base(self.tmp, new_desktop, name) for name in noted], [{"x": b"1"}] * 3)
         for key in (old_recovery, old_desktop, laptop[0]):
             with self.assertRaisesRegex(KiwiError, "does not open"):
                 store.decrypt_file(key, st.file)
@@ -174,7 +178,7 @@ class TestStoreMove(Moves, StoreBase):
         # the store as it was, beside it until deleted: it opens with the old keys only
         status = json.loads(self.run_cli("secrets", "status", self.f.path, "--porcelain")[1])
         self.assertEqual((status["keys"], status["move_pending"], status["joined"]), ("post-quantum", False, False))
-        self.assertEqual(status["old"], ["secrets.age.classic", "secrets.recipients.classic", "control/salt.classic"])
+        self.assertEqual(status["old"], [n + ".classic" for n in ("secrets.age", *noted, "secrets.recipients", "control/salt")])
         self.assertTrue(store.decrypt_file(old_recovery, st.file + store.OLD))
         # the network password is the same, its key combined
         st.lock()

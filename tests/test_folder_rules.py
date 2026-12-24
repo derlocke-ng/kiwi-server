@@ -276,6 +276,29 @@ class World:
             if do:
                 self.says(c, *do, cut=cut, question=text)
 
+    def anew(self, c):
+        """`c` lost its copy and takes the folder's into a new one, with the key it has. Where it cannot, it has the one of before again."""
+        if c.knows and not any(x.knows for x in self.own if x is not c):
+            return                              # (the removal would be forgotten with it)
+        with c.at_it() as st:
+            st.lock()
+            os.rename(c.dir, c.dir + "-lost")
+            os.makedirs(os.path.join(c.dir, "control"))
+            util.write_text(os.path.join(c.dir, controlsync.FOLDER), self.folder + "\n")
+            name, text = c.sync("pull")
+            self.said.append("%s pull into a new copy -> %s" % (c.name, name or "ok"))
+            if name:
+                shutil.rmtree(c.dir)
+                os.rename(c.dir + "-lost", c.dir)
+                st.unlock(c.key)
+                return
+            shutil.rmtree(c.dir + "-lost")
+        if c.public not in {k for _n, k in c.ways()}:
+            self.case.fail("%s: took a list without its own key\n%s" % (c.name, "\n".join(self.said)))
+        # (whoever writes to the folder can give a new copy a recovery key of its own: nothing checks that one yet)
+        self.opened = self.opened or bool({k for n, k in c.ways() if n in WORDS} & {public_of(k) for k in self.keys})
+        c.joined, c.synced = set(), c.signing()
+
     def accept(self, c):
         """A person at `c` accepts who asks, and only a key that its own computer shows."""
         for r in controlsync.requests(self.folder):
@@ -425,7 +448,9 @@ class World:
         for _ in range(steps):
             c = self.rnd.choice(self.own)
             do = self.rnd.random()
-            if do < 0.3:
+            if do < 0.02:
+                self.anew(c)
+            elif do < 0.3:
                 self.writes()
             elif do < 0.55:
                 self.change(c)

@@ -304,10 +304,14 @@ def _replaced(here, there, name):
 
 
 def not_known(here, there):
-    """What the other side did not know when it was saved, in words: who was removed here, or only a new recovery key or network password."""
+    """(what the other side did not know when it was saved, in words: who was removed here, or a new recovery key or network password;
+    whether one that was removed may have saved it)."""
     h, t = [set(storemod.folder_keys_in(x.get(FOLDER_KEYS))) for x in (here, there)]
     new = [way_words(n).replace("the ", "the new ") for n in NEVER_OUT if _replaced(here, there, n)]
-    return " and ".join(new) if new and len(h - t) <= len(new) else "who was removed here"
+    if not new:
+        return "who was removed here", True
+    gone = {k for (k, _tag), back in storemod.list_removed(_text(here)).items() if not back} - {storemod.key_sum(k) for _n, k in _keys_of(there, *NEVER_OUT)}
+    return " and ".join(new) + (", and maybe who was removed here" if len(h - t) > len(new) else ""), bool(gone)
 
 
 def own_ways(merged, here, there):
@@ -331,19 +335,27 @@ def _finished(ways, removed, sides, here, there, before=()):
 # ---- what came through a synced folder ---------------------------------------------------------
 # A controller that did not know of a removal takes what the one who was removed saves. So it notes what came through the folder,
 # setting by setting: when somebody who knew of the removal does not have it, a person says whether it stays (controlsync._reconcile).
+def _sum(value):
+    try:
+        text = json.dumps(value, sort_keys=True, default=str)
+    except TypeError:                   # (keys that do not sort)
+        text = repr(value)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def _items(tree):
     """{(path, key, key …): a hash of the value}: the settings of a map one by one, the lines of a list, any other file whole."""
     import yaml
     out = {}
 
     def walk(value, at):
-        if isinstance(value, dict) and value:
+        if isinstance(value, dict) and value and len({str(k) for k in value}) == len(value):       # (80 and "80": as one)
             for k, v in value.items():
                 walk(v, at + (str(k),))
         else:
-            out[at] = hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+            out[at] = _sum(value)
     for path, data in tree.items():
-        if path == WAYS or path in WITH or path in ITS_OWN:
+        if path in (WAYS, ANSWERS, FOLDER_KEYS, *WITH):
             continue
         if path in LISTS:
             out.update({(path, x): "" for x in data.decode(errors="replace").splitlines() if x.strip()})
@@ -357,9 +369,10 @@ def _items(tree):
 
 
 def came(before, after, had=None):
-    """The note of what came through the folder (bytes), when this copy goes from the tree `before` to `after`; `had`: the note so far."""
-    b, a, was = _items(before), _items(after), dict(_noted(had))
-    return json.dumps([[k, v] for k, v in a.items() if b.get(k) != v or was.get(k) == v]).encode()
+    """The note of what came through the folder (bytes), when this copy goes from the tree `before` to `after`; `had`: the note so far.
+    What was noted and is in `before` stays in it: a cut may leave that here."""
+    b, a = [set(_items(x).items()) for x in (before, after)]
+    return json.dumps(sorted(a - b | set(_noted(had)) & (a | b))).encode()
 
 
 def _noted(note):
@@ -376,9 +389,13 @@ def doubt_words(doubt, here, there):
     """in_doubt in words: machines, devices and settings by name, files by theirs."""
     network, t = {p: here[p] for p in YAMLS if p in here}, _items(there)
     names = one_sided(_without(network, set(_items(network)) - set(doubt), {}), there) if doubt else []
-    other = [".".join(k[2:] if k[1] in ("hosts", "clients") else k[1:]) for k in doubt if k[0] in YAMLS and k in t]
-    files = sorted({k[0] for k in doubt if k[0] not in YAMLS})
-    return names + (["the setting%s %s" % ("s" * (len(other) != 1), ", ".join(other[:12]))] if other else []) + (
+    # (one_sided has what is not there at all; here is what has another value there, also one of another kind)
+    known, empty = {k[:n] for k in t for n in range(2, len(k) + 1)}, _sum({})
+    other = [".".join(k[2:] if k[1] in ("hosts", "clients") else k[1:]) for k in doubt if k[0] in YAMLS and len(k) > 1 and (
+        k in known or any(t.get(k[:n], empty) != empty for n in range(2, len(k))))]
+    files = sorted({k[0] for k in doubt if k[0] not in YAMLS or len(k) == 1}, key=lambda p: (p not in LISTS + JSONS, p))       # (whom a machine is, first)
+    return names + (["the setting%s %s%s" % ("s" * (len(other) != 1), ", ".join(other[:12]), " and %d more" % (len(other) - 12) if len(other) > 12 else "")]
+                    if other else []) + (
         files[:12] + (["%d more files" % (len(files) - 12)] if len(files) > 12 else []))
 
 

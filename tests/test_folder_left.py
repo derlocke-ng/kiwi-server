@@ -236,9 +236,10 @@ class TestSomebodyLeft(Case):
         self.assertIn("out of it now: desktop", self.ok(self.laptop_does("pull")))
         return mine
 
-    def came_through(self, own=False, merged=False):
+    def came_through(self, own=False, merged=False, first=False):
         """The laptop was off and takes a save with a setting of its own and another line of known hosts (`merged`: with changes of its own
-        in one); this controller, which knows who was removed, does not. `own`: that save has a signing key that nobody else has."""
+        in one; `first`: into a new copy); this controller, which knows who was removed, does not. `own`: that save has a signing key that
+        nobody else has."""
         tree, listed, network, before = self.before_it_left()
         data = yaml.safe_load(network)
         data["hosts"]["a"] = {"admin": {"ssh_keys": ["ssh-ed25519 AAAA theirs"]}}
@@ -250,6 +251,9 @@ class TestSomebodyLeft(Case):
         if merged:
             tk.write(os.path.join(there, "secrets", "laptop.conf"), "x")
             tk.write(os.path.join(there, "secrets", "known_hosts"), "b ssh-ed25519 ours\n")
+        if first:
+            shutil.rmtree(there)
+            tk.write(os.path.join(there, controlsync.FOLDER), self.folder + "\n")
         self.ok(self.laptop_does("pull"))
         self.assertIn("theirs", util.read_text(self.laptop))
         self.assertIn(ASKED, self.here("pull")[2])
@@ -260,8 +264,8 @@ class TestSomebodyLeft(Case):
                               "removed" in out, "laptop.conf" in out), (1, True, False), out)
         return [os.path.join(d, "secrets", n) for n in ("known_hosts", "laptop.conf") for d in (self.dir, there)]
 
-    def left_out(self, own=False, merged=False):
-        hosts, hosts_there, conf, conf_there = self.came_through(own, merged)
+    def left_out(self, **how):
+        (hosts, hosts_there, conf, conf_there), merged = self.came_through(**how), how.get("merged", False)
         theirs = self.taken
         self.ok(self.laptop_does("push", "--keep", "there"))
         self.ok(self.here("pull"))
@@ -287,6 +291,20 @@ class TestSomebodyLeft(Case):
 
     def test_what_came_through_the_folder_with_both(self):
         self.left_out(own=True, merged=True)
+
+    def test_what_came_through_the_folder_into_a_new_copy(self):
+        self.left_out(first=True)
+
+    def test_what_came_through_the_folder_and_the_note_does_not_open(self):
+        """Then everything here may have come through it."""
+        real = os.path.join(os.path.dirname(self.laptop), controlsync.FOLDER_CAME)
+
+        def laptop_does(*args):
+            if os.path.isfile(real):
+                tk.write(real, "not for this key")
+            return Case.laptop_does(self, *args)
+        with mock.patch.object(self, "laptop_does", laptop_does):
+            self.left_out()
 
     def test_what_came_through_the_folder_stays_with_a_yes(self):
         self.came_through()

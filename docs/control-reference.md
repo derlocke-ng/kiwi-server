@@ -926,7 +926,8 @@ Each save is signed with the keys in the secret store, and a controller takes on
 whenever somebody is removed. When another controller saved before it knew of a removal, the sync asks which side
 counts: `--keep there` (or `pull --force`) merges what it saved, `--keep here` puts this controller's data there, and the other
 one brings its changes with its next sync ([how it works](design/signed-folder.md)). Whom that controller accepted meanwhile is
-left out. Another recovery key or network password needs a yes on each controller. A sync names everyone it lets in or takes
+left out. A controller that was off while somebody was removed is asked, by name, about what it had taken from the folder until then and the
+others do not have: `--keep there` leaves it out. Another recovery key or network password needs a yes on each controller. A sync names everyone it lets in or takes
 out. A controller that is out and should not be asks again with the key it has: step 2, in the copy it has.
 
 A folder that nobody of the network signed is refused: sync the controller that saved it last, or put this controller's data

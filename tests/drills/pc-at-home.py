@@ -23,6 +23,7 @@ The VM (Fedora) has python3 with fastapi, uvicorn, python-multipart, jinja2, PyY
 wireguard-tools, iptables-nft, nftables, dnsmasq, dig, openssl, conntrack, tcpdump, tc, and netem (kernel-modules-extra)."""
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import shlex
@@ -787,10 +788,22 @@ def leaks(d, mode):
         w.stage("the master back")
         d.link("h1", "up")
         time.sleep(15)
+        w.stage("both masters silent at home")
+        d.link("h1", "down"); d.link("h2", "down")
+        time.sleep(40)
+        w.stage("both masters back")
+        d.link("h1", "up"); d.link("h2", "up")
+        time.sleep(25)
         w.stage("leaving")
         d.cable("office", wait=False)
         away(d, 60, mode + ": the masters after, s")
         time.sleep(8)
+        w.stage("both masters silent, away")
+        d.link("h1", "down"); d.link("h2", "down")
+        time.sleep(40)
+        w.stage("both masters back, away")
+        d.link("h1", "up"); d.link("h2", "up")
+        time.sleep(25)
         w.stage("a LAN with home's addresses")
         d.cable("fake", wait=False)
         time.sleep(25)
@@ -835,7 +848,7 @@ def leaks(d, mode):
     finally:
         sh("systemctl unmask --runtime kiwi-client-watch 2>/dev/null; systemctl start kiwi-client-watch kiwi-client-agent.timer", check=False)
         at("kumquat", "ip link set lan up; ip route replace default via 192.168.1.1", check=False)
-        d.link("h1", "up")
+        d.link("h1", "up"); d.link("h2", "up")
         same(w.end(), 0, mode + ": frames that left past WireGuard, all stretches")
 
 
@@ -844,8 +857,8 @@ RULES_OFF = "nft list tables | grep kiwi_ks | while read -r _ a b; do nft delete
 
 
 def refused(d, mode):
-    """A network file that the kill switch refuses (`gateways` taken out, which bedb5be asks for), as if the agent wrote one it does
-    not know: it comes after a good one, and it is all there is when the service starts."""
+    """A network file that the kill switch refuses (its `modes` are no list), as if the agent wrote one it does not know: it comes
+    after a good one, and it is all there is when the service starts."""
     print("== %s: a network file the kill switch refuses" % mode)
     d.cable("office")
     ks(d, mode)
@@ -864,7 +877,7 @@ def refused(d, mode):
         time.sleep(8)
         w.stage("a refused file arrives")
         with open(STATE, "w") as f:
-            f.write(re.sub(r'"gateways": \[\], ', "", good))
+            f.write(json.dumps(dict(json.loads(good), modes=7), sort_keys=True))
         sh("systemctl restart kiwi-client-watch")
         t = until(lambda: ks_says("network_error"), 40)
         under(t, 40, mode + ": the kill switch says that it refuses the file after, s")
@@ -913,7 +926,7 @@ def refused(d, mode):
 def says():
     """The kill switch's own words, and its command's exit status."""
     r = subprocess.run([KS, "status"], capture_output=True, text=True)
-    keys = ("armed", "enforcing", "state", "detail", "network_mode", "network_error")
+    keys = ("version", "armed", "enforcing", "state", "detail", "network_mode", "network_error", "network_refused")
     return "exit %d; " % r.returncode + "; ".join(x for x in r.stdout.splitlines() if x.split(" = ")[0] in keys)
 
 

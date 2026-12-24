@@ -170,7 +170,14 @@ class TestNamed(AtHome):
             return facts.get("killswitch"), clientagent.killswitch_words({"facts": facts})
         what, words = said("armed = true\nnetwork_mode = full\nnetwork_error = missing gateways\n")
         self.assertEqual((what, words[0], words[1]), ("refused missing gateways", "Kill switch refused the network's file: missing gateways", "bad"))
-        self.assertIn("It stays closed", words[2])
+        self.assertIn("rules of the last good file", words[2])
+        what, words = said("armed = true\nnetwork_mode = \nnetwork_refused = closed\nnetwork_error = missing masters\n")
+        self.assertEqual((what, words[0]), ("refused-closed missing masters", "Kill switch refused the network's file: missing masters"))
+        self.assertIn("only its VPN gets out", words[2])
+        self.assertLessEqual(len(words[2]), 140)
+        # open is what split tunnel means; with any other mode nothing is protected
+        self.assertEqual(said("armed = true\nnetwork_mode = network\nnetwork_refused = open\nnetwork_error = x\n")[0], "refused x")
+        self.assertEqual(said("armed = false\nnetwork_mode = off\nnetwork_refused = open\nnetwork_error = x\n")[0], "refused-open x")
         what, words = said("armed = false\nnetwork_mode = \nnetwork_error = missing gateways\n")
         self.assertEqual((what, words[0], words[1]), ("refused-open missing gateways", "Kill switch off, it refused the network's file: missing gateways", "bad"))
         self.assertIn("nothing keeps", words[2])
@@ -190,6 +197,25 @@ class TestNamed(AtHome):
         self.w("state/auto", "off\n")                                                         # nobody is tried: nobody is let through
         self.look()
         self.assertNotIn("nodes", self.policy())
+
+
+class TestTheFirstFile(lab.Harness):
+    def test_it_is_written_once_both_connections_are_there(self):
+        """A kill switch that refuses its first file lets WireGuard's packets out by the marks of the connections there are: with none
+        nothing could bring a better one. The watch, which the profile starts first, does not write it either."""
+        nmcli = self.read("bin/nmcli")
+        self.w("bin/nmcli", nmcli.replace("\n", "\n[ -e %s/sys/kiwi-killswitch/network.json ] && echo \"$*\" >> %s/after-the-file\n" % (self.t, self.t), 1), 0o755)
+        self.w("state/masters", "a crumble 10.10.0.1 home 10.10.0.1\nb crumble-b 10.11.0.2 home 10.11.0.2\n")
+        self.w("state/vpn.name", "kiwi-home\n")
+        self.w("state/ks.json", json.dumps({"dns": ["10.10.0.1"]}))
+        self.run_agent("forget")                                # (the watch's start)
+        self.assertIsNone(self.policy())
+        self.apply()
+        self.assertIsNotNone(self.policy())
+        late = self.read("after-the-file")
+        for word in ("import", "wireguard.fwmark", "connection.autoconnect"):
+            self.assertIn(word, self.read("nm"), word)
+            self.assertNotIn(word, late, word)
 
 
 class TestHome(AtHome):

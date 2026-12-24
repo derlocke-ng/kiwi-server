@@ -130,7 +130,7 @@ if [ ! -e /var/lib/kiwi-client/ks.old ] && { [ -e /var/lib/kiwi-client/ks.going 
 if [ "$(cat /var/lib/kiwi-client/kind 2>/dev/null)" = managed ] && [ -s /var/lib/kiwi-client/ks.json ] && { [ ! -x /usr/local/sbin/kiwi-killswitchd ] || [ -n "$half" ]; }; then
     echo "killswitch missing$why"
 elif [ -e /var/lib/kiwi-client/ks.stopped ]; then echo "killswitch stopped"         # (its service does not run: agent 44)
-elif [ -s /var/lib/kiwi-client/ks.error ]; then echo "killswitch refused$([ -e /var/lib/kiwi-client/ks.open ] && echo -open) $(head -c 160 /var/lib/kiwi-client/ks.error | tr -cd ' -~')"
+elif [ -s /var/lib/kiwi-client/ks.error ]; then echo "killswitch refused$(sed 's/^/-/' /var/lib/kiwi-client/ks.stands 2>/dev/null) $(head -c 160 /var/lib/kiwi-client/ks.error | tr -cd ' -~')"
 elif [ -s /var/lib/kiwi-client/ks.aside ]; then echo "killswitch aside $(cut -d' ' -f2 /var/lib/kiwi-client/ks.aside | tr -cd '0-9')"   # (root's panic, since when: 44)
 elif [ -e /var/lib/kiwi-client/ks.old ]; then echo "killswitch old$why"; fi
 # the tunnel in force, and whether its person may change it, as the kill switch's status says (agent 46): `network_choice`
@@ -746,6 +746,10 @@ ks_put() {      # POLICY [quiet]: written whole, by a rename, and only when the 
     # switch's drills, 22 Dec 2026: another valid file, and a link, stayed). It is never taken away while the network has
     # a policy: the kill switch forgets its person's mode with the file
     local want=$1 f=/etc/kiwi-killswitch/network.json sum was own=
+    # (the first one: only once the masters' connections are made, with their mark and up by themselves. A kill switch that refuses
+    # its first file closes the computer but for WireGuard's packets with the marks of the connections there are, and only through
+    # those comes a file it takes; docs/design/pc-at-home.md)
+    if [ -n "$want" ] && [ ! -e "$f" ] && ! conns_made; then return 0; fi
     if [ -z "$want" ]; then
         if [ -f "$st/killswitch.sum" ]; then rm -f "$f" "$st/killswitch.sum"; say "the kill switch's network policy is gone"; fi
         return 0
@@ -770,6 +774,9 @@ ks_put() {      # POLICY [quiet]: written whole, by a rename, and only when the 
     if [ "$sum" = "$was" ] && [ -z "$own" ]; then say "the kill switch's network file was not as this agent wrote it: written again"
     elif [ -z "${2:-}" ]; then say "the kill switch's network policy is in place$([ -x /usr/local/sbin/kiwi-killswitchd ] || echo ' (kiwi-killswitch is not installed: kiwi install kiwi-killswitch)')"; fi
 }
+conns_made() {  # does every master of its profile have its connection (conn_keep: made, marked and set to come up)?
+    [ -s "$st/vpn.made" ] && { ! grep -q '^b ' "$st/masters" 2>/dev/null || [ -s "$st/vpn-b.made" ]; }
+}
 ks_afresh() {   # the network's file again, one line end longer: the kill switch takes other bytes as new settings, and a set-aside
     # ends (never `kiwi-killswitch mode`: that keeps the network's default as its person's pick, and a default the network
     # changes later would not count here). ks_put leaves the longer file while it is set aside, and writes its own after that
@@ -788,14 +795,16 @@ ks_status() { kiwi-killswitch status 2>/dev/null; }
 ks_seen() {     # STATUS: whether the kill switch here is one this agent works with: 0.7.0 or later (ks_needs). Its status says
     # so (`version`, there from its start on, also before it has read the network's file; one without it is older). An older
     # one is told plainly, once here and in each report
-    local v e t
+    local v e t c m
     [ -n "$1" ] || return 0
     # a file it refused (network_error: it keeps the last good one, or has none): said once for each reason, and in each report
     e=$(printf '%%s\n' "$1" | ks_key network_error | tr -cd ' -~' | cut -c1-160)
-    # (and whether it protects at all: it keeps the last good file's rules; without one there never were any, `armed` is false and it
-    # names no mode. A mode set to off is its person's or the network's, not this)
-    if [ -n "$e" ] && [ "$(printf '%%s\n' "$1" | ks_key armed | tr 'A-Z' 'a-z')" != true ] && [ -z "$(printf '%%s\n' "$1" | ks_key network_mode)" ]; then : > "$st/ks.open"
-    else rm -f "$st/ks.open"; fi
+    # (and how the computer stands meanwhile, network_refused: closed; or open, which with split tunnel is what the last good file
+    # says, and in any other mode means that nothing is protected. One before 0.7.0 without a good file: `armed` false and no mode)
+    c=$(printf '%%s\n' "$1" | ks_key network_refused); m=$(printf '%%s\n' "$1" | ks_key network_mode)
+    [ -n "$c" ] || [ -z "$e" ] || [ -n "$m" ] || [ "$(printf '%%s\n' "$1" | ks_key armed | tr 'A-Z' 'a-z')" = true ] || c=open
+    case $e:$c:$m in :*) c= ;; *:closed:*) c=closed ;; *:open:network) c= ;; *:open:*) c=open ;; *) c= ;; esac
+    if [ -n "$c" ]; then note "$st/ks.stands" "$c"; else rm -f "$st/ks.stands"; fi
     if [ -z "$e" ]; then rm -f "$st/ks.error"
     elif [ "$e" != "$(cat "$st/ks.error" 2>/dev/null)" ]; then
         printf '%%s\n' "$e" > "$st/ks.error"; say "the kill switch refused the network's file: $e"
@@ -821,7 +830,7 @@ ks_seen() {     # STATUS: whether the kill switch here is one this agent works w
 ks_now() {      # STAT: the kill switch's status (GetStatus, by its own command). The watch keeps what it read and reads again
     # after each of the kill switch's signals (events), every 5 minutes, and with every look while it gets no signals; a
     # look without the watch reads each time. Nothing without a kill switch here, or while it does not answer
-    if [ ! -x /usr/local/sbin/kiwi-killswitchd ]; then STAT= KS_AT=; auto_own ""; rm -f "$st/ks.ok" "$st/ks.old" "$st/ks.error" "$st/ks.open" "$st/ks.aside" "$st/ks.tunnel"; return 0; fi
+    if [ ! -x /usr/local/sbin/kiwi-killswitchd ]; then STAT= KS_AT=; auto_own ""; rm -f "$st/ks.ok" "$st/ks.old" "$st/ks.error" "$st/ks.stands" "$st/ks.aside" "$st/ks.tunnel"; return 0; fi
     if [ -z "${KS_LISTENS:-}" ] || [ -n "${KS_NEW:-}" ] || [ -z "${KS_STAT:-}" ] || [ $((SECONDS - ${KS_AT:-0})) -ge "${KIWI_KS_POLL:-300}" ]; then
         KS_STAT=$(ks_status); KS_AT=$SECONDS; KS_NEW=
     fi
@@ -2212,6 +2221,7 @@ vpn_part() {    # PROFILE [again]: its VPN as NetworkManager connections, one fo
         [ -n "$again" ] && [ -z "$madeb" ] || conn_set "$conb" b "$madeb" "$upb"
         [ -z "$madeb" ] && [ -s "$st/vpn-b.made" ] || conn_keep "$conb" b
     fi
+    killswitch                              # (the first file waited for them: ks_put)
     # one look now, under this lock: the exit, the names and the LAN as they are (`again`: the look that called goes on)
     [ -n "$again" ] || { [ -s "$st/masters" ] && looked; }
     return 0
@@ -2836,10 +2846,13 @@ def killswitch_words(row):
         return "Kill switch missing", "bad", "This managed desktop has no kiwi-killswitch: nothing keeps its Internet in the VPN. Its machine agent installs it."
     if said.startswith("refused-open "):
         return ("Kill switch off, it refused the network's file: %s" % said[len("refused-open "):], "bad",
-                "It never had a good file: nothing keeps this computer's Internet and DNS in the VPN.")
+                "Nothing keeps this computer's Internet and DNS in the VPN.")
+    if said.startswith("refused-closed "):
+        return ("Kill switch refused the network's file: %s" % said[len("refused-closed "):], "bad",
+                "The computer is closed: only its VPN gets out. New settings have no effect until the kill switch takes them.")
     if said.startswith("refused "):
         return ("Kill switch refused the network's file: %s" % said[len("refused "):], "bad",
-                "It stays closed: the rules of the last good file count. New settings have no effect until it takes them.")
+                "The rules of the last good file count. New settings have no effect until the kill switch takes them.")
     if what == "old":
         info = "Its machine agent needs kiwi-killswitch %s or later for the network's policy." % (
             KS_MANAGED if (row or {}).get("kind") == "managed" else KS_NEEDS)
@@ -2919,7 +2932,7 @@ def parse(text):
         elif k == "home" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,62}", v):      # the node that is the other end of its VPN now (agent 55)
             out[k] = v
         elif k == "killswitch" and (v in ("old", "missing", "stopped")
-                                    or re.fullmatch(r"(refused|refused-open|missing:|old:) [ -~]{1,160}|aside( [0-9]{1,12})?", v)):
+                                    or re.fullmatch(r"(refused|refused-open|refused-closed|missing:|old:) [ -~]{1,160}|aside( [0-9]{1,12})?", v)):
             # what is wrong with its kill switch (agent 39: old; 40: missing, refused with its reason; 44: stopped, set
             # aside by root's panic and since when; 45: why a managed desktop's agent could not install or update it)
             out[k] = v

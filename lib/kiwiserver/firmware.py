@@ -183,7 +183,8 @@ def kept(found):
 
 # after an install that needs a restart: as a system update leaves it, for the update window (or Update everything)
 MARK = ("mkdir -p /run/kiwi-server\n"
-        "[ -e /run/reboot-required ] || echo '*** System restart required ***' > /run/reboot-required\n")
+        "[ -e /run/reboot-required ] || echo '*** System restart required ***' > /run/reboot-required\n"
+        ": > /run/kiwi-server/firmware-waits\n")        # (selfunlock.FIRMWARE: its TPM may not unlock the disk after it)
 
 # a firmware that takes changes signed by its maker only (its KEK holds no Microsoft key: an ASUS board,
 # 23 Nov 2026), as the secureboot-ca hint says it

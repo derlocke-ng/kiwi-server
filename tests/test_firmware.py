@@ -28,7 +28,7 @@ KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+test+kiwi+server+key+000000000000
 BASE = "now=1000\napplied=x\nos=Debian GNU/Linux 13 (trixie)\nclock=yes\nuptime=99999\n"
 WINDOW = {"enabled": True, "days": ["Sun"], "time": "03:30", "length_minutes": 90}
 BIOS, DB = "a45df35ac0e948ee180fe216a5f703f32dda163f", "5bc922b7c0e948ee180fe216a5f703f32dda1640"
-HOST = types.SimpleNamespace(updates=lambda: dict(WINDOW))         # a machine's settings, as window_restart_sh reads them
+HOST = types.SimpleNamespace(cfg={}, updates=lambda: dict(WINDOW))         # a machine's settings, as window_restart_sh reads them
 
 # what `fwupdmgr get-updates --json` prints (json-glib's layout): a BIOS with two newer releases, newest
 # first, that needs a restart; the key database, which does not; a device without a release

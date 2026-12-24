@@ -354,6 +354,34 @@ on one node runs a *Tang server*, and another machine's `unlock:` block binds it
   no other machine can unlock.
 - Back up the Tang keys: the `backup` app keeps them.
 
+<a id="self-unlock"></a>
+### Self-unlock
+
+A machine with a TPM 2.0 can unlock its own disk at its next reboot, once: for a reboot while nobody is there and no Tang server
+answers. Turn it on before the reboot. It does not help after a power cut nobody expected.
+
+```
+kiwi-server unlock fleet.yaml lychee --self                       # for its next reboot, 8 hours at most
+kiwi-server unlock fleet.yaml lychee --self --hours 2             # ...2 hours at most (1 to 168)
+kiwi-server unlock fleet.yaml lychee --self off                   # taken back
+kiwi-server power fleet.yaml lychee restart --self-unlock --yes   # turned on, then rebooted now
+```
+
+- **Not secure if the machine is stolen while it is on**: it unlocks its own disk. The disk alone opens nothing.
+- It ends with that reboot, whoever unlocked the disk, or when its hours are over (`unlock.self_hours`, 8 by default). The hours
+  count while the machine runs: one that is switched off unlocks itself once when it is started, however late.
+- Its Tang servers and its LUKS password stay as they are. An apply leaves it on until the reboot.
+- **For updates** (*Self-unlock for updates*, `unlock: { self: updates }`): on from right before the reboot an update needs, in its
+  maintenance window or by **Update**, until right after it. Off by default, for the control node's machine too. If it cannot be
+  turned on, the update reboots the machine as without it. Under `defaults:` it is the network's default.
+- It is for admins, and the audit log has it: who turned it on or off, that its TPM unlocked the disk, that its hours ended.
+- After a firmware update the TPM may refuse. The machine then waits for its Tang servers or its LUKS password.
+- *Its TPM is locked after power cuts*: a TPM counts them and gives no key for a while. Try again later.
+- Debian that finds no network at boot takes up to 6 minutes until its disk opens.
+
+The machine needs its LUKS password on record (it has one after its first apply) and LUKS2. How it works and what was measured:
+[Self-unlock](design/self-unlock.md).
+
 ## How long logs are kept
 
 Some logs name people: the addresses of devices and visitors, the names a device asked

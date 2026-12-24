@@ -301,6 +301,16 @@ GUARDS_SCRIPT = ("[ -x %(key)s ] && ! %(key)s >/dev/null && echo key-only; "
                  "if [ -x %(rings)s ]; then %(rings)s >/dev/null 2>&1 || echo rings-silent; fi; echo asked")
 
 
+def unlocks_itself(host, tgt, run=remote.run):
+    """Is Self-unlock on there now (selfunlock.py): its TPM opens its disk at this reboot, whoever else would not? False when it
+    does not say."""
+    from . import selfunlock
+    try:
+        return "self-unlock" in run(tgt, "if %s; then echo self-unlock; fi; true" % selfunlock.READY).decode(errors="replace").split()
+    except (KiwiError, OSError):
+        return False
+
+
 def kept_from_restart(host, tgt=None, run=remote.run):
     """Why an update must not restart this machine now, or "": its disk opens only when someone unlocks it, it waits
     at boot for a Tang server forwarded to it, or the Tang servers that open it do not answer now. Its own maintenance
@@ -309,10 +319,13 @@ def kept_from_restart(host, tgt=None, run=remote.run):
     from . import unlock
     # (forwarded() counts rings against the threshold, so a machine without any ring "waits for one": only where it has
     # rings. 2.347.1 asked it of every machine, and no machine without a Tang server was rebooted, unencrypted ones too)
+    why = ""
     if unlock.wanted(host) and unlock.forwarded(host) and not unlock.opened_unasked(host):
-        return FORWARDED
-    if unlock._way(host).startswith("by a person") and not (unlock.ssh_only(host) and unlock.opened_unasked(host)):
-        return PERSON
+        why = FORWARDED
+    elif unlock._way(host).startswith("by a person") and not (unlock.ssh_only(host) and unlock.opened_unasked(host)):
+        why = PERSON
+    if why:
+        return "" if tgt is not None and unlocks_itself(host, tgt, run) else why
     if tgt is None:
         return ""
     # and the machine itself: the guards its own maintenance window obeys (unlock.INSTALL_KEY_ONLY: a disk with its
@@ -597,7 +610,8 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.
         elif why and h.name != me:
             no = ""                     # (known: it waits, and the question before said so)
         else:
-            no = kept_from_restart(h) or _opener_gone(h, tgt, gone, reach=reach, **how) or kept_from_restart(h, tgt, run=run)
+            no = "" if unlocks_itself(h, tgt, run) else (
+                kept_from_restart(h) or _opener_gone(h, tgt, gone, reach=reach, **how) or kept_from_restart(h, tgt, run=run))
             no = "" if h.name == me and no in (PERSON, FORWARDED) else no
         if no:
             kept.append(h.name)

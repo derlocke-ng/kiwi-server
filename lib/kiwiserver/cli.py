@@ -25,7 +25,7 @@ from . import facts, fleettext, form as formmod, logins as loginsmod, onion as o
 from . import machineagent as agentmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
 from . import careful as carefulmod, linkinfo, seedline as seedlinemod
 from . import baseline as baselinemod, front as frontmod, masters as mastersmod, may, thin, timeline, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod, shape as shapemod
-from . import osimage as osimagemod, renew as renewmod
+from . import osimage as osimagemod, renew as renewmod, selfunlock
 from .areas import NOT_REMOVED
 from .config import TARGETS
 from .targets import armbian as armbian_t, armbian_build, coreos as coreos_t, debian as debian_t, ram as ram_t
@@ -6172,7 +6172,7 @@ def cmd_apply(args):
                 # its system's update waits for a restart: now, and the next machine waits until it is back with
                 # its disk open, its rings answering and its sites and services well (careful.py)
                 needs, boot = carefulmod.needs_restart(h, remote.reach(h))
-                why = carefulmod.kept_from_restart(h, remote.reach(h)) if needs else ""
+                why = carefulmod.kept_from_restart(h, remote.reach(h)) if needs and not self_unlock_for_update(h) else ""
                 if why:
                     util.say("%s: its OS update waits for a reboot, but %s: not rebooted (Restart on its page when it can "
                              "be unlocked)" % (h.name, why))
@@ -6238,6 +6238,19 @@ def cmd_apply(args):
         raise KiwiError("; ".join(([("were unreachable and skipped: %s" % ", ".join(away))] if away else [])
                                   + ([("left alone as the only master: %s" % ", ".join(alone))] if alone else [])
                                   + ([("not on the newest OS image: %s" % ", ".join(behind))] if behind else [])))
+
+
+def self_unlock_for_update(h, run=remote.run, reach=remote.reach):
+    """Self-unlock for updates, right before the restart an update needs: is it on? Not: said, and it is the update as without it."""
+    if not selfunlock.updates(h):
+        return False
+    try:
+        selfunlock.turn_on(h, reach(h), why=selfunlock.UPDATE, run=run)
+    except KiwiError as e:
+        util.warn(str(e).splitlines()[-1])
+        return False
+    util.say("%s: Self-unlock is on for its reboot" % h.name)
+    return True
 
 
 def renew_boot_ssh(h, tgt, servers):
@@ -11955,12 +11968,15 @@ def cmd_power(args):
     from . import power as powermod
     fleet, roles, ms = load(args)
     hosts = fleet.select(list(dict.fromkeys(args.host)))
+    self_on = getattr(args, "self_unlock", False)
+    if self_on and (args.action != "restart" or len(hosts) > 1):
+        raise KiwiError("--self-unlock goes with restart, one machine at a time")
     if len(hosts) > 1:
         return reboot_several(args, fleet, roles, ms, hosts)
     host = hosts[0]
     if host.role in roles:
         rolesmod.resolve_settings(roles[host.role], host, ms)       # its modules: the control page, say
-    words = powermod.what(host, roles, args.action)
+    words = powermod.what(host, roles, args.action, self_on)
     if args.porcelain:
         print(json.dumps({"host": host.name, "action": args.action, "what": words}))
         return
@@ -11971,6 +11987,8 @@ def cmd_power(args):
         return
     if not args.yes:
         raise KiwiError("nothing done: add --yes to %s %s" % ("power off" if args.action == "off" else "reboot", host.name))
+    if self_on and not args.ssh and forward_to_control(fleet, "reboot", [host.name], "", at="self"):
+        return                      # (its audit log says who)
     in_use = [m.name for m in fleet.masters()]
     if host.name in in_use and len(in_use) > 1:
         # two masters in use are never away at once (docs/design/two-masters.md): with a control node this is its job,
@@ -11993,6 +12011,9 @@ def cmd_power(args):
     if args.action == "off":
         # off on purpose: not gone. Nothing switches its parts away and nothing restarts it, until it answers again
         mark_off(fleet, host.name, True)
+    if self_on:                     # tried before the reboot: without it nothing is rebooted
+        selfunlock.turn_on(host, remote.reach(host, args.ssh), 1)
+        util.say("%s: Self-unlock is on" % host.name)
     powermod.run(host, args.action, args.ssh)
 
 
@@ -12081,9 +12102,29 @@ def boot_systems(fleet, names=()):
             if h.name not in new and unlock.takes_password(h) and unlock._way(h) != "not encrypted"]
 
 
+def self_unlock(args, fleet):
+    """Self-unlock (selfunlock.py): its TPM unlocks its disk at its next restart, once: on, off, or for the update that waits."""
+    if not args.host:
+        raise KiwiError("which machine?")
+    h, state = fleet.select([args.host])[0], args.self_unlock or "on"
+    if args.hours is not None and state != "on":
+        raise KiwiError("--hours goes with --self on")
+    hours = selfunlock.hours(h, args.hours)
+    if state != "update" and forward_to_control(fleet, "self-unlock-%s" % state, [h.name], "", at=str(hours) if state == "on" else ""):
+        return
+    if state == "off":
+        selfunlock.turn_off(h, remote.reach(h))
+        util.say("%s: Self-unlock is off" % h.name)
+        return
+    until = selfunlock.turn_on(h, remote.reach(h), hours, selfunlock.UPDATE if state == "update" else selfunlock.RESTART)
+    util.say("%s: Self-unlock until %s, for one reboot. %s" % (h.name, util.at(until), selfunlock.INFO))
+
+
 def cmd_unlock(args):
     """A machine waiting at boot for a ring it cannot reach by itself: forward the ring in."""
     fleet, roles, ms = load(args)
+    if getattr(args, "self_unlock", None) or getattr(args, "hours", None) is not None:
+        return self_unlock(args, fleet)
     if getattr(args, "boot_key", False) or getattr(args, "accept_boot_key", None):
         # a boot system that shows a key not on record (installed anew): its fingerprint, and on the person's yes
         # that key on record (the research of 13 Dec 2026: "boot key not on record" had no button)
@@ -13756,6 +13797,7 @@ def build_parser():
     s.add_argument("action", choices=["off", "restart"], help="off: power off; restart: reboot (several machines: one after the other)")
     s.add_argument("--yes", action="store_true", help="do it (without: only say what it means)")
     s.add_argument("--dry-run", action="store_true", help="only say what it means: nothing is done, also with --yes")
+    s.add_argument("--self-unlock", action="store_true", help="restart: its TPM unlocks its disk, once (Self-unlock)")
     s.add_argument("--ssh", metavar="USER@ADDR")
     s = sub("firmware", cmd_firmware); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s.add_argument("--yes", action="store_true", help="install them (without: only say which fwupd offers)")
@@ -13778,6 +13820,10 @@ def build_parser():
                    help="Tang servers on site for machines that wait for their LUKS password at boot, as a new network has; a second one there serves the first")
     s.add_argument("--automated", choices=("on", "off"),
                    help="network unlock on or off for this machine alone, where its Tang servers unlock others too")
+    s.add_argument("--self", dest="self_unlock", nargs="?", const="on", choices=("on", "off", "update"),
+                   help="Self-unlock: its TPM unlocks its disk at its next reboot, once; off takes it back "
+                        "(update: for the update that waits)")
+    s.add_argument("--hours", type=int, metavar="N", help="with --self: how long it waits for that reboot, 1 to 168 (default: unlock.self_hours, 8)")
     s.add_argument("--ring", metavar="NAME", help="which Tang server, when unlock.via forwards more than one")
     s.add_argument("--manual", action="store_true", help="type its LUKS password instead of forwarding a Tang server")
     s.add_argument("--boot-key", action="store_true",

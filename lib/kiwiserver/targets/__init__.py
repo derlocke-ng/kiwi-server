@@ -34,7 +34,7 @@ ROLE_MARKER = ROLE_DIR + "/role.done"
 # copy: BACKUP_JOBS): how long they take nobody knows beforehand, so the window cannot be placed around them, and a
 # window moved after its Tang servers' machines' (windows.py) may land on them; at the window's end the restart
 # waits for the next one, says who held it (HELD_FILE), and that one does not wait for them (SKIPPED_FILE). Its rings are asked again right before the restart: they may have gone while it waited.
-WINDOW_MARK = "kiwi-window-restart 3"       # what an older machine's copy lacks (firmware.prepare_script)
+WINDOW_MARK = "kiwi-window-restart 4"       # what an older machine's copy lacks (firmware.prepare_script)
 WINDOW_SCRIPT = ROLE_DIR + "/window-restart.sh"
 HELD_FILE = "/run/kiwi-server/restart-held"
 # a window whose restart a backup job held back to its end: "BEGIN JOB". The next window does not wait for backup
@@ -42,6 +42,7 @@ HELD_FILE = "/run/kiwi-server/restart-held"
 # through every window would hold an update back for good
 SKIPPED_FILE = ROLE_DIR + "/window-skipped"
 RINGS_ANSWER = "/usr/local/sbin/kiwi-rings-answer"     # unlock.RINGS_ANSWER_PATH (a test keeps them the same)
+KEY_ONLY = "/usr/local/sbin/kiwi-key-only"             # unlock.KEY_ONLY_PATH (as RINGS_ANSWER)
 # the backup jobs a restart waits for (modules backup and backup-server): running, not waiting to try again
 BACKUP_JOBS = "kn-backup.service kn-backup-test.service '*-backup-offsite.service'"
 # logind's locks (busctl's answer: a(ssssuu) N "what" "who" "why" "mode" uid pid ...) read token by token:
@@ -69,7 +70,8 @@ END {
 WINDOW_RESTART = r'''#!/bin/sh
 # kiwi-server: the update window's restart (%(mark)s; targets/__init__.py). Its timer starts it at the window's
 # beginning. Never after the window's end; while fwupd writes a firmware update, or one of its backup jobs runs, it
-# waits, until that end at most.
+# waits, until that end at most. With Self-unlock for updates it has that turned on first (selfunlock.py).
+self=%(self)s
 timer=${1:-kiwi-staged-reboot}
 why=""
 if command -v rpm-ostree >/dev/null 2>&1 && rpm-ostree status --json 2>/dev/null | grep -Eq '"staged" *: *true'; then
@@ -91,9 +93,28 @@ held() { busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesk
 # its own backup jobs while they run (not one that waits to try again): "kn-backup.service", or nothing
 busy() { [ "$jobs" = 1 ] || return 0; systemctl list-units --no-legend --plain --state=activating,active,deactivating %(jobs)s 2>/dev/null \
          | awk '$4 != "auto-restart" && $4 != "exited" { print $1; exit }'; }
+# Self-unlock for updates: this machine's report asks, and the control node turns it on. It answers within minutes or not at
+# all (it is away, no TPM, no room): then its Tang servers and its LUKS password count, as without it. Not before a firmware
+# update, which its TPM may take for another machine
+self_on() { [ -x %(unlock)s ] && %(unlock)s ready; }
+self_ask() {
+    if [ ! -e %(firmware)s ] && [ "$(cat /sys/class/tpm/tpm0/tpm_version_major 2>/dev/null)" = 2 ] \
+            && [ -n "$(blkid -c /dev/null -t TYPE=crypto_LUKS -o device)" ] && ! self_on; then
+        mkdir -p /run/kiwi-server && : > %(ask)s
+        systemctl start --no-block kiwi-agent.service 2>/dev/null
+        n=0; while [ $n -lt %(asked)d ] && [ -e %(ask)s ]; do sleep 5; n=$((n + 5)); done
+        rm -f %(ask)s
+    fi
+    if self_on; then echo "$why: Self-unlock is on"; return; fi
+    if [ -x %(rings)s ]; then %(rings)s 1800; fi
+}
+stay() { [ ! -x %(unlock)s ] || %(unlock)s off update; exit 0; }
 while :; do
     who=$(held); job=$(busy)
-    [ -n "$who$job" ] || break
+    if [ -z "$who$job" ]; then
+        [ "$self" = updates ] || break
+        self=asked; self_ask; continue      # (minutes have gone: who holds it back is asked again)
+    fi
     if [ "$(date +%%s)" -ge $((end - 60)) ]; then
         if [ -n "$who" ]; then
             mkdir -p /run/kiwi-server && echo "$(date +%%s) $who" > %(held)s
@@ -103,13 +124,14 @@ while :; do
             echo "$begin $job" > %(skipped)s
             echo "$why, but $job still ran at the window's end: the next window, which does not wait for it"
         fi
-        exit 0
+        stay
     fi
     sleep 30
 done
-if [ "$(date +%%s)" -ge "$end" ]; then echo "$why, but its update window is over: the next window"; exit 0; fi
-# its rings, asked again now (0: none needed, or enough answer)
-if [ -x %(rings)s ] && ! %(rings)s; then echo "$why, but the rings that open its disk do not answer: a later window"; exit 0; fi
+if [ "$(date +%%s)" -ge "$end" ]; then echo "$why, but its update window is over: the next window"; stay; fi
+# its rings, asked again now (0: none needed, or enough answer); a disk with its LUKS password only
+if [ -x %(rings)s ] && ! %(rings)s; then echo "$why, but the rings that open its disk do not answer: a later window"; stay; fi
+if [ -x %(key)s ] && ! %(key)s; then echo "$why, but nobody would unlock its disk: a later window"; stay; fi
 rm -f %(held)s %(skipped)s
 echo "$why, rebooting"
 mkdir -p /run/kiwi-server && echo "an update (its update window)" > /run/kiwi-server/going-down
@@ -119,8 +141,11 @@ systemctl reboot
 
 def window_restart_sh(host):
     """The update window's restart for this machine: its window's time and length from its settings."""
+    from .. import selfunlock
     u = host.updates()
     return WINDOW_RESTART % {"mark": WINDOW_MARK, "time": u["time"], "minutes": int(u["length_minutes"]),
+                             "self": "updates" if selfunlock.updates(host) else "", "unlock": selfunlock.PATH,
+                             "ask": selfunlock.ASK, "asked": selfunlock.ASKED, "firmware": selfunlock.FIRMWARE, "key": KEY_ONLY,
                              "awk": FWUPD_LOCK_AWK, "held": HELD_FILE, "rings": RINGS_ANSWER, "jobs": BACKUP_JOBS,
                              "skipped": SKIPPED_FILE}
 

@@ -8324,7 +8324,8 @@ class Control:
         except (KiwiError, OSError, ValueError) as e:
             util.warn("control: a phone's question was not answered: %s" % e)
             return None, "closed"
-        # (nobody's key where there is none: as much work, so the time does not say which keys the network knows)
+        # (nobody's key where there is none: one round of work there too. What is left, well under a millisecond, could tell
+        # only somebody who has the public key already that this network knows it)
         found = near.asked_with(place["keys"] if place else [("", pysecrets.token_bytes(32))], public, when, nonce, sign)
         if found is None:
             return None, "refused"

@@ -889,5 +889,17 @@ class TestAgentTakesItsNeighbours(unittest.TestCase):
         self.assertIn('"$plain-$secret"|"$prev"|names|site) ;;', agent.SCRIPT)
 
 
+
+class NotInCharge(unittest.TestCase):
+    def test_both_questions_go_on_to_the_next_address(self):
+        """A control node that is not in charge answers them as an agent's report (421), not a person's program (409 with
+        the other one's name, for anybody who asks)."""
+        from kiwiserver import charge
+        for path in ("/api/client/near", "/api/device/near", "/api/client/report"):
+            self.assertTrue(charge.AGENTS.fullmatch(path), path)
+        for path in ("/api/device/nearby", "/api/device/near/x", "/api/devices", "/api/status"):
+            self.assertFalse(charge.AGENTS.fullmatch(path), path)
+
+
 if __name__ == "__main__":
     unittest.main()

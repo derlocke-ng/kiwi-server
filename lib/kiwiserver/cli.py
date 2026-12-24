@@ -12562,6 +12562,10 @@ def cmd_device(args):
             for m, done in cut.items():
                 util.say("%s on %s: %s" % (args.name, m, ("on its VPN server again" if args.undo else "off its VPN server") if done
                                            else "no answer: still %s it" % ("off" if args.undo else "on")))
+            from . import clientagent
+            if not args.undo and args.name.strip().lower() in clientagent.names(fleet):       # (near.py: the nodes know no cut)
+                util.say("A PC at home stays connected to the nodes of its site until it is removed: kiwi-server device remove %s %s"
+                         % (typed_path(args.fleet), args.name.strip().lower()))
         return 0 if all(cut.values()) else 1
     if args.action == "qr":
         args.file, args.fleet = args.fleet, None        # no fleet: nothing for save_store to write
@@ -13020,7 +13024,7 @@ def build_parser():
     s.add_argument("fleet", metavar="network")
     s.add_argument("name", nargs="?", help="the desktop: a person's computer with Kiwi Agent (lowercase letters, digits, hyphens)")
     s.add_argument("values", nargs="*", metavar="KEY=VALUE",
-                   help="set: its settings, as its Settings on the control page: managed=yes|no, tunnel=full|split|off, tunnel_choice=yes|no, "
+                   help="set: its settings, as its Settings on the control page: managed=yes|no, tunnel=full|split|off, tunnel_choice=yes|no, auto_connect=yes|no, "
                         "rings=home,away, apps=org.mozilla.firefox,… (a managed desktop's, from Flathub), and how it is installed: system, keymap, timezone, lang, disk, disk_key=network|own, "
                         "network=dhcp or ADDRESS/PREFIX,GATEWAY[,DNS…], wifi=NAME (its password on stdin), admin_key; "
                         "an empty value puts it back to its default")
@@ -13029,7 +13033,7 @@ def build_parser():
     s.add_argument("--tunnel", choices=["full", "split"],
                    help="add, set: full tunnel (a managed desktop's default) or split tunnel; on any other only its config's default")
     s.add_argument("--tunnel-choice", choices=["on", "off"],
-                   help="add, set: a managed desktop's person may change its tunnel, full or split (default: off)")
+                   help="add, set: a managed desktop's person may change its tunnel, full or split, and Auto-connect (default: off)")
     s.add_argument("--managed", action="store_true", help="add: a managed desktop: its people log in with the network's "
                                                          "accounts, without admin rights (docs/design/clients.md)")
     s.add_argument("--group", help="add --vpn: its VPN group, which sets its access (a pentest system: a group of its own)")

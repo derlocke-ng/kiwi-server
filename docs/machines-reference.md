@@ -804,7 +804,7 @@ kiwi-server client set fleet.yaml office-1 keymap=de network=192.168.1.40/24,192
 ```
 
 The settings are `managed` (`yes` or `no`), `tunnel` (`full`, `split` or `off`) and
-`tunnel_choice` (`yes` or `no`), both on a managed desktop only (`--tunnel full|split` and
+`tunnel_choice` (`yes` or `no`: its person may change the tunnel and Auto-connect), both on a managed desktop only (`--tunnel full|split` and
 `--tunnel-choice on|off` are the same), `rings` (its Tang servers, separated by commas; empty for none), `apps`
 (a managed desktop's apps from Flathub by their ids, `org.mozilla.firefox,org.gimp.GIMP`) and
 `auto_connect` (`yes` or `no`, see [Auto-connect](#auto-connect) below). How
@@ -1005,7 +1005,7 @@ clients:
   office-1:
     kind: managed
     tunnel: split          # full (the default), split or off
-    tunnel_choice: true    # its person may change it between full and split (default: false)
+    tunnel_choice: true    # its person may choose full or split, and Auto-connect (default: false)
 ```
 
 - **Full tunnel**: its Internet leaves through one of the network's masters, with that master's
@@ -1043,9 +1043,23 @@ kiwi-killswitch changes none of them: it only blocks what must not leave the des
 answer, and to the network's gateway on a LAN that the agent checked. It is on unless you turn it
 off: `auto_connect: false` in the desktop's block, the *Auto-connect* switch in its *Settings*,
 or `kiwi-server client set fleet.yaml office-1 auto_connect=no`. When it is off, the desktop's
-first master carries the Internet and answers every name on every LAN, and no LAN is checked.
+first master carries the Internet and answers every name on every LAN, and no LAN is checked: no
+connection over the LAN at home and no automatic change of master.
 Everything else below stays the same. Machine agent 39 or later does it with one master as with
 two.
+
+On a LAN that the agent checked, the desktop also reaches the nodes of that site directly over the LAN,
+encrypted, at the same VPN addresses and names (machine agent 54 or later). This works with
+kiwi-killswitch in `full` and `network` and without it, on managed desktops and others. The desktop
+needs `wireguard-tools`, the nodes the mesh app 0.7.0. A node that does not answer over the LAN is
+reached through the master within seconds, and directly again when it answers. A desktop whose VPN
+group is not given all of a node reaches that node through the master only, which applies the rules.
+See [A PC at home](design/one-address.md#a-pc-at-home).
+
+The admin sets Auto-connect for each desktop. On a managed desktop its person's own choice counts only
+with `tunnel_choice`, the same permission as for full and split tunnel; it is off unless you turn it on. On any other
+desktop the person's own choice always counts. The choice is made in kiwi-killswitch, in a version that offers
+it (its status then has the key `network_auto_connect`); without one the admin's setting counts.
 
 The machine agent runs a second service, `kiwi-client-watch`, as root, with Auto-connect on or
 off. It looks at once when NetworkManager reports a change (another Wi-Fi, a cable, a resume from

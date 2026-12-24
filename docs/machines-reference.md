@@ -100,7 +100,11 @@ to be tested on real hardware.
 
 ## A second disk for the data
 
-The install media take one disk, the system disk (`disk`), and erase it. A
+The install media take one disk, the system disk (`disk`), and erase it. On
+CoreOS and uCore the install stops, with nothing written, when another disk in
+the machine has a partition named `boot` or `root` or a file system with that
+label: CoreOS finds its own partitions by these names. Take such a disk out for
+the install, or erase it if nothing on it is needed. A
 machine with a second disk for the data says so in its settings ("Data disks"
 in Kiwi Server, the desktop app for controllers, and on the control page), or in
 the fleet file. *Disks it has*, next to Data disks, lists

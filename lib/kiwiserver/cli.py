@@ -7781,16 +7781,16 @@ def cmd_status(args):
                 said = remote.run(tgt, facts.SCRIPT, timeout=STATUS_TIMEOUT).decode(errors="replace")
             human, data = facts.split(said)
         except KiwiError as e:
-            if asleepmod.now_asleep(h):         # sleeping, as it should by its window: no problem, no message
+            place = unlock.waiting_place(h)     # (first: a machine that is off on demand and was switched on waits too)
+            if place is None and asleepmod.now_asleep(h):       # sleeping, as it should by its window: no problem, no message
                 return {"host": h.name, "target": tgt, "ok": False, "output": str(e), "state": "asleep", "locked": False,
                         "problems": [], "notes": ["suspended until %s (by its clock; Wake-on-LAN wakes it earlier)"
                                                   % asleepmod.window(h)[1]], "facts": {},
                         "details": [{"title": "Suspended", "line": "Until %s" % asleepmod.window(h)[1], "info": "Wake-on-LAN wakes it earlier."}]}
-            if h.cfg.get("on_demand"):          # off unless someone wants it (a workstation's AI): its normal state
+            if place is None and h.cfg.get("on_demand"):        # off unless someone wants it (a workstation's AI): its normal state
                 return {"host": h.name, "target": tgt, "ok": False, "output": str(e), "state": "asleep", "locked": False,
                         "problems": [], "notes": ["off: on demand"], "facts": {},
                         "details": [{"title": "Off", "line": "Runs on demand", "info": ""}]}
-            place = unlock.waiting_place(h)
             at = unlock.place_text(place) if place else None
             stranger = None if at else unlock.boot_key_unknown(h)
             shown = e                   # a problem is read in the apps: their buttons; the terminal's lines: commands

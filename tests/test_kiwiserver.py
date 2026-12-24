@@ -8894,6 +8894,18 @@ class TestCompletion(unittest.TestCase):
     """Bash completion knows every command the help names (11 were missing by 2.241)."""
     PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "bash-completion", "kiwi-server")
 
+    def test_a_machine_off_on_demand_that_waits_for_its_password_says_so(self):
+        """lemonaide (24 Dec 2026): switched on, its boot system waited for the LUKS password, and the apps said Suspended:
+        no Unlock disk there. Off, it is its normal state as before."""
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"desk": {"role": "bare", "on_demand": True}}})
+        for place, state in ((None, "asleep"), ("192.168.2.68", "locked")):
+            with mock.patch.object(remote, "answering", lambda h: None), \
+                    mock.patch.object(unlock, "boot_key_unknown", lambda h: None), \
+                    mock.patch.object(unlock, "waiting_place", lambda h, p=place: (p, 22, None) if p else None):
+                rc, out, err = TestManage.run_cli(self, "status", f.path, "--porcelain")
+            h = json.loads(out)["hosts"][0]
+            self.assertEqual((h["state"], bool(h["locked"])), (state, place is not None), h)
+
     def complete(self, *words):
         # what the commands and actions take is kiwi-server's to say (`kiwi-server completion`): this checkout's answer
         from kiwiserver import cli as climod
@@ -10741,6 +10753,11 @@ class TestUnlock(Base):
         self.assertIn("HostKeyAlias=[%s]:%d" % (name, port), argv)
         self.assertEqual(argv[-2:], ["root@192.168.122.247", "unlock"])
         self.assertNotIn("HostKeyAlias=[%s]:%d" % (name, port), unlock._initramfs_ssh_argv(h, name, ["-p", str(port)]))   # its own: as before
+        # CoreOS: its boot system's SSH is on port 22, and ssh looks for the bare address there: every one was "not on record",
+        # and no password was sent to it (lemonaide, 24 Dec 2026)
+        write(f.resolve_path("secrets/known_hosts.initramfs"), "[%s]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey\n" % name)
+        for at in (name, "192.168.122.247"):
+            self.assertIn("HostKeyAlias=[%s]:22" % name, unlock._initramfs_ssh_argv(h, at, ["-p", "22"], ["unlock"]))
         write(f.resolve_path("secrets/known_hosts.initramfs"), "")
         self.assertFalse([x for x in unlock._initramfs_ssh_argv(h, "192.168.122.247") if x.startswith("HostKeyAlias")])   # none on record
 

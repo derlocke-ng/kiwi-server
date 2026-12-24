@@ -1,6 +1,7 @@
 """A standby master made a second master in use (docs/design/two-masters.md, backlog 60): `kiwi-server masters`,
 masters.in_use, the second master's settings and its range for phones, the first master's VPN server state taken off it,
 and the control node's POST /api/masters."""
+import argparse
 import base64
 import contextlib
 import io
@@ -21,7 +22,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import yaml  # noqa: E402
 
 from test_kiwiserver import KEY, Base, StoreBase, _have_web, have, serve_app, write  # noqa: E402
-from kiwiserver import backup, careful, cli, config, facts, masters, rotate, setup as setupmod, ui, util  # noqa: E402
+from kiwiserver import backup, careful, cli, config, facts, masters, rotate, setup as setupmod, ui, unlock, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 
@@ -487,6 +488,33 @@ class TestMasters(Base):
         at = text.index("wireguard_private_key: k", text.index("crumble-b:"))
         write(f.path, text[:at] + "wireguard_private_key: another" + text[at + len("wireguard_private_key: k"):])
         self.assertNotIn("VPN provider key", validated())
+
+    # ---- the Tang port forwards (backlog 204) ----------------------------------------------------------------------------
+    def test_both_masters_pass_the_same_tang_port_forwards_on(self):
+        """vpn-server.unlock_relay names VPN addresses. Every machine has one, the same on both masters (docs/design/one-address.md),
+        so the ones worked out and the ones written by hand lead from the second master to the same Tang server; none lies in the
+        second one's range for phones, where no machine has an address."""
+        write(os.path.join(self.tmp, "secrets", "luks", "nashi.key"), "thediskkey\n")
+        text = (FLEET % "").replace("vpn-server: {wg_host: vpn.example.org,", "vpn-server: {unlock_relay: {'7999': '10.10.0.9:7501'}, "
+                                    "wg_host: vpn.example.org,").replace(
+            "    node: {preset: minimal, vpn-client: {wireguard_config: secrets/wg.conf}, vpn_ip: 10.10.0.9}\n",
+            "    network: {dhcp: false, address: 192.168.7.9/24, gateway: 192.168.7.1}\n"
+            "    node: {modules: [vpn-client, reverse-proxy, tang], vpn-client: {wireguard_config: secrets/wg.conf}, vpn_ip: 10.10.0.9}\n"
+            "  nashi:\n    role: node\n    target: debian\n    network: {dhcp: true, site: friend}\n    debian: {encrypt: true}\n"
+            "    unlock: {rings: [infra]}\n"
+            "    node: {preset: minimal, vpn-client: {wireguard_config: secrets/wg.conf}, vpn_ip: 10.10.0.10}\n")
+        f = self.network(text=text)
+        write(os.path.join(self.tmp, "secrets", "wg.conf"), "[Interface]\nPrivateKey = %s\nAddress = 10.10.0.9/24\n\n[Peer]\nPublicKey = %s\n"
+              "AllowedIPs = 0.0.0.0/0\nEndpoint = 198.51.100.7:51820\n" % (wg_key(5), wg_key(6)))
+        masters.in_use(f, "crumble-b")
+        f, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))
+        r = cli.Renderer(f, roles, os.path.join(self.tmp, "out"), None, ms)
+        got = {}
+        for name in ("crumble", "crumble-b"):
+            r.bundle(f.hosts[name], r.prepare(f.hosts[name]))
+            got[name] = f.hosts[name].module_settings["vpn-server"]["unlock_relay"]
+        self.assertEqual(got["crumble"], {str(unlock.relay_port("infra")): "10.10.0.9:7500", "7999": "10.10.0.9:7501"})
+        self.assertEqual(got["crumble-b"], got["crumble"])
 
     # ---- its first apply: the first master's VPN server state off it --------------------------------------------------
     def test_its_first_apply_takes_the_first_masters_wireguard_state_off_it(self):

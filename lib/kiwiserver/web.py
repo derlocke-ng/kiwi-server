@@ -3445,7 +3445,8 @@ def make_app(control: Control):
         out = []
         for h in info.get("hosts") or []:
             s = said.get(h["name"])
-            out.append({"name": h["name"], "hostname": h["hostname"], "role": h["role"], "standby_of": h.get("standby_of") or "",
+            out.append({"name": h["name"], "hostname": h["hostname"], "role": h["role"], "standby_of": h.get("standby_of") or "", "second_of": h.get("second_of") or "",
+                        "going_back": bool(h.get("going_back")), "standby_waits": control.standby_waits(h["name"]) if h.get("going_back") else None,
                         "site": h.get("site") or "home", "reported": h.get("reported"), "modules": h.get("modules") or [],
                         "sites": h.get("sites") or [], "vpn_ip": h.get("vpn_ip") or "", "next": h.get("next") or "",
                         "places": (h.get("places") or []) if two else [],     # two masters: its address on each
@@ -8334,7 +8335,35 @@ def make_app(control: Control):
             done = control.master_in_use(name, user=u)
         except (KiwiError, OSError) as e:
             return went(request, "/hosts/%s" % name if HOST.fullmatch(name) else "/machines", error=e)
-        return went(request, "/hosts/" + name, "%s is a master beside %s now: apply it next" % (name, done.get("first") or "the first one"))
+        first = done.get("first") or "the first one"
+        return went(request, "/hosts/" + name, "%s stays a master beside %s: apply %s next" % (name, first, first) if done.get("stays") else
+                    "%s is a master beside %s now: apply it next" % (name, first))
+
+    @app.get("/hosts/{name}/master/standby")
+    def master_standby_page(request: Request, name: str):
+        """The second master's Use as standby…: what changes and what comes after (kiwiserver.ui.standby_place). Changes nothing."""
+        if not user(request):
+            return login_page()
+        if not HOST.fullmatch(name):
+            return RedirectResponse("/machines", status_code=303)
+        try:
+            rep = control.standby_preview(name)
+        except (KiwiError, OSError, subprocess.TimeoutExpired) as e:
+            rep = {"error": "It took too long to answer." if isinstance(e, subprocess.TimeoutExpired) else str(e)}
+        return shared_place(request, "/machines", uimod.standby_place(name, rep))
+
+    @app.post("/hosts/{name}/master/standby")
+    def master_standby_do(request: Request, name: str, csrf: str = Form("")):
+        """The second master a standby master again (control.master_standby), as far as it can go now. Applies nothing."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            done = control.master_standby(name, u)
+        except (KiwiError, OSError, subprocess.TimeoutExpired) as e:
+            return went(request, "/hosts/%s" % name if HOST.fullmatch(name) else "/machines",
+                        error="It took too long: try again." if isinstance(e, subprocess.TimeoutExpired) else e)
+        return went(request, "/hosts/" + name, uimod.standby_done(done))
 
     @app.post("/hosts/{name}/master/places")
     def master_places_do(request: Request, name: str, csrf: str = Form("")):
@@ -8582,8 +8611,9 @@ def make_app(control: Control):
         `name` becomes a second master in use (docs/design/two-masters.md, backlog 60) with its own range for phones (`subnet`:
         `vpn_subnet`, else the next free /16) and its own VPN server keys at its next apply; `address` its VPN address,
         `places` the machines, desktops and devices with no place on it yet, `mesh` the nodes without the mesh app,
-        `warnings` validate's about two masters ({machine, text}). The applies are jobs (POST /api/jobs). Only
-        `in_use: true` is built: back to a standby master is not. {name, places: true} -> {done, failed: [{name, error}]}:
+        `warnings` validate's about two masters ({machine, text}). The applies are jobs (POST /api/jobs).
+        {name, standby: true} -> what `--standby` says: the second master in use a standby master again, as far as it can go now
+        (`stage`); 409 while somebody would lose the VPN by it. {name, places: true} -> {done, failed: [{name, error}]}:
         every machine, desktop and device with no place on that master in use gets one (masters --places)."""
         who = bearer(request)
         if not who:
@@ -8596,9 +8626,16 @@ def make_app(control: Control):
                 return await run_in_threadpool(control.master_places, body["name"].strip().lower(), who)
             except KiwiError as e:
                 return JSONResponse({"error": str(e)}, status_code=400)
+        if body.get("standby") is True:         # the way back (masters --standby)
+            try:
+                return await run_in_threadpool(control.master_standby, body["name"].strip().lower(), who)
+            except subprocess.TimeoutExpired:
+                return JSONResponse({"error": "it took too long: try again"}, status_code=504)
+            except KiwiError as e:
+                return JSONResponse({"error": str(e)}, status_code=409 if getattr(e, "name", None) == "master-carries" else 400)
         if body.get("in_use") is not True:
-            return JSONResponse({"error": "in_use: true makes a standby master a second master in use; places: true gives "
-                                          "everything a place on a master in use; nothing else is built"}, status_code=400)
+            return JSONResponse({"error": "in_use: true makes a standby master a second master in use, standby: true a standby "
+                                          "master again; places: true gives everything a place on a master in use"}, status_code=400)
         away = await run_in_threadpool(lambda: uimod.first_away(page_net()[0], body["name"].strip().lower()))
         if away:            # (as on the page: its standby master carries the VPN with that one's keys)
             return JSONResponse({"error": uimod.away_words(away, body["name"].strip().lower())[1]}, status_code=409)
@@ -9056,7 +9093,7 @@ def make_app(control: Control):
         for m in ms:
             if not m.get("role"):
                 continue                    # a look at a machine the fleet file no longer names
-            listed = {k: m.get(k) for k in ("role", "standby_of", "hostname", "modules", "phase", "site", "reported", "vpn_ip", "applied",
+            listed = {k: m.get(k) for k in ("role", "standby_of", "second_of", "going_back", "standby_waits", "hostname", "modules", "phase", "site", "reported", "vpn_ip", "applied",
                                             "wol", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "provider", "ai", "offsite", "unbacked")}
             listed["netboot"] = reinstalls.get(m["name"])
             listed["places"] = m.get("places")          # (two masters in use: its VPN address on each)
@@ -9156,6 +9193,8 @@ def make_app(control: Control):
                     return {"href": "/hosts/%s/boot-key" % host}
                 if key == "in-use":         # a standby master put in use: what changes first (a place of its own)
                     return {"href": "/hosts/%s/master" % host}
+                if key == "standby":        # the way back, the same way
+                    return {"href": "/hosts/%s/master/standby" % host}
                 if key == "vps-server":     # its server snapshots and rescue system: a place of their own
                     return {"href": "/hosts/%s/server" % host}
                 if key == "luks":           # shown on its page once, in the audit log
@@ -9272,6 +9311,7 @@ def make_app(control: Control):
                 "desk-remove": {"post": "/desktops/%s/remove" % host}, "move-gone": {"href": "/hosts/%s?tab=backups#move" % host},
                 "desk-luks-new": run("rotate-luks"),
                 "master-use": {"post": "/hosts/%s/master" % host}, "master-places": {"post": "/hosts/%s/master/places" % host},
+                "standby-use": {"post": "/hosts/%s/master/standby" % host},
                 "add-admin": {"href": "/controllers/admins"},
                 "admins-login": {"post": "/accounts/connect", "fields": {"name": os.environ.get("KIWI_CONTROL_HOST") or "", "note": "control-page"}},
                 "controller-roles": {"post": "/controllers/roles", "fields": {"on": rest}},

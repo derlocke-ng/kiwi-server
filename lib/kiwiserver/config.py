@@ -52,6 +52,7 @@ DEFAULTS = {
     # TPM open it at boot. false: installed plain, by choice, and said so on every page
     "encryption": True,
     "standby": {},        # a master's standby machines (docs/design/standby.md)
+    "becomes_standby": False,     # a second master in use on its way back to a standby master (masters.stand_by writes it)
     "keep_ready": {},     # parts of this machine another machine keeps ready: {part: machine} (partstandby.py)
     "admin": {
         "user": "core",
@@ -944,6 +945,11 @@ class Fleet:
         own = self.mesh_default()
         ms = [h for h in self.hosts.values() if h.role == "master" and not h.standby_of]
         return sorted(ms, key=lambda h: (self.mesh_of(h) != own, h.name))
+
+    def going_back(self):
+        """The second master in use that becomes a standby master again (masters.stand_by), else None. It is a master in use with
+        its own keys and peers until the first one was seen to carry the network without it."""
+        return next((m for m in self.masters()[1:] if m.cfg.get("becomes_standby") is True), None)
 
     def mesh_default(self):
         return str(((self.defaults.get("master") or {}).get("mesh_subnet")) or "10.8.0.0/16")

@@ -707,9 +707,9 @@ class TestTheAgent(Harness):
         self.assertIn("connection modify kiwi-home-b ipv4.never-default yes ipv4.dns-search ~.,~home ipv4.dns-priority -50 "
                       "ipv6.method disabled ipv6.never-default no ipv6.routes  wireguard.fwmark 51820 wireguard.listen-port 0 connection.autoconnect yes", nm)
         self.assertEqual(self.nd(), ("no", "yes"))
-        # the file before the connections: their handshakes need the kill switch to know the masters
-        self.assertLess(self.read("logged").index("the kill switch's network policy is in place"),
-                        self.read("logged").index("its VPN connection kiwi-home is made"))
+        # the first file only after both connections: a kill switch that refuses it lets nothing out but them (24 Dec 2026)
+        self.assertGreater(self.read("logged").index("the kill switch's network policy is in place"),
+                           self.read("logged").index("its VPN connection kiwi-home-b is made"))
         self.assertIn("systemctl enable -q --now kiwi-client-watch.service", self.read("systemctl"))
         self.assertEqual(self.read("state/auto"), "on\n")
         for gone in ("ks.v2", "ks1.json", "ks2.json", "ks2.refused"):               # (what chose between two versions)

@@ -116,7 +116,7 @@ class TestTheProfile(unittest.TestCase):
             "masters": [{"name": "crumble", "vpn": "kiwi-home", "mesh": ["10.10.0.0/16"], "dns": ["10.10.0.1"], "domains": []},
                         {"name": "crumble-b", "vpn": "kiwi-home-b", "mesh": ["10.11.0.0/16"], "dns": ["10.11.0.2"], "domains": []}],
             "prefer": "crumble", "gateways": [], "auto_connect": True})
-        self.assertEqual(lines_of(body, "master"), ["a crumble 10.10.0.1 home 10.10.0.1", "b crumble-b 10.11.0.2 home 10.11.0.2"])
+        self.assertEqual(lines_of(body, "master"), ["a crumble 10.10.0.1 home 10.10.0.1 10.10.0.1", "b crumble-b 10.11.0.2 home 10.11.0.2 10.10.0.2"])
         # the one address alone on both connections: with its /24 on each, what goes to that range could leave through crumble-b's
         for key in ("vpn", "vpn_b"):
             self.assertIn("Address = 10.10.0.40/32\n", base64.b64decode(lines_of(body, key)[0]).decode())

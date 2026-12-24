@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import tarfile
 import time
 import unittest
 import urllib.error
@@ -592,9 +593,11 @@ class TestMasters(Base):
         self.assertNotEqual(rc, 0)
 
     # ---- the way back (backlog 204) ---------------------------------------------------------------------------------------
+    EVERY = ("papaya.kiwi", "anna", "bert")
+
     def two(self, exit="", more=None):
         """Two masters in use, papaya, the phones anna (group family) and bert (group devices) on both; `exit`: family's. The
-        network's file as it was with the standby master, and as it is."""
+        network's file as it was with the standby master, and as it is. Each master runs what its settings say (runs)."""
         text = (FLEET % "").replace("node: {preset: minimal, vpn-client: {wireguard_config: secrets/wg.conf}, vpn_ip: 10.10.0.9}",
                                     "node: {preset: minimal}")
         f = self.network(text=text)
@@ -609,6 +612,7 @@ class TestMasters(Base):
                           ["enroll", f.path, "bert", "--group", "devices"]):
                 rc, out, err = self.run_cli(*words)
                 self.assertEqual(rc, 0, out + err)
+        self.runs(f.path, "crumble", "crumble-b")
         return before, f.path
 
     @contextlib.contextmanager
@@ -617,7 +621,8 @@ class TestMasters(Base):
             yield
 
     def clients(self, master):
-        return {c["name"]: c for c in json.loads(self.secret("wg-easy/%s.json" % master))["clients"].values()}
+        path = os.path.join(self.tmp, "secrets/wg-easy/%s.json" % master)
+        return {c["name"]: c for c in json.loads(util.read_text(path))["clients"].values()} if os.path.isfile(path) else {}
 
     def secret(self, name):
         return util.read_text(os.path.join(self.tmp, "secrets", name))
@@ -627,49 +632,93 @@ class TestMasters(Base):
         out = {}
         for d, _dirs, files in os.walk(os.path.join(self.tmp, "secrets")):
             out.update({os.path.relpath(os.path.join(d, x), self.tmp): util.read_text(os.path.join(d, x)) for x in files
-                        if x.endswith((".conf", ".json", ".pub", ".key"))})
+                        if x.endswith((".conf", ".json", ".pub", ".key", ".exit"))})
+        return out
+
+    def runs(self, path, *names):
+        """These machines were applied: each runs what the network's data says of it now."""
+        f, roles, ms = cli.load(argparse.Namespace(fleet=path, roles_dir=None))
+        r = cli.Renderer(f, roles, os.path.join(self.tmp, "out"), None, ms)
+        for n in names:
+            cli.record_rendered(f, n, r.script(f.hosts[n])[0])
+
+    def files(self, path, name):
+        """{path: text} of the stack's folder a machine gets with its bundle."""
+        f, roles, ms = cli.load(argparse.Namespace(fleet=path, roles_dir=None))
+        made, out = cli.Renderer(f, roles, os.path.join(self.tmp, "out"), None, ms).pieces(f.hosts[name]), {}
+        for kind in ("plain", "secret"):
+            with tarfile.open(fileobj=io.BytesIO(made[kind])) as t:
+                out.update({m.name: t.extractfile(m).read().decode(errors="replace") for m in t.getmembers() if m.isfile()})
         return out
 
     @contextlib.contextmanager
-    def hearing(self, crumble=("papaya.kiwi", "anna", "bert"), second=(), away=()):
-        """Who shook hands with each master in the last three minutes; `away`: the masters that do not answer."""
-        keys = {m: {n: c["publicKey"] for n, c in self.clients(m).items()} for m in ("crumble", "crumble-b")}
-        said = {"crumble": [keys["crumble"][n] for n in crumble], "crumble-b": [keys["crumble-b"][n] for n in second] + [wg_key(9)]}
+    def hearing(self, crumble=EVERY, second=(), away=(), up=86400, bad=""):
+        """What the masters say when they are asked: who shook hands with each, just now or {name: seconds ago}; `away`: the ones that
+        do not answer, `up`: how long the second one listens, `bad`: what does not run on the first one. Yields who was asked."""
+        ages = {"crumble": crumble, "crumble-b": second}
+        said, asked = {}, []
+        for m, who in ages.items():
+            who = who if isinstance(who, dict) else {n: 20 for n in who}
+            said[m] = "up %d\n" % (up if m == "crumble-b" else 86400) + "".join(
+                "peer %s %s\n" % (c["publicKey"], who.get(n, "-")) for n, c in self.clients(m).items()) + "peer %s 5\n" % wg_key(9)
 
         def run(tgt, script, *a, **k):
-            self.assertEqual(script, careful.HEARD_SCRIPT)         # (nothing else is asked, and nothing changed there)
-            return ("started 2026-12-24T01:00:00Z\nheard %s\n" % " ".join(said[tgt.split("@")[1]])).encode()
+            name = tgt.split("@")[1]
+            asked.append(name)
+            if script == careful.SHOOK_SCRIPT:
+                return said[name].encode()
+            self.assertEqual(name, "crumble")           # (whether it carries the network; nothing is changed there)
+            self.assertTrue(script == "true" or script.endswith(careful.BACK_SCRIPT), script)
+            return ("bad%s\nstarted x\nshook 0\n" % (" " + bad if bad else "")).encode()
         with mock.patch.object(cli.remote, "answering", lambda h: None if h.name in away else "core@" + h.name), \
-                mock.patch.object(cli.remote, "run", run):
-            yield
+                mock.patch.object(cli.remote, "reach", lambda h, *a: "core@" + h.name), mock.patch.object(cli.remote, "run", run):
+            yield asked
 
     def back(self, path, *more):
         rc, out, err = self.run_cli("masters", path, "crumble-b", "--standby", "--porcelain", *more)
         return (rc, json.loads(out) if rc == 0 else err)
 
+    def looks(self, path, *more):
+        """What --standby would do now: (stage, {machine: what it waits for})."""
+        rc, rep = self.back(path, "--dry-run", *more)
+        self.assertEqual(rc, 0, rep)
+        return rep["stage"], {x["machine"]: x["text"] for x in rep["blocked"]}
+
+    def alone(self, path):
+        """The way back up to the change itself: the mark, and the first master applied without the link."""
+        with self.hearing(self.EVERY, self.EVERY):
+            rc, rep = self.back(path)
+            self.assertEqual((rc, rep if rc else rep["stage"]), (0, "first"))
+        self.runs(path, "crumble")
+
     def test_a_second_master_becomes_a_standby_master_again(self):
         before, path = self.two()
-        first = self.secret("wg-easy/crumble.json")
+        first, second = self.secret("wg-easy/crumble.json"), self.secret("wg-easy/crumble-b.json")
         self.assertEqual(self.secret("devices/anna.conf").count("[Peer]"), 2)
-        every = ("papaya.kiwi", "anna", "bert")
         was, had = util.read_text(path), self.secrets()
-        with self.hearing(every, every):
+        told = lambda rep: {k: v for k, v in rep.items() if k not in ("proven", "of")}       # noqa: E731
+        with self.hearing(self.EVERY, self.EVERY):
             rc, rep = self.back(path, "--dry-run")                      # what it says beforehand, and nothing done
             self.assertEqual((rc, util.read_text(path), self.secrets()), (0, was, had))
-            self.assertEqual(self.back(path), (0, rep))                 # the same as what it then does
+            self.assertEqual(self.back(path), (0, told(rep)))           # the same as what it then does
         self.assertEqual((rep["stage"], rep["first"], rep["endpoint"], rep["groups"], rep["devices"], rep["configs"], rep["waiting"],
                           rep["kept"], rep["goes"], rep["blocked"], rep["comments_kept"]),
-                         ("standby", "crumble", "45.0.0.8", [], [], ["anna", "bert"], [], [], [], [], True))
+                         ("first", "crumble", "45.0.0.8", [], [], ["anna", "bert"], [], [], [], [], True))
         self.assertEqual(rep["places"], {"machines": ["papaya"], "desktops": [], "devices": ["anna", "bert"]})
+        # it is marked, and stays a master in use with every key and peer it had: its own settings are as before
+        f = config.Fleet.load(path)
+        self.assertEqual(([m.name for m in f.masters()], f.going_back().name, f.errors, self.secrets()), (["crumble", "crumble-b"], "crumble-b", [], had))
+        self.runs(path, "crumble")
+        with self.hearing(self.EVERY, self.EVERY):
+            rc, rep = self.back(path)
+        self.assertEqual((rc, rep["stage"], rep["comments_kept"]), (0, "standby", True), rep)
         f = config.Fleet.load(path)
         self.assertEqual(yaml.safe_load(util.read_text(path)), before)              # the network's file says what it said before
         for line in FLEET.splitlines():
             if "#" in line and "second machine" not in line:
                 self.assertIn(line.split("#", 1)[1], util.read_text(path))
         self.assertEqual(([m.name for m in f.masters()], f.hosts["crumble-b"].standby_of, f.errors), (["crumble"], "crumble", []))
-        # nothing of it as a master of its own is left, and the first master has every key and peer it had
-        self.assertEqual([n for n in self.secrets() if "@" in n or n.endswith("crumble-b.json")], [])
-        self.assertEqual(self.secret("wg-easy/crumble.json"), first)
+        self.assertEqual((self.secret("wg-easy/crumble.json"), self.secret("wg-easy/crumble-b.json")), (first, second))
         self.assertEqual(self.secret("wg-easy/crumble-b.conf"), self.secret("wg-easy/crumble.conf"))   # its next apply brings it these
         server = json.loads(first)["server"]["publicKey"]
         for n in ("anna", "bert"):
@@ -677,82 +726,234 @@ class TestMasters(Base):
             self.assertEqual((re.findall("PublicKey = (.*)", conf), re.findall("DNS = (.*)", conf)), ([server], ["10.10.0.1"]))
             self.assertIn("AllowedIPs = 0.0.0.0/0", conf)
             self.assertIn("Address = %s/16" % self.clients("crumble")[n]["address"], conf)       # its one address stays
+        # its own keys are known until it was applied, then nothing of its time as a master of its own is left
+        with self.hearing():
+            self.assertEqual(self.looks(path), ("rest", {"crumble-b": "its apply comes first: it runs with its own keys until then"}))
+            self.runs(path, "crumble-b")
+            self.assertEqual(self.back(path)[1]["stage"], "rest")
+        self.assertEqual([n for n in self.secrets() if "@" in n or n.endswith("crumble-b.json")], [])
         rc, err = self.back(path)
         self.assertEqual((rc, "crumble-b is a standby master already, of crumble" in err), (1, True), err)
 
-    def test_there_and_back_the_networks_file_says_the_same(self):
-        """At home beside a first master with Tor and a Tang server, and beside another standby master, which stays."""
-        home = (FLEET % "").replace("      dns: {pihole_password: p}\n",
-                                    "      dns: {pihole_password: p}\n      modules: [vpn-client, vpn-server, dns, tor, reverse-proxy, tang]\n"
-                                    "      tang: {rings: {away: '7501'}}\n").replace(
-            "        endpoint: 45.0.0.8\n", "        network: {dhcp: false, address: 192.168.7.70/24, gateway: 192.168.7.1}\n        disk: /dev/vda\n")
-        two = FLEET % "      crumble-c: {target: debian, endpoint: 45.0.0.9}\n"
-        for text in (home, two):
-            f = self.network(text=text)
-            before = yaml.safe_load(util.read_text(f.path))
-            ran = f.hosts["crumble-b"].role_settings_raw
-            masters.in_use(f, "crumble-b")
-            f, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))
-            rep = masters.stand_by(f, roles, ms, "crumble-b", anyway=True)
-            self.assertEqual((rep["kept"], rep["goes"]), ([], []))
-            self.assertEqual(yaml.safe_load(util.read_text(f.path)), before)
-            self.assertIn("# the nodes\n  papaya:", util.read_text(f.path))
-            self.assertEqual(config.Fleet.load(f.path).hosts["crumble-b"].role_settings_raw, ran)      # it runs what it ran
+    def test_it_keeps_its_keys_until_the_first_master_carries_the_network_alone(self):
+        """The one gate: what is rendered, pushed or cut follows the network's file, and that has it as a master in use until the
+        first one runs its newest settings, those without the link, and is well."""
+        _before, path = self.two()
+        ours, theirs = (json.loads(self.secret("wg-easy/%s.json" % m))["server"]["privateKey"] for m in ("crumble", "crumble-b"))
+
+        def gets():
+            """Which master's key is in what each one would get now (its bundle, its next apply), and in what a push brings it."""
+            f, out = config.Fleet.load(path), {}
+            for name in ("crumble", "crumble-b"):
+                conf = next(t for n, t in self.files(path, name).items() if n.endswith("vpn-server/wg0.conf"))
+                self.assertEqual(conf, util.read_text(wgplain.conf_path(f, name)))
+                out[name] = [m for m, k in (("crumble", ours), ("crumble-b", theirs)) if k in conf]
+            return out, bool(self.of_link(f, "crumble")[0]), bool(self.of_link(f, "crumble-b")[0])
+        self.assertEqual(gets(), ({"crumble": ["crumble"], "crumble-b": ["crumble-b"]}, True, True))
+        with self.hearing(self.EVERY, self.EVERY):
+            self.assertEqual(self.back(path)[0], 0)
+        self.assertEqual(gets(), ({"crumble": ["crumble"], "crumble-b": ["crumble-b"]}, False, True))      # the first one alone, the second as it was
+        was, had = util.read_text(path), self.secrets()
+
+        def not_now(said, *more, **hearing):
+            with self.hearing(self.EVERY, self.EVERY, **hearing):
+                self.assertIn(said, self.looks(path)[1]["crumble"])
+                for words in ((), ("--anyway",)):               # (nobody's word replaces a master that carries the network)
+                    rc, err = self.back(path, *words)
+                    self.assertEqual((rc, said in err), (1, True), err)
+            self.assertEqual((util.read_text(path), self.secrets()), (was, had))
+        not_now("its apply comes first")
+        f = config.Fleet.load(path)                             # its agent says that its role failed (Control._note_role_failed)
+        cli.change_state(f, lambda st: (st["rendered"].update(crumble="failed"), st.setdefault("role_failed", {}).update(crumble="x")))
+        not_now("its last apply failed")
+        cli.change_state(f, lambda st: st.pop("role_failed"))
+        self.runs(path, "crumble")
+        not_now("its VPN server is not up", bad="vpn-server:down")
+        not_now("does not answer", away=("crumble",))
+        with self.no_push():                                    # a device added meanwhile: it has a place on both
+            self.assertEqual(self.run_cli("enroll", path, "carla", "--group", "devices")[0], 0)
+        self.assertIn("carla", self.clients("crumble-b"))
+        was, had = util.read_text(path), self.secrets()
+        with self.hearing(self.EVERY, self.EVERY):
+            self.assertEqual(self.back(path)[0], 0)
+        self.assertEqual(gets(), ({"crumble": ["crumble"], "crumble-b": ["crumble"]}, False, False))
+
+    def test_the_change_itself_leaves_the_first_masters_vpn_server_alone(self):
+        """It ran without the link before: nothing of its VPN server is another by the change after which the second one gives up."""
+        _before, path = self.two()
+
+        self.alone(path)
+        was = {k: v for k, v in self.files(path, "crumble").items() if "vpn-server/" in k}
+        self.assertTrue([k for k in was if k.endswith("/start.sh")] and [k for k in was if k.endswith("/wg0.conf")], sorted(was))
+        with self.hearing(self.EVERY, self.EVERY):
+            self.assertEqual(self.back(path)[1]["stage"], "standby")
+        self.assertEqual({k: v for k, v in self.files(path, "crumble").items() if "vpn-server/" in k}, was)
 
     def test_a_phone_keeps_its_internet_until_it_has_its_new_config(self):
-        """A plain WireGuard app knows the config it scanned: while its Internet goes to the second master, that one stays."""
+        """A plain WireGuard app knows the config it scanned. While that one sends its Internet to the second master, that one stays."""
         _before, path = self.two(exit="crumble-b")
         second = self.secret("wg-easy/crumble-b.json")
         self.assertIn("45.0.0.8", self.secret("devices/anna.conf").split("[Peer]")[1])         # (its Internet's way)
-        every = ("papaya.kiwi", "anna", "bert")
-        with self.hearing(every, every):
+        with self.hearing(self.EVERY, self.EVERY):
             rc, rep = self.back(path)
         self.assertEqual((rc, rep["stage"], rep["groups"], rep["devices"], rep["configs"]), (0, "devices", ["family"], ["anna"], ["bert"]))
         f = config.Fleet.load(path)
         self.assertEqual([m.name for m in f.masters()], ["crumble", "crumble-b"])       # in use, with every key and peer it had
         self.assertEqual(self.secret("wg-easy/crumble-b.json"), second)
         self.assertNotIn("exit", f.vpn_groups()["family"])
+        self.assertTrue(self.of_link(f, "crumble")[0])                  # the link stays: only the second one hears the phone's Internet
         conf = self.secret("devices/anna.conf")
         self.assertEqual((conf.count("[Peer]"), "vpn.example.org" in conf, "AllowedIPs = 0.0.0.0/0" in conf, re.findall("DNS = (.*)", conf)),
                          (1, True, True, ["10.10.0.1"]))
-        # again: refused while the second master hears it, whatever the first one hears
+        self.runs(path, "crumble")
+        # a handshake alone shows nothing: a phone shakes hands with every peer of its config. Only when the second master has not
+        # heard it for ten minutes while the first one did has it another config
         was, had = util.read_text(path), self.secrets()
-        with self.hearing(every, ("papaya.kiwi", "anna")):
-            rc, err = self.back(path)
-        self.assertEqual((rc, "anna: it still goes through crumble-b" in err, "papaya" in err), (1, True, False), err)
-        self.assertEqual((util.read_text(path), self.secrets()), (was, had))
-        # taken back here: its config names both again
+        waits = "nothing shows yet that it uses its new WireGuard config, without crumble-b"
+        for hearing in (dict(crumble=self.EVERY, second=("papaya.kiwi", "anna")), dict(crumble=self.EVERY, second={"anna": 500}),
+                        dict(crumble={"anna": 3000}, second={"anna": 3100}),                    # (off since then)
+                        dict(crumble=("papaya.kiwi", "bert")),                                  # nobody hears it
+                        dict(crumble=self.EVERY, up=300)):                                      # the second one was started anew
+            with self.hearing(**hearing):
+                self.assertEqual(self.looks(path), ("first", {"anna": waits}), hearing)
+                rc, err = self.back(path)
+            self.assertEqual((rc, "anna: " + waits in err), (1, True), err)
+            self.assertEqual((util.read_text(path), self.secrets()), (was, had))
+        for hearing in (dict(second={"anna": 700}), dict(crumble={"anna": 3000}, second={"anna": 9000}), {}):
+            with self.hearing(**hearing):
+                self.assertEqual(self.looks(path), ("first", {}), hearing)
+        # taken back here: its config names both again, the first master first; the phone still has the one from before
+        self.assertEqual(self.run_cli("masters", path, "crumble-b", "--in-use")[0], 0)
+        self.assertIsNone(config.Fleet.load(path).going_back())
         with self.no_push():
             rc, out, err = self.run_cli("masters", path, "crumble-b", "--places", "--porcelain")
         self.assertEqual((rc, json.loads(out)["done"]), (0, ["anna"]), err)
         self.assertEqual(self.secret("devices/anna.conf").count("[Peer]"), 2)
-        with self.hearing(every, every):
-            self.assertEqual(self.back(path)[1]["stage"], "standby")        # (the first master first in it: nobody waits)
+        with self.hearing(self.EVERY, self.EVERY):
+            self.assertEqual(self.back(path)[1]["devices"], ["anna"])
+            self.assertEqual(self.looks(path), ("first", {"anna": waits}))
+        # it scanned the new one: shown once, that is remembered, and the first master goes on without the link
+        with self.hearing(self.EVERY, ("papaya.kiwi", "bert")):
+            self.assertEqual(self.back(path)[1]["stage"], "first")
+        self.assertIsNone(self.of_link(config.Fleet.load(path), "crumble")[0])
+        self.runs(path, "crumble")
+        with self.hearing(("papaya.kiwi", "bert"), ()):         # (off now)
+            self.assertEqual(self.back(path)[1]["stage"], "standby")
+
+    def test_a_phone_that_had_the_exit_of_its_group_before_is_named(self):
+        """The exit goes to the first master by Access: the config kept here names it first, the phone has the one from before."""
+        _before, path = self.two(exit="crumble-b")
+        with self.no_push():
+            rc, out, err = self.run_cli("access", path, "family", "--exit", "crumble")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("vpn.example.org", self.secret("devices/anna.conf").split("[Peer]")[1])
+        with self.hearing(self.EVERY, self.EVERY):
+            rc, rep = self.back(path)
+            self.assertEqual((rc, rep["stage"], rep["devices"]), (0, "devices", ["anna"]))
+            self.assertEqual(list(self.looks(path)[1]), ["anna"])
+        with self.hearing(self.EVERY, self.EVERY), self.no_push():
+            rc, rep = self.back(path, "--anyway")               # a person's word
+            self.assertEqual((rc, rep["stage"], [n for n in self.secrets() if n.endswith(".exit")]), (0, "first", []))
+        # the note goes with the device, and with its key
+        util.write_text(os.path.join(self.tmp, "secrets/devices/anna@crumble-b.exit"), "")
+        with self.no_push():
+            self.assertEqual(self.run_cli("enroll", path, "anna", "--remove")[0], 0)
+        self.assertEqual([n for n in self.secrets() if "anna" in n], [])
+
+    def test_a_split_tunnel_stays_one(self):
+        _before, path = self.two(exit="crumble-b")
+        with self.no_push():
+            self.assertEqual(self.run_cli("enroll", path, "emil", "--group", "family", "--split")[0], 0)
+        self.assertNotIn("0.0.0.0/0", self.secret("devices/emil.conf"))
+        with self.hearing(self.EVERY, self.EVERY):
+            self.assertEqual(self.back(path)[1]["devices"], ["anna", "emil"])
+        with self.no_push():
+            self.assertEqual(self.run_cli("masters", path, "crumble-b", "--places")[0], 0)
+        text = self.secret("devices/emil.conf")
+        self.assertEqual((text.count("[Peer]"), "0.0.0.0/0" in text), (2, False), text)
+        self.assertIn("0.0.0.0/0", self.secret("devices/anna.conf"))
 
     def test_nobody_is_left_without_a_master(self):
         _before, path = self.two()
-        was, had = util.read_text(path), self.secrets()
-        for hearing, said in ((dict(crumble=("anna", "bert"), second=("papaya.kiwi", "anna")), "papaya: only crumble-b hears it, crumble does not"),
-                              (dict(away=("crumble",)), "crumble: it does not answer"),
-                              (dict(away=("crumble-b",)), "crumble-b: it does not answer")):
-            with self.hearing(**hearing):
-                rc, rep = self.back(path, "--dry-run")
-                self.assertEqual((rc, len(rep["blocked"])), (0, 1))
-                rc, err = self.back(path)
-            self.assertEqual((rc, said in err), (1, True), err)
-            self.assertEqual((util.read_text(path), self.secrets()), (was, had))
-        with self.hearing(away=("crumble-b",)):             # a person's word: it is lost, say
-            self.assertEqual(self.back(path, "--anyway")[0], 0)
+        self.runs(path, "crumble")
+        for marked in (False, True):                    # before the first master goes on without the link, and before the change itself
+            was, had = util.read_text(path), self.secrets()
+            for hearing, who, said in ((dict(crumble=("anna", "bert"), second=("papaya.kiwi", "anna")), "papaya", "only crumble-b hears it, crumble does not"),
+                                       (dict(away=("crumble",)), "crumble", "it does not answer: nobody would carry the VPN"),
+                                       (dict(away=("crumble-b",)), "crumble-b", "it does not answer: who still goes through it is not known")):
+                with self.hearing(**hearing):
+                    self.assertEqual(self.looks(path)[1], {who: said})
+                    rc, err = self.back(path)
+                self.assertEqual((rc, "%s: %s" % (who, said) in err), (1, True), err)
+                self.assertEqual((util.read_text(path), self.secrets()), (was, had))
+            with self.hearing(away=("crumble-b",)):             # a person's word: it is lost, say
+                self.assertEqual(self.back(path, "--anyway")[0], 0)
+            self.runs(path, "crumble")
         self.assertEqual(config.Fleet.load(path).hosts["crumble-b"].standby_of, "crumble")
 
+    def test_a_cut_reaches_the_second_master_until_it_changed_over(self):
+        """Its VPN server runs with its own keys and peers until its next apply: a device that is cut off or removed goes there too, by
+        the key it has there (a desktop has one of its own on each master), or it is said that it did not."""
+        _before, path = self.two(more=lambda t: t + "clients:\n  desk1: {}\n")
+        with self.no_push():
+            self.assertEqual(self.run_cli("enroll", path, "desk1", "--group", "devices")[0], 0)
+        f = config.Fleet.load(path)
+        ours, theirs = (cli.device_public_key(f, "desk1", m) for m in f.masters())
+        self.assertNotEqual(ours, theirs)
+        self.runs(path, "crumble-b")
+        self.alone(path)
+        with self.hearing(self.EVERY, self.EVERY):
+            self.assertEqual(self.back(path)[1]["stage"], "standby")
+        f, away, asked = config.Fleet.load(path), set(), []
+
+        def run(tgt, script, *a, **k):
+            asked.append((tgt, theirs in script))
+            if tgt in away:
+                raise KiwiError("%s does not answer" % tgt)
+            return b""
+        with mock.patch.object(cli.remote, "reach", lambda h, *a: h.name), mock.patch.object(cli.remote, "run", run), self.no_push():
+            self.assertEqual(cli.device_cut(f, "desk1"), {"crumble": True, "crumble-b": True})
+            self.assertIn(("crumble-b", True), asked)
+            away.add("crumble-b")
+            self.assertEqual(cli.device_cut(f, "desk1"), {"crumble": True, "crumble-b": False})     # (offboarding: Still on the VPN)
+            rc, _out, err = self.run_cli("enroll", path, "desk1", "--remove")
+            self.assertEqual((rc, "crumble-b did not answer: its VPN server takes desk1 until its next apply" in err), (0, True), err)
+            away.clear()
+            del asked[:]
+            anna = self.clients("crumble-b")["anna"]["publicKey"]
+            rc, _out, err = self.run_cli("enroll", path, "anna", "--remove")
+            self.assertEqual((rc, "crumble-b" in err, asked), (0, False, [("crumble-b", False)]), err)
+        self.assertEqual(([n for n in self.secrets() if "anna" in n or "desk1" in n], sorted(self.clients("crumble-b"))), ([], ["bert", "papaya.kiwi"]))
+        self.assertTrue(anna)
+        self.runs(path, "crumble-b")                    # it changed over: nothing of before is asked any more
+        with self.hearing():
+            self.assertEqual(self.back(path)[1]["stage"], "rest")
+        with mock.patch.object(cli.remote, "reach", lambda h, *a: h.name), mock.patch.object(cli.remote, "run", run):
+            self.assertEqual(cli.device_cut(config.Fleet.load(path), "bert"), {"crumble": True})
+
+    def test_an_apply_ends_it(self):
+        """`apply` of the first master brings its standby master along: once that runs as one, its own keys of before go."""
+        _before, path = self.two()
+        self.alone(path)
+        with self.hearing(self.EVERY, self.EVERY):
+            self.assertEqual(self.back(path)[1]["stage"], "standby")
+        f = config.Fleet.load(path)
+        self.assertEqual([h.name for h in masters.changing(f)], ["crumble-b"])
+        masters.applied(f, ["crumble"])                 # (its role failed: not among them)
+        self.assertEqual(len(masters.changing(f)), 1)
+        masters.applied(f, ["crumble", "crumble-b"])
+        self.assertEqual(([n for n in self.secrets() if "@" in n], masters.changing(f)), ([], []))
+
     def test_cut_off_anywhere_it_goes_on_or_is_taken_back(self):
-        """A power cut before each change of a file, one after the other: the first master's peers and keys are whole, each phone's
-        config has it, the same command ends where an uncut one ends, and --in-use takes it back with no key of before."""
+        """A power cut before each change of a file, at every step: the first master's peers and keys are whole, each phone's config
+        has it, the same command ends where an uncut one ends, and --in-use takes it back with the keys the second one runs with."""
         class Cut(Exception):
             pass
-        _before, path = self.two()
-        start = dict(self.secrets(), **{"fleet.yaml": util.read_text(path)})
-        every = ("papaya.kiwi", "anna", "bert")
+        _before, path = self.two(exit="crumble-b")
+        state = os.path.join(self.tmp, ".kiwi-server.json")
+
+        def all_files():
+            return dict(self.secrets(), **{"fleet.yaml": util.read_text(path), ".kiwi-server.json": util.read_text(state)})
 
         def put(files):
             for n in self.secrets():
@@ -760,8 +961,8 @@ class TestMasters(Base):
             for n, text in files.items():
                 write(os.path.join(self.tmp, n), text)
 
-        def run(cut):
-            """--standby with a cut before change number `cut`; whether it was cut."""
+        def step(cut=-1):
+            """--standby once, cut off before change number `cut`: its stage, None when it was cut."""
             left = [cut]
 
             def counted(real):
@@ -772,39 +973,52 @@ class TestMasters(Base):
                     return real(*a, **k)
                 return fn
             f, roles, ms = cli.load(argparse.Namespace(fleet=path, roles_dir=None))
-            with self.hearing(every, every) if os.path.isfile(os.path.join(self.tmp, "secrets/wg-easy/crumble-b.json")) else contextlib.nullcontext():
-                with mock.patch.object(masters.util, "write_text", counted(util.write_text)), \
-                        mock.patch.object(masters.os, "remove", counted(os.remove)):
-                    try:
-                        masters.stand_by(f, roles, ms, "crumble-b")
-                    except Cut:
-                        return True
-            return False
-        self.assertFalse(run(-1))
-        end = dict(self.secrets(), **{"fleet.yaml": util.read_text(path)})
-        first, cuts = start["secrets/wg-easy/crumble.json"], 0
-        while True:
-            put(start)
-            if not run(cuts):
-                break
-            cuts += 1
-            self.assertEqual(self.secret("wg-easy/crumble.json"), first)
-            for n in ("anna", "bert"):
-                self.assertIn("vpn.example.org", self.secret("devices/%s.conf" % n).split("[Peer]")[1])
-            cut_here = dict(self.secrets(), **{"fleet.yaml": util.read_text(path)})
-            if cut_here != end:                                         # (cut before the last change: the rest again)
-                self.assertFalse(run(-1), cuts)
-            self.assertEqual(dict(self.secrets(), **{"fleet.yaml": util.read_text(path)}), end, cuts)
-            put(cut_here)
-            f = config.Fleet.load(path)
-            if f.hosts["crumble-b"].standby_of:                         # taken back: in use, and nothing of its time before
-                masters.in_use(f, "crumble-b")
-                self.assertEqual([n for n in self.secrets() if "@" in n or n.endswith("crumble-b.json")], [], cuts)
-                with self.no_push():
-                    rc, out, err = self.run_cli("masters", path, "crumble-b", "--places", "--porcelain")
-                self.assertEqual((rc, sorted(json.loads(out)["done"])), (0, ["anna", "bert", "papaya"]), err)
-                self.assertNotIn(json.loads(start["secrets/wg-easy/crumble-b.json"])["server"]["publicKey"], self.secret("devices/anna.conf"))
-        self.assertGreater(cuts, 6)         # the fleet file, two phones, their places, the machine's, its keys
+            with self.hearing(self.EVERY, ("papaya.kiwi", "bert")), mock.patch.object(masters.util, "write_text", counted(util.write_text)), \
+                    mock.patch.object(masters.os, "remove", counted(os.remove)):
+                try:
+                    return masters.stand_by(f, roles, ms, "crumble-b")["stage"]
+                except Cut:
+                    return None
+        ends, begins, stages = [], [all_files()], ["devices", "first", "standby", "rest"]
+        for stage in stages:
+            self.assertEqual(step(), stage)
+            ends.append({n: t for n, t in all_files().items() if n != ".kiwi-server.json"})
+            self.runs(path, "crumble", "crumble-b") if stage != "rest" else None
+            begins.append(all_files())
+        first, theirs = begins[0]["secrets/wg-easy/crumble.json"], json.loads(begins[0]["secrets/wg-easy/crumble-b.json"])["server"]
+        for stage, begin, end in zip(stages, begins, ends):
+            cuts = 0
+            while True:
+                put(begin)
+                if step(cuts) is not None:
+                    break
+                cuts += 1
+                self.assertEqual(self.secret("wg-easy/crumble.json"), first)
+                for n in ("anna", "bert"):
+                    self.assertIn("vpn.example.org", self.secret("devices/%s.conf" % n))
+                f, here = config.Fleet.load(path), all_files()
+                if stage != "rest":             # what it runs with is known the whole time
+                    self.assertEqual(json.loads(self.secret("wg-easy/crumble-b.json"))["server"], theirs)
+                for _ in range(3):              # the same command again
+                    if {n: t for n, t in all_files().items() if n != ".kiwi-server.json"} == end:
+                        break
+                    step()
+                    self.runs(path, "crumble") if stage != "rest" else None
+                self.assertEqual({n: t for n, t in all_files().items() if n != ".kiwi-server.json"}, end, (stage, cuts))
+                put(here)
+                if f.going_back() is not None or f.hosts["crumble-b"].standby_of:       # taken back
+                    masters.in_use(f, "crumble-b")
+                    with self.no_push():
+                        rc, out, err = self.run_cli("masters", path, "crumble-b", "--places", "--porcelain")
+                    self.assertEqual(rc, 0, err)
+                    f = config.Fleet.load(path)
+                    self.assertEqual(([m.name for m in f.masters()], f.going_back()), (["crumble", "crumble-b"], None))
+                    for n in ("anna", "bert"):
+                        self.assertEqual(self.secret("devices/%s.conf" % n).count("[Peer]"), 2)
+                    if stage != "rest":
+                        self.assertEqual(json.loads(self.secret("wg-easy/crumble-b.json"))["server"], theirs)
+                        self.assertIn(theirs["privateKey"], self.secret("wg-easy/crumble-b.conf"))
+            self.assertGreater(cuts, 1 if stage != "first" else 0, stage)
 
     def test_what_it_keeps_of_its_own_is_said(self):
         """A key of its own at the VPN provider stays with it; its VPN server's settings are its first master's again."""

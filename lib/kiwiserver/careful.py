@@ -118,6 +118,21 @@ v=$($rt ps --format '{{.Names}}' 2>/dev/null | grep -E '^k[mn]-vpn-server$' | he
 echo "started $($rt inspect -f '{{.State.StartedAt}}' "$v" 2>/dev/null | tr -d ' \n')"
 echo "heard $($rt exec "$v" wg show all latest-handshakes 2>/dev/null | awk -v now="$(date +%s)" '$NF > now - 180 {print $(NF - 1)}' | tr '\n' ' ')"
 """
+HEARD_FOR = 180     # seconds after a handshake in which a peer's session holds: it is connected
+# stdin: nothing. "up": the seconds since a master's VPN server began to listen (its container's start, or wg0's: masters.sh
+# notes that), "-" without one; "peer KEY SECONDS": since each peer's last handshake there, "-" for none since then
+SHOOK_SCRIPT = RUNTIME + r"""
+v=$($rt ps --format '{{.Names}}' 2>/dev/null | grep -E '^k[mn]-vpn-server$' | head -1)
+[ -n "$v" ] || { echo "up -"; exit 0; }
+$rt exec -i "$v" bash <<'IN'
+read -r now _ < /proc/uptime; now=${now%.*}
+read -r s < /proc/1/stat; set -- ${s##*) }; up=$(( now - ${20} / 100 ))
+if read -r _ at _ 2>/dev/null < /dev/shm/kiwi-masters/loop && [ "$(( now - ${at%.*} ))" -lt "$up" ]; then up=$(( now - ${at%.*} )); fi
+list=$(wg show wg0 latest-handshakes) || { echo "up -"; exit 0; }
+echo "up $up"
+printf '%s\n' "$list" | awk -v now="$(date +%s)" 'NF == 2 {print "peer", $1, ($2 ? now - $2 : "-")}'
+IN
+"""
 # stdin: nothing. DOMAIN: the network's, HEARD: who shook hands before. Asked on the master: "bad …" what is not back (its
 # VPN server's interface, its Pi-hole's answer, asked as its health check asks, and that it no longer says that it stops:
 # kiwi-stack's ks_leave answers _kiwi-leaving.DOMAIN while it does), "started": its VPN server's start, "shook N": how
@@ -161,6 +176,20 @@ def heard(host, tgt, run=remote.run):
     except (KiwiError, OSError):
         return "", []
     return _said(out, "started"), [k for k in _said(out, "heard").split() if all(c.isalnum() or c in "+/=" for c in k)]
+
+
+def shook(host, tgt, run=remote.run):
+    """(the seconds since a master's VPN server began to listen, {public key: the seconds since its last handshake there, None
+    without one}). None when it does not say, or its VPN server does not run."""
+    try:
+        out = run(tgt, SHOOK_SCRIPT).decode(errors="replace")
+    except (KiwiError, OSError):
+        return None
+    up = _said(out, "up")
+    peers = [ln.split() for ln in out.splitlines() if ln.startswith("peer ")]
+    if not up.isdigit():
+        return None
+    return int(up), {p[1]: int(p[2]) if p[2].isdigit() else None for p in peers if len(p) == 3}
 
 
 def master_back(host, tgt, before, run=remote.run, wait=WAIT, grace=GRACE, sleep=time.sleep, clock=time.monotonic, say=util.say):

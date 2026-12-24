@@ -391,7 +391,7 @@ def home(fleet, host):
     from . import near
     vs = (getattr(host, "module_settings", None) or {}).get("vpn-server")
     name = host.standby_of or host.name
-    if isinstance(vs, dict) and name in fleet.hosts and any(near.is_gateway(h) for h in fleet.hosts.values()):
+    if isinstance(vs, dict) and name in fleet.hosts and near.carriers(fleet):
         vs["home_key"] = near.home_key(fleet, name)
 
 

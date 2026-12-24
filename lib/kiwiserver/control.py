@@ -8141,7 +8141,7 @@ class Control:
             return hit[1]
         fleet, rules = config.Fleet.load(self.fleet_path), ()
         try:
-            if any(near.is_gateway(h) for h in fleet.hosts.values()):
+            if near.carriers(fleet):
                 r = cli.Renderer(fleet, rolesmod.discover(), None, None, cli.modset(fleet))
                 first, seen = fleet.masters()[0], cli.masters_seen(fleet)
                 r.scan()

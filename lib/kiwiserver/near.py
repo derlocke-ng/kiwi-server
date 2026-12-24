@@ -293,17 +293,33 @@ def _nodes(fleet, told):
     return out
 
 
-def is_gateway(host):
-    """A gateway node: it carries the PCs at its site (the gateway app beside the mesh app)."""
-    return {"gateway", "mesh"} <= set(host.modules or []) and host.role != "master" and not host.standby_of
+def carriers(fleet):
+    """The names of the gateway nodes, which carry the PCs at their site: the gateway app beside the mesh app, by a node's own apps or
+    its preset's when it names none."""
+    from . import setup as setupmod
+    out, presets = set(), {}
+    for h in fleet.hosts.values():
+        if h.role != "node" or h.standby_of:
+            continue
+        node = h.role_settings_raw or {}
+        apps, preset = node.get("modules"), node.get("preset")
+        if not apps and preset:
+            if preset not in presets:
+                try:
+                    presets[preset] = setupmod.preset_modules(preset)
+                except (KeyError, OSError, TypeError):
+                    presets[preset] = []
+            apps = presets[preset]
+        if {"gateway", "mesh"} <= set(apps or []):
+            out.add(h.name)
+    return out
 
 
-def gateways(nodes):
+def gateways(fleet, nodes):
     """{site: [the names of its gateway nodes]} of _nodes()."""
     out = {}
-    for n in sorted(nodes):
-        if is_gateway(nodes[n][0]):
-            out.setdefault(nodes[n][4], []).append(n)
+    for n in sorted(carriers(fleet) & set(nodes)):
+        out.setdefault(nodes[n][4], []).append(n)
     return out
 
 
@@ -319,13 +335,13 @@ def _router(host):
 def desk_lines(fleet, told, desk, home, groups=None, lan_groups=None, phones=""):
     """What a desktop is told: every gateway node of the network, and the nodes it reaches directly at the site of `home`, the gateway
     node that carries it now (""). `phones`: the second master's range, in which that master gives a node's name an address too."""
-    me, nodes = desk_identity(fleet, desk), _nodes(fleet, told)
+    me, nodes, carry = desk_identity(fleet, desk), _nodes(fleet, told), carriers(fleet)
     if me is None:
         return []
-    site = nodes[home][4] if home in nodes and is_gateway(nodes[home][0]) else None
+    site = nodes[home][4] if home in nodes and home in carry else None
     lines = []
     for n, (h, s, public, vpn, where) in sorted(nodes.items()):
-        carries = is_gateway(h)
+        carries = n in carry
         if vpn == me[1] or public == me[0] or not (carries or where == site and may_desk(groups, lan_groups, me[1], h, vpn, s["lan"])):
             continue
         other = _parallel(vpn, fleet.mesh_default(), phones)
@@ -359,30 +375,30 @@ def with_desks(fleet, told, name, lines, desks, groups=None, lan_groups=None, ru
     if mine is None:
         return lines
     h, s, public, vpn, site = mine
-    there = {}
+    carry, there = carriers(fleet), {}
     for d in sorted(desks):
         them = desk_identity(fleet, d) if d not in fleet.hosts and _NAME.match(d) else None
         if them and all(them[1] != x[3] and them[0] != x[2] for x in nodes.values()):
             there[d] = them
-    first = (gateways(nodes).get(site) or [""])[0] if rules else ""
+    first = (gateways(fleet, nodes).get(site) or [""])[0] if rules else ""
     beside = {x.split()[0] for x in lines}          # the neighbours it has a direct connection to
     out = []
     for x in lines:
-        if first and x.split()[0] == first and not is_gateway(h):       # (a gateway node has every PC as its own peer)
+        if first and x.split()[0] == first and name not in carry:       # (a gateway node has every PC as its own peer)
             come = [a for d, (_p, a) in there.items() if not may_desk(groups, lan_groups, a, h, vpn, s["lan"])]
             x += " " + ",".join(come) if come else ""
         out.append(x)
     for d, (key, address) in there.items():
         home, full, fresh_ = desks[d]
         line = "%s %s %s %s -" % (d, key, desk_psk(fleet, d, h), address)
-        if is_gateway(h):
-            over = [nodes[n][3] for n in sorted(beside) if n in nodes and name == first and not is_gateway(nodes[n][0])
+        if name in carry:
+            over = [nodes[n][3] for n in sorted(beside) if n in nodes and name == first and n not in carry
                     and not may_desk(groups, lan_groups, address, nodes[n][0], nodes[n][3], nodes[n][1]["lan"])]
             if rules:
                 out.append("%s %s %s" % (line, "full" if full else "split", ",".join(over) or "-"))
         elif fresh_ and home in nodes and nodes[home][4] == site and may_desk(groups, lan_groups, address, h, vpn, s["lan"]):
             out.append(line)
-    return out + (own_rules(vpn, rules) if is_gateway(h) and there and rules else [])
+    return out + (own_rules(vpn, rules) if name in carry and there and rules else [])
 
 
 def carried_rules(groups_rules, masters, phones=""):
@@ -429,7 +445,7 @@ def tickets(fleet, told, desk, now, masters):
         return []
     until = int(now) + TICKET_LIFE
     for m in masters:
-        for _site, names in sorted(gateways(nodes).items(), key=lambda x: x[1]):
+        for _site, names in sorted(gateways(fleet, nodes).items(), key=lambda x: x[1]):
             over = ",".join(nodes[n][3] for n in names[:32])
             said_ = "kiwi-home\n%s\n%s\n%d\n%s" % (m["address"], me[1], until, over)
             out.append("home %s %s %d %s %s" % (m["dns"] or m["address"], me[1], until, over,

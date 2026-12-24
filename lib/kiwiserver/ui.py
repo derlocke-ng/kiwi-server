@@ -2003,38 +2003,56 @@ def new_address_ask(name, x):
         bootrelay.COMPARE, "A stolen machine dials from a new address too. It counts for its unlock tunnel only, 30 minutes at most."]), "Allow once"]
 
 
+NEW_ADDRESS_OTHER = "Read at its site (a page that shows your IP address) and not listed here. Allowed only if %s dials from there now."
+
+
 def new_address_place(name, got, now=None):
     """A machine that waits at boot and dials its masters from an address they do not know (backlog 395): each of its
-    addresses beside the one before, what speaks against it, and Allow once. `got`: `unlock NAME --addresses --porcelain`, or
-    {error}. No dot says that one is fine: whether it is, the person's own router says."""
+    addresses beside the one before, what speaks against it, and Allow once; and a field for one that is not listed. `got`:
+    `unlock NAME --addresses --porcelain`, or {error}. No dot says that one is fine: whether it is, somebody at its site says."""
     from . import bootrelay
     now, parts, asks = now or time.time(), [], got.get("asks") or []
     if got.get("error"):
         parts.append({"kind": "banner", "title": got["error"], "level": "bad"})
-    if any(bootrelay.copied(x) for x in asks):
+    if any(x["copied"] for x in asks):
         parts.append({"kind": "banner", "title": "Several addresses at once: its disk may have been copied", "level": "bad"})
     if got.get("silent") and (asks or got.get("allowed")):
         parts.append({"kind": "banner", "title": "%s could not be asked" % facts.listed(got["silent"]), "level": "warn"})
     for x in asks:
         rows = [row(x["address"], "It dials from here", copy=True), row(", ".join(x["was"]) or "Not known", "Address before"),
                 row("%s ago" % short(max(0, now - x["last"])), "Last try, on %s" % ", ".join(x["masters"]))]
+        if x["changes"]:
+            rows.append(row("Changes its address", "Within its provider's range, as behind a carrier NAT"))
         if x["near"]:
             rows.append(row("Same address as before" if x["near"] == "same" else "Same range as before", "Often the same provider"))
         if x["here"]:
             rows.append(row("On the VPN from here", "Another machine of its site"))
         if x["beside"]:
             rows.append(row(facts.listed(x["beside"]), "Of its site, dials from here too"))
-        if x["site"]:
-            rows.append(row("Not its site's address", "Its site is on the VPN from %s" % ", ".join(x["site"]), dot="bad", lines=0))
-        else:
+        for y in x["site"]:
+            rows.append(row("%s is on the VPN" % y["machine"], "From %s, and stands at the same place" % y["address"], dot="bad", lines=0,
+                            info="While it is, no other address is allowed. If %s stands elsewhere, set its site." % y["machine"],
+                            buttons=[button("Site…", "/hosts/%s?tab=settings" % y["machine"])] if y["machine"] != name else []))
+        if x["wait"]:
+            rows.append(row("Allow from %s on" % clock_at(x["wait"]["until"], now), "%s was on the VPN from %s a moment ago" % (
+                x["wait"]["machine"], x["wait"]["address"]), lines=0))
+        elif not x["site"]:
             rows.append(row("Allow once", "Its unlock tunnel only, 30 minutes at most", buttons=[
                 button("Allow…", "address-allow:%s:%s" % (x["address"], name), "", new_address_ask(name, x))]))
         parts.append(group("", rows, info=bootrelay.COMPARE))
+    more = max([x["more"] for x in asks] or [0])
+    if more:
+        parts.append(group("", [row("%d more address%s" % (more, "" if more == 1 else "es"), "Only three are listed")]))
     if got.get("allowed"):
         parts.append(group("Allowed", [row(x["address"], "Until %s" % clock_at(x["until"], now)) for x in got["allowed"]]))
     if not parts:
         parts.append({"kind": "status", "icon": "emblem-ok-symbolic", "title": "Nothing to allow",
                       "desc": "It dials no master from an unknown address now."})
+    if asks:
+        parts.append({"kind": "form", "title": "Another address", "do": "address-typed:%s" % name, "key": "address", "where": "page",
+                      "info": NEW_ADDRESS_OTHER % name, "submit": button("Allow once", "address-typed:%s" % name),
+                      "fields": [{"name": "at", "label": "IP address", "hint": "203.0.113.20", "required": True, "value": "",
+                                  "pattern": r"[0-9]{1,3}(\.[0-9]{1,3}){3}"}]})
     return {"key": "new-address", "title": "New address", "sub": name, "back": {"to": "/hosts/%s" % name, "label": name}, "parts": parts}
 
 

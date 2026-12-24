@@ -846,7 +846,7 @@ HINTS = {
                 "address. Its LUKS password is not sent there until its key is checked.",
     "new-address": "It dials a master from an address that is not known, as after a power cut. Compare it before you allow it.",
     "new-addresses": "Its key is used at several addresses at once: its disk may have been copied. Allow none that you cannot place.",
-    "elsewhere": "Its site is on the VPN from another address. It was moved or taken away, or its traffic leaves through another VPN.",
+    "elsewhere": "A machine of its place is on the VPN from another address: it was taken away, or that machine stands elsewhere.",
     "rebuilt": "When it is installed and on, unlock its disk if it is encrypted, then apply it.",
     "role-failed": "The output of its last apply says where it stopped (its Details). Apply it again.",
     "not-applied": "Apply it.",

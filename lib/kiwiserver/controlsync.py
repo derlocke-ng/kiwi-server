@@ -1766,15 +1766,16 @@ AWAY = (0, 502, 503, 504)       # no answer, or its proxy answers for it: the co
 PATIENCE = 300                  # seconds to wait for a control page that went away during a job
 
 
-def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=1.0, again=True, module="", at=""):
+def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=1.0, again=True, module="", at="", bare=False):
     """An action as a job on the control node, as the page's buttons start one: this copy goes there
     first (the node applies what it has), then the job's log comes here as it is written, and what
     the job changed comes back. True when the job ended well.
 
     The control page may go away while the job runs: an apply to its own machine restarts it, and
     its jobs live in memory. Then this waits for the page (PATIENCE) and, for an apply, runs the
-    job once more (`again`): an apply that has nothing left to do ends at once."""
-    push_api(fleet_dir, fleet_name, key=key)
+    job once more (`again`): an apply that has nothing left to do ends at once. `bare`: the job alone, this copy neither goes nor comes (it hangs on nothing here)."""
+    if not bare:
+        push_api(fleet_dir, fleet_name, key=key)
     api, _key = api_for(fleet_dir, key)
     job = {"action": action, "hosts": list(hosts)}
     if module:
@@ -1800,6 +1801,8 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
             return run_api(fleet_dir, fleet_name, action, hosts, key=key, write=write, wait=wait, again=False,
                            module=module, at=at)
         raise KiwiError("the control page restarted while job %s ran, and the job ended with it. Run it again." % jid)
+    if bare:
+        return state == "ok"
     try:                                        # host keys it learned, what it wrote: here too
         pull_api(fleet_dir, fleet_name, key=key)
     except KiwiError as e:

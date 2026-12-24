@@ -9242,6 +9242,8 @@ def make_app(control: Control):
                 at = rest.rsplit(":", 1)[0]
                 return {"post": "/run", "fields": {"action": "address-allow", "host": host, "at": at},
                         "confirm": "Allow %s for %s?" % (at, host)}     # (its row's own question says the rest)
+            if verb == "address-typed":     # one that its place does not list, out of its form (field `at`)
+                return dict(run("address-allow"), confirm="Allow this address for %s? Its unlock tunnel only, 30 minutes at most." % host)
             if verb == "vps-revert":        # Server snapshots: back to one (vps-revert:SNAPSHOT:MACHINE), asked first
                 snap = rest.rsplit(":", 1)[0]
                 return {"post": "/run", "fields": {"action": "vps-revert", "host": host, "at": snap},

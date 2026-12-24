@@ -115,6 +115,15 @@ def reported_sites(fleet):
     return got
 
 
+def stands(fleet):
+    """{machine: {place, here, since}}: the router each machine stood behind when it reported last (machtable.stands),
+    kept in the fleet's state by the control node."""
+    d = getattr(fleet, "dir", None)
+    raw = statemod.read(d).get("stands") if isinstance(d, str) and d else None
+    return {str(n): {"place": str(e["place"]), "here": str(e.get("here") or ""), "since": e.get("since") or 0} for n, e in raw.items()
+            if isinstance(e, dict) and e.get("place") and isinstance(e.get("since") or 0, (int, float))} if isinstance(raw, dict) else {}
+
+
 def site_of(host, written=False):
     """Where a machine stands: the site it reports from (reported_sites) when there is one, else `network.site` ("home"
     unless said). Masters keep their written site (a hoster). LANs are one only within a site. `written`: the settings'
@@ -7965,7 +7974,7 @@ def cmd_status(args):
             elif stranger:
                 e = shown = "waiting for unlock at %s, with a boot key not on record" % stranger
             elif new or let:            # its boot system proved its key to a master (no address here: a status has many readers)
-                key = ("new-address" if not new else "new-addresses" if any(relaymod.copied(x) for x in new)
+                key = ("new-address" if not new else "new-addresses" if any(x["copied"] for x in new)
                        else "elsewhere" if new[0]["site"] else "new-address")
                 shown = {"new-addresses": "waiting for unlock, and it dials from several addresses at once: its disk may have been copied",
                          "elsewhere": "waiting for unlock, but not at its site's address"}.get(
@@ -7977,7 +7986,7 @@ def cmd_status(args):
             if at or not (new or let):
                 key = "locked" if at else "boot-key" if stranger else "unreachable"
             problems = [facts.problem("bad", ("%s" if at or stranger or new or let else "unreachable: %s") % shown, key)]
-            if at and new:
+            if at and any(x["copied"] for x in new):
                 problems.insert(0, facts.problem("bad", "its key is used at another address at the same time: its disk may have been copied",
                                                  "new-addresses"))
             # its story: install media newer than its last apply mean it is being installed anew, or
@@ -11023,6 +11032,32 @@ def to_control_node(fleet_dir):
     return not (os.environ.get("KIWI_CONTROL_HOST") or os.environ.get("KIWI_NO_FORWARD")) and bool(controlsync.remote_of(fleet_dir))
 
 
+def allow_at_control(fleet, name, address):
+    """A new address of a machine that waits at boot is allowed by the control node wherever one answers: one record, one
+    after the other (bootrelay.allow). True: done there, as its job. False: this is the control node, or none answers, and
+    it is done here. Its refusal is raised: nothing goes around it."""
+    from . import controlsync
+    if os.environ.get("KIWI_CONTROL_HOST") or os.environ.get("KIWI_NO_FORWARD"):
+        return False
+    c = agentmod.control_host(fleet)
+    if controlsync.remote_of(fleet.dir):
+        try:
+            controlsync.api_for(fleet.dir, timeout=20)
+        except KiwiError as e:
+            if not util.named(e, "control-node-silent", "does not answer"):
+                raise
+        else:
+            util.say("the control node does it")
+            if not controlsync.run_api(fleet.dir, os.path.basename(fleet.path), "address-allow", [name], None, at=address, bare=True):
+                sys.exit(1)
+            return True
+    elif c is not None and remote.answering(c):
+        raise KiwiError("the control node answers: allow it on its page (%s, New address)" % name)
+    if c is not None:
+        util.warn("the control node does not answer: allowed from here. It does not know what another computer allowed meanwhile")
+    return False
+
+
 def forward_to_control(fleet, action, hosts, part):
     """A move, a switchover or a machine's removal as a job on the control node, when this copy belongs to one and this is not it: the
     control node keeps what it changes, and the machines that keep themselves current follow its copy (recovery
@@ -12005,6 +12040,8 @@ def cmd_unlock(args):
         if args.allow_address:
             if not args.host or args.host not in fleet.hosts:
                 raise KiwiError("which machine?")
+            if allow_at_control(fleet, args.host, args.allow_address):
+                return 0
             try:
                 got, silent = relaymod.allow(fleet.hosts[args.host], args.allow_address)
             finally:
@@ -12030,7 +12067,7 @@ def cmd_unlock(args):
             util.warn("%s could not be asked: what it knows is missing here" % ", ".join(got["silent"]))
         if not got["asks"] and not got["allowed"]:
             print("no machine dials a master from an unknown address")
-        elif any(not x["site"] for x in got["asks"]):
+        elif any(not x["site"] and not x["wait"] for x in got["asks"]):
             print("%s Then: kiwi-server unlock %s <machine> --allow-address ADDRESS" % (relaymod.COMPARE, args.fleet))
         return 0
     if getattr(args, "boot_keys", False):

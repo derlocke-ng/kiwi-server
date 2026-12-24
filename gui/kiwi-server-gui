@@ -14272,10 +14272,22 @@ class Window(Adw.ApplicationWindow):
                 [p["title"] + "." for p in place["parts"] if p["kind"] == "banner"]
                 + ["%s: %s" % (x["address"], " ".join(relaymod.dial_words(x))) for x in said["asks"]] + [relaymod.COMPARE]))
             dlg.add_response("cancel", "Cancel")
-            for a in [a for a, x in asks.items() if not x["site"]]:
+            for a in [a for a, x in asks.items() if not x["site"] and not x["wait"]]:
                 dlg.add_response(a, "Allow %s…" % a)
+            sites = {"site:" + y["machine"]: y["machine"] for x in said["asks"] for y in x["site"] if y["machine"] != name}
+            for r, m in sites.items():
+                dlg.add_response(r, "Site of %s…" % m)
+            dlg.add_response("other", "Another address…")
             dlg.set_close_response("cancel")
-            dlg.connect("response", lambda _d, a: a in asks and self.new_address_allow(name, asks[a]))
+
+            def chosen(_d, r):
+                if r in asks:
+                    self.new_address_allow(name, asks[r])
+                elif r in sites:
+                    self.ui_action("/hosts/%s?tab=settings" % sites[r])()
+                elif r == "other":
+                    self.new_address_typed(name)
+            dlg.connect("response", chosen)
             dlg.present(self)
             return False
 
@@ -14294,6 +14306,30 @@ class Window(Adw.ApplicationWindow):
         dlg.set_close_response("cancel")
         dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
             ["unlock", self.doc.path, name, "--allow-address", x["address"]], "Allowing a new address for %s…" % name))
+        dlg.present(self)
+
+    def new_address_typed(self, name):
+        """One that is not listed (there is room for three): read at its site, typed here, allowed if it dials from there."""
+        import ipaddress
+        dlg = Adw.AlertDialog(heading="Another address for %s" % name, body="%s Its unlock tunnel only, 30 minutes at most."
+                              % (uimod.NEW_ADDRESS_OTHER % name))
+        entry = Gtk.Entry(placeholder_text="IP address, like 203.0.113.20", activates_default=True)
+        dlg.set_extra_child(entry)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", "Allow once")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+
+        def valid(*_):
+            try:
+                ipaddress.ip_address(entry.get_text().strip())
+                dlg.set_response_enabled("go", True)
+            except ValueError:
+                dlg.set_response_enabled("go", False)
+        entry.connect("changed", valid)
+        valid()
+        dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
+            ["unlock", self.doc.path, name, "--allow-address", entry.get_text().strip()], "Allowing a new address for %s…" % name))
         dlg.present(self)
 
     def master_use_ask(self, name):

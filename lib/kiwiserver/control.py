@@ -10434,6 +10434,11 @@ class Control:
             return False
 
         def note(state):
+            stand = machtable.stands(ms, state.get("stands"), self.clock())      # (which machines share a router: bootrelay)
+            if stand:
+                state["stands"] = stand
+            else:
+                state.pop("stands", None)
             was = state.get("reported") if isinstance(state.get("reported"), dict) else {}
             now = machtable.reported(ms, was, self.clock())
             if now == was:

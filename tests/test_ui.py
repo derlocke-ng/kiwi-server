@@ -12,7 +12,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "lib"), os.path.join(ROOT, "tests", "drills"), os.path.join(ROOT, "tests")]
 
-from kiwiserver import form, ui, uihtml, util  # noqa: E402
+from kiwiserver import bootrelay, form, ui, uihtml, util  # noqa: E402
 import madeup  # noqa: E402
 
 
@@ -553,25 +553,42 @@ class PlacesTest(unittest.TestCase):
         b = ui.machine_banner(m)
         self.assertEqual((b["title"], b["button"]["do"]), ("Waits for unlock: new address", "machine:new-address:damson"))
         x = {"machine": "damson", "address": "198.51.33.20", "was": ["198.51.100.7"], "near": "range", "site": [], "here": False, "beside": [],
-             "others": [], "more": False, "up": False, "first": 900, "last": 990, "masters": ["crumble"]}
+             "others": [], "more": 0, "copied": False, "changes": False, "wait": None, "first": 900, "last": 990, "masters": ["crumble"]}
         rows = ui.new_address_place("damson", {"asks": [x], "allowed": []}, now=1000)["parts"][0]["rows"]
         self.assertEqual([r["title"] for r in rows], ["198.51.33.20", "198.51.100.7", "10 s ago", "Same range as before", "Allow once"])
         self.assertFalse([r for r in rows if r.get("dot") == "ok"])            # nothing here says that it is fine: a thief may have that too
         go = rows[-1]["buttons"][0]
         self.assertEqual(go["do"], "address-allow:198.51.33.20:damson")
-        self.assertIn("the public address your router shows now", go["ask"][1])        # what to compare it with
+        self.assertIn("a page that shows your IP address shows this one too; a router behind a carrier NAT does not", go["ask"][1])
+        self.assertLessEqual(len(bootrelay.COMPARE), 140)
         # its key used at two addresses at once: said first, here and above the machine
-        place = ui.new_address_place("damson", {"asks": [dict(x, others=["192.0.2.66"]), dict(x, address="192.0.2.66", others=["198.51.33.20"])],
+        place = ui.new_address_place("damson", {"asks": [dict(x, others=["192.0.2.66"], copied=True), dict(x, address="192.0.2.66", others=["198.51.33.20"], copied=True)],
                                                 "silent": ["crumble-b"]}, now=1000)
         self.assertEqual([(p["title"], p["level"]) for p in place["parts"] if p["kind"] == "banner"],
                          [("Several addresses at once: its disk may have been copied", "bad"), ("crumble-b could not be asked", "warn")])
-        self.assertIn("its disk may have been copied", place["parts"][-1]["rows"][-1]["buttons"][0]["ask"][1])
+        self.assertIn("its disk may have been copied", place["parts"][-2]["rows"][-1]["buttons"][0]["ask"][1])
+        # out of one provider's range: said, and not in red
+        place = ui.new_address_place("damson", {"asks": [dict(x, others=["198.51.7.9"], changes=True, more=2)]}, now=1000)
+        self.assertEqual([p for p in place["parts"] if p["kind"] == "banner"], [])
+        rows = [r for p in place["parts"] for r in p.get("rows") or []]
+        self.assertIn(("Changes its address", None), [(r["title"], r.get("dot")) for r in rows])
+        self.assertEqual((rows[-1]["title"], rows[-1]["sub"]), ("2 more addresses", "Only three are listed"))
+        # one that is not listed is typed, on the page here and in the app by a dialog of its own
+        form = place["parts"][-1]
+        self.assertEqual((form["kind"], form["where"], form["do"], form["fields"][0]["name"]), ("form", "page", "address-typed:damson", "at"))
         b = ui.machine_banner(dict(m, problems=[{"key": "new-addresses", "level": "bad", "text": "x"}]))
         self.assertEqual((b["title"], b["level"]), ("Waits for unlock: several addresses", "bad"))
         row = next(r for r in ui.new_address_place("damson", {"asks": [dict(x, beside=["kumquat"])]}, now=1000)["parts"][0]["rows"] if r["title"] == "kumquat")
         self.assertEqual(row["sub"], "Of its site, dials from here too")
-        rows = ui.new_address_place("damson", {"asks": [dict(x, near="", site=["198.51.100.7"])]}, now=1000)["parts"][0]["rows"]
-        self.assertFalse([r for r in rows if r.get("buttons")])                # its site is on the VPN: it is elsewhere, nothing to press
+        # a machine of its place is on the VPN from elsewhere: which one, from where, and what to do when it does not stand there
+        rows = ui.new_address_place("damson", {"asks": [dict(x, near="", site=[{"machine": "web", "address": "203.0.113.99"}])]}, now=1000)["parts"][0]["rows"]
+        self.assertEqual((rows[-1]["title"], rows[-1]["sub"]), ("web is on the VPN", "From 203.0.113.99, and stands at the same place"))
+        self.assertIn("If web stands elsewhere, set its site", rows[-1]["info"])
+        self.assertEqual([b["do"] for r in rows for b in r.get("buttons") or []], ["/hosts/web?tab=settings"])      # no Allow…
+        # a few minutes after a power cut: from when on, nothing about another place
+        rows = ui.new_address_place("damson", {"asks": [dict(x, wait={"machine": "web", "address": "198.51.100.7", "until": 1100})]}, now=1000)["parts"][0]["rows"]
+        self.assertEqual((rows[-1]["title"], rows[-1].get("dot")), ("Allow from %s on" % ui.clock_at(1100, 1000), None))
+        self.assertFalse([r for r in rows if r.get("buttons")])
         let = ui.new_address_place("damson", {"allowed": [{"address": "198.51.33.20", "until": 2800}]}, now=1000)["parts"][0]["rows"][0]
         self.assertEqual((let["title"], let["sub"]), ("198.51.33.20", "Until %s" % ui.clock_at(2800, 1000)))
         self.assertEqual(ui.new_address_place("damson", {})["parts"][0]["kind"], "status")

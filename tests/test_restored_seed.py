@@ -35,7 +35,7 @@ for f in ks_watchdog ks_journal_days ks_motd ks_stack_snapshot ks_took ks_ensure
          ks_stack_host_prep ks_stack_hosts ks_local_cache ks_retire_docker mount systemctl; do eval "$f() { :; }"; done
 ks_stack_preflight() { exit 0; }
 (( ${KS_STACK:-0} )) || ks_role_apply_role() { exit 0; }
-cryptsetup() { local k; while (( $# )); do [[ $1 != --key-file ]] || k=$2; shift; done; [[ ! -e $KS_ETC/disk ]] || cmp -s "$k" "$KS_ETC/disk"; }
+cryptsetup() { local k; while (( $# )); do [[ $1 != --key-file ]] || k=$2; shift; done; [[ ! -e $KS_ETC/disk || $(< "$k") == "$(< "$KS_ETC/disk")" ]]; }
 findfs() { echo /dev/null; }; findmnt() { return 0; }
 blkid() { [[ $* == *TYPE* ]] && echo crypto_LUKS || echo 1111-2222; }
 KS_STACK_ENV=$KS_ETC/stack.env

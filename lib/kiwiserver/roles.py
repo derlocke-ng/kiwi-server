@@ -215,7 +215,7 @@ def mount_lines(mounts, keys=None):
            "        # on the disk before it takes the old one's place, and only when it opens this disk: the key here may be the only",
            "        # one that does, and while the disk is open nobody notices",
            "        (umask 077; base64 -d <<< \"$key\" > \"$kf.new\" && sync \"$kf.new\") || ks_die \"the key of the data disk $dev was not written\"",
-           "        if [[ $fs == crypto_LUKS && -s $kf ]] && ! cmp -s \"$kf.new\" \"$kf\" \\",
+           "        if [[ $fs == crypto_LUKS && -s $kf && $(base64 -w 0 \"$kf\") != \"$key\" ]] \\",
            "            && ! cryptsetup open --test-passphrase --key-file \"$kf.new\" \"$real\" 2>/dev/null; then",
            "            rm -f \"$kf.new\"",
            "            ks_warn \"the network's key does not open the data disk $dev: this machine keeps the key it has. The usual reason: the network's secrets/seed was lost. Restore that file from the network backup\"",

@@ -892,6 +892,8 @@ HINTS = {
                   "this warning.",
     "data-disk-plain": "Its data disk is encrypted when it is set up again empty, or mute this warning.",
     "swap-plain": "Put its swap on the encrypted disk, use zram, or turn swap off; or mute this warning.",
+    "erased": "Its disks have no LUKS keys any more. It is still in the network: Remove takes it out.",
+    "erase-sent": "It was told to erase its disks, and did not confirm it.",
     "rings-bind": "Apply it: the control node binds its disk with its LUKS password. Until then it opens with the Tang "
                   "servers it is bound to now.",
 }
@@ -951,6 +953,8 @@ ACTIONS = {
     "kernel-stuck": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "locked": [_UNLOCK, _RINGS, _BREAKS],
     "boot-key": [_BREAKS],
+    "erased": [{"label": "Remove…", "do": "machine:remove:{host}"}],
+    "erase-sent": [{"label": "Remove…", "do": "machine:remove:{host}"}],
     "rebuilt": [_UNLOCK, _RINGS, _BREAKS],
     "role-failed": [{"label": "Apply", "run": "apply"}],
     "rings-bind": [{"label": "Apply", "run": "apply"}],
@@ -1036,6 +1040,8 @@ WORDS = {
     "data-disk-plain": ("Data disk unencrypted", "Readable by whoever takes it"),
     "swap-plain": ("Swap not encrypted", "Memory can land on the disk in the clear"),
     "rings-bind": ("Tang binding waits", "Bound to its former Tang servers"),
+    "erased": ("Erased", "Remove it to finish"),        # (wipe.shown: an erase that was cut off)
+    "erase-sent": ("Erase not confirmed", "Erase it again"),
     "rebuilt": ("Being installed", ""),             # (lifecycle.story's own words)
 }
 

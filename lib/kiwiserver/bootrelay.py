@@ -601,6 +601,32 @@ def after_apply(master, tgt, run=None):
         util.warn("%s: its side of the unlock tunnels was not set up: %s" % (master.name, str(e).splitlines()[-1][:160]))
 
 
+def take_back(fleet, roles, ms, name, run=None):
+    """A machine left the network: the key of its boot system's tunnel, which lies on its unencrypted boot partition, goes from every
+    master that has it, and from the record. [the masters that did not answer]: they take it until their next apply."""
+    from . import config, recovery
+    rec = _record(fleet)
+    had = [m for m, r in rec["masters"].items() if m != name and name in (r.get("keys") or {})]
+    if not had and name not in rec["machines"] and name not in rec["masters"]:
+        return []
+
+    def forget(r):
+        r["machines"].pop(name, None)
+        r["masters"].pop(name, None)
+    _update(fleet, forget)
+    now, silent = config.Fleet.load(fleet.path), []         # (as it is without it)
+    hosts = recovery._resolved(now, roles, ms)
+    for m in had:
+        if m not in hosts:
+            continue
+        try:
+            setup_master(hosts[m], run=run)
+            util.say("%s: no unlock tunnel for %s any more" % (m, name))
+        except KiwiError:
+            silent.append(m)
+    return silent
+
+
 # ---- the machine's side: its boot system --------------------------------------------------------------------------------
 def boot_targets(host, run=None):
     """[(master, address, SSH port, listen address, port, boot port)]: the masters this machine's boot system dials, each

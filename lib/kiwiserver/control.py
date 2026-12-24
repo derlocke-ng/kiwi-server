@@ -8125,10 +8125,35 @@ class Control:
             self._near_kept = (key, value)
         return value
 
+    def _near_rules(self):
+        """What the PCs' groups may reach, for the gateway nodes (near.carried_rules): from the first master's own groups.rules, rendered
+        as an apply renders it. Kept while the fleet's files stay. () when it cannot be read: no gateway node carries a PC then."""
+        from . import cli, config, near, roles as rolesmod
+        key = (self._gen, self._rev())
+        hit = self.__dict__.get("_near_rules_kept")
+        if hit and hit[0] == key:
+            return hit[1]
+        fleet, rules = config.Fleet.load(self.fleet_path), ()
+        try:
+            if near.carriers(fleet):
+                r = cli.Renderer(fleet, rolesmod.discover(), None, None, cli.modset(fleet))
+                first, seen = fleet.masters()[0], cli.masters_seen(fleet)
+                r.scan()
+                files = r.bundle(first, r.prepare(first)).files
+                text = next(t for p, (t, _m) in files.items() if p.endswith("/groups.rules"))
+                phones = next((m["mesh"] for m in seen[1:] if m["mesh"] != seen[0]["mesh"]), "")
+                rules = tuple(near.carried_rules(text.decode() if isinstance(text, bytes) else text, [m["address"] for m in seen if m["address"]], phones))
+        except (KiwiError, OSError, ValueError, TypeError, AttributeError, KeyError, IndexError, StopIteration) as e:
+            util.warn("control: no PC at home goes by a gateway node, the first master's rules for the VPN groups cannot be read: %s" % (e or type(e).__name__))
+            return ()
+        self._near_rules_kept = (key, rules)
+        return rules
+
     def _near_desks(self, fleet):
-        """{desktop: the place its last report came from} of the desktops that have direct connections at their site (near.py):
-        on a LAN they checked, with Auto-connect on, heard of within near.DESK_FRESH. None whose removal waits with the person
-        it belongs to (offboard.py): the masters cut its key then, and it has no other way in (device_cut)."""
+        """{desktop: (the gateway node that carries it now or "", whether its Internet may go through one, whether its last report came
+        within near.DESK_FRESH)} of the desktops that go by the nodes at a site (near.py): with Auto-connect on, as their last report
+        said. None whose removal waits with the person it belongs to (offboard.py): the masters cut its key then, and it has no other
+        way in (device_cut)."""
         from . import clientagent, near
         leaves = set()
         for rec in self.offboarding().under_way():
@@ -8143,10 +8168,11 @@ class Control:
                 age = self.clock() - os.path.getmtime(clientagent.report_path(self.reports_dir, name))
             except OSError:
                 continue
-            place = near.desk_told(self._desk_facts(name)) if age <= near.DESK_FRESH else ""
-            me = near.desk_identity(fleet, name) if place else None
-            if me:
-                out[name] = place
+            home, tunnel = near.desk_told(self._desk_facts(name)), clientagent.tunnel_shown(block)
+            if home is None or tunnel and tunnel[0] == "off" or near.desk_identity(fleet, name) is None:
+                continue
+            # (where its person may change it, the node is told full: what the PC sends to the Internet is the PC's own choice)
+            out[name] = (home, tunnel is None or tunnel[0] == "full" or tunnel[1], age <= near.DESK_FRESH)
         return out
 
     def near_text(self, name):
@@ -8160,26 +8186,35 @@ class Control:
         told = near.fresh(self.reports_dir, self.clock(), list(fleet.hosts))
         lines = near.neighbours(fleet, told, name, groups, lan_groups)
         try:
-            lines = lines + near.desks_of(fleet, told, name, self._near_desks(fleet), groups, lan_groups)
+            lines = near.with_desks(fleet, told, name, lines, self._near_desks(fleet), groups, lan_groups, self._near_rules())
         except (KiwiError, OSError, ValueError, TypeError, AttributeError) as e:     # (a rule that cannot be read: no desktop)
             util.warn("control: the desktops at the site of %s: %s" % (name, e))
         return near.text(lines)
 
     def _client_near(self, name):
-        """What a desktop is told of the nodes at its site (near.desk_lines), "" for none."""
+        """What a desktop is told of the nodes (near.desk_lines), "" for none."""
         from . import near
         fleet, groups, lan_groups = self._near_data()
         try:
-            place = self._near_desks(fleet).get(name)
-            if not place or groups is None:
+            desks = self._near_desks(fleet)
+            if name not in desks or groups is None:
                 return ""
             told = near.fresh(self.reports_dir, self.clock(), list(fleet.hosts))
             masters = fleet.masters()
             phones = next((fleet.mesh_of(m) for m in masters[1:] if fleet.mesh_of(m) != fleet.mesh_default()), "")
-            return near.text(near.desk_lines(fleet, told, name, place, groups, lan_groups, phones))
+            return near.text(near.desk_lines(fleet, told, name, desks[name][0], groups, lan_groups, phones))
         except (KiwiError, OSError, ValueError, TypeError, AttributeError) as e:
             util.warn("control: the nodes at the site of %s: %s" % (name, e))
             return ""
+
+    def _client_tickets(self, name):
+        """The tickets for a desktop that may be at a gateway node (near.tickets): with each report, good for an hour. None without the
+        groups' rules: no gateway node carries it then."""
+        from . import cli, near
+        fleet, groups, _lan = self._near_data()
+        if groups is None or name not in self._near_desks(fleet) or not self._near_rules():
+            return []
+        return near.tickets(fleet, near.fresh(self.reports_dir, self.clock(), list(fleet.hosts)), name, self.clock(), cli.masters_seen(fleet))
 
     def client_near(self, name, when, held, sign):
         """(what the answer to its report named with `near SUM`, its signature) for a desktop that asks with its own key; else
@@ -8573,7 +8608,7 @@ class Control:
         # (not one that names another LUKS password than the last: its agent takes the one from before off the disk now; nor one from
         # another LAN: it is named the nodes there with the answer)
         had = self._desk_facts(name)
-        if self.clock() - self._reported_at.get("client:" + name, 0) < 10 and all((says.get(k) or "") == (had.get(k) or "") for k in ("disk", "place", "near")):
+        if self.clock() - self._reported_at.get("client:" + name, 0) < 10 and all((says.get(k) or "") == (had.get(k) or "") for k in ("disk", "place", "near", "home")):
             return None
         self._reported_at["client:" + name] = self.clock()
         clientagent.keep(self.reports_dir, name, body)
@@ -8725,6 +8760,7 @@ class Control:
                 text = self._client_near(name)
                 self.__dict__.setdefault("_near_desk_told", {})[name] = text
                 lines.append("near %s" % near.total(text))
+                lines += self._client_tickets(name)
             except (KiwiError, OSError, ValueError) as e:
                 util.warn("control: the nodes at the site of %s: %s" % (name, e))
         return lines

@@ -4,7 +4,7 @@ module:
   name: backup
   title: Backup client (restic)
   summary: "Backs this machine up every night"
-  version: 1.6.3
+  version: 1.7.0
   description: "This machine's data with restic, encrypted, to a backup server: every night, and with kiwi-stack backup. What is backed up is what each app declares in its backup: block. With restore_test: weekly, one app's newest backup is restored into a scratch folder each week and checked."
   category: storage
 
@@ -23,6 +23,7 @@ firewall:
 templates:
   backup_script: backup.sh.j2
   restic_env: restic.env.j2
+  secrets: secrets.j2
   backup_service: kn-backup.service.j2
   backup_timer: kn-backup.timer.j2
   test_service: kn-backup-test.service.j2
@@ -31,6 +32,8 @@ templates:
 outputs:
   backup_script: { path: "kiwi/backup.sh", mode: 0700 }
   restic_env: { path: "kiwi/backup/restic.env", mode: 0600 }
+  # the service secrets the apps keep in their own data, as they are in force (backup.sh set-secrets)
+  secrets: { path: "kiwi/backup/secrets", mode: 0600 }
   backup_service: { kind: host_unit, name: kn-backup.service }
   backup_timer: { kind: host_unit, name: kn-backup.timer }
   # restore_test: weekly. The timer asks every day whether a test is due (backup.sh test-due)

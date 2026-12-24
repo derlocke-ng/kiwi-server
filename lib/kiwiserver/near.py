@@ -21,19 +21,22 @@ Who is a neighbour of whom:
   lets everything of the pair through.
 A wrong LAN address does no harm: WireGuard answers nobody without the key.
 
-A PC at home (one-address.md, "A PC at home"; backlog 389): a desktop whose agent checked the LAN it is on makes each node
-of that site a WireGuard peer in the VPN connection it has. The answer to its report says `near SUM`, and it fetches what
-SUM is of, signed as its profile is (Control.client_near). First the places that are this site, then a line for each node:
+A PC at home (docs/design/pc-at-home.md; backlog 389): its site's gateway node is the other end of its VPN. The answer to its
+report says `near SUM`, and it fetches what SUM is of, signed as its profile is (Control.client_near): a line for each node,
 
-    at PLACE ...
-    NAME PUBLIC-KEY PRE-SHARED-KEY VPN-ADDRESS[,ADDRESS-IN-THE-SECOND-MASTER'S-RANGE] LAN-ADDRESS:PORT
+    NAME PUBLIC-KEY PRE-SHARED-KEY VPN-ADDRESS[,ADDRESS-IN-THE-SECOND-MASTER'S-RANGE] LAN-ADDRESS:PORT [ROUTER]
 
-A node gets the PC in its own piece, with `-` as its LAN address: the PC connects, never the node. (The mesh app drops the
-PCs when the control node has not named them for an hour.) Both only
-- while the PC's last report said that it checked the LAN of this site (`near on`; its agent is NEAR_AGENT or later and
-  Auto-connect is on), and came within DESK_FRESH;
-- while the access rules give the PC's group all of that node, and the node's own groups everything (may_desk). A rule that
-  cannot be read, a removal that is under way: none.
+with ROUTER every gateway node of the network, wherever the PC is; without, the nodes at the site where a gateway node carries it now
+(its report's `home NAME`) that its group is given whole: those are its direct peers. The nodes' own pieces have besides:
+
+    PC PUBLIC-KEY PRE-SHARED-KEY VPN-ADDRESS -                        a PC that is this node's direct peer (it connects, never the node)
+    PC PUBLIC-KEY PRE-SHARED-KEY VPN-ADDRESS - full|split NODE,...    on a gateway node: every PC of the network. `full`: its Internet too. NODE:
+                                                                      the VPN addresses of the nodes at this site that take it from here
+    -A ...                                                            on a gateway node: what the PCs' groups may reach (carried_rules)
+    GATEWAY ... LAN-ADDRESS:PORT PC,...                               on such a node: the PCs that come from that gateway node
+
+A PC is one of them while Auto-connect is on, its last report said `near on` (its agent is HOME_AGENT or later) and no removal of it is
+under way. The mesh app drops the PCs when the control node has not named them for an hour. A rule that cannot be read: none.
 """
 import ipaddress
 import os
@@ -45,11 +48,12 @@ from .util import KiwiError
 KIND = "near"
 NONE = "-"
 FRESH = machineagent.FRESH
-NEAR_AGENT = 54                 # the first desktop agent that connects to the nodes at its site
-DESK_FRESH = 12 * 3600          # seconds a desktop stays named to the nodes after its last report: one that slept is direct at once
+HOME_AGENT = 55                 # the first desktop agent whose VPN goes to its site's gateway node
+DESK_FRESH = 12 * 3600          # seconds a desktop stays named to the nodes it reaches directly after its last report: one that slept is direct at once
 ON_MACHINE = "/var/lib/kiwi-server/engine/site/peers"   # where a machine's agent keeps it (the mesh app's KIWI_MESH_NEAR)
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*$")
 _PLACE = re.compile(r"^[0-9a-f]{16}$")
+_WORD = re.compile(r"^[A-Za-z0-9./:,!_-]+$")
 # where a LAN's addresses lie: a machine is never told to connect to an address of the Internet as a neighbour
 _LANS = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")]
 
@@ -261,10 +265,11 @@ def may_desk(groups, lan_groups, address, host, vpn, lan):
 
 
 def desk_told(facts):
-    """Did this desktop's report say that it checked the LAN it is on, and where that is? Its place, or ""."""
-    agent, place = str((facts or {}).get("agent") or ""), str((facts or {}).get("place") or "")
-    ok = agent.isdigit() and int(agent) >= NEAR_AGENT and (facts or {}).get("near") == "on" and _PLACE.match(place)
-    return place if ok else ""
+    """Does this desktop go by the nodes at a site, as its last report says? None, or the gateway node that carries it now ("": none)."""
+    agent, home = str((facts or {}).get("agent") or ""), str((facts or {}).get("home") or "")
+    if not (agent.isdigit() and int(agent) >= HOME_AGENT and (facts or {}).get("near") == "on"):
+        return None
+    return home if _NAME.match(home) else ""
 
 
 def desk_psk(fleet, desk, host):
@@ -288,29 +293,61 @@ def _nodes(fleet, told):
     return out
 
 
-def _stands(told, place):
-    """The site (places) a router's card with this sum belongs to, or None."""
-    at = places(told)
-    return next((at[n] for n, s in told.items() if n in at and place in (s["place"], s["here"])), None)
+def carriers(fleet):
+    """The names of the gateway nodes, which carry the PCs at their site: the gateway app beside the mesh app, by a node's own apps or
+    its preset's when it names none."""
+    from . import setup as setupmod
+    out, presets = set(), {}
+    for h in fleet.hosts.values():
+        if h.role != "node" or h.standby_of:
+            continue
+        node = h.role_settings_raw or {}
+        apps, preset = node.get("modules"), node.get("preset")
+        if not apps and preset:
+            if preset not in presets:
+                try:
+                    presets[preset] = setupmod.preset_modules(preset)
+                except (KeyError, OSError, TypeError):
+                    presets[preset] = []
+            apps = presets[preset]
+        if {"gateway", "mesh"} <= set(apps or []):
+            out.add(h.name)
+    return out
 
 
-def desk_lines(fleet, told, desk, place, groups=None, lan_groups=None, phones=""):
-    """What a desktop at `place` is told: the places of that site, then its nodes; [] without one. `phones`: the second
-    master's range, in which that master gives a node's name an address too."""
-    me, site = desk_identity(fleet, desk), _stands(told, place) if place else None
-    if me is None or site is None:
+def gateways(fleet, nodes):
+    """{site: [the names of its gateway nodes]} of _nodes()."""
+    out = {}
+    for n in sorted(carriers(fleet) & set(nodes)):
+        out.setdefault(nodes[n][4], []).append(n)
+    return out
+
+
+def _router(host):
+    """The LAN's router as the network's file names it for this node, or "-" (docs/design/pc-at-home.md)."""
+    net = (getattr(host, "cfg", None) or {}).get("network") or {}
+    try:
+        return "-" if net.get("dhcp", True) else str(ipaddress.IPv4Address(str(net.get("gateway") or "")))
+    except ValueError:
+        return "-"
+
+
+def desk_lines(fleet, told, desk, home, groups=None, lan_groups=None, phones=""):
+    """What a desktop is told: every gateway node of the network, and the nodes it reaches directly at the site of `home`, the gateway
+    node that carries it now (""). `phones`: the second master's range, in which that master gives a node's name an address too."""
+    me, nodes, carry = desk_identity(fleet, desk), _nodes(fleet, told), carriers(fleet)
+    if me is None:
         return []
+    site = nodes[home][4] if home in nodes and home in carry else None
     lines = []
-    for n, (h, s, public, vpn, where) in sorted(_nodes(fleet, told).items()):
-        if where != site or vpn == me[1] or public == me[0] or not may_desk(groups, lan_groups, me[1], h, vpn, s["lan"]):
+    for n, (h, s, public, vpn, where) in sorted(nodes.items()):
+        carries = n in carry
+        if vpn == me[1] or public == me[0] or not (carries or where == site and may_desk(groups, lan_groups, me[1], h, vpn, s["lan"])):
             continue
         other = _parallel(vpn, fleet.mesh_default(), phones)
-        lines.append("%s %s %s %s %s:%d" % (n, public, desk_psk(fleet, desk, h), vpn + (("," + other) if other else ""), s["lan"], s["port"]))
-    if not lines:
-        return []
-    at = places(told)
-    here = sorted({p for n, s in told.items() if at.get(n) == site for p in (s["place"], s["here"]) if p})
-    return ["at " + " ".join(here)] + lines
+        lines.append("%s %s %s %s %s:%d%s" % (n, public, desk_psk(fleet, desk, h), vpn + (("," + other) if other else ""), s["lan"], s["port"],
+                                              " " + _router(h) if carries else ""))
+    return lines
 
 
 def _parallel(address, mesh, phones):
@@ -325,17 +362,92 @@ def _parallel(address, mesh, phones):
     return str(b.network_address + (int(ip) - int(a.network_address)))
 
 
-def desks_of(fleet, told, name, desks, groups=None, lan_groups=None):
-    """The lines a node's piece has for the desktops at its site. `desks`: {desktop: its place} (desk_told)."""
-    mine = _nodes(fleet, told).get(name)
+def with_desks(fleet, told, name, lines, desks, groups=None, lan_groups=None, rules=()):
+    """A node's piece with the desktops: `lines` (neighbours) and what this node has to know of them. `desks`: {desktop: (the gateway
+    node that carries it now or "", full: may its Internet go through here, is its last report within DESK_FRESH)}; `rules`: the
+    lines of carried_rules, without which no gateway node carries anybody.
+
+    At each site one gateway node, the first by name, passes PCs on to the nodes there over the LAN: WireGuard takes an address from one
+    peer. Not to a node that the PC's group is given whole: there the PC is a peer itself. What the other gateway nodes carry goes to the
+    nodes at the site through a master."""
+    nodes = _nodes(fleet, told)
+    mine = nodes.get(name)
     if mine is None:
-        return []
+        return lines
     h, s, public, vpn, site = mine
-    lines = []
-    for d, place in sorted(desks.items()):
-        them = desk_identity(fleet, d) if place and _stands(told, place) == site else None
-        if them is None or d in fleet.hosts or them[1] == vpn or them[0] == public \
-                or not may_desk(groups, lan_groups, them[1], h, vpn, s["lan"]):
+    carry, there = carriers(fleet), {}
+    for d in sorted(desks):
+        them = desk_identity(fleet, d) if d not in fleet.hosts and _NAME.match(d) else None
+        if them and all(them[1] != x[3] and them[0] != x[2] for x in nodes.values()):
+            there[d] = them
+    first = (gateways(fleet, nodes).get(site) or [""])[0] if rules else ""
+    beside = {x.split()[0] for x in lines}          # the neighbours it has a direct connection to
+    out = []
+    for x in lines:
+        if first and x.split()[0] == first and name not in carry:       # (a gateway node has every PC as its own peer)
+            come = [a for d, (_p, a) in there.items() if not may_desk(groups, lan_groups, a, h, vpn, s["lan"])]
+            x += " " + ",".join(come) if come else ""
+        out.append(x)
+    for d, (key, address) in there.items():
+        home, full, fresh_ = desks[d]
+        line = "%s %s %s %s -" % (d, key, desk_psk(fleet, d, h), address)
+        if name in carry:
+            over = [nodes[n][3] for n in sorted(beside) if n in nodes and name == first and n not in carry
+                    and not may_desk(groups, lan_groups, address, nodes[n][0], nodes[n][3], nodes[n][1]["lan"])]
+            if rules:
+                out.append("%s %s %s" % (line, "full" if full else "split", ",".join(over) or "-"))
+        elif fresh_ and home in carry and home in nodes and nodes[home][4] == site and may_desk(groups, lan_groups, address, h, vpn, s["lan"]):
+            out.append(line)
+    return out + (own_rules(vpn, rules) if name in carry and there and rules else [])
+
+
+def carried_rules(groups_rules, masters, phones=""):
+    """What the PCs' groups may reach, for the gateway nodes: the lines for packets passed on in the first master's own groups.rules, as the
+    mesh app loads them into a chain of its own. What a master itself is asked, and the second master's range, is that master's to decide:
+    everything a gateway node sends there passes its rules as well."""
+    out = ["-A -d %s -j RETURN" % a for a in list(masters) + ([str(phones)] if phones else [])]
+    for line in groups_rules.splitlines():
+        words = line.split()
+        if words[:2] != ["-A", "KIWI_GROUPS_FWD"] or "-o" in words:         # (-o eth0: how that master sends them to the Internet)
             continue
-        lines.append("%s %s %s %s -" % (d, them[0], desk_psk(fleet, d, h), them[1]))
-    return lines
+        verdict = words[words.index("-j") + 1] if "-j" in words[:-1] else ""
+        if verdict not in ("ACCEPT", "DROP") or not all(_WORD.match(w) for w in words):
+            raise KiwiError("a rule of the VPN groups that a gateway node cannot keep to: %s" % line)
+        rest = " ".join(words[2:-2] + ["-j", "RETURN" if verdict == "ACCEPT" else "DROP"])
+        out.append("-A " + rest)
+        if "conntrack" in words:            # (a gateway node keeps no state of what it passes on: an answer to a ping by its kind)
+            out.append("-A -d %s -p icmp --icmp-type echo-reply -j RETURN" % words[words.index("-d") + 1])
+    return out
+
+
+def own_rules(vpn, rules):
+    """carried_rules for one gateway node: before them its own DNS server and its own answer to a ping, which every group has."""
+    return ["-A -d %s -p udp --dport 53 -j RETURN" % vpn, "-A -d %s -p tcp --dport 53 -j RETURN" % vpn,
+            "-A -d %s -p icmp --icmp-type echo-request -j RETURN" % vpn] + list(rules)
+
+
+# ---- the tickets ------------------------------------------------------------------------------------------------------------
+TICKET_LIFE = 3600
+
+
+def home_key(fleet, master):
+    """The key a master checks the PCs' tickets with, from the seed: its own (its standby master has the same), 64 characters."""
+    return fleet.derive_secret("mesh", "home", fleet.hosts[master].hostname, length=64)
+
+
+def tickets(fleet, told, desk, now, masters):
+    """The lines `home ASK PC UNTIL NODES SIGNATURE` for a desktop: for each master in use and each site with a gateway node
+    (docs/design/pc-at-home.md, "The ticket"). `masters`: cli.masters_seen."""
+    import hashlib
+    import hmac
+    me, nodes, out = desk_identity(fleet, desk), _nodes(fleet, told), []
+    if me is None:
+        return []
+    until = int(now) + TICKET_LIFE
+    for m in masters:
+        for _site, names in sorted(gateways(fleet, nodes).items(), key=lambda x: x[1]):
+            over = ",".join(nodes[n][3] for n in names[:32])
+            said_ = "kiwi-home\n%s\n%s\n%d\n%s" % (m["address"], me[1], until, over)
+            out.append("home %s %s %d %s %s" % (m["dns"] or m["address"], me[1], until, over,
+                                                hmac.new(home_key(fleet, m["name"]).encode(), said_.encode(), hashlib.sha256).hexdigest()))
+    return out

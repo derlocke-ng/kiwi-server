@@ -30,6 +30,9 @@ fi
 # below stopped what came back out: the host's tunnel never came up (kiwi2's mango, 18 Dec 2026). Only UDP to each
 # endpoint's port leaves straight through the LAN's router; everything else keeps to the VPN.
 ENDPOINT_PREF=32700
+# The LAN's own rules by number, behind the mesh app's (151 to 153) and behind the endpoints': without one the kernel puts a rule
+# before every other there is
+LAN_PREF=32710 REPLY_PREF=32705
 endpoints() {   # "IP PORT" of each master's WireGuard endpoint this machine knows: its VPN client's config, the mesh's peers
     {
         sed -n 's/^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*//p' /home/user/docker/kn-vpn-client/wg0*.conf 2>/dev/null
@@ -98,7 +101,7 @@ rules_del() {
 REPLY=0x4b000000/0xff000000
 replies_rule() {
     while ip rule del iif "$PUB_IFACE" fwmark "$REPLY" table main 2>/dev/null; do :; done
-    ip rule add iif "$PUB_IFACE" fwmark "$REPLY" table main suppress_prefixlength 0 || true
+    ip rule add pref "$REPLY_PREF" iif "$PUB_IFACE" fwmark "$REPLY" table main suppress_prefixlength 0 || true
 }
 replies_mark() {
     iptables -t mangle -C PREROUTING -i "$PUB_IFACE" -m conntrack --ctstate RELATED,ESTABLISHED --ctdir REPLY -j MARK --set-xmark "$REPLY" 2>/dev/null ||
@@ -118,7 +121,7 @@ case "${1:-start}" in
         # someone restarted it. Looked at twice a minute and put back.
         while sleep 30; do
             if ! ip rule show | grep -q "iif $PUB_IFACE lookup 128"; then
-                ip rule add iif "$PUB_IFACE" table 128 && echo "[kiwi-gw] the rule for the LAN was gone: put back"
+                ip rule add pref "$LAN_PREF" iif "$PUB_IFACE" table 128 && echo "[kiwi-gw] the rule for the LAN was gone: put back"
                 replies_rule
             elif ! ip rule show | grep "iif $PUB_IFACE" | grep -q "lookup main suppress"; then
                 replies_rule
@@ -167,7 +170,7 @@ if systemctl is-active -q firewalld 2>/dev/null; then
     fi
 fi
 # policy routing: what comes in on the LAN interface leaves via the VPN client
-ip rule add iif "$PUB_IFACE" table 128
+ip rule add pref "$LAN_PREF" iif "$PUB_IFACE" table 128
 ip route add table 128 default via "$CONTAINER_IP"
 ip route add table 128 throw "$DOCKER_SUBNET"
 replies_rule

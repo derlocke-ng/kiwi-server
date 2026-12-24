@@ -118,22 +118,96 @@ ignore the fields). The agent writes in the version 2 network file, beside what 
 - **TVs, printers, small computers**: translated by the node as today, with LAN groups for less. The node is their kill switch: what
   they send leaves through a master or not at all.
 
-## What the drill's stand-in for the gateway node needed
+## The ticket
 
-`tests/drills/pc-at-home.py` runs the rendered mesh app with a stand-in for the parts that let a PC through. Without each of these a
-PC's packets, or an open connection of it, stopped at the node:
+Built on the branches `pc-at-home-masters` (control node, masters, gateway node) and `pc-at-home-agent` (the PC's agent). This section is
+what the two have in common. Example: PC 10.8.3.4, gateway nodes 10.8.0.5 and 10.8.0.6, masters 10.8.0.1 and 10.8.0.2 (its range
+for phones: 10.9.0.0/16).
 
-- `kiwi_vpn_ports`: what comes from a PC and is not for the node itself, what goes to a PC, and UDP port 53 of the node for a PC.
-- `kiwi_mesh`: the rule that keeps a peer to the node's own address leaves PCs out.
-- `kiwi_mesh_src`: leaves out a PC as the source **and as the destination**. A connection that was open before has its first packet
-  here from either side: one from another site to the PC got the node's address, and the connection ended.
-- Routes: an answer that comes in from a master goes to the PC (the mark for it is set only for what comes from elsewhere), and
-  table 128, by which a PC's packets go on, needs the second master's range.
-- Only while the PC is heard on `kiwi-mesh-site`: at other times its address belongs to a master.
-- A master may get a ticket through the PC's own tunnel in the moment its handshake is being noticed: the handshake counts first.
-- A machine is a gateway node by its preset alone too (`clientagent.gateway_hosts`).
-- The control node goes on naming a gateway node that is silent, at the LAN address it had. When it left it out, a PC forgot the node
-  and found it again only with the report after the node was back: 65 seconds instead of 4 to 9.
+**1. The control node gives it.** The answer to a PC's report (once a minute, signed with the key of its answers as every line there)
+has a line for each master in use and each site with a gateway node:
+
+    home ASK PC UNTIL NODES SIGNATURE
+    home 10.8.0.1 10.8.3.4 1766620800 10.8.0.5,10.8.0.6 5f0c...
+    home 10.9.0.2 10.8.3.4 1766620800 10.8.0.5,10.8.0.6 91be...
+
+- `ASK`: where this PC asks that master through its own tunnel to it (the second master: in its range for phones).
+- `PC`: the PC's VPN address. `UNTIL`: Unix time, one hour from now. `NODES`: the VPN addresses of that site's gateway nodes.
+- `SIGNATURE`: HMAC-SHA256 as 64 hex digits, over `kiwi-home`, the master's own VPN address (10.8.0.2, not `ASK`), `PC`, `UNTIL`
+  and `NODES`, joined by newlines, none at the end. The key is that master's own, from the network's seed: the control node and that
+  master have it (its standby master too), no node, no PC, no other master.
+- Only for a PC with Auto-connect on whose report says `near on`, that is on the VPN and not being removed.
+
+**2. The PC hands it over.** TCP to `ASK`, port 51826, from its VPN address, through its own tunnel to that master: one line, the VPN
+address of the node it goes to, then the ticket. One line comes back, and the master closes:
+
+    10.8.0.5 10.8.3.4 1766620800 10.8.0.5,10.8.0.6 5f0c...
+    ok 3580
+
+| Answer | Meaning |
+|---|---|
+| `ok SECONDS` | the address goes to that node within a second, for so long |
+| `no form` | the line is none |
+| `no signature` | not signed for this master, or changed |
+| `no old` | its hour is over (or a clock is wrong) |
+| `no address` | it did not come from the PC's own address on the VPN |
+| `no node` | the node is not in the ticket, or not on this master's VPN |
+| `no elsewhere` | the address is at another node: only the PC's own tunnel moves it |
+
+The PC closes and changes over once each master that answers its echo said `ok`: nodes' peer with the ranges; the masters' peers
+**removed and added again** with their endpoint, without ranges and keepalive. The master does the same with its peer for the PC. So
+neither has a session of before, and any handshake after it means one thing: the PC is elsewhere.
+
+**3. A newer one** goes the same way to the same address and port, now through the node. It counts when the address is at that node and
+`UNTIL` is later. Every ten minutes is enough. Without one the address goes back to the PC's own peer at `UNTIL`.
+
+**4. Leaving.** The PC removes the masters' peers and adds them again as its profile has them, with ranges and keepalive. Its first
+packet is a handshake, and each master takes the address back within a second. No word is needed, no ticket.
+
+**5. A master that knows no ticket** (restarted, in RAM, a standby master) drops what the PC sends through the node: its echo to that
+master (`ASK`) through the node gets no answer, and port 51826 does not connect. The PC then uses its own tunnel (4), and comes home
+again with the ticket it has (2). With two masters and one of them silent it can stay at home: it gives that master's peer `ASK/32` alone,
+hands the ticket over, and makes the peer anew without ranges.
+
+**6. What the PC is told of the nodes** (`near SUM` in the answer, `GET /api/client/near`, signed as today) has no `at` line any more:
+
+    NAME PUBLIC-KEY PRE-SHARED-KEY VPN-ADDRESS[,ADDRESS-IN-THE-SECOND-RANGE] LAN-ADDRESS:PORT [ROUTER]
+
+- With a sixth field: a gateway node, which carries the PC. Every one of the network, wherever the PC is: it tries those whose LAN address
+  is in the subnet of its card. `ROUTER` is that node's own `network.gateway`, or `-` when nobody knows it.
+- With five: a node at the site where the PC is that its group is given whole, reached directly (#1146). They come once a report said
+  `home NAME`, the gateway node that carries the PC now.
+- The report's lines: `near on` (Auto-connect is on; no LAN is checked for it any more) and `home NAME`, left out while none carries it.
+
+## The network's half as built (24 December 2026)
+
+kiwi-modules: vpn-server 1.16.0 (`home.sh`), mesh 0.8.0, gateway 1.4.0. kiwi-server: `near.py`, `masters.home`. What the design left open:
+
+- **Where a master keeps it:** in memory. `wg0.conf` loaded anew, or a new key of the node or the PC, moves nothing: the address follows the
+  node's. A PC that is cut off or removed loses it at once, at the node too.
+- **A PC that leaves for a place where it reaches one master only:** that master tells the other one over their link, and it gives the
+  address back as well.
+- **What the gateway node passes on** has no state there (`notrack`), so nothing translates it and an open connection goes on. It has the rules
+  of the first master's `groups.rules`, sent with the PCs in the node's own signed piece. Without them the node carries nobody. It passes
+  a PC's packets to the masters, to the nodes at home and nowhere else: not into the LAN, not to a container.
+- **Internet:** for a PC on full tunnel only, or one whose person may switch to it. On split tunnel the node drops it.
+- **The nodes at home** take a PC from one gateway node, the first by name: WireGuard takes an address from one peer. What the second
+  gateway node carries goes to them through a master. A node that the PC's group is given whole has the PC as its own peer (#1146).
+- **A node answers over the LAN for three seconds** after a packet of the PC came from there, else through a master. So nobody has to tell it
+  that the PC left.
+- **Names:** a gateway node with a DNS server answers the PCs it carries, in every group, as a master does.
+
+| Real scripts of masters and nodes in network namespaces, 20 ms to a master | Result |
+|---|---|
+| Coming home, connections open to a node elsewhere, one at home and the Internet; then leaving without a word | all go on, longest pause 0.5 s |
+| The address back at the PC's own peer after it left | 0.3 s |
+| The gateway node goes off, the PC changes back after 6 s | connections go on, pause 6.7 to 7.9 s |
+| A ticket that is changed, over, for another master or another node, or not from the PC's own address | refused, the address stays |
+| The PC's address after it left | stays at its own peer |
+| A group given one port of two nodes | that port through the node, no other, at home and elsewhere; another site's node reaches a PC there |
+| With the real agent and control page (`tests/drills/pc-at-home.py` with both branches): at home, an address by DHCP among it | 1.4 to 1.6 s |
+| The same: a node that is off | the masters after 3.6 s |
+| A master that started again | does not answer through the node until the PC hands it a ticket, which it can without leaving the node |
 
 ## Tried
 

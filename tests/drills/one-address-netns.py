@@ -264,7 +264,7 @@ class Drill:
               "iptables-nft -t nat -A PREROUTING -i inet -p udp --dport 51820 -j DNAT --to-destination %s; "
               "iptables-nft -t nat -A POSTROUTING -o inet -j MASQUERADE" % (gw, own))
         at(n, "ip addr add %s/24 dev eth0; ip link set eth0 up; ip route add default via %s; sysctl -qw net.ipv4.ip_forward=1" % (own, gw))
-        at(n, "mkdir -p /etc/wireguard; mount --bind %s /etc/wireguard; mount -t tmpfs none /run; wg-quick up /etc/wireguard/wg0.conf" % d)
+        at(n, "mkdir -p /etc/wireguard; mount --bind %s /etc/wireguard; mount -t tmpfs none /run; mount -t tmpfs none /dev/shm; wg-quick up /etc/wireguard/wg0.conf" % d)
         # its DNS server (Pi-hole's part): the zone's names as kiwi-stack's view of it has them for this master, and who it is
         i = list(MASTERS).index(n)
         self.put("%s/names/zone.hosts" % n, "".join("%s %s\n" % (a, x[1]) for x in self.names for a in dict.fromkeys([x[5], x[5 + i]])), 0o644)

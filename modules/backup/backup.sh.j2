@@ -19,6 +19,8 @@
 #                                   RESTIC_PASSWORD=, RESTIC_REST_USERNAME=, RESTIC_REST_PASSWORD=, and
 #                                   KIWI_TARGETS= with that machine's servers. From then on the module
 #                                   is backed up here, among this machine's own.
+#   kiwi/backup.sh set-secrets      the service secrets in force go into the apps whose data holds others (after a
+#                                   restore from before a rotation; kn-backup.service does it at every start)
 #   kiwi/backup.sh start-anyway MODULE      an app whose restore broke off, started on what is there
 #   kiwi/backup.sh emptied MODULE   a folder of it is empty or gone on purpose: the next backup takes it so
 #   kiwi/backup.sh restore-test [MODULE]    a restore test now: that module's newest copy, or the one
@@ -324,6 +326,8 @@ backup() { # to each server in turn: one that fails costs only its own copy
     # what a module does first: once a run, the same for every server's copy. When it fails, the
     # module's files are stored all the same
     for m in "${MODULES[@]}"; do
+        # what its data holds goes with it: the ones in force too when they are not set in it yet
+        [[ -e $DIR/not-back/$m ]] || set_secrets 0 "$m" || true
         before "$m" && continue
         echo "backup: $m: what it does before its backup did not work (see above); its files are stored, the run counts as failed" >&2
         UNDONE[$m]=1
@@ -552,6 +556,131 @@ let_up() { # MODULE: may start again
     rm -f "$DIR/not-back/$1" "$DIR/not-back/.$1.from"
 }
 
+# ---- the service secrets an app keeps in its own data ------------------------------------------
+# A database's password and the first admin's lie in the app's data, so a restore brings back those of its day. When the
+# service secrets were rotated since, the app's settings have newer ones and it cannot log in to its database, and the admin's
+# password the network shows does not sign in. SECRETS (from the apply, never in a backup) says what each of them is and was:
+# MODULE KEY SUM:VALUE..., the one in force first, then the ones of before, each value in base64. holds/MODULE/secrets says which
+# one the app's data has, by its sum alone (KEY SUM; "?": not known), and is backed up and restored with that data: a copy holds no
+# password that signs in. Where it is not the one in force, the module's own command sets that (its `rotate:`), and then it is
+# written down: after a restore, and at every start of the stack, so a power cut in between costs nothing.
+SECRETS=$DIR/secrets
+HOLDS=$DIR/holds
+SET_WAIT=${KIWI_SET_WAIT:-900}  # seconds an app has after a restore until it takes them: a big database starts slowly
+SET_LIMIT=2m                    # one command
+
+inside() { # CONTAINER COMMAND: with NEW and OLD, never on a command line
+    timeout -k 10 "$SET_LIMIT" {{ runtime }} exec -e NEW -e OLD "$1" sh -c "$2" </dev/null >&2
+}
+
+set_secret() { # MODULE KEY, NEW and OLD in the environment. 0: NEW works in the app. 77: no value signs in, a person changed it
+    case "$1 $2" in
+{% for s in backup_sources %}
+{% for x in s.secrets %}
+        "{{ s.name }} {{ x.key }}")
+{% for container, command in x.steps %}
+            inside {{ container }} {{ command | shquote }} || return
+{% endfor %}
+            ;;
+{% endfor %}
+{% endfor %}
+        *) return 1 ;;
+    esac
+}
+
+in_force() { awk -v m="$1" '$1 == m {sub(/:.*/, "", $3); print $2, $3}' "$SECRETS" 2>/dev/null; } # MODULE: "KEY SUM" a line
+
+values() { awk -v m="$1" -v k="$2" '$1 == m && $2 == k {for (i = 3; i <= NF; i++) print $i}' "$SECRETS" 2>/dev/null; } # MODULE KEY: SUM:VALUE a line
+
+holds() { sed -n "s/^$2 //p" "$HOLDS/$1/secrets" 2>/dev/null; } # MODULE KEY: the sum of the one its data has
+
+hold() { # MODULE, its lines on standard input: written down in one step, or not at all
+    local d=$HOLDS/$1
+    { mkdir -p "$d" && chmod 0700 "$HOLDS" "$d" && ( umask 077; cat > "$d/.new" ) && sync "$d/.new" && mv -fT "$d/.new" "$d/secrets"; } \
+        || { rm -f "$d/.new" 2>/dev/null; return 1; }
+}
+
+hold_unknown() { # MODULE: before its data is replaced; the copy says it better, when it does
+    [[ -z $(in_force "$1") ]] || in_force "$1" | sed 's/ .*/ ?/' | hold "$1"
+}
+
+hold_line() { # MODULE KEY SUM: this line, the others as they are
+    { in_force "$1" | while read -r k _; do [[ $k == "$2" ]] || echo "$k $(holds "$1" "$k")"; done; echo "$2 $3"; } | hold "$1"
+}
+
+to_set() { # MODULE: the keys whose value in force its data does not have yet. An app new here has what its settings said at its
+    # first start; a key it did not have before, too
+    local k sum has
+    [[ -n $(in_force "$1") ]] || return 0
+    [[ -f $HOLDS/$1/secrets ]] || in_force "$1" | hold "$1" || return 0
+    while read -r k sum; do
+        has=$(holds "$1" "$k")
+        if [[ -z $has ]]; then hold_line "$1" "$k" "$sum"; elif [[ $has != "$sum" ]]; then echo "$k"; fi
+    done < <(in_force "$1")
+}
+
+# One try at one of them, with every value the data may have as OLD. A command cut off right after it has worked is run again,
+# and ends well: the app has the one in force then
+declare -A NOBODYS=()           # "MODULE KEY": none of the values signs in
+set_one() { # MODULE KEY      0: done, or none of them signs in; 1: not now
+    local x new rc all=()
+    mapfile -t all < <(values "$1" "$2")
+    new=${all[0]:-}
+    [[ -n $new ]] || return 1
+    # (none from before: a value nothing has)
+    [[ -n ${all[1]:-} ]] || all+=("none:$(head -c 24 /dev/urandom | base64 | base64 -w 0)")
+    for x in "${all[@]:1}"; do
+        NEW=$(base64 -d <<<"${new#*:}") OLD=$(base64 -d <<<"${x#*:}") set_secret "$1" "$2" 2>/dev/null
+        rc=$?
+        (( rc != 77 )) || continue
+        (( rc == 0 )) || return 1
+        hold_line "$1" "$2" "${new%%:*}" && echo "backup: $1: the $2 in force is set in it"
+        return
+    done
+    # (also when the copy's sum was one of the network's: a person had given it another one before that backup). Said once
+    grep -qsx "$1 $2 unknown" "$DIR/not-set" || echo "backup: $1: its $2 is none that the network had. Set the one the network shows in the app" >&2
+    NOBODYS["$1 $2"]=1
+}
+
+set_secrets() { # SECONDS MODULE...: tried until each has them, for so long. 1: not all of it yet. not-set says for kiwi-server
+    # what is left, "MODULE KEY waits" or "MODULE KEY unknown" (a person has to set it in the app)
+    local until=$(( SECONDS + $1 )) m k why left=() open=() was=''
+    shift
+    local asked=" $* "
+    while :; do
+        left=()
+        for m; do
+            [[ ! -e $DIR/not-back/$m ]] || continue             # (it stays down)
+            for k in $(to_set "$m"); do
+                [[ -n ${NOBODYS["$m $k"]:-} ]] || set_one "$m" "$k" || left+=("$m")
+            done
+        done
+        [[ -n ${left[*]:-} ]] && (( SECONDS < until )) || break
+        mapfile -t left < <(printf '%s\n' "${left[@]}" | sort -u)
+        set -- "${left[@]}"
+        sleep 3
+    done
+    [[ ! -e $DIR/not-set ]] || was=$(<"$DIR/not-set")
+    for m in "${MODULES[@]}"; do
+        [[ ! -e $DIR/not-back/$m ]] || continue
+        for k in $(to_set "$m"); do
+            why=waits
+            [[ -z ${NOBODYS["$m $k"]:-} ]] || why=unknown
+            [[ $asked == *" $m "* || $'\n'$was$'\n' != *$'\n'"$m $k unknown"$'\n'* ]] || why=unknown    # (not looked at now)
+            open+=("$m $k $why")
+        done
+    done
+    while read -r m k; do           # (a backup of some apps only does not look at the others)
+        [[ -z $m || " ${MODULES[*]} " == *" $m "* || ! -v "BULK[$m]" ]] || open+=("$m $k")
+    done <<<"$was"
+    if [[ -n ${open[*]:-} ]]; then printf '%s\n' "${open[@]}" > "$DIR/not-set"; else rm -f "$DIR/not-set"; fi
+    [[ -n ${left[*]:-} ]] || return 0
+    for m in $(printf '%s\n' "${left[@]}" | sort -u); do
+        echo "backup: $m: not every service secret in force is set in it yet ($(to_set "$m" | paste -sd ' ')): tried again at the next start of the stack and before the next backup" >&2
+    done
+    return 1
+}
+
 # Everything of the stack up again, a container in another's network included. Not `kiwi-stack
 # start`: that restarts the host units too, kn-backup.service among them, and an automatic
 # restore, which runs in it, was killed half way and began again, over and over.
@@ -565,7 +694,7 @@ stack_up() {
 }
 
 restore() { # [--at TIME] MODULE...
-    local m list kind at when rc=0 exact='' run broke touched was again back=()
+    local m list kind at when rc=0 exact='' run broke touched was again held back=()
     declare -A SNAP=()
     AFTER=0
     if [[ ${1:-} == --after ]]; then    # a move: the backup made there after the app stopped, by that machine's clock
@@ -666,7 +795,8 @@ restore() { # [--at TIME] MODULE...
             rc=1
             continue
         fi
-        if ! keep_down "$m"; then
+        held=$(cat "$HOLDS/$m/secrets" 2>/dev/null)
+        if ! hold_unknown "$m" || ! keep_down "$m"; then
             echo "backup: $m: it could not be marked as being restored (is $DIR full?): nothing of it was restored" >&2
             [[ -n $was ]] || service start "${list[@]}"
             rc=1
@@ -690,13 +820,16 @@ restore() { # [--at TIME] MODULE...
             echo "backup: $m stays down: only a part of it came back. $again; or start it on what is there: {{ docker_dir }}/kiwi/backup.sh start-anyway $m" >&2
             continue
         fi
+        [[ -z $broke || -z $held ]] || hold "$m" <<<"$held"     # (nothing of it was touched)
         let_up "$m"
         service start "${list[@]}"
         [[ -n $broke ]] || back+=("$m")
     done
-    rm -f "$mark"; touch "$mark.ended" 2>/dev/null || true
     stack_up || rc=1
+    set_secrets "$SET_WAIT" "${back[@]}" || rc=1
+    rm -f "$mark"; touch "$mark.ended" 2>/dev/null || true
     for m in "${back[@]}"; do after_restore "$m"; done
+    set_secrets "$SET_WAIT" "${back[@]}" || rc=1        # (an apply that brought others meanwhile found the lock taken)
     if (( rc == 0 )); then settled "$@"; else settled "${back[@]}"; fi
     return "$rc"
 }
@@ -1165,6 +1298,10 @@ gone_apps() { # an app that left this machine while it was kept down: its name i
 exec 9>"$DIR/lock"
 case "${1:-}" in
     due)        due ;;
+    set-secrets)
+                # (never in the way of the backup after it; a restore that runs now does it itself)
+                flock -n 9 || exit 0
+                set_secrets "${KIWI_SET_WAIT:-120}" "${MODULES[@]}" || true ;;
     thaw)       flock -w 120 9 || exit 0; thaw_left ;;
     backup)     test_yield || exit 1
                 if [[ ${2:-} == --new ]]; then rm -f "$DIR/held" "$DIR/came-back"; touch "$DIR/new-history"; fi
@@ -1195,7 +1332,10 @@ case "${1:-}" in
     start-anyway)
                 test_yield || exit 1
                 [[ -n ${2:-} && -e $DIR/not-back/${2:-} ]] || { echo "backup: no restore of ${2:-it} broke off here ($(ls "$DIR/not-back" 2>/dev/null | tr '\n' ' '))" >&2; exit 1; }
+                # (a part of its data came back, and maybe not what says which secrets it has: not known, never "those in force")
+                for k in $(in_force "$2" | cut -d' ' -f1); do [[ -n $(holds "$2" "$k") ]] || hold_line "$2" "$k" '?'; done
                 let_up "$2"; read -ra list <<<"${SERVICES[$2]:-}"; service start "${list[@]}"; stack_up
+                set_secrets "$SET_WAIT" "$2"
                 settled "$2" ;;                 # (its data is what is there now: no automatic restore goes over it)
     emptied)    [[ -n ${2:-} && -v "BULK[${2:-}]" ]] || { echo "usage: backup.sh emptied MODULE   (${MODULES[*]})" >&2; exit 1; }
                 mkdir -p "$DIR/emptied" && touch "$DIR/emptied/$2" && echo "backup: the next backup takes $2 as it is now" ;;

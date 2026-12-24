@@ -14,8 +14,10 @@ and finished: each module's compose fragment is parsed as YAML and merged
 aggregated from the modules' `nginx:` sections, and the modules' firewall
 rules end up in the VPN client's post-rules.
 """
+import base64
 import ipaddress
 import hashlib
+import hmac
 import os
 import re
 import shlex
@@ -569,7 +571,7 @@ class StackSpec:
                  variables=None, module_config=None, files=None, dns_records=None, lan_addresses=None, mesh_only=None,
                  service_user="user", master_ip="", mesh_subnet="10.8.0.0/16", domain="", runtime="podman",
                  ca_cert=None, auto_update="registry", wg_mtu=None, bridge_mtu=None, without=(), at_home=False,
-                 ready=(), moving=(), leased=(), name_servers=()):
+                 ready=(), moving=(), leased=(), name_servers=(), secrets=None):
         if node_type not in ("master", "node"):
             raise KiwiError("node_type must be master or node")
         self.node_type = node_type
@@ -628,6 +630,21 @@ class StackSpec:
         # masters it reaches (kiwi-server's docs/design/names.md, set once its agent holds the network's zone). Its
         # containers ask them too, instead of the names a copy of /etc/hosts gave them. Empty: as before
         self.name_servers = [str(x) for x in (name_servers or ()) if str(x).strip()]
+        self.secrets = secrets      # the host's: what a generated secret was before the seeds since (held)
+
+    def held(self, module, key, value):
+        """A secret that an app keeps in its own data, for backup.sh: ["SUM:VALUE"], the one in force first, then the ones it was
+        before a rotation, the newest first (kiwi-server knows them; a render without it has none). VALUE in base64. The sum goes
+        into the app's backups in the value's place: it says which of them the data has, and nobody signs in with it. Its key
+        derives from the network's seed and stays the same through a rotation, so a typed password cannot be guessed from it. No
+        seed, no sums: then nothing rotates either, and backup.sh leaves the app's secrets alone."""
+        keep = self.secrets
+        if keep is None or not keep.has_seed():
+            return []
+        salt = keep.derive_secret("box", "salt")
+        older = keep.older_secrets(self.hostname, module, key) if hasattr(keep, "older_secrets") else []
+        return ["%s:%s" % (hmac.new(salt.encode(), ("%s:%s:%s" % (module, key, v)).encode(), hashlib.sha256).hexdigest()[:32],
+                           base64.b64encode(v.encode()).decode()) for v in dict.fromkeys([str(value), *older])]
 
 
 class Bundle:
@@ -896,6 +913,14 @@ class Renderer:
             if any("\n" in x for x in before):
                 raise KiwiError("%s: before: one command a line" % where)
             dumps = ["%s/kiwi/backup/dumps/%s" % (ctx["docker_dir"], name)] if before else []
+            # the secrets it keeps in its own data (`rotate: {in, run}`): the values it may have and how the one in force is set
+            # there. Which one its data has goes into kiwi/backup/holds/<module>, as a sum, and is kept with the frozen part too:
+            # a restore knows by it what to change (backup.sh, set_secrets)
+            secrets = [{"key": s.key, "values": spec.held(name, s.key, ctx[s.key]),
+                        "steps": [(x["name"] or "%s-%s" % (ctx["container_prefix"], x["in"]), x["run"]) for x in s.rotate_steps]}
+                       for s in self.ms.get(name).settings if s.rotate == "exec" and ctx.get(s.key) and not b.get("no_restore")]
+            secrets = [x for x in secrets if x["values"]]
+            dumps += ["%s/kiwi/backup/holds/%s" % (ctx["docker_dir"], name)] if secrets else []
             sources.append({
                 "name": name, "services": bundle.module_services.get(name) or [],
                 # a template may name several (one container per game server), a space between them
@@ -907,7 +932,7 @@ class Renderer:
                 "no_restore": str(b.get("no_restore") or ""),
                 # a rebuilt machine does not bring it back by itself while one of these files is there: newer than any backup
                 "not_over": values(b.get("not_over"), ctx, where),
-                "before": before,
+                "before": before, "secrets": secrets,
                 # commands backup.sh runs after the module came back and its services run again, one a line: Nextcloud's
                 # files scan takes in what was uploaded while the copy was made (kiwi-server backlog 210, 18 Dec 2026)
                 "after_restore": [x for x in values(b.get("after_restore"), ctx, where) if x.strip()],

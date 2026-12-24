@@ -8,8 +8,8 @@ real control page. Around it, in namespaces, one-address-netns.py's network: the
 kumquat (home's gateway node and the control node) and lime (a node) at home, nashi at the office, and www, a server on the
 Internet that says who asked. The mesh app on the nodes and the VPN server on the masters are the rendered ones. Stand-ins: the
 nodes' agents (their report and what they fetch, every 5 s instead of every minute), systemd-networkd on the nodes, kumquat's
-gateway app and its DNS server (dnsmasq), the masters' exit (their own line). STAND_INS names what the branch pc-at-home-masters
-brings: the tickets, what the PC is named, the masters' side of a ticket, kumquat's passing on of a PC's packets.
+gateway app and its DNS server (dnsmasq), the masters' exit (their own line). It needs the modules of a PC at home: mesh 0.8.0,
+vpn-server 1.16.0, gateway 1.4.0.
 
 It changes the machine it runs on: a throwaway VM only, reached at an address that is not its default route.
 
@@ -50,93 +50,9 @@ sys.path.insert(0, sys.argv[1] + "/lib")
 from unittest import mock
 from kiwiserver import control, web
 mock.patch.object(control.Control, "locked", lambda _self: False).start()
-exec(os.environ.get("STAND_INS", ""))
 import uvicorn
 c = control.Control(sys.argv[2], kiwi_cmd=["false"], run_dir=sys.argv[3])
 uvicorn.run(web.make_app(c), host="0.0.0.0", port=443, log_level="warning", ssl_keyfile=sys.argv[4] + ".key", ssl_certfile=sys.argv[4] + ".crt")
-"""
-# what the control node says (pc-at-home.md, "The ticket", 1 and 6), until its own part is here: the gateway node kumquat with its
-# LAN's router always, the other nodes once a report names the node at home; a ticket for each master
-STAND_INS = r"""
-from kiwiserver import near
-import time
-real_near, real_answer = control.Control._client_near, control.Control.client_answer
-def lines(self, name):
-    fleet, groups, lan = self._near_data()
-    told = near.fresh(self.reports_dir, self.clock(), list(fleet.hosts))
-    nodes, me, out = near._nodes(fleet, told), near.desk_identity(fleet, name), []
-    home = self._desk_facts(name).get("home")
-    for n, (h, s, public, vpn, where) in sorted(nodes.items()):
-        gw = "gateway" in (h.cfg.get("node") or {}).get("modules", [])
-        if not gw and (home not in nodes or nodes[home][4] != where or not near.may_desk(groups, lan, me[1], h, vpn, s["lan"])):
-            continue
-        out.append("%s %s %s %s,%s %s:%d%s" % (n, public, near.desk_psk(fleet, name, h), vpn, vpn.replace("10.8.", "10.9.", 1), s["lan"], s["port"],
-                                               " " + str(h.cfg["network"].get("gateway") or "-") if gw else ""))
-    # (a gateway node that is silent stays named, as it was: a PC forgot it else, and found it a minute after it was back)
-    kept = self.__dict__.setdefault("_drill_gateways", {})
-    kept.update({x.split()[0]: x for x in out if len(x.split()) == 6})
-    return near.text(sorted(set(out) | set(kept.values())))
-def answer(self, name, held, body):
-    out = real_answer(self, name, held, body)
-    if self._desk_facts(name).get("near") == "on" and not os.path.exists(self.run + "/no-tickets"):
-        fleet = self._near_data()[0]
-        me = near.desk_identity(fleet, name)
-        k = near.identity(fleet, fleet.hosts["kumquat"])[1]
-        out += ["home %s %s %d %s %s" % (ask, me[1], time.time() + 3600, k, "ab" * 32) for ask in ("10.8.0.1", "10.9.0.2")]
-    return out
-control.Control._client_near, control.Control.client_answer = lines, answer
-"""
-# a master's side: the ticket on port 51826 moves the PC's address to the node's peer, a handshake of its own key takes it back
-TICKETS = r"""
-import os, re, socket, subprocess, sys, threading, time
-pc, pub, nodes = sys.argv[1], sys.argv[2], dict(x.split("=", 1) for x in sys.argv[3:])      # (address=key)
-wg = lambda *a: subprocess.run(["wg", *a], capture_output=True, text=True).stdout
-at = [""]
-def ranges(key):
-    return next((x.split("\t")[1].replace(" ", ",") for x in wg("show", "wg0", "allowed-ips").splitlines() if x.startswith(key)), "")
-def move(node):
-    psk = next((x.split("\t")[1] for x in wg("show", "wg0", "preshared-keys").splitlines() if x.startswith(pub)), "(none)")
-    a = []
-    if psk != "(none)":
-        f = open("/run/psk-%d" % os.getpid(), "w"); f.write(psk + "\n"); f.close(); a = ["preshared-key", f.name]
-    wg("set", "wg0", "peer", nodes[node], "allowed-ips", ranges(nodes[node]) + "," + pc + "/32")
-    wg("set", "wg0", "peer", pub, "remove", "peer", pub, *a)
-    at[0] = node
-    print(time.time(), "to", node, flush=True)
-def back():
-    while True:
-        if at[0]:
-            shaken = next((x.split("\t")[1] for x in wg("show", "wg0", "latest-handshakes").splitlines() if x.startswith(pub)), "0")
-            if shaken != "0":
-                at[0] = ""
-                wg("set", "wg0", "peer", pub, "allowed-ips", pc + "/32")
-                print(time.time(), "back", flush=True)
-        time.sleep(0.1)
-threading.Thread(target=back, daemon=True).start()
-s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("0.0.0.0", 51826)); s.listen(8)
-while True:
-    c, who = s.accept()
-    try:
-        c.settimeout(3); f = c.makefile().readline().split(); time.sleep(0.15); own = at[0] == ""       # (its own tunnel's handshake counts first)
-        if who[0] != pc: c.sendall(b"no address\n"); c.close()
-        elif len(f) != 5 or f[0] not in nodes: c.sendall(b"no node\n"); c.close()
-        else:
-            c.sendall(b"ok 3600\n"); c.shutdown(1); time.sleep(0.03); c.close()
-            if own: move(f[0])
-    except OSError: pass
-"""
-# the gateway node's side: its mesh app lets this PC's packets through unchanged, by the way it was heard
-CARRY = r"""
-own=$1 pc=$2
-nft insert rule inet kiwi_vpn_ports pre iifname "kiwi-mesh-*" ip daddr $pc accept
-nft insert rule inet kiwi_vpn_ports pre iifname kiwi-mesh-site ip saddr $pc fib daddr type != local accept
-nft insert rule inet kiwi_vpn_ports pre iifname kiwi-mesh-site ip saddr $pc udp dport 53 accept
-while :; do
-    if nft list set inet kiwi_mesh_pc here 2>/dev/null | grep -qF "$pc"; then
-        ip rule show pref 139 | grep -q . || { ip rule add pref 139 to $pc lookup 153; ip rule add pref 140 iif kiwi-mesh-site from $pc lookup 128; ip route replace 10.9.0.0/16 dev kiwi-mesh-b table 128; }
-    else ip rule del pref 139 2>/dev/null; ip rule del pref 140 2>/dev/null; fi
-    sleep 0.1
-done
 """
 WWW = r"""
 import socket, sys, threading, time
@@ -208,7 +124,7 @@ class Home(lab.Drill):
         self.put("serve.py", lab.SERVE.replace("8000", "22"))
         self.put("get.py", lab.GET.replace("8000", "22"))
         self.put("get-www.py", lab.GET.replace("8000", "80").replace("c.settimeout(", "c.recv(16, socket.MSG_WAITALL); c.settimeout(", 1))
-        for name, text in (("tickets.py", TICKETS), ("carry.sh", CARRY), ("www.py", WWW), ("busy.py", BUSY)):
+        for name, text in (("www.py", WWW), ("busy.py", BUSY)):
             self.put(name, text)
         self.held = False
 
@@ -223,7 +139,7 @@ class Home(lab.Drill):
             for n, h in data["hosts"].items():
                 if n in lan:
                     h["network"] = lan[n]
-            data["hosts"]["kumquat"]["node"]["modules"] = ["mesh", "gateway", "control"]
+            data["hosts"]["kumquat"]["node"]["modules"] = ["mesh", "gateway", "dns", "control"]
             data["clients"] = {PC: {}}
             data["defaults"]["master"]["vpn-server"]["groups"]["staff"] = {"subnet": "10.8.6.0/24", "reach": ["all"]}
             return real(data, **kw)
@@ -296,51 +212,17 @@ class Home(lab.Drill):
         self.procs.append(p)
         return p
 
-    def machine(self, n):
-        """The mesh app; on kumquat with what the branch pc-at-home-masters gives it: a PC's packets go on unchanged."""
-        if n == "kumquat":
-            path, pc = os.path.join(self.w, n, "kiwi/mesh.sh"), self.address[PC]
-            text = open(path).read()
-            new = text.replace("ip daddr != $own drop", "ip saddr != %s ip daddr != $own drop" % pc).replace('" ip daddr != "$own" drop', '" ip saddr != %s ip daddr != "$own" drop' % pc) \
-                .replace("ip saddr != $own snat", "ip saddr != { $own, %s } ip daddr != %s snat" % (pc, pc))
-            if new == text:
-                raise SystemExit("mesh.sh is another one")
-            with open(path, "w") as f:
-                f.write(new)
-        super().machine(n)
-
-    def carry(self):
-        """The masters' and the gateway node's side of a PC at home."""
-        from kiwiserver import near, wgeasy
-        fleet, pc = self.control._near_data()[0], self.address[PC]
-        k = near.identity(fleet, fleet.hosts["kumquat"])
-        self.keys = {}
-        for n, conf in (("gate", "%s.conf"), ("gate-b", "%s@gate-b.conf")):
-            self.keys[n] = wgeasy.config_public(open(os.path.join(self.net, "secrets/devices", conf % PC)).read())
-            self.tickets(n)
-        self.procs.append(subprocess.Popen(lab.inside("kumquat", ["bash", os.path.join(self.w, "carry.sh"), k[1], pc])))
+    def names_there(self):
+        """kumquat's DNS server (Pi-hole's part) at its VPN address."""
         self.procs.append(subprocess.Popen(lab.inside("kumquat", ["dnsmasq", "--conf-file=/dev/null", "--no-daemon", "--no-resolv", "--no-hosts", "--user=root", "--port=53",
-            "--listen-address=" + k[1], "--bind-dynamic", "--local=/home/", "--address=/example.org/203.0.113.80", "--hostsdir=" + os.path.join(self.w, "gate", "names"), "--txt-record=who.home,kumquat"]),
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
-
-    def tickets(self, n):
-        from kiwiserver import near, wgeasy
-        fleet = self.control._near_data()[0]
-        address = near.identity(fleet, fleet.hosts["kumquat"])[1]
-        conf = "kumquat.home.conf" if n == "gate" else "kumquat.home@gate-b.conf"
-        key = wgeasy.config_public(open(os.path.join(self.net, "secrets", conf)).read())
-        if n in getattr(self, "ticketers", {}):     # (this one alone: a namespace shares the VM's processes)
-            self.ticketers[n].kill(); self.ticketers[n].wait()
-        log = open(os.path.join(self.w, n + ".tickets"), "a")
-        self.ticketers = dict(getattr(self, "ticketers", {}), **{n: subprocess.Popen(
-            lab.inside(n, [sys.executable, "-u", os.path.join(self.w, "tickets.py"), self.address[PC], self.keys[n], "%s=%s" % (address, key)]), stdout=log, stderr=log)})
-        self.procs.append(self.ticketers[n])
+            "--listen-address=" + self.address["kumquat"], "--bind-dynamic", "--local=/home/", "--address=/example.org/203.0.113.80",
+            "--hostsdir=" + os.path.join(self.w, "gate", "names"), "--txt-record=who.home,kumquat"]), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
 
     def forgets(self, n):
-        """The master started anew: every address is at its own peer, and nobody knows a ticket."""
-        self.ticketers[n].kill(); self.ticketers[n].wait()
+        """The master's VPN server started anew: every address is at its own peer, no session, and nobody knows a ticket."""
+        pid = next(p for p in at(n, "ip netns pids %s" % n).split() if "home.sh" in open("/proc/%s/cmdline" % p).read())
+        sh("nsenter --mount=/proc/%s/ns/mnt sh -c 'rm -f /dev/shm/kiwi-home/at/* /dev/shm/kiwi-home/left/*'" % pid)
         at(n, "for k in $(wg show wg0 peers); do wg set wg0 peer $k remove; done; wg syncconf wg0 <(wg-quick strip %s)" % os.path.join(self.w, n, "km-vpn-server/wg0.conf"))
-        self.tickets(n)
 
     def cable(self, bridge, wait=True):
         """The PC's cable out, and into this LAN ("" : nowhere). Nothing where it is in it already."""
@@ -358,8 +240,7 @@ class Home(lab.Drill):
         self.put("page.py", PAGE)
         self.pagelog = open(os.path.join(self.w, "page.log"), "w")
         self.procs.append(subprocess.Popen(lab.inside("kumquat", [sys.executable, os.path.join(self.w, "page.py"), lab.SRC, self.path, os.path.join(self.w, "ram"),
-                                                                  os.path.join(self.net, "secrets/ca/page")]), stdout=self.pagelog, stderr=self.pagelog,
-                                           env=dict(os.environ, STAND_INS=STAND_INS)))
+                                                                  os.path.join(self.net, "secrets/ca/page")]), stdout=self.pagelog, stderr=self.pagelog))
 
     def agents(self):
         """The nodes' agents, every 5 s: what they report, and what they fetch then."""
@@ -390,22 +271,11 @@ class Home(lab.Drill):
             put(os.path.join(self.control.reports_dir, n + ".txt"), "now=1\nluks=1\nmac=%s\nhere=%s\n%s%s" % (
                 mac, card(mac), "place=%s\n" % card(seen) if seen else "", "kiwi-engine site %s %s\n" % (port, self.lan[n]) if port else ""))
         for n in lab.START:
-            p, text = os.path.join(self.w, n, "peers"), self.pieces(n)
+            p, text = os.path.join(self.w, n, "peers"), self.control.near_text(n)
             if text != self.piece(n):
                 put(p, text)
             elif text:                      # (as the agent does: what it has already stays, with its time)
                 os.utime(p)
-
-    def pieces(self, n):
-        """A node's piece: the gateway node has every PC, always; another one those that are at home there."""
-        from kiwiserver import near
-        text, fleet = self.control.near_text(n), self.control._near_data()[0]
-        there = "home kumquat" in self.facts() and self.site[n] == "home"
-        text = "".join(x + "\n" for x in text.splitlines() if not x.endswith(" -") or there)
-        if n == "kumquat" and not re.search(" -$", text, re.M):
-            me = near.desk_identity(fleet, PC)
-            text += "%s %s %s %s -\n" % (PC, me[0], near.desk_psk(fleet, PC, fleet.hosts[n]), me[1])
-        return text
 
     def change(self, old, new, group):
         """The group's reach in the network's file, which the control node reads anew."""
@@ -552,8 +422,7 @@ def case_silent(d):
     t = until(lambda: d.way("nashi") == "master", 8)
     under(t, 3, "and nashi answers after, s more")
     if t is None:
-        print(sh("wg show all | grep -v key; ip route show proto 76; ip neigh show dev lan0") + "\n" + open(os.path.join(d.w, "gate.tickets")).read()[-300:]
-              + at("gate", "wg show wg0 | grep -v key"))
+        print(sh("wg show all | grep -v key; ip route show proto 76; ip neigh show dev lan0") + "\n" + at("gate", "wg show wg0 | grep -v key"))
     time.sleep(8)
     at("kumquat", "ip link set lan up; ip route replace default via 192.168.1.1")
     home(d, 40, "it is back: home after, s")
@@ -1012,7 +881,7 @@ def main():
     d.page()
     time.sleep(6)
     d.agents()
-    d.carry()
+    d.names_there()
     d.cable("home")
     d.enrol()
     under(until(lambda: "active" == sh("systemctl is-active kiwi-client-watch", check=False), 90), 90, "its agent has its profile, and its watch runs, after, s")

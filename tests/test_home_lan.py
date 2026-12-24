@@ -416,6 +416,7 @@ class TestHome(AtHome):
             self.w("silent", "10.11.0.2\n")
             self.wait_for(lambda: self.read("handed"))
             self.w("silent", "")
+            self.wait_for(lambda: "has its ticket again" in self.read("logged"))        # (once it answers through the node: asked at once, and after 10 s)
         self.watching(3, then=anew)
         self.assertTrue(self.home())
         self.assertEqual({x.split()[0] for x in self.read("handed").splitlines()}, {"10.11.0.2"})

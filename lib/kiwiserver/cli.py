@@ -12831,9 +12831,10 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
                                                 how old each replica is (old name: standby)
   kiwi-server parts <network> [machine...]      for every app, what happens to it when its machine stops (defaults.parts)
   kiwi-server switchover <network> <app>        switch an app over to its warm standby (--yes: do it) (old name: switch)
-  kiwi-server masters <network> [standby --in-use]
+  kiwi-server masters <network> [master --in-use | --standby]
                                                 the masters in use and their standby masters; --in-use: the standby
-                                                master becomes a second master in use, with a range for phones
+                                                master becomes a second master in use, with a range for phones;
+                                                --standby: the second master becomes a standby master again
   kiwi-server renumber <network> --vpn-subnet S --domain D
                                                 what renumbering the whole network would change (a preview only;
                                                 also: move --mesh)
@@ -13380,12 +13381,16 @@ def build_parser():
     s.add_argument("--yes", action="store_true", help="do it (without: the preview)")
     s.add_argument("--dry-run", action="store_true", help="only the preview: nothing is changed, also with --yes")
     s = sub("masters", mastersmod.cmd); s.add_argument("fleet", metavar="network")
-    s.add_argument("name", nargs="?", metavar="standby", help="a standby master, with --in-use")
+    s.add_argument("name", nargs="?", metavar="master", help="a standby master, with --in-use; the second master in use, with --standby or --places")
     s.add_argument("--in-use", action="store_true",
                    help="the standby master becomes a second master in use: its own VPN server keys, a range for phones")
     s.add_argument("--vpn-subnet", metavar="SUBNET", help="with --in-use: its range for phones (default: the next free /16)")
-    s.add_argument("--dry-run", action="store_true", help="with --in-use: what it changes and what comes after; nothing is changed, also with --yes")
-    s.add_argument("--yes", action="store_true", help="with --in-use: do not ask")
+    s.add_argument("--standby", action="store_true",
+                   help="the way back: the second master in use becomes the first one's standby master again")
+    s.add_argument("--anyway", action="store_true", help="with --standby: also while a machine or device goes through that master only")
+    s.add_argument("--dry-run", action="store_true",
+                   help="with --in-use or --standby: what it changes and what comes after; nothing is changed, also with --yes")
+    s.add_argument("--yes", action="store_true", help="with --in-use or --standby: do not ask")
     s.add_argument("--places", action="store_true",
                    help="every machine, desktop and device gets a place on this master in use, with the key it has")
     for name in ("move", "renumber"):

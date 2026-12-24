@@ -328,7 +328,7 @@ class TestDesktopAgentFollows(unittest.TestCase):
 
     def run_next(self):
         env = dict(os.environ, PATH=os.path.join(self.t, "bin") + ":" + os.environ["PATH"])
-        script = "st=%s/st\nsay() { echo \"$*\" >> %s/said; }\n%s\nwg_next\n" % (self.t, self.t, self.funcs)
+        script = "st=%s/st\nwst=%s/st\nsay() { echo \"$*\" >> %s/said; }\n%s\nwg_next\n" % (self.t, self.t, self.t, self.funcs)
         r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
 

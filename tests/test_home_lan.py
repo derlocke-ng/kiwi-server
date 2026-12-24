@@ -67,7 +67,8 @@ class AtHome(lab.Harness):
         super().setUp()
         self.w("bin/wg", WG.replace('T = sys.argv[1:], "T"', 'T = sys.argv[1:], "%s"' % self.t), 0o755)
         self.w("bin/nft", "#!/bin/bash\n" + NFT.replace("T/", self.t + "/"), 0o755)
-        self.w("bin/hand-over", '#!/bin/bash\necho "$*" >> T/handed; if [ -e "T/says.$1" ]; then cat "T/says.$1"; else echo "ok 3580"; fi\n'.replace("T/", self.t + "/"), 0o755)
+        # (T/anew: a master that started anew answers through the node once it has the ticket)
+        self.w("bin/hand-over", '#!/bin/bash\necho "$*" >> T/handed; if [ -e T/anew ]; then rm T/anew T/silent; fi; if [ -e "T/says.$1" ]; then cat "T/says.$1"; else echo "ok 3580"; fi\n'.replace("T/", self.t + "/"), 0o755)
         self.w("bin/curl", "#!/bin/bash\n" + lab.STUBS["curl"].replace(
             "  */api/client/ca)", '  */api/client/near) cp T/named "$o"; printf "HTTP/2 200\\r\\nX-Kiwi-Sign: %s\\r\\n" "$(cat T/named.sign)" > "$h"; printf 200 ;;\n  */api/client/ca)').replace("T/", self.t + "/"), 0o755)
         self.w("bin/ip", "#!/bin/bash\n" + (r'''echo "ip $*" >> T/ip
@@ -374,7 +375,8 @@ class TestHome(AtHome):
                     self.assertTrue(self.home())
                     self.w("there", "")
                     change()
-                self.watching(2, then=leaves, until=lambda: not self.home())
+                # (the routes go a moment after the note: the watch was stopped in between on a slow machine)
+                self.watching(2, then=leaves, until=lambda: not self.home() and "ip route flush proto 76\n" in self.read("ip"))
                 self.assertFalse(self.home())
                 self.assertEqual(self.peers()[GATE], "10.10.0.0/16,0.0.0.0/0")
                 self.assertIn("ip route flush proto 76\n", self.read("ip"))
@@ -413,10 +415,9 @@ class TestHome(AtHome):
         def anew():
             self.wait_for(self.home)
             self.w("handed", "")
+            self.w("anew", "")
             self.w("silent", "10.11.0.2\n")
-            self.wait_for(lambda: self.read("handed"))
-            self.w("silent", "")
-            self.wait_for(lambda: "has its ticket again" in self.read("logged"))        # (once it answers through the node: asked at once, and after 10 s)
+            self.wait_for(lambda: "has its ticket again" in self.read("logged"))
         self.watching(3, then=anew)
         self.assertTrue(self.home())
         self.assertEqual({x.split()[0] for x in self.read("handed").splitlines()}, {"10.11.0.2"})

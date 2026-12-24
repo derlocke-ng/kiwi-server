@@ -589,7 +589,7 @@ def plan(fleet, roles, ms, name):
                         "standby master" % (name, every[1].name))
     own = [s.name for s in fleet.standbys(name)]
     if own:
-        raise KiwiError("%s has a standby master of its own, %s: remove that one first (kiwi-server remove)" % (name, ", ".join(own)))
+        raise KiwiError("%s has a standby master of its own, %s: remove that one first" % (name, ", ".join(own)))
     if name in rotate.wireguard_under_way(fleet) or first.name in rotate.wireguard_under_way(fleet):
         raise KiwiError("the WireGuard keys of the masters are being rotated: finish that first")
     rings, whose = _unlocks(fleet, roles, ms, h)
@@ -612,8 +612,9 @@ def plan(fleet, roles, ms, name):
     alone = sorted(machines.get(n, n) for n in here if n not in known and n not in files and not (of_first is None and n in machines)
                    and not os.path.isfile(fleet.resolve_path("secrets/%s.conf" % n)))
     if alone:
-        raise KiwiError("%s: on the VPN of %s only. A place on %s first: kiwi-server device add %s NAME --master %s"
-                        % (", ".join(alone), name, first.name, util.typed_path(fleet.path), first.name))
+        raise util.Worded("%s: on the VPN of %s only. A place on %s first: kiwi-server device add %s NAME --master %s"
+                          % (", ".join(alone), name, first.name, util.typed_path(fleet.path), first.name),
+                          "%s: on the VPN of %s only. Add it again first: it gets a place on both masters" % (", ".join(alone), name))
     for n in sorted(here):
         kind = "machines" if n in machines else "desktops" if n in desktops else "devices"
         out["places"][kind].append(machines.get(n, n))
@@ -623,8 +624,9 @@ def plan(fleet, roles, ms, name):
         try:
             ahead, single = wgeasy.exit_first(text, meshes, meshes[0]) != text, wgeasy.first_alone(text) == text
         except KiwiError as e:
-            raise KiwiError("%s: its WireGuard config is none that kiwi-server made (%s): kiwi-server device add %s %s --reuse-peer "
-                            "makes it anew" % (n, e, util.typed_path(fleet.path), n))
+            raise util.Worded("%s: its WireGuard config is none that kiwi-server made (%s): kiwi-server device add %s %s --reuse-peer "
+                              "makes it anew" % (n, e, util.typed_path(fleet.path), n),
+                              "%s: its WireGuard config is none that Kiwi made (%s). Remove it and add it again" % (n, e))
         if ahead:
             out["devices"].append(n)
         elif not single:
@@ -732,8 +734,8 @@ def stand_by(fleet, roles, ms, name, anyway=False):
     p = plan(fleet, roles, ms, name)
     blocked = [] if anyway else carried(fleet, p)
     if blocked:
-        raise util.NamedError("master-carries", "not now: " + "; ".join("%s: %s" % (x["machine"], x["text"]) for x in blocked)
-                              + ". --anyway does it all the same", page="Not now: " + "; ".join("%s: %s" % (x["machine"], x["text"]) for x in blocked))
+        who = "; ".join("%s: %s" % (x["machine"], x["text"]) for x in blocked)
+        raise util.NamedError("master-carries", "not now: %s. --anyway does it all the same" % who, page="Not now: %s" % who)
     if p["stage"] == "devices":
         meshes, files = [fleet.mesh_of(m) for m in fleet.masters()], dict(device_files(fleet))
         if p["groups"]:

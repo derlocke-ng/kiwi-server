@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.426.0 — Credential reset, and CoreOS installs that spare a second disk
+
+- **Credential reset:** the network password and the recovery key are both lost, and a controller is still at hand. A controller of an admin asks for new ones in Kiwi Server or with `kiwi-server control credential-reset`. All other controllers and the notification channels are told. After 24 hours, or as soon as a second admin's controller confirms, both are replaced. Every controller can stop it.
+- **CoreOS and uCore install:** a second disk with another Linux system stops the install and is named. CoreOS could have taken its partition for its own and erased it.
+- **Fedora CoreOS and uCore:** a node on a system without systemd-networkd gets its VPN: it stayed without one before. Needs the mesh app 0.7.1 (kiwi-modules 0.230.1).
+- **A standby master that becomes the only first master:** the machines are connected to it at once. The VPN to it came back up to 15 seconds late.
+
 ## 2.425.0 — PCs at home use the LAN, and synced folders are signed
 
 - **A PC at home uses the LAN:** a managed desktop on the LAN of one of the network's sites reaches the nodes there directly, encrypted, at the same VPN addresses and names, with the kill switch and without it. When a node does not answer there, the master takes over within seconds. A VPN group that is not given all of a node stays with the master and its rules. It belongs to *Auto-connect*. Needs the mesh app 0.7.0 (kiwi-modules 0.230.0).

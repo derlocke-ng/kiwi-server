@@ -220,6 +220,25 @@ class TestApiForms(WebBase):
         while any(j["state"] in ("waiting", "running") for j in self.c.jobs()) and time.time() < end:
             time.sleep(0.05)
 
+    def test_a_new_address_is_in_the_unlock_answer_and_allowed_by_a_job(self):
+        """A machine that waits at boot and dials from an address no master knows (backlog 395), for Kiwi: what the last look
+        had of it, and Allow once as a job with the address the person saw."""
+        self.log_in()
+        x = {"machine": "papaya", "address": "198.51.33.20", "was": ["198.51.100.7"], "similar": True, "site": "", "first": 1, "last": 2,
+             "masters": ["crumble"]}
+        let = {"machine": "papaya", "address": "198.51.33.21", "until": 9, "masters": ["crumble"]}
+        seen = {"hosts": [{"host": "papaya", "ok": False, "state": "down", "problems": [
+            {"key": "new-address", "level": "bad", "text": "waiting", "dials": [x], "allowed": [let]}, {"key": "unreachable", "text": ""}]}]}
+        with mock.patch.object(self.c, "unlock_picture", lambda: []), mock.patch.object(self.c, "status", lambda *a, **k: seen):
+            st, got, _h = self.call("GET", "/api/unlock")
+        self.assertEqual((st, got["addresses"], got["allowed"]), (200, [x], [let]))
+        started = []
+        with mock.patch.object(self.c, "start", lambda action, hosts, **kw: started.append((action, hosts, kw["at"])) or "job1"):
+            st, got, _h = self.call("POST", "/api/jobs", {"action": "address-allow", "hosts": ["papaya"], "at": "198.51.33.20"})
+        self.assertEqual((st, got, started), (200, {"job": "job1"}, [("address-allow", ["papaya"], "198.51.33.20")]))
+        from kiwiserver import may
+        self.assertEqual(may.job_needs("address-allow", "198.51.33.20"), "controllers")       # admins alone
+
     def test_the_audit_log_as_its_page_shows_it(self):
         self.history_setup()
         st, out, _h = self.call("GET", "/api/timeline")

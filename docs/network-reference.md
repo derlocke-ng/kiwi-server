@@ -357,6 +357,17 @@ home's dynamic DNS name (the one the router keeps up to date, such as a MyFRITZ 
 the VPN server's setting `relay_names` lets that name's current address through as well,
 looked up every 30 seconds.
 
+Without such a name, an admin allows the new address by hand. A machine whose boot system dials a master from
+an address the master does not know is shown as **Waits for unlock: new address**, with that address beside the
+one it had before. **Allow once** lets it in for its unlock tunnel only, for 30 minutes at most; then
+**Unlock disk** works. Do it only after a power cut or a change of provider you know of: a stolen machine dials
+from a new address too. On the command line, also while the control node is one of the machines that wait:
+
+```bash
+kiwi-server unlock --addresses
+kiwi-server unlock lime --allow-address 198.51.100.20
+```
+
 A Tang server on the master itself (`tang` on the master) works too, but then its Tang keys
 lie on a rented server: whoever copies them there and also gets hold of the machine can
 unlock its disk. kiwi-server does not suggest it; the Tang port forward is the way.

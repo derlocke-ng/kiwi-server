@@ -11,8 +11,10 @@ on 5G said it "does not wait here": "build that, it's what I'm waiting for, and 
 - **The master's sshd** lets that key do one thing: listen on GATEWAY at the machine's port (`restrict,port-forwarding,
   permitlisten=`; a `Match User kiwi-relay` block: remote forwarding only, no session, no certificate). Its gate gives
   each key its own `from=`: where that machine itself last connected from (its WireGuard peer, recent handshakes only),
-  its site's gateway, and the home's `vpn-server.relay_names`. Never the network's other peers: a stolen machine that
-  boots elsewhere is refused before anyone sees it waiting.
+  its site's gateway, and the home's `vpn-server.relay_names`. Never the network's other peers: from elsewhere a machine's
+  key opens nothing.
+- **A new address, allowed once** (backlog 395): after a power cut a home may have another public address, and nothing
+  there is on the VPN to say so. The gate notes which machine proved its key from which address; an admin allows that one.
 - **The VPN server** (vpn-server.unlock_tunnels: the ports given out) passes port 22 of the machine's boot address to
   that port at GATEWAY, for the control node and the admin groups; the master's own firewall lets only that container
   reach it.

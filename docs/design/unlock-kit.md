@@ -57,8 +57,24 @@ masters itself (`lib/kiwiserver/bootrelay.py`):
   site's gateway, and at the home (the control node's site) the names in
   `vpn-server.relay_names`. A master that dials another master comes from its own public address.
   Never the network's other peers: no phone, no guest, no other site. A machine with no place
-  known just now is refused. A stolen machine that boots somewhere else is refused before anyone
-  sees it waiting.
+  known just now opens nothing. From any other address a machine's key opens nothing either: no
+  port, no session.
+- **A new address, allowed once.** After a power cut a home may come back with another public
+  address, and nothing there is on the VPN to say so. Each key has a second line in
+  `authorized_keys` without `from=` and without any right (`restrict`): the boot system logs in,
+  its forward is refused, and it has proven that it holds the key. sshd writes *Accepted
+  publickey* only then; the line it writes for a wrong address alone comes before any signature,
+  so it is not used. The gate reads sshd's lines from the journal and notes machine, address and
+  time (`/run/kiwi-relay.knocks`): three addresses a machine at most, each for 10 minutes after
+  its last try. An unknown key leaves no note. The master's agent reports the notes, and the
+  machine is shown with *New address*.
+  An admin allows one address for one machine (`kiwi-relay-gate allow NAME ADDRESS`, as root
+  over the master's SSH). The gate takes only an address that machine's key came from just now.
+  It becomes a line of its own with `from=` and `expiry-time=`, so sshd ends it after 30 minutes
+  even when the gate does not run; it ends sooner once the machine or its site's gateway is on
+  the VPN again. Then the tunnels are cut and dial again. It counts for the unlock tunnel and
+  nothing else. While the machine's site is on the VPN from another address, the machine is not
+  at its site: it is shown as *Boots elsewhere*, and the gate allows nothing.
 - **The VPN server** (`vpn-server.unlock_tunnels`, the ports given out and no others) passes port 22
   of the machine's boot address to its port at the master's stack address, for the control node,
   the groups with `admin: true`, and the plain VPN subnet while `admin_from_mesh` is on. The boot
@@ -119,6 +135,12 @@ that it has it when the control node is not.
   whether it offers a hybrid post-quantum key exchange (`pq`; null: not known). And `boot`: `{name, address, port}`,
   its boot name, where the same boot system answers through a master on the VPN, with the same
   host key, whichever master the VPN goes through; null means no master carries its tunnel.
+- **`GET /api/unlock`** has `addresses`, the machines that dial a master from an address it does not
+  know (`machine`, `address`, `was`: the addresses before, `similar`: in the same range, `site`: where
+  its site is on the VPN from meanwhile, `first`, `last`, `masters`), and `allowed` (`machine`, `address`,
+  `until`, `masters`), both as of the last look. `POST /api/jobs` with `{"action": "address-allow",
+  "hosts": [machine], "at": address}` allows one, for admins. `GET /api/watch` names such a machine
+  under `waiting` with `new_address: true`.
 - **`GET /api/unlock`** also says the kit's `sum` (of what is inside, not of the encrypted file),
   so that Kiwi fetches a new kit only when something changed, and `away`: the machines with a
   `boot`.
@@ -167,9 +189,17 @@ Nothing of it is on the phone's storage in plain text.
 
 - **From away, only through the gate.** A boot system's tunnel is taken only from that machine's
   own place. After a power cut that gave the home a new address, with no gateway there back on
-  the VPN, it is refused until one is, or until `vpn-server.relay_names` names the home's dynamic
-  DNS name. A machine at another site has no names of its own yet. A machine whose own last
-  handshake is more than a day old counts only through its site's gateway.
+  the VPN, it opens nothing until one is, until `vpn-server.relay_names` names the home's dynamic
+  DNS name, or until an admin allows the new address once. A machine at another site has no names
+  of its own yet. A machine whose own last handshake is more than a day old counts only through
+  its site's gateway.
+- **The control node waits too.** Then there is no page and no API, so nobody is told and Kiwi
+  cannot allow an address: it has no way to a master of its own. A computer with the network's data can:
+  `kiwi-server unlock NAME --addresses` and `--allow-address ADDRESS` ask the masters over SSH.
+  After that Kiwi unlocks the disk through the tunnel, as from anywhere.
+- **Over IPv4.** The boot systems dial the masters over IPv4, and `relay_names` counts with its
+  IPv4 address only: a home whose name has IPv6 alone needs *Allow once*
+  ([ipv6.md](ipv6.md)).
 - **A master installed anew** shows another SSH host key: the boot systems refuse it until their
   machine's next apply.
 - **A standby master** has its master's VPN address. A phone reaches the tunnel on the master its

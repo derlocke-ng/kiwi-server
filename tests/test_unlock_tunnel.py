@@ -242,6 +242,8 @@ class TestTheMastersSide(Tunnel):
                                nothing % "damson", nothing % "kumquat",                           # kumquat: not seen for days, opens nothing
                                'from="203.0.113.10",' + key % (63048, "crumble"), nothing % "crumble"])
         self.assertIn("ip daddr 172.64.0.1 tcp dport 61001-63063 ip saddr != 172.64.0.2 drop", read(os.path.join(d, "nft")))
+        # the login for Allow once is sshd's port behind the last of them, for the VPN server's container alone
+        self.assertIn("ip saddr 172.64.0.2 ip daddr 172.64.0.1 tcp dport 63063 dnat ip to 172.64.0.1:22\n", read(os.path.join(d, "nft")))
         self.assertEqual(oct(os.stat(os.path.join(d, "authorized_keys")).st_mode & 0o777), "0o640")
         self.assertEqual([x for x in os.listdir(d) if x.startswith("authorized_keys.")], [])          # no temporary file left
         # nobody answers for the home's name just now: it stays where it was, no tunnel ends for that
@@ -254,6 +256,7 @@ class TestTheMastersSide(Tunnel):
         r = subprocess.run(["sh", "-c", gate], capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("ip daddr 172.64.0.1 tcp dport 61001-63063 drop", read(os.path.join(d, "nft")))
+        self.assertNotIn("dnat", read(os.path.join(d, "nft")).split("delete table")[-1])
         self.assertEqual(read(os.path.join(d, "authorized_keys")).splitlines(), got)
 
     def test_the_masters_script_ends_the_tunnels_of_a_key_that_went(self):
@@ -345,14 +348,14 @@ class TestTheMastersSide(Tunnel):
         drop = os.path.join(d, "45-kiwi-relay.conf")
         write(drop, bootrelay.MATCH.replace("@LISTEN@", "172.64.0.1"))
         write(os.path.join(d, "sshd_config"), "HostKey %s/hk\nPidFile none\nInclude %s\n" % (d, drop))
-        r = subprocess.run(["sshd", "-T", "-f", os.path.join(d, "sshd_config"), "-C", "user=kiwi-relay,host=x,addr=198.51.100.7"],
+        r = subprocess.run(["sshd", "-T", "-f", os.path.join(d, "sshd_config"), "-C", "user=kiwi-relay,host=x,addr=198.51.100.7,laddr=203.0.113.10"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         got = r.stdout.lower()
         for line in ("maxsessions 0", "allowtcpforwarding remote", "permitopen none", "gatewayports clientspecified",
                      "permitlisten 172.64.0.1:*", "permittty no"):
             self.assertIn(line + "\n", got, line)
-        r = subprocess.run(["sshd", "-T", "-f", os.path.join(d, "sshd_config"), "-C", "user=core,host=x,addr=198.51.100.7"],
+        r = subprocess.run(["sshd", "-T", "-f", os.path.join(d, "sshd_config"), "-C", "user=core,host=x,addr=198.51.100.7,laddr=203.0.113.10"],
                            capture_output=True, text=True)
         self.assertNotIn("maxsessions 0\n", r.stdout.lower())                 # nobody else is touched
 

@@ -425,8 +425,11 @@ Match User kiwi-relay
 \tMaxSessions 0
 \tClientAliveInterval 15
 \tClientAliveCountMax 4
-# (the login for Allow once, bootallow.py: the phones' keys count at an sshd of its own on the VPN alone. Here the other
-# masters ask for this gate's list, or that it lets a machine in from nowhere any more, each with its one forced command)
+# The login for Allow once (bootallow.py), each key with its one forced command. The phones' keys count only where the VPN server
+# hands a connection on, at @LISTEN@. From anywhere else it is another master, which asks for this gate's list, or that a
+# machine is let in from nowhere any more.
+Match User kiwi-allow LocalAddress @LISTEN@
+\tAuthorizedKeysFile /etc/ssh/kiwi-allow/keys
 Match User kiwi-allow
 \tAuthorizedKeysFile /etc/ssh/kiwi-allow/peers
 \tAuthorizedKeysCommand none
@@ -439,6 +442,9 @@ Match User kiwi-allow
 \tPermitTTY no
 \tPermitUserRC no
 \tMaxSessions 1
+\tUnusedConnectionTimeout 20
+\tClientAliveInterval 10
+\tClientAliveCountMax 2
 """
 
 # keys: one line a machine, "NAME<tab>PEERS<tab>ADDRESSES<tab>NAMES<tab>FINGERPRINT<tab>SITE<tab>KEY LINE", "-" for none (sources())
@@ -587,13 +593,21 @@ for x in podman docker; do if command -v $x >/dev/null 2>&1; then rt=$x; break; 
 # nobody but the VPN server's container reaches the ports (another container, the host itself); not known: nobody at all
 cip=
 [ -z "$rt" ] || cip=$(timeout -k 2 10 $rt inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' km-vpn-server 2>/dev/null) || cip=
-case $cip in *[!0-9.]*|'') only='' ;; *) only="ip saddr != $cip " ;; esac
+case $cip in
+    *[!0-9.]*|'') only='' pass='' ;;
+    # (the login for Allow once, bootallow.py, is sshd's own port behind one of them)
+    *) only="ip saddr != $cip " pass="ip saddr $cip ip daddr @LISTEN@ tcp dport @ALLOW@ dnat ip to @LISTEN@:@SSH@" ;;
+esac
 rules="table inet kiwi_relay
 delete table inet kiwi_relay
 table inet kiwi_relay {
     chain input {
         type filter hook input priority -1; policy accept;
         ip daddr @LISTEN@ tcp dport @RANGE@ ${only}drop
+    }
+    chain allow {
+        type nat hook prerouting priority -100; policy accept;
+        $pass
     }
 }"
 if command -v nft >/dev/null 2>&1; then
@@ -842,7 +856,7 @@ if cmp -s $conf.new $conf; then
 else
     if [ -f $conf ]; then cp -p $conf $conf.was; else rm -f $conf.was; fi
     mv -f $conf.new $conf
-    if sshd -t && sshd -T -C user=$u,host=kiwi,addr=127.0.0.1 >/dev/null; then
+    if sshd -t && sshd -T -C user=$u,host=kiwi,addr=127.0.0.1,laddr=127.0.0.1 >/dev/null; then
         rm -f $conf.was
         svc=$(systemctl is-active -q sshd.service 2>/dev/null && echo sshd || echo ssh)
         systemctl reload "$svc" 2>/dev/null || true
@@ -869,9 +883,8 @@ systemctl disable --now -q @GATE_UNIT@.timer @GATE_UNIT@.service @WATCH_UNIT@.se
 rm -f /etc/ssh/kiwi-relay/authorized_keys /etc/ssh/kiwi-relay/keys /etc/ssh/kiwi-relay/machines /run/kiwi-relay.lines
 # the login for Allow once (bootallow.py)
 if [ -e /etc/ssh/kiwi-allow ]; then
-    rm -rf /etc/ssh/kiwi-allow
-    systemctl disable --now -q kiwi-allow.socket 2>/dev/null || true
-    rm -f /etc/systemd/system/kiwi-allow.socket /etc/systemd/system/kiwi-allow@.service /usr/local/sbin/kiwi-allow /etc/sudoers.d/kiwi-allow
+    rm -rf /etc/ssh/kiwi-allow /usr/local/sbin/kiwi-allow /etc/sudoers.d/kiwi-allow
+    pkill -KILL -u kiwi-allow 2>/dev/null || true
 fi
 # its tunnels end now: no line gives anybody a port any more
 if [ -x @GATE_PATH@ ]; then KIWI_RELAY_LOCKED=1 @GATE_PATH@ cut || true; fi
@@ -930,7 +943,7 @@ def machine_lines(master):
 
 def master_script(master):
     lo, _, hi = PORTS.partition("-")
-    gate = GATE.replace("@LISTEN@", listen_address(master)).replace("@RANGE@", "%s-%s" % (lo, hi)).replace("@CUTOFF@", str(CUTOFF))
+    gate = GATE.replace("@LISTEN@", listen_address(master)).replace("@RANGE@", "%s-%s" % (lo, hi)).replace("@CUTOFF@", str(CUTOFF)).replace("@ALLOW@", str(ALLOW_PORT)).replace("@SSH@", str(_ssh_port(master)))
     gate = gate.replace("@KNOCK@", str(KNOCK)).replace("@ALLOW@", str(ALLOW)).replace("@LIVE@", str(LIVE)).replace("@REDIAL@", str(REDIAL))
     return (MASTER_SCRIPT.replace("@DROP_IN@", DROP_IN).replace("@GATE_SERVICE@", GATE_SERVICE).replace("@GATE_TIMER@", GATE_TIMER)
             .replace("@WATCH_SERVICE@", WATCH_SERVICE).replace("@WATCH_UNIT@", WATCH_UNIT).replace("@GATE_UNIT@", GATE_UNIT).replace("@GATE_PATH@", GATE_PATH).replace("@GATE@", gate)

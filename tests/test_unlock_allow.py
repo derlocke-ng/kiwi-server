@@ -1,5 +1,6 @@
 """The masters' login for Allow once (bootallow.py, docs/design/unlock-kit.md): an admin's phone asks the master itself while
 the control node is one of the machines that wait at boot."""
+import fcntl
 import json
 import os
 import re
@@ -206,6 +207,16 @@ class TestTheProgram(Login):
             self.assertEqual(self.run_it(bad, "lime").returncode, 1, bad)
         self.assertEqual(self.asked(), ["list", "end damson"])
 
+    def test_so_many_requests_at_a_time(self):
+        os.makedirs(self.at("kept"))
+        held = [open(os.path.join(self.at("kept"), "at.%d" % (n + 1)), "w") for n in range(bootallow.AT_ONCE)]
+        for fh in held:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+        self.assertEqual(self.ask("dials"), (False, {"error": "4 requests run already: try again"}))
+        self.assertEqual(self.run_it("list", "@crumble-b").returncode, 0)                # another master is not held up by phones
+        held[2].close()
+        self.assertTrue(self.ask("dials")[0])
+
     def test_a_connection_that_is_open_when_its_key_goes_may_ask_no_more(self):
         self.assertTrue(self.ask("dials")[0])
         bootallow.set_may(self.f, ["lemon"])
@@ -340,9 +351,6 @@ class TestWhoMayUseIt(Login):
         self.assertIn(bootallow.PORT, bootrelay.ports_on(self.f.hosts["crumble"]))
         lo, hi = map(int, bootrelay.PORTS.split("-"))
         self.assertTrue(lo <= bootallow.PORT <= hi)                                     # the firewall table keeps it for the VPN server
-        socket = bootallow.files(self.f.hosts["crumble"])["socket"]
-        self.assertIn("ListenStream=172.64.0.1:%d\n" % bootallow.PORT, socket)           # never a public address
-        self.assertIn("MaxConnections=4\n", socket)
 
     def test_the_kit_names_each_master_with_its_host_key(self):
         bootallow.set_may(self.f, ["lime"])
@@ -371,16 +379,21 @@ class TestWhoMayUseIt(Login):
             self.assertNotRegex(text, r"@[A-Z_]+@(?!\|)")
 
     @unittest.skipUnless(os.path.exists("/usr/sbin/sshd") and have("ssh-keygen"), "no sshd here")
-    def test_sshd_takes_its_settings(self):
-        key = os.path.join(self.tmp, "host")
+    def test_the_phones_keys_count_at_the_stack_address_alone(self):
+        key, p = os.path.join(self.tmp, "host"), os.path.join(self.tmp, "sshd_config")
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
-        p = os.path.join(self.tmp, "sshd_config")
-        write(p, bootallow.SSHD.replace("/etc/ssh/ssh_host_ed25519_key", key))
-        r = subprocess.run(["/usr/sbin/sshd", "-T", "-f", p, "-C", "user=kiwi-allow,host=x,addr=127.0.0.1"], capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        said = dict(ln.split(None, 1) for ln in r.stdout.splitlines() if " " in ln)
-        self.assertEqual([said[k] for k in ("disableforwarding", "permittty", "maxsessions", "authenticationmethods", "passwordauthentication", "trustedusercakeys")],
-                         ["yes", "no", "1", "publickey", "no", "none"])
+        write(p, "HostKey %s\nPasswordAuthentication yes\n%s" % (key, bootrelay.MATCH.replace("@LISTEN@", "172.64.0.1")))
+
+        def said(user, laddr):
+            r = subprocess.run(["/usr/sbin/sshd", "-T", "-f", p, "-C", "user=%s,host=x,addr=172.64.0.2,laddr=%s" % (user, laddr)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return dict(ln.split(None, 1) for ln in r.stdout.splitlines() if " " in ln)
+        for laddr, keys in (("172.64.0.1", "keys"), ("203.0.113.10", "peers"), ("10.8.0.1", "peers")):
+            got = said("kiwi-allow", laddr)
+            self.assertEqual(got["authorizedkeysfile"], "/etc/ssh/kiwi-allow/" + keys)
+            self.assertEqual([got[k] for k in ("disableforwarding", "permittty", "maxsessions", "authenticationmethods", "passwordauthentication", "trustedusercakeys", "unusedconnectiontimeout")],
+                             ["yes", "no", "1", "publickey", "no", "none", "20"])
+        self.assertNotIn("kiwi-allow", said("core", "172.64.0.1")["authorizedkeysfile"])            # nobody else is touched by it
 
 
 KIWI = """import json, os, sys

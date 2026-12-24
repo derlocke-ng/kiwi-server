@@ -5,10 +5,10 @@ not know. An admin's phone then asks the master its VPN goes through: which mach
 unlock tunnel be used, and allow this address once. That is all the login can do. The master judges (bootrelay.JUDGE, the
 program kiwi-server judges with too); the phone shows what it says.
 
-  where    an sshd of its own, one process a connection, started by a systemd socket at the master's stack address on
-           PORT: the gate's firewall table lets nobody but the VPN server's container there, and the VPN server passes port 22
-           of the boot address that PORT has (address()) on to it, for the control node and the admin groups. The master's
-           public sshd lets nobody in as this user
+  where    the master's own sshd, at its stack address. The VPN server passes port 22 of the boot address that PORT has
+           (address()) on to PORT there, for the control node and the admin groups; the gate's firewall table hands PORT on to
+           sshd, from the VPN server's container alone. On a connection from anywhere else no phone's key counts
+           (bootrelay.MATCH)
   who      the user kiwi-allow, with the SSH keys the admins' phones have for the boot systems (unlock.controller_keys), each
            with a forced command that names its controller. No terminal, no forwarding, no other command
   as root  sudo lets kiwi-allow start one program, PROGRAM, which takes the controller's name and one request
@@ -26,67 +26,10 @@ from .util import KiwiError
 USER = "kiwi-allow"
 PORT = bootrelay.ALLOW_PORT
 PROGRAM = "/usr/local/sbin/kiwi-allow"
-UNIT = "kiwi-allow"
 MAY = "secrets/unlock_allow.json"       # {controller: its public key}: whom the control node let use the login last (admins)
 CONTROLLER = re.compile(r"[a-z0-9][a-z0-9-]{0,27}")
 KEPT = 100                              # allowed addresses a master keeps for the audit log; none is allowed beyond that
-AT_ONCE, SECONDS, LONGEST = 4, 120, 100     # connections at a time, the time of one, the characters of a request
-
-SSHD = """# kiwi-server: the login kiwi-allow, for admins' phones on the VPN (docs/design/unlock-kit.md). kiwi-allow.socket starts it
-# for each connection; the master's own sshd has nothing to do with it.
-HostKey /etc/ssh/ssh_host_ed25519_key
-AllowUsers kiwi-allow
-AuthorizedKeysFile /etc/ssh/kiwi-allow/keys
-AuthorizedKeysCommand none
-TrustedUserCAKeys none
-AuthorizedPrincipalsFile none
-AuthenticationMethods publickey
-PubkeyAuthentication yes
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-PermitRootLogin no
-UsePAM yes
-StrictModes yes
-DisableForwarding yes
-PermitTTY no
-PermitUserRC no
-PermitUserEnvironment no
-PrintMotd no
-PrintLastLog no
-MaxAuthTries 2
-MaxSessions 1
-LoginGraceTime 10
-ClientAliveInterval 10
-ClientAliveCountMax 2
-PidFile none
-"""
-
-SOCKET = """[Unit]
-Description=kiwi-server: the login for Allow once, for admins on the VPN
-
-[Socket]
-ListenStream=@LISTEN@:@PORT@
-FreeBind=yes
-Accept=yes
-MaxConnections=@AT_ONCE@
-
-[Install]
-WantedBy=sockets.target
-"""
-SERVICE = """[Unit]
-Description=kiwi-server: a login for Allow once
-
-[Service]
-ExecStart=-@SSHD@ -i -f /etc/ssh/kiwi-allow/sshd_config
-StandardInput=socket
-RuntimeDirectory=sshd
-RuntimeDirectoryPreserve=yes
-RuntimeMaxSec=@SECONDS@
-# the connection ends, not what it asked for: an address that was allowed is still compared with the other masters' then
-KillMode=process
-TasksMax=64
-MemoryMax=256M
-"""
+AT_ONCE, LONGEST = 4, 100               # requests of phones at a time, the characters of one
 
 # CONTROLLER REQUEST: what its phone asked for, as root. The name comes from the forced command of its key, the request from the
 # phone: it is checked as a whole before a word of it is used. The answer is one line of JSON, {"error": ...} and 1 when not.
@@ -116,10 +59,17 @@ case $what in
     list) exec timeout -k 2 40 $gate list ;;
     end) logger -t kiwi-relay "unlock tunnel of $name: ${who#@} allows another address" 2>/dev/null; exec timeout -k 2 60 $gate end "$name" ;;
 esac
+# so many at a time (a place each, free again when its request ends)
+mkdir -p "${kept%/*}"
+n=1
+while :; do
+    exec 7> "${kept%/*}/at.$n"
+    if flock -n 7; then break; fi
+    n=$((n + 1)); [ $n -le @AT_ONCE@ ] || no "@AT_ONCE@ requests run already: try again"
+done
 if [ "$what" = allow ]; then
     printf '%s\n' "$address" | awk -F. '{ ok = NF == 4; for (i = 1; i <= 4; i++) if ($i !~ /^(0|[1-9][0-9]?[0-9]?)$/ || $i > 255) ok = 0 } END { exit !ok }' || no "not an IPv4 address"
     # one at a time: two admins at once would each see that no other address is allowed
-    mkdir -p "${kept%/*}"
     exec 8> "${kept%/*}/lock"
     flock -w 40 8 || no "somebody else allows an address now: try again"
 fi
@@ -226,13 +176,10 @@ exec 9> /run/kiwi-allow.lock
 flock -w 60 9
 got=$(cat)
 part() { printf '%s\n' "$got" | awk -v n="=== $1" '/^=== / { on = $0 == n; next } on'; }
-gone() {        # nobody may use it any more: no key, no socket, no connection that is open
-    rm -f $d/keys
-    systemctl disable --now -q @UNIT@.socket 2>/dev/null || true
-    for u in $(systemctl list-units --plain --no-legend '@UNIT@@*' 2>/dev/null | awk '{ print $1 }'); do systemctl kill -s KILL "$u" 2>/dev/null || true; done
+gone() {        # nobody may use it any more: no key, and no connection that is open
     rm -rf $d
-    rm -f /etc/systemd/system/@UNIT@.socket /etc/systemd/system/@UNIT@@.service @PROGRAM@ /etc/sudoers.d/kiwi-allow
-    systemctl daemon-reload
+    pkill -KILL -u @USER@ 2>/dev/null || true
+    rm -f @PROGRAM@ /etc/sudoers.d/kiwi-allow
 }
 if [ -z "$(part keys)" ] || [ ! -d /etc/ssh/kiwi-relay ]; then gone; echo "allow none"; exit 0; fi
 command -v sudo >/dev/null 2>&1 || { echo "no sudo here: no login for Allow once" >&2; exit 1; }
@@ -254,7 +201,6 @@ chgrp @USER@ $d/.peers
 chmod 0640 $d/.peers
 mv -f $d/.peers $d/peers
 part peer_hosts | kiwi_put $d/peer_hosts 0600
-part sshd_config | kiwi_put $d/sshd_config 0600
 part facts | kiwi_put $d/facts 0600
 part judge | kiwi_put $d/judge 0600
 part program > @PROGRAM@.new
@@ -264,17 +210,9 @@ mkdir -p /etc/sudoers.d
 printf '%s\n' '# kiwi-server: the login for Allow once starts this one program' '@USER@ ALL=(root) NOPASSWD: @PROGRAM@' > $d/.sudo
 if visudo -cqf $d/.sudo; then install -m 0440 $d/.sudo /etc/sudoers.d/kiwi-allow; rm -f $d/.sudo
 else rm -f $d/.sudo; echo "sudo refused the rule for Allow once" >&2; exit 1; fi
-sshd=$(command -v sshd || echo /usr/sbin/sshd)
-"$sshd" -t -f $d/sshd_config
-part service | sed "s|@SSHD@|$sshd|" | kiwi_unit @UNIT@@.service
-part socket | kiwi_unit @UNIT@.socket
-wrote=$kiwi_wrote
-kiwi_reload
-kiwi_enable @UNIT@.socket
-if [ -n "$wrote" ]; then systemctl restart @UNIT@.socket; else systemctl is-active -q @UNIT@.socket || systemctl start @UNIT@.socket; fi
 echo "peer $(cut -d' ' -f1,2 $d/peer_key.pub)"
 echo "allow $(part keys | grep -c .)"
-''').replace("@UNIT@", UNIT).replace("@PROGRAM@", PROGRAM).replace("@USER@", USER)
+''').replace("@PROGRAM@", PROGRAM).replace("@USER@", USER)
 
 
 # who allowed what, as PROGRAM wrote it down: read, and taken away once it is in the audit log (KIWI_TAKEN: so many lines).
@@ -388,7 +326,7 @@ def facts(master):
 
 def program():
     out = SCRIPT.replace("@GATE_PATH@", bootrelay.GATE_PATH)
-    for k, v in (("REDIAL", bootrelay.REDIAL), ("LIVE", bootrelay.LIVE), ("KEPT", KEPT), ("LONGEST", LONGEST), ("USER", USER)):
+    for k, v in (("REDIAL", bootrelay.REDIAL), ("LIVE", bootrelay.LIVE), ("KEPT", KEPT), ("LONGEST", LONGEST), ("AT_ONCE", AT_ONCE), ("USER", USER)):
         out = out.replace("@%s@" % k, str(v))
     return out
 
@@ -396,10 +334,9 @@ def program():
 def files(master):
     """{name: text} of what the login is on a master; without anybody who may use it, no keys: the login goes."""
     listen = bootrelay.listen_address(master)
-    return {"keys": "\n".join(key_lines(master.fleet) if listen and address(master.fleet) else []), "sshd_config": SSHD, "peers": "\n".join(peer_lines(master)),
+    return {"keys": "\n".join(key_lines(master.fleet) if listen and address(master.fleet) else []), "peers": "\n".join(peer_lines(master)),
             "peer_hosts": "\n".join("%s %s" % (n, r["host_key"]) for n, _a, _p, r in peers(master) if r.get("host_key")),
-            "facts": "\n".join(facts(master)), "judge": bootrelay.JUDGE, "program": program(), "service": SERVICE.replace("@SECONDS@", str(SECONDS)),
-            "socket": SOCKET.replace("@LISTEN@", listen or "").replace("@PORT@", str(PORT)).replace("@AT_ONCE@", str(AT_ONCE))}
+            "facts": "\n".join(facts(master)), "judge": bootrelay.JUDGE, "program": program()}
 
 
 def _sent(master):

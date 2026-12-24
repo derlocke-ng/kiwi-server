@@ -232,14 +232,16 @@ What is refused comes as `{error}`, with exit status 1. Kiwi shows the sentences
 
 - **The way.** Port 22 of an address of the boot names' range that no machine can have (the place of
   port 63063). The VPN server passes it on under the boot names' rule: for the control node and the
-  groups with `admin: true`. The master's firewall lets nobody else there, and nothing of it is
-  reachable from the Internet. The address has no DNS name. It leads to the master the VPN goes through.
+  groups with `admin: true`. The master's firewall hands that port on to its own SSH server, from the
+  VPN server's container alone. The phones' keys count only on connections that arrive there, at the
+  stack address: from the Internet, or at any other address of the master, none of them is let in. The
+  address has no DNS name. It leads to the master the VPN goes through.
 - **The key.** The phone's own SSH key, the one it has for the boot systems. A second key would lie
   beside the first one on the same phone and protect nothing more. The master's line for it has
   another forced command, so neither line can do what the other one does.
 - **The user** `kiwi-allow` has no password, no terminal, no forwarding and no command but the
   forced one. `sudo` lets it start one program, which takes the controller's name from the key's line
-  and one request of at most 100 characters. The master's public SSH lets nobody in as this user.
+  and one request of at most 100 characters.
 - **The master judges**, with the same program as kiwi-server (`bootrelay.JUDGE`). For that it has a
   list of which machines dial and which others tell where each one stands. It has no LUKS password
   and nothing that opens a disk.
@@ -266,7 +268,7 @@ What is refused comes as `{error}`, with exit status 1. Kiwi shows the sentences
   control node takes it into its audit log at its first look after a start and every hour, with the
   time it happened and the master. The address in it is for admins alone, as everywhere. On a master
   whose root is in RAM, what was not taken yet is lost with a restart.
-- **Limits.** Four connections at a time, ten seconds to log in, two minutes for one connection, 100
+- **Limits.** Four requests at a time, one per connection, 20 seconds for a connection that asks nothing, 100
   entries for the audit log. After that a master refuses until the control node has taken them.
 
 ## At rest on the phone

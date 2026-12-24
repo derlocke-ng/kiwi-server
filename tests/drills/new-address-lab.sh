@@ -743,6 +743,8 @@ heard() { gate list | awk -v n="$1" '$1 == "now" { t = $2 } $1 == "seen" && $2 =
 free() { [ "$(phone dials | said 'len(d["addresses"]) > 0 and not any(x["wait"] for x in d["addresses"])')" = True ]; }     # (three minutes after the gateway was last heard)
 logins_now() { ks unlock $F --allow-logins > "$w/allow-logins.log" 2>&1; }
 
+idle() { m "sh -c '. /root/values; ip netns exec ctl sudo -u core sh -c \"sleep 60 | ssh -F none -N -o BatchMode=yes -i /home/core/phone -o UserKnownHostsFile=/home/core/phone.hosts -o HostKeyAlias=kiwi-allow kiwi-allow@\$ALLOW\" >/dev/null 2>&1 &'"; }     # a login that asks nothing
+none_open() { ! m 'pgrep -u kiwi-allow sshd >/dev/null'; }
 part10() {
     local x; say "10. the control node (damson) waits at boot too: an admin's phone asks the master itself"
     phone_tools; ph control damson && ph key pixel && logins_now; check $? "the master has the login for the phone's key"
@@ -764,7 +766,7 @@ part10() {
     x=$(m "ip netns exec ctl sudo -u core ssh -F none -n -o BatchMode=yes -o IdentitiesOnly=yes -i /home/core/phone -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null kiwi-allow@$MASTER dials 2>&1"); [[ $x == *"Permission denied"* ]]; check $? "the master's own SSH does not let the phone in"
     is "damson does not dial from this address now" "$(phone 'allow damson 192.0.2.99' | said 'd["error"].split(": ")[-1]')" "an address nobody dials from"
     is "$NEW" "$(phone "allow damson $NEW" | said 'd["allowed"]["address"]')" "the phone allows damson's"
-    wait_for 60 held_by master $NEW; check $? "damson's tunnel is open"
+    wait_for 60 listed up damson; check $? "damson's tunnel is open"
     is True "$(phone 'tunnel damson' | said 'd["safe"]')" "the password may go through the master now"
     is "$NEW" "$(phone "allow kumquat $NEW" | said 'd["allowed"]["address"]')" "and kumquat's"
     is "['damson', 'kumquat']" "$(ks unlock $F --allow-log --porcelain | said '[e["machine"] for e in d["entries"]]')" "who allowed it is written down for the audit log"
@@ -775,10 +777,12 @@ part10() {
     is fig "$(phone dials | said 'd["control"]')" "the master sees it"
     x=$(phone "allow damson $NEW" | said 'd["error"]'); [[ $x == *"allow it there"* ]]; check $? "$x"
     say "    the phone's key goes"
-    m "sh -c '. /root/values; ip netns exec ctl sudo -u core sh -c \"sleep 60 | ssh -F none -N -o BatchMode=yes -i /home/core/phone -o UserKnownHostsFile=/home/core/phone.hosts -o HostKeyAlias=kiwi-allow kiwi-allow@\$ALLOW\" >/dev/null 2>&1 &'"
+    idle; sleep 3; m 'pgrep -u kiwi-allow sshd >/dev/null'; check $? "a login that asks nothing is open"
+    wait_for 40 none_open; check $? "it is ended"
+    idle
     sleep 3; m 'pgrep -u kiwi-allow sshd >/dev/null'; check $? "a login of it is open"
     ph no-key pixel && logins_now; check $? "it is taken away at the master"
-    m 'pgrep -u kiwi-allow sshd >/dev/null'; [ $? != 0 ]; check $? "its open login has ended"
+    none_open; check $? "its open login has ended"
     x=$(phone dials); [ $? != 0 ]; check $? "it does not get in any more ($(tail -n 1 <<<"$x" | cut -c1-80))"
     m '[ ! -e /etc/ssh/kiwi-allow ] && [ ! -e /etc/sudoers.d/kiwi-allow ] && ! systemctl is-active -q kiwi-allow.socket'; check $? "nothing of the login is left"
 }
@@ -792,7 +796,8 @@ sys.path.insert(0, "/home/core/kiwi-server/lib")
 from kiwiserver import bootallow, bootrelay, config
 f = config.Fleet.load("/home/core/fleet/fleet.yaml")
 m = f.hosts["sorbet"]
-open("/home/core/1.sh", "w").write("LISTEN=%s\n" % bootrelay.listen_address(m) + "ip link add stack0 type dummy; ip addr add $LISTEN/24 dev stack0; ip addr add ${LISTEN%.*}.2/24 dev stack0; ip link set stack0 up\n"
+open("/home/core/1.sh", "w").write("LISTEN=%s\n" % bootrelay.listen_address(m) + "ip netns add vpn; ip link add stack0 type veth peer name eth0 netns vpn; ip addr add $LISTEN/24 dev stack0; ip link set stack0 up\n"
+                                   "ip -n vpn addr add ${LISTEN%.*}.2/24 dev eth0; ip -n vpn link set eth0 up\n"
                                    "printf '#!/bin/sh\\n[ $1 = inspect ] && echo %s\\n' ${LISTEN%.*}.2 > /usr/local/bin/podman; chmod 755 /usr/local/bin/podman\n")
 open("/home/core/2.sh", "w").write(bootrelay.master_script(m))
 open("/home/core/3.sh", "w").write(bootallow.SETUP)
@@ -800,11 +805,20 @@ open("/home/core/3.in", "w").write(bootallow._sent(m))
 open("/home/core/listen", "w").write(bootrelay.listen_address(m))
 PY
     m 'sudo -u core python3 /home/core/there.py'; m 'tar c -C /home/core 1.sh 2.sh 3.sh 3.in phone listen' | on kumquat 'sh -c "mkdir -p /root/t && tar x -C /root/t"'
-    on kumquat 'bash -c "cd /root/t && bash 1.sh; bash 2.sh </dev/null; sh 3.sh < 3.in"' > "$w/coreos-login.log" 2>&1; check $? "it is set up ($(tail -n 1 "$w/coreos-login.log" | cut -c1-80))"
+    on kumquat 'bash -c "cd /root/t && date +%s > since; ip netns del vpn 2>/dev/null; ip link del stack0 2>/dev/null; bash 1.sh; bash 2.sh </dev/null; sh 3.sh < 3.in"' > "$w/coreos-login.log" 2>&1; check $? "it is set up ($(tail -n 1 "$w/coreos-login.log" | cut -c1-80))"
     is Enforcing "$(on kumquat getenforce)" "SELinux is on"
-    x=$(on kumquat 'bash -c "l=\$(cat /root/t/listen); ssh -F none -n -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i /root/t/phone -b \${l%.*}.2 -p 63063 kiwi-allow@\$l dials 2>/dev/null"')
+    on kumquat 'tee /root/t/ask.sh >/dev/null' <<'SH'
+# PORT WHERE: as the VPN server's container hands it on, or from the machine itself
+l=$(cat /root/t/listen); o="-F none -n -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -i /root/t/phone"
+case $2 in vpn) ip netns exec vpn ssh $o -p "$1" "kiwi-allow@$l" dials ;; *) ssh $o -p "$1" "kiwi-allow@$2" dials ;; esac 2>&1
+SH
+    on kumquat 'tee /root/t/avc.sh >/dev/null' <<'SH'
+journalctl -b --since "@$(cat /root/t/since)" --no-pager -o cat | grep 'avc: *denied' | grep -E 'sshd|sudo|kiwi|63063' | grep -v generator | tail -n 3 | cut -c1-300
+SH
+    x=$(on kumquat 'bash /root/t/ask.sh 63063 vpn')
     is "sorbet" "$(said 'd.get("master") or d' <<<"$x")" "it answers"
-    is "" "$(on kumquat 'sh -c "ausearch -m avc -ts recent 2>/dev/null | grep -E \"sshd|sudo|kiwi\" | tail -n 3"')" "SELinux refused nothing of it"
+    x=$(on kumquat 'bash /root/t/ask.sh 22 '${IP[kumquat]}); [[ $x == *"Permission denied"* ]]; check $? "at the machine's own address it does not let the phone in"
+    is "" "$(on kumquat 'bash /root/t/avc.sh')" "SELinux refused nothing of it"
 }
 
 part12() {

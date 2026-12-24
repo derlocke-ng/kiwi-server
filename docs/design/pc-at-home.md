@@ -161,6 +161,34 @@ hands the ticket over, and makes the peer anew without ranges.
   `home NAME`, the gateway node that carries the PC now.
 - The report's lines: `near on` (Auto-connect is on; no LAN is checked for it any more) and `home NAME`, left out while none carries it.
 
+## The network's half as built (24 December 2026)
+
+kiwi-modules: vpn-server 1.16.0 (`home.sh`), mesh 0.8.0, gateway 1.4.0. kiwi-server: `near.py`, `masters.home`. What the design left open:
+
+- **Where a master keeps it:** in memory. `wg0.conf` loaded anew, or a new key of the node or the PC, moves nothing: the address follows the
+  node's. A PC that is cut off or removed loses it at once, at the node too.
+- **A PC that leaves for a place where it reaches one master only:** that master tells the other one over their link, and it gives the
+  address back as well.
+- **What the gateway node passes on** has no state there (`notrack`), so nothing translates it and an open connection goes on. It has the rules
+  of the first master's `groups.rules`, sent with the PCs in the node's own signed piece. Without them the node carries nobody. It passes
+  a PC's packets to the masters, to the nodes at home and nowhere else: not into the LAN, not to a container.
+- **Internet:** for a PC on full tunnel only, or one whose person may switch to it. On split tunnel the node drops it.
+- **The nodes at home** take a PC from one gateway node, the first by name: WireGuard takes an address from one peer. What the second
+  gateway node carries goes to them through a master. A node that the PC's group is given whole has the PC as its own peer (#1146).
+- **A node answers over the LAN for three seconds** after a packet of the PC came from there, else through a master. So nobody has to tell it
+  that the PC left.
+- **Names:** a gateway node with a DNS server answers the PCs it carries, in every group, as a master does.
+
+| Real scripts of masters and nodes in network namespaces, 20 ms to a master | Result |
+|---|---|
+| Coming home, connections open to a node elsewhere, one at home and the Internet; then leaving without a word | all go on, longest pause 0.5 s |
+| The address back at the PC's own peer after it left | 0.3 s |
+| The gateway node goes off, the PC changes back after 6 s | connections go on, pause 6.7 to 7.9 s |
+| A ticket forged, over, for another master, for another node, or sent by the node itself | refused, the address stays |
+| The node sends as the PC after it left | nothing arrives |
+| A group given one port of two nodes | that port through the node, no other, at home and elsewhere; another site's node reaches a PC there |
+| A master that started again | does not answer through the node until the PC hands it a ticket, which it can without leaving the node |
+
 ## Tried
 
 Three runs, 24 December 2026, without NetworkManager, DHCP and the kill switch (#1146 measured up to 3.7 s with the first two).

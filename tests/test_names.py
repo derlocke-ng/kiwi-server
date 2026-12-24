@@ -174,6 +174,18 @@ class TestNames(unittest.TestCase):
         from kiwiserver import credreset
         self.assertEqual(self.raised(credreset.CredentialReset._its_key, "age1its-public-half", ""), "reset-closed")
 
+    def test_swap_begun(self):
+        """The disk fails while the files of a credential reset are put in place: both new ones count, and it is finished later."""
+        from kiwiserver import store
+        with tempfile.TemporaryDirectory() as d:
+            s = store.Store(d)
+            real = util.settle
+            with mock.patch.object(util, "settle", lambda tmp, path: real(tmp, path) if store.SWAP in path else (_ for _ in ()).throw(OSError(5, "I/O"))):
+                self.assertEqual(self.raised(s.swap, {os.path.join(d, "x"): (b"new", 0o600)}), "swap-begun")
+            self.assertTrue(s.swap_begun())
+            self.assertTrue(s.finish_swap())
+            self.assertEqual(util.read_bytes(os.path.join(d, "x")), b"new")
+
     def test_a_terminal_sees_exactly_what_it_saw(self):
         """Without KIWI_NAMES nothing is added; with it, one line after the error, and the sentence as it was."""
         rc, out, err = self.run_cli("client", "list", self.path, names=False)

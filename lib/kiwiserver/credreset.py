@@ -26,10 +26,14 @@ FROZEN = "a credential reset is under way: stop it first"
 
 
 class CredentialReset:
+    RETRY, TRIES = 600, 144             # seconds until a channel that failed is tried again, and how often (a day)
+
     def __init__(self, control):
         self.control = control
         self.wait = WaitPeriod(os.path.join(control.dir, FILE), now=lambda: control.clock())
         self._read = None               # the notification settings as read when it was asked: for while the store is closed
+        self._due = None                # what is told now, and the channels it did not reach yet
+        self._out = threading.Lock()    # one at a time takes out who was removed while the store was closed
 
     # ---- who --------------------------------------------------------------------------------------------------------
     def _who(self):
@@ -38,12 +42,24 @@ class CredentialReset:
         barred = c.barred()[0]
         return {n: k for n, k in c.controllers() if n not in ("control", "recovery") and n not in barred}
 
+    def _is_admin(self, name):
+        """By its person's role as last read, however long ago: while the accounts do not answer or the store is closed nobody
+        can read it anew, and the two that help then are the two that are lost."""
+        return self.control.role_of(name, controller=True, kept=True) == "admin"
+
     def _admin(self, name):
         """The controller's key; KiwiError when it is none, or no admin."""
         key = self._who().get(name)
-        if not key or self.control.role_of(name, controller=True) != "admin":
+        if not key or not self._is_admin(name):
             raise KiwiError("a credential reset takes a controller that is an admin")
         return key
+
+    def audit(self, user, what, **more):
+        """Into the audit log. A full disk takes the line and nothing else: what was done stands, and everybody is told."""
+        try:
+            self.control.audit(user, what, **more)
+        except OSError as e:
+            util.warn("control: the audit log took no line (%s): %s %s" % (e, user, what))
 
     # ---- the request ------------------------------------------------------------------------------------------------
     def look(self):
@@ -51,38 +67,65 @@ class CredentialReset:
         c = self.control
         if not c.store.exists():
             return
-        got = self.wait.tick(self._who())
+        if c.charge.holds():            # (another machine may be the control node: nobody can stop it here)
+            return self.wait.pause()
+        if self.wait.request and c.store.swap_begun():
+            self._go_on()
+        who = self._who()
+        shared = [n for n, p in c.controller_persons().items() if p == c.SHARED]        # (its role is that of who is at it)
+        got = self.wait.tick(who, None if c.whose_unknown() else [n for n in who if (
+            n in c.admin_here() if n in shared and c.roles_on() else self._is_admin(n))])
+        self._again()
+        if self.wait.out and not c.locked() and self._out.acquire(blocking=False):
+            threading.Thread(target=self._take_out, daemon=True).start()
         what, r = got or ("", None)
-        if what == "ready":
-            c.audit("control", "the credential reset can be finished", host=r["name"])
-            self._tell("%s can set a new network password and recovery key now." % r["name"])
+        if what == "remind":
+            self._tell(self._asked(r))
+        elif what == "ready":
+            self.audit("control", "the credential reset can be finished", host=r["name"])
+            self._tell(self._asked(self.wait.request or r))
         elif what:
-            c.audit("control", "the credential reset ended: %s" % (
+            self.audit("control", "the credential reset ended: %s" % (
                 "its controller is gone" if what == "gone" else "not finished in %d days" % self.wait.OPEN_DAYS), host=r["name"])
             self._tell("The credential reset of %s ended." % r["name"])
 
     def waits(self):
         return self.wait.request is not None
 
-    @staticmethod
-    def _asked(r):
-        return ("%s asked to replace the network password and the recovery key. It can in %d hours. Not one of you? Stop it: Overview, "
-                "Kiwi Server or Kiwi." % (r["name"], WaitPeriod.HOURS))
+    def _asked(self, r):
+        """The request in a message: how it stands when the message goes out."""
+        left = self.wait.left() or 0
+        return ("%s %s. Not one of you? Stop it: Overview or Kiwi Server." % (r["name"], (
+            "asked to replace the network password and the recovery key. It can in %d hours, or once a second controller confirms"
+            % -(-left // 3600)) if left else "can replace the network password and the recovery key now"))
+
+    def odd(self, who=""):
+        """[{key, text, at}]: the request for GET /api/watch, as long as it is under way. A new key when it is told once more
+        or can be finished, so that a phone says it again. Not for `who` asked for it."""
+        r = self.wait.request
+        if r is None or who == r["name"]:
+            return []
+        now = r.get("confirmed") or r.get("ready")
+        return [{"key": "credential-reset:%d:%s" % (r["at"], "ready" if now else r.get("reminded", 0)), "at": r.get("said") or r["at"],
+                 "text": "%s: stop it if it is not one of you" % (
+                     "A controller can replace the network password and the recovery key now" if now else
+                     "A controller asked to replace the network password and the recovery key")}]
 
     def state(self, name="", controller=False, admin=False):
         """What a controller or a page login is shown: {state: none, waiting or ready; by, person, at, left, confirmed; closed:
-        finishing takes the controller's key; can: [ask, confirm, stop, finish]; last: how the one before ended}."""
+        finishing takes the controller's key; can: [ask, confirm, stop, finish]; last: how the one before ended; begun: both are
+        new, and the disk failed in the last step}."""
         self.look()
         c, w = self.control, self.wait
         with w.lock:
             r, left, key = w.request, w.left(), self._who().get(name) if controller else None
             mine = bool(r and key and r["name"] == name and r["key"] == key)
-            admin = c.role_of(name, controller=True) == "admin" if controller else admin
+            admin = self._is_admin(name) if controller else admin
             out = {"state": "none" if r is None else "waiting" if left else "ready", "can": [], "closed": c.locked(),
                    "hours": w.HOURS, "last": w.last}
             if r:
                 out.update(by=r["name"], person=c.person_of(r["name"]) or "", at=r["at"], left=int(left), confirmed=r.get("confirmed") or "",
-                           mine=mine)
+                           mine=mine, begun=c.store.swap_begun())
             if r is None:
                 out["can"] = ["ask"] if key and admin else []
             else:
@@ -103,7 +146,7 @@ class CredentialReset:
             except (OSError, ValueError, tarfile.TarError) as e:        # (the controllers are told all the same)
                 util.warn("control: the notification settings could not be read: %s" % e)
         r = self.wait.ask(name, mine)
-        c.audit(name, "asked for a credential reset", address=address)
+        self.audit(name, "asked for a credential reset", address=address)
         self._tell(self._asked(r))
 
     @contextlib.contextmanager
@@ -131,25 +174,28 @@ class CredentialReset:
         c._open(key)
         return True
 
-    def confirm(self, name, address="?"):
+    def confirm(self, name, which, address="?"):
+        """`which`: (who asked, when), as it was shown to who confirms: a request that came in its place is not confirmed."""
         self.look()
-        r = self.wait.confirm(name, self._admin(name))
-        self.control.audit(name, "confirmed the credential reset", host=r["name"], address=address)
+        r = self.wait.confirm(name, self._admin(name), which)
+        self.audit(name, "confirmed the credential reset", host=r["name"], address=address)
         self.look()
 
-    def stop(self, by, address="?"):
+    def stop(self, by, which, address="?"):
         """Whoever is told may: every controller, whatever its role, and an admin's login. True when there was one."""
-        r = self.wait.stop(by)
+        if self.control.store.swap_begun():
+            raise KiwiError("both are new already: it cannot be stopped any more")
+        r = self.wait.stop(by, which=which)
         if r is None:
             return False
-        self.control.audit(by, "stopped the credential reset", host=r["name"], address=address)
+        self.audit(by, "stopped the credential reset", host=r["name"], address=address)
         self._tell("%s stopped the credential reset of %s." % (by, r["name"]))
         return True
 
     def proved(self, by):
         """The network password or the recovery key was just used to replace one of them: nobody needs the reset."""
         if self.waits() and self.wait.stop(by, "not needed"):
-            self.control.audit("control", "the credential reset ended: the network password or the recovery key was used")
+            self.audit("control", "the credential reset ended: the network password or the recovery key was used")
             self._tell("The credential reset ended: the network password or the recovery key was used.")
 
     def may_remove(self, name):
@@ -158,22 +204,74 @@ class CredentialReset:
         if r and r["name"] != name:
             raise util.NamedError("reset-waits", FROZEN)
 
+    def remove(self, name, by):
+        """A controller removed (Control.remove). With the store closed its key cannot leave it, so one that asked for a reset, or
+        ended the last one, is refused everywhere from now on (Control.barred) and removed once the store is open: else it asks
+        again after every stop, and stops every request of the others."""
+        c, w = self.control, self.wait
+        self.may_remove(name)
+        key = dict(c.controllers()).get(name)
+        if not c.locked() or key is None or name in ("control", "recovery"):
+            c.remove(name, by)
+        else:
+            last = w.last or {}
+            if name not in ((w.request or {}).get("name"), last.get("name"), last.get("by")):
+                raise KiwiError("the secret store is closed: only a controller that asked for a credential reset or stopped one can be removed now")
+            w.put_out(name, key, by)
+            self.audit(by, "removed controller %s: refused from now on, its key leaves the secret store when it opens" % name)
+        self.look()
+
+    def _take_out(self):
+        """The store is open again: the controllers removed meanwhile leave it."""
+        c = self.control
+        try:
+            for name, (key, by) in list(self.wait.out.items()):
+                if dict(c.controllers()).get(name) == key:
+                    c.remove(name, by)
+                self.wait.back(name)
+        except Exception as e:      # noqa: BLE001 -- said; it stays refused, and the next look tries again
+            util.warn("control: a removed controller is still in the secret store: %s" % e)
+        finally:
+            self._out.release()
+
     def _tell(self, text):
-        """On every notification channel, beside the request. The controllers' own notification is the audit log's line (Control.ODD)."""
+        """On every notification channel, beside the request; a channel that fails is tried again (_again) until something newer
+        is told. The controllers' own notification: odd."""
+        self._due = {"text": text, "ways": None, "tries": 0, "next": None}
+        self._send(self._due)
+
+    def _again(self):
+        due = self._due
+        with self.wait.lock:
+            if due is None or due["next"] is None or self.wait.clock() < due["next"]:
+                return
+            due["next"] = None
+        self._send(due)
+
+    def _send(self, due):
         c = self.control
 
         def work():
             from . import notify
+            failed = due["ways"]
             try:
                 if not c.locked():
                     self._read = self._channels()
-                if self._read is None:          # (closed since a restart: the audit log and the controllers have it)
-                    return
-                cfg, network = self._read
-                for way, ok, why in notify.send(cfg, "Kiwi %s: credential reset" % network, text, "emergency", network):
-                    c.audit("control", "told by %s: %s" % (way, text) if ok else "could not tell by %s: %s" % (way, why))
+                if self._read is not None:      # (None: closed since a restart. The controllers have it; the channels when it opens)
+                    (cfg, network), r = self._read, self.wait.request
+                    text = self._asked(r) if r else due["text"]
+                    got = notify.send(cfg, "Kiwi %s: credential reset" % network, text, "emergency", network,
+                                      **({"only": due["ways"]} if due["ways"] else {}))
+                    due["tries"], failed = due["tries"] + 1, [way for way, ok, _why in got if not ok]
+                    for way, ok, why in got:
+                        if ok or due["tries"] == 1:
+                            self.audit("control", "told by %s: %s" % (way, text) if ok else "could not tell by %s: %s" % (way, why))
             except Exception as e:      # noqa: BLE001 -- said; the request stands without it
                 util.warn("control: the credential reset was not told: %s" % e)
+                due["tries"], failed = due["tries"] + 1, due["ways"]
+            due["ways"] = failed
+            if failed != [] and due["tries"] < self.TRIES:
+                due["next"] = self.wait.clock() + self.RETRY
         threading.Thread(target=work, daemon=True).start()
 
     def _channels(self, key=""):
@@ -194,7 +292,7 @@ class CredentialReset:
     # ---- the new password and recovery key ----------------------------------------------------------------------------
     def finish(self, name, password, recovery, copy_key, key="", address="?"):
         """The network password and the recovery key replaced, by the controller that asked. `recovery`: the public half of the
-        key it made, `copy_key` made from it. `key`: its own secret key, for a closed store only: used once, kept nowhere."""
+        key it made, `copy_key` made from it. `key`: its own secret key, for a closed store only: kept nowhere."""
         from . import control as controlmod
         c, st, password = self.control, self.control.store, (password or "").strip()
         self.look()
@@ -208,11 +306,13 @@ class CredentialReset:
         # (a stop comes before this, or finds nothing to stop; a desktop's report waits: with the store open and its signing
         # pair not, a new pair would be made, answers.ready)
         with self._alone(), c.answers.steady(), self.wait.lock:
+            if st.swap_begun():         # (no other password on top of it: these two count)
+                raise util.NamedError("swap-begun", "both are new already, and the disk failed in the last step")
             mine, r = self._admin(name), self.wait.request
             if r is None:
                 raise KiwiError("no credential reset is under way: nothing changed")
             if r["name"] != name or r["key"] != mine:
-                c.audit(name, "a credential reset refused: another controller asked for it", host=r["name"], address=address)
+                self.audit(name, "a credential reset refused: another controller asked for it", host=r["name"], address=address)
                 raise KiwiError("%s asked for the credential reset, and finishes it: nothing changed" % r["name"])
             if self.wait.left():
                 raise KiwiError("the credential reset still waits: nothing changed")
@@ -221,14 +321,39 @@ class CredentialReset:
                 raise KiwiError("the network data was just pushed: try again")
             try:
                 self._replace(name, password, recovery, copy_key)
-            except BaseException:
-                if opened and not c.locked():
-                    c._close()
-                raise
-        c.audit(name, "a credential reset set a new network password and recovery key", address=address)
+            except BaseException as e:
+                if util.error_name(e) == "swap-begun":
+                    self.audit(name, "a credential reset set both, and the disk failed in the last step", address=address)
+                    if not self._go_on():
+                        raise
+                else:
+                    if opened and not c.locked():
+                        c._close()
+                    raise
+        self.audit(name, "a credential reset set a new network password and recovery key", address=address)
         c._note_copy_login(password)
         self._tell("%s set a new network password and recovery key." % name)
         threading.Thread(target=c.arm_auto, daemon=True).start()        # (the ring and the disk hold the old password's key)
+
+    def _go_on(self):
+        """The last step's files are written, and the disk failed while they were put in place: that goes on, here with each look
+        and at the next start (Store.finish_swap). The open tree is from before it, so the store is closed without a write. True:
+        it is done."""
+        c = self.control
+        with self.wait.lock:
+            if not c.store.swap_begun():        # (it was the last step under way in another thread, and that is done)
+                return False
+            c._identity, c._saved, c._age = None, {}, {}
+            try:
+                if not c.store.finish_swap():
+                    return False
+            except OSError as e:
+                util.warn("control: the credential reset's last step waits for the disk: %s" % e)
+                return False
+            self.wait.load()
+            c._ended["*"] = c._ended["admin"] = int(c.clock())
+        self.audit("control", "the credential reset's last step is finished")
+        return True
 
     def _replace(self, name, password, recovery, copy_key):
         c, st = self.control, self.control.store
@@ -241,6 +366,8 @@ class CredentialReset:
         ways.update(control=storemod.public_of(key), recovery=recovery)
         also = {c._fleet_file(n) + ".age": util.read_bytes(c._fleet_file(n)) for n in c._saved if os.path.isfile(c._fleet_file(n))}
         writes = {c.salt_file: (salt + "\n").encode(), self.wait.path: self.wait.done_text(name).encode()}
+        if os.path.isfile(c.disk_key_file) and c._disk_encrypted():     # (arm_auto's, after a power cut before it ran)
+            writes[c.disk_key_file] = (key + "\n").encode()
         inside = {}
         with c.answers.steady():
             blob, held = c.answers.sealed([ways["control"], recovery])      # (nothing open here: a new pair is made, answers.ready)

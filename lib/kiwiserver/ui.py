@@ -474,7 +474,7 @@ def home(net):
     tiles += [t for t in [store_tile(net.get("store"), locked)] if t]
     parts = [group("", [failed("Machines not checked", net["error"])], where="page")] if net.get("error") else []
     if (net.get("reset") or {}).get("state") in ("waiting", "ready"):
-        parts.append(reset_part(net["reset"]))
+        parts.append(reset_part(net["reset"], net.get("side")))
     parts += [dict(summary(net, n), key="summary"), {"kind": "tiles", "tiles": tiles, "most": len(tiles)}]
     two, carries = machtable.masters_now(machtable.masters_in_use(net.get("info") or {}), [] if locked else ms)
     if two:
@@ -588,17 +588,22 @@ def restored_part(r):
 RESET_INFO = "Password and recovery key both lost: an admin controller asks for new ones. It waits 24 hours; any controller can stop it."
 
 
-def reset_part(r):
+def reset_part(r, side="app"):
     """A credential reset under way (credreset.py): who asked, how long it waits, and what who looks may do: `can`. Nothing
-    is asked before Stop: one click ends it."""
-    left = r.get("left") or 0
+    is asked before Stop: one click ends it. Stop and Confirm name the request they mean. Finish: in Kiwi Server (`side`)."""
+    left, this = r.get("left") or 0, ":%s:%s" % (r["by"], r.get("at"))
     said = "Confirmed by %s" % r["confirmed"] if r.get("confirmed") else "%s left" % short(left) if left else "Waited 24 hours"
+    if side == "page" and "finish" in (r.get("can") or ()):
+        said += " · Finish in Kiwi Server"
+    if r.get("begun"):
+        said = "Both are new. The disk failed in the last step"
     buttons = {"finish": button("Finish…", "reset-finish", "suggested"),
-               "confirm": button("Confirm", "reset-confirm", ask=["Confirm the credential reset?", "%s can then replace the network password and "
+               "confirm": button("Confirm", "reset-confirm" + this, ask=["Confirm the credential reset?", "%s can then replace the network password and "
                                                                   "the recovery key at once." % r["by"], "Confirm"]),
-               "stop": button("Stop", "reset-stop", "destructive")}
+               "stop": button("Stop", "reset-stop" + this, "destructive")}
     return group("Credential reset", [row("Asked by %s" % r["by"], " · ".join(x for x in (r.get("person") or "", said) if x), dot="bad", lines=2,
-                                          buttons=[buttons[x] for x in ("finish", "confirm", "stop") if x in (r.get("can") or ())])],
+                                          buttons=[buttons[x] for x in ("finish", "confirm", "stop") if x in (r.get("can") or ())
+                                                   and (x, side) != ("finish", "page")])],
                  desc="Replaces the network password and the recovery key", info="Not one of you? Stop it, then remove that controller.",
                  key="reset")
 
@@ -3929,10 +3934,10 @@ def reset_rows(net):
     r = net.get("reset") or {}
     if r.get("state") in ("waiting", "ready"):
         return []
-    if "ask" in (r.get("can") or ()):
+    if "ask" in (r.get("can") or ()) and net.get("side") != "page":
         ask = ["Ask for a credential reset?", "Every controller and admin is told and can stop it for 24 hours. Then this controller sets both anew.", "Ask"]
         return [row("Credential reset", "Password and recovery key both lost", info=RESET_INFO, buttons=[button("Ask…", "reset-ask", ask=ask)])]
-    return [row("Credential reset", "Both lost: ask in Kiwi Server or Kiwi", info=RESET_INFO)] if net.get("side") == "page" else []
+    return [row("Credential reset", "Both lost: ask in Kiwi Server", info=RESET_INFO)] if net.get("side") == "page" else []
 
 
 def controllers(net):
@@ -3973,7 +3978,7 @@ def controllers(net):
         rows.append(row("Pre-rekey store", "Kept beside it; the old keys open it",
                         buttons=[button("Delete…", "delete-old-store", "", ["Delete the secret store as it was before the rekey?",
                                                                             "The old keys open it.", "Delete"])], gap=True))
-    parts = ([reset_part(net["reset"])] if (net.get("reset") or {}).get("state") in ("waiting", "ready") else []) + (
+    parts = ([reset_part(net["reset"], net.get("side"))] if (net.get("reset") or {}).get("state") in ("waiting", "ready") else []) + (
         [admins_group(net["admins"])] if "admins" in net else []) + [group("Controllers", rows, info=CONTROLLERS_INFO,
                    buttons=[button("Add controller…", "add-controller", "flat", icon="list-add-symbolic")])]
     inv = net.get("invites")

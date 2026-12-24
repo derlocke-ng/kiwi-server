@@ -6456,15 +6456,35 @@ def control_new_password(fleet_dir, key):
 
 def control_credential_reset(args, fleet_dir, key):
     """control credential-reset NETWORK [ask|confirm|stop|finish]: the network password and the recovery key are both lost
-    (credreset.py). Without a word: how it stands. finish: the new recovery key is made and kept here, then the new password;
-    on stdin (Kiwi Server) a line each."""
+    (credreset.py). Without a word: how it stands. confirm, stop [BY@AT]: that request only, as it was shown (Kiwi Server);
+    without it, confirm says who asked and asks back. finish: the new recovery key is made and kept here, then the new
+    password; on stdin (Kiwi Server) a line each."""
     from . import controlsync, ui
     what = args.link or ""
     if what not in ("", "ask", "confirm", "stop", "finish"):
         raise KiwiError("ask, confirm, stop or finish")
     api, key = controlsync.api_for(fleet_dir, key, timeout=120)
-    if what != "finish":
+    if what in ("confirm", "stop"):
+        by, _at, at = (getattr(args, "more", None) or [""])[0].rpartition("@")
+        if not by:
+            r = controlsync.reset_api(api)
+            if r["state"] == "none":
+                raise KiwiError("no credential reset is under way")
+            by, at = r["by"], r["at"]
+            asked = "%s%s asked for a credential reset on %s" % (by, " (%s)" % r["person"] if r.get("person") else "",
+                                                                  time.strftime("%d %b %H:%M", time.localtime(at)))
+            if what == "confirm":
+                if not sys.stdin.isatty():
+                    raise KiwiError("%s: confirm it with %s@%d" % (asked, by, at))
+                if input("%s, and sets a new network password and recovery key at once with your yes. Confirm? [y/N] " % asked
+                         ).strip().lower() not in ("y", "yes"):
+                    raise KiwiError("nothing was confirmed")
+        elif not at.isdigit():
+            raise KiwiError("a request is NAME@TIME, as `control credential-reset --porcelain` gives them (by, at)")
+        r = controlsync.reset_api(api, what, {"by": by, "at": int(at)})
+    elif what != "finish":
         r = controlsync.reset_api(api, what, key=key if what == "ask" else None)
+    if what != "finish":
         if args.porcelain:
             print(json.dumps(r))
             return
@@ -7790,7 +7810,7 @@ def status_from_control(fleet, args):
     if not rows or {h["host"] for h in rows} != names or not all(fresh(h) for h in rows):
         return None             # a machine it does not know yet, or an old word on one: asked from here
     # with the emergencies nobody has yet (Control.emergencies): the app shows them with "I have it"
-    return {"hosts": rows, "from": "control", "time": when, "emergencies": seen.get("emergencies") or [], "reset": seen.get("reset"),
+    return {"hosts": rows, "from": "control", "time": when, "emergencies": seen.get("emergencies") or [],
             "silent": seen.get("silent") or []}         # (the services that do not answer: Overview's Services down)
 
 
@@ -13119,7 +13139,7 @@ def build_parser():
                                            "order, orders: the machine; add: phone, vpn (a device), desktop or managed; device: its name; "
                                            "scim: new (shown once) or withdraw; spare: the machine, or off; "
                                            "credential-reset: ask, confirm, stop or finish")
-    s.add_argument("more", nargs="*", help="run: the machines; order: restart|start|stop CONTAINER, or update (a desktop: update, profile, restart, enforce); add: the name")
+    s.add_argument("more", nargs="*", help="credential-reset confirm, stop: the request (NAME@TIME); run: the machines; order: restart|start|stop CONTAINER, or update (a desktop: update, profile, restart, enforce); add: the name")
     s.add_argument("--group", help="add: the VPN group of the device or desktop")
     s.add_argument("--manage", action="store_true", help="add: also a controller (a phone: one QR code for the Kiwi app; a desktop: a controller invite for Kiwi Server)")
     s.add_argument("--traffic", choices=["everything", "network"],

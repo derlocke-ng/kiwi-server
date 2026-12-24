@@ -8452,7 +8452,7 @@ class Window(Adw.ApplicationWindow):
             self.status, self.fleet_info, self.live, self.last_seen, self.store = {}, {}, {}, {}, {}
             self.saved_at, self.settings_wrong = {}, {}
             self.computer_reports, self.computer_why, self.open_computer = None, "", None
-            self.checked = None
+            self.checked = self.reset = None
         else:                   # (a machine removed and added again under its name is a new one, not the one seen
             # before. A master's standby is no machine of the file and stays: the listing names it)
             hosts = set(self.doc.hosts())
@@ -11432,8 +11432,8 @@ class Window(Adw.ApplicationWindow):
             "spare-take": lambda typed: (self.spawn(["control", "take-over", path], "The spare control node takes over…",
                                                     secret=str((typed or {}).get("password") or "")),
                                          setattr(self, "_controllers_asked", False)),
-            "reset-ask": lambda: self.reset_do("ask"), "reset-confirm": lambda: self.reset_do("confirm"),
-            "reset-stop": lambda: self.reset_do("stop"), "reset-finish": lambda: self.reset_finish(),
+            "reset-ask": lambda: self.reset_do("ask"), "reset-confirm": lambda: self.reset_do("confirm", rest),
+            "reset-stop": lambda: self.reset_do("stop", rest), "reset-finish": lambda: self.reset_finish(),
             "network-password": lambda: self.new_network_password(), "recovery-try": self.try_recovery_key,
             "admins-login": lambda: self.spawn(["accounts", path, "connect", (getattr(self, "_admins", None) or ("", {}))[1].get("control_host") or "",
                                                 "control-page"], "Turning on account login…"),
@@ -11567,8 +11567,9 @@ class Window(Adw.ApplicationWindow):
         dlg.connect("response", answer)
         dlg.present(self)
 
-    def reset_do(self, what):
-        """The credential reset asked, confirmed or stopped with this controller's key (`control credential-reset`)."""
+    def reset_do(self, what, which=""):
+        """The credential reset asked, confirmed or stopped with this controller's key (`control credential-reset`). `which`: the
+        request that was shown, NAME:TIME: another one that came in its place is neither confirmed nor stopped."""
         path = self.doc.path
 
         def done(rc, out, err):
@@ -11582,7 +11583,8 @@ class Window(Adw.ApplicationWindow):
             return False
 
         def work():
-            got = run_cli(self.cli, ["control", "credential-reset", path, what, "--porcelain"], timeout=150)
+            got = run_cli(self.cli, ["control", "credential-reset", path, what] + ([which.replace(":", "@")] if which else []) + ["--porcelain"],
+                          timeout=150)
             GLib.idle_add(done, *got)
         threading.Thread(target=work, daemon=True).start()
 
@@ -13196,6 +13198,8 @@ class Window(Adw.ApplicationWindow):
                         return False
                 self.on_network = any(opens(n) for n in sites[:3])
             GLib.idle_add(self.answer_fleet, gen, store, listing, err)
+            if os.path.isfile(os.path.join(os.path.dirname(path), "control", "remote")):       # (to a control node)
+                GLib.idle_add(self.answer_reset, gen, ask(["control", "credential-reset", path, "--porcelain"], 60)[0])
             if isinstance(self.doc.data.get("clients"), dict) and self.doc.data["clients"] and self.doc.path == path:
                 # the desktops, for the Machines table: what the control node last heard of each
                 got, cerr = ask(["client", "list", path, "--porcelain"], 60)
@@ -13253,6 +13257,14 @@ class Window(Adw.ApplicationWindow):
             self.render_machines()
         return False
 
+    def answer_reset(self, gen, reset):
+        """The credential reset, asked by itself: also while the control node's store is closed and its look at the machines old.
+        No answer: what was known stays shown."""
+        if gen == self.generation and reset and reset != self.reset:
+            self.reset = reset
+            self.render_current()
+        return False
+
     def answer_machines(self, gen, live):
         if gen != self.generation:
             return False
@@ -13264,7 +13276,6 @@ class Window(Adw.ApplicationWindow):
             now = time.time()
             before = {(h, p["text"]): p for h, a in self.live.items() for p in a.get("problems") or []}
             self.live = {h["host"]: h for h in live["hosts"]}
-            self.reset = live.get("reset")
             self.emergencies = live.get("emergencies") or []       # from the control node's look (Control.emergencies)
             self.silent = live.get("silent") or []                 # its services that do not answer (Overview: Services down)
             if self.checked:        # not at the first look: then everything would be new

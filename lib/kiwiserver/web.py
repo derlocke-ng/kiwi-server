@@ -590,7 +590,7 @@ TEMPLATES = {
 {% if folded %}</details>{% endif %}
 <details><summary>Forgot the password?</summary><p><a href="/recover">Reset with the recovery key</a>.</p>
 <p class="muted">Or in Kiwi Server: <em>Controllers</em>, <em>Network password</em>.</p>
-<p class="muted">Recovery key lost too: <em>Controllers</em>, <em>Credential reset</em>, in Kiwi Server or Kiwi.</p></details>
+<p class="muted">Recovery key lost too: <em>Controllers</em>, <em>Credential reset</em>, in Kiwi Server.</p></details>
 {% if reset %}<p class="warn"><strong>Credential reset under way.</strong> Any controller can stop it.</p>{% endif %}{% endblock %}""",
 
     "setup.html": """{% extends "base.html" %}{% set bar = {"title": "Start a new network"} %}{% block main %}
@@ -827,7 +827,7 @@ nodes, then your phone{% endif %}.</p>{% endif %}{% endblock %}""",
 <label for="pw2">The password again</label><input id="pw2" type="password" name="again" autocomplete="new-password">
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <div class="actions"><button class="primary">Set password</button></div></form>
-<div class="card"><h2>Recovery key lost?</h2><p>A controller asks for a credential reset: Kiwi Server or Kiwi, <em>Controllers</em>.
+<div class="card"><h2>Recovery key lost?</h2><p>A controller asks for a credential reset: Kiwi Server, <em>Controllers</em>.
 After 24 hours it sets a new network password and recovery key. A second admin controller can confirm it at once.</p></div>{% endblock %}""",
     "index.html": """{% extends "base.html" %}{% set bar = {"title": "Overview", "sub": checked_line(looked, looking),
 "tip": ("Checked " ~ ago(looked) ~ " ago. A status check runs every ten minutes by itself.") if looked else ""} %}{% block main %}
@@ -2891,20 +2891,21 @@ def make_app(control: Control):
             out.append((bearer(request), True))
         return [(who, c) for who, c in out if who]
 
-    def role(request):
-        """The role of who asks ("": none); None when nobody is logged in. Logged in two ways: the lesser role."""
+    def role(request, kept=False):
+        """The role of who asks ("": none); None when nobody is logged in. Logged in two ways: the lesser role. `kept`: an
+        admin's as last read, however long ago (may.KEPT)."""
         who = asking(request)
-        return maymod.least_of(control.role_of(w, controller=c) for w, c in who) if who else None
+        return maymod.least_of(control.role_of(w, controller=c, kept=kept) for w, c in who) if who else None
 
     def allowed(request, word):
         """May who asks do `word` (of may.MAY)? Nobody logged in: yes, the route says so itself."""
         r = role(request)
         return r is None or maymod.allows(r, word)
 
-    def need(request, word):
+    def need(request, word, kept=False):
         """Refuses a request whose role may not do `word`: for what a route's rule leaves to the route (a job by its
         action, a secret shown only when asked for)."""
-        r = role(request)
+        r = role(request, kept)
         if r is not None and not maymod.allows(r, word):
             raise Refused(word, r)
 
@@ -2953,6 +2954,10 @@ def make_app(control: Control):
         return (request.method, path) in maymod.OWN and len(who) == 1 and who[0][1] \
             and control.may_own(who[0][0], request.method, path, str(request.path_params.get("name") or "").strip().lower())
 
+    def may_watch(who):
+        """May the controller of a watch token read what waits (GET /api/watch)?"""
+        return maymod.allows(control.role_of(who, controller=True, watch=True), "read") or control.may_own(who, "GET", "/api/watch")
+
     async def gate(request: Request):
         route = request.scope.get("route")
         rule = maymod.route_rule(request.method, getattr(route, "path", ""), request.path_params)
@@ -2961,8 +2966,7 @@ def make_app(control: Control):
         if rule == maymod.WATCH:            # its watch token is no login: the controller it belongs to may read
             auth = request.headers.get("authorization") or ""
             who = control.watch_of(auth[7:]) if auth.startswith("Bearer ") else None
-            if who and not maymod.allows(control.role_of(who, controller=True, watch=True), "read") \
-                    and not control.may_own(who, "GET", "/api/watch"):
+            if who and not may_watch(who) and not control.cred_reset().odd(who):        # (that one is for every controller)
                 raise Refused("read", control.role_of(who, controller=True, watch=True))
             return
         if maymod.frozen(request.method, getattr(route, "path", ""), request.path_params) and control.cred_reset().waits() and asking(request):
@@ -2970,7 +2974,8 @@ def make_app(control: Control):
             raise Frozen()
         if not allowed(request, rule or maymod.WORDS[-1]) and own(request, getattr(route, "path", "")):
             return
-        need(request, rule or maymod.WORDS[-1])     # (a route without a rule, which tests/test_may.py fails for: an admin's)
+        # (a route without a rule, which tests/test_may.py fails for: an admin's)
+        need(request, rule or maymod.WORDS[-1], getattr(route, "path", "") in maymod.KEPT)
 
     # (openapi_url: the list of every route was served without a login, and outside the gate)
     app = FastAPI(title="Kiwi control node", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None,
@@ -8013,7 +8018,7 @@ def make_app(control: Control):
                      **({} if n in areasmod.NOT_REMOVED else {"person": persons.get(n) or ""}),
                      # a shared one: whether an account named there has its own role in full ("Admin here")
                      **({"admin_here": n in admin_here} if persons.get(n) == control.SHARED else {}))
-                for n, _key in control.controllers()]
+                for n, _key in control.controllers() if n not in control.cred_reset().wait.out]
 
     def links_shown(request, admins):
         """The first admin's password link is on this place for its day: into the audit log, once for each who saw it."""
@@ -8099,9 +8104,7 @@ def make_app(control: Control):
         if name in ("control", "recovery"):
             return JSONResponse({"error": "%s is %s: it is not removed here" % (name, CONTROLLER_WORDS[name])}, status_code=400)
         try:
-            control.cred_reset().may_remove(name)
-            control.remove(name, who)
-            control.cred_reset().look()
+            control.cred_reset().remove(name, who)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return {"removed": name, "controllers": controller_rows(who)}
@@ -9228,9 +9231,10 @@ def make_app(control: Control):
                 "revoke-invite": {"post": "/controllers/withdraw", "fields": {"name": rest}}, "rekey": {"href": "/controllers/move"},
                 "delete-old-store": {"post": "/controllers/delete-old"}, "lost": {"href": "/controllers/lost"}, "recovery-try": {"href": "/recovery/try"},
                 "recovery-try-go": {"post": "/recovery/try"},
-                # (reset-finish: Kiwi makes the recovery key itself, POST /api/credential-reset/finish)
-                "reset-stop": {"post": "/credential-reset/stop"}, "reset-confirm": {"post": "/credential-reset/confirm"},
-                "reset-ask": {"post": "/credential-reset/ask"}, "reset-finish": None, "page-password": {"post": "/controllers/password"},
+                # (reset-ask, reset-finish: a program that makes the recovery key itself, /api/credential-reset)
+                "reset-stop": {"post": "/credential-reset/stop", "fields": {"by": rest.partition(":")[0], "at": rest.partition(":")[2]}},
+                "reset-confirm": {"post": "/credential-reset/confirm", "fields": {"by": rest.partition(":")[0], "at": rest.partition(":")[2]}},
+                "reset-ask": None, "reset-finish": None, "page-password": {"post": "/controllers/password"},
                 "rebuild": {"href": "/hosts/%s#rebuild" % host},
                 "device-qr": {"post": "/devices/show", "fields": {"name": host}},
                 "source-add": {"post": "/modules/add"}, "sources-check": {"href": "/modules?check=1"},
@@ -9869,9 +9873,7 @@ def make_app(control: Control):
                 link = control.new_invite(base_url(request), u)
                 return controllers_page(request, invite=link, invite_qr=markupsafe.Markup(control.qr_svg(link)))
             if what == "remove":
-                control.cred_reset().may_remove(name)
-                control.remove(name, u)
-                control.cred_reset().look()
+                control.cred_reset().remove(name, u)
                 return went(request, "/controllers", "%s is removed." % name, removed=name)
             if what == "person":
                 control.set_person(name, person, u, any(c for _w, c in asking(request)))    # (Kiwi posts the page's form with its token: a controller then)
@@ -9972,18 +9974,23 @@ def make_app(control: Control):
         """One step of it. `who`: (its name, a controller?). KiwiError says why not."""
         name, controller = who
         reset, at = control.cred_reset(), address(request)
+        if what in ("stop", "confirm"):         # the request that was shown, and no other that came in its place
+            try:
+                which = str(body["by"]), int(body["at"])
+            except (KeyError, TypeError, ValueError):
+                raise KiwiError("which request? Its by and at, as GET /api/credential-reset gives them")
         if what == "stop":
             if not controller and role(request) != "admin":
                 raise KiwiError("stopping it takes a controller, or an admin's login")
-            if not reset.stop(name, at):
+            if not reset.stop(name, which, at):
                 raise KiwiError("no credential reset is under way")
             return
         if not controller:
-            raise KiwiError("a controller does this with its own key: Kiwi Server, or Kiwi on a phone")
+            raise KiwiError("a controller does this with its own key: Kiwi Server")
         if what == "ask":
             reset.ask(name, at, str((body or {}).get("key") or ""))
         elif what == "confirm":
-            reset.confirm(name, at)
+            reset.confirm(name, which, at)
         elif what == "finish":
             reset.finish(name, *[str((body or {}).get(k) or "") for k in ("password", "recovery", "copy_key", "key")], address=at)
         else:
@@ -9992,7 +9999,8 @@ def make_app(control: Control):
     @app.get("/api/credential-reset")
     def api_reset(request: Request):
         """{state: none | waiting | ready, can: [ask, confirm, stop, finish], closed, hours, last; under way also by, person, at,
-        left (seconds), confirmed, mine}: what `can` names, who asks may do now. For every controller and login."""
+        left (seconds), confirmed, mine, begun}: what `can` names, who asks may do now. `begun`: both are new, and the disk
+        failed in the last step. For every controller and login."""
         got = reset_state(request)
         if got is None:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -10001,10 +10009,11 @@ def make_app(control: Control):
     @app.post("/api/credential-reset")
     @app.post("/api/credential-reset/{what}")
     async def api_reset_do(request: Request, what: str = "ask"):
-        """The network password and the recovery key are both lost. {key?} asks for new ones (an admin controller; 24 hours), confirm:
-        a second admin controller ends the wait, stop: every controller, and an admin's login. finish {password, recovery, copy_key,
-        key?}: by the controller that asked; `recovery` is the public half of the recovery key it made. `key`: its own secret key,
-        only when the store is `closed`. -> the state (GET). 409: not now."""
+        """The network password and the recovery key are both lost. {key?} asks for new ones (an admin controller; 24 hours), confirm
+        {by, at}: a second admin controller ends the wait, stop {by, at}: every controller, and an admin's login. `by`, `at`: the
+        request that was shown (GET); 409 when it is another by now. finish {password, recovery, copy_key, key?}: by the controller
+        that asked; `recovery` is the public half of the recovery key it made. `key`: its own secret key, only when the store is
+        `closed`. -> the state (GET). 409: not now; with `begun`: both are new, and the disk failed in the last step."""
         who = asking(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -10014,16 +10023,18 @@ def make_app(control: Control):
         try:
             await run_in_threadpool(reset_do, request, what, who[-1], body)
         except KiwiError as e:
-            return JSONResponse(dict({"error": str(e)}, **({"closed": True} if util.error_name(e) == "reset-closed" else {})), status_code=409)
+            more = {"reset-closed": {"closed": True}, "swap-begun": {"begun": True}}.get(util.error_name(e), {})
+            return JSONResponse(dict({"error": str(e)}, **more), status_code=409)
         return JSONResponse(await run_in_threadpool(reset_state, request), headers={"Cache-Control": "no-store"})
 
     @app.post("/credential-reset/{what}")
-    def page_reset_do(request: Request, what: str, csrf: str = Form("")):
+    def page_reset_do(request: Request, what: str, by: str = Form(""), at: str = Form(""), csrf: str = Form("")):
+        """Stop and Confirm. Asking and finishing take a program that makes the recovery key itself: the API."""
         if not posted(request, csrf):
             return login_page()
-        said = {"stop": "The credential reset is stopped.", "confirm": "The credential reset is confirmed.", "ask": "Asked: 24 hours from now."}
+        said = {"stop": "The credential reset is stopped.", "confirm": "The credential reset is confirmed."}
         try:
-            reset_do(request, what if what in said else "", asking(request)[-1])
+            reset_do(request, what if what in said else "", asking(request)[-1], {"by": by, "at": at})
         except KiwiError as e:
             return went(request, "/", error=e)
         return went(request, "/", said[what])
@@ -10328,6 +10339,9 @@ def make_app(control: Control):
         who = control.watch_of(auth[7:]) if auth.startswith("Bearer ") else None
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
+        if not may_watch(who):          # (a role that ran out, or none: a credential reset is said to every controller)
+            return JSONResponse({"waiting": [], "down": [], "emergencies": [], "odd": control.cred_reset().odd(who), "joining": []},
+                                headers={"Cache-Control": "no-store"})
         try:
             waiting = await run_in_threadpool(waiting_now)
         except KiwiError as e:

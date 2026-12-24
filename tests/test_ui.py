@@ -300,7 +300,7 @@ def places():
     net = made_up_net()
     yield ui.home(dict(net, info=dict(net["info"], limits=made_up_limits()))), ("app", "page")
     yield ui.help_place("2.999.0", {"ring": "lime-tang", "server": "lime"}), ("app", "page")
-    reset = {"state": "waiting", "by": "laptop", "person": "anna", "left": 80000, "can": ["confirm", "stop"]}
+    reset = {"state": "waiting", "by": "laptop", "person": "anna", "at": 1766500000, "left": 80000, "can": ["confirm", "stop"]}
     yield ui.home(dict(net, reset=reset)), ("app", "page")
     yield ui.home(dict(net, reset=dict(reset, left=0, confirmed="phone", can=["finish", "stop"]))), ("app", "page")
     yield ui.controllers(dict(net, side="app", reset={"state": "none", "can": ["ask"]})), ("app",)

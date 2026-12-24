@@ -253,7 +253,7 @@ ROUTES.update(_routes(
     "GET:/api/store/rekey/{move_id} POST:/api/store/rekey/{move_id}/cancel"))
 # (whoever is told of a credential reset may stop it: a controller of any role; the route asks for an admin's login)
 ROUTES[("POST", "/api/credential-reset/{what}")] = {"stop": SELF, "": "controllers"}
-ROUTES[("POST", "/credential-reset/{what}")] = {"stop": SELF, "": "controllers"}
+ROUTES[("POST", "/credential-reset/{what}")] = {"stop": SELF, "": "controllers"}      # (the page: Stop and Confirm only)
 ROUTES[("GET", "/api/credential-reset")] = SELF
 ROUTES.update(_routes(
     "secrets",
@@ -278,6 +278,8 @@ MARKS = {"rebuild": "settings", "remove": "settings", "move": "settings", "link"
 # ---- while a credential reset is under way (credreset.py): who manages the network, how it is told and the store stay as
 # they are, or who asked for it could take everybody's say away meanwhile. What reads, runs jobs and updates goes on ------
 FROZEN = ("settings", "accounts", "controllers")
+# the reset's own steps: an admin by the role as last read, however long ago (Control.account_role)
+KEPT = frozenset(["/api/credential-reset", "/api/credential-reset/{what}", "/credential-reset/{what}"])
 # ...but the reset itself, what takes the network password or the recovery key (it ends the reset), removing the controller
 # that asked (the route checks the name), and what is no change by a person
 UNFROZEN = frozenset([("POST", "/api/credential-reset", ""), ("POST", "/api/credential-reset/{what}", ""), ("POST", "/credential-reset/{what}", ""),

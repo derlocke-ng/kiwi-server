@@ -41,10 +41,16 @@ class TestWaitPeriod(unittest.TestCase):
     def pass_(self, hours, who=None):
         for _ in range(int(hours * 60)):
             self.at[0] += 60
-            got = self.w.tick(who or {"a": "ka", "b": "kb"})
-            if got:
+            got = self.tick(who or {"a": "ka", "b": "kb"})
+            if got and got[0] != "remind":
                 return got
         return None
+
+    def tick(self, who, may=None):
+        return self.w.tick(who, list(who) if may is None else may)
+
+    def which(self):
+        return (self.w.request["name"], self.w.request["at"])
 
     def test_24_hours_that_count_on_after_a_restart(self):
         self.w.ask("a", "ka")
@@ -78,20 +84,78 @@ class TestWaitPeriod(unittest.TestCase):
     def test_who_may_confirm(self):
         """Not the one that asked, not under a second name, and not a controller that came a day ago: who has one stolen
         controller could let another one in with it."""
-        self.w.tick({"a": "ka", "b": "kb"})
+        self.tick({"a": "ka", "b": "kb"})
         self.pass_(7 * 24)
-        self.w.tick({"a": "ka", "b": "kb", "new": "kn"})
+        self.tick({"a": "ka", "b": "kb", "new": "kn"})
         self.pass_(24, {"a": "ka", "b": "kb", "new": "kn"})
         self.w.ask("a", "ka")
         for name, key in (("a", "ka"), ("c", "ka"), ("new", "kn"), ("b", "another key"), ("nobody", "kx")):
             with self.assertRaises(KiwiError, msg=name):
-                self.w.confirm(name, key)
-        self.w.confirm("b", "kb")
+                self.w.confirm(name, key, self.which())
+        self.w.confirm("b", "kb", self.which())
         self.assertEqual(self.w.left(), 0)
+
+    def test_the_7_days_count_from_when_it_may(self):
+        """A controller for months, and an admin's since yesterday: no."""
+        who = {"a": "ka", "b": "kb"}
+        self.tick(who, ["a"])
+        self.at[0] += 100 * 24 * HOUR
+        self.tick(who)
+        self.at[0] += 24 * HOUR
+        self.tick(who)
+        self.w.ask("a", "ka")
+        with self.assertRaisesRegex(KiwiError, "7 days"):
+            self.w.confirm("b", "kb", self.which())
+        self.w.stop("a")
+        self.at[0] += 6 * 24 * HOUR
+        self.w.tick(who)                                    # (not known now who may: what was noted stays)
+        self.w.ask("a", "ka")
+        self.w.confirm("b", "kb", self.which())
+
+    def test_an_answer_is_for_the_request_that_was_shown(self):
+        """Stopped and asked anew in the same second, by another one or by the same: neither is the one that was shown."""
+        self.tick({"a": "ka", "b": "kb"})
+        self.pass_(8 * 24)
+        self.w.ask("a", "ka")
+        shown = self.which()
+        for name in ("c", "a", "a"):
+            self.w.stop("c")
+            self.w.ask(name, "k" + name)
+            for answer in (lambda: self.w.confirm("b", "kb", shown), lambda: self.w.stop("b", which=shown)):
+                with self.assertRaises(util.NamedError) as e:
+                    answer()
+                self.assertEqual(util.error_name(e.exception), "wait-other")
+        self.assertEqual(self.w.left(), 24 * HOUR)
+
+    def test_said_again_before_it_is_over(self):
+        self.w.ask("a", "ka")
+        said = []
+        for _ in range(25):
+            self.at[0] += HOUR
+            got = self.tick({"a": "ka"})
+            said.append(got[0] if got else "")
+            self.w = self.made() if _ == 6 else self.w      # (another process says it no second time)
+        self.assertEqual([(i + 1, x) for i, x in enumerate(said) if x], [(6, "remind"), (21, "remind"), (24, "ready")])
+
+    def test_a_full_disk(self):
+        """What only looks gets its answer, and the time goes on; what is new is refused."""
+        self.tick({"a": "ka", "b": "kb"})
+        self.at[0] += 8 * 24 * HOUR
+        self.tick({"a": "ka", "b": "kb"})
+        self.w.ask("a", "ka")
+        with mock.patch.object(util, "write_text", side_effect=OSError("full")), mock.patch.object(util, "warn") as warn:
+            with self.assertRaisesRegex(KiwiError, "nothing was confirmed"):
+                self.w.confirm("b", "kb", self.which())
+            self.assertGreater(self.w.left(), 0)
+            self.assertEqual(self.pass_(25)[0], "ready")
+            self.assertEqual(self.w.left(), 0)
+            warn.assert_called_once()
+        self.pass_(1)
+        self.assertEqual(self.made().left(), 0)             # (written down as soon as the disk takes it)
 
     def test_it_ends_with_its_controller_and_after_a_week(self):
         self.w.ask("a", "ka")
-        self.assertEqual(self.w.tick({"a": "another key"})[0], "gone")
+        self.assertEqual(self.tick({"a": "another key"})[0], "gone")
         self.assertIsNone(self.w.request)
         self.w.ask("a", "ka")
         self.assertEqual(self.pass_(25)[0], "ready")
@@ -143,6 +207,9 @@ class TestCredentialReset(WebBase):
                 return e.code, json.loads(e.read() or b"{}")
 
     def do(self, what, who, **body):
+        if what in ("stop", "confirm") and "by" not in body:            # (the request as it is shown now)
+            r = self.r.wait.request or {"name": "", "at": 0}
+            body.update(by=r["name"], at=r["at"])
         return self.api("POST", "/api/credential-reset" + ("/" + what if what != "ask" else ""), who, body)
 
     def finish(self, who="laptop", **more):
@@ -233,13 +300,18 @@ class TestCredentialReset(WebBase):
         self.assertIn("Asked by laptop", body)
         self.assertIn('action="/credential-reset/stop"', body)
         tok = body.split('name="csrf" value="')[1][:64]
-        self.assertEqual(self.ask("/credential-reset/stop", {"csrf": tok})[0], 303)
+        at = self.r.wait.request["at"]
+        self.assertIn('name="at" value="%d"' % at, body)
+        for by, when in (("laptop", at - 1), ("phone", at), ("", "")):                  # (another request than the page shows)
+            self.assertEqual(self.ask("/credential-reset/stop", {"csrf": tok, "by": by, "at": when})[0], 303)
+            self.assertTrue(self.r.waits())
+        self.assertEqual(self.ask("/credential-reset/stop", {"csrf": tok, "by": "laptop", "at": at})[0], 303)
         self.assertFalse(self.r.waits())
-        self.assertEqual(self.api("POST", "/api/credential-reset/stop")[0], 409)
+        self.assertEqual(self.api("POST", "/api/credential-reset/stop", body={"by": "laptop", "at": at})[0], 409)
 
     def test_a_controller_without_a_role_stops_it_and_asks_for_nothing(self):
         real = self.c.role_of
-        with mock.patch.object(self.c, "role_of", lambda who, controller=False, watch=False: "" if who == "tablet" else real(who, controller, watch)):
+        with mock.patch.object(self.c, "role_of", lambda who, *a, **kw: "" if who == "tablet" else real(who, *a, **kw)):
             self.assertIn(self.do("ask", "tablet")[0], (403, 409))
             self.do("ask", "laptop")
             self.assertEqual(self.do("confirm", "tablet")[0], 403)
@@ -321,7 +393,7 @@ class TestCredentialReset(WebBase):
             self.assertIsNotNone(c.login(self.PW, "1.1.1.%d" % (n % 250)))
             r = c.cred_reset()
             r._tell = lambda text: None
-            r.wait.request = {"name": "laptop", "key": store.public_of(self.keys["laptop"]), "ran": r.wait.ran, "at": 1, "confirmed": "phone"}
+            r.wait.request = {"name": "laptop", "said": 1, "key": store.public_of(self.keys["laptop"]), "ran": r.wait.ran, "at": 1, "confirmed": "phone"}
             r.wait._save()
             count = [0]
 
@@ -377,14 +449,14 @@ class TestCredentialReset(WebBase):
         for p, (data, mode) in kept.items():
             util.write_bytes(p, data, mode)
 
-    def cli(self, who, what="", stdin=""):
+    def cli(self, who, what="", stdin="", more=(), porcelain=False):
         """`kiwi-server control credential-reset` on a controller, its answers from this page."""
         from types import SimpleNamespace
         api = SimpleNamespace(call=lambda method, path, body=None: self.api(method, path, who, body))
         out = io.StringIO()
         with mock.patch.object(controlsync, "api_for", lambda *a, **kw: (api, self.keys[who])), mock.patch.object(controlsync, "pull_api"), \
                 mock.patch.object(sys, "stdin", io.StringIO(stdin)), contextlib.redirect_stdout(out):
-            cli.control_credential_reset(SimpleNamespace(link=what, porcelain=False, fleet=self.f.path), self.c.fleet_dir, None)
+            cli.control_credential_reset(SimpleNamespace(link=what, porcelain=porcelain, fleet=self.f.path, more=list(more)), self.c.fleet_dir, None)
         return out.getvalue()
 
     def test_the_command_line(self):
@@ -394,7 +466,9 @@ class TestCredentialReset(WebBase):
             self.cli("phone", "finish")
         self.assertIn("stopped", self.cli("phone", "stop"))
         self.cli("laptop", "ask")
-        self.assertIn("laptop can finish", self.cli("phone", "confirm"))
+        with self.assertRaisesRegex(KiwiError, "laptop asked for .*: confirm it with laptop@"):
+            self.cli("phone", "confirm")                                # (nobody there to be asked)
+        self.assertIn("laptop can finish", self.cli("phone", "confirm", more=["laptop@%d" % self.r.wait.request["at"]]))
         self.c._close()                                                 # (its own key goes along only then)
         self.cli("laptop", "finish", "%s\n%s\n" % (self.recovery, NEW))
         self.all_new()
@@ -414,6 +488,12 @@ class TestCredentialReset(WebBase):
         with mock.patch.object(controlsync, "pull_api") as pull:
             controlsync.reset_finish(self.c.fleet_dir, "fleet.yaml", Api(), self.keys["laptop"], NEW, self.recovery, asked)
             pull.assert_called_once()
+            for lost in ((502, {}), (500, {}), (403, {}), (404, {})):       # (the proxy's word, or a crash: no word on what was done)
+                with mock.patch.object(Api, "call", lambda api, m, path, body=None: lost if path.endswith("/finish") else self.api(m, path, "laptop")):
+                    controlsync.reset_finish(self.c.fleet_dir, "fleet.yaml", Api(), self.keys["laptop"], NEW, self.recovery, asked)
+            with mock.patch.object(Api, "call", lambda api, m, path, body=None: (502, {})), self.assertRaisesRegex(KiwiError, "^keep the new") as e:
+                controlsync.reset_finish(self.c.fleet_dir, "fleet.yaml", Api(), self.keys["laptop"], NEW, self.recovery, asked)
+            self.assertEqual(util.error_name(e.exception), "recovery-not-sent")
             with self.assertRaisesRegex(KiwiError, "nothing changed"):       # (an earlier one that was done does not count)
                 controlsync.reset_finish(self.c.fleet_dir, "fleet.yaml", Api(), self.keys["laptop"], NEW, self.recovery, asked - 5)
         self.all_new()
@@ -446,10 +526,291 @@ class TestCredentialReset(WebBase):
         self.assertEqual(said[0][2], "emergency")
         self.assertNotIn(self.keys["laptop"], util.read_text(self.r.wait.path))
 
+    def persons(self, groups, persons):
+        """The network's accounts ({name: groups}) and whose each controller is: roles count from now on."""
+        c = self.c
+        c._roles_put(groups)
+        with c.lock:
+            sums = c._key_sums()
+
+            def put(got):
+                got["roles"] = True
+                for n, p in persons.items():
+                    got["controllers"][n] = {"person": p, "keys": [sums[n]]}
+            c._whose_put(put)
+
+    def watch(self, who):
+        """GET /api/watch as a phone asks it, with its watch token."""
+        with urllib.request.urlopen(urllib.request.Request(self.url + "/api/watch", headers={"Authorization": "Bearer " + self.tokens[who]})) as r:
+            return json.loads(r.read())
+
+    def test_a_confirm_is_for_the_request_that_was_shown(self):
+        """The laptop asked and the tablet is told to confirm it. A stolen phone stops that one and asks itself: no."""
+        self.do("ask", "laptop")
+        shown = self.api("GET", "/api/credential-reset", "tablet")[1]
+        self.do("stop", "phone")
+        self.assertEqual(self.do("ask", "phone")[0], 200)
+        for what in ("confirm", "stop"):
+            self.assertEqual(self.do(what, "tablet", by=shown["by"], at=shown["at"])[0], 409)
+            self.assertEqual(self.api("POST", "/api/credential-reset/" + what, "tablet", {})[0], 409)
+            with self.assertRaisesRegex(KiwiError, "phone asked meanwhile"):
+                self.cli("tablet", what, more=["%s@%d" % (shown["by"], shown["at"])])
+        self.assertEqual(self.api("GET", "/api/credential-reset", "phone")[1]["state"], "waiting")
+        self.assertEqual(self.finish("phone")[0], 409)
+
+    def test_an_admins_role_does_not_run_out(self):
+        """With the store closed nobody reads the accounts' roles, and with the accounts silent nobody can: the two that help after
+        7 days are the two that are lost."""
+        c, now = self.c, self.c.clock()
+        self.persons({"anna": ["admins"], "bob": ["admins"], "eve": ["viewers"]}, {"laptop": "anna", "phone": "bob", "tablet": "eve"})
+        c.clock = lambda: now + 6.5 * 86400
+        c._close()
+        self.assertEqual(self.do("ask", "laptop", key=self.keys["laptop"])[0], 200)
+        c.clock = lambda: now + 7.6 * 86400
+        self.at[0] += 25 * HOUR
+        self.assertEqual(self.api("GET", "/api/credential-reset", "laptop")[1]["can"], ["finish", "stop"])
+        self.assertEqual(self.do("stop", "phone")[0], 200)
+        self.assertEqual(self.do("ask", "laptop", key=self.keys["laptop"])[0], 200)
+        self.assertEqual(self.do("stop", "phone")[0], 200)
+        self.assertIsNotNone(c.login(self.PW))              # the store is open, and the accounts do not answer
+        self.assertEqual(c.role_of("laptop", controller=True), "")
+        self.assertEqual(self.do("ask", "tablet")[0], 403)
+        self.assertEqual(self.do("ask", "laptop")[0], 200)
+        self.assertEqual(c.role_of("laptop", controller=True), "admin")         # (while it is under way, for everything)
+        self.at[0] += 25 * HOUR
+        self.assertEqual(self.finish()[0], 200)
+        self.all_new()
+
+    def test_kiwi_server_asks_for_it_by_itself(self):
+        """Not as a by-product of the look at the machines, which is old while the control node's store is closed."""
+        self.do("ask", "laptop")
+        self.c._close()
+        got = json.loads(self.cli("phone", porcelain=True))
+        self.assertEqual((got["state"], got["by"], got["can"]), ("waiting", "laptop", ["confirm", "stop"]))
+        with open(os.path.join(os.path.dirname(cli.__file__), "..", "..", "gui", "kiwi-server-gui"), encoding="utf-8") as fh:
+            app = fh.read()
+        self.assertIn('ask(["control", "credential-reset", path, "--porcelain"]', app)
+        self.assertNotIn('live.get("reset")', app)
+
+    def test_a_full_disk_takes_no_page_away(self):
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        real = util.write_text
+
+        def full(path, *a, **kw):
+            if path.endswith(credreset.FILE):
+                raise OSError(28, "No space left on device")
+            return real(path, *a, **kw)
+        self.at[0] += HOUR + 1
+        with mock.patch.object(util, "write_text", full):
+            for look in ("", "shared"):
+                with mock.patch.dict(os.environ, KIWI_UI=look):
+                    for path in ("/", "/controllers", "/api/status", "/api/credential-reset"):
+                        self.assertEqual(self.ask(path)[0], 200, path)
+            self.assertEqual(self.do("ask", "laptop")[0], 409)
+            self.assertEqual(self.api("DELETE", "/api/controllers/tablet", "phone")[0], 200)
+        self.assertNotIn("tablet", dict(self.c.store.ways()))
+        self.do("ask", "laptop")
+        with mock.patch.object(util, "write_text", full), mock.patch.object(self.c, "audit", side_effect=OSError(28, "No space left on device")):
+            self.at[0] += 25 * HOUR
+            self.assertEqual(self.ask("/api/status")[0], 200)
+            self.assertIn("can replace", self.told[-1])                                 # (said, though nothing could be written)
+            self.assertEqual(self.do("stop", "phone")[0], 200)
+            self.assertIn("phone stopped", self.told[-1])
+
+    def test_a_viewers_controller_made_an_admins_confirms_nothing(self):
+        """A stolen admin laptop says that a phone, a controller for months, is an admin's now."""
+        self.persons({"anna": ["admins"], "eve": ["viewers"]}, {"laptop": "anna", "phone": "anna", "tablet": "eve"})
+        self.r.look()
+        self.at[0] += 30 * 86400
+        self.r.look()
+        self.c.set_person("tablet", "anna", "laptop", True)
+        self.assertEqual(self.c.role_of("tablet", controller=True), "admin")
+        self.do("ask", "laptop")
+        self.assertEqual(self.do("confirm", "tablet")[0], 409)
+        self.assertEqual(self.do("confirm", "phone")[0], 200)
+
+    def failing(self, times):
+        """The disk fails `times` times while the last step's files are put in place."""
+        real, n = util.settle, [0, times]
+
+        def settle(tmp, path):
+            if os.sep + store.SWAP + os.sep in tmp and os.path.basename(tmp).isdigit():
+                n[0] += 1
+                if n[0] > 2 and n[1] > 0:
+                    n[1] -= 1
+                    raise OSError(5, "Input/output error")
+            return real(tmp, path)
+        return mock.patch.object(util, "settle", settle)
+
+    def test_the_disk_fails_once_in_the_last_step(self):
+        self.do("ask", "laptop")
+        self.do("confirm", "phone")
+        with self.failing(1):
+            self.assertEqual(self.finish()[0], 200)
+        self.assertFalse(self.r.waits())
+        self.all_new()
+
+    def test_the_disk_fails_in_the_last_step(self):
+        """Both count from then on: nobody is told that nothing was replaced, no other two go on top, and it is finished later."""
+        self.do("ask", "laptop")
+        self.do("confirm", "phone")
+        asked = self.r.wait.request["at"]
+
+        class Api:
+            def call(api, method, path, body=None):
+                got = self.api(method, path, "laptop", body)
+                return lost if lost and path.endswith("/finish") else got
+        with self.failing(10 ** 6):
+            for lost in (None, (502, {})):          # (its own word, and a proxy's: then the state says it)
+                with self.assertRaisesRegex(KiwiError, "keep the new recovery key and password: they count from now on") as e:
+                    controlsync.reset_finish(self.c.fleet_dir, "fleet.yaml", Api(), self.keys["laptop"], NEW, self.recovery, asked)
+                self.assertEqual(util.error_name(e.exception), "recovery-not-sent")
+            self.assertTrue(self.api("GET", "/api/credential-reset", "laptop")[1]["begun"])
+            self.assertEqual(self.do("stop", "phone")[0], 409)
+        self.r.look()                               # (the disk takes it again)
+        self.assertEqual((self.r.waits(), self.r.wait.last["how"]), (False, "done"))
+        self.all_new()
+
+    def test_a_look_while_it_is_finished(self):
+        """Somebody asks how it stands in the middle of the last step: it waits for the end and leaves the open store alone."""
+        self.do("ask", "laptop")
+        self.do("confirm", "phone")
+        real, looks = util.settle, []
+
+        def settle(tmp, path):
+            if os.sep + store.SWAP + os.sep in tmp and not looks:
+                looks.append(threading.Thread(target=self.r.look))
+                looks[0].start()
+                looks[0].join(0.5)
+            return real(tmp, path)
+        with mock.patch.object(util, "settle", settle):
+            self.assertEqual(self.finish()[0], 200)
+        looks[0].join(20)
+        self.assertFalse(self.c.locked())
+        self.assertTrue(self.c._identity)
+        self.all_new()
+
+    def test_told_again_and_a_channel_that_failed(self):
+        del self.r._tell
+        sent, ok = [], {"ntfy": False, "mail": True}
+
+        def send(cfg, title, text, level="bad", network="", only=None):
+            got = [(w, ok[w], "no Internet") for w in ("ntfy", "mail") if not only or w in only]
+            sent.append(([w for w, _o, _y in got], text))
+            return got
+
+        def looked(seconds, count):
+            self.at[0] += seconds
+            self.r.look()
+            for t in [t for t in threading.enumerate() if t is not threading.current_thread() and "work" in t.name]:
+                t.join(20)
+            self.assertEqual(len(sent), count, sent)
+        with mock.patch.object(notify, "send", send), mock.patch.object(self.r, "_channels", lambda key="": ({}, "example.org")):
+            self.do("ask", "laptop")
+            looked(1, 1)
+            self.assertIn("in 24 hours, or once a second controller confirms", sent[0][1])
+            looked(credreset.CredentialReset.RETRY - 60, 1)
+            looked(61, 2)
+            self.assertEqual(sent[1][0], ["ntfy"])                          # only the one that failed
+            self.assertEqual(sum("could not tell by ntfy" in x for x in self.audit()), 1)
+            ok["ntfy"] = True
+            looked(601, 3)
+            looked(601, 3)
+            looked(6 * HOUR, 4)
+            self.assertEqual(sent[3][0], ["ntfy", "mail"])
+            looked(15 * HOUR, 5)
+            self.assertIn("It can in 3 hours", sent[4][1])
+            looked(3 * HOUR, 6)
+            self.assertIn("can replace the network password and the recovery key now", sent[5][1])
+            self.do("stop", "phone")
+            looked(1, 7)
+
+    def test_a_phone_is_told_as_long_as_it_waits(self):
+        """By the request itself, not by a line of the audit log that others can push out of it; whatever its role, and with the
+        store closed. A new key when it is told once more."""
+        c = self.c
+        self.persons({"anna": ["admins"], "eve": []}, {"laptop": "anna", "phone": "anna", "tablet": "eve"})
+        self.tokens = {n: c.watch_token(n) for n in ("laptop", "phone", "tablet")}
+        self.do("ask", "laptop")
+        with mock.patch.object(c, "audit_tail", return_value=[]):           # (a flood of wrong invite codes: none of its lines left)
+            first = self.watch("phone")["odd"]
+            self.assertIn("asked to replace", first[0]["text"])
+            self.assertEqual(self.watch("tablet")["odd"], first)
+            self.assertEqual(self.watch("laptop")["odd"], [])
+            self.at[0] += 7 * HOUR
+            self.r.look()
+            self.assertNotEqual(self.watch("phone")["odd"][0]["key"], first[0]["key"])
+            c._close()
+            self.assertIn("asked to replace", self.watch("phone")["odd"][0]["text"])
+            self.do("confirm", "phone")
+            self.assertIn("can replace", self.watch("tablet")["odd"][0]["text"])
+            self.do("stop", "phone")
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            self.watch("tablet")
+        with e.exception:
+            self.assertEqual(e.exception.code, 403)
+
+    def test_removed_while_the_store_is_closed(self):
+        """Who asks again after every stop, and stops the others' requests, is out also when nobody can open the store."""
+        c = self.c
+        self.do("ask", "phone")
+        c._close()
+        self.do("stop", "laptop")
+        self.assertEqual(self.do("ask", "phone", key=self.keys["phone"])[0], 200)
+        token = c._controller_token("phone")
+        self.assertEqual(self.api("DELETE", "/api/controllers/tablet", "laptop")[0], 400)       # (only one that asked, or stopped one)
+        status, got = self.api("DELETE", "/api/controllers/phone", "laptop")
+        self.assertEqual((status, "phone" in [x["name"] for x in got["controllers"]]), (200, False))
+        self.assertFalse(self.r.waits())
+        self.assertIsNone(c.challenge("phone"))
+        with mock.patch.object(c, "_controller_token", return_value=token):
+            for what in ("ask", "stop", "finish"):
+                self.assertEqual(self.do(what, "phone", key=self.keys["phone"])[0], 401, what)
+        self.assertIn("removed controller phone: refused from now on, its key leaves the secret store when it opens", self.audit())
+        again = controlmod.Control(self.f.path, kiwi_cmd=c.kiwi, run_dir=os.path.join(self.tmp, "ram2"))
+        self.assertIn("phone", again.barred()[0])                                               # (after a restart, too)
+        self.assertEqual(self.do("ask", "laptop", key=self.keys["laptop"])[0], 200)
+        self.do("stop", "laptop")
+        self.assertIsNotNone(c.login(self.PW))
+        for _ in range(100):
+            self.r.look()
+            if not self.r.wait.out:
+                break
+            threading.Event().wait(0.1)
+        self.assertNotIn("phone", dict(c.store.ways()))
+        self.assertNotIn("phone", c.barred()[0])
+
+    def test_another_machine_is_the_control_node(self):
+        """While this one holds, nothing counts, whoever asks how it stands."""
+        self.do("ask", "laptop")
+        with mock.patch.object(self.c.charge, "holds", return_value="another one"):
+            for _ in range(100):
+                self.at[0] += 60
+                self.api("GET", "/api/credential-reset", "phone")
+        self.assertGreater(self.r.wait.left(), 24 * HOUR - 1)
+
+    def test_a_controllers_key_goes_nowhere_without_tls(self):
+        for url, sent in (("http://control.example.org", 0), ("https://control.example.org", 1), ("http://127.0.0.1:8080", 1)):
+            api = controlsync.Api(url, verify=False)
+            with mock.patch.object(api, "call", side_effect=[(409, {"error": "closed", "closed": True}), (200, {"state": "waiting"})]) as call:
+                with contextlib.suppress(KiwiError):
+                    controlsync.reset_api(api, "ask", key="AGE-SECRET-KEY-1X")
+            self.assertEqual(sum("key" in (c.args[2] or {}) for c in call.call_args_list), sent, url)
+
+    def test_what_a_page_cannot_do_it_does_not_offer(self):
+        """The recovery key is made by the program that asks: Kiwi Server. The page as Kiwi shows it says so, before 24 hours are lost."""
+        mine = {"state": "ready", "by": "phone", "at": 5, "left": 0, "can": ["finish", "stop"]}
+        row = ui.reset_part(mine, "page")["rows"][0]
+        self.assertEqual([b["do"] for b in row["buttons"]], ["reset-stop:phone:5"])
+        self.assertIn("Finish in Kiwi Server", row["sub"])
+        rows = ui.reset_rows({"reset": {"state": "none", "can": ["ask"]}, "side": "page"})
+        self.assertEqual((rows[0].get("buttons") or [], rows[0]["sub"]), ([], "Both lost: ask in Kiwi Server"))
+        self.assertEqual(len(ui.reset_rows({"reset": {"state": "none", "can": ["ask"]}})[0]["buttons"]), 1)
+
     def test_words(self):
-        r = {"state": "waiting", "by": "laptop", "person": "anna", "left": 3 * HOUR, "can": ["confirm", "stop"]}
+        r = {"state": "waiting", "by": "laptop", "person": "anna", "at": 5, "left": 3 * HOUR, "can": ["confirm", "stop"]}
         part = ui.reset_part(r)
-        self.assertEqual([b["do"] for b in part["rows"][0]["buttons"]], ["reset-confirm", "reset-stop"])
+        self.assertEqual([b["do"] for b in part["rows"][0]["buttons"]], ["reset-confirm:laptop:5", "reset-stop:laptop:5"])
         self.assertIsNone(part["rows"][0]["buttons"][1]["ask"])                         # one click
         self.assertIn("3 h left", part["rows"][0]["sub"].replace(" hours", " h"))
         self.assertLessEqual(len(ui.RESET_INFO), 140)

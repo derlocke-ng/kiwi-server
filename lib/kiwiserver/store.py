@@ -1140,7 +1140,15 @@ class Store:
             if isinstance(e, OSError):
                 raise KiwiError("the new files could not be written (%s): nothing changed" % e)
             raise
-        self._swap_in(folder)
+        try:
+            self._swap_in(folder)
+        except OSError as e:
+            raise util.NamedError("swap-begun", "the disk failed in the last step (%s). It is finished as soon as the disk takes it, at "
+                                                "the next start of the control node at the latest" % e)
+
+    def swap_begun(self):
+        """Is a swap under way whose list was written? Then what it brings is what counts, and is still to be put in place."""
+        return os.path.isfile(os.path.join(self.dir, SWAP, "list"))
 
     def _swap_in(self, folder):
         for i, (path, mode) in enumerate(json.loads(util.read_text(os.path.join(folder, "list")))):

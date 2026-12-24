@@ -1975,13 +1975,21 @@ def reset_api(api, what="", body=None, key=None):
     """The credential reset (credreset.py) as the control node has it, after `what`: ask, confirm, stop or finish. `key`: this
     controller's own secret key, sent only when the store is closed there: it opens it for this one step."""
     status, out = api.call("POST", "/api/credential-reset/" + what, body or {}) if what else api.call("GET", "/api/credential-reset")
-    if status == 404 and "state" not in out:
+    if status == 404 and what != "finish" and "state" not in out:
         raise KiwiError("the control node is older than this kiwi-server: bring it up to date first")
     if status != 200 and out.get("closed") and key:
+        at = getattr(api, "u", None)
+        if at is not None and at.scheme != "https" and at.hostname not in ("localhost", "127.0.0.1", "::1"):
+            raise KiwiError("the secret store is closed there, and this controller reaches the control node without TLS: its key is not sent")
         return reset_api(api, what, dict(body or {}, key=key))
+    if status != 200 and (status not in (400, 401, 403, 409, 423) or not out.get("error")):      # (a proxy's word, or a crash: not
+        raise util.NamedError("control-node-silent", "the control node did not say it (%d)" % status)      # what became of it)
     if status != 200:
-        raise util.NamedError("reset-closed" if out.get("closed") else "reset-refused", out.get("error") or "the control node refused (%d)" % status)
+        raise util.NamedError("reset-closed" if out.get("closed") else "swap-begun" if out.get("begun") else "reset-refused", out["error"])
     return out
+
+
+KEEP_BOTH = "keep the new recovery key and password: "
 
 
 def reset_finish(fleet_dir, fleet_name, api, key, password, recovery, asked=0):
@@ -1991,15 +1999,18 @@ def reset_finish(fleet_dir, fleet_name, api, key, password, recovery, asked=0):
     try:
         reset_api(api, "finish", body, key)
     except util.NamedError as e:
+        if util.error_name(e) == "swap-begun":
+            raise util.NamedError("recovery-not-sent", KEEP_BOTH + "they count from now on. %s" % e)
         if util.error_name(e) != "control-node-silent":
             raise
         # the answer is lost, not what was done: how it ended is asked
         try:
-            last = reset_api(api).get("last") or {}
+            now = reset_api(api)
         except (KiwiError, OSError):
-            last = None
-        if last is None:
-            raise util.NamedError("recovery-not-sent", "keep the new recovery key and password: the control node did not say whether it took them (%s)" % e)
+            raise util.NamedError("recovery-not-sent", KEEP_BOTH + "the control node did not say whether it took them (%s)" % e)
+        if now.get("begun"):
+            raise util.NamedError("recovery-not-sent", KEEP_BOTH + "they count from now on, and the control node's disk failed in the last step")
+        last = now.get("last") or {}
         if last.get("how") != "done" or last.get("asked") != asked:
             raise KiwiError("the control node did not take them (%s): nothing changed" % e)
     try:

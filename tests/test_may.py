@@ -1536,6 +1536,16 @@ class WhoHasWhichRoleTest(WebBase):
             self.c._persons_gone()
             self.assertEqual(self.c._whose()["controllers"]["pixel"]["person"], "-")
             self.assertEqual(self.c._whose()["over"], ["id-1"])
+            # the control node's own look at the accounts beside this one may have said it again after it was written: the
+            # next one takes that back (it failed once on a slow runner, 23 Dec 2026)
+            self.c._nobodys(["pixel"])
+            self.assertTrue(self.c._no_ones)
+            self.c._persons_gone()
+            self.assertEqual(self.c._whose()["controllers"]["pixel"]["person"], "-")
+            for _ in range(50):
+                if not self.c._no_ones:
+                    break
+                time.sleep(0.1)
             self.assertFalse(self.c._no_ones)
 
     def test_no_controller_is_called_as_what_starts_jobs_by_itself(self):

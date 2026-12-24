@@ -8883,6 +8883,18 @@ class TestAsleep(Base):
         self.assertIsNone(self.run_script(hm(-5), hm(5), busy="restic"))   # a backup runs: not now
         self.assertIsNone(self.run_script(hm(-5), hm(5), busy="kiwi-role"))
 
+    def test_a_machine_off_on_demand_that_waits_for_its_password_says_so(self):
+        """lemonaide (24 Dec 2026): switched on, its boot system waited for the LUKS password, and the apps said Suspended:
+        no Unlock disk there. Off, it is its normal state as before."""
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"desk": {"role": "bare", "on_demand": True}}})
+        for place, state in ((None, "asleep"), ("192.168.2.68", "down")):          # (down and locked: Waiting for unlock)
+            with mock.patch.object(remote, "answering", lambda h: None), \
+                    mock.patch.object(unlock, "boot_key_unknown", lambda h: None), \
+                    mock.patch.object(unlock, "waiting_place", lambda h, p=place: (p, 22, None) if p else None):
+                rc, out, err = TestManage.run_cli(self, "status", f.path, "--porcelain")
+            h = json.loads(out)["hosts"][0]
+            self.assertEqual((h["state"], bool(h["locked"])), (state, place is not None), h)
+
     def test_asleep_in_its_window_is_no_problem_in_the_status(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
             "fig": {"role": "bare", "asleep": {"from": "00:00", "until": "23:59"}}}})
@@ -10748,6 +10760,11 @@ class TestUnlock(Base):
         self.assertIn("HostKeyAlias=[%s]:%d" % (name, port), argv)
         self.assertEqual(argv[-2:], ["root@192.168.122.247", "unlock"])
         self.assertNotIn("HostKeyAlias=[%s]:%d" % (name, port), unlock._initramfs_ssh_argv(h, name, ["-p", str(port)]))   # its own: as before
+        # CoreOS: its boot system's SSH is on port 22, and ssh looks for the bare address there: every one was "not on record",
+        # and no password was sent to it (lemonaide, 24 Dec 2026)
+        write(f.resolve_path("secrets/known_hosts.initramfs"), "[%s]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey\n" % name)
+        for at in (name, "192.168.122.247"):
+            self.assertIn("HostKeyAlias=[%s]:22" % name, unlock._initramfs_ssh_argv(h, at, ["-p", "22"], ["unlock"]))
         write(f.resolve_path("secrets/known_hosts.initramfs"), "")
         self.assertFalse([x for x in unlock._initramfs_ssh_argv(h, "192.168.122.247") if x.startswith("HostKeyAlias")])   # none on record
 
@@ -10786,7 +10803,7 @@ class TestUnlock(Base):
         f, h = self.tunnel_host()
         seen = []
 
-        def runner(argv, input=None, capture_output=True):
+        def runner(argv, input=None, capture_output=True, timeout=None):
             seen.append((argv, input))
             return subprocess.CompletedProcess(argv, 0, b"", b"")
         with mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: True):
@@ -10799,7 +10816,7 @@ class TestUnlock(Base):
         f, h = self.tunnel_host()
         tries = []
 
-        def runner(argv, input=None, capture_output=True):
+        def runner(argv, input=None, capture_output=True, timeout=None):
             tries.append(1)
             return subprocess.CompletedProcess(argv, 255 if len(tries) < 3 else 0, b"", b"banner exchange")
         with mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: addr == "192.168.2.61"):
@@ -10814,7 +10831,7 @@ class TestUnlock(Base):
             out.write("theonetimekey")
         seen = []
 
-        def runner(argv, input=None, capture_output=True):
+        def runner(argv, input=None, capture_output=True, timeout=None):
             seen.append((argv, input))
             if len(seen) == 1:      # the pinned key is the old installation's
                 return subprocess.CompletedProcess(argv, 255, b"", b"@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\nHost key verification failed.\n")
@@ -10847,7 +10864,7 @@ class TestUnlock(Base):
         f, h = self.tunnel_host()
         now = [0.0]
 
-        def runner(argv, input=None, capture_output=True):
+        def runner(argv, input=None, capture_output=True, timeout=None):
             now[0] += 5
             return subprocess.CompletedProcess(argv, 255, b"", b"Connection reset by peer")
         with mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: True), \
@@ -10858,7 +10875,7 @@ class TestUnlock(Base):
         f, h = self.tunnel_host()
         count = []
 
-        def runner(argv, input=None, capture_output=True):
+        def runner(argv, input=None, capture_output=True, timeout=None):
             count.append(1)
             return subprocess.CompletedProcess(argv, 1, b"", b"")
         with mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: True), self.assertRaisesRegex(KiwiError, "counts tries"):
@@ -10948,7 +10965,7 @@ class TestUnlock(Base):
         self.assertEqual(luks.shown_key(h), luks.one_time_key(h))                   # what its page shows: somebody types it at another site
         seen = []
 
-        def runner(argv, input=None, capture_output=True):
+        def runner(argv, input=None, capture_output=True, timeout=None):
             seen.append((argv, input))
             return subprocess.CompletedProcess(argv, 0, b"", b"")
         with mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: True):

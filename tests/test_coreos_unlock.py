@@ -82,7 +82,7 @@ class TestTheSender(unittest.TestCase):
     def send(self, results, away=True, host=None):
         ran = []
 
-        def runner(argv, input=None, capture_output=True):
+        def runner(argv, input=None, capture_output=True, timeout=None):
             ran.append(input)
             return types.SimpleNamespace(**dict({"stdout": b"", "stderr": b""}, **results.pop(0)))
         t = iter(range(0, 10000, 50))

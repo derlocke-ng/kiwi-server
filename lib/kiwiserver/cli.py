@@ -5849,6 +5849,7 @@ def cmd_apply(args):
                                   "after they answer" % (h.name, e))
                         if h.target in ("coreos", "ucore"):
                             unlock.drop_standin(h, tgt)
+                        renew_boot_ssh(h, tgt, servers)
                 elif h.target in ("coreos", "ucore"):
                     unlock.drop_standin(h, tgt)
                 if not unlock.wanted(h) and (h.target in ("debian", "coreos", "ucore")
@@ -5911,30 +5912,7 @@ def cmd_apply(args):
                 try:
                     unlock.bind(h, tgt, servers)
                 except KiwiError as e:
-                    # its rings are not there yet (the machine that serves them comes later): the disk
-                    # keeps the key for its screen until an apply after they answer
-                    try:
-                        bound = unlock.rings_bound(h, tgt)
-                    except KiwiError:
-                        bound = []
-                    if bound:
-                        # bound before, and a ring is only away now (22 Nov 2026: lychee off, and lime and papaya
-                        # were put to "its key only" for good): the binding stays as it is
-                        util.warn("%s: not all of its Tang servers answered (%s): its disk's Clevis binding stays as it was; the next "
-                                  "apply checks it again" % (h.name, str(e).splitlines()[-1][:120]))
-                    else:
-                        util.warn("%s: its disk has no Clevis binding to its Tang servers yet: %s. It unlocks with its LUKS password until an apply "
-                                  "after they answer" % (h.name, e))
-                    if not bound and h.target in ("coreos", "ucore"):
-                        unlock.drop_standin(h, tgt)
-                    elif not bound:
-                        remote.run(tgt, unlock.INSTALL_KEY_ONLY)
-                        if h.cfg["unlock"].get("ssh"):
-                            # who may reach its boot system (the openers) does not wait for every ring to answer
-                            try:
-                                unlock._initramfs_ssh(h, tgt, servers)
-                            except KiwiError as e2:
-                                util.warn("%s: its Boot SSH keys were not updated: %s" % (h.name, e2))
+                    tang_away(h, tgt, servers, e)
             elif h.target in ("coreos", "ucore"):      # the starter's TPM, on a machine with no rings: the console key instead
                 unlock.drop_standin(h, tgt)
             elif h.target == "debian" and luks.uses_one_time_key(h):    # encrypted, no ring: its key only
@@ -6164,6 +6142,43 @@ def cmd_apply(args):
         raise KiwiError("; ".join(([("were unreachable and skipped: %s" % ", ".join(away))] if away else [])
                                   + ([("left alone as the only master: %s" % ", ".join(alone))] if alone else [])
                                   + ([("not on the newest OS image: %s" % ", ".join(behind))] if behind else [])))
+
+
+def renew_boot_ssh(h, tgt, servers):
+    """SSH in its boot system brought up to date though not all of its Tang servers answer: that is when Unlock disk is
+    needed, and a boot system from an older release may not take the LUKS password (the owner's lemonaide, 24 Dec 2026: an
+    update left it as it was, and after the restart only its keyboard opened the disk)."""
+    if not h.cfg["unlock"].get("ssh"):
+        return
+    try:
+        unlock._initramfs_ssh(h, tgt, servers)
+    except KiwiError as e:
+        util.warn("%s: its Boot SSH was not updated (%s): after a restart Unlock disk may not open it, its LUKS password at its "
+                  "console does" % (h.name, str(e).splitlines()[-1][:160]))
+
+
+def tang_away(h, tgt, servers, e):
+    """An apply whose Clevis binding was not made or checked, as not every Tang server of the machine answered (`e`)."""
+    # its rings are not there yet (the machine that serves them comes later): the disk
+    # keeps the key for its screen until an apply after they answer
+    try:
+        bound = unlock.rings_bound(h, tgt)
+    except KiwiError:
+        bound = []
+    if bound:
+        # bound before, and a ring is only away now (22 Nov 2026: lychee off, and lime and papaya
+        # were put to "its key only" for good): the binding stays as it is
+        util.warn("%s: not all of its Tang servers answered (%s): its disk's Clevis binding stays as it was; the next "
+                  "apply checks it again" % (h.name, str(e).splitlines()[-1][:120]))
+    else:
+        util.warn("%s: its disk has no Clevis binding to its Tang servers yet: %s. It unlocks with its LUKS password until an apply "
+                  "after they answer" % (h.name, e))
+    if not bound and h.target in ("coreos", "ucore"):
+        unlock.drop_standin(h, tgt)
+    elif not bound:
+        remote.run(tgt, unlock.INSTALL_KEY_ONLY)
+    if bound or h.target not in ("coreos", "ucore"):
+        renew_boot_ssh(h, tgt, servers)
 
 
 def at_once(n, asked=None):

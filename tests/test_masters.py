@@ -461,10 +461,32 @@ class TestMasters(Base):
         f = self.network(text=text)
         rc, out, err = self.run_cli("masters", f.path, "crumble-b", "--in-use", "--porcelain")
         self.assertEqual(rc, 0, err)
-        warned = json.loads(out)["warnings"]
-        self.assertEqual([w["machine"] for w in warned], ["papaya"])
+        warned = {w["machine"]: w["text"] for w in json.loads(out)["warnings"]}
+        self.assertEqual(sorted(warned), ["crumble-b", "papaya"])           # (crumble-b: the provider's key, below)
         what, fix = config.control_on_one_words("crumble", ["crumble-b"])
-        self.assertIn(what, warned[0]["text"])
+        self.assertIn(what, warned["papaya"])
+
+    def test_the_second_master_is_told_to_get_a_provider_key_of_its_own(self):
+        """It starts with the first one's settings, the key at the VPN provider too (backlog 204 c). Said before it is put in use and
+        by validate after it, until it has another one; nothing is refused, and OpenVPN has a login, no key."""
+        f = self.network()
+        said = "it uses the VPN provider key of crumble. Give it a key of its own or take its VPN client out"
+        rc, out, err = self.run_cli("masters", f.path, "crumble-b", "--in-use", "--dry-run", "--porcelain")
+        self.assertEqual(rc, 0, err)
+        rows = ui.master_rows(json.loads(out))[0]
+        self.assertTrue([r for r in rows if r["title"] == "crumble-b" and r["sub"].startswith(said)], rows)
+        self.assertEqual(self.run_cli("masters", f.path, "crumble-b", "--in-use")[0], 0)
+
+        def validated():
+            rc, out, err = self.run_cli("validate", f.path)
+            self.assertEqual(rc, 0, err)
+            return out + err
+        self.assertEqual(validated().count(said), 1)
+        self.assertIn("crumble-b: " + said, validated())
+        text = util.read_text(f.path)
+        at = text.index("wireguard_private_key: k", text.index("crumble-b:"))
+        write(f.path, text[:at] + "wireguard_private_key: another" + text[at + len("wireguard_private_key: k"):])
+        self.assertNotIn("VPN provider key", validated())
 
     # ---- its first apply: the first master's VPN server state off it --------------------------------------------------
     def test_its_first_apply_takes_the_first_masters_wireguard_state_off_it(self):

@@ -116,7 +116,7 @@ class TestFirstRunApi(StoreBase):
         need no account come first, the providers follow under one heading. The values stay as they were."""
         _st, got, _h = self.call("GET", "/api/setup")
         ways = next(q for st in got["steps"] for q in st["questions"] if q["id"] == "exit")["options"]
-        self.assertEqual([o["value"] for o in ways if "group" not in o], ["riseup", "direct"])
+        self.assertEqual([o["value"] for o in ways if "group" not in o], ["direct", "riseup"])
         self.assertEqual({o["group"] for o in ways[2:]}, {"Through a VPN provider (more private; needs an account there)"})
         self.assertEqual([(o["value"], o["short"]) for o in ways[2:4]], [("mullvad", "Mullvad"), ("protonvpn", "Proton VPN")])
         with urllib.request.urlopen(self.url + "/setup") as r:

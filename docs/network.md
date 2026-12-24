@@ -12,8 +12,8 @@ A device can send its whole traffic through the VPN. Its Internet then comes out
 
 | | |
 |---|---|
-| **Riseup** | free and without an account. Run by volunteers, so it is slower |
-| **The master's own connection** | the simplest. Websites see your rented server's address |
+| **The master's own connection** | the default and the simplest. Websites see your rented server's address |
+| **Riseup** | a second VPN behind the master: websites see Riseup's address. Free and without an account. Run by volunteers, so it is slower |
 | **A VPN provider** | Mullvad, Proton VPN, NordVPN, Surfshark, AirVPN, Windscribe, IVPN, FastestVPN or another one with WireGuard. You need an account there |
 
 To change it, open the master's *Settings*, then the VPN client. If a device should only reach your network and keep its own Internet, give it a

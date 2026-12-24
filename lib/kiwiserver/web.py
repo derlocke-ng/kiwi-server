@@ -9970,7 +9970,7 @@ def make_app(control: Control):
         if not controller:
             raise KiwiError("a controller does this with its own key: Kiwi Server, or Kiwi on a phone")
         if what == "ask":
-            reset.ask(name, at)
+            reset.ask(name, at, str((body or {}).get("key") or ""))
         elif what == "confirm":
             reset.confirm(name, at)
         elif what == "finish":
@@ -9990,15 +9990,15 @@ def make_app(control: Control):
     @app.post("/api/credential-reset")
     @app.post("/api/credential-reset/{what}")
     async def api_reset_do(request: Request, what: str = "ask"):
-        """The network password and the recovery key are both lost. {} asks for new ones (an admin controller; 24 hours), confirm: a
-        second admin controller ends the wait, stop: every controller, and an admin's login. finish {password, recovery, copy_key,
-        key?}: by the controller that asked; `recovery` is the public half of the recovery key it made, `key` its own secret key, only
-        when `closed`. -> the state (GET). 409: not now."""
+        """The network password and the recovery key are both lost. {key?} asks for new ones (an admin controller; 24 hours), confirm:
+        a second admin controller ends the wait, stop: every controller, and an admin's login. finish {password, recovery, copy_key,
+        key?}: by the controller that asked; `recovery` is the public half of the recovery key it made. `key`: its own secret key,
+        only when the store is `closed`. -> the state (GET). 409: not now."""
         who = asking(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
-        body = await api_body(request) if what == "finish" else {}
-        if body is None:
+        body = await api_body(request)
+        if body is None and what == "finish":
             return JSONResponse({"error": "a JSON object: {password, recovery, copy_key}"}, status_code=400)
         try:
             await run_in_threadpool(reset_do, request, what, who[-1], body)

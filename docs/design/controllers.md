@@ -346,8 +346,9 @@ while the secret store is closed. A finished wait stays open for 7 days. One req
 is told, and the next one waits 24 hours again. Using the network password or the recovery key to replace the
 other ends a request.
 
-**Closed store.** The controller sends its own secret key with the last step, and the control node opens the
-store with it. It is used in memory for that step and kept nowhere. The control node that has the store open
+**Closed store.** The controller sends its own secret key when it asks (the notification settings are in the
+store) and with the last step, and the control node opens the store with it. It is used in memory for that step
+and kept nowhere. The control node that has the store open
 already knows all that this key opens. If the control node's disk key does not open the pair that signs for the
 desktops, that pair is lost with the old keys: a new one is made, and the desktops need an enrolment code each.
 
@@ -363,6 +364,9 @@ step (`Store.swap`). Before its list is written nothing has changed; after it th
   controller that stopped it. Remove it, then ask again. No request is under way then, so nothing is refused.
 - *Ask again and again to keep the refusal up:* no. The controller that asked can always be removed, which ends
   its request.
+- *Close the store first, so that nobody is told:* no. Asking then takes its key, which opens the store for the
+  notification settings.
+- *Change the notification settings first, then ask:* yes. Overview and the other controllers say it all the same.
 - *Move the clock:* no use. No clock time is compared, and time while the control node is off does not count.
 - *Confirm itself:* not with the same key, and not with a controller it let in: one that confirms must have been a
   controller for 7 days when the reset was asked for. Two stolen admin controllers that are both older can.

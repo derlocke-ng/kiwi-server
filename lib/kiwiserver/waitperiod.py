@@ -7,6 +7,7 @@ passes. A restart loses the last minute at most.
 """
 import hashlib
 import json
+import os
 import threading
 import time
 
@@ -111,7 +112,10 @@ class WaitPeriod:
                 return None
             self._count()
             self.request, self.last = None, self._ended(r, how, by)
-            self._save()                    # (a full disk: an error, and stopped until the next start all the same)
+            try:
+                self._save()
+            except OSError:                 # (a full disk: without the file nothing is asked after a restart either)
+                os.remove(self.path)
             return r
 
     def may_confirm(self, name, key):
@@ -134,12 +138,6 @@ class WaitPeriod:
             self.request = dict(self.request, confirmed=name)
             self._save()
             return self.request
-
-    def note(self, **more):
-        with self.lock:
-            if self.request:
-                self.request = dict(self.request, **more)
-                self._save()
 
     def done_text(self, by):
         """The file as it is once the request is done: put in place together with what was asked for, then load()."""

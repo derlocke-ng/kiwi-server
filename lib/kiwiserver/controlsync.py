@@ -1848,28 +1848,25 @@ def recovery_api(fleet_dir, fleet_name, password, recovery, key=None):
                               "controller still opens with the old one, until a sync with it has gone through (%s)" % e)
 
 
-def reset_api(api, what="", body=None):
-    """The credential reset (credreset.py) as the control node has it, after `what`: ask, confirm or stop."""
+def reset_api(api, what="", body=None, key=None):
+    """The credential reset (credreset.py) as the control node has it, after `what`: ask, confirm, stop or finish. `key`: this
+    controller's own secret key, sent only when the store is closed there: it opens it for this one step."""
     status, out = api.call("POST", "/api/credential-reset/" + what, body or {}) if what else api.call("GET", "/api/credential-reset")
     if status == 404 and "state" not in out:
         raise KiwiError("the control node is older than this kiwi-server: bring it up to date first")
+    if status != 200 and out.get("closed") and key:
+        return reset_api(api, what, dict(body or {}, key=key))
     if status != 200:
         raise util.NamedError("reset-closed" if out.get("closed") else "reset-refused", out.get("error") or "the control node refused (%d)" % status)
     return out
 
 
 def reset_finish(fleet_dir, fleet_name, api, key, password, recovery, asked=0):
-    """The new network password and the public half of the new recovery key to the control node; this controller's own secret
-    key only when the store is closed there, which it opens for this one step. Then this copy takes the node's. `asked`: when it
-    was asked for, which tells this reset from an earlier one."""
+    """The new network password and the public half of the new recovery key to the control node. Then this copy takes the
+    node's. `asked`: when it was asked for, which tells this reset from an earlier one."""
     body = {"password": password, "recovery": storemod.public_of(recovery), "copy_key": storemod.copy_key_from(recovery)}
     try:
-        try:
-            reset_api(api, "finish", body)
-        except util.NamedError as e:
-            if util.error_name(e) != "reset-closed":
-                raise
-            reset_api(api, "finish", dict(body, key=key))
+        reset_api(api, "finish", body, key)
     except util.NamedError as e:
         if util.error_name(e) != "control-node-silent":
             raise

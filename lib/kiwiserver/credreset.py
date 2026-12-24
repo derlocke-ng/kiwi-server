@@ -7,6 +7,7 @@ password and a new recovery key, which it made itself: this node gets that key's
 goes in place in one step (Store.new_ways). While a reset is under way, what would take somebody's say away is refused
 (may.frozen).
 """
+import contextlib
 import os
 import re
 import secrets as pysecrets
@@ -24,6 +25,7 @@ class CredentialReset:
     def __init__(self, control):
         self.control = control
         self.wait = WaitPeriod(os.path.join(control.dir, FILE), now=lambda: control.clock())
+        self._read = None               # the notification settings as read when it was asked: for while the store is closed
 
     # ---- who --------------------------------------------------------------------------------------------------------
     def _who(self):
@@ -54,10 +56,6 @@ class CredentialReset:
             c.audit("control", "the credential reset ended: %s" % (
                 "its controller is gone" if what == "gone" else "not finished in %d days" % self.wait.OPEN_DAYS), host=r["name"])
             self._tell("The credential reset of %s ended." % r["name"])
-        r = self.wait.request
-        if r and not r.get("told") and not c.locked():      # (the store was closed when it was asked: the channels are in it)
-            self.wait.note(told=True)
-            self._tell(self._asked(r))
 
     def waits(self):
         return self.wait.request is not None
@@ -89,13 +87,43 @@ class CredentialReset:
                                               ("stop", key or admin)) if ok]
             return out
 
-    def ask(self, name, address="?"):
+    def ask(self, name, address="?", key=""):
+        """`key`: the controller's own secret key, for a closed store only (finish): the notification settings are in it, and
+        who closed it first and asked then would be told of nowhere."""
         self.look()
-        r = self.wait.ask(name, self._admin(name))
-        self.control.audit(name, "asked for a credential reset", address=address)
-        if not self.control.locked():
-            self.wait.note(told=True)
-            self._tell(self._asked(r))
+        c, mine = self.control, self._admin(name)
+        if c.locked():
+            with self._alone():
+                opened = self._open(mine, key)
+                try:
+                    self._read = self._channels()
+                finally:
+                    if opened:
+                        c._close()
+        r = self.wait.ask(name, mine)
+        c.audit(name, "asked for a credential reset", address=address)
+        self._tell(self._asked(r))
+
+    @contextlib.contextmanager
+    def _alone(self):
+        c = self.control
+        if not c.lock.acquire(timeout=c.MOVE_WAIT):
+            raise util.NamedError("move-busy", "a job is running on the control node: try again when it has ended. Nothing changed")
+        try:
+            yield
+        finally:
+            c.lock.release()
+
+    def _open(self, mine, key):
+        """A closed store opened with the asking controller's own key (`mine`: its public half): True. It was open: False."""
+        c = self.control
+        if not c.locked():
+            return False
+        if not storemod.is_identity(key) or storemod.public_of(key) != mine:
+            raise util.NamedError("reset-closed", "the secret store is closed: this controller's key opens it")
+        c.store.recover_move()
+        c._open(key)
+        return True
 
     def confirm(self, name, address="?"):
         self.look()
@@ -127,19 +155,26 @@ class CredentialReset:
     def _tell(self, text):
         """On every notification channel, beside the request. The controllers' own notification is the audit log's line (Control.ODD)."""
         c = self.control
-        if c.locked():
-            return
 
         def work():
-            from . import cli, config, notify
+            from . import notify
             try:
-                fleet = config.Fleet.load(c.fleet_path)
-                network = str(fleet.defaults.get("domain") or "")
-                for way, ok, why in notify.send(cli.notify_config(fleet), "Kiwi %s: credential reset" % network, text, "emergency", network):
+                if not c.locked():
+                    self._read = self._channels()
+                if self._read is None:          # (closed since a restart: the audit log and the controllers have it)
+                    return
+                cfg, network = self._read
+                for way, ok, why in notify.send(cfg, "Kiwi %s: credential reset" % network, text, "emergency", network):
                     c.audit("control", "told by %s: %s" % (way, text) if ok else "could not tell by %s: %s" % (way, why))
             except Exception as e:      # noqa: BLE001 -- said; the request stands without it
                 util.warn("control: the credential reset was not told: %s" % e)
         threading.Thread(target=work, daemon=True).start()
+
+    def _channels(self):
+        """(the notification settings, the network's name), from the open store."""
+        from . import cli, config
+        fleet = config.Fleet.load(self.control.fleet_path)
+        return cli.notify_config(fleet), str(fleet.defaults.get("domain") or "")
 
     # ---- the new password and recovery key ----------------------------------------------------------------------------
     def finish(self, name, password, recovery, copy_key, key="", address="?"):
@@ -155,34 +190,24 @@ class CredentialReset:
         other = storemod.kind_error(recovery, st.pq())
         if other:
             raise storemod.KindError(other)
-        if not c.lock.acquire(timeout=c.MOVE_WAIT):
-            raise util.NamedError("move-busy", "a job is running on the control node: try again when it has ended. Nothing changed")
-        try:
-            with self.wait.lock:            # (a stop comes before this, or finds nothing to stop)
-                mine, r = self._admin(name), self.wait.request
-                if r is None:
-                    raise KiwiError("no credential reset is under way: nothing changed")
-                if r["name"] != name or r["key"] != mine:
-                    c.audit(name, "a credential reset refused: another controller asked for it", host=r["name"], address=address)
-                    raise KiwiError("%s asked for the credential reset, and finishes it: nothing changed" % r["name"])
-                if self.wait.left():
-                    raise KiwiError("the credential reset still waits: nothing changed")
-                was_locked = c.locked()
-                if was_locked:
-                    if not storemod.is_identity(key) or storemod.public_of(key) != mine:
-                        raise util.NamedError("reset-closed", "the secret store is closed: this controller's key opens it")
-                    st.recover_move()
-                    c._open(key)
-                elif c._pushed():
-                    raise KiwiError("the network data was just pushed: try again")
-                try:
-                    self._replace(name, password, recovery, copy_key)
-                except BaseException:
-                    if was_locked and not c.locked():
-                        c._close()
-                    raise
-        finally:
-            c.lock.release()
+        with self._alone(), self.wait.lock:         # (a stop comes before this, or finds nothing to stop)
+            mine, r = self._admin(name), self.wait.request
+            if r is None:
+                raise KiwiError("no credential reset is under way: nothing changed")
+            if r["name"] != name or r["key"] != mine:
+                c.audit(name, "a credential reset refused: another controller asked for it", host=r["name"], address=address)
+                raise KiwiError("%s asked for the credential reset, and finishes it: nothing changed" % r["name"])
+            if self.wait.left():
+                raise KiwiError("the credential reset still waits: nothing changed")
+            opened = self._open(mine, key)
+            if c._pushed():
+                raise KiwiError("the network data was just pushed: try again")
+            try:
+                self._replace(name, password, recovery, copy_key)
+            except BaseException:
+                if opened and not c.locked():
+                    c._close()
+                raise
         c.audit(name, "a credential reset set a new network password and recovery key", address=address)
         c._note_copy_login(password)
         self._tell("%s set a new network password and recovery key." % name)

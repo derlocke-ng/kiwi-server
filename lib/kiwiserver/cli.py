@@ -6464,7 +6464,7 @@ def control_credential_reset(args, fleet_dir, key):
         raise KiwiError("ask, confirm, stop or finish")
     api, key = controlsync.api_for(fleet_dir, key, timeout=120)
     if what != "finish":
-        r = controlsync.reset_api(api, what)
+        r = controlsync.reset_api(api, what, key=key if what == "ask" else None)
         if args.porcelain:
             print(json.dumps(r))
             return

@@ -5,8 +5,10 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
+import threading
 import unittest
 import urllib.error
 import urllib.request
@@ -14,7 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
-from kiwiserver import cli, control as controlmod, controlsync, credreset, may, store, ui, util, waitperiod  # noqa: E402
+from kiwiserver import cli, control as controlmod, controlsync, credreset, may, notify, store, ui, util, waitperiod  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 HOUR = 3600
@@ -260,6 +262,10 @@ class TestCredentialReset(WebBase):
                                    ("PUT", "/api/fleet", {"base": "", "files": {}}), ("POST", "/api/accounts", {})):
             status, got = self.api(method, path, "laptop", body)
             self.assertEqual((status, got.get("reset") or "stop it first" in got.get("error", "")), (423 if method != "DELETE" else 400, True), path)
+        with mock.patch.object(self.c, "start", return_value="1") as start:         # a job: by what it changes
+            self.assertEqual(self.api("POST", "/api/jobs", "laptop", {"action": "rotate-seed"})[0], 423)
+            start.assert_not_called()
+            self.assertEqual(self.api("POST", "/api/jobs", "laptop", {"action": "status"})[0], 200)
         self.assertEqual(self.c.store.ways(), ways)
         self.assertFalse(self.c.locked())
         self.assertEqual(self.api("GET", "/api/controllers", "phone")[0], 200)
@@ -308,14 +314,14 @@ class TestCredentialReset(WebBase):
         and each rename of the change, the next start has all of it or none."""
         self.c.answers._hold(self.c.answers._put({"keys": {"x": "pem"}, "now": "seed half"}, self.c.answers._to()))
         kept = self.files()
-        real, seen, n = util.settle, [], 0
+        real, tidy, seen, n = util.settle, shutil.rmtree, [], 0
         while True:
             self.put(kept)
             c = self.started()
             self.assertIsNotNone(c.login(self.PW, "1.1.1.%d" % (n % 250)))
             r = c.cred_reset()
             r._tell = lambda text: None
-            r.wait.request = {"name": "laptop", "key": store.public_of(self.keys["laptop"]), "ran": r.wait.ran, "at": 1, "confirmed": "phone", "told": True}
+            r.wait.request = {"name": "laptop", "key": store.public_of(self.keys["laptop"]), "ran": r.wait.ran, "at": 1, "confirmed": "phone"}
             r.wait._save()
             count = [0]
 
@@ -325,8 +331,11 @@ class TestCredentialReset(WebBase):
                     if count[0] == n + 1:
                         raise Cut()
                 return real(tmp, path)
+
+            def rmtree(path, *a, **kw):             # (nothing is tidied up after the power went)
+                return None if count[0] > n else tidy(path, *a, **kw)
             try:
-                with mock.patch.object(util, "settle", cut):
+                with mock.patch.object(util, "settle", cut), mock.patch.object(shutil, "rmtree", rmtree):
                     r.finish("laptop", NEW, store.public_of(self.recovery), store.copy_key_from(self.recovery))
             except Cut:
                 pass
@@ -380,7 +389,7 @@ class TestCredentialReset(WebBase):
 
     def test_the_command_line(self):
         self.assertIn("no credential reset is under way", self.cli("laptop"))
-        self.assertIn("24 h", self.cli("laptop", "ask"))
+        self.assertIn("1 d left", self.cli("laptop", "ask"))
         with self.assertRaisesRegex(KiwiError, "laptop asked for it"):
             self.cli("phone", "finish")
         self.assertIn("stopped", self.cli("phone", "stop"))
@@ -409,16 +418,31 @@ class TestCredentialReset(WebBase):
                 controlsync.reset_finish(self.c.fleet_dir, "fleet.yaml", Api(), self.keys["laptop"], NEW, self.recovery, asked - 5)
         self.all_new()
 
-    def test_told_on_the_channels(self):
-        """The message that it was asked goes out when the store opens, where it was closed."""
+    def test_told_on_the_channels_with_the_store_closed(self):
+        """Who closes the store and asks then is told of all the same: asking takes its key, for the notification settings."""
+        del self.r._tell
+        sent = threading.Event()
+        said = []
+
+        def send(cfg, title, text, level="bad", network=""):
+            said.append((cfg, text, level))
+            sent.set()
+            return [("ntfy", True, "")]
+        util.write_text(self.f.path, util.read_text(self.f.path).replace("defaults:", "defaults:\n  notify: { ntfy: { url: https://ntfy.example/x } }", 1))
+        self.c.save_fleet()
         self.c._close()
-        self.do("ask", "laptop")
-        self.assertEqual(self.told, [])
-        self.assertIsNotNone(self.c.login(self.PW))
-        self.r.look()
-        self.r.look()
-        self.assertEqual(len(self.told), 1)
-        self.assertIn("laptop asked", self.told[0])
+        status, got = self.do("ask", "laptop")
+        self.assertEqual((status, got.get("closed")), (409, True))
+        self.assertFalse(self.r.waits())
+        self.assertEqual(self.do("ask", "laptop", key=self.keys["phone"])[0], 409)
+        with mock.patch.object(notify, "send", send):
+            self.assertEqual(self.do("ask", "laptop", key=self.keys["laptop"])[0], 200)
+            self.assertTrue(sent.wait(20))
+        self.assertTrue(self.c.locked())
+        self.assertEqual(said[0][0]["ntfy"]["url"], "https://ntfy.example/x")
+        self.assertIn("laptop asked", said[0][1])
+        self.assertEqual(said[0][2], "emergency")
+        self.assertNotIn(self.keys["laptop"], util.read_text(self.r.wait.path))
 
     def test_words(self):
         r = {"state": "waiting", "by": "laptop", "person": "anna", "left": 3 * HOUR, "can": ["confirm", "stop"]}

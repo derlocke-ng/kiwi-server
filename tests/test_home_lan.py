@@ -297,7 +297,7 @@ class TestHome(AtHome):
 
     def test_a_node_that_passes_nothing_on_is_left(self):
         """It answers itself, and no master answers through it, though each takes its ticket: a firewall that refuses what goes on, a
-        node with no way to a master. The PC was shut in there (review of 24 Dec 2026)."""
+        node with no way to a master."""
         self.arrive()
         went = {}
 

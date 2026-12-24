@@ -3075,7 +3075,8 @@ def make_app(control: Control):
             LANS.append(ipaddress.ip_network(_n, strict=False))
         except ValueError:
             pass
-    LAN_OPEN = ("/api/controller/hello", "/api/ca", "/healthz", "/api/report", "/api/client-report", "/api/agent/first-key", "/api/charge")
+    LAN_OPEN = ("/api/controller/hello", "/api/ca", "/healthz", "/api/report", "/api/client-report", "/api/agent/first-key", "/api/charge",
+                "/api/device/near")
     # (GET /api/watch comes with a token too: its watch token, which the gate below lets through as any Bearer)
     LAN_SIGNED = ("/api/pieces/", "/api/client/", "/api/netboot/")
 
@@ -6861,6 +6862,17 @@ def make_app(control: Control):
                                         h.get("x-kiwi-sign") or "")
         if body is None:
             return JSONResponse({"error": sig}, status_code=503 if "locked" in sig else 404 if sig.startswith("no node") else 403)
+        return PlainTextResponse(body.decode(), headers={"X-Kiwi-Sign": sig, "Cache-Control": "no-store"})
+
+    @app.get("/api/device/near")
+    def device_near(request: Request):
+        """The gateway nodes and the tickets for a phone at home (near.desk_lines, near.tickets), no login: signed with the pre-shared key
+        of its WireGuard config, and so is the answer. No key is in it. Every refusal reads the same."""
+        h = request.headers
+        body, sig = control.device_near(*(h.get("x-kiwi-" + k) or "" for k in ("key", "time", "nonce", "sign")), address=address(request))
+        if body is None:
+            status, why = {"closed": (503, "the control node is locked"), "many": (429, "too many at once: try again")}.get(sig, (403, "refused"))
+            return JSONResponse({"error": why}, status_code=status, headers={"Retry-After": "60"} if status == 429 else None)
         return PlainTextResponse(body.decode(), headers={"X-Kiwi-Sign": sig, "Cache-Control": "no-store"})
 
     def desktop_rows():

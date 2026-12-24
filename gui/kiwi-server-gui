@@ -8353,14 +8353,16 @@ class Window(Adw.ApplicationWindow):
         dlg.set_default_response("later")
 
         def answer(_d, r):
-            if r != "mine":
-                return
-
-            def done(rc, out, err):
-                self.toast("In sync" if rc == 0 else "Out of sync: %s" % ((err or out).strip().splitlines() or ["?"])[-1][:160])
-            run_cli_then(self.cli, ["control", "push", path, "--force"], done, timeout=180)
+            if r == "mine":
+                self.put_there(path)
         dlg.connect("response", answer)
         dlg.present(self)
+
+    def put_there(self, path):
+        """This controller's network data goes into the synced folder, whatever that holds."""
+        def done(rc, out, err):
+            self.toast("In sync" if rc == 0 else "Out of sync: %s" % ((err or out).strip().splitlines() or ["?"])[-1][:160])
+        run_cli_then(self.cli, ["control", "push", path, "--force"], done, timeout=180)
 
     def no_access(self, path, say=False):
         """This controller has the network and its key does not open the synced folder's data: it was removed, or nobody accepted it yet."""
@@ -8369,12 +8371,15 @@ class Window(Adw.ApplicationWindow):
         self._no_access = path
         dlg = Adw.AlertDialog(heading="No access",
                               body="This controller's key does not open the data in the synced folder: it was removed, or not accepted yet. "
-                                   "It can ask to join again.")
+                                   "It can ask to join again. If nobody removed it, put this controller's data there.")
         dlg.add_response("later", "Not now")
+        dlg.add_response("mine", "This controller's")
         dlg.add_response("ask", "Ask to join")
         dlg.set_default_response("later")
 
         def answer(_d, r):
+            if r == "mine":
+                self.put_there(path)
             if r != "ask":
                 return
 

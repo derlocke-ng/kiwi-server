@@ -80,8 +80,9 @@ class Case(tk.StoreBase):
         """This controller's store as {path: bytes}."""
         return merge.store_tree(util.read_bytes(self.st.file), store.keyring_key(self.st.store_id()))
 
-    def save_there(self, tree, listed, network, before=(), encrypt=None):
-        """A whole save: this store, list of keys and network file, signed with the keys in that store. `encrypt`: for the keys in this file."""
+    def save_there(self, tree, listed, network, before=(), encrypt=None, copy=False):
+        """A whole save: this store, list of keys and network file, signed with the keys in that store. `encrypt`: for the keys in this file.
+        `copy`: signed with the key of the network backups too."""
         shutil.rmtree(self.folder)
         os.makedirs(self.folder)
         path = os.path.join(self.folder, "secrets.recipients")
@@ -91,7 +92,9 @@ class Case(tk.StoreBase):
         m = self.write_there({"secrets.age": store.encrypt_bytes(encrypt, merge._pack({p[8:]: d for p, d in tree.items() if p.startswith("secrets/")})),
                               "fleet.yaml.age": store.encrypt_bytes(encrypt, network)}, before=list(before))
         own = {n: x["key"] for n, x in store.folder_keys_in(tree.get(merge.FOLDER_KEYS)).items()}
-        self.write_there({}, signed={n: controlsync._signature(k, m) for n, k in own.items()}, copy="")
+        m = {k: v for k, v in m.items() if k not in ("signed", "copy")}
+        self.write_there({}, signed={n: controlsync._signature(k, m) for n, k in own.items()},
+                         copy=controlsync._signature(tree["secrets/" + store.COPY_KEY].decode().strip(), m) if copy else "")
         return m["revision"]
 
     def own_conf(self, *text):
@@ -101,9 +104,6 @@ class Case(tk.StoreBase):
             self.st.sync()
         return [util.read_text(os.path.join(d, "secrets", "own.conf")) for d in (self.dir, os.path.dirname(self.laptop))
                 if os.path.isfile(os.path.join(d, "secrets", "own.conf"))]
-
-    def known(self):
-        return controlsync._folder_known(self.dir)
 
     def listed(self):
         """Who opens the store, the same in both copies and the folder."""
@@ -181,17 +181,19 @@ class TestSigned(Case):
         for signed in (True, False):
             with self.subTest(signed=signed):
                 self.put(kept)
+                was = self.manifest()["revision"]
                 if not signed:
                     self.write_there({}, before=self.manifest()["before"] + [now], signed={}, copy="")
+                self.assertTrue(controlsync.other_copy(self.dir)[1])            # (what Compare goes by)
                 for rc, out in ((lambda got: (got[0], got[2]))(self.here("pull")), self.laptop_does("pull")):
-                    self.assertEqual((rc, "another value on each side" in out), (1, True), out)
+                    self.assertEqual((rc, "another value on each side" in out), (1, True) if signed else (0, False), out)
                 self.assertEqual(self.own_conf(), ["two", "two"])
                 self.assertIn("# two", util.read_text(self.f.path))
                 self.assertIn("# two", util.read_text(self.laptop))
-                self.assertTrue(controlsync.other_copy(self.dir)[1])            # (what Compare goes by)
+                self.assertEqual(self.manifest()["revision"] == was, signed)                # (else: it had that one, and its data is there again)
 
     def test_only_the_revision_that_was_there_is_known(self):
-        """The ones before it that a signed manifest names go on into the next save, and are not taken for known."""
+        """The ones before it that a signed manifest names go on into the next save, and are not taken for ones that this controller had."""
         self.both_joined()
         right = self.older()
         other = self.write_there({"fleet.yaml.age": store.encrypt_bytes(os.path.join(self.folder, "secrets.recipients"), b"# another\n")},
@@ -207,13 +209,13 @@ class TestSigned(Case):
         self.write_there({}, before=m["before"], signed={n: controlsync._signature(k, m) for n, k in keys.items()})
         self.ok(self.here("pull"))
         self.assertIn("# from the laptop", util.read_text(self.f.path))
-        self.assertIn(m["revision"], self.known())
-        self.assertNotIn(other, self.known())
+        self.assertIn(m["revision"], controlsync._folder_had(self.dir))
+        self.assertNotIn(other, controlsync._folder_had(self.dir))
         with open(self.f.path, "a") as f:
             f.write("# next\n")
         self.ok(self.here("push"))
         self.assertEqual(self.manifest()["before"][-len(m["before"]) - 1:], m["before"] + [m["revision"]])
-        self.assertNotIn(other, self.known())
+        self.assertNotIn(other, controlsync._folder_had(self.dir))
         self.put(another)
         for way in ("pull", "push"):
             self.assertIn(REFUSED, self.here(way)[2])

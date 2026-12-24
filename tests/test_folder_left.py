@@ -8,6 +8,8 @@ import sys
 import unittest
 from unittest import mock
 
+import yaml
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 sys.path.insert(0, HERE)
@@ -112,18 +114,28 @@ class TestSomebodyLeft(Case):
         return list(store.folder_keys_in(tree[merge.FOLDER_KEYS]).values())
 
     def test_a_forced_pull_does_not_take_back_who_left(self):
+        """Also of a save that this controller had before: only then is it looked at again."""
         tree, listed, network, before = self.before_it_left()
-        for known in (False, True):
-            with self.subTest(known=known):
-                there = self.save_there(tree, listed, network + b"# from there %d\n" % known, before)
-                if known:
-                    controlsync._note_folder(self.dir, self.known() + [there])
+        there = self.save_there(tree, listed, network + b"# from there\n", before)
+        kept = self.older("theirs")
+        for n in range(2):
+            with self.subTest(n=n):
+                self.assertEqual(there in controlsync._folder_had(self.dir), bool(n))
+                if n:
+                    self.put(kept)
+                    self.ok(self.here("pull"))                  # (nothing in it is new)
+                    self.assertNotIn("# from there", util.read_text(self.f.path))
+                    self.assertNotEqual(self.manifest()["revision"], there)
+                self.put(kept)
                 self.ok(self.here("pull", "--force"))
-                self.assertIn("# from there %d" % known, util.read_text(self.f.path))
+                self.assertIn("# from there", util.read_text(self.f.path))
                 self.assertNotIn("old", dict(self.st.ways()))
-                self.assertEqual(self.own_conf()[0], "older" if known else "new")          # (a known one is a copy that was put back)
+                self.assertEqual(self.own_conf()[0], "new")
                 self.ok(self.laptop_does("pull"))
                 self.assertEqual(self.listed(), ["desktop", "laptop", "recovery"])
+                util.write_bytes(self.f.path, network, 0o600)
+                self.ok(self.here("push"))
+                self.ok(self.laptop_does("pull"))
 
     def test_who_is_new_is_named(self):
         for n, name in enumerate(("tablet", "phone")):
@@ -136,10 +148,13 @@ class TestSomebodyLeft(Case):
             self.assertNotIn("warning", self.ok(self.laptop_does("pull")))
             self.ok(self.here("pull"))
 
-    def add_there(self, name):
-        r = subprocess.run([sys.executable, "-m", "kiwiserver", "secrets", "add", self.laptop, name, self.key()], capture_output=True, text=True,
+    def secrets_there(self, *args):
+        r = subprocess.run([sys.executable, "-m", "kiwiserver", "secrets", args[0], self.laptop, *args[1:]], capture_output=True, text=True,
                            env=self.env, stdin=subprocess.DEVNULL)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def add_there(self, name):
+        self.secrets_there("add", name, self.key())
 
     def test_who_joined_where_a_removal_was_not_known(self):
         """Out and named, whichever side counts."""
@@ -221,6 +236,112 @@ class TestSomebodyLeft(Case):
         self.assertIn("out of it now: desktop", self.ok(self.laptop_does("pull")))
         return mine
 
+    def came_through(self, own=False, merged=False):
+        """The laptop was off and takes a save with a setting of its own and another line of known hosts (`merged`: with changes of its own
+        in one); this controller, which knows who was removed, does not. `own`: that save has a signing key that nobody else has."""
+        tree, listed, network, before = self.before_it_left()
+        data = yaml.safe_load(network)
+        data["hosts"]["a"] = {"admin": {"ssh_keys": ["ssh-ed25519 AAAA theirs"]}}
+        tree["secrets/known_hosts"] = b"a ssh-ed25519 theirs\n"
+        if own:
+            tree[merge.FOLDER_KEYS] = json.dumps({**json.loads(tree[merge.FOLDER_KEYS]), "x": {"key": "ab" * 32, "out": ""}}).encode()
+        self.save_there(tree, listed, yaml.safe_dump(data, sort_keys=False).encode(), before)
+        there, self.taken = os.path.dirname(self.laptop), self.older("taken")
+        if merged:
+            tk.write(os.path.join(there, "secrets", "laptop.conf"), "x")
+            tk.write(os.path.join(there, "secrets", "known_hosts"), "b ssh-ed25519 ours\n")
+        self.ok(self.laptop_does("pull"))
+        self.assertIn("theirs", util.read_text(self.laptop))
+        self.assertIn(ASKED, self.here("pull")[2])
+        self.ok(self.here("push", "--keep", "here"))
+        for way in ("pull", "push"):
+            rc, out = self.laptop_does(way)
+            self.assertEqual((rc, "This controller has the setting a.admin, secrets/known_hosts from the folder, from before it knew who was "
+                              "removed" in out, "laptop.conf" in out), (1, True, False), out)
+        return [os.path.join(d, "secrets", n) for n in ("known_hosts", "laptop.conf") for d in (self.dir, there)]
+
+    def left_out(self, own=False, merged=False):
+        hosts, hosts_there, conf, conf_there = self.came_through(own, merged)
+        theirs = self.taken
+        self.ok(self.laptop_does("push", "--keep", "there"))
+        self.ok(self.here("pull"))
+        for again in (False, True):             # (and that save put back once more: the laptop had it)
+            if again:
+                self.put(theirs)
+                self.ok(self.laptop_does("pull"))
+                self.ok(self.here("pull"))
+            for p in (self.f.path, self.laptop):
+                self.assertNotIn("theirs", util.read_text(p))
+        self.assertEqual([os.path.isfile(p) for p in (conf, conf_there)], [merged] * 2)
+        self.assertEqual([util.read_text(p) if os.path.isfile(p) else "" for p in (hosts, hosts_there)], ["b ssh-ed25519 ours\n" if merged else ""] * 2)
+        self.assertEqual(self.listed(), ["desktop", "laptop", "recovery"])
+
+    def test_what_came_through_the_folder_is_left_out(self):
+        self.left_out()
+
+    def test_what_came_through_the_folder_with_a_signing_key_of_its_own(self):
+        self.left_out(own=True)
+
+    def test_what_came_through_the_folder_and_was_saved_with_changes_of_ones_own(self):
+        self.left_out(merged=True)
+
+    def test_what_came_through_the_folder_with_both(self):
+        self.left_out(own=True, merged=True)
+
+    def test_what_came_through_the_folder_stays_with_a_yes(self):
+        self.came_through()
+        self.ok(self.laptop_does("push", "--keep", "here"))
+        self.ok(self.here("pull"))
+        self.assertIn("theirs", util.read_text(self.f.path))
+        self.assertIn("in sync", self.ok(self.laptop_does("pull")))
+
+    def test_a_new_recovery_key_and_a_removal_elsewhere(self):
+        """The new one opens the store on both in the end, whoever syncs first and whichever side counts the first time."""
+        for first in ("here", "laptop"):
+            for keep in ("there", "here"):
+                with self.subTest(first=first, keep=keep):
+                    if "old" not in dict(self.st.ways()):
+                        self.st.add("old", self.key())
+                    self.ok(self.here("push"))
+                    self.ok(self.laptop_does("pull"))
+                    new = self.key()
+                    self.st.replace("recovery", new)
+                    self.secrets_there("remove", "old")
+                    said, asked, answers = "", 0, [keep]            # (every answer after the first: the folder's)
+                    order = [lambda *a: (lambda r: (r[0], r[1] + r[2]))(self.here(*a)), self.laptop_does]
+                    for _round in range(3):
+                        for sync in order if first == "here" else order[::-1]:
+                            for way in ("pull", "push"):
+                                rc, out = sync(way)
+                                said += out
+                                if rc:
+                                    self.assertIn("Which counts for that", out)
+                                    said += self.ok(sync("push", "--keep", answers.pop() if answers else "there"))
+                                    asked += 1
+                    self.assertEqual(self.listed(), ["desktop", "laptop", "recovery"])
+                    self.assertEqual(dict(self.st.ways())["recovery"], new)
+                    self.assertLessEqual(asked, 3)
+                    self.assertIn("opens nothing that is saved from now on", said)
+
+    def test_no_signing_key_here(self):
+        """Lost or damaged: then nothing says who was removed, and a person is asked by name."""
+        tree, listed, network, before = self.before_it_left()
+        path = os.path.join(self.secrets, store.FOLDER_KEYS)
+        for damage in (os.remove, lambda p: tk.write(p, "{")):
+            damage(path)
+            self.st.sync()
+            self.save_there(tree, listed, network, before, copy=True)
+            for way in ("pull", "push"):
+                self.assertIn("signing keys are gone, so it cannot tell whether who saved the folder was removed; it lets in the controller key of old", self.here(way)[2])
+            self.assertNotIn("old", dict(self.st.ways()))
+            self.ok(self.here("push", "--keep", "here"))
+            self.assertNotIn("old", dict(self.st.ways()))
+        rc, out = self.laptop_does("pull")
+        if rc:
+            self.ok(self.laptop_does("push", "--keep", "there"))
+        self.ok(self.here("pull"))
+        self.assertEqual(self.listed(), ["desktop", "laptop", "recovery"])
+
     def test_a_list_without_this_controller_is_not_taken(self):
         """Not with an answer either; and the other controllers have it with their next sync."""
         self.without_this_one(own=False)
@@ -277,7 +398,7 @@ class TestSomebodyLeft(Case):
         os.remove(os.path.join(self.secrets, "gone.conf"))
         self.own_conf("one")
         self.ok(self.here("push"))
-        os.remove(os.path.join(self.dir, controlsync.FOLDER_KNOWN))
+        os.remove(os.path.join(self.dir, controlsync.FOLDER_HAD))
         self.st.remove("old")
         self.own_conf("two")
         self.ok(self.here("push"))

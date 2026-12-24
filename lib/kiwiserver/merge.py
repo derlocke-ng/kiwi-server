@@ -271,33 +271,53 @@ def _keys_of(tree, *names):
 def folder_ways(here, there, last=b""):
     """The list of the store's keys that a merge with a synced folder ends with, as merge_ways gives it; None when both sides know the
     same removals (late): then merge_ways makes it. Else who knows more says who is in, and the other side's list does not count. When
-    each side removed somebody, who is in both lists stays, with this side's recovery key and network password, and nobody whom one of
-    the two removed. Who joined here since the last sync stays too: `last` is the list then (b"": not known)."""
+    each side removed somebody, who is in both lists stays, and nobody whom one of the two removed; the recovery key and the network
+    password are the other side's then, unless that one was replaced here. Who joined here since the last sync stays too: `last` is the
+    list then (b"": not known)."""
     late_here, late_there = late(here, there)
     if not (late_here or late_there):
         return None
     h, t = [storemod.list_ways(_text(x)) for x in (here, there)]
-    known, listed = {k for _n, k in storemod.list_ways(last.decode(errors="replace"))}, {k for _n, k in t}
-    joined = [(n, k) for n, k in h if known and k not in known | listed and n not in {x for x, _k in t}]
+    known, listed, names = {k for _n, k in storemod.list_ways(last.decode(errors="replace"))}, {k for _n, k in t}, {n for n, _k in t}
+    kinds = [{storemod.is_pq(k) for _n, k in x} for x in (h, t)]        # (a rekey on one side gave everyone another key: by name then)
+    joined = [(n, k) for n, k in h if known and k not in known | listed and n not in names and storemod.is_pq(k) in kinds[1]]
     side, says, ways = (there, [there], t + joined) if not late_there else (here, [here], h)
     if late_here and late_there:
-        says, ways = [there, here], [(n, k) for n, k in h if n in NEVER_OUT or k in listed or (n, k) in joined]
+        says, ways = [there, here], [(n, k) for n, k in h if n in NEVER_OUT or k in listed or (n, k) in joined or kinds[0] != kinds[1] and n in names]
     removed = {}
     for x in says:                          # (a side's removal of a key that it lists is over, whatever its line says)
         its = {storemod.key_sum(k) for _n, k in storemod.list_ways(_text(x))}
         removed.update({r: back or r[0] in its for r, back in storemod.list_removed(_text(x)).items()})
     out = {k for (k, _tag), back in removed.items() if not back}
-    return _finished([(n, k) for n, k in ways if n in NEVER_OUT or storemod.key_sum(k) not in out], removed, side, here, there)
+    ways = [(n, k) for n, k in ways if n in NEVER_OUT or storemod.key_sum(k) not in out]
+    if side is there or not late_here:
+        return _finished(ways, removed, dict.fromkeys(NEVER_OUT, side), here, there)
+    sides = {n: there if _keys_of(there, n) and not _replaced(here, there, n) and kinds[0] == kinds[1] else here for n in NEVER_OUT}
+    now = [w for w in ways if w[0] not in NEVER_OUT] + [w for n in NEVER_OUT for w in _keys_of(sides[n], n)]
+    return _finished(now, removed, sides, here, there, now + _keys_of(here, *NEVER_OUT))
+
+
+def _replaced(here, there, name):
+    """Whether the other side's recovery key (or network password, `name`) is one that was replaced here."""
+    gone = {k for (k, _tag), back in storemod.list_removed(_text(here)).items() if not back}
+    return any(storemod.key_sum(k) in gone for _n, k in _keys_of(there, name))
+
+
+def not_known(here, there):
+    """What the other side did not know when it was saved, in words: who was removed here, or only a new recovery key or network password."""
+    h, t = [set(storemod.folder_keys_in(x.get(FOLDER_KEYS))) for x in (here, there)]
+    new = [way_words(n).replace("the ", "the new ") for n in NEVER_OUT if _replaced(here, there, n)]
+    return " and ".join(new) if new and len(h - t) <= len(new) else "who was removed here"
 
 
 def own_ways(merged, here, there):
     """The finished list again, with this side's recovery key and network password."""
     ways = storemod.list_ways(_text(merged))
     now = [w for w in ways if w[0] not in NEVER_OUT] + _keys_of(here, *NEVER_OUT)
-    return _finished(now, storemod.list_removed(_text(merged)), here, here, there, ways)
+    return _finished(now, storemod.list_removed(_text(merged)), dict.fromkeys(NEVER_OUT, here), here, there, ways)
 
 
-def _finished(ways, removed, side, here, there, before=()):
+def _finished(ways, removed, sides, here, there, before=()):
     lines = storemod.list_removals(list(before) or ways, ways, removed)
     for x in (here, there):                         # (as the side has it which holds the same)
         if sorted(storemod.list_ways(_text(x))) == sorted(ways) and storemod.list_removed(_text(x)) == lines:
@@ -305,18 +325,96 @@ def _finished(ways, removed, side, here, there, before=()):
             break
     else:
         text = storemod.Store._ways_text(ways, storemod.list_id(_text(here)), lines).encode()
-    return text, {name: side for name in NEVER_OUT if _keys_of(here, name) != _keys_of(there, name)}, []
+    return text, {name: sides[name] for name in NEVER_OUT if _keys_of(here, name) != _keys_of(there, name)}, []
+
+
+# ---- what came through a synced folder ---------------------------------------------------------
+# A controller that did not know of a removal takes what the one who was removed saves. So it notes what came through the folder,
+# setting by setting: when somebody who knew of the removal does not have it, a person says whether it stays (controlsync._reconcile).
+def _items(tree):
+    """{(path, key, key …): a hash of the value}: the settings of a map one by one, the lines of a list, any other file whole."""
+    import yaml
+    out = {}
+
+    def walk(value, at):
+        if isinstance(value, dict) and value:
+            for k, v in value.items():
+                walk(v, at + (str(k),))
+        else:
+            out[at] = hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+    for path, data in tree.items():
+        if path == WAYS or path in WITH or path in ITS_OWN:
+            continue
+        if path in LISTS:
+            out.update({(path, x): "" for x in data.decode(errors="replace").splitlines() if x.strip()})
+            continue
+        got = None
+        if path in YAMLS + JSONS:
+            with contextlib.suppress(ValueError, yaml.YAMLError):
+                got = (json.loads if path in JSONS else yaml.safe_load)(data.decode())
+        walk(got if isinstance(got, dict) else data.decode("latin-1"), (path,))
+    return out
+
+
+def came(before, after, had=None):
+    """The note of what came through the folder (bytes), when this copy goes from the tree `before` to `after`; `had`: the note so far."""
+    b, a, was = _items(before), _items(after), dict(_noted(had))
+    return json.dumps([[k, v] for k, v in a.items() if b.get(k) != v or was.get(k) == v]).encode()
+
+
+def _noted(note):
+    return [(tuple(k), v) for k, v in json.loads(note or b"[]")]
+
+
+def in_doubt(note, here, there):
+    """What came here through the folder (`note`), is here as it came, and is not on the other side: the keys of _items."""
+    h, t = _items(here), _items(there)
+    return [k for k, v in _noted(note) if h.get(k) == v and t.get(k) != v]
+
+
+def doubt_words(doubt, here, there):
+    """in_doubt in words: machines, devices and settings by name, files by theirs."""
+    network, t = {p: here[p] for p in YAMLS if p in here}, _items(there)
+    names = one_sided(_without(network, set(_items(network)) - set(doubt), {}), there) if doubt else []
+    other = [".".join(k[2:] if k[1] in ("hosts", "clients") else k[1:]) for k in doubt if k[0] in YAMLS and k in t]
+    files = sorted({k[0] for k in doubt if k[0] not in YAMLS})
+    return names + (["the setting%s %s" % ("s" * (len(other) != 1), ", ".join(other[:12]))] if other else []) + (
+        files[:12] + (["%d more files" % (len(files) - 12)] if len(files) > 12 else []))
+
+
+def without(here, doubt, there):
+    """The tree `here` without what is in doubt."""
+    return _without(here, set(doubt), _items(there)) if doubt else here
+
+
+def _without(tree, gone, there):
+    import yaml
+    out = dict(tree)
+    for path in {k[0] for k in gone}:
+        if (path,) in gone:
+            out.pop(path, None)
+        elif path in LISTS:
+            out[path] = "".join(x + "\n" for x in tree[path].decode(errors="replace").splitlines() if (path, x) not in gone).encode()
+        else:
+            def left(value, at):
+                kept = {k: left(v, at + (str(k),)) if isinstance(v, dict) and v else v for k, v in value.items() if at + (str(k),) not in gone}
+                # (a map that is empty now goes with its last setting, unless the other side has it)
+                return {k: v for k, v in kept.items() if v != {} or value[k] == {} or any(x[:len(at) + 1] == at + (str(k),) for x in there)}
+            got = left((json.loads if path in JSONS else yaml.safe_load)(tree[path].decode()), (path,))
+            out[path] = (json.dumps(got, indent=1, sort_keys=True) + "\n" if path in JSONS
+                         else yaml.safe_dump(got, sort_keys=False, allow_unicode=True, width=1000)).encode()
+    return out
 
 
 def list_rules(merged, here, there, me):
     """The rules for a list of the store's keys that comes through a synced folder (docs/design/signed-folder.md), asked of the finished
     one before it is taken: (whether it leaves out this controller, whose public key is `me`: then it is never taken; the recovery key
-    or the network password, when it has another one than here; whom a side that is late takes out or lets in). The last two need a
-    person's yes, by name."""
+    or the network password, when it has another one than here; whom a side that is late takes out; whom it lets in). What is not empty
+    needs a person's yes, by name. A side without any signing key cannot say who is late: then the last two hold for both."""
     now, had = [{k: n for n, k in storemod.list_ways(_text(x))} for x in (merged, here)]
-    moved = {k: n for x, y in ((had, now), (now, had)) for k, n in x.items() if k not in y and n not in NEVER_OUT}
-    return (me in had and me not in now, [way_words(n) for n in NEVER_OUT if _keys_of(merged, n) != _keys_of(here, n)],
-            sorted(way_words(n) for n in moved.values()) if late(here, there)[1] else [])
+    asks = late(here, there)[1] or bool(there) and not storemod.folder_keys_in(here.get(FOLDER_KEYS))
+    moved = [sorted(way_words(n) for k, n in x.items() if k not in y and n not in NEVER_OUT) if asks else [] for x, y in ((had, now), (now, had))]
+    return (me in had and me not in now, [way_words(n) for n in NEVER_OUT if _keys_of(merged, n) != _keys_of(here, n)], *moved)
 
 
 def new_ways(now, before):

@@ -29,13 +29,12 @@ list of keys included. With a control node nothing changes: it knows each contro
 | is that of this controller's last sync | nothing is new there |
 | is signed with every key here | taken or merged |
 | is signed with some of the keys here: saved by a controller that does not know yet who left, or by the one who left | a person says which side counts, as for any setting both sides changed. *This one's*: the folder gets this controller's data, and the other controller brings its changes with its next sync. *The other one's*: the two are merged, by the rules below. `pull --force` does the same |
-| is an older save that this controller took, saved or found there signed (`control/folder-revisions`) | merged as an older copy that was put back |
+| is one that this controller had itself (`control/folder-revisions`), and not signed with every key it has now: an older save that was put back | nothing in it is new: what is not here any more was left out since. This controller's data goes there again |
 | has none of these signatures | refused, nothing is taken. **Sync** the controller that saved it last, or `control push --force` puts this one's there. What was there does not become one of the folder's revisions |
 
 - **The revisions before** say whether the folder's data has what this controller had at its last sync. They are believed when every
   key here signed the manifest. Without that the data is merged, and what only one side has is kept and named. A controller
-  keeps the list with its last sync, so its next save carries the history on. A revision in that list does not count as one
-  that this controller knows.
+  keeps the list with its last sync, so its next save carries the history on.
 - **The first time.** A computer that joins has nothing to check with. It takes what its key opens when every key in
   that same store signed it and its list has this key.
 - **The recovery key.** The manifest has a second signature, with the key that signs network backups. The recovery key gives
@@ -49,18 +48,24 @@ list of keys included. With a control node nothing changes: it knows each contro
 - **A removed controller** is out once the removal is saved. Take away its access to the folder too: with it, it can still
   delete files there, and a controller that knows of the removal asks about what it saves there.
 
-## The rules for the list of keys
+## The rules
 
-The folder does not know the controllers, as a control node does. So these hold for every list that comes through it. They are
-asked of the finished list, right before it is taken, in one place (`merge.list_rules`):
+The folder does not know the controllers, as a control node does. So these hold for every list of keys that comes through it.
+The first four are asked of the finished list, right before it is taken, in one place (`merge.list_rules`):
 
 1. A controller never takes a list without its own key. Not with an answer, and not with `--force`.
 2. Only a side that knew of every removal can change who is in. Each removal makes a signing key, so a side that lacks one of the
    other's keys did not know of one. Its list does not count. It keeps only whom it accepted since its last sync.
 3. When each side has a removal that the other one does not know, a person says yes to whom the other side takes out, by
-   name. Nobody comes in that way.
-4. Another recovery key or network password needs a person's yes, once on each controller. `--keep here` keeps this one's.
+   name. Nobody comes in that way. The same goes for a controller whose own signing keys are gone: it cannot tell who is late.
+4. Another recovery key or network password needs a person's yes, once on each controller. `--keep here` keeps this one's. With a
+   removal on each side one that was replaced here does not come back. The sync says afterwards which one opens the store.
 5. Only a computer itself asks to join, with its own key. A person accepts the key whose fingerprint that computer shows.
+6. What came through the folder to a controller that did not know of a removal, and what the side that knew of it does not have, is
+   not taken for that controller's own. That goes for the network file and the secrets. It is named, setting by setting, and a
+   person says whether it stays: `--keep there` leaves it out. What was changed on that controller itself is not in question.
+   So each controller notes what comes through the folder, before it takes it (`control/folder-came.age`, encrypted for the
+   store's keys).
 
 Whoever is new or out through a sync is named. When the other side counts although it did not know who was removed, its changes
 come in, and every secret that was changed here stays, so also what was rotated because of the removal. When each side has a

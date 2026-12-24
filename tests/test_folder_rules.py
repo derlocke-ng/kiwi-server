@@ -1,6 +1,6 @@
 """The rules of a synced folder (docs/design/signed-folder.md), after every step of random orders of saves, answers and absences: three
-controllers of the network, and one that was removed and still writes to the folder. Now and then the power goes out. age and the keyring are stood in for, so that an
-order takes a second; the folder, the stores and the syncs are the real ones."""
+controllers of the network, and one that was removed and still writes to the folder. Now and then the power goes out. age and the keyring
+are stood in for, so that an order takes a second; the folder, the stores and the syncs are the real ones."""
 import collections
 import contextlib
 import hashlib
@@ -17,6 +17,8 @@ import types
 import unittest
 from unittest import mock
 
+import yaml
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 
@@ -25,7 +27,9 @@ from kiwiserver import controlsync, merge, store, util  # noqa: E402
 SEED, ORDERS, STEPS = 20261223, int(os.environ.get("KIWI_FOLDER_ORDERS") or 45), 45        # (more of them by hand)
 LETTERS = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 OWN = ("desktop", "laptop", "office")
-MANIFEST, LIST = controlsync.MANIFEST, "secrets.recipients"
+MANIFEST, LIST, SALT = controlsync.MANIFEST, "secrets.recipients", "control/salt"
+WORDS = {"recovery": "the recovery key", "control": "the network password"}
+THEIRS = re.compile(rb"theirs\d+")
 
 
 class Cut(BaseException):
@@ -63,6 +67,8 @@ class Controller:
         self.name, self.world, self.dir, self.ram = name, world, os.path.join(tmp, name), os.path.join(tmp, name + "-ram")
         self.key = world.newkey()
         self.public = public_of(self.key)
+        self.joined = set()                     # the keys that were let in here since its last sync
+        self.synced = set()                     # its signing keys at its last sync
         os.makedirs(self.dir)
         os.makedirs(self.ram)
 
@@ -77,7 +83,11 @@ class Controller:
 
     def tree(self):
         """Every file of the network data."""
-        return {**{n: util.read_bytes(os.path.join(self.dir, n)) for n in (LIST, "fleet.yaml")}, **merge.read_tree(os.path.join(self.dir, "secrets"))}
+        return {**{n: util.read_bytes(os.path.join(self.dir, n)) for n in (LIST, SALT, "fleet.yaml")}, **merge.read_tree(os.path.join(self.dir, "secrets"))}
+
+    def theirs(self):
+        """What of the removed one is in it."""
+        return set(THEIRS.findall(b" ".join(self.tree().values())))
 
     def signing(self):
         return set(store.folder_keys_in(self.tree().get(store.FOLDER_KEYS)))
@@ -125,17 +135,24 @@ class World:
         self.opened = False                     # a person said yes to the removed one's recovery key: from then on it reads what that one saves
         self.made = set()                       # the signing key that was made when `old` was removed
         self.told = {}                          # {a revision of the folder: whether who saved it knew of the removal}
+        self.where = {}                         # {something of the removed one's: how a question names it}
+        self.holds = {}                         # {a revision of the folder: what of the removed one's is in it}
+        self.made_with = {}                     # {a revision of the folder: the signing keys in its store}
+        self.yes = set()                        # what of it a person said yes to: by name, or by saying that its save counts
+        self.new = set()                        # the values of own.conf from after the removal
         os.makedirs(self.folder)
         self.own = [Controller(n, tmp, self) for n in OWN]
         recovery, self.old = self.newkey(), self.newkey()
         self.guests = {}                        # controllers that take no part: {name: public key}
-        ways = [(c.name, c.public) for c in self.own] + [("old", public_of(self.old)), ("recovery", public_of(recovery))]
+        ways = [(c.name, c.public) for c in self.own] + [("old", public_of(self.old)), ("recovery", public_of(recovery)), ("control", public_of(self.newkey()))]
         for c in self.own:
             with c.at_it() as st:
                 util.write_text(st.recipients, store.Store._ways_text(ways, "id"), 0o644)
                 util.write_bytes(st.file, store.encrypt_bytes(st.recipients, merge._pack({"own.conf": b"0", store.COPY_KEY: b"c" * 64})), 0o600)
                 st.unlock(c.key)
-                util.write_text(os.path.join(c.dir, "fleet.yaml"), "name: x\nset: {}\n")
+                util.write_text(os.path.join(c.dir, "fleet.yaml"), "name: x\nhosts:\n  a: {}\nset:\n  x: 0\n")
+                os.makedirs(os.path.join(c.dir, "control"))
+                util.write_text(os.path.join(c.dir, SALT), "00")
         # the removed one: its keys, the signing keys and the newest store it could read, and every save it saw
         self.keys, self.signs, self.tree, self.network, self.seen, self.asked = [self.old], {}, None, b"", [], set()
 
@@ -155,6 +172,9 @@ class World:
     def look(self, by=None):
         """The removed one looks at the folder, after a step `by` a controller or its own."""
         self.told.setdefault(self.revision(), bool(by and by.knows))
+        if by:
+            self.holds.setdefault(self.revision(), by.theirs())
+            self.made_with.setdefault(self.revision(), by.signing())
         kept = {n: util.read_bytes(os.path.join(self.folder, n)) for n in controlsync.ON_NODE + (MANIFEST,) if os.path.isfile(os.path.join(self.folder, n))}
         if MANIFEST not in kept or kept in self.seen:
             return
@@ -165,9 +185,16 @@ class World:
             self.network = kept["fleet.yaml.age"].partition(b"\n")[2]
             self.signs.update({n: x["key"] for n, x in store.folder_keys_in(self.tree.get(merge.FOLDER_KEYS)).items()})
 
-    def says(self, c, how, keep=None, cut=0):
-        """One sync of `c`, and what has to hold after it."""
-        had, knew, there, secret = c.ways(), c.knows, self.told.get(self.revision()), c.tree()["own.conf"]
+    def says(self, c, how, keep=None, cut=0, question=""):
+        """One sync of `c`, and what has to hold after it. `question`: what the answer `keep` is to."""
+        had, knew, there, secret, forced = c.ways(), c.knows, self.told.get(self.revision()), c.tree()["own.conf"], "pull force" in how
+        signs, mine, gone = self.made_with.get(self.revision(), set()), c.signing(), store.list_removed(c.tree()[LIST].decode())
+        late = signs < mine and self.revision() not in controlsync._folder_had(c.dir)      # (only the folder's side)
+        whole = not os.path.isfile(os.path.join(c.dir, controlsync.FOLDER_STAMP + controlsync.UNFINISHED))      # (else nothing says who joined since)
+        if keep == "there" or forced:
+            self.yes |= self.holds.get(self.revision(), set())
+        elif keep:
+            self.yes |= {x for x in c.theirs() if self.where[x] in question}
         name, text = c.sync(*how, keep=keep, cut=cut)
         self.said.append("%s %s %s -> %s" % (c.name, "+".join(how), keep or "", name or "ok"))
         now = c.ways()
@@ -179,18 +206,37 @@ class World:
                 fail("an error, and the list is another one")
             if name not in ("changed-both-sides", "folder-not-signed", "folder-not-complete", "removed-here", "join-not-accepted"):
                 fail("an error that says no way on")
+        if name == "changed-both-sides" and "from before it knew" in text and not self.opened:
+            silent = {x for x in c.theirs() - self.holds.get(self.revision(), set()) - self.yes if self.where[x] not in text}
+            if silent:
+                fail("the question does not name %s" % silent)
         if c.public not in dict((k, n) for n, k in now):
             fail("took a list without its own key")
-        if moved & {"recovery", "control"}:
-            if not keep and "pull force" not in how and name != "cut":
-                fail("another recovery key without a question")
+        for n in moved & set(WORDS):
+            if not forced and not (keep and WORDS[n] in question):
+                fail("another recovery key or network password without a question")
+            if name != "cut" and WORDS[n] not in text and [k for x, k in now if x == n and k not in both]:
+                fail("nobody was told which recovery key opens the store")
+            back = {k for (k, _tag), over in gone.items() if not over} & {store.key_sum(k) for x, k in now if x == n and k not in both}
+            if back and not forced and not mine <= signs:
+                fail("a recovery key or network password that was replaced here is back")
         theirs = {public_of(k) for k in self.keys}
         bad = theirs & {k for _n, k in now}
         self.opened = self.opened or bool({k for n, k in now if n in ("recovery", "control")} & theirs)
         if knew and bad and not self.opened:
             fail("the removed one is in")
-        if knew and not there and not keep and "pull force" not in how and not self.opened and c.tree()["own.conf"] != secret:
-            fail("a secret is another one, and nobody was asked")
+        if secret in self.new and not there and not forced and "own.conf" not in question and not self.opened and c.tree()["own.conf"] not in self.new | {secret}:
+            fail("a secret that was changed after the removal is the old one again, and the question did not name it")
+        if secret in self.new and late and whole and c.synced - signs and not forced and c.tree()["own.conf"] != secret:
+            fail("a secret that was changed here did not stay, though only the folder's side missed the removal")
+        if c.knows and not self.opened and c.theirs() - self.yes:
+            fail("%s came in without a question that names it" % (c.theirs() - self.yes))
+        if knew and not there and keep and not self.opened and [n for n, k in had if k not in both and n not in WORDS and n not in question]:
+            fail("somebody is out whom the question did not name")
+        if whole and c.joined - {k for _n, k in now} and not forced and name != "cut":
+            fail("who was let in here since the last sync is out")
+        if not name or name == "cut":
+            c.joined, c.synced = set(), c.signing() if not name else set()
         for n in moved - {"recovery", "control"}:
             if n not in text and name != "cut":
                 fail("%s joined or left, and nobody was told" % n)
@@ -207,7 +253,7 @@ class World:
     def answer(self, name, text, c, right):
         """What a person does about an error: ((commands), keep), or None."""
         if name == "changed-both-sides":
-            return ("push",), right if self.rnd.random() < 0.7 else self.rnd.choice(("here", "there"))
+            return ("push",), right if self.rnd.random() < 0.5 else self.rnd.choice(("here", "there"))
         if name in ("folder-not-signed", "removed-here", "folder-not-complete"):
             return ("push force",), None
         if name == "join-not-accepted":
@@ -228,7 +274,7 @@ class World:
         if name and self.rnd.random() < 0.8:
             do = self.answer(name, text, c, "there" if self.told.get(self.revision()) else "here")
             if do:
-                self.says(c, *do, cut=cut)
+                self.says(c, *do, cut=cut, question=text)
 
     def accept(self, c):
         """A person at `c` accepts who asks, and only a key that its own computer shows."""
@@ -236,28 +282,46 @@ class World:
             mine = r["key"] in {x.public for x in self.own}
             with c.at_it() as st, contextlib.suppress(util.KiwiError):
                 self.said.append("%s answers %s %s" % (c.name, r["name"], mine))
+                if mine:
+                    c.joined = set()            # (an Accept saves too)
                 controlsync.answer(c.dir, "fleet.yaml", self.folder, r["name"], mine and r["key"] not in {k for _n, k in st.ways()}, r["fingerprint"])
         self.look(c)
 
     def change(self, c):
         """A person changes something at `c`."""
         rnd, n = self.rnd, self.number()
-        what = rnd.choice(("own", "file", "network", "network", "guest", "leaves", "recovery", "accept"))
+        what = rnd.choice(("own", "own", "file", "network", "network", "hosts", "token", "pin", "guest", "guest", "leaves", "recovery", "password", "accept"))
         self.said.append("%s changes %s %d" % (c.name, what, n))
         with c.at_it() as st:
             if what == "own":
                 c.write("secrets/own.conf", "%d" % n)
+                if c.knows:
+                    self.new.add(b"%d" % n)
             elif what == "file":
                 c.write("secrets/%s-%d.conf" % (c.name, n), "x")
             elif what == "network":
-                c.write("fleet.yaml", "name: x\nset: {%s: %d}\n" % (c.name, n))
+                data = yaml.safe_load(c.tree()["fleet.yaml"])
+                data["set"][rnd.choice((c.name, "x"))] = n
+                c.write("fleet.yaml", yaml.safe_dump(data, sort_keys=False))
+            elif what == "hosts":
+                c.write("secrets/known_hosts", c.tree().get("known_hosts", b"").decode() + "%s ours%d\n" % (c.name, n))
+            elif what == "token":
+                c.write("secrets/x.token", json.dumps({"at": n, "v": "ours"}))
+            elif what == "pin":
+                c.write("secrets/pins.json", json.dumps({**json.loads(c.tree().get("pins.json", b"{}")), rnd.choice((c.name, "x")): {"at": n, "v": "ours"}}))
             elif what == "guest" and len(self.guests) < 6:
                 self.guests["guest%d" % n] = public_of(self.newkey())
                 st.add("guest%d" % n, self.guests["guest%d" % n])
+                c.joined.add(self.guests["guest%d" % n])
             elif what == "leaves" and [w for w in st.ways() if w[0] in self.guests]:
-                st.remove(rnd.choice([w[0] for w in st.ways() if w[0] in self.guests]))
+                name = rnd.choice([w[0] for w in st.ways() if w[0] in self.guests])
+                st.remove(name)
+                c.joined.discard(self.guests[name])
             elif what == "recovery" and rnd.random() < 0.4:
                 st.replace("recovery", public_of(self.newkey()))
+            elif what == "password" and rnd.random() < 0.4:
+                st.replace("control", public_of(self.newkey()))
+                util.write_text(os.path.join(c.dir, SALT), "%02d" % n)
         if what == "accept":
             self.accept(c)
 
@@ -308,21 +372,43 @@ class World:
                 removed[store.key_sum(k), "%08x" % n] = rnd.random() < 0.2
         if rnd.random() < 0.3:
             removed = dict.fromkeys(removed, True)
-        tree = {**self.tree, "secrets/own.conf": b"theirs %d" % n} if rnd.random() < 0.5 else dict(self.tree)
+        tree, network, theirs = self.brings(n)
         if rnd.random() < 0.5:
             key = "%064x" % rnd.getrandbits(256)
             self.signs[store.key_sum(key)] = key
             tree[merge.FOLDER_KEYS] = store.folder_keys_of_both(tree.get(merge.FOLDER_KEYS), json.dumps({"x": {"key": key, "out": ""}}).encode())
         seal = json.dumps([k for _n, k in first + ways]).encode() + b"\n"
-        files = {LIST: store.Store._ways_text(ways, "id", removed).encode(), "fleet.yaml.age": seal + self.network,
+        files = {LIST: store.Store._ways_text(ways, "id", removed).encode(), "fleet.yaml.age": seal + network, SALT: b"%02d" % rnd.randrange(3),
                  "secrets.age": seal + merge._pack({p[8:]: d for p, d in tree.items() if p.startswith("secrets/")})}
         known = [json.loads(x[MANIFEST])["revision"] for x in self.seen]
         says = {"revision": controlsync.blobs_digest(files), "before": rnd.choice(([], known, known[-1:], rnd.sample(known, len(known) // 2))),
                 "files": {p: hashlib.sha256(d).hexdigest() for p, d in files.items()}}
         signed = {i: controlsync._signature(k, says) for i, k in self.signs.items() if rnd.random() < 0.97}
         files[MANIFEST] = json.dumps(dict(says, signed=signed, copy=controlsync._signature("c" * 64, says))).encode()
+        self.holds[says["revision"]] = theirs
+        self.made_with[says["revision"]] = set(store.folder_keys_in(tree.get(merge.FOLDER_KEYS)))
         self.put(files)
         self.look()
+
+    def brings(self, n):
+        """What it changes in the store and the network file: (the store, the network file, what of it is its own)."""
+        rnd, tree, theirs = self.rnd, dict(self.tree), "theirs%d" % n
+        what, network = [x for x in ("own.conf", "known_hosts", "x.token", "pins.json", "machine", "setting") if rnd.random() < (0.5 if x == "own.conf" else 0.3)], yaml.safe_load(self.network)
+        for name in what:
+            mark, path = "%s%d" % (theirs, what.index(name)), "secrets/" + name
+            if name in ("machine", "setting"):
+                self.where[mark.encode()] = "a.admin" if name == "machine" else mark
+                if name == "machine":
+                    network["hosts"]["a"] = {"admin": mark}
+                else:
+                    network["set"][mark] = 1
+                continue
+            self.where[mark.encode()] = path
+            entry = {"at": 10 ** 9 + n, "v": mark}
+            tree[path] = (mark if name == "own.conf" else tree.get(path, b"").decode() + "a %s\n" % mark if name == "known_hosts" else
+                          json.dumps(entry if name == "x.token" else {**json.loads(tree.get(path, b"{}")), "x": entry})).encode()
+        network = yaml.safe_dump(network, sort_keys=False).encode()
+        return tree, network, set(THEIRS.findall(network + b" ".join(tree.values())))
 
     # ---- an order, and its end ----
 
@@ -369,9 +455,9 @@ class World:
             for c in self.own[1:] + [first]:
                 self.throws_out(c)
                 keep = "here" if c is first else "there"
-                name, _text = self.says(c, ("pull", "push"))
+                name, text = self.says(c, ("pull", "push"))
                 if name == "changed-both-sides":
-                    name, _text = self.says(c, ("push",), keep)
+                    name, _text = self.says(c, ("push",), keep, question=text)
                 if name == "join-not-accepted":
                     self.asks(c)
                 elif not name:

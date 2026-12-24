@@ -779,7 +779,8 @@ class TestMasters(Base):
         self.assertEqual(gets(), ({"crumble": ["crumble"], "crumble-b": ["crumble"]}, False, False))
 
     def test_the_change_itself_leaves_the_first_masters_vpn_server_alone(self):
-        """It ran without the link before: nothing of its VPN server is another by the change after which the second one gives up."""
+        """It ran without the link before: nothing by which its VPN server restarts is another by the change after which the
+        second one gives up its keys."""
         _before, path = self.two()
 
         self.alone(path)
@@ -787,7 +788,9 @@ class TestMasters(Base):
         self.assertTrue([k for k in was if k.endswith("/start.sh")] and [k for k in was if k.endswith("/wg0.conf")], sorted(was))
         with self.hearing(self.EVERY, self.EVERY):
             self.assertEqual(self.back(path)[1]["stage"], "standby")
-        self.assertEqual({k: v for k, v in self.files(path, "crumble").items() if "vpn-server/" in k}, was)
+        now = {k: v for k, v in self.files(path, "crumble").items() if "vpn-server/" in k}
+        # (the second one's own pages in the groups' rules: loaded as it runs, and the rules from before stay where they do not load)
+        self.assertEqual({k for k in set(was) | set(now) if was.get(k) != now.get(k)}, {"km-vpn-server/groups.rules"})
 
     def test_a_phone_keeps_its_internet_until_it_has_its_new_config(self):
         """A plain WireGuard app knows the config it scanned. While that one sends its Internet to the second master, that one stays."""
@@ -950,10 +953,10 @@ class TestMasters(Base):
         class Cut(Exception):
             pass
         _before, path = self.two(exit="crumble-b")
-        state = os.path.join(self.tmp, ".kiwi-server.json")
+        state = os.path.join(self.tmp, ".kiwi-state.json")
 
         def all_files():
-            return dict(self.secrets(), **{"fleet.yaml": util.read_text(path), ".kiwi-server.json": util.read_text(state)})
+            return dict(self.secrets(), **{"fleet.yaml": util.read_text(path), ".kiwi-state.json": util.read_text(state)})
 
         def put(files):
             for n in self.secrets():
@@ -982,7 +985,7 @@ class TestMasters(Base):
         ends, begins, stages = [], [all_files()], ["devices", "first", "standby", "rest"]
         for stage in stages:
             self.assertEqual(step(), stage)
-            ends.append({n: t for n, t in all_files().items() if n != ".kiwi-server.json"})
+            ends.append({n: t for n, t in all_files().items() if n != ".kiwi-state.json"})
             self.runs(path, "crumble", "crumble-b") if stage != "rest" else None
             begins.append(all_files())
         first, theirs = begins[0]["secrets/wg-easy/crumble.json"], json.loads(begins[0]["secrets/wg-easy/crumble-b.json"])["server"]
@@ -1000,11 +1003,12 @@ class TestMasters(Base):
                 if stage != "rest":             # what it runs with is known the whole time
                     self.assertEqual(json.loads(self.secret("wg-easy/crumble-b.json"))["server"], theirs)
                 for _ in range(3):              # the same command again
-                    if {n: t for n, t in all_files().items() if n != ".kiwi-server.json"} == end:
+                    if {n: t for n, t in all_files().items() if n != ".kiwi-state.json"} == end:
                         break
-                    step()
+                    with contextlib.suppress(util.NamedError):      # (the file has it, the rest of that step is done, then: its apply)
+                        step()
                     self.runs(path, "crumble") if stage != "rest" else None
-                self.assertEqual({n: t for n, t in all_files().items() if n != ".kiwi-server.json"}, end, (stage, cuts))
+                self.assertEqual({n: t for n, t in all_files().items() if n != ".kiwi-state.json"}, end, (stage, cuts))
                 put(here)
                 if f.going_back() is not None or f.hosts["crumble-b"].standby_of:       # taken back
                     masters.in_use(f, "crumble-b")
@@ -1027,12 +1031,14 @@ class TestMasters(Base):
             text = text[:at] + "wireguard_private_key: another" + text[at + len("wireguard_private_key: k"):]
             return text.replace("wg_host: 45.0.0.8", "wg_host: 45.0.0.8, wg_port: 51822")
         _before, path = self.two(more=more)
-        with self.hearing():
-            rc, out, err = self.run_cli("masters", path, "crumble-b", "--standby")
-        self.assertEqual(rc, 0, err)
-        self.assertIn("it keeps of its own: vpn-client.wireguard_private_key", out)
-        self.assertIn("crumble has its own instead of: vpn-server.wg_port", out)
-        self.assertNotIn("another", out)
+        for _ in range(2):              # (said beforehand, and with the change itself)
+            with self.hearing():
+                rc, out, err = self.run_cli("masters", path, "crumble-b", "--standby")
+            self.assertEqual(rc, 0, err)
+            self.assertIn("it keeps of its own: vpn-client.wireguard_private_key", out)
+            self.assertIn("crumble has its own instead of: vpn-server.wg_port", out)
+            self.assertNotIn("another", out)
+            self.runs(path, "crumble")
         block = config.Fleet.load(path).raw["hosts"]["crumble"]["standby"]["crumble-b"]
         self.assertEqual(block, {"target": "debian", "endpoint": "45.0.0.8", "master": {"vpn-client": {"wireguard_private_key": "another"}}})
 

@@ -78,7 +78,7 @@ def answer(self, name, held, body):
         fleet = self._near_data()[0]
         me = near.desk_identity(fleet, name)
         k = near.identity(fleet, fleet.hosts["kumquat"])[1]
-        out += ["home %s %s %d %s %s" % (ask, me[1], time.time() + 3600, k, "ab" * 32) for ask in ("10.8.0.1", "10.9.0.1")]
+        out += ["home %s %s %d %s %s" % (ask, me[1], time.time() + 3600, k, "ab" * 32) for ask in ("10.8.0.1", "10.9.0.2")]
     return out
 control.Control._client_near, control.Control.client_answer = lines, answer
 """
@@ -113,7 +113,7 @@ s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.
 while True:
     c, who = s.accept()
     try:
-        c.settimeout(3); f = c.makefile().readline().split(); own = at[0] == ""
+        c.settimeout(3); f = c.makefile().readline().split(); time.sleep(0.15); own = at[0] == ""       # (its own tunnel's handshake counts first)
         if who[0] != pc: c.sendall(b"no address\n"); c.close()
         elif len(f) != 5 or f[0] not in nodes: c.sendall(b"no node\n"); c.close()
         else:
@@ -124,6 +124,9 @@ while True:
 # the gateway node's side: its mesh app lets this PC's packets through unchanged, by the way it was heard
 CARRY = r"""
 own=$1 pc=$2
+nft insert rule inet kiwi_vpn_ports pre iifname "kiwi-mesh-*" ip daddr $pc accept
+nft insert rule inet kiwi_vpn_ports pre iifname kiwi-mesh-site ip saddr $pc fib daddr type != local accept
+nft insert rule inet kiwi_vpn_ports pre iifname kiwi-mesh-site ip saddr $pc udp dport 53 accept
 while :; do
     if nft list set inet kiwi_mesh_pc here 2>/dev/null | grep -qF "$pc"; then
         ip rule show pref 139 | grep -q . || { ip rule add pref 139 to $pc lookup 153; ip rule add pref 140 iif kiwi-mesh-site from $pc lookup 128; ip route replace 10.9.0.0/16 dev kiwi-mesh-b table 128; }
@@ -558,7 +561,7 @@ def case_master(d):
     under(until(lambda: d.rtt("10.8.0.1") is not None, 40), 20, "gate started anew: it answers through kumquat again after, s")
     same(d.carrier(), "kumquat", "the other end")
     d.forgets("gate-b")
-    under(until(lambda: d.rtt("10.9.0.1") is not None, 40), 20, "gate-b too, after, s")
+    under(until(lambda: d.rtt("10.9.0.2") is not None, 40), 20, "gate-b too, after, s")
     d.ends(p, 15, "nashi read all the while")
 
 
@@ -883,6 +886,9 @@ def main():
     d.cable("home")
     d.enrol()
     under(until(lambda: "active" == sh("systemctl is-active kiwi-client-watch", check=False), 90), 90, "its agent has its profile, and its watch runs, after, s")
+    # (the nodes report every 5 s: the PC's next report brings it their names)
+    until(lambda: d.control.near_text("lime"), 40)
+    until(lambda: sh("systemctl start kiwi-client-agent; test -s /var/lib/kiwi-client/near && test -s /run/kiwi-client-watch/tickets && echo there", check=False), 40)
     try:
         for c in sys.argv[1:] or CASES:
             (hold if c == "hold" else CASES[c])(d)

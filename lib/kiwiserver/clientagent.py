@@ -1298,7 +1298,7 @@ home_ways() {   # ADDRESS DEVICE: the masters' servers through the LAN's real ro
     fi
     if [ -n "$def" ]; then
         if [ -n "$(ip route show default proto "$HOME_ROUTES" dev "$2" 2>/dev/null)" ]; then return 0; fi
-        (: > "/dev/udp/$r/9") 2>/dev/null; sleep 0.2                       # (is there one? The kernel asks for its MAC address)
+        (echo > "/dev/udp/$r/9") 2>/dev/null; sleep 0.2                       # (is there one? The kernel asks for its MAC address)
         case $(ip neigh show "$r" dev "$2" 2>/dev/null) in
             *lladdr*) ip route replace default via "$r" dev "$2" proto "$HOME_ROUTES" metric 1 2>/dev/null && say "split tunnel: the Internet goes through this LAN's router $r, not through the node $gw" ;;
             *) say "this LAN's router $r does not answer: the Internet stays with the gateway DHCP named ($gw)" ;;
@@ -1585,7 +1585,7 @@ near_turn() {   # [quick]: after a look. At home the node is asked for an echo, 
     # on the LANs it is on. A quick one starts no program while no LAN here has one that is due
     local v x due='' odd='' ok='' new='' was m
     LOST=
-    if ! near_want; then home_off "$([ "$(cat "$st/auto" 2>/dev/null)" = off ] && echo "Auto-connect is off" || echo "the kill switch is set to its own connection or off")"; near_off; near_ways_off; near_ask; near_tell; return 0; fi
+    if ! near_want; then line x "$st/auto"; if [ "$x" = off ]; then x="Auto-connect is off"; else x="its VPN is not in use"; fi; home_off "$x"; near_off; near_ways_off; near_ask; near_tell; return 0; fi
     WHOLE_TURN=; [ "${1:-}" = quick ] || WHOLE_TURN=1
     if ! near_ready; then home_off "no connection leads to the nodes"; near_tell; return 0; fi
     if [ -n "$HOME_V" ] && ! home_stays; then home_off "$HOME_WHY"; near_ready || return 0; fi

@@ -298,6 +298,26 @@ class TestNetworksThatExist(Base):
         self.assertTrue(f.hosts["papaya"].cfg["unlock"]["ssh"])      # (what it had stays)
         self.assertEqual(f.errors, [])
 
+    def test_who_counts_on_a_machine_that_leaves(self):
+        """What an erase says before its name is typed (wipe.others): whose disks it opens, and the only gateway of a site."""
+        from kiwiserver import wipe
+        f, got = self.network(("quince", {}))
+        rings.write_plan(f, got)
+        raw = yaml.safe_load(util.read_text(f.path))
+        raw["clients"] = {"desk": {"unlock": {"rings": ["house"]}}, "lap": {"unlock": {"rings": ["home"]}}}
+        raw["hosts"]["papaya"]["node"]["modules"] += ["gateway", "dns"]
+        write(f.path, yaml.safe_dump(raw))
+        f, roles = config.Fleet.load(f.path), rolesmod.discover()
+
+        def others(name):
+            return {x["who"]: x["what"] for x in wipe.others(f, roles, cli.modset(f), name)}
+        waits, less = "Its disk needs its LUKS password at boot", "One Tang server less for its disk"
+        self.assertEqual(others("quince"), {"papaya": waits, "sorbet": less, "desk": waits})
+        got = others("papaya")
+        self.assertEqual({k: v for k, v in got.items() if k != "Site home"}, {"quince": waits, "sorbet": less, "lap": waits})
+        self.assertIn("Site home", got)
+        self.assertEqual(others("sorbet"), {"Every machine and device": "The last master in use: no VPN without it"})
+
     def test_one_machine_at_home(self):
         _f, got = self.network()
         self.assertEqual((got["new"], got["by"]), ({"home": "papaya"}, {"sorbet": ["papaya"]}))     # (nobody for papaya itself)

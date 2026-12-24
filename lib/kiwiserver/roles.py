@@ -86,8 +86,10 @@ def resolve_settings(role, host, modset=None):
     try:
         out = _resolver.resolve_settings(role, host, modset)
     except KiwiError as e:
-        if re.search(r"(vpn-client\.wireguard_config|mesh\.config_[ab]): file not found", str(e)):      # (its master issues it: the first set-up)
-            raise util.NamedError(util.NOT_INSTALLED, str(e), "%s is not installed yet" % host.name)
+        no = re.search(r"(vpn-client\.wireguard_config|mesh\.config_[ab]): file not found", str(e))
+        if no:      # (its master issues it: the first set-up; or it runs, and the network has a second master since)
+            raise util.NamedError(util.NOT_INSTALLED, str(e), "%s has no address on the second master yet: Give addresses on that master comes first" % host.name
+                                  if no[1] == "mesh.config_b" else "%s is not installed yet" % host.name)
         raise
     privacy.fill(host)
     return out
@@ -151,6 +153,17 @@ def stack_cli(path=None):
     if not os.path.isfile(p):
         raise util.Worded("roles/common/kiwi-stack is missing", "this Kiwi Server is incomplete: its roles lack the stack's program")
     return util.read_text(p)
+
+
+WHOSE = "/var/lib/kiwi-server/whose"        # which machine of which network this is (Fleet.machine_mark)
+
+
+def whose_lines(host):
+    """The machine's own mark, written by every apply before anything else changes: what cannot be taken back asks for it
+    first (wipe.py: an address or a name can lead to another network's machine). No setting: not in the data print."""
+    mark = host.secrets.machine_mark(host)
+    return ["# ---- which machine of which network this is ------------------------------",
+            "ks_whose() {"] + (["    printf '%%s\\n' %s | ks_write \"$KS_STATE_DIR/whose\" 0600" % _q(mark)] if mark else ["    :"]) + ["}", ""]
 
 
 def mount_lines(mounts, keys=None):
@@ -891,6 +904,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
               '. "$KS_BUNDLE_DIR/%s"' % FOLDER_LIB if folder else lib_text.rstrip("\n"), "",
               "# ---- role: %s (roles/%s/apply.sh) --------------------------------" % (role.name, role.name),
               body.rstrip("\n"), ""]
+    lines += whose_lines(host)
     lines += watchdog_lines()
     lines += journal_lines()
     lines += motd_lines()
@@ -908,7 +922,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     from . import rings as ringsmod
     tangs = ringsmod.role_lines(host) if bundle is not None else []
     lines += tangs
-    lines += ["ks_role_apply() {", "    ks_watchdog", "    ks_journal_days", "    ks_motd", "    ks_mounts"] + (
+    lines += ["ks_role_apply() {", "    ks_whose", "    ks_watchdog", "    ks_journal_days", "    ks_motd", "    ks_mounts"] + (
         ["    ks_tang_stopped"] if tangs else []) + [
         "    ks_role_apply_role", "}", ""]
     lines += [

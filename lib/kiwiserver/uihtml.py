@@ -515,9 +515,9 @@ def form(p, ctx):
             elif f["name"] in needs:
                 tie = ' onchange="var t=this.form.elements[%s];if(t&amp;&amp;this.checked)t.checked=true"' % esc(_js(needs[f["name"]]))
             rows.append('<label class="adw-row adw-set"><span class="adw-rt"><span class="title">%s</span>%s</span><span class="adw-rs">'
-                        '<input class="adw-sw" type="checkbox" role="switch" name="%s" value="1"%s%s></span></label>' % (
+                        '<input class="adw-sw" type="checkbox" role="switch" name="%s" value="1"%s%s%s></span></label>' % (
                             esc(f["label"]), ('<span class="subtitle">%s</span>' % esc(f["hint"])) if f.get("hint") else "", esc(f["name"]),
-                            " checked" if f.get("value") else "", tie))
+                            " checked" if f.get("value") else "", " required" if f.get("required") else "", tie))
         elif kind == "password":        # (AdwPasswordEntryRow: nothing typed comes back into the page)
             rows.append('<label class="adw-row adw-entry"><span class="adw-elabel">%s</span><input type="password" name="%s" '
                         'autocomplete="%s"%s%s%s></label>' % (
@@ -537,12 +537,12 @@ def form(p, ctx):
                     % (esc(f.get("accept") or ".yaml,.yml,.txt,text/plain"), esc(_js(f["name"])))
                     for f in p["fields"] if f.get("kind") == "text" and f.get("file"))
     # (a button whose `ask` says what follows: the page's alert dialog first, as Kiwi Server's)
-    return ('<section class="adw-group"%s><form class="adw-form" method="%s" action="%s"%s>%s%s%s<div class="boxed-list">%s</div>'
+    return ('<section class="adw-group"%s><form class="adw-form" method="%s" action="%s"%s>%s%s%s%s'
             '<div><button class="adw-btn pill%s">%s</button>%s</div></form></section>' % (
                 (' id="%s"' % esc(p["key"])) if p.get("key") else "", method, esc(action), asks(b.get("ask"), label=b["label"]),
                 ctx.tok if method == "post" else "",
                 "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in a.get("fields", {}).items()),
-                head, "".join(rows), " " + b["style"] if b.get("style") in ("suggested", "destructive") else "", esc(b["label"]), opens))
+                head, '<div class="boxed-list">%s</div>' % "".join(rows) if rows else "", " " + b["style"] if b.get("style") in ("suggested", "destructive") else "", esc(b["label"]), opens))
 
 
 # ---- Settings (ui.settings): Kiwi Server's list of sections beside the section one looks at, in one form ----

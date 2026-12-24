@@ -145,6 +145,12 @@ def own_name(host):
     return host.hostname
 
 
+def _strict(opts):
+    """Only a host key that is on record, or that the network's CA vouches for: no first contact. In front: ssh takes the first
+    value of an option."""
+    return ["-o", "StrictHostKeyChecking=yes"] + list(opts)
+
+
 def run_ok(tgt, timeout=30):
     """Does a login there work, the host key checked as everywhere?"""
     argv = ["ssh"] + ssh_opts() + ["-o", "ConnectTimeout=10", tgt, "true"]
@@ -371,8 +377,7 @@ def _ca_known():
 def _certified(tgt):
     """Does the machine there show a host certificate of the fleet's CA? Strict, so a key
     nobody vouches for is refused rather than recorded."""
-    opts = ["StrictHostKeyChecking=yes" if o == "StrictHostKeyChecking=accept-new" else o for o in ssh_opts()]
-    argv = ["ssh"] + opts + ["-o", "ConnectTimeout=8", tgt, "true"]
+    argv = ["ssh"] + _strict(ssh_opts()) + ["-o", "ConnectTimeout=8", tgt, "true"]
     try:
         return subprocess.run(argv, capture_output=True, timeout=30).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
@@ -439,11 +444,13 @@ def _timed(tgt, script, began):
             print("[times] %5.1f s  %s  %s" % (time.time() - began, tgt, first[:90]), file=sys.stderr, flush=True)
 
 
-def run(tgt, script, data=None, runner=subprocess.run, options=(), timeout=None):
+def run(tgt, script, data=None, runner=subprocess.run, options=(), timeout=None, strict=False):
     """A shell script as root on the machine; stdout as bytes. `options` are more for ssh.
-    `timeout`: seconds for all of it, then a KiwiError (a look at a machine must end)."""
+    `timeout`: seconds for all of it, then a KiwiError (a look at a machine must end). `strict`: a connection of its own, to a
+    machine whose host key is on record already: for what cannot be taken back."""
     # with options of its own (a forward of a ring): a connection of its own, the forward ends with it
-    argv = ["ssh"] + (ssh_opts() if options else _reused(ssh_opts())) + list(options) + [tgt, "sudo sh -c " + shlex.quote(script)]
+    opts = _strict(ssh_opts()) if strict else ssh_opts() if options else _reused(ssh_opts())
+    argv = ["ssh"] + opts + list(options) + [tgt, "sudo sh -c " + shlex.quote(script)]
     began = time.time()
     try:
         r = runner(argv, input=data, capture_output=True, **({"timeout": timeout} if timeout else {}))

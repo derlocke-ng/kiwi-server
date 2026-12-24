@@ -913,6 +913,9 @@ def standby_place(name, rep):
     return {"key": "standby-use", "title": "Use as standby", "sub": name, "back": {"to": "/hosts/%s" % name, "label": name}, "parts": parts}
 
 
+NEW_ADDRESS = {"new-address": "new address", "new-addresses": "several addresses", "elsewhere": "unknown address"}    # (bootrelay.dials)
+
+
 def machine_banner(m, now=None):
     """A machine's one state that wants something, on top of it with its one next step (the UX review of 8 Dec 2026:
     "why is it red" ended in text): waiting for unlock (Unlock disk), unreachable (Wake where its LAN can wake it, else
@@ -921,6 +924,10 @@ def machine_banner(m, now=None):
     if m["locked"]:
         return {"kind": "banner", "title": "Its disk waits for unlock at boot",
                 "level": "warn", "button": button("Unlock disk", "run:unlock:%s" % name, "suggested")}
+    dials = next((p["key"] for p in m.get("problems") or [] if p.get("key") in NEW_ADDRESS), "")
+    if dials:                   # (no master lets its tunnel in until then)
+        return {"kind": "banner", "title": "Waits for unlock: %s" % NEW_ADDRESS[dials], "level": "warn" if dials == "new-address" else "bad",
+                "button": button("New address…", "machine:new-address:%s" % name, "suggested")}
     if m["answered"] and not m["ok"] and m["state"] == "down" and m.get("provider") and not m["locked"]:
         # a rented server that does not answer: off and on at its hosting provider is the next step there
         seen = " · seen %s ago" % short(now - m["last_seen"]) if m["last_seen"] else ""
@@ -1989,6 +1996,66 @@ NBDE = "Network unlock (NBDE)"
 NBDE_INFO = ("Network-bound disk encryption: Clevis unlocks LUKS at boot via Tang. Off: LUKS password or Unlock disk.")
 
 
+def new_address_ask(name, x):
+    """The question before an address is allowed (`x`: an ask of bootrelay.dials): [heading, body, verb]."""
+    from . import bootrelay
+    return ["Allow %s for %s?" % (x["address"], name), " ".join(bootrelay.dial_words(x) + [
+        bootrelay.COMPARE, "A stolen machine dials from a new address too. It counts for its unlock tunnel only, 30 minutes at most."]), "Allow once"]
+
+
+NEW_ADDRESS_OTHER = "Read at its site (a page that shows your IP address) and not listed here. Allowed only if %s dials from there now."
+
+
+def new_address_place(name, got, now=None):
+    """A machine that waits at boot and dials its masters from an address they do not know (backlog 395): each of its
+    addresses beside the one before, what speaks against it, and Allow once; and a field for one that is not listed. `got`:
+    `unlock NAME --addresses --porcelain`, or {error}. No dot says that one is fine: whether it is, somebody at its site says."""
+    from . import bootrelay
+    now, parts, asks = now or time.time(), [], got.get("asks") or []
+    if got.get("error"):
+        parts.append({"kind": "banner", "title": got["error"], "level": "bad"})
+    if any(x["copied"] for x in asks):
+        parts.append({"kind": "banner", "title": "Several addresses at once: its disk may have been copied", "level": "bad"})
+    if got.get("silent") and (asks or got.get("allowed")):
+        parts.append({"kind": "banner", "title": "%s could not be asked" % facts.listed(got["silent"]), "level": "warn"})
+    for x in asks:
+        rows = [row(x["address"], "It dials from here", copy=True), row(", ".join(x["was"]) or "Not known", "Address before"),
+                row("%s ago" % short(max(0, now - x["last"])), "Last try, on %s" % ", ".join(x["masters"]))]
+        if x["changes"]:
+            rows.append(row("Changes its address", "Within its provider's range, as behind a carrier NAT"))
+        if x["near"]:
+            rows.append(row("Same address as before" if x["near"] == "same" else "Same range as before", "Often the same provider"))
+        if x["here"]:
+            rows.append(row("On the VPN from here", "Another machine of its site"))
+        if x["beside"]:
+            rows.append(row(facts.listed(x["beside"]), "Of its site, dials from here too"))
+        for y in x["site"]:
+            rows.append(row("%s is on the VPN" % y["machine"], "From %s, and stands at the same place" % y["address"], dot="bad", lines=0,
+                            info="While it is, no other address is allowed. If %s stands elsewhere, set its site." % y["machine"],
+                            buttons=[button("Site…", "/hosts/%s?tab=settings" % y["machine"])] if y["machine"] != name else []))
+        if x["wait"]:
+            rows.append(row("Allow from %s on" % clock_at(x["wait"]["until"], now), "%s was on the VPN from %s a moment ago" % (
+                x["wait"]["machine"], x["wait"]["address"]), lines=0))
+        elif not x["site"]:
+            rows.append(row("Allow once", "Its unlock tunnel only, 30 minutes at most", buttons=[
+                button("Allow…", "address-allow:%s:%s" % (x["address"], name), "", new_address_ask(name, x))]))
+        parts.append(group("", rows, info=bootrelay.COMPARE))
+    more = max([x["more"] for x in asks] or [0])
+    if more:
+        parts.append(group("", [row("%d more address%s" % (more, "" if more == 1 else "es"), "Only three are listed")]))
+    if got.get("allowed"):
+        parts.append(group("Allowed", [row(x["address"], "Until %s" % clock_at(x["until"], now)) for x in got["allowed"]]))
+    if not parts:
+        parts.append({"kind": "status", "icon": "emblem-ok-symbolic", "title": "Nothing to allow",
+                      "desc": "It dials no master from an unknown address now."})
+    if asks:
+        parts.append({"kind": "form", "title": "Another address", "do": "address-typed:%s" % name, "key": "address", "where": "page",
+                      "info": NEW_ADDRESS_OTHER % name, "submit": button("Allow once", "address-typed:%s" % name),
+                      "fields": [{"name": "at", "label": "IP address", "hint": "203.0.113.20", "required": True, "value": "",
+                                  "pattern": r"[0-9]{1,3}(\.[0-9]{1,3}){3}"}]})
+    return {"key": "new-address", "title": "New address", "sub": name, "back": {"to": "/hosts/%s" % name, "label": name}, "parts": parts}
+
+
 def boot_key_place(name, seen):
     """A boot system that shows an SSH key not on record (installed anew, or another machine there): its fingerprint,
     and "It is my machine" to put it on record (the research of 13 Dec 2026). A wrong yes sends its disk's key to
@@ -2519,6 +2586,73 @@ def luks_new_place(m):
     if m.get("luks_waits"):
         parts.insert(0, {"kind": "note", "text": LUKS_WAITS, "links": []})
     return {"key": "luks-new", "title": title, "sub": name, "back": {"to": "/hosts/" + name, "label": name}, "parts": parts}
+
+
+REMOVE_INFO = "Off the VPN and out of the settings. Its disk keeps its data and its secrets."
+ERASE_INFO = "Permanent: its disks lose their LUKS keys, and it powers off. No LUKS password opens them again."
+ERASE_RENTED_INFO = "Permanent: its disks are formatted at its hosting provider, and its server snapshots are deleted."
+ERASE_ASKING = "Asking it for its disks, and its backup servers for their copies…"
+ERASE_DONE = "Its disks are erased already. Remove takes it out of the network."
+ERASE_LOST = "The data below is only on this machine now. Back it up first, or give it up."
+
+
+def lost_label(what):
+    """What is only on a machine (wipe.only_here), as its row: an app by its name, else in words."""
+    return "Backups of " + what[len("backups-of-"):] if what.startswith("backups-of-") else "Network backup" if what == "network-backup" else "Data disk" if what.startswith("disk-") else what
+
+
+def disk_rows(q):
+    """[(which, what becomes of it)] of every disk of a machine that is to be erased (wipe.fates), for the page, the app and the
+    command line."""
+    words = {"system": "System: its LUKS keys go, nothing opens it", "data": "Data disk: its LUKS keys go, nothing opens it",
+             "other": "LUKS, not set up by Kiwi: stays as it is", "plain": "Not encrypted: stays readable",
+             "missing": "Not attached: stays as it is", "boot": "Boot partition: stays readable, no data on it"}
+    out = []
+    for d in q["disks"]:
+        sub = ("Not encrypted: cannot be made unreadable" if d["what"] == "system" and d["fate"] == "readable" else
+               "Formatted at its hosting provider" if q["rented"] and d["fate"] == "goes" else words[d["what"]])
+        out.append((", ".join(x for x in (d["dev"], d["at"] if d["what"] != "system" else "", d["size"] if d["size"] != "-" else "") if x), sub))
+    return out
+
+
+def erase_fields(q):
+    """Remove and erase's fields, on the page and in Kiwi Server: what is lost for good, each ticked, and its name typed."""
+    return [{"kind": "check", "name": "lose:" + x["what"], "label": "Lose " + lost_label(x["what"]), "hint": x["why"], "value": "",
+             "required": True} for x in q["lost"]] + [{"name": "typed", "label": "Type %s" % q["host"], "required": True, "pattern": re.escape(q["host"])}]
+
+
+def remove_place(q):
+    """Remove…: a machine out of the network, and beside it the same with its disks erased first (wipe.question; {"host", "asking"}
+    while the machines are asked). Before the name is typed: every disk and what becomes of it, who counts on the machine, what is
+    nowhere else."""
+    name = q["host"]
+    parts = [{"kind": "form", "title": "Remove", "do": "run:remove:" + name, "key": "remove", "info": REMOVE_INFO, "fields": [],
+              "submit": dict(button("Remove", "run:remove:" + name, "destructive"),
+                             ask=["Remove %s?" % name, "It leaves the network for good. Its disk stays as it is.", "Remove"])}]
+    place = {"key": "remove", "title": "Remove", "sub": name, "back": {"to": "/hosts/" + name, "label": name}, "parts": parts}
+    if q.get("asking"):
+        parts.append({"kind": "note", "text": ERASE_ASKING, "links": []})
+        return place
+    if q["can"]:
+        parts += [{"kind": "note", "text": t, "links": []} for t in ["Cannot be erased: %s." % q["can"]] + q["instead"]]
+    if q["erased"]:
+        parts.append({"kind": "note", "text": ERASE_DONE, "links": []})
+    if q["disks"]:
+        parts.append(group("Disks", [row(a, b) for a, b in disk_rows(q)]))
+    if q["others"]:
+        parts.append(group("Counts on it", [row(x["who"], x["what"]) for x in q["others"]]))
+    if q["can"] and not q["answers"]:
+        parts.append(group("On its disk", [row("Data", facts.listed(q["apps"], 50) if q["apps"] else "No app's"),
+                                           row("Secrets", "Its apps' passwords, its WireGuard key"),
+                                           row("Encryption", "None" if q["opens"] == "not encrypted" else "Tang servers or LUKS password"
+                                               if q["opens"] == "by itself" else "LUKS password")]))
+    if not q["can"] and not q["erased"]:
+        if q["lost"]:
+            parts.append({"kind": "note", "text": ERASE_LOST, "links": []})
+        parts.append({"kind": "form", "title": "Remove and erase", "do": "remove-erase:" + name, "key": "erase", "complete": True,
+                      "info": ERASE_RENTED_INFO if q["rented"] else ERASE_INFO, "fields": erase_fields(q),
+                      "submit": button("Remove and erase", "remove-erase:" + name, "destructive")})
+    return place
 
 
 MACHINE_LUKS_INFO = ("What opens its disk when nothing else can: typed at its screen, or sent by Unlock disk. "

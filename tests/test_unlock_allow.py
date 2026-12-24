@@ -58,7 +58,7 @@ class TestTheProgram(Login):
             os.chmod(self.at("gate" + name), 0o755)
         self.stand_ins(self.d, ssh='echo "$*" >> %(d)s/ssh\n[ -e %(d)s/list-b ] || exit 255\nfor a; do r=$a; done\nexec %(d)s/gate-b $r\n' % {"d": self.d})
         text = bootallow.program().replace("/etc/ssh/kiwi-relay/machines", self.at("machines")).replace("/etc/ssh/kiwi-allow", self.d)
-        write(self.at("program"), text.replace("/var/lib/kiwi-allow", self.at("kept")).replace(bootrelay.GATE_PATH, self.at("gate"))
+        write(self.at("program"), text.replace("/var/lib/kiwi-allow", self.at("kept")).replace(bootrelay.GATE_PATH, self.at("gate")).replace("/run/kiwi-allow", self.at("room"))
               .replace("export LC_ALL=C PATH=", "export LC_ALL=C; UNUSED="))
 
     def at(self, name):
@@ -431,6 +431,11 @@ class TestTheControlNode(WebBase):
             role["pixel"] = "operator"                                                  # no admin any more: at once
             self.c.allow_follow(wait=True)
             self.assertEqual((bootallow.may(fleet), len(self.asked())), ({}, 3))
+            # what the masters judge by changed, not who may: told to them, and no line of the audit log
+            self.c._allow_news, before = False, len(self.c.audit_tail(99))
+            self.now += 61
+            self.c.allow_follow(wait=True)
+            self.assertEqual((len(self.asked()), len(self.c.audit_tail(99))), (4, before))
 
     def test_who_allowed_what_at_a_master_gets_into_the_audit_log_once(self):
         self.c.allow_log_tick(wait=True)

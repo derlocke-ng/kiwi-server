@@ -6556,7 +6556,7 @@ class Control:
             self._allow_left = []
             return
         if changed:             # (also when a run is under way: the next tick does not wait a minute then)
-            self._allow_tried = 0
+            self._allow_tried, self._allow_news = 0, True
         if self._allowing.locked() or self.clock() - self._allow_tried < self.ALLOW_AGAIN:
             return
         t = threading.Thread(target=self._allow_follow, daemon=True)
@@ -6564,7 +6564,7 @@ class Control:
         if wait:
             t.join()
 
-    _allow_tried, _allow_left = 0, []
+    _allow_tried, _allow_left, _allow_news = 0, [], False       # (news: who may use it changed, and not every master has it yet)
     ALLOW_LOG_EVERY, _allow_logged = 3600, 0
 
     def allow_log_tick(self, wait=False):
@@ -6615,11 +6615,11 @@ class Control:
             except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired) as e:
                 util.warn("control: the masters' login for Allow once: %s" % e)
                 return
-            if done:
+            if done and self._allow_news:       # (what the masters judge by changes too: nobody's news)
                 self.audit("control", "who may allow a new address at the masters: up to date", hosts=done)
-            if left and left != self._allow_left:
+            if left and left != self._allow_left and self._allow_news:
                 self.audit("control", "who may allow a new address at the masters: these did not answer and have it as before", hosts=left)
-            self._allow_left = left
+            self._allow_left, self._allow_news = left, self._allow_news and bool(left)
 
     def unlock_picture(self):
         """Who opens whom (unlock.picture), as `kiwi-server unlock FLEET --porcelain` gives it."""

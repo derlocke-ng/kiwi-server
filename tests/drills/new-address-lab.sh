@@ -739,17 +739,21 @@ phone() {       # REQUEST [SSH OPTION...]: as the phone asks, and what it hears
         -o UserKnownHostsFile=/home/core/phone.hosts -o StrictHostKeyChecking=yes -o HostKeyAlias=kiwi-allow -o ConnectTimeout=10 $* kiwi-allow@\$ALLOW \"$ask\" 2>&1'"; }
 said() { python3 -c 'import json, sys
 d = json.loads(sys.stdin.read().strip().splitlines()[-1]); print(eval(sys.argv[1]))' "$1" 2>&1 | tail -n 1; }
+heard() { gate list | awk -v n="$1" '$1 == "now" { t = $2 } $1 == "seen" && $2 == n && $4 > t - 30 { f = 1 } END { exit !f }'; }     # on the VPN just now
+free() { [ "$(phone dials | said 'len(d["addresses"]) > 0 and not any(x["wait"] for x in d["addresses"])')" = True ]; }     # (three minutes after the gateway was last heard)
 logins_now() { ks unlock $F --allow-logins > "$w/allow-logins.log" 2>&1; }
 
 part10() {
     local x; say "10. the control node (damson) waits at boot too: an admin's phone asks the master itself"
     phone_tools; ph control damson && ph key pixel && logins_now; check $? "the master has the login for the phone's key"
     say "    the kit: $(ph kit pixel)"
-    fig off; m "bash /root/address.sh $NEW"; again damson kumquat; waits damson; waits kumquat
+    m "bash /root/address.sh $OLD"; fig on; wait_for 60 heard fig; fig off; m "bash /root/address.sh $NEW"; again damson kumquat; waits damson; waits kumquat
     wait_for 240 listed "knock damson $NEW"; wait_for 240 listed "knock kumquat $NEW"
     x=$(phone dials); is "['damson', 'kumquat'] ['$NEW'] sorbet []" "$(said 'sorted(x["machine"] for x in d["addresses"]), sorted({x["address"] for x in d["addresses"]}), d["master"], d["silent"]' <<<"$x" | tr -d '(),' | sed "s/'sorbet'/sorbet/; s/'damson' 'kumquat'/'damson', 'kumquat'/")" "it sees who waits, from which address"
     say "    $(said '[w for x in d["addresses"] for w in x["words"]]' <<<"$x")"
     is "" "$(said 'd["control"]' <<<"$x")" "the control node is not on the VPN"
+    x=$(phone "allow damson $NEW" | said 'd["error"]'); [[ $x == *"fig was on the VPN from another address a moment ago: allow it in "*" minute"* ]]; check $? "not before it is known that the gateway is gone ($x)"
+    wait_for 240 free; check $? "then nothing speaks against it"
     is False "$(phone 'tunnel damson' | said 'd["safe"]')" "no password through the master yet"
     is "not a request" "$(phone id | said 'd["error"]')" "no other command"
     is "not a request" "$(phone "dials; id" | said 'd["error"]')" "nothing behind a request"
@@ -804,27 +808,27 @@ PY
 }
 
 part12() {
-    local x; say "12. two masters: the phone asks the one its VPN goes through"
+    local x one=198.51.44.20 two=198.51.60.9; say "12. two masters: the phone asks the one its VPN goes through"      # (addresses that no machine had)
     phone_tools; ph control fig && ph key pixel && logins_now; check $? "both masters have the login"
     say "    the kit: $(ph kit pixel)"
-    fig off; m "bash /root/address.sh $NEW"; again damson; waits damson; wait_for 240 listed "knock damson $NEW"
+    fig off; m "bash /root/address.sh $one"; again damson; waits damson; wait_for 240 listed "knock damson $one"; wait_for 240 free; check $? "three minutes later nothing speaks against it"
     is "['sorbet', 'sorbet-b'] []" "$(phone dials | said '"%s %s" % (d["addresses"][0]["masters"], d["silent"])')" "it hears of both"
-    on standby "/usr/local/sbin/kiwi-relay-gate allow damson $NEW -" >/dev/null; wait_for 60 sh -c "true"
-    m "bash /root/address.sh $OLD"; wait_for 90 listed "knock damson $OLD"
-    x=$(phone "allow damson $OLD"); is "$OLD []" "$(said '"%s %s" % (d["allowed"]["address"], d["silent"])' <<<"$x")" "another address is allowed at its master"
+    on standby "/usr/local/sbin/kiwi-relay-gate allow damson $one -" >/dev/null; wait_for 60 sh -c "true"
+    m "bash /root/address.sh $two"; wait_for 90 listed "knock damson $two"
+    x=$(phone "allow damson $two"); is "$two []" "$(said '"%s %s" % (d["allowed"]["address"], d["silent"])' <<<"$x")" "another address is allowed at its master"
     on standby '/usr/local/sbin/kiwi-relay-gate list | grep -q "^allowed damson"'; [ $? != 0 ]; check $? "and no more the one before at the other"
     say "    two at once, one at each master"
     local n both=0; for n in 1 2 3 4 5; do
-        again damson; m "bash /root/address.sh $NEW"; wait_for 90 listed "knock damson $NEW"; m "bash /root/address.sh $OLD"; wait_for 90 listed "knock damson $OLD"
-        phone "allow damson $OLD" > "$w/one" & on standby "/usr/local/sbin/kiwi-allow other 'allow damson $NEW'" > "$w/other"; wait $!
+        again damson; m "bash /root/address.sh $one"; wait_for 90 listed "knock damson $one"; m "bash /root/address.sh $two"; wait_for 90 listed "knock damson $two"
+        phone "allow damson $two" > "$w/one" & on standby "/usr/local/sbin/kiwi-allow pixel 'allow damson $one'" > "$w/other"; wait $!
         x="$(gate list | awk '$1 == "allowed" { print $3 }') $(on standby '/usr/local/sbin/kiwi-relay-gate list' | awk '$1 == "allowed" { print $3 }')"
-        [[ $x == *$NEW* && $x == *$OLD* ]] && both=$((both + 1)); say "    $n: allowed: $x"
+        [[ $x == *$one* && $x == *$two* ]] && both=$((both + 1)); say "    $n: allowed: $x"
     done; is 0 $both "never two addresses"
     say "    the other master is silent"
-    again damson; wait_for 90 listed "knock damson $OLD"; off standby
-    is "$OLD ['sorbet-b']" "$(phone "allow damson $OLD" | said '"%s %s" % (d["allowed"]["address"], d["silent"])')" "the address is allowed, the silent one named"
-    m "bash /root/address.sh $NEW"; wait_for 90 listed "knock damson $NEW"
-    x=$(phone "allow damson $NEW" | said 'd["error"]'); [[ $x == "sorbet-b does not answer and may let damson in"* ]]; check $? "$x"
+    again damson; wait_for 90 listed "knock damson $two"; off standby
+    is "$two ['sorbet-b']" "$(phone "allow damson $two" | said '"%s %s" % (d["allowed"]["address"], d["silent"])')" "the address is allowed, the silent one named"
+    m "bash /root/address.sh $one"; wait_for 90 listed "knock damson $one"
+    x=$(phone "allow damson $one" | said 'd["error"]'); [[ $x == "sorbet-b does not answer and may let damson in"* ]]; check $? "$x"
     start standby; wait_for 240 on standby true
     ph no-key pixel && logins_now; check $? "the key goes at both"
 }

@@ -49,9 +49,9 @@ def _controls(fleet_dir):
     return {str(h.get("name")) for h in out["hosts"]}
 
 
-def sync(path):
+def sync(path, stays="nothing was erased"):
     """This copy as the network is now. A KiwiError where that is not sure: a machine that was added elsewhere would stay with its
-    data, and the network backup would lack it."""
+    data, and the network backup would lack it. `stays`: what that means at this point."""
     from . import controlsync
     folder, name = os.path.dirname(os.path.abspath(path)), os.path.basename(path)
     try:
@@ -62,13 +62,16 @@ def sync(path):
             if controlsync.pull_dir(folder, name, controlsync.folder_of(folder)) is None:
                 controlsync.push_dir(folder, name, controlsync.folder_of(folder))
     except (KiwiError, OSError) as e:
-        raise KiwiError("This copy of the network could not be synced, so nothing was erased: %s" % str(e).splitlines()[0])
+        raise KiwiError("This copy of the network could not be synced, so %s: %s" % (stays, str(e).splitlines()[0]))
 
 
 def same(fleet, expected=None):
-    """The control node has the machines that this copy has (`expected`: these), or nothing goes on."""
-    there = _controls(fleet.dir)
+    """The control node has the machines that this copy has (`expected`: these, and this copy none besides), or nothing goes on."""
     here = set(fleet.hosts if expected is None else expected)
+    more = sorted(set(fleet.hosts) - here)
+    if more:
+        raise KiwiError("Added while this ran, so the rest of the network stays: %s. The same command goes on, with it" % ", ".join(more))
+    there = _controls(fleet.dir)
     if there is not None and there != here:
         raise KiwiError("The control node has other machines than this copy (%s): sync, then the same command goes on" % ", ".join(sorted(there ^ here)))
 
@@ -220,10 +223,12 @@ def run(args):
         lose = everything(fleet, roles, ms, r["host"])
         if cli.main(["remove", args.fleet, r["host"], "--erase", r["host"], "--lose", ",".join(lose)]):
             raise KiwiError("%s is not erased, so the rest of the network stays. The same command goes on from here" % r["host"])
+    if any(r["end"] and not r["erased"] and r["host"] not in leave for r in rows):
+        sync(args.fleet, "the rest of the network stays")       # (one added meanwhile would lose its master)
     fleet, roles, ms = cli.load(args)           # (without the ones that are gone)
     last = [r["host"] for r in rows if r["end"] and r["host"] not in leave and r["host"] in fleet.hosts and not r["erased"]]
     if last:
-        same(fleet, leave + [r["host"] for r in rows if r["end"]])         # (one added meanwhile would lose its master)
+        same(fleet, leave + [r["host"] for r in rows if r["end"]])
     ways = {n: near(fleet.hosts[n], remote.answering(fleet.hosts[n])) for n in last[1:]}      # (while the VPN is there to ask)
     for n in last:
         tgt, options = ways.get(n) or (None, ())

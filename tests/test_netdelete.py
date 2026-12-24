@@ -199,6 +199,32 @@ class TestDeleteNetwork(Base):
         self.assertEqual((rc, self.gone), (1, ["fig", "plum"]), out)
         self.assertIn("(sorbet)", out)
 
+    def test_one_added_through_a_synced_folder_while_it_runs_is_seen_too(self):
+        """No control node is there to ask: the network as it is now is in the folder."""
+        path = self.net()
+
+        def pull(_d, _n, _f):
+            if self.gone and "sorbet" not in util.read_text(path):
+                util.write_text(path, util.read_text(path).rstrip() + "\n  sorbet: {}\n")
+            return 1
+        with mock.patch.object(controlsync, "folder_of", lambda d: "/synced"), mock.patch.object(controlsync, "pull_dir", pull):
+            rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual((rc, self.gone), (1, ["fig", "plum"]), out)
+        self.assertIn("Added while this ran, so the rest of the network stays: sorbet", out)
+        self.assertNotIn("is deleted", out)
+
+    def test_where_it_cannot_sync_again_the_last_ones_stay(self):
+        path = self.net()
+
+        def pull(_d, _n, _f):
+            if self.gone:
+                raise util.KiwiError("the folder is not there")
+            return 1
+        with mock.patch.object(controlsync, "folder_of", lambda d: "/synced"), mock.patch.object(controlsync, "pull_dir", pull):
+            rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual((rc, self.gone), (1, ["fig", "plum"]), out)
+        self.assertIn("so the rest of the network stays: the folder is not there", out)
+
     def test_a_newer_copy_here_is_sent_first(self):
         path, pushed = self.net(), mock.Mock()
         self.joined(["fig", "plum", "quince"], pulled=lambda d, n: None, pushed=pushed)

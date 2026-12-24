@@ -177,8 +177,8 @@ SCRIPT = r'''#!/bin/bash
 # update the system now, apply the profile now. Nothing else: never a command.
 d=%(dir)s
 VERSION=%(version)s
-KS_NEEDS=0.4.5          # the kiwi-killswitch it works with, or a later one (clientagent.KS_NEEDS)
-KS_MANAGED=0.5.0        # and on a managed computer: its app and switch for everybody (clientagent.KS_MANAGED)
+KS_NEEDS=0.7.0          # the kiwi-killswitch it works with, or a later one (clientagent.KS_NEEDS)
+KS_MANAGED=0.7.0        # and on a managed computer: its app and switch for everybody (clientagent.KS_MANAGED)
 . "$d/conf" || exit 0
 st=/var/lib/kiwi-client; mkdir -p -m 0700 "$st" 2>/dev/null
 ks_needs() { if [ "$(cat "$st/kind" 2>/dev/null)" = managed ]; then echo "$KS_MANAGED"; else echo "$KS_NEEDS"; fi; }
@@ -787,7 +787,7 @@ ks_afresh() {   # the network's file again, one line end longer: the kill switch
 # off the minute's report looks
 wst=/run/kiwi-client-watch          # what the watch keeps between two looks: in RAM
 ks_status() { kiwi-killswitch status 2>/dev/null; }
-ks_seen() {     # STATUS: whether the kill switch here is one this agent works with: 0.4.5 or later (ks_needs). Its status says
+ks_seen() {     # STATUS: whether the kill switch here is one this agent works with: 0.7.0 or later (ks_needs). Its status says
     # so (`version`, there from its start on, also before it has read the network's file; one without it is older). An older
     # one is told plainly, once here and in each report
     local v e t
@@ -3061,8 +3061,8 @@ def auto_connect(block):
 # on the LAN, and the file's size. One list over its limit and it refuses the whole file, and
 # a computer whose first file is refused is protected by nothing: the file is never written over them
 # (killswitch_masters), and the network is told (killswitch_problems). The one place for these numbers
-KS_NEEDS = "0.4.5"
-KS_MANAGED = "0.5.0"        # on a managed desktop, whose agent installs and updates it: one app for everybody, a person's choice
+KS_NEEDS = "0.7.0"          # (the nodes in its file: pc-at-home.md)
+KS_MANAGED = "0.7.0"        # on a managed desktop, whose agent installs and updates it
 KS_MASTERS, KS_RANGES, KS_RESOLVERS, KS_NODES, KS_ALLOW = 8, 64, 8, 256, 64      # (KS_NODES: the agent writes the nodes, ks_text)
 KS_BYTES = 256 * 1024
 

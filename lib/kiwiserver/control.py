@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import tempfile
 import sys
+import ipaddress
 import threading
 import time
 import urllib.parse
@@ -70,6 +71,7 @@ ACTIONS = {
     "prune": ("prune", True),           # old snapshots off a backup machine, by its keep_* settings
     "self-update": ("apply", True),     # this node alone to the newest release, before the network's update (selfupdate.py)
     "boot-keys": ("unlock", False),     # the boot systems' SSH keys, after a controller phone's key came or went (unlock kit)
+    "address-allow": ("unlock", True),  # a new address of a machine that waits at boot, for its unlock tunnel, once (at: the address)
     "boot-key-accept": ("unlock", True),    # a boot system's new key on record, as the person saw it (at: its fingerprint)
     "vps-restart": ("vps", True),       # a rented server off and on at its hosting provider (its API token in the store)
     "vps-revert": ("vps", True),        # ...its disk back to one of its server snapshots (at: the snapshot's name)
@@ -4378,6 +4380,14 @@ class Control:
             if not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", at or ""):
                 raise KiwiError("which key? (its SHA256 fingerprint)")
             return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--accept-boot-key", at]
+        if action == "address-allow":
+            if len(hosts) != 1:
+                raise KiwiError("which machine?")
+            try:
+                at = str(ipaddress.ip_address(at or ""))
+            except ValueError:
+                raise KiwiError("which address?")
+            return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--allow-address", at]
         if action in ("vps-revert", "vps-rescue"):     # asked on the page first: --yes here
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -4973,7 +4983,7 @@ class Control:
     # the jobs that only talk to one machine that waits or is off, and change nothing the others read: beside everything,
     # also beside an update that waits for that very machine to come back (the research of 13 Dec 2026: Unlock disk
     # waited behind the update that waited for the disk)
-    FREE = ("unlock", "wake", "vps-restart")
+    FREE = ("unlock", "address-allow", "wake", "vps-restart")
 
     PUSHED_WAIT = 300       # seconds a job waits for the lock to take a copy pushed over SSH
 
@@ -5152,7 +5162,7 @@ class Control:
                     self.media_sum(made[0])
                 except OSError as e:
                     util.warn("control: the install media of %s could not be read: %s" % (meta["hosts"][0], e))
-        if meta["action"] in ("status", "apply", "save", "update", "setup", "restore", "unlock", "firmware"):
+        if meta["action"] in ("status", "apply", "save", "update", "setup", "restore", "unlock", "address-allow", "firmware"):
             self.look()                         # what the pages show is what is true now
 
     def _erase_said(self, meta):
@@ -6743,6 +6753,26 @@ class Control:
             return json.loads(r.stdout or "{}") or {}
         except ValueError:
             return {}
+
+    def new_addresses(self, name):
+        """The addresses a machine that waits at boot dials its masters from and they do not know, asked live (`unlock NAME
+        --addresses`): {asks, allowed, silent}, or {error}."""
+        if self.locked():
+            return {"error": "the secret store is closed: log in"}
+        r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, name, "--addresses", "--porcelain"], capture_output=True,
+                           text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=90)
+        if r.returncode != 0:
+            return {"error": str(util.failed(r.stderr or r.stdout, "no master answered"))}
+        try:
+            return json.loads(r.stdout or "{}") or {}
+        except ValueError:
+            return {}
+
+    def dials_seen(self):
+        """The same of every machine as the last look had it: {addresses: [{machine, address, was, similar, site, first, last,
+        masters}], allowed: [{machine, address, until, masters}]} (GET /api/unlock)."""
+        said = [p for h in (self.status() or {}).get("hosts") or [] for p in h.get("problems") or [] if p.get("key") in ("new-address", "elsewhere")]
+        return {"addresses": [x for p in said for x in p.get("dials") or []], "allowed": [x for p in said for x in p.get("allowed") or []]}
 
     def full_status(self, name):
         """A machine's last answer as this node knows it (its agent's report, or the last look), for Inspect, Full

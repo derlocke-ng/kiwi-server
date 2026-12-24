@@ -6412,7 +6412,7 @@ def make_app(control: Control):
         try:
             jid = control.start(action, hosts, user=u,
                                 at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "rotate-seed", "rotate-machine-key", "rotate-ca",
-                                                    "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "ai-load") else "",
+                                                    "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "ai-load") else "",
                                 module=module if action in ("restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "switch",
                                                             "ring-on", "ring-off", "ring-window") else "",
                                 only=bool(only) and action == "setup")
@@ -6649,7 +6649,7 @@ def make_app(control: Control):
                 return {"job": await run_in_threadpool(control.desk_media, hosts[0], who)}
             jid = control.start(action, hosts, user=who,
                                 at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "adopt", "netboot",
-                                                    "rotate-seed", "rotate-machine-key", "rotate-ca", "rotate-wireguard", "ai-load") else "",
+                                                    "rotate-seed", "rotate-machine-key", "rotate-ca", "rotate-wireguard", "address-allow", "ai-load") else "",
                                 module=module if action in ("restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone",
                                                             "switch", "ring-on", "ring-off", "ring-window", "netboot") else "",
                                 only=bool(body.get("only")) and action == "setup")      # {"only": true}: set up, never install
@@ -8354,6 +8354,19 @@ def make_app(control: Control):
             seen = {"error": "It took too long to answer." if isinstance(e, subprocess.TimeoutExpired) else str(e)}
         return shared_place(request, "/machines", uimod.boot_key_place(name, seen))
 
+    @app.get("/hosts/{name}/new-address")
+    def new_address_page(request: Request, name: str):
+        """A machine that waits at boot and dials from an address its masters do not know (ui.new_address_place): Allow once."""
+        if not user(request):
+            return login_page()
+        if not HOST.fullmatch(name):
+            return RedirectResponse("/machines", status_code=303)
+        try:
+            got = control.new_addresses(name)
+        except (KiwiError, OSError, subprocess.TimeoutExpired) as e:
+            got = {"error": "It took too long to answer." if isinstance(e, subprocess.TimeoutExpired) else str(e)}
+        return shared_place(request, "/machines", uimod.new_address_place(name, got))
+
     @app.get("/backups/{name}")
     def snapshots(request: Request, name: str):
         if not user(request):
@@ -8934,7 +8947,9 @@ def make_app(control: Control):
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
         try:
-            out = {"machines": control.unlock_picture()}
+            # (with the machines that dial a master from an address it does not know, as the last look had it; one is
+            # allowed with POST /api/jobs {action: "address-allow", hosts: [machine], at: address})
+            out = dict({"machines": control.unlock_picture()}, **control.dials_seen())
             who = bearer(request)
             if who:                     # a controller: how its unlock kit stands (docs/design/unlock-kit.md)
                 out["kit"] = control.unlock_kit_state(who)
@@ -9142,6 +9157,8 @@ def make_app(control: Control):
                     return {"href": "/hosts/%s#%s" % (host, key)}
                 if key == "boot-key":       # a boot key not on record: its fingerprint, Accept… (a place of its own)
                     return {"href": "/hosts/%s/boot-key" % host}
+                if key == "new-address":    # it dials from an address no master knows: Allow once (a place of its own)
+                    return {"href": "/hosts/%s/new-address" % host}
                 if key == "in-use":         # a standby master put in use: what changes first (a place of its own)
                     return {"href": "/hosts/%s/master" % host}
                 if key == "vps-server":     # its server snapshots and rescue system: a place of their own
@@ -9169,6 +9186,10 @@ def make_app(control: Control):
                 return {"post": "/run", "fields": {"action": "boot-key-accept", "host": host, "at": fp},
                         "confirm": "Accept this key for %s? Unlock disk then sends its disk's key to whoever answers there "
                                    "with it." % host}
+            if verb == "address-allow":     # address-allow:ADDRESS:MACHINE, asked first
+                at = rest.rsplit(":", 1)[0]
+                return {"post": "/run", "fields": {"action": "address-allow", "host": host, "at": at},
+                        "confirm": " ".join(uimod.new_address_ask(host, at)[:2])}
             if verb == "vps-revert":        # Server snapshots: back to one (vps-revert:SNAPSHOT:MACHINE), asked first
                 snap = rest.rsplit(":", 1)[0]
                 return {"post": "/run", "fields": {"action": "vps-revert", "host": host, "at": snap},
@@ -10302,8 +10323,11 @@ def make_app(control: Control):
         """The machines that wait for their unlock now, with since when (control.waiting_since)."""
         from . import machtable
         net = page_net()[0]
-        names = [m["name"] for m in net.get("machines") or [] if machtable.state(m) == "unlock"]
-        return [{"name": n, "since": s} for n, s in sorted(control.waiting_since(names).items())]
+        # (one that waits where no master lets it in yet is said too, `new_address`: its address is allowed first)
+        new = {m["name"] for m in net.get("machines") or [] if any(p.get("key") == "new-address" for p in m.get("problems") or [])}
+        names = [m["name"] for m in net.get("machines") or [] if machtable.state(m) == "unlock" or m["name"] in new]
+        return [dict({"name": n, "since": s}, **({"new_address": True} if n in new else {}))
+                for n, s in sorted(control.waiting_since(names).items())]
 
     @app.post("/api/watch")
     async def api_watch_make(request: Request):
@@ -10329,7 +10353,7 @@ def make_app(control: Control):
 
     @app.get("/api/watch")
     async def api_watch(request: Request):
-        """With a watch token (Authorization: Bearer TOKEN) -> {waiting: [{name, since}], down, emergencies: [{key, text,
+        """With a watch token (Authorization: Bearer TOKEN) -> {waiting: [{name, since, new_address}], down, emergencies: [{key, text,
         since}], odd: [{key, text, at}]}: the machines that wait for
         their unlock now, `since` when this node first saw that wait (a notification once per name and since), and those down
         on purpose (control.down). 401: the

@@ -17844,6 +17844,11 @@ class TestControl(StoreBase):
                          [c.fleet_path, "a", "--accept-boot-key", "SHA256:" + "x" * 43])
         with self.assertRaises(KiwiError):
             c.argv("boot-key-accept", ["a"], at="SHA256:x; rm")
+        self.assertEqual(c.argv("address-allow", ["a"], at="198.51.33.20")[-5:], ["unlock", c.fleet_path, "a", "--allow-address", "198.51.33.20"])
+        self.assertEqual(c.argv("address-allow", ["a"], at="2001:DB8::5")[-1], "2001:db8::5")
+        for hosts, at in ((["a"], ""), (["a"], "198.51.33.0/24"), (["a"], "*"), (["a"], "--yes"), ([], "198.51.33.20"), (["a", "b"], "198.51.33.20")):
+            with self.assertRaises(KiwiError):
+                c.argv("address-allow", hosts, at=at)
         self.assertEqual(c.argv("vps-revert", ["a"], at="kiwi-20261213-1400")[-7:],
                          ["vps", "revert", c.fleet_path, "a", "--name", "kiwi-20261213-1400", "--yes"])
         self.assertEqual(c.argv("vps-rescue", ["a"], at="on")[-7:], ["vps", "rescue", c.fleet_path, "a", "--name", "on", "--yes"])

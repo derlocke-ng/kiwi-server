@@ -7862,6 +7862,16 @@ def cmd_status(args):
             answered[name] = bool(remote.answering(fleet.hosts[name]))
         return answered[name]
 
+    from . import bootrelay as relaymod
+    dialled, dialling = {}, threading.Lock()
+
+    def dials_from(h):          # what the masters say of a machine that does not answer (backlog 395): asked once a run
+        with dialling:
+            if not dialled:
+                heard = {m.name: (agentmod.fresh_report_at(getattr(args, "reports", None), m.name) or ("",))[0] for m in relaymod.carriers(fleet)}
+                dialled.update(relaymod.ask_dials(fleet, heard=heard))
+        return tuple([x for x in dialled[k] if x["machine"] == h.name] for k in ("asks", "allowed"))
+
     def ask(h):
         got = agentmod.fresh_report_at(getattr(args, "reports", None), h.name) if not args.ssh else None
         # its agent's report of the last minutes is enough; without one a login, but only where it
@@ -7888,14 +7898,23 @@ def cmd_status(args):
                         "details": [{"title": "Off", "line": "Runs on demand", "info": ""}]}
             at = unlock.place_text(place) if place else None
             stranger = None if at else unlock.boot_key_unknown(h)
+            new, let = ([], []) if at or stranger else dials_from(h)
             shown = e                   # a problem is read in the apps: their buttons; the terminal's lines: commands
             if at:
                 e = "waiting for unlock: its disk is locked, the machine waits at %s: %s" % (at, unlock.locked_advice(h, args.fleet))
                 shown = "waiting for unlock at %s: %s" % (at, unlock.locked_advice(h, args.fleet, app=True))
             elif stranger:
                 e = shown = "waiting for unlock at %s, with a boot key not on record" % stranger
-            key = "locked" if at else "boot-key" if stranger else "unreachable"
-            problems = [facts.problem("bad", ("%s" if at or stranger else "unreachable: %s") % shown, key)]
+            elif new:                   # its boot system proved its key to a master, from an address no master knows
+                e = shown = "%s %s%s" % ("dials its master from" if new[0]["site"] else "waiting for unlock at a new address:",
+                                         new[0]["address"], relaymod.dial_words(new[0]))
+            elif let:
+                e = shown = "waiting for unlock: %s is allowed until %s, it dials within 20 s" % (
+                    let[0]["address"], time.strftime("%H:%M", time.localtime(let[0]["until"])))
+            key = ("locked" if at else "boot-key" if stranger else ("elsewhere" if new[0]["site"] else "new-address") if new
+                   else "new-address" if let else "unreachable")
+            problems = [facts.problem("bad", ("%s" if at or stranger or new or let else "unreachable: %s") % shown, key,
+                                      **({"dials": new, "allowed": let} if new or let else {}))]
             # its story: install media newer than its last apply mean it is being installed anew, or
             # waits at its first start for its disk's key (which no host key on record can tell yet)
             st = lifecyclemod.story(h.name, applied.get(h.name), lifecyclemod.media_time(media, h.name), False,

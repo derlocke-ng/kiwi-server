@@ -850,6 +850,9 @@ def machine_banner(m, now=None):
     if any(p.get("key") == "boot-key" for p in m.get("problems") or []):     # (unlock would not send it the disk's key)
         return {"kind": "banner", "title": "Waits for unlock: boot key not on record", "level": "bad",
                 "button": button("Boot key…", "machine:boot-key:%s" % name, "suggested")}
+    if any(p.get("key") == "new-address" for p in m.get("problems") or []):     # (no master lets its tunnel in until then)
+        return {"kind": "banner", "title": "Waits for unlock: new address", "level": "warn",
+                "button": button("New address…", "machine:new-address:%s" % name, "suggested")}
     if m["answered"] and not m["ok"] and m["state"] not in machtable.RESTS + ("new",):
         seen = " · seen %s ago" % short(now - m["last_seen"]) if m["last_seen"] else ""
         if m["wol"]:            # (Wake: another machine of its LAN wakes it)
@@ -1904,6 +1907,38 @@ def recovery_try(error="", good=False):
 # method, a machine's At boot says Automatic or Manual (the outside review of 20 Dec 2026) ----
 NBDE = "Network unlock (NBDE)"
 NBDE_INFO = ("Network-bound disk encryption: Clevis unlocks LUKS at boot via Tang. Off: LUKS password or Unlock disk.")
+
+
+def new_address_ask(name, address):
+    """The question before an address is allowed: [heading, body, verb]."""
+    return ["Allow %s for %s?" % (address, name),
+            "Only after a power cut or a change of provider you know of. A stolen machine dials from a new address too. "
+            "It counts for its unlock tunnel only, 30 minutes at most.", "Allow once"]
+
+
+def new_address_place(name, got, now=None):
+    """A machine that waits at boot and dials its masters from an address they do not know (backlog 395): that address
+    beside the one before, and Allow once. `got`: `unlock --addresses --porcelain` of this machine, or {error}."""
+    now, parts = now or time.time(), []
+    if got.get("error"):
+        parts.append({"kind": "banner", "title": got["error"], "level": "bad"})
+    for x in got.get("asks") or []:
+        rows = [row(x["address"], "It dials from here", copy=True), row(", ".join(x["was"]) or "Not known", "Address before"),
+                row("%s ago" % short(max(0, now - x["last"])), "Last try, on %s" % ", ".join(x["masters"]))]
+        if x["site"]:
+            rows.append(row("Not at its site", "Its site is on the VPN from %s" % x["site"], dot="bad", lines=0))
+        else:
+            rows.append(row("Same range" if x["similar"] else "Another range",
+                            "Often the same provider" if x["similar"] else "Another provider, or another place", dot="ok" if x["similar"] else "warn"))
+            rows.append(row("Allow once", "Its unlock tunnel only, 30 minutes at most", buttons=[
+                button("Allow…", "address-allow:%s:%s" % (x["address"], name), "suggested", new_address_ask(name, x["address"]))]))
+        parts.append(group("", rows, info="Allow it only after a power cut or a change of provider you know of."))
+    if got.get("allowed"):
+        parts.append(group("Allowed", [row(x["address"], "Until %s" % time.strftime("%H:%M", time.localtime(x["until"]))) for x in got["allowed"]]))
+    if not parts:
+        parts.append({"kind": "status", "icon": "emblem-ok-symbolic", "title": "Nothing to allow",
+                      "desc": "It dials no master from an unknown address now."})
+    return {"key": "new-address", "title": "New address", "sub": name, "back": {"to": "/hosts/%s" % name, "label": name}, "parts": parts}
 
 
 def boot_key_place(name, seen):

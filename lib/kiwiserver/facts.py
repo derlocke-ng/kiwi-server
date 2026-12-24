@@ -309,6 +309,9 @@ if [ -f /etc/kiwi-server/stack.env ]; then
     sed -n 's/^down \([0-9][0-9]*\) \([0-9][0-9]*\) \([A-Za-z0-9-]*\)$/\1 \2 \3/p' "${STACK_DIR:-}/${STACK_PREFIX:-km}-vpn-server/masters.state" 2>/dev/null | head -n 1 |
         while read -r since port name; do kv masters_link "$(( $(date +%s) - since )) $port $name"; done
 fi
+# a master: the machines that dial it at boot from an address it does not know, and the addresses allowed (bootrelay.GATE)
+sed 's/^/boot_dial=/' /run/kiwi-relay.knocks 2>/dev/null
+sed 's/^/boot_allowed=/' /run/kiwi-relay.allowed 2>/dev/null
 # A CPU stuck in the kernel (its watchdog's soft lockup, a stall RCU sees): said again and again while it lasts, at least
 # every minute. Once is no fault: a virtual machine that was paused says so when it goes on. How long ago the last one
 # was and how many, when they are half a minute apart, from the last ten minutes
@@ -842,6 +845,8 @@ HINTS = {
     "locked": "Its disk waits for its LUKS password, or for the Tang servers it is bound to.",
     "boot-key": "Its boot system shows an SSH key the network has not on record: installed anew, or another machine at its "
                 "address. Its LUKS password is not sent there until its key is checked.",
+    "new-address": "It dials a master from an address that is not known, as after a power cut. Allow it only when you know why.",
+    "elsewhere": "Its boot system dials a master from another place than its site. Was it moved, or taken away?",
     "rebuilt": "When it is installed and on, unlock its disk if it is encrypted, then apply it.",
     "role-failed": "The output of its last apply says where it stopped (its Details). Apply it again.",
     "not-applied": "Apply it.",
@@ -951,6 +956,8 @@ ACTIONS = {
     "kernel-stuck": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "locked": [_UNLOCK, _RINGS, _BREAKS],
     "boot-key": [_BREAKS],
+    "new-address": [{"label": "New address…", "do": "machine:new-address:{host}"}, _BREAKS],
+    "elsewhere": [_BREAKS],
     "rebuilt": [_UNLOCK, _RINGS, _BREAKS],
     "role-failed": [{"label": "Apply", "run": "apply"}],
     "rings-bind": [{"label": "Apply", "run": "apply"}],
@@ -995,6 +1002,8 @@ WORDS = {
     "unreachable": ("Unreachable", "Check power and network"),
     "locked": ("Waits for unlock", "Its disk is locked"),
     "boot-key": ("Unknown boot key", "Check it before you unlock the disk"),
+    "new-address": ("New address", "Waits for unlock: allow its address first"),
+    "elsewhere": ("Boots elsewhere", "Not from its site's address"),
     "role-failed": ("Apply failed", "Its last apply stopped half way"),
     "not-applied": ("Not applied yet", "Apply sets it up"),
     "service": ("{who} stopped", "Its container does not run"),

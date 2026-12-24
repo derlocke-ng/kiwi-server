@@ -32,6 +32,8 @@ that machine's own place, and nothing else.
 import ipaddress
 import json
 import os
+import re
+import shlex
 import socket
 
 from . import remote, unitsh, util
@@ -756,9 +758,9 @@ def dials_said(text):
     `site`: where its site is on the VPN from since it dials (then the machine is somewhere else), or ""."""
     asks, allowed = [], []
     for ln in str(text or "").splitlines():
-        kind, _, rest = ln.replace("boot_dial=", "knock ", 1).replace("boot_allowed=", "allowed ", 1).partition(" ")
-        f = rest.split()
-        if kind not in ("knock", "allowed") or len(f) < 4 or not (f[2].isdigit() and f[3].isdigit()) or not _an_address(f[1]):
+        m = re.match(r"(knock |boot_dial=|allowed |boot_allowed=)(.*)", ln)
+        kind, f = (m.group(1).strip(" =").replace("boot_", ""), m.group(2).split()) if m else ("", [])
+        if len(f) < 4 or not (f[2].isdigit() and f[3].isdigit()) or not _an_address(f[1]):
             continue
         if kind == "allowed":
             allowed.append({"machine": f[0], "address": _an_address(f[1]), "until": int(f[3])})
@@ -812,15 +814,18 @@ def _ask_gate(master, args, run=None):
     tgt = remote.answering(master)
     if not tgt:
         raise KiwiError("%s does not answer" % master.name)
-    import shlex
     return ((run or remote.run)(tgt, " ".join(shlex.quote(a) for a in [GATE_PATH] + list(args)), timeout=60) or b"").decode(errors="replace")
 
 
-def ask_dials(fleet, run=None):
-    """dials() as the masters say it now, and `silent`: {master: why} for those that did not."""
+def ask_dials(fleet, run=None, heard=None):
+    """dials() as the masters say it now, and `silent`: {master: why} for those that did not. `heard`: {master: its agent's
+    report of the last minutes}, enough for that one."""
     said, silent = {}, {}
     for m in carriers(fleet):
         try:
+            if (heard or {}).get(m.name):
+                said[m.name] = heard[m.name]
+                continue
             said[m.name] = _ask_gate(m, ["list"], run)
         except KiwiError as e:
             silent[m.name] = str(e).splitlines()[-1][:160]

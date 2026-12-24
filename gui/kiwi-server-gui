@@ -11358,6 +11358,8 @@ class Window(Adw.ApplicationWindow):
             key = rest.split(":")[0]
             if key == "boot-key":           # a boot key not on record: its fingerprint, Accept… (the banner's)
                 return lambda: self.boot_key_ask(host)
+            if key == "new-address":        # it dials from an address no master knows: Allow once
+                return lambda: self.new_address_ask(host)
             return dict((e[1], e[3]) for e in self.machine_menu() if e).get(
                 next((lb for k, lb, _l, _s in areasmod.MACHINE_MENU if k == key), ""))
         table = {
@@ -14181,6 +14183,35 @@ class Window(Adw.ApplicationWindow):
 
         def ask():
             rc, out, err = run_cli(self.cli, ["unlock", self.doc.path, name, "--boot-key", "--porcelain"], timeout=60)
+            GLib.idle_add(got, rc, out, err)
+        threading.Thread(target=ask, daemon=True).start()
+
+    def new_address_ask(self, name):
+        """A machine that waits at boot and dials from an address its masters do not know: that address beside the one before,
+        and Allow once (unlock --allow-address), as the control page's New address place."""
+        def got(rc, out, err):
+            try:
+                said = json.loads(out) if rc == 0 else {}
+            except ValueError:
+                said = {}
+            x = next((x for x in said.get("asks") or [] if not x["site"]), None)
+            if not x:
+                self.toast((err.strip().splitlines() or ["It dials no master from an unknown address now"])[-1])
+                return False
+            head, body, verb = uimod.new_address_ask(name, x["address"])
+            before = "Address before: %s%s" % (", ".join(x["was"]) or "not known", " (same range)" if x["similar"] else "")
+            dlg = Adw.AlertDialog(heading=head, body="%s\n\n%s" % (before, body))
+            dlg.add_response("cancel", "Cancel")
+            dlg.add_response("go", verb)
+            dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+            dlg.set_close_response("cancel")
+            dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
+                ["unlock", self.doc.path, name, "--allow-address", x["address"]], "Allowing %s for %s…" % (x["address"], name)))
+            dlg.present(self)
+            return False
+
+        def ask():
+            rc, out, err = run_cli(self.cli, ["unlock", self.doc.path, name, "--addresses", "--porcelain"], timeout=90)
             GLib.idle_add(got, rc, out, err)
         threading.Thread(target=ask, daemon=True).start()
 

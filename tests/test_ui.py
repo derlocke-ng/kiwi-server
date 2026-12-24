@@ -513,6 +513,24 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(ui.boot_key_place("crumble-b", {})["parts"][0]["kind"], "status")     # nothing to accept
         self.assertEqual(ui.machine_banner(dict(m, problems=[]))["title"], "Unreachable")
 
+    def test_a_new_address_is_shown_beside_the_one_before_and_allowed_once(self):
+        """After a power cut a home may have a new public address: its machines wait where no master lets them in (backlog 395)."""
+        m = {"name": "damson", "locked": False, "answered": True, "ok": False, "state": "down", "wol": True, "last_seen": 0,
+             "problems": [{"key": "new-address", "level": "bad", "text": "waiting for unlock at a new address: 198.51.33.20"}]}
+        b = ui.machine_banner(m)
+        self.assertEqual((b["title"], b["button"]["do"]), ("Waits for unlock: new address", "machine:new-address:damson"))
+        x = {"machine": "damson", "address": "198.51.33.20", "was": ["198.51.100.7"], "similar": True, "site": "", "first": 900, "last": 990,
+             "masters": ["crumble"]}
+        rows = ui.new_address_place("damson", {"asks": [x], "allowed": []}, now=1000)["parts"][0]["rows"]
+        self.assertEqual([r["title"] for r in rows], ["198.51.33.20", "198.51.100.7", "10 s ago", "Same range", "Allow once"])
+        go = rows[-1]["buttons"][0]
+        self.assertEqual(go["do"], "address-allow:198.51.33.20:damson")
+        self.assertIn("Only after a power cut", go["ask"][1])
+        rows = ui.new_address_place("damson", {"asks": [dict(x, similar=False, site="198.51.100.7")]}, now=1000)["parts"][0]["rows"]
+        self.assertFalse([r for r in rows if r.get("buttons")])                # its site is on the VPN: it is elsewhere, nothing to press
+        self.assertEqual(ui.new_address_place("damson", {})["parts"][0]["kind"], "status")
+        self.assertEqual(ui.new_address_place("damson", {"error": "no"})["parts"][0]["kind"], "banner")
+
     def test_home_says_what_waits_for_kiwi_too(self):
         """Owner, 13 Dec 2026: the page said crumble-b waits, Kiwi said all is well: the page drew it in a slot of its
         own. Now a group of Home (page and Kiwi); Kiwi Server says it in its foot bar."""

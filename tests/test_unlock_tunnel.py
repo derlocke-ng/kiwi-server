@@ -585,6 +585,111 @@ class TestAnAddressNotKnown(Tunnel):
         self.assertEqual(dial('from="127.0.0.1",expiry-time="%s",%s' % (stamp(-5), full))[0], "refused")      # sshd ends it itself
 
 
+class TestAllowOnce(Tunnel):
+    """The same from the command line and in the status: what the masters say is named, and a person allows one address."""
+    NOW = 1798000000
+    KNOCK = "knock damson 198.51.33.20 %d %d 198.51.100.7 -\n" % (NOW - 300, NOW)
+
+    def carried(self):
+        """Both masters carry damson's tunnel."""
+        f = self.network()
+        self.boot_ssh(f, "damson", [])
+        return f
+
+    def masters(self, asked, **said):
+        """Each master's gate answers with its text (None: it does not answer)."""
+        def run(tgt, script, data=None, **kw):
+            asked.append((tgt, script))
+            got = said[tgt.replace("core@", "").replace("-", "_")]
+            if isinstance(got, Exception):
+                raise got
+            return got.encode()
+        return (mock.patch.object(remote, "run", run), mock.patch.object(
+            remote, "answering", lambda h: "core@" + h.name if said.get(h.name.replace("-", "_")) is not None else None))
+
+    def unlock(self, f, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            cli.main(["unlock", f.path] + list(args))
+        return out.getvalue(), err.getvalue()
+
+    def test_what_the_masters_say_is_one_question_a_machine_and_address(self):
+        f = self.carried()
+        asked = []
+        a, b = self.masters(asked, crumble=self.KNOCK + "knock stranger 192.0.2.1 1 2 - -\nknock damson not-an-address 1 2 - -\nrubbish\n",
+                            crumble_b=self.KNOCK.replace(str(self.NOW), str(self.NOW - 20)))
+        with a, b:
+            got = bootrelay.ask_dials(f)
+            text, _err = self.unlock(f, "--addresses")
+        self.assertEqual(got["asks"], [{"machine": "damson", "address": "198.51.33.20", "was": ["198.51.100.7"], "similar": True, "site": "",
+                                        "first": self.NOW - 300, "last": self.NOW, "masters": ["crumble", "crumble-b"]}])
+        self.assertEqual((got["allowed"], got["silent"]), ([], {}))
+        self.assertEqual({s for _t, s in asked}, {"/usr/local/sbin/kiwi-relay-gate list"})
+        self.assertIn("damson dials crumble, crumble-b from 198.51.33.20 (before: 198.51.100.7, the same range)", text)
+        self.assertIn("--allow-address ADDRESS", text)
+
+    def test_the_same_range_is_a_hint_and_never_for_a_machine_that_is_elsewhere(self):
+        self.assertTrue(bootrelay.similar("198.51.33.20", "198.51.100.7"))
+        self.assertFalse(bootrelay.similar("192.0.2.66", "198.51.100.7"))
+        self.assertTrue(bootrelay.similar("2001:db8:1::5", "2001:db8:ffff::1"))
+        self.assertFalse(bootrelay.similar("2001:db8:1::5", "198.51.100.7"))
+        self.assertFalse(bootrelay.similar("", "198.51.100.7"))
+        f = self.carried()
+        x = bootrelay.dials(f, {"crumble": "knock damson 198.51.33.20 1 2 198.51.100.7 198.51.100.7\n"})["asks"][0]
+        self.assertEqual((x["similar"], x["site"]), (False, "198.51.100.7"))
+        self.assertIn("it is somewhere else", bootrelay.dial_words(x))
+
+    def test_a_person_allows_one_address_on_every_master_it_dials(self):
+        f = self.carried()
+        allowed = "allowed damson 198.51.33.20 %d %d\n" % (self.NOW, self.NOW + 1800)
+        asked = []
+        a, b = self.masters(asked, crumble=allowed, crumble_b=KiwiError("damson does not dial from 198.51.33.20 now"))
+        with a, b:
+            self.assertEqual(bootrelay.allow(f.hosts["damson"], "198.51.33.20"), (["crumble"], self.NOW + 1800))
+            _out, err = self.unlock(f, "damson", "--allow-address", "198.51.33.20")
+        self.assertEqual({s for _t, s in asked}, {"/usr/local/sbin/kiwi-relay-gate allow damson 198.51.33.20"})
+        self.assertIn("allowed on crumble until", _out + err)
+        for bad in ("", "0.0.0.0/0", "*", "198.51.33.20; reboot", "home.example.org"):
+            asked.clear()
+            with a, b, self.assertRaisesRegex(KiwiError, "not an IP address"):
+                bootrelay.allow(f.hosts["damson"], bad)
+            self.assertEqual(asked, [])                                        # no master was asked
+        with a, b, self.assertRaisesRegex(KiwiError, "dials no master"):
+            bootrelay.allow(f.hosts["plain"], "198.51.33.20")
+        a, b = self.masters(asked, crumble=KiwiError("damson does not dial from 198.51.33.20 now"), crumble_b=None)
+        with a, b, self.assertRaisesRegex(KiwiError, "crumble: damson does not dial .*; crumble-b: crumble-b does not answer"):
+            bootrelay.allow(f.hosts["damson"], "198.51.33.20")
+
+    def status(self, f, said, reports=None):
+        a, b = self.masters([], crumble=said, crumble_b=None)
+        out = io.StringIO()
+        with a, b, mock.patch.object(unlock, "waiting_place", lambda h, *x, **k: None), \
+                mock.patch.object(unlock, "boot_key_unknown", lambda h, *x: None), contextlib.redirect_stdout(out):
+            cli.main(["status", f.path, "damson", "--porcelain"] + (["--reports", reports] if reports else ["--direct"]))
+        return json.loads(out.getvalue())["hosts"][0]
+
+    def test_the_status_says_that_it_waits_at_a_new_address(self):
+        f = self.carried()
+        p = self.status(f, self.KNOCK)["problems"][0]
+        self.assertEqual((p["key"], p["title"]), ("new-address", "New address"))
+        self.assertIn("waiting for unlock at a new address: 198.51.33.20 (before: 198.51.100.7, the same range)", p["text"])
+        self.assertEqual([x["address"] for x in p["dials"]], ["198.51.33.20"])
+        self.assertIn("machine:new-address:{host}", [a.get("do") for a in p["actions"]])
+        p = self.status(f, self.KNOCK.replace(" -\n", " 198.51.100.7\n"))["problems"][0]
+        self.assertEqual(p["key"], "elsewhere")                                # its site is on the VPN: no Allow there
+        self.assertNotIn("machine:new-address:{host}", [a.get("do") for a in p["actions"]])
+        self.assertEqual(self.status(f, "")["problems"][0]["key"], "unreachable")
+
+    def test_the_control_node_hears_it_from_the_masters_agent(self):
+        f = self.carried()
+        d = os.path.join(self.tmp, "reports")
+        write(os.path.join(d, "crumble.txt"), "--- kiwi-facts ---\nnow=1\n" + self.KNOCK.replace("knock ", "boot_dial="))
+        p = self.status(f, KiwiError("nobody logs in for it"), reports=d)["problems"][0]
+        self.assertEqual((p["key"], p["dials"][0]["address"]), ("new-address", "198.51.33.20"))
+        from kiwiserver import facts
+        self.assertIn("sed 's/^/boot_dial=/' /run/kiwi-relay.knocks", facts.PROBE)
+
+
 class TestTheBootSystem(Tunnel):
     def test_debian_dials_each_master_with_a_key_of_its_own(self):
         f = self.network()

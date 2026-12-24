@@ -34,6 +34,8 @@ OLD_SPELLINGS = [
     ["vps", "revert", F, "sorbet", "--name", "kiwi-20261201-1000", "--yes"],
     ["unlock", F, "papaya", "--accept-boot-key", TAR],
     ["unlock", F, "--boot-keys"],
+    ["unlock", F, "papaya", "--addresses", "--porcelain"],
+    ["unlock", F, "papaya", "--allow-address", "198.51.33.20"],
     ["unlock", F, "papaya", "--window"],
     ["backup", F],
     ["accounts", F, "erase", "anna", "--yes", "--only", "nextcloud@papaya"],
@@ -463,6 +465,7 @@ class TestTheDefaultIsNeverSilent(Home):
                       ["enroll", "phone", "--remove"], ["desktop", "remove", "bob"], ["adopt", "fig", "--as", "a@b"],
                       ["control", "push", "--force"], ["control", "order", "papaya", "update"], ["onion", "--new-address"],
                       ["ring", "papaya", "off"], ["unlock", "papaya", "--accept-boot-key", "SHA256:x"],
+                      ["unlock", "papaya", "--allow-address", "198.51.33.20"],
                       ["container", "papaya", "kn-nginx", "stop"], ["openwrt", "--apply", "root@r"], ["runbook"],
                       ["secrets", "password", "--off"], ["vps", "snapshots", "sorbet", "--delete", "x"]):
             with self.subTest(words):                                           # the recheck's list: asked

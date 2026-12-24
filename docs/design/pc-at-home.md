@@ -29,7 +29,10 @@ only its key can, and answered a full-size ping. A Wi-Fi with the same name gets
 without the VPN tunneling ... does it connect to the node too?"). Today the agent takes a LAN for home only when its default
 gateway is one of the network's gateways (`home_check` reads the default route), so with the router in charge a PC is never at
 home. Instead: the control node names the site's nodes with their LAN addresses, and on a LAN with the site's subnet the agent
-tries their handshake. The check of the default gateway stays for the kill switch's trusted gateway alone.
+tries their handshake. **No LAN is trusted any more** (the owner, 24 December: "we are always using WireGuard ... so we don't
+really need that trust for the LAN"): the node's key is the proof. The check of the default gateway (address, MAC address,
+certificate) and the kill switch's trusted gateway have no part in it; with full tunnel nothing goes to the LAN but
+WireGuard's packets, with split tunnel the Internet goes the LAN's way whoever its router is.
 
 **1. The masters.** WireGuard takes an address from one peer only, so each master moves the PC's address to the node's peer.
 - Just before it changes over, the PC hands each master a ticket through its own tunnel. The control node signed it: this PC, this

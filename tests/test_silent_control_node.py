@@ -185,6 +185,8 @@ class TheAppShowsEach(unittest.TestCase):
         self.assertIsNone(w.look(1, "fleet.yaml"))
         w.cli = self.cli('{"hosts": [{"host": "a"}], "from": "control"}')
         self.assertEqual(w.look(1, "fleet.yaml")["from"], "control")
+        w.cli = self.cli("{", '"hosts": [{"host": "a"}]', "}")
+        self.assertEqual(w.look(1, "fleet.yaml"), {"hosts": [{"host": "a"}]})
 
     def test_a_new_problem_is_told_once_at_the_end(self):
         w, _later = app_window()

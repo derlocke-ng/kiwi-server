@@ -13276,7 +13276,7 @@ class Window(Adw.ApplicationWindow):
         """The machines asked, each one's answer shown as it comes: a machine that waits for unlock is said within seconds,
         whatever the ones that are off take (24 Dec 2026: the whole look took 94 s, the app gave up at 90 and showed no
         machine's state, so no Unlock disk either). -> {"hosts": …} for answer_machines, or None when nothing answered."""
-        rows, whole = {}, None
+        rows, whole, other = {}, None, []
         try:
             p = subprocess.Popen([self.cli, "status", path, "--porcelain", "--as-they-answer"], stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=cli_env())
@@ -13290,6 +13290,7 @@ class Window(Adw.ApplicationWindow):
                 try:
                     got = json.loads(line)
                 except ValueError:
+                    other.append(line)
                     continue
                 if isinstance(got, dict) and "hosts" in got:        # the control node's look, whole
                     whole = got
@@ -13300,6 +13301,12 @@ class Window(Adw.ApplicationWindow):
             late.cancel()
             p.stdout.close()
             p.wait()
+        if not whole and not rows:      # (one answer over several lines)
+            try:
+                whole = json.loads("".join(other))
+            except ValueError:
+                pass
+            whole = whole if isinstance(whole, dict) and "hosts" in whole else None
         return whole or ({"hosts": list(rows.values())} if rows else None)
 
     def answer_machine(self, gen, row):

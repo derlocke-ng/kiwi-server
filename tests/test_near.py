@@ -604,13 +604,18 @@ class TestPhoneAtHome(AtHome):
     def test_a_wrong_or_an_old_question_is_refused_and_marks_nothing(self):
         c = self.with_phone()
         good, now = Asker(self.A), int(time.time())
+        desk = read(os.path.join(self.tmp, "secrets", "devices", "desk.conf")).replace("Endpoint", "PresharedKey = %s\nEndpoint" % self.A)
+        for name, text in (("desk", desk), ("pixel-join", desk.replace(key_of("pc-desk"), key_of("one-time")))):
+            write(os.path.join(self.tmp, "secrets", "devices", name + ".conf"), text)
         cases = {"another key's": Asker(base64.b64encode(b"z" * 32).decode()).headers(),
                  "a device nobody knows": Asker(self.A, wgeasy.public_key(key_of("nobody"))).headers(),
                  "a desktop": Asker(self.A, wgeasy.public_key(key_of("pc-desk"))).headers(),
+                 "a phone's one-time place": Asker(self.A, wgeasy.public_key(key_of("one-time"))).headers(),
                  "too old": good.headers(when=now - near.ASK_SKEW - 5), "too new": good.headers(when=now + near.ASK_SKEW + 5),
                  "another time than signed": dict(good.headers(when=now), **{"X-Kiwi-Time": str(now + 1)}),
                  "another nonce than signed": dict(good.headers(), **{"X-Kiwi-Nonce": "f" * 32}),
-                 "nothing": {}}
+                 "nothing": {}, "a short nonce, signed": good.headers(nonce="ab"), "a nonce in capitals, signed": good.headers(nonce="AB" * 16),
+                 "a time with a sign, signed": good.headers(when="+%d" % now)}
         for header, values in (("Key", ("", "x", PIXEL + "\n")), ("Time", ("", "now", "-1", "1e9", "%d\n" % now)), ("Nonce", ("", "ab", "g" * 32)),
                                ("Sign", ("", "0" * 64, good.headers()["X-Kiwi-Sign"].upper(), "\u00e9" * 64))):
             for v in values:

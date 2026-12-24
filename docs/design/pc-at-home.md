@@ -215,6 +215,15 @@ gateway node.
 tunnel, the one it uses last, then starts one with the gateway node alone. Leaving, it starts one with the masters:
 their first handshake takes the address back.
 
+| Real scripts of masters and nodes in network namespaces (kiwi-modules' `tests/netns/pc-at-home.sh`), a phone in a group with one port of two nodes and the Internet | Result |
+|---|---|
+| Coming home with a fresh tunnel that has the gateway node as its one peer, then leaving with a fresh one to the masters; connections open to a node elsewhere, one at home and the Internet | all go on, longest pause 0.3 to 1.0 s, 3.4 s to the node at home |
+| What its group is not given | refused through the node too |
+| Its name server at home, by UDP and TCP, in a narrow and a wide group | the node's DNS server; through a node without one the first master, and the second one 2.5 to 3.5 s after the first went away |
+| The node's DNS server stops, and comes back | a master answers within 10 s, and the node again within 10 s |
+
+The 3.4 s: a node at home answers over the LAN for three seconds after the last packet from there.
+
 ## The network's half as built (24 December 2026)
 
 kiwi-modules: vpn-server 1.16.0 (`home.sh`), mesh 0.8.0, gateway 1.4.0. kiwi-server: `near.py`, `masters.home`. What the design left open:

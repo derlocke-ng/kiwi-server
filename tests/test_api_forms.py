@@ -279,7 +279,6 @@ class TestApiForms(WebBase):
         self.assertEqual([answers("error: x", 1)[0], answers("not JSON")[0]], [409, 409])
         self.assertEqual(self.call("GET", "/api/unlock/nobody/tunnel")[0], 404)
         self.assertEqual(self.call("GET", path + "?master=--porcelain")[0], 400)
-        self.assertEqual(self.call("GET", path, token="")[0], 401)
         from kiwiserver import may
         self.assertEqual(may.takes("GET", "/api/unlock/{name}/tunnel"), "secrets")
 

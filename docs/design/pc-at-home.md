@@ -25,6 +25,12 @@ address, is the peer for the whole VPN range, and with full tunnel for the Inter
 that the PC's group is given whole are reached directly (#1146). The PC changes over once the node completed a handshake, which
 only its key can, and answered a full-size ping. A Wi-Fi with the same name gets nothing.
 
+**Home is where the node answers**, whichever machine is the LAN's router (the owner, 24 December 2026: "if you set the router
+without the VPN tunneling ... does it connect to the node too?"). Today the agent takes a LAN for home only when its default
+gateway is one of the network's gateways (`home_check` reads the default route), so with the router in charge a PC is never at
+home. Instead: the control node names the site's nodes with their LAN addresses, and on a LAN with the site's subnet the agent
+tries their handshake. The check of the default gateway stays for the kill switch's trusted gateway alone.
+
 **1. The masters.** WireGuard takes an address from one peer only, so each master moves the PC's address to the node's peer.
 - Just before it changes over, the PC hands each master a ticket through its own tunnel. The control node signed it: this PC, this
   site's gateway nodes, valid for one hour. The master checks it, answers and moves the address.
@@ -46,7 +52,10 @@ node's web server to the names, by the PC's address.
 Internet has none here either. Split tunnel: the LAN's way, as any device. Names: the site's DNS node first, then the masters.
 
 **5. The node is silent.** The agent notices within 7 seconds (#1146), and the masters are the peers again. The node is usually the
-LAN's router too, so the agent keeps a route to the masters through the real router, which the node names to it. A second
+LAN's router too, so the agent keeps a route to each master's public address through the real router at all times, not
+only once the node is silent. The control node knows that router: it is the gateway node's own `network.gateway`. The kill
+switch in `full` lets exactly these addresses out past the node. So a dead node costs the PC seconds, never the Internet;
+devices without a VPN behind a dead gateway node have none until a second gateway node holds its address (the `vip` app). A second
 gateway node is a peer of its own, tried right after the masters; a moving address plays no part.
 
 **6. The kill switch** has to change this (its branch `nodes-as-peers` leaves out only peers with a single address):
@@ -84,6 +93,7 @@ Three runs, 24 December 2026, without NetworkManager, DHCP and the kill switch (
 | VPN down, the PC keeps its VPN address on the LAN | nothing is encrypted there; a device that copies IP and MAC address is the PC until its proof ends (tried) |
 | VPN down, the node applies the group, shows its own address | other sites still refuse |
 | #1146 alone | other sites and narrower groups still go over the Internet to a master |
+| The master's name resolves to the node at home, which answers as the master (the owner's idea, 24 December) | WireGuard goes by keys: the node would need the master's private key, so every home could act as the master and one stolen node gives that key away; and a client looks a name up only when it connects. The node as a second peer with its own key gives the same |
 
 **What gets worse:** the node decrypts and encrypts the PC's traffic to the Internet and other sites, which a small board may limit
 (not measured). It can read what no app encrypts (names, plain HTTP), as a master can today.
@@ -98,5 +108,5 @@ switch's service, and counts a case that did not run as a failure.
 **Recommendation:** build it this way. The address, the rules and the encryption are the same at home and away, and open connections
 go on. Step 1 first, then the masters and the node, then the phone.
 
-**One question:** somebody who takes over a gateway node could read what no app encrypts and act as a PC that is there. Does every
-gateway node carry PCs, or only the ones you mark? Proposal: every one, since it carries the home's traffic already.
+**Answered, 24 December 2026:** every gateway node carries PCs ("since it acts like a router, it can do that"). Somebody who takes
+over a gateway node could read what no app encrypts and act as a PC that is there, as with any router.

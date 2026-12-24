@@ -308,6 +308,8 @@ class TestWhoMayUseIt(Login):
             self.assertEqual(bootallow.follow(self.f, run), (["crumble"], {"crumble-b": "crumble-b does not answer"}))
             self.assertEqual([m.name for m in bootallow.behind(self.f)], ["crumble-b"])
             up.add("crumble-b")
+            # (one whose side of the unlock tunnels is not there has no login, whatever it answers)
+            self.assertEqual(bootallow.follow(self.f, lambda *a, **k: b"allow none\n"), ([], {"crumble-b": "crumble-b: the login for Allow once was not set up"}))
             self.assertEqual(bootallow.follow(self.f, run), (["crumble-b"], {}))
             self.assertEqual(bootallow.follow(self.f, run), ([], {}))
             # the controller removed: both at once, with no key in what they get

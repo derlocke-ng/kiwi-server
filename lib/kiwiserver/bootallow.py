@@ -358,7 +358,7 @@ def setup(master, tgt=None, run=None):
     """The login on this master as it should be now: who may use it, and what it judges by."""
     want = wanted(master)
     out = (run or remote.run)(tgt or remote.reach(master), SETUP, _sent(master).encode())
-    if b"allow " not in (out or b""):
+    if b"allow " not in (out or b"") or (want and b"allow none" in out):
         raise KiwiError("%s: the login for Allow once was not set up" % master.name)
     key = re.search(r"^peer (ssh-ed25519 [A-Za-z0-9+/=]+)$", out.decode(errors="replace"), re.M)
 

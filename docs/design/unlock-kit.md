@@ -231,8 +231,8 @@ admin's phone asks the master its VPN goes through. The login can do three thing
 What is refused comes as `{error}`, with exit status 1. Kiwi shows the sentences as they are.
 
 - **The way.** Port 22 of an address of the boot names' range that no machine can have (the place of
-  port 63063). The VPN server passes it on under the boot names' rule: for the control node and the
-  groups with `admin: true`. The master's firewall hands that port on to its own SSH server, from the
+  port 63063). The VPN server passes it on under the boot names' rule: for the control node, the
+  groups with `admin: true`, and the plain VPN subnet while `admin_from_mesh` is on. The master's firewall hands that port on to its own SSH server, from the
   VPN server's container alone. The phones' keys count only on connections that arrive there, at the
   stack address: from the Internet, or at any other address of the master, none of them is let in. The
   address has no DNS name. It leads to the master the VPN goes through.
@@ -268,7 +268,7 @@ What is refused comes as `{error}`, with exit status 1. Kiwi shows the sentences
   control node takes it into its audit log at its first look after a start and every hour, with the
   time it happened and the master. The address in it is for admins alone, as everywhere. On a master
   whose root is in RAM, what was not taken yet is lost with a restart.
-- **Limits.** Four requests at a time, one per connection, 20 seconds for a connection that asks nothing, 100
+- **Limits.** Four requests at a time, one at a time for each connection, 20 seconds for a connection that asks nothing, 100
   entries for the audit log. After that a master refuses until the control node has taken them.
 
 ## At rest on the phone

@@ -184,9 +184,11 @@ kiwi-modules: vpn-server 1.16.0 (`home.sh`), mesh 0.8.0, gateway 1.4.0. kiwi-ser
 | Coming home, connections open to a node elsewhere, one at home and the Internet; then leaving without a word | all go on, longest pause 0.5 s |
 | The address back at the PC's own peer after it left | 0.3 s |
 | The gateway node goes off, the PC changes back after 6 s | connections go on, pause 6.7 to 7.9 s |
-| A ticket forged, over, for another master, for another node, or sent by the node itself | refused, the address stays |
-| The node sends as the PC after it left | nothing arrives |
+| A ticket that is changed, over, for another master or another node, or not from the PC's own address | refused, the address stays |
+| The PC's address after it left | stays at its own peer |
 | A group given one port of two nodes | that port through the node, no other, at home and elsewhere; another site's node reaches a PC there |
+| With the real agent and control page (`tests/drills/pc-at-home.py` with both branches): at home, an address by DHCP among it | 1.4 to 1.6 s |
+| The same: a node that is off | the masters after 3.6 s |
 | A master that started again | does not answer through the node until the PC hands it a ticket, which it can without leaving the node |
 
 ## Tried

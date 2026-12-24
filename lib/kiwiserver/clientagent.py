@@ -2848,11 +2848,13 @@ def parse(text):
             out[k] = v[:200]
         elif k == "exit" and v in ("a", "b"):      # two masters: the one that carries its Internet now
             out[k] = v
-        elif k == "exit_gateway" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .:()-]{0,79}", v):     # or the gateway it checked (agent 32)
+        elif k == "exit_gateway" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .:()-]{0,79}", v):     # or the node at home (agent 55)
             out[k] = v
         elif k == "auto_connect" and v in ("on", "off"):      # Auto-connect (agent 32)
             out[k] = v
-        elif k == "near" and v == "on":           # it is on a LAN it checked: direct connections there (agent 54, near.py)
+        elif k == "near" and v == "on":           # Auto-connect on: it takes tickets and nodes (agent 55, near.py)
+            out[k] = v
+        elif k == "home" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,62}", v):      # the node that is the other end of its VPN now (agent 55)
             out[k] = v
         elif k == "killswitch" and (v in ("old", "missing", "stopped")
                                     or re.fullmatch(r"(refused|missing:|old:) [ -~]{1,160}|aside( [0-9]{1,12})?", v)):

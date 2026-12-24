@@ -1248,7 +1248,8 @@ the masters, the control node last. Run it on a controller, in the LAN of the co
 control node is not reachable over the VPN. Its address there can come from a DHCP server.
 
 First it syncs this copy of the network, with the control node or the synced folder, and compares its machines with the
-control node's. When that is not possible, nothing is erased. Then it looks at every machine and at the providers of
+control node's. When that is not possible, nothing is erased. It does the same once more before the last master goes: a
+machine added meanwhile keeps its master. After the first sync it looks at every machine and at the providers of
 rented servers, and lists the disks and the data that go. It names the desktops whose disks open with the network's Tang
 servers: note their LUKS passwords first.
 

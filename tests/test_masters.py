@@ -680,6 +680,25 @@ class TestMasters(Base):
         rc, err = self.back(path)
         self.assertEqual((rc, "crumble-b is a standby master already, of crumble" in err), (1, True), err)
 
+    def test_there_and_back_the_networks_file_says_the_same(self):
+        """At home beside a first master with Tor and a Tang server, and beside another standby master, which stays."""
+        home = (FLEET % "").replace("      dns: {pihole_password: p}\n",
+                                    "      dns: {pihole_password: p}\n      modules: [vpn-client, vpn-server, dns, tor, reverse-proxy, tang]\n"
+                                    "      tang: {rings: {away: '7501'}}\n").replace(
+            "        endpoint: 45.0.0.8\n", "        network: {dhcp: false, address: 192.168.7.70/24, gateway: 192.168.7.1}\n        disk: /dev/vda\n")
+        two = FLEET % "      crumble-c: {target: debian, endpoint: 45.0.0.9}\n"
+        for text in (home, two):
+            f = self.network(text=text)
+            before = yaml.safe_load(util.read_text(f.path))
+            ran = f.hosts["crumble-b"].role_settings_raw
+            masters.in_use(f, "crumble-b")
+            f, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))
+            rep = masters.stand_by(f, roles, ms, "crumble-b", anyway=True)
+            self.assertEqual((rep["kept"], rep["goes"]), ([], []))
+            self.assertEqual(yaml.safe_load(util.read_text(f.path)), before)
+            self.assertIn("# the nodes\n  papaya:", util.read_text(f.path))
+            self.assertEqual(config.Fleet.load(f.path).hosts["crumble-b"].role_settings_raw, ran)      # it runs what it ran
+
     def test_a_phone_keeps_its_internet_until_it_has_its_new_config(self):
         """A plain WireGuard app knows the config it scanned: while its Internet goes to the second master, that one stays."""
         _before, path = self.two(exit="crumble-b")

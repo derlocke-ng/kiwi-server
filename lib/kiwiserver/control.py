@@ -5988,6 +5988,8 @@ class Control:
     def master_standby(self, name, user="admin"):
         """The second master in use `name` a standby master again, as far as it can go now (`kiwi-server masters NAME --standby`,
         masters.stand_by, backlog 204): what the command says, {name, first, stage, devices, places, ...}."""
+        if self.locked():                   # (before anything is saved)
+            raise KiwiError("the secret store is closed: log in")
         with self.lock:
             try:
                 out = self._master_standby(name)

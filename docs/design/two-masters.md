@@ -518,8 +518,8 @@ Not tried on machines yet.
   them in the last three minutes. A device with a new config has no peer for the second master, so one that the second
   master still hears has the old one. A machine that only the second master hears would be cut off. Either refuses it.
 - **The order.** The fleet file first, in one write: the block back under the first master's `standby:`, the exits out.
-  Then the phones' configs, the configs that master issued, and its keys and peers (`secrets/wg-easy/NAME.json`)
-  last. What is left there after a cut says how far it came, and the same command goes on. `--in-use` on
+  Then the phones' configs, and only after them the configs that master issued, its keys and its peers
+  (`secrets/wg-easy/NAME.json`). While one of these files is left, the same command goes on. `--in-use` on
   such a network cleans first: it never starts with peers from before, one of which may have been removed since.
 - **Its settings.** `--in-use` copied the first master's settings into its block. What still equals them goes, what
   differs stays and is named: nobody can tell a wish from a leftover. Of the VPN server's settings only its own

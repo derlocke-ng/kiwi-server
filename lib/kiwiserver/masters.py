@@ -399,9 +399,8 @@ def device_files(fleet):
 
 
 def left_behind(fleet, name):
-    """What the network's data still has of `name` as a master of its own, in the order it goes: the configs it issued
-    (NAME@MASTER.conf), a phone's public key kept for it, its VPN server's keys and peers last. While that one is there,
-    the rest can be made again from it."""
+    """What the network's data still has of `name` as a master of its own: the configs it issued (NAME@MASTER.conf), a phone's
+    public key kept for it, its VPN server's keys and peers. While one of these files is there, its way back is not at its end."""
     out = []
     for folder in ("secrets", "secrets/devices"):
         d = fleet.resolve_path(folder)
@@ -416,8 +415,8 @@ def left_behind(fleet, name):
 
 def clean(fleet, name):
     """What `name` was as a master of its own out of the network's data (left_behind), once the fleet file has it as a standby
-    master: first the phones' configs without it, its VPN server's keys last. Cut off, it is done again from where it was.
-    The devices whose config changed."""
+    master: the phones' configs without it, and only then the files, by which a run that was cut off is known (plan). The devices
+    whose config changed."""
     from . import wgeasy, wgplain
     changed = []
     for n, path in device_files(fleet):

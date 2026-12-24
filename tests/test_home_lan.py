@@ -26,6 +26,8 @@ a, T = sys.argv[1:], "T"
 open(T + "/wg", "a").write("wg " + " ".join("PSK" if a[i - 1] == "preshared-key" else x for i, x in enumerate(a)) + "\n")
 path = "%s/wg.%s" % (T, a[1])
 peers = json.load(open(path)) if os.path.exists(path) else {}
+if a[0] == "show" and a[2] == "fwmark":
+    print("off" if os.path.exists(T + "/no-mark") else "0x51820"); sys.exit()
 if a[0] == "show":
     print("secret public 1 off".replace(" ", "\t"))
     for k, p in peers.items():
@@ -234,8 +236,12 @@ class TestHome(AtHome):
         self.w("there", "")
         self.watching(3, until=shut)                            # no LAN yet: ready for the next one
         self.assertEqual(shut(), ["192.168.1.30, 192.168.7.30"])
-        self.assertIn("meta mark 51820 accept; rt nexthop @nodes ip daddr != @nodes drop;", self.read("nft-in"))
+        self.assertIn("meta mark { 0x51820 } accept; rt nexthop @nodes ip daddr != @nodes drop;", self.read("nft-in"))
+        self.w("no-mark", "")                                   # WireGuard's packets cannot be told apart: nothing is shut, or the masters were too
         self.w("nft-in", "")
+        self.watching(3)
+        self.assertEqual(shut(), [])
+        os.remove(os.path.join(self.t, "no-mark"))
         self.arrive()                                           # another LAN with home's addresses: after six seconds without a handshake
         self.watching(7, until=lambda: shut() == ["192.168.7.30"])
         self.assertEqual(shut(), ["192.168.7.30"])

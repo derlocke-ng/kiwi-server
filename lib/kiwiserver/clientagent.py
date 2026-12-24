@@ -1315,16 +1315,23 @@ home_ways() {   # ADDRESS DEVICE: the masters' servers through the LAN's real ro
 }
 ways_shut() {   # split tunnel never sends the Internet to a node that DHCP names as the gateway, also not in the second before home is proven
     # and home_ways put the LAN's router in its place (measured, 24 Dec 2026: 20 to 33 packets each time). So whatever has a node as
-    # its next hop is dropped and sent again by its program; not what goes to the node itself, nor WireGuard's packets. It stays while
-    # this agent does not run. Lifted for a node that did not shake hands on this LAN (another LAN with these addresses), or that has
+    # its next hop is dropped and sent again by its program; not what goes to the node itself, nor WireGuard's packets, known by the
+    # mark they carry as WireGuard says it (nmcli's 51820 is 0x51820 there: written here as a number it shut the masters out, 24 Dec
+    # 2026). No mark: no rule. It stays while this agent does not run. Lifted for a node that did not shake hands on this LAN (another LAN with these addresses), or that has
     # no router beside it
-    local v a=
+    local v x a= m=
     if near_want; then
+        for x in a b; do
+            [ -n "${MN[$x]:-}" ] || continue
+            v=$(wg show "${MC[$x]}" fwmark 2>/dev/null)
+            case $v in 0x*) case ", $m, " in *", $v, "*) ;; *) m="$m${m:+, }$v" ;; esac ;; *) m=; break ;; esac
+        done
         for v in $HOME_LIST; do
             [ -n "${NL[$v]:-}" ] || continue
             [ "${ND[$v]}" = - ] || [ -n "${NO[$v]:-}" ] || a="$a${a:+, }${NL[$v]%%%%:*}"
         done
     fi
+    [ -n "$m" ] || a=
     [ "$a" != "$SHUT" ] || return 0
     SHUT=$a
     if [ -z "$a" ]; then nft delete table ip kiwi_client_way 2>/dev/null; return 0; fi
@@ -1333,7 +1340,7 @@ table ip kiwi_client_way
 delete table ip kiwi_client_way
 table ip kiwi_client_way {
     set nodes { type ipv4_addr; elements = { $a }; }
-    chain out { type filter hook output priority -5; policy accept; meta mark 51820 accept; rt nexthop @nodes ip daddr != @nodes drop; }
+    chain out { type filter hook output priority -5; policy accept; meta mark { $m } accept; rt nexthop @nodes ip daddr != @nodes drop; }
     chain on { type filter hook forward priority -5; policy accept; rt nexthop @nodes ip daddr != @nodes drop; }
 }
 N

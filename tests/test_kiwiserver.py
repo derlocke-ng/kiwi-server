@@ -12760,16 +12760,18 @@ class TestManage(Base):
         text = open(path).read()
         self.assertTrue(text.startswith("defaults:\n  domain: home\nhosts:   # none yet\n  strudel:\n"), text)
         self.assertEqual(yaml.safe_load(text)["hosts"]["strudel"]["master"]["vpn-server"], {"wg_host": "203.0.113.10"})
-        # a machine whose name is written in quotes is there, and is not taken out as text
-        quoted = 'defaults:\n  domain: home\nhosts:\n  "lime":\n    role: node\n  fig:\n    role: node\n'
-        write(path, quoted)
+        # a machine whose name is written in quotes is taken out as text; one written as a key of its own (`? lime`) is there, and is not
+        head, fig = "defaults:\n  domain: home\nhosts:\n", "  fig:\n    role: node\n"
+        write(path, head + '  "lime":\n    role: node\n' + fig)
+        setupmod.remove_host(path, "lime")
+        self.assertEqual(open(path).read(), head + fig)
+        odd = head + "  ? lime\n  : role: node\n" + fig
+        write(path, odd)
         with self.assertRaises(KiwiError) as e:
             setupmod.remove_host(path, "lime")
         self.assertIn("by hand", str(e.exception))
         self.assertNotIn("there is no host", str(e.exception))
-        self.assertEqual(open(path).read(), quoted)
-        setupmod.remove_host(path, "fig")
-        self.assertEqual(yaml.safe_load(open(path).read())["hosts"], {"lime": {"role": "node"}})
+        self.assertEqual(open(path).read(), odd)
 
     def test_enroll_refusals(self):
         api = FakeWgEasy("other")
@@ -14505,6 +14507,7 @@ class FakeNetcup:
         self.bootorder = ["CDROM", "HDD", "NETWORK"]
         self.snaps, self.snap_problems, self.reverted = [], [], None
         self.rescue = False
+        self.disks, self.formatted = ["sda"], 0
         fake = self
         AUTH, API = "/realms/scp/protocol/openid-connect", "/scp-core/api/v1"
         task = {"uuid": "t1", "state": "RUNNING"}
@@ -14570,10 +14573,10 @@ class FakeNetcup:
                     fake.snaps.append({"name": body["name"], "description": body.get("description"), "online": body["onlineSnapshot"],
                                        "creationTime": "2026-11-20T13:%02d:00Z" % len(fake.snaps)})
                     return self._send(202, task)
-                if path == API + "/servers/7/disks/sda:format":     # as netcup: only while it is off and without snapshots
+                if path in [API + "/servers/7/disks/%s:format" % d for d in fake.disks]:      # as netcup: only while it is off and without snapshots
                     if fake.state != "SHUTOFF" or fake.snaps:
                         return self._send(400, {"message": "Disk format is not possible"})
-                    fake.formatted = getattr(fake, "formatted", 0) + 1
+                    fake.formatted += 1
                     return self._send(202, task)
                 if path.startswith(API + "/servers/7/snapshots/") and path.endswith("/revert"):
                     fake.reverted = urllib.parse.unquote(path.split("/")[-2])
@@ -14630,7 +14633,7 @@ class FakeNetcup:
                 if path == API + "/servers/7/rescuesystem":
                     return self._send(200, {"active": fake.rescue, "password": "rescue-pw-of-the-test" if fake.rescue else None})
                 if path == API + "/servers/7/disks":
-                    return self._send(200, [{"name": "sda", "capacityInMiB": 40960, "storageDriver": fake.driver}])
+                    return self._send(200, [{"name": d, "capacityInMiB": 40960, "storageDriver": fake.driver} for d in fake.disks])
                 if path == API + "/servers/7/iso":
                     return self._send(200, {"isoAttached": bool(fake.attached), "iso": fake.attached})
                 if path == API + "/tasks/t1":
@@ -17979,14 +17982,14 @@ class TestControl(StoreBase):
         write(os.path.join(tree, "new.conf"), "pushed again")
         subprocess.run([store._tool("age"), "-e", "-R", st.recipients, "-o", st.file],
                        input=store.snapshot(tree), check=True)
-        with c.lock:                                    # something holds the lock: a job's start does not wait for it
+        with c.lock.anyway():                           # something holds the lock: a job's start does not wait for it
             self.assertIsNone(c.reload_if_pushed(wait=False))
         self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed")
         c.kiwi = [sys.executable, "-c", "pass"]
         held = threading.Event()
 
         def hold(seconds):                              # the look after a login holds the node as the job starts
-            with c.lock:
+            with c.lock.anyway():
                 held.set()
                 time.sleep(seconds)
         t = threading.Thread(target=hold, args=(0.5,))
@@ -20508,6 +20511,9 @@ class TestWeb(WebBase):
 
             def __exit__(self, *a):
                 return gate.__exit__(*a)
+
+            def anyway(self):
+                return self
         with mock.patch.dict(os.environ, {"PYTHONPATH": os.path.join(ROOT, "lib")}), mock.patch.object(self.c, "lock", Held()):
             for lang, draft in (("de", "**Entwurf.**"), ("en", "**Draft.**")):
                 status, headers, data = fetch("/settings/documents.zip?lang=" + lang)
@@ -28988,7 +28994,7 @@ class TestRecovery(Base):
             rc, out, err = self.run_cli("power", f.path, "quince", "restart", "--yes")
             self.assertEqual(rc, 0, err)
             self.assertEqual(len(told), 1)
-            self.assertTrue(told[0].endswith("systemctl reboot --no-block; echo ok"), told)
+            self.assertTrue(told[0].endswith("systemctl reboot --no-block || { rm -f /run/kiwi-server/going-down; exit 1; }; echo ok"), told)
             self.assertIn("/run/kiwi-server/going-down", told[0])          # its last report says why (machineagent.py)
             rc, out, err = self.run_cli("power", f.path, "sorbet", "off", "--porcelain")
             self.assertIn("It is the master", " ".join(json.loads(out)["what"]))

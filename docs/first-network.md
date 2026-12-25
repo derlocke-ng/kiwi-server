@@ -122,6 +122,10 @@ default gateway to use (by DHCP). Change that in one of two ways:
   *Default gateway*, then *Apply*. **Only then** switch the DHCP server of your router off. Two at once hand out different
   answers, and none at all leaves every device without a network.
 
+If your router also advertises IPv6, switch that off as well. The gateway carries IPv4 only, so devices without the VPN
+send their IPv6 traffic by your router, past the VPN. The gateway's page says *IPv6 bypasses VPN* for as long as it hears
+such a router, and so does `kiwi-server status`. If your router has no such switch, use the VPN on the device itself.
+
 Switch the Wi-Fi of your phone off and on, then open `https://cloud.papaya.home` with Kiwi's VPN off: it opens, because
 the whole local network is on the VPN now. When the machine is off one day, undo the change on your router, and
 everything works as before.

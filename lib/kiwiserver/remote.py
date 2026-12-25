@@ -306,6 +306,14 @@ def addresses(host):
     return [a for i, a in enumerate(found) if a and a not in found[:i]]
 
 
+def public_address(host):
+    """A master's address on the Internet, or None. A standby carries its master's settings, `wg_host` with them: that is the
+    running master's address, and its set-up, or an install at the hoster, would hit that one (a lab, 25 Dec 2026)."""
+    if getattr(host, "standby_of", None):
+        return getattr(host, "standby_endpoint", "") or None
+    return ((host.role_settings_raw or {}).get("vpn-server") or {}).get("wg_host") or None
+
+
 def _mesh_address(host):
     """A node's mesh address before its settings are resolved: the one written, else the Address
     of the WireGuard config the master gave it. A machine at another site is reached there before

@@ -87,9 +87,9 @@ JOBS = {
     "move": "settings", "move-gone": "settings", "switch": "settings", "old-data": "settings",
     "desk-joined": "settings", "desk-build": "settings",
     # how disks open at boot
-    "window": "settings", "nbde-off": "settings", "nbde-on": "settings", "nbde-tang": "settings",
+    "at-boot": "settings", "unlock-pause": "settings", "nbde-bind": "settings", "nbde-tang": "settings",
     "self-unlock-on": "settings", "self-unlock-off": "settings",       # (its TPM: Restart with self-unlock above is the same)
-    "ring-off": "settings", "ring-on": "settings", "ring-window": "settings",
+    "ring-off": "settings", "ring-on": "settings",
     "erase": "accounts", "export": "accounts",
     "rotate": "controllers", "rotate-seed": "controllers", "rotate-machine-key": "controllers", "rotate-ring": "controllers", "rotate-luks": "controllers",
     "rotate-ca": "controllers", "rotate-wireguard": "controllers", "boot-keys": "controllers", "boot-key-accept": "controllers",

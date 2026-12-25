@@ -266,7 +266,9 @@ class RestartGuardTest(unittest.TestCase):
         self.assertEqual(careful.kept_from_restart(ring, "t", run=says()), "")
         self.assertIn("do not answer", careful.kept_from_restart(ring, "t", run=says("rings-silent")))
         self.assertIn("forwarded", careful.kept_from_restart(host(rings=["infra"], via={"infra": "http://127.0.0.1:7500"}), "t", run=says()))
-        self.assertIn("someone unlocks", careful.kept_from_restart(host(rings=["infra"], opens="by-a-person"), "t", run=says()))
+        self.assertIn("someone unlocks", careful.kept_from_restart(host(rings=["infra"], at_boot="on-demand"), "t", run=says()))
+        self.assertIn("someone unlocks", careful.kept_from_restart(host(rings=["infra"], at_boot="planned"), "t", run=says()))
+        self.assertEqual(careful.kept_from_restart(host(rings=["infra"], at_boot="on-demand"), "t", run=says(), opened=True), "")
         self.assertIn("did not say", careful.kept_from_restart(host(), "t", run=silent))           # no answer: not rebooted
         self.assertEqual(careful.kept_from_restart(host()), "")                                    # (not asked: the fleet's word)
         self.assertIn("/usr/local/sbin/kiwi-key-only", careful.GUARDS_SCRIPT % {"key": "/usr/local/sbin/kiwi-key-only", "rings": "/r"})

@@ -43,6 +43,7 @@ HELD_FILE = "/run/kiwi-server/restart-held"
 SKIPPED_FILE = ROLE_DIR + "/window-skipped"
 RINGS_ANSWER = "/usr/local/sbin/kiwi-rings-answer"     # unlock.RINGS_ANSWER_PATH (a test keeps them the same)
 AGENT = "/usr/local/sbin/kiwi-agent"                  # machineagent.SCRIPT_PATH
+TANG_ASK = "/run/kiwi-server/tang.ask"                  # its maintenance window asks the control node to let its Tang servers answer
 KEY_ONLY = "/usr/local/sbin/kiwi-key-only"             # unlock.KEY_ONLY_PATH (as RINGS_ANSWER)
 # the backup jobs a restart waits for (modules backup and backup-server): running, not waiting to try again
 BACKUP_JOBS = "kn-backup.service kn-backup-test.service '*-backup-offsite.service'"
@@ -130,7 +131,15 @@ stay() { [ ! -x %(unlock)s ] || %(unlock)s off update; exit 0; }
     sleep 30
 done
 if [ "$(date +%%s)" -ge "$end" ]; then echo "$why, but its update window is over: the next window"; stay; fi
-# its rings, asked again now (0: none needed, or enough answer); a disk with its LUKS password only
+# its rings, asked again now (0: none needed, or enough answer); a disk with its LUKS password only. Where they are silent for
+# it, its report asks first (Planned restarts, docs/design/unlock.md): the control node has them answer for it for some minutes
+# where its At boot lets it, and every required one must then give its key
+if [ -x %(rings)s ] && ! %(rings)s >/dev/null && [ -x %(agent)s ]; then
+    mkdir -p /run/kiwi-server && cat /proc/sys/kernel/random/uuid > %(tang_ask)s
+    systemctl start --no-block kiwi-agent.service 2>/dev/null
+    %(rings)s 90 >/dev/null || true
+    rm -f %(tang_ask)s
+fi
 if [ -x %(rings)s ] && ! %(rings)s; then echo "$why, but the rings that open its disk do not answer: a later window"; stay; fi
 if [ -x %(key)s ] && ! %(key)s; then echo "$why, but nobody would unlock its disk: a later window"; stay; fi
 rm -f %(held)s %(skipped)s
@@ -172,7 +181,7 @@ def window_restart_sh(host):
     return WINDOW_RESTART % {"mark": WINDOW_MARK, "time": u["time"], "minutes": int(u["length_minutes"]),
                              "self": "updates" if itself else "", "unlock": selfunlock.PATH,
                              "ask": selfunlock.ASK, "asked": selfunlock.ASKED, "firmware": selfunlock.FIRMWARE, "key": KEY_ONLY, "agent": AGENT,
-                             "awk": FWUPD_LOCK_AWK, "held": HELD_FILE, "rings": RINGS_ANSWER, "jobs": BACKUP_JOBS,
+                             "awk": FWUPD_LOCK_AWK, "held": HELD_FILE, "rings": RINGS_ANSWER, "tang_ask": TANG_ASK, "jobs": BACKUP_JOBS,
                              "skipped": SKIPPED_FILE,
                              "turn": WINDOW_TURN % {"path": turns.PATH, "held": HELD_FILE} if two else "",
                              "free": free, "go": "trap - EXIT\n" if two else "",

@@ -171,17 +171,16 @@ DEFAULTS = {
         # the Tang rings that may open this machine's disk at boot (the tang module serves them)
         "rings": [],
         "threshold": 1,
-        # how it opens (docs/design/unlock.md): by-itself, its rings open it; by-a-person, its rings
-        # stay named but are not bound, and it waits for its key or Open now (auto-unlock off)
-        "opens": "by-itself",
-        # its own ring (docs/design/unlock.md, switched rings): its disk is unlocked by its rings AND
-        # this one; stopping the ring (kiwi-server ring, Disk unlock) switches auto-unlock off for it
-        "switch": "",
-        # with auto-unlock off: how long "opens by itself for a while" lasts, in minutes (the
-        # control node opens it with its key if it waits at boot meanwhile; the owner's 5 minutes)
-        "window": 5,
+        # At boot (docs/design/unlock.md, tangkeys.py): automatic, unlocked without a person after every restart; planned,
+        # only after a restart that Kiwi made (an update, Reboot, Power on); on-demand, it waits for Unlock disk every time.
+        # Nothing of it touches the disk: its Tang servers stay silent for it
+        "at_boot": "automatic",
+        # how long Unlock disk, "Unlock it too" and a planned restart let its Tang servers answer for it, in minutes
+        "minutes": 5,
+        # under defaults: only: Pause automatic unlock, the network's one switch: every automatic machine acts as planned
+        "paused": False,
         "via": {},        # ring -> URL, where the LAN is not the way to it
-        "ssh": False,     # an SSH server in the initramfs, for `kiwi-server unlock`
+        "ssh": None,      # Boot SSH, an SSH server in the initramfs for its LUKS password: None, on for every encrypted machine
         "ssh_from": [],   # where it may be used from (CoreOS only: Dropbear has no from=)
         # a control node: the ring (on another machine) that opens its secret store by itself after a
         # restart, so that nobody has to log in after a power cut. Empty: the password, every time.
@@ -489,6 +488,10 @@ class Host:
         self.hostname = str(hn)
         self.target = str(c.get("target") or "")
         self.role = str(c.get("role") or "")
+        if isinstance(c.get("unlock"), dict) and c["unlock"].get("ssh") is None:
+            # Boot SSH on for every encrypted machine that can have it, unless it is turned off (unlock.ssh: false). A copy:
+            # the merged block may be the defaults' own
+            c["unlock"] = dict(c["unlock"], ssh=self.target in ("debian", "armbian", "coreos", "ucore") and self._disk_encrypted())
         for where, block in (("defaults.%s" % self.role, fleet.defaults.get(self.role)),
                              ("hosts.%s.%s" % (name, self.role), overrides.get(self.role))):
             if self.role and block is not None and not isinstance(block, dict):      # (`node: cloud`: a Python error)
@@ -504,6 +507,13 @@ class Host:
         self.module_settings = {}  # module -> {key: value}
         self.module_files = {}    # "module/key" -> bytes
         self.warnings = []
+
+    def _disk_encrypted(self):
+        """Its disk is encrypted, by the fleet file (unlock._way says the rest, with the LUKS password on record)."""
+        c = self.cfg
+        d, a = c.get("debian") or {}, c.get("armbian") or {}
+        return bool((c.get("unlock") or {}).get("rings")) or (self.target == "debian" and bool(d.get("encrypt") or d.get("partitioning") == "crypto")) \
+            or (self.target == "armbian" and bool(a.get("encrypt"))) or self.target in ("coreos", "ucore")
 
     # ---- derived values -------------------------------------------------
     @property
@@ -730,20 +740,18 @@ class Host:
         u = c["unlock"]
         if not isinstance(u.get("rings"), list):
             errs.append("unlock.rings must be a list of Tang server names")
-        if u.get("opens", "by-itself") not in ("by-itself", "by-a-person"):
-            errs.append("unlock.opens is by-itself or by-a-person")
+        from . import tangkeys
+        if u.get("at_boot") not in tangkeys.MODES:
+            errs.append("unlock.at_boot is automatic, planned or on-demand")
+        if not isinstance(u.get("minutes"), int) or isinstance(u.get("minutes"), bool) or not 1 <= u["minutes"] <= 1440:
+            errs.append("unlock.minutes must be 1 to 1440")
+        if isinstance(self.overrides.get("unlock"), dict) and "paused" in self.overrides["unlock"]:
+            errs.append("unlock.paused is the whole network's switch: it goes under defaults:")
         if u.get("self") not in ("off", "updates", False, "", None):       # (off without quotes is False in YAML)
             errs.append("unlock.self is off or updates")
         if not isinstance(u.get("self_hours", 8), int) or isinstance(u.get("self_hours"), bool) or not 1 <= u.get("self_hours", 8) <= 168:
             errs.append("unlock.self_hours must be 1 to 168")
-        if u.get("switch"):
-            if not isinstance(u["switch"], str) or not re.fullmatch(r"[a-z0-9-]+", u["switch"]):
-                errs.append("unlock.switch is the name of one Tang server")
-            elif u["switch"] in (u.get("rings") or []):
-                errs.append("unlock.switch is a dedicated Tang server, not one of unlock.rings")
-            elif not u.get("rings"):
-                errs.append("unlock.switch needs unlock.rings: its disk is unlocked by those and its dedicated Tang server")
-        elif u["rings"]:
+        if u["rings"]:
             if not isinstance(u.get("threshold"), int) or not 1 <= u["threshold"] <= len(u["rings"]):
                 errs.append("unlock.threshold must be between 1 and the number of Tang servers")
             if self.target == "debian" and not (d.get("encrypt") or d.get("partitioning") == "crypto"):

@@ -6750,6 +6750,11 @@ def make_app(control: Control):
                     opens = None
                 if opens:
                     lines.append(opens)
+                # a machine that runs Tang servers: whom they may answer for (tangkeys.py)
+                try:
+                    lines += await run_in_threadpool(control.tang_lines, h.get("x-kiwi-host") or "")
+                except (KiwiError, OSError, ValueError, KeyError):
+                    pass
             return PlainTextResponse("".join(line + "\n" for line in lines))
         return JSONResponse({"ok": True})
 

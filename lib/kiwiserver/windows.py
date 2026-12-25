@@ -109,13 +109,12 @@ def _facts(h):
     over = getattr(h, "overrides", None) or {}
     own = isinstance(over.get("updates"), dict) and over["updates"].get("time") is not None
     un = cfg.get("unlock") if isinstance(cfg.get("unlock"), dict) else {}
-    rings, need, switch, via, openers = [], 0, "", {}, None
-    if isinstance(un.get("rings"), list) and un["rings"] and un.get("opens", "by-itself") != "by-a-person" \
+    rings, need, via, openers = [], 0, {}, None
+    if isinstance(un.get("rings"), list) and un["rings"] and un.get("at_boot") != "on-demand" \
             and cfg.get("encryption", True) is not False and str(cfg.get("target")) != "coreos-ram":
         rings = [str(r) for r in un["rings"]]
         t = un.get("threshold", 1)
         need = t if isinstance(t, int) and not isinstance(t, bool) and 1 <= t <= len(rings) else len(rings)
-        switch = str(un["switch"]) if isinstance(un.get("switch"), str) and un["switch"] else ""
         via = {str(r): str(v) for r, v in (un.get("via") or {}).items() if v} if isinstance(un.get("via"), dict) else {}
         openers = [str(x) for x in un["openers"]] if isinstance(un.get("openers"), list) else None
     raw = getattr(h, "role_settings_raw", None) or {}
@@ -136,7 +135,7 @@ def _facts(h):
     master = getattr(h, "role", "") == "master" and not getattr(h, "standby_of", None)
     vs = raw.get("vpn-server") if isinstance(raw.get("vpn-server"), dict) else {}
     return {"updates": dict(u), "own": own, "tz": str(cfg.get("timezone") or "UTC"),
-            "rings": rings, "need": need, "switch": switch, "serves": serves, "via": via, "openers": openers,
+            "rings": rings, "need": need, "serves": serves, "via": via, "openers": openers,
             "opener": opens_way, "lan": "" if net.get("dhcp", True) else str(net.get("address") or ""),
             "site": _site(h, net), "master": master, "standby": bool(getattr(h, "standby_of", None)),
             "public": str(vs.get("wg_host") or "").lower() if master else "", "control": "control" in mods}
@@ -172,7 +171,7 @@ def _ways(facts, holder):
     out = {}
     for name, x in facts.items():
         got = {}
-        for ring in x["rings"] + ([x["switch"]] if x["switch"] else []):
+        for ring in x["rings"]:
             m, via, by = holder.get(ring), x["via"].get(ring, ""), None
             if not m or m == name:
                 continue
@@ -285,7 +284,7 @@ def plan(hosts):
     ring_on = {}            # name -> {machine: [rings]}, in the order the rings are named
     for name, x in facts.items():
         on = {}
-        for ring in x["rings"] + ([x["switch"]] if x["switch"] else []):
+        for ring in x["rings"]:
             m = holder.get(ring)
             if m and m != name and ring not in on.get(m, []):
                 on.setdefault(m, []).append(ring)
@@ -302,7 +301,7 @@ def plan(hosts):
 
     def opens(name):
         """Does its disk open while the machines `down` restart? Enough of its Tang servers, each with its machine
-        and the one on the way to it up (a ring no machine of the network runs answers as ever), and its switch."""
+        and the one on the way to it up (a ring no machine of the network runs answers as ever)."""
         x, way = facts[name], by[name]
 
         def answers(r, down):
@@ -310,7 +309,7 @@ def plan(hosts):
 
         def check(down):
             up = [r for r in x["rings"] if answers(r, down)]
-            return len(up) >= x["need"] and not (x["switch"] and not answers(x["switch"], down - {name}))
+            return len(up) >= x["need"]
         return check
 
     def reaches(start, goal):

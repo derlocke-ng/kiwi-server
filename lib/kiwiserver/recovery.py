@@ -593,7 +593,7 @@ def start_alone(fleet, hosts, servers, off=(), on=()):
     needs = {}
     for h in fleet.hosts.values():
         cfg = h.cfg.get("unlock") or {}
-        rings = [str(r) for r in cfg.get("rings") or []] if not unlockmod.waits_for_a_person(h) else []
+        rings = [str(r) for r in cfg.get("rings") or []] if not unlockmod.waits_for_a_person(h) else []      # (At boot: it waits)
         if h.name in on:
             continue
         if not rings:

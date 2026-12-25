@@ -57,15 +57,14 @@ ACTIONS = {
     "restore": ("backups", True), "unlock": ("unlock", True), "remove": ("remove", True),
     "remove-erase": ("remove", True),   # ...erased first (wipe.py): at: its name as the person typed it; module: the data that
                                         # is only on it and that they gave up, a,b
-    "window": ("unlock", True),         # auto-unlock off: it opens by itself for its unlock.window minutes
-    "nbde-off": ("unlock", True),       # automated unlocking off for one machine on Tang servers that unlock others too
-    "nbde-on": ("unlock", True),        # ...on again
+    "nbde-bind": ("unlock", True),      # its disk bound to its Tang servers now, nothing else applied (bind_tick)
+    "at-boot": ("unlock", False),       # At boot (at: automatic, planned, on-demand) for these machines, or the network's without one
+    "unlock-pause": ("unlock", False),  # Pause automatic unlock (at: on, off), for the whole network
     "self-unlock-on": ("unlock", True),     # Self-unlock: its TPM unlocks its disk at its next restart, once (at: hours, or update)
     "self-unlock-off": ("unlock", True),    # ...taken back
     "nbde-tang": ("unlock", False),     # the Tang servers at home for the machines that have none (rings.plan)
-    "ring-off": ("unlock", False),      # a switched ring (module: its name) stopped: its machines wait at boot
-    "ring-on": ("unlock", False),       # ...running again
-    "ring-window": ("unlock", False),   # ...running for a while
+    "ring-off": ("unlock", False),      # a Tang server (module: its name) switched off: it answers nobody, its machines wait at boot
+    "ring-on": ("unlock", False),       # ...on again
     "wake": ("wake", True),             # a machine on site that is off: another of its LAN sends the magic packet
     "tell-test": ("notify", False), "mtu": ("mtu", True),
     "mtu-write": ("mtu", True),         # ...measured again, and the MTU found written for the node and its master
@@ -112,11 +111,11 @@ HOSTS_MOST = 1000                                   # ...so many at most: more i
 # What an action may be asked with (POST /run, POST /api/jobs) besides its machines: `at`, `module`; and those that are the whole
 # network's, with no machine named. What an action does not take is refused (not_taken), never left out without a word: something
 # else ran then than what was asked for (a reinstall where its Cancel was meant, an apply to a name where an address was given)
-WITH_AT = {"reboot", "self-unlock-on", "setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "netboot", "rotate-seed", "rotate-machine-key", "rotate-ca",
+WITH_AT = {"reboot", "poweroff", "wake", "self-unlock-on", "unlock", "at-boot", "unlock-pause", "setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "netboot", "rotate-seed", "rotate-machine-key", "rotate-ca",
            "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "ai-load", "remove-erase"}
 WITH_MODULE = {"remove-erase", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone", "switch",
-               "ring-on", "ring-off", "ring-window", "netboot"}
-WHOLE = {"backup", "check", "boot-keys", "nbde-tang", "doctor", "tell-test", "rotate-ca", "rotate-wireguard", "ring-on", "ring-off", "ring-window",
+               "ring-on", "ring-off", "netboot"}
+WHOLE = {"backup", "check", "boot-keys", "nbde-tang", "doctor", "tell-test", "rotate-ca", "rotate-wireguard", "ring-on", "ring-off", "at-boot", "unlock-pause",
          "erase", "export"}
 # What a job's Retry may run again, as it was asked (Control.retry). Not: what needs a password once more (adopt-debian, router,
 # export), a step of something longer (a move, a switchover, a rotation), and what is gone after it ran once
@@ -125,7 +124,7 @@ AGAIN = {"apply", "update", "self-update", "setup", "remove", "status", "plan", 
 AGAIN_BARE = {"apply", "update", "status", "plan", "check", "backup", "save", "unlock", "wake", "reboot", "mtu", "prune", "doctor",
               "tell-test"}        # ...of these also a job from before it was kept what else was asked: there is nothing else
 CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-machine-key", "rotate-ring", "rotate-luks", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "desk-joined", "restore", "unlock", "window",
-           "ring-off", "ring-on", "ring-window", "nbde-off", "nbde-on", "nbde-tang", "self-unlock-on", "self-unlock-off", "remove", "remove-erase",
+           "ring-off", "ring-on", "at-boot", "unlock-pause", "nbde-bind", "nbde-tang", "self-unlock-on", "self-unlock-off", "remove", "remove-erase",
            "start-new", "start-anyway", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
            "old-data",
            "netboot", "mtu-write", "ai-load", "address-allow", "boot-key-accept", "router",
@@ -4631,11 +4630,11 @@ class Control:
         if action in ("reboot", "poweroff"):    # the page asked first, with what it means
             if len(hosts) != 1 and (action == "poweroff" or not hosts):
                 raise KiwiError("which machine?")
-            if at and (at != "self" or action != "reboot" or len(hosts) != 1):
+            if at and at != "no-unlock" and (at != "self" or action != "reboot" or len(hosts) != 1):
                 raise KiwiError("Reboot with self-unlock: one machine at a time")
-            # (several restarted: one after the other, careful.reboot)
+            # (several restarted: one after the other, careful.reboot). at: no-unlock, "Unlock it too" not ticked
             return (list(self.kiwi) + ["power", self.fleet_path] + list(hosts) + ["off" if action == "poweroff" else "restart", "--yes"]
-                    + (["--self-unlock"] if at == "self" else []))
+                    + (["--self-unlock"] if at == "self" else []) + (["--no-unlock"] if at == "no-unlock" else []))
         if action in ("self-unlock-on", "self-unlock-off"):
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -4676,15 +4675,31 @@ class Control:
             if not MODEL.match(at or ""):
                 raise KiwiError("which model? As the machine lists it: user/model or user/model:QUANT")
             return list(self.kiwi) + ["ai", "load", self.fleet_path, hosts[0], at, "--save"]
-        if action == "wake":                # Wake-on-LAN, from a machine of its LAN
+        if action == "wake":                # Wake-on-LAN, from a machine of its LAN. at: no-unlock, "Unlock it too" not ticked
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
-            return list(self.kiwi) + ["wake", self.fleet_path, hosts[0]]
-        if action == "unlock":              # a machine whose encrypted disk waits at boot
+            if at not in (None, "", "no-unlock"):
+                raise KiwiError("wake: at is no-unlock or nothing")
+            return list(self.kiwi) + ["wake", self.fleet_path, hosts[0]] + (["--no-unlock"] if at == "no-unlock" else [])
+        if action == "unlock":              # Unlock disk: machines that wait at boot now, or that restart within the minutes
+            if not hosts:
+                raise KiwiError("which machine?")
+            if at not in (None, "", "planned", "no-emergency"):
+                raise KiwiError("unlock: at is planned (this node's own, before a planned restart) or nothing")
+            return list(self.kiwi) + ["unlock", self.fleet_path] + list(hosts) + (["--planned"] if at == "planned" else [])
+        if action == "nbde-bind":
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
-            return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0]]
-        if action in ("ring-off", "ring-on", "ring-window"):    # a switched ring: its name is the module
+            return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--bind"]
+        if action == "at-boot":             # no machine: the network's default
+            if at not in ("automatic", "planned", "on-demand"):
+                raise KiwiError("at-boot: at is automatic, planned or on-demand")
+            return list(self.kiwi) + ["unlock", self.fleet_path] + list(hosts) + ["--at-boot", at]
+        if action == "unlock-pause":
+            if at not in ("on", "off") or hosts:
+                raise KiwiError("unlock-pause: at is on or off, and no machine: it is the whole network's")
+            return list(self.kiwi) + ["unlock", self.fleet_path, "--pause", at]
+        if action in ("ring-off", "ring-on"):    # a Tang server's own switch: its name is the module
             if not module or not MODULE.match(module):
                 raise KiwiError("which Tang server?")
             return list(self.kiwi) + ["ring", self.fleet_path, module, action[len("ring-"):]]
@@ -4700,14 +4715,6 @@ class Control:
             return list(self.kiwi) + ["rotate", self.fleet_path, "luks"] + list(hosts) + (["--anew", at] if at else [])
         if action == "nbde-tang":
             return list(self.kiwi) + ["unlock", self.fleet_path, "--tang"]
-        if action in ("nbde-off", "nbde-on"):
-            if len(hosts) != 1:
-                raise KiwiError("which machine?")
-            return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--automated", action[len("nbde-"):]]
-        if action == "window":              # auto-unlock off, but it opens by itself for a while (watchdog)
-            if len(hosts) != 1:
-                raise KiwiError("which machine?")
-            return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--window"]
         if action == "desk-joined":
             if len(hosts) != 1:
                 raise KiwiError("which desktop?")
@@ -7548,7 +7555,19 @@ class Control:
         # which settings, never what they are now: a value may be a secret
         self.audit(user, "settings changed", hosts=[host] if host else [], keys=keys)
         self.fleet_info(fresh=True)
+        if any(k.startswith(("unlock.", "tang.")) or k in ("unlock", "tang") for k in keys):
+            self._settle_tang()
         return keys
+
+    def _settle_tang(self):
+        """At boot, the pause or a Tang server changed: every Tang server is told whom it may answer for now, in the background
+        (one that is away hears it with its next report, tang_lines)."""
+        def run():
+            r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, "--settle"], capture_output=True, text=True,
+                               stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._app_env())
+            for line in (r.stderr or "").splitlines()[-3:]:
+                util.warn("control: the Tang servers: %s" % line[:200])
+        threading.Thread(target=run, daemon=True, name="tang-settle").start()
 
     # ---- who opened a disk at its machine's start (bootopen.py, backlog 255) ----
     def opened(self):
@@ -8681,6 +8700,55 @@ class Control:
         at = int(self.clock())
         return "opens %d %s" % (at, agent.opens_signature(key, name, at))
 
+    def tang_lines(self, name):
+        """The lists of whom this machine's Tang servers may always answer for, numbered and signed with its key (tangkeys.line),
+        with every answer to its report: one that was off while a setting changed has the newest a minute after its start. [] for a
+        machine that runs none."""
+        import types
+        from . import facts, machineagent as agent, tangkeys
+        mine = self._tangs().get(name)
+        key = self._agent_keys().get(name) if mine else None
+        if not key:
+            return []
+        got = agent.fresh_report_at(self.reports_dir, name, self.clock())
+        said = (facts.parse(got[0]).get("tang_said") or {}) if got else {}
+        here = types.SimpleNamespace(resolve_path=lambda rel: os.path.join(self.fleet_dir, rel))
+        return [tangkeys.line(key, name, container, tangkeys.numbered(here, types.SimpleNamespace(name=name), ring, names,
+                                                                         int((said.get(ring) or {}).get("n") or 0)), names)
+                for ring, container, names in mine]
+
+    def _tangs(self):
+        """{machine: [(Tang server, its container, [whom it may always answer for])]}; kept while the fleet's files stay."""
+        def read():
+            from . import cli, config, rings as ringsmod, roles as rolesmod, tangkeys, unlock
+            fleet, roles = config.Fleet.load(self.fleet_path), rolesmod.discover()
+            ms = cli.modset(fleet)
+            servers = unlock.ring_servers(fleet, lambda h: rolesmod.resolve_settings(roles[h.role], h, ms) if h.role in roles else None)
+            out = {}
+            for ring, s in tangkeys.servers_of(servers):
+                out.setdefault(s.name, []).append((ring, ringsmod.container(s, ring), tangkeys.allowed(fleet, ring, ring in ringsmod.stopped(s))))
+            return out
+        return self._read_once("tangs", read)
+
+    PLANNED_MINUTES = 15    # a planned restart: its Tang servers answer for it so long at least (a big server takes minutes to start)
+
+    def _tang_ask_seen(self, name, body):
+        """Its maintenance window asks before a planned restart (targets.TANG_ASK): where its At boot lets it (planned, or
+        automatic while paused), its Tang servers answer for it for some minutes, as this node's own job. Not on demand: that
+        machine's update waits for a person (docs/design/unlock.md). One question once."""
+        from . import config, selfunlock, tangkeys
+        question = selfunlock.asked(body, "tang_ask")
+        if not question or self.__dict__.setdefault("_tang_asked", {}).get(name) == question:
+            return
+        self._tang_asked[name] = question
+        try:
+            fleet = config.Fleet.load(self.fleet_path)
+            host = fleet.hosts.get(name)
+            if host is not None and tangkeys.acts(fleet, host.cfg.get("unlock") or {}) == "planned":
+                self.start("unlock", [name], user="control", at="planned")
+        except (KiwiError, OSError, ValueError) as e:       # (its window goes on without it: it stays up)
+            util.warn("control: the planned restart of %s: %s" % (name, e))
+
     BIND_AGAIN = 1800       # a disk whose binding did not work (its machine restarted just then) is tried again after this
     #                         long, then after twice as long each time, up to a day
 
@@ -8708,7 +8776,7 @@ class Control:
                 continue
             tried[name] = (now, times + 1)
             try:
-                jid = self.start("nbde-on", [name], user="control")
+                jid = self.start("nbde-bind", [name], user="control")
             except KiwiError as e:          # (a later look tries it again)
                 tried[name] = (at, times)
                 util.warn("control: binding %s to its Tang servers: %s" % (name, e))
@@ -8719,7 +8787,7 @@ class Control:
     def _binds(self):
         """{machine: ([the Tang URLs its disk is to be bound to], [where each answers: [(address, port)]], does its own agent
         bind it again)} for the machines that open with Tang servers; kept while the fleet's files stay."""
-        from . import cli, config, luks, remote, rings as ringsmod, roles as rolesmod, unlock
+        from . import cli, config, luks, remote, roles as rolesmod, unlock
 
         def read():
             fleet, roles = config.Fleet.load(self.fleet_path), rolesmod.discover()
@@ -8730,16 +8798,16 @@ class Control:
                 cfg = h.cfg.get("unlock") or {}
                 if not luks.current_key(h):     # (binding needs its LUKS password on record)
                     continue
-                rings = [str(r) for r in cfg.get("rings") or []] + ([str(cfg["switch"])] if cfg.get("switch") else [])
+                rings = [str(r) for r in cfg.get("rings") or []]
                 if not unlock.wanted(h) or any(r not in servers or servers[r][0] is h or isinstance(servers[r][0], unlock.OperatorRing)
-                                               for r in rings) or ringsmod.switched_off(fleet, h, servers):
+                                               for r in rings):
                     continue
                 try:
                     urls = [unlock.url(h, r, *servers[r]) for r in rings]
                 except KiwiError:           # (no way to one at boot: its settings say so)
                     continue
                 out[h.name] = (urls, [[(a, servers[r][1]) for a in remote.addresses(servers[r][0])] for r in rings],
-                               not cfg.get("ssh") and not unlock._forwarded_rings(h))
+                               not unlock._forwarded_rings(h))
             return out
         return self._read_once("binds", read)
 
@@ -9923,6 +9991,7 @@ class Control:
         os.makedirs(self.reports_dir, mode=0o700, exist_ok=True)
         path = os.path.join(self.reports_dir, name + ".txt")
         self._self_unlock_seen(name, body, path)
+        self._tang_ask_seen(name, body)
         tmp = "%s.%d.tmp" % (path, threading.get_ident())
         with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as fh:
             fh.write(body)

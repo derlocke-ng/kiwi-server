@@ -26,6 +26,7 @@ SWITCH = "grep -qsx self=updates /var/lib/kiwi-server/window-restart.sh /var/lib
 FIRMWARE = "/run/kiwi-server/firmware-waits"        # firmware or Secure Boot keys changed since its start (firmware.WAITS)
 HOURS, MOST = 8, 168
 UPDATE_SECONDS = 3600                               # for an update: from right before its restart, this long at most
+TANG_ASK = "/run/kiwi-server/tang.ask"              # ...or, for a planned restart, its Tang servers (targets.TANG_ASK)
 ASKED = 600                                         # so long its maintenance window waits for the control node
 RESTART, UPDATE = "restart", "update"               # why it is on
 QUESTION = "[0-9a-f-]{36}"                          # what its maintenance window asks with
@@ -431,12 +432,15 @@ elif [ -n "$(self_slot "$kiwi_disk")" ]; then kv self_unlock stuck; fi      # (i
 [ ! -s STARTED ] || kv self_started "$(head -c 20 STARTED | tr -cd a-z)"
 [ ! -e FIRMWARE ] || kv firmware_waits yes
 [ -z "$(find ASK -mmin -MINUTES 2>/dev/null)" ] || kv self_ask "$(head -c 40 ASK | tr -cd 0-9a-f-)"
-""".replace("PATH", PATH).replace("STARTED", STARTED).replace("ASK", ASK).replace("FIRMWARE", FIRMWARE).replace("MINUTES", str(ASKED // 60))
+[ -z "$(find TQUESTION -mmin -5 2>/dev/null)" ] || kv tang_ask "$(head -c 40 TQUESTION | tr -cd 0-9a-f-)"
+""".replace("TQUESTION", TANG_ASK).replace("PATH", PATH).replace("STARTED", STARTED).replace("ASK", ASK).replace("FIRMWARE", FIRMWARE) \
+    .replace("MINUTES", str(ASKED // 60))
 
 
-def asked(body):
-    """The question of a machine's maintenance window for Self-unlock (its report, bytes), a new one each time; "" for none."""
-    m = re.search(("^self_ask=(%s)$" % QUESTION).encode(), body, re.M)
+def asked(body, what="self_ask"):
+    """The question of a machine's maintenance window for Self-unlock (its report, bytes), a new one each time; "" for none.
+    `tang_ask`: its question for its Tang servers, before a planned restart."""
+    m = re.search(("^%s=(%s)$" % (what, QUESTION)).encode(), body, re.M)
     return m.group(1).decode() if m else ""
 
 

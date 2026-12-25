@@ -25,7 +25,7 @@ COMMANDS = {
     "sshca": ("the network's SSH CA: host certificates, short-lived SSH certificates", "sshca <network> {action} {args}"),
     "rotate": ("rotate keys: what is due, or one kind", "rotate <network> {action} {args}"),
     "power": ("power a machine off, or reboot it", "power <network> <machine> {action}"),
-    "ring": ("network unlock of the machines whose dedicated Tang server it is", "ring <network> <name> {action}"),
+    "ring": ("a Tang server's own switch: off, it answers nobody", "ring <network> <name> {action}"),
 }
 
 # command -> action -> (its own arguments, what it does, the options that mean something for it). The action "":
@@ -232,9 +232,8 @@ ACTIONS = {
         "restart": ("", "reboot it, or several in turn (without --yes: only say what that means)", "--yes --dry-run --self-unlock --ssh --porcelain"),
     },
     "ring": {
-        "off": ("", "network unlock off: its Tang server is stopped", ""),
-        "on": ("", "network unlock on: its Tang server runs", ""),
-        "window": ("", "on for an unlock window, then off again", "--minutes"),
+        "off": ("", "the Tang server answers nobody: its machines wait for Unlock disk", ""),
+        "on": ("", "the Tang server answers as its machines' At boot says", ""),
     },
     "toolchain": {
         "status": ("", "which build tools are here, native or in the container image (the default)",

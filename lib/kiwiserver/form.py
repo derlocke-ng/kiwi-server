@@ -119,19 +119,17 @@ BASE_GROUPS = [
              labels=GONE_DO, scope="defaults", default="tell", help="Restart: for a node at a provider only"),
         dict(path=("recovery", "node", "after"), type="int", label="Node delay (min)", scope="defaults", default=60,
              help="How long a node must be unreachable before that happens"),
-        dict(path=("recovery", "unlock"), type="bool", label="Control node unlock", scope="defaults", default=True,
-             help="On: the control node unlocks a machine after a restart (Tang port forward or LUKS password). Off: Unlock disk."),
         dict(path=("recovery", "old_data_days"), type="int", label="Moved app data (d)", scope="defaults", default=30,
              help="Days a moved app's old data stays on the machine it left before the control node removes it; 0 keeps it."),
     ]),
     # Disk unlock is the place; Network unlock (NBDE, Network-bound disk encryption: Clevis and Tang) is the automatic
-    # method (the outside review of 20 Dec 2026). The fleet keys keep their words (unlock.rings, .switch, .leash …):
+    # method (the outside review of 20 Dec 2026). The fleet keys keep their words (unlock.rings, .at_boot, .leash …):
     # docs/words.md lists them. `labels`: an option's word for people; the value in the fleet file stays. `group`: a
     # heading of its own inside the section.
     ("Disk unlock", [
-        dict(path=("unlock", "opens"), type="enum", label="At boot", options=["by-itself", "by-a-person"],
-             labels={"by-itself": "Automatic", "by-a-person": "Manual"}, default="by-itself",
-             help="Automatic: Network unlock (NBDE) by its Tang servers. Manual: LUKS password or Unlock disk. Needs an apply.",
+        dict(path=("unlock", "at_boot"), type="enum", label="At boot", options=["automatic", "planned", "on-demand"],
+             labels={"automatic": "Automatic", "planned": "Planned restarts", "on-demand": "On demand"}, default="automatic",
+             help="When it unlocks without a person: after every restart, after restarts Kiwi made, or only after Unlock disk.",
              doc="docs/design/unlock.md"),
         dict(path=("unlock", "rings"), type="list", label="Tang servers", default=[],
              help="Its Clevis binding: the Tang servers that unlock its disk at boot, by name, space separated. "
@@ -141,13 +139,10 @@ BASE_GROUPS = [
              help="How many of its Tang servers must answer (Clevis's threshold): 1, any one; 2, two of them"),
         dict(path=("unlock", "via"), type="map", label="Tang URLs", default={},
              help="One line per Tang server that is not on its LAN, like away=http://10.8.0.1:7501 (a machine at another site)"),
-        dict(path=("unlock", "switch"), type="string", label="Dedicated Tang server", default="",
-             help="A Tang server for this machine alone, on another machine: its switch and its unlock window act on this one only.",
-             doc="docs/design/unlock.md"),
-        dict(path=("unlock", "window"), type="int", label="Unlock window (min)", default=5,
-             help="How long Network unlock stays on for one restart. Without a dedicated Tang server it needs Boot SSH."),
-        dict(path=("unlock", "ssh"), type="bool", label="Boot SSH", default=False,
-             help="Dropbear in the initramfs, for Unlock disk and Kiwi. CoreOS and uCore: from the next reboot."),
+        dict(path=("unlock", "minutes"), type="int", label="Unlock disk (min)", default=5,
+             help="How long its Tang servers answer for it after Unlock disk, also when pressed before a restart."),
+        dict(path=("unlock", "ssh"), type="bool", label="Boot SSH", default=True,
+             help="SSH in the initramfs, for its LUKS password from Unlock disk and the control node. On for encrypted disks."),
         dict(path=("unlock", "ssh_from"), type="list", label="Allowed networks", default=[],
              help="Boot SSH only from these addresses or networks, space separated. CoreOS only: Debian's has no such limit"),
         dict(path=("unlock", "leash"), type="int", label="Reboot on Tang loss (min)", default=0,

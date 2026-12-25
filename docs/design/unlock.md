@@ -31,7 +31,7 @@ threshold is *Required responses*; SSH in the initramfs is *Boot SSH*; the leash
   machines on site run one each.
 - **Boot SSH**: SSH in the initramfs, which takes the machine's LUKS password and nothing else. On for every encrypted
   machine; `unlock.ssh: false` turns it off.
-- **Self-unlock**: its TPM, for one reboot ([Self-unlock](self-unlock.md)).
+- **Self-unlock**: its TPM, *Self-unlock once* or *Self-unlock for updates*, for hours ([Self-unlock](self-unlock.md)).
 - **The LUKS password** at its console, always. It is in `secrets/luks/<host>.key`.
 - A master at a hosting provider reaches no Tang server at boot: a tunnel into its initramfs brings one (`unlock.via`,
   openers below). Machines at another site ask through the master, which passes the Tang port on.
@@ -50,9 +50,13 @@ setting, then the network's; a group's will go between the two).
 - **Pause automatic unlock** (`unlock.paused` under `defaults:`), one switch for the network: every *Automatic* machine acts
   as *Planned restarts* while it is on. It changes no machine's setting.
 - **Unlock disk** unlocks any of them, whatever is set: a machine that waits now, or one that runs at its next restart,
-  for `unlock.minutes` minutes (5). For one machine or for several; several are unlocked in the order they need each other.
-- **Reboot** and **Power on** by a person unlock too, unless he says otherwise (`--no-unlock`). An update that the control
-  node starts by itself is no person: a machine set to *On demand* does not reboot for it.
+  for `unlock.minutes` minutes (5). For one machine or for several; several are unlocked in the order they need each other,
+  the machine with the Tang server first (**Unlock all**).
+- **Reboot** and **Power on** by a person unlock too: the tick *Unlock it too*, on by default, also for *On demand*
+  (`--no-unlock` without it). It is Unlock disk pressed before the start.
+- An update that the control node starts by itself is no person: a machine set to *On demand* is not rebooted for it. Its
+  update waits and says so where waiting things show (Overview, the machine: *Reboot needed*, with Reboot and *Unlock it
+  too*). The control node's own jobs never count as a person's tap.
 - A **Tang server's own switch** (`tang.stopped`) makes it silent for every machine it unlocks. Unlock disk still works.
 
 Nothing of this touches a disk, so it holds for a machine that is off or stolen as well.
@@ -73,13 +77,21 @@ link to the machine's key in the container's **memory**, under a hidden name: a 
 - **For some minutes**: the key is put there, and a timer on the Tang server's machine takes it away. A power cut takes it too.
 - **Always**: after a start of the Tang server's machine the keys of `may` are put there, and only those: machines whose At
   boot acts as Automatic. What is paused, On demand or open for minutes is never on that list.
-- **A Tang server that was off when a setting changed** does not answer by an old list: after its start it is silent until the
-  control node says what holds now, seconds after its machine's first report. Only when the control node does not answer
-  for 90 seconds (a power cut took both) does it go by its list, and only if the control node confirmed that within a day.
-  Until a Tang server has heard a change, the page says so.
+- **The list is numbered and signed.** The control node numbers each Tang server's list and signs it with the key of that
+  Tang server's machine, the one it signs the machine's pieces with. A Tang server never takes a list with a lower number
+  than the one it has. The lists come with every answer to its machine's report, and at once over SSH after a change.
+- **A Tang server that was off when a setting changed** does not answer by an old list: after its start it is silent until it
+  has the newest one, from the control node's answer or from another Tang host of its site. Only when it reaches none of
+  them for 90 seconds (a power cut took them all) does it go by its own list, and only if that was confirmed within a day.
+  Until a Tang server has heard a change, the page names it: *lime has not heard it: after a restart it still unlocks
+  quince*.
+- **Another Tang host** serves the signed lists it has, read-only: it takes nothing in but the request, only the site's
+  Tang hosts reach it, and its answer has a size limit. The reader checks the signature and the number before it uses
+  anything, so the way there needs no trust.
 - **Emergency key**: where more than one Tang server is required, the disk has a second binding, to a second key of its own on
-  each of them, any one enough. It is silent except in the minutes after Unlock disk: opens = (N of its Tang servers) or its
-  emergency key on any of them. Where one Tang server is enough, the first key does it.
+  each of them, any one enough. It answers only after a person's Unlock disk or *Unlock it too*: opens = (N of its Tang
+  servers) or its emergency key on any of them. A planned restart does not open it: every required Tang server must give
+  its key before the reboot, else there is no reboot. Where one Tang server is enough, the first key does it.
 - A machine stolen: a new key for that machine alone, on each of its Tang servers. `clevis luks regen` is not used: it binds
   to the general key.
 - The general key stays for the control node's secret store (`unlock.control`).
@@ -105,7 +117,9 @@ Its row says afterwards which way opened it.
 
 ## Planned restarts
 
-The control node does before the restart what Unlock disk does, and takes it back when the machine is up or the time is over.
+The control node does before the restart what Unlock disk does, without the emergency key, for the machine's minutes but at
+least 15 (a big server takes minutes to start), and takes it back when the time is over. *Automatic* while the pause is on
+is the same.
 
 - **A restart the control node makes** (Reboot, an update): it opens first, then restarts the machine.
 - **The machine's own maintenance window**: before its reboot it asks with its report; the control node opens for it; the machine
@@ -114,7 +128,19 @@ The control node does before the restart what Unlock disk does, and takes it bac
   uses Self-unlock for updates. Its row says so.
 - A machine without Tang servers: the control node says `opens` as below and sends the LUKS password.
 
-An unexpected restart sends a message in every case, also when the machine unlocked by itself; a planned one is quiet.
+An unexpected restart sends a message in every case: *quince restarted unexpectedly. It waits for unlock*, or *... Tang
+unlocked it*. A planned one is quiet. The time and, where known, the reason of the restart stand on the machine's page
+beside its log, so that a person can look before he unlocks.
+
+## A machine that waits
+
+- It says **Waiting for unlock**, never Suspended or unreachable, with the button **Unlock disk** on Overview, in Machines,
+  on its page and in Disk unlock; the Recovery plan leads there. The same in the page, Kiwi Server, Kiwi and the CLI.
+- The state is there within seconds of the control node knowing it: no test of 90 seconds first.
+- After the click one line, once: *Unlocking quince…*, then *quince is unlocked. It boots.*, *quince unlocks at its next
+  start, until 04:25*, or *quince did not answer. Try again, or its screen.*
+- The CLI never ends with "type the LUKS password at its console" while Boot SSH can take it.
+- A message on the phone when a person is needed: *quince waits for unlock* / *Restarted 04:12. Tap to unlock.*
 
 ## Openers: who opens the way for a machine away from home
 
@@ -141,21 +167,50 @@ An unexpected restart sends a message in every case, also when the machine unloc
 
 ## One picture, in three places
 
-The same table, from one function (`unlock.picture`), for the CLI, the control page, Kiwi Server and
-Kiwi, the Android app:
+The same rows, from one function (`unlock.picture`), for the CLI (`kiwi-server unlock NETWORK` without a machine), the
+control page, Kiwi Server and Kiwi for Android (`GET /api/unlock`). Words as the owner gave them (25 December 2026): who
+and how in one line, real terms, *restart* and never *power cut*, no colour for what a person chose, no internal Tang
+names, at most four rows inside a machine, every line under a title 50 characters or less.
 
 ```
-kiwi-server unlock fleet.yaml          # no machine: who opens whom
+quince waits for unlock                     [Unlock disk]      (top, only while one waits; Unlock all for several)
+Restarted 04:12. On demand.
+
+After a restart                                                (top, otherwise)
+Tang unlocks 4. quince waits for you.
+
+Pause automatic unlock                              (off)      (the network's switch)
+
+papaya      Tang on lychee or lime                    Tang
+lychee      Tang on lime and medlar, both needed      Tang
+quince      Tang on lychee and lime, when you allow   On demand   [Unlock disk]
+medlar      papaya sends its LUKS password            Boot SSH
+sorbet      Tang on papaya or lime, by tunnel         Tang
+damson      No Tang yet: you unlock it in Kiwi        By you
 ```
 
-| Machine | Way | Bound to | Openers | Without one of them |
-|---|---|---|---|---|
-| sorbet | automated | 1 of infra (papaya), home (lime) | papaya, lime | unlocks |
+- While a machine waits its chip is *Waiting for unlock*, with the button.
+- *Planned restarts*: the line ends *after planned restarts*; while the pause is on, Automatic machines say so too.
+- Inside a machine, the ways in the order they are tried: *At boot* (the three values, one line each); 1 *Tang*
+  (`lychee or lime, 1 needed`); 2 *Boot SSH* (`If Tang is silent, papaya sends it`, or `Not used: both Tang servers are
+  required`); 3 *Self-unlock* (`Off. TPM: once, or for updates`, opening to *Self-unlock once* and *Self-unlock for
+  updates*, `TPM. Not safe if the machine is stolen.` and the hours); 4 *LUKS password* (`Always works at its screen`, Show).
+- **Tang servers**, one row per machine that runs one, with its switch: `lime  Unlocks papaya, lychee and sorbet`, and
+  when off `Off: papaya, lychee and sorbet wait for you`. One on a disk that is not encrypted says *Not encrypted: its Tang
+  keys are readable*. One that has not heard a change says so.
+- Last line: *Machine stolen? Rotate the Tang keys.* with **Rotate keys**.
+- Room for a group's heading above its machines (backlog 460); no group settings yet.
 
-- Control page: a **Disk unlock** area with that table, per machine its way (changeable), **Unlock disk**
-  for one that waits, and **Rotate** for a Tang server (on *Controllers*, under *Lost controller…*).
-  API: `GET /api/unlock`, used by Kiwi as well.
-- Recovery keeps its readiness checks; they read the same table.
+## The first-run wizard and every Add
+
+One field, *At boot*, with the three values and one line each, in the first-run wizard (the network's default) and in every
+Add (new machine, adopted Debian, rented server, install media, PC), in the page, Kiwi Server, the CLI and the API that Kiwi
+for Android uses.
+
+- The first machine of a site has nobody there to unlock it. It is never called Automatic: *First machine here: you unlock
+  it in Kiwi*, and *A second machine here adds Tang for this one*. The second machine gets the second Tang server without
+  being asked (`rings.plan`).
+- Another site with two encrypted machines: the same rule, a Tang server on its second machine.
 
 ## PCs
 

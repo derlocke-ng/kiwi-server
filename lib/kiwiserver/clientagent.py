@@ -3692,13 +3692,13 @@ def join_command(url, code, ca_b64):
             % (ca_b64, url, code))
 
 
-def unlock_tree(name, block, servers, facts):
-    """The clevis policy of a client's disk (docs/design/unlock.md, desktops; the switched rings of
-    the machines): every ring it names (or `threshold` of them), and with `switch` its own ring as
-    well, which the control node runs, stops or runs for a while: auto-unlock on, off, for N
-    minutes. None without rings. `servers`: unlock.ring_servers; `facts(server, ring)`: (thumbprint,
-    advertisement). A computer finds a ring at boot at its machine's fixed address at home, one on the
-    master at the master's public address, or where `unlock.via` says."""
+def unlock_tree(name, block, servers, adv):
+    """The clevis policy of a client's disk (docs/design/unlock.md, PCs): every Tang server it names (or `threshold` of them),
+    each with the PC's own key there, and where more than one is required its emergency key on any one of them. When they
+    answer for it is At boot's, the Tang servers' folder (tangkeys.py), not the disk's. None without rings.
+    `servers`: unlock.ring_servers; `adv(server, ring, key)`: the advertisement of that key (tangkeys.advs). A computer finds
+    a ring at boot at its machine's fixed address at home, one on the master at the master's public address, or where
+    `unlock.via` says."""
     import json
     from . import unlock as unlockmod
     u = (block or {}).get("unlock") or {}
@@ -3707,7 +3707,7 @@ def unlock_tree(name, block, servers, facts):
         return None
     via = u.get("via") or {}
 
-    def pin(ring):
+    def pin(ring, key=name):
         if ring not in servers:
             raise KiwiError("%s: no machine of this network runs the Tang server %s (the `tang` app's Tang servers)" % (name, ring))
         server, port = servers[ring]
@@ -3726,12 +3726,9 @@ def unlock_tree(name, block, servers, facts):
         else:
             raise KiwiError("%s: the Tang server %s is on %s, which has no static IP address on site: unlock.via says where "
                             "the desktop finds it at boot" % (name, ring, server.name))
-        _thp, adv = facts(server, ring)
-        return {"url": where, "adv": json.loads(adv)}
+        return {"url": where, "adv": json.loads(adv(server, ring, key))}
     t = int(u.get("threshold") or len(rings))
     if not 1 <= t <= len(rings):
         raise KiwiError("%s: unlock.threshold is between 1 and %d, its Tang servers" % (name, len(rings)))
-    base = {"t": t, "pins": {"tang": [pin(r) for r in rings]}}
-    if u.get("switch"):
-        return {"t": 2, "pins": {"sss": [base], "tang": [pin(str(u["switch"]))]}}
-    return base
+    main = [pin(r) for r in rings]
+    return unlockmod.tree_of(main, t, [pin(r, name + ".now") for r in rings] if t > 1 and len(rings) > 1 else None)

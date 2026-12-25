@@ -71,16 +71,15 @@ class TheNames(unittest.TestCase):
         titles = [title for title, _fs in form.BASE_GROUPS]
         self.assertIn("Disk unlock", titles)
         self.assertNotIn("NBDE", titles)
-        want = {"unlock.opens": "At boot", "unlock.rings": "Tang servers", "unlock.threshold": "Required responses",
-                "unlock.via": "Tang URLs", "unlock.switch": "Dedicated Tang server", "unlock.window": "Unlock window (min)",
+        want = {"unlock.at_boot": "At boot", "unlock.rings": "Tang servers", "unlock.threshold": "Required responses",
+                "unlock.via": "Tang URLs", "unlock.minutes": "Unlock disk (min)",
                 "unlock.ssh": "Boot SSH", "unlock.ssh_from": "Allowed networks", "unlock.leash": "Reboot on Tang loss (min)",
-                "unlock.control": "Tang servers", "unlock.control_threshold": "Required responses",
-                "recovery.unlock": "Control node unlock"}
+                "unlock.control": "Tang servers", "unlock.control_threshold": "Required responses"}
         self.assertEqual({k: fields[k]["label"] for k in want}, want)
         self.assertEqual((fields["unlock.control"]["group"], fields["unlock.control_threshold"]["group"]), ("Secret store",) * 2)
-        # the fleet file's values stay, a person reads Automatic and Manual; the industry term stays LUKS password
-        self.assertEqual((fields["unlock.opens"]["options"], fields["unlock.opens"]["labels"]),
-                         (["by-itself", "by-a-person"], {"by-itself": "Automatic", "by-a-person": "Manual"}))
+        # the fleet file's values stay, a person reads the three words; the industry term stays LUKS password
+        self.assertEqual((fields["unlock.at_boot"]["options"], fields["unlock.at_boot"]["labels"]),
+                         (["automatic", "planned", "on-demand"], {"automatic": "Automatic", "planned": "Planned restarts", "on-demand": "On demand"}))
         self.assertEqual(fields["debian.passphrase"]["label"], "LUKS password")
         menu = {k: name for k, name, _line, _s in areas.MACHINE_MENU}
         self.assertEqual((menu["luks"], menu["luks-new"]), ("Show LUKS password…", "New LUKS password…"))
@@ -93,7 +92,7 @@ class TheNames(unittest.TestCase):
         self.assertEqual([p["title"] for p in section["parts"]], ["Disk unlock", "Secret store"])
         at_boot = next(r for r in section["parts"][0]["rows"] if r["title"] == "At boot")["field"]
         self.assertEqual([(o["value"], o["label"]) for o in at_boot["options"]],
-                         [("", "Every machine: Automatic"), ("by-itself", "Automatic"), ("by-a-person", "Manual")])
+                         [("", "Every machine: Automatic"), ("automatic", "Automatic"), ("planned", "Planned restarts"), ("on-demand", "On demand")])
         self.assertEqual([r["title"] for r in section["parts"][1]["rows"]], ["Tang servers", "Required responses"])
         self.assertNotIn("base:Secret store", [it.get("key") for it in pages["items"]])       # (no section of its own)
         every = test_ui.made_up_settings(None)
@@ -153,8 +152,7 @@ class Find(unittest.TestCase):
         here = ui.find_index(self.net, ui.settings_index(form.BASE_GROUPS, {}, self.net, "quince"))
         for typed, want in (("threshold", "Required responses"), ("leash", "Reboot on Tang loss (min)"),
                             ("initramfs ssh", "Boot SSH"), ("automated unlocking", "At boot"),
-                            ("switch tang server", "Dedicated Tang server"), ("clevis binding", "Tang servers"),
-                            ("remote unlock", "Control node unlock"), ("mail server", "SMTP server")):
+                            ("on demand", "At boot"), ("clevis binding", "Tang servers"), ("mail server", "SMTP server")):
             found = [f[1] for f in ui.find(here, typed) if f[0] == "setting"]
             self.assertIn(want, found[:2], typed)
         # what stands under Disk unlock is found by "nbde" too, after the place itself
@@ -225,8 +223,8 @@ class TheDocs(unittest.TestCase):
         with open(os.path.join(ROOT, "docs", "words.md"), encoding="utf-8") as fh:
             words = fh.read()
         for name in ("| Overview |", "| Activity |", "| Network settings |", "| Recovery plan |", "| Disk unlock |",
-                     "| Network unlock (NBDE) |", "| At boot |", "| Required responses |", "| Dedicated Tang server |",
-                     "| Boot SSH |", "| Reboot on Tang loss |", "| Control node unlock |", "| LUKS password |"):
+                     "| Network unlock (NBDE) |", "| At boot |", "| Required responses |", "| Pause automatic unlock |",
+                     "| Boot SSH |", "| Reboot on Tang loss |", "| Unlock disk |", "| LUKS password |"):
             self.assertIn(name, words)
         paths = {".".join(f["path"]) for _t, fs in form.BASE_GROUPS for f in fs}
         named = re.findall(r"`(unlock\.[a-z_]+|recovery\.[a-z_]+)(?::[^`]*)?`", words.split("## The network and its machines")[0])

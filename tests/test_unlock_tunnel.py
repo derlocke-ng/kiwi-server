@@ -25,7 +25,7 @@ import yaml
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_kiwiserver import Base, have, write  # noqa: E402
-from kiwiserver import asleep, bootrelay, cli, control, luks, remote, store, ui, unlock, util, wgeasy  # noqa: E402
+from kiwiserver import asleep, bootrelay, cli, config, control, luks, remote, store, ui, unlock, util, wgeasy  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 
@@ -1813,7 +1813,7 @@ class TestTheBootSystem(Tunnel):
         f = self.network()
         self.boot_ssh(f, "damson", [])
         f2 = self.network(nodes={"damson": {"target": "debian", "network": {"address": "192.168.2.71/24"}, "disk": "/dev/vda",
-                                            "debian": {"encrypt": True}, "role": "node",
+                                            "debian": {"encrypt": True}, "role": "node", "unlock": {"ssh": False},
                                             "node": {"vpn_ip": "10.8.0.9", "preset": "minimal"}}})
         self.assertEqual(bootrelay.boot_targets(f2.hosts["damson"]), [])
         part = bootrelay.debian_part(f2.hosts["damson"], [])
@@ -2229,13 +2229,17 @@ class TestTheSender(Tunnel):
         with mock.patch.object(bootrelay, "_ask_gate", gate):
             self.assertEqual(bootrelay.tunnel_doubt(self.h), "")
 
-    def test_an_unlock_whose_end_is_not_known_sends_no_password_after_it(self):
-        typed = []
-        with mock.patch.object(unlock, "open_disk", mock.Mock(side_effect=unlock.NotKnown("damson: not known"))), \
-                mock.patch.object(unlock, "wanted", lambda h: True), mock.patch.object(unlock, "password_over_ssh", lambda h: True), \
-                mock.patch.object(unlock, "type_key", lambda h, **kw: typed.append(h.name)), contextlib.redirect_stderr(io.StringIO()):
-            self.assertNotEqual(cli.main(["unlock", self.f.path, "damson"]), 0)
+    def test_an_unlock_of_one_that_does_not_wait_sends_no_password(self):
+        """Unlock disk pressed before its restart: nothing is typed now; within its minutes the control node sends it."""
+        typed, out = [], io.StringIO()
+        with mock.patch.object(unlock, "waiting_place", lambda h, **kw: None), \
+                mock.patch.object(unlock, "takes_password", lambda h: True), \
+                mock.patch.object(unlock, "type_key", lambda h, **kw: typed.append(h.name)), contextlib.redirect_stderr(out), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["unlock", self.f.path, "damson"]), 0)
         self.assertEqual(typed, [])
+        self.assertIn("damson unlocks at its next start, until", out.getvalue())
+        self.assertGreater(cli.fleet_state(config.Fleet.load(self.f.path))["unlock_windows"]["damson"], time.time())
 
     def test_a_tunnel_in_doubt_leaves_the_lan(self):
         """The masters take 100 s and say nothing useful, twice; then its LAN answers."""

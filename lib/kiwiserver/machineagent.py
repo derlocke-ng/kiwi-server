@@ -224,7 +224,7 @@ ssh_cert() {    # the SSH host certificate its pieces bring (sshca.host_cert), a
 # the thumbprint named), then removes the old one. No LUKS password travels. What it could not do waits in $eng/rings
 # ("waits WHY"), which its report says; an apply from the control node binds it with the LUKS password on record
 rings() {
-    local f dev devs listing slots slot want_t want_u have_t have_u tmp
+    local f dev devs listing slots slot want_t want_u have_t have_u want_s have_s tmp
     [ -s "$eng/current" ] || return 0
     f="$eng/$(tr ' ' '-' < "$eng/current")/kiwi/unlock/tree.json"
     [ -s "$f" ] || { rm -f "$eng/rings"; return 0; }
@@ -247,7 +247,12 @@ rings() {
     have_u=$(printf '%s\n' "$listing" | grep -o '"url":"[^"]*"' | sort -u | tr '\n' ' ')
     want_t=$(sed -n 's/.*"t":\([0-9]*\)}$/\1/p' "$f" | tail -n 1)          # (sorted keys: the outer threshold is last)
     want_u=$(grep -o '"url":"[^"]*"' "$f" | sort -u | tr '\n' ' ')
-    if [ "$(printf '%s' "$slots" | wc -w)" = 1 ] && [ "$have_t" = "$want_t" ] && [ "$have_u" = "$want_u" ]; then
+    # the keys too (a machine's own key on each Tang server, tangkeys.py): the tree it bound last. One bound by an apply counts
+    # as this one the first time
+    want_s=$(tr -d '\n' < "$f" | sha256sum | cut -c1-32); have_s=$(cat "$eng/rings.sum" 2>/dev/null)
+    if [ "$(printf '%s' "$slots" | wc -w)" = 1 ] && [ "$have_t" = "$want_t" ] && [ "$have_u" = "$want_u" ] \
+            && { [ -z "$have_s" ] || [ "$have_s" = "$want_s" ]; }; then
+        [ -n "$have_s" ] || echo "$want_s" > "$eng/rings.sum"
         [ "$(cut -d' ' -f1 "$eng/rings" 2>/dev/null)" = bound ] || echo ok > "$eng/rings"
         return 0
     fi
@@ -266,6 +271,7 @@ rings() {
         echo "waits the new binding did not take: $(tail -n 1 "$tmp/log" | tr -d '\r' | cut -c1-160)" > "$eng/rings"
         rm -rf "$tmp"; return 0
     fi
+    echo "$want_s" > "$eng/rings.sum"
     rm -rf "$tmp"                   # (the key was in /run, RAM, for these seconds only)
     for slot in $slots; do
         clevis luks unbind -f -d "$dev" -s "$slot" >/dev/null 2>&1 || logger -t kiwi-agent "its old Tang binding in slot $slot stays: clevis luks unbind failed"
@@ -432,6 +438,14 @@ opener_take() {
         mkdir -p "$run" && echo "$at" > "$run/opener.new" && mv -f "$run/opener.new" "$run/opener"
         return 0
     done < "$1"
+}
+# ---- a machine that runs Tang servers: whom they may always answer for, the lines "tang MACHINE CONTAINER NUMBER NAMES SIGNATURE"
+# of the control node's answer; the script there checks each signature and number (tangkeys.py, HOST_SCRIPT's take)
+tang_take() {
+    grep -q '^tang ' "$1" 2>/dev/null || return 0
+    [ -x /usr/local/sbin/kiwi-tang-keys ] || return 0
+    /usr/local/sbin/kiwi-tang-keys take "$1" 2>&1 | head -n 5 | while read -r said; do logger -t kiwi-agent "Tang: $said"; done
+    return 0
 }
 # ---- netboot (docs/design/local-first.md, 2): on a machine with the netboot app the control node's answer
 # names the installers that wait for its LAN's machines (MAC=checksum; MAC=- one to drop). Each one it does
@@ -781,6 +795,7 @@ if [ "$out" = 200 ]; then
     engine "$resp"      # (a machine from its install media has no kiwi-stack yet: its first pieces bring the role)
     zone_view           # and its view of them, as its pieces say
     opener_take "$resp" # a machine whose disk the control node opens at boot: it is there for it
+    tang_take "$resp"   # its Tang servers: whom they answer for
     netboot "$resp"     # a netboot node: the installers that wait for its LAN's machines
     (ssh_cert) || true  # its SSH host certificate, as its pieces bring it
     (rings) || true     # its disk bound to the Tang servers its pieces name

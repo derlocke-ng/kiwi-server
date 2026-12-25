@@ -296,7 +296,7 @@ def gather(fleet, roles, ms, now=None, hosts=None):
             "role": h.role, "system": h.target, "site": _site(h, roles),
             "provider": providers.get(provider).name if provider in providers.PROVIDERS else provider,
             "disk": _disk(h), "data_disks": _data_disks(h),
-            "rings": len(unlock.get("rings") or []), "opens": str(unlock.get("opens") or "by-itself"),
+            "rings": len(unlock.get("rings") or []), "at_boot": str(unlock.get("at_boot") or "automatic"),
             "leash": bool(unlock.get("leash")),
             "parts": list(r.modules) if r is not None else [],
             "updates": {"enabled": bool(u.get("enabled", True)), "days": list(u.get("days") or []),

@@ -525,9 +525,8 @@ class OperatorRing:
 
 
 def wanted(host):
-    """Its disk is bound to rings: it names some, and it opens by itself (unlock.opens)."""
-    u = host.cfg["unlock"]
-    return bool(u.get("rings")) and u.get("opens", "by-itself") != "by-a-person"
+    """Its disk is bound to Tang servers: it names some. Whether they answer for it is At boot's (tangkeys.py), not the disk's."""
+    return bool(host.cfg["unlock"].get("rings"))
 
 
 def ssh_only(host):
@@ -538,9 +537,9 @@ def ssh_only(host):
 
 
 def waits_for_a_person(host):
-    """Auto-unlock switched off: rings named, not bound; its key or Open now opens it."""
-    u = host.cfg["unlock"]
-    return bool(u.get("rings")) and u.get("opens") == "by-a-person"
+    """After a restart nobody planned it waits for Unlock disk: its At boot says so (planned, on-demand), or the pause does."""
+    from . import tangkeys
+    return tangkeys.acts(getattr(host, "fleet", None), host.cfg.get("unlock") or {}) != "automatic"
 
 
 def control_rings(host):
@@ -780,14 +779,10 @@ def _in_ring(server, ring, command):
     return remote.run(remote.reach(server), "%s exec %s-tang-%s %s" % (runtime, prefix, ring, command)).decode(errors="replace")
 
 
-def switch_ring(host):
-    """Its own ring (docs/design/unlock.md, switched rings): its disk opens with its rings AND this
-    one, so stopping it switches auto-unlock off for this machine alone."""
-    return str(host.cfg["unlock"].get("switch") or "")
-
-
-def pins(host, servers, rings=None):
-    """Where this host finds each of its rings, and the key each must answer with."""
+def pins(host, servers, rings=None, key=None):
+    """Where this host finds each of its rings, and the key each must answer with: the machine's own key there (tangkeys.py),
+    `key` another one of its own (NAME.now, its emergency key). The controller's Tang server: its general key."""
+    from . import tangkeys
     out = []
     for ring in (host.cfg["unlock"]["rings"] if rings is None else rings):
         if ring not in servers:
@@ -801,20 +796,34 @@ def pins(host, servers, rings=None):
             continue
         if server is host:
             raise KiwiError("%s cannot be unlocked by the Tang server %s: it runs that Tang server itself" % (host.name, ring))
-        thp, adv = ring_facts(server, ring)
+        thp, _general = ring_facts(server, ring)
+        name = key or host.name
+        adv = tangkeys.advs(host.fleet, server, ring, [name])[name]
         out.append({"url": url(host, ring, server, port), "thp": thp, "adv": adv})
     return out
 
 
 def tree(host, servers):
-    """The Clevis configuration for this host's rings: N of them; with a switch ring, those AND it."""
+    """The Clevis configuration for this host's rings: N of them, each with the machine's own key. Where more than one is
+    required: those, or its emergency key on any one of them (silent but for the minutes after Unlock disk)."""
+    return tree_of(pins(host, servers), int(host.cfg["unlock"]["threshold"]),
+                   pins(host, servers, key=host.name + ".now") if emergency(host) else None)
+
+
+def emergency(host):
+    """Does its disk have an emergency key: more than one of its Tang servers must answer, and none is the controller's."""
+    u = host.cfg["unlock"]
+    return int(u.get("threshold") or 1) > 1 and len(u.get("rings") or []) > 1 and OPERATOR not in [str(r) for r in u["rings"]]
+
+
+def tree_of(main, n, now=None):
+    """[{url, adv}] of its Tang servers, how many must answer, and the emergency key's: Clevis's sss tree."""
     def tang(p):
-        return {"url": p["url"], "adv": json.loads(p["adv"])}
-    base = {"t": int(host.cfg["unlock"]["threshold"]), "pins": {"tang": [tang(p) for p in pins(host, servers)]}}
-    sw = switch_ring(host)
-    if not sw:
+        return {"url": p["url"], "adv": json.loads(p["adv"]) if isinstance(p["adv"], str) else p["adv"]}
+    base = {"t": int(n), "pins": {"tang": [tang(p) for p in main]}}
+    if not now:
         return base
-    return {"t": 2, "pins": {"sss": [base], "tang": [tang(p) for p in pins(host, servers, [sw])]}}
+    return {"t": 1, "pins": {"sss": [base, {"t": 1, "pins": {"tang": [tang(p) for p in now]}}]}}
 
 
 def tang_urls(cfg):
@@ -1464,10 +1473,9 @@ def _rebind(host, tgt, key, wanted_tree, force=False):
     data = "%s\n%s\n%s\n%s\n" % (key, dev, json.dumps(wanted_tree, separators=(",", ":")), old)
     if b"self-unlock off" in remote.run(tgt, BIND_SCRIPT, data.encode()):
         util.warn("%s: Self-unlock is off: its LUKS header has no room for both" % host.name)
-    sw = switch_ring(host)
     util.say("%s: its disk is unlocked by %d of the Tang servers %s%s; its LUKS password stays for the console"
              % (host.name, int(host.cfg["unlock"].get("threshold") or 1), ", ".join(host.cfg["unlock"]["rings"]),
-                " and its dedicated Tang server %s (network unlock on and off)" % sw if sw else ""))
+                ", or its emergency key on any one of them after Unlock disk" if emergency(host) else ""))
     return True
 
 
@@ -1511,7 +1519,7 @@ def opened_unasked(host):
     from . import machineagent, watchdog
     fleet = getattr(host, "fleet", None)
     return (fleet is not None and machineagent.control_host(fleet) not in (None, host)
-            and (fleet.defaults.get("recovery") or {}).get("unlock", True) is not False and not watchdog._waits_for_a_person(host)
+            and not watchdog._waits_for_a_person(host)
             and (not ssh_only(host) or reached_at_boot(host, machineagent.control_host(fleet))))
 
 
@@ -2024,7 +2032,7 @@ def _way(host):
     if host.target == "coreos-ram":
         return "in RAM"
     if cfg.get("rings"):
-        return "by a person (automated unlocking off)" if cfg.get("opens") == "by-a-person" else "by itself"
+        return "by itself"
     d = host.cfg.get("debian") or {}
     if host.target == "debian" and (d.get("encrypt") or d.get("partitioning") == "crypto"):
         return "by a person"            # encrypted, no ring: its key at the screen or over SSH

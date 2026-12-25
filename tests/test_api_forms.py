@@ -1,6 +1,6 @@
 """What only the page's forms did, for Kiwi (the Android app), on the page's own functions: the plan of *Rekey to
 hybrid* in GET /api/store, a machine's History and the Audit log as JSON (GET /api/machines/{name}/history,
-GET /api/timeline), and the Controllers page's forms: the control page's password, the SSH CA (create, sign), and
+GET /api/timeline), and the Controllers page's forms: the network password, the SSH CA (create, sign), and
 *Close store*. A change needs a controller's token and is audited under that controller; a read
 takes the page's login too. Passwords go into no log, no audit line and no answer."""
 import contextlib
@@ -20,7 +20,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
-from kiwiserver import store, timeline, util  # noqa: E402
+from kiwiserver import cli, controlsync, store, timeline, util  # noqa: E402
 
 NEW_PW = "another long password"
 MACHINES = [{"name": "papaya", "hostname": "papaya.home", "role": "node", "modules": ["cloud", "backup"], "sites": [], "next": ""},
@@ -32,6 +32,10 @@ class TestApiForms(WebBase):
     def setUp(self):
         super().setUp()
         self.enterContext(mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None))
+
+    def init(self, *a, **k):
+        self.recovery = super().init(*a, **k)
+        return self.recovery
 
     def call(self, method, path, body=None, token="tok", cookie=False):
         """(status, the answer as JSON, its headers)."""
@@ -182,6 +186,7 @@ class TestApiForms(WebBase):
         phone = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK0wmN/Cr3JXqmLW7u+g9pTh+wyqDHpSQEIQczXkVx9q"
         self.assertEqual(self.call("GET", "/api/unlock/kit", token="")[0], 401)                 # a controller's token only
         self.assertEqual(self.call("POST", "/api/unlock/key", {"public": "ssh-rsa AAAA"})[0], 400)
+        self.enterContext(mock.patch("kiwiserver.cli.boot_systems", lambda fleet: [1]))        # (a machine with a boot system)
         st, out, _h = self.call("POST", "/api/unlock/key", {"public": phone + " kiwi@pixel"})
         self.assertEqual(st, 200, out)
         job = self.c.job(out["job"])
@@ -215,6 +220,68 @@ class TestApiForms(WebBase):
         while any(j["state"] in ("waiting", "running") for j in self.c.jobs()) and time.time() < end:
             time.sleep(0.05)
 
+    def test_a_new_address_is_in_the_unlock_answer_and_allowed_by_a_job(self):
+        """A machine that waits at boot and dials from an address no master knows (backlog 395), for Kiwi: what the last look
+        had of it, and Allow once as a job with the address the person saw."""
+        self.log_in()
+        x = {"machine": "papaya", "address": "198.51.33.20", "was": ["198.51.100.7"], "masters": ["crumble"]}
+        let = {"machine": "papaya", "address": "198.51.33.21", "until": 9, "masters": ["crumble"]}
+        other = {"machine": "sorbet", "address": "192.0.2.9"}                 # it runs: no question
+        seen = {"hosts": [{"host": "papaya", "ok": False, "state": "down", "problems": [{"key": "new-address", "level": "bad", "text": "waiting"}]},
+                          {"host": "sorbet", "ok": True, "state": "ok", "problems": []}]}
+        from kiwiserver import bootrelay
+        said = {"asks": [x, other], "allowed": [let], "silent": ["crumble-b"]}
+        with mock.patch.object(self.c, "unlock_picture", lambda: []), mock.patch.object(self.c, "status", lambda *a, **k: seen), \
+                mock.patch.object(self.c, "unlock_kit_state", lambda who: {}), mock.patch.object(bootrelay, "dials", lambda *a, **k: said):
+            st, got, _h = self.call("GET", "/api/unlock")
+            self.assertEqual((st, got["addresses"], got["allowed"], got["silent"]), (200, [x], [let], ["crumble-b"]))
+            # a home's public address: for who may allow it, not for everybody who reads the page
+            self.c.audit("pixel", "address-allow", hosts=["papaya"], allowed_address="198.51.33.20")
+            for role, sees in (("admin", True), ("operator", False), ("viewer", False)):
+                with mock.patch.object(self.c, "role_of", lambda who, role=role, **kw: role):
+                    said_now = [self.call("GET", p)[:2] for p in ("/api/unlock", "/api/timeline", "/api/activity")]
+                    self.assertEqual([s for s, _b in said_now], [200] * 3)
+                    self.assertEqual(["198.51.33.20" in json.dumps(b) for _s, b in said_now], [sees] * 3, role)
+                    self.assertEqual("address" + "es" in said_now[0][1], sees)
+        started = []
+        with mock.patch.object(self.c, "start", lambda action, hosts, **kw: started.append((action, hosts, kw["at"])) or "job1"):
+            st, got, _h = self.call("POST", "/api/jobs", {"action": "address-allow", "hosts": ["papaya"], "at": "198.51.33.20"})
+        self.assertEqual((st, got, started), (200, {"job": "job1"}, [("address-allow", ["papaya"], "198.51.33.20")]))
+        from kiwiserver import may
+        self.assertEqual(may.job_needs("address-allow", "198.51.33.20"), "controllers")       # admins alone
+        self.assertEqual(may.takes("GET", "/hosts/{name}/new-address"), "controllers")         # and its button is offered to them alone
+        # its page: each address with its button, and a field for one that is not listed, both the same job
+        ask = dict(x, first=1, last=2, near="", site=[], wait=None, here=False, beside=[], let=[], others=[], more=1, copied=False, changes=False)
+        with mock.patch.object(self.c, "new_addresses", lambda name: {"asks": [ask], "allowed": [], "silent": []}):
+            with urllib.request.urlopen(urllib.request.Request(self.url + "/hosts/papaya/new-address", headers={"Cookie": self.cookie})) as r:
+                html = r.read().decode()
+        self.assertEqual(html.count('name="action" value="address-allow"'), 2, html[-3000:])
+        self.assertIn('name="at" value="198.51.33.20"', html)
+        self.assertRegex(html, r'<input[^>]*name="at"[^>]*(required|pattern)')
+
+    def test_a_phone_asks_before_it_sends_a_password_through_a_master(self):
+        """The masters are asked live, by a run of kiwi-server of its own; its answer goes to who may read the unlock kit."""
+        self.log_in()
+        with open(self.c.fleet_path) as fh:
+            name = sorted(__import__("yaml").safe_load(fh)["hosts"])[0]
+        path = "/api/unlock/%s/tunnel" % name
+        self.enterContext(mock.patch.object(self.c, "fleet_info", lambda *a, **k: {"hosts": [{"name": name}]}))
+
+        def answers(text, rc=0):
+            self.c.kiwi = [sys.executable, "-c", "import sys; assert sys.argv[1:] == %r, sys.argv; print(%r); sys.exit(%d)" % (
+                ["unlock", self.c.fleet_path, name, "--tunnel", "--porcelain", "--through", name], text, rc)]
+            return self.call("GET", path + "?master=" + name)
+        st, got, headers = answers('{"safe": true, "why": ""}')
+        self.assertEqual((st, got, headers["Cache-Control"]), (200, {"safe": True, "why": ""}, "no-store"))
+        why = "no master says where its unlock tunnel comes from"
+        self.assertEqual(answers(json.dumps({"safe": False, "why": why}))[:2], (200, {"safe": False, "why": why}))
+        self.assertEqual(answers("{}")[1], {"safe": False, "why": ""})         # an answer that does not say it is no yes
+        self.assertEqual([answers("error: x", 1)[0], answers("not JSON")[0]], [409, 409])
+        self.assertEqual(self.call("GET", "/api/unlock/nobody/tunnel")[0], 404)
+        self.assertEqual(self.call("GET", path + "?master=--porcelain")[0], 400)
+        from kiwiserver import may
+        self.assertEqual(may.takes("GET", "/api/unlock/{name}/tunnel"), "secrets")
+
     def test_the_audit_log_as_its_page_shows_it(self):
         self.history_setup()
         st, out, _h = self.call("GET", "/api/timeline")
@@ -230,7 +297,7 @@ class TestApiForms(WebBase):
         self.assertEqual([i["hosts"] for d in problems["days"] for i in d["items"]], [["papaya"]])
         self.assertEqual(sorted(self.call("GET", "/api/activity")[1]), ["entries", "jobs"])     # /api/activity stays
 
-    # ---- Controllers: the control page's password ----------------------------------------------------------------
+    # ---- Controllers: the network password ----------------------------------------------------------------
     def test_the_control_page_password_as_the_form_changes_it(self):
         everything = self.caught()
         self.closed_again()
@@ -255,6 +322,105 @@ class TestApiForms(WebBase):
         text = everything()
         for secret in (self.PW, NEW_PW):
             self.assertNotIn(secret, text)
+
+    def test_a_forgotten_password_with_the_recovery_key(self):
+        """As the login page's Forgot the password?, for a controller: the store may be closed; what is wrong changes nothing."""
+        everything = self.caught()
+        self.closed_again()
+        good = {"recovery": self.recovery, "new": NEW_PW}
+        self.assertEqual(self.call("POST", "/api/recover", good, token=None)[0], 401)
+        self.assertEqual(self.call("POST", "/api/recover", good, token="not-a-token")[0], 401)
+        for body, said in ((dict(good, new="short"), "12 characters at least"),
+                           (dict(good, again=NEW_PW + "x"), "the two new passwords are not the same"),
+                           (dict(good, recovery=self.PW), "not this network's recovery key"),
+                           (dict(good, recovery=None), "a JSON object"), (b"not json", "a JSON object")):
+            st, out, _h = self.call("POST", "/api/recover", body)
+            self.assertEqual(st, 400, out)
+            self.assertIn(said, out["error"])
+        self.assertTrue(self.c.locked())                                    # nothing opened or changed it so far
+        self.assertIsNotNone(self.c.login(self.PW))
+        self.c.lock_store()
+        st, out, _h = self.call("POST", "/api/recover", dict(good, again=NEW_PW))
+        self.assertEqual((st, out), (200, {"changed": True}))               # (no login of the page in it)
+        self.assertFalse(self.c.locked())
+        self.assertIn("the recovery key set a new control password", [x["what"] for x in self.c.audit_tail(5)])
+        self.c.lock_store()
+        self.assertIsNone(self.c.login(self.PW))
+        self.assertIsNotNone(self.c.login(NEW_PW))
+        text = everything()
+        for secret in (self.PW, NEW_PW, self.recovery):
+            self.assertNotIn(secret, text)
+
+    def test_kiwi_gets_the_row_once_it_has_the_form(self):
+        """X-Kiwi-Own names what this Kiwi has a screen of its own for: without `recover` the row would open nothing there."""
+        self.log_in()
+
+        def rows(own):
+            head = {"Authorization": "Bearer tok", "Accept": "application/json", **({"X-Kiwi-Own": own} if own is not None else {})}
+            with urllib.request.urlopen(urllib.request.Request(self.url + "/controllers", headers=head)) as r:
+                place = json.loads(r.read())["place"]
+            return [x["go"] for p in place["parts"] if p.get("title") == "This controller" for x in p["rows"] if x["title"] == "Network password"]
+        for own, there in ((None, []), ("", []), ("recovery", []), ("recover", ["/recover"]), ("move, recover", ["/recover"])):
+            self.assertEqual(rows(own), there, own)
+
+    def test_the_recovery_key_is_tried_and_nothing_else_happens(self):
+        """The Recovery plan's Try…, on the page and as Kiwi asks: compared only, the store as it was, the day kept until the
+        network has another recovery key."""
+        everything = self.caught()
+        self.log_in()
+        self.enterContext(mock.patch.object(self.c, "kiwi", [sys.executable, "-m", "kiwiserver"]))
+        lib = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")
+        self.enterContext(mock.patch.dict(os.environ, KIWI_UI="shared", PYTHONPATH=lib))     # (this tree's, not one that is installed)
+        said = lambda: next(c for c in self.c.recovery()["checks"] if c["id"] == "recovery-key")    # noqa: E731
+        self.assertEqual((said()["ok"], said()["line"], [d["do"] for d in said()["do"]]), (None, "Never tried", ["recovery-try"]))
+        self.assertIn("/recovery/try", self.ask("/recovery")[1])
+        self.assertEqual(self.call("POST", "/api/recovery/try", {"recovery": self.recovery}, token=None)[0], 401)
+        for body in ({"recovery": self.PW}, {"recovery": "AGE-SECRET-KEY-1NOTTHEONE"}, {}):
+            self.assertEqual(self.call("POST", "/api/recovery/try", body)[0], 400, body)
+        self.assertIsNone(said()["ok"])
+        page = self.ask("/recovery/try")[1]
+        self.assertIn('name="recovery"', page)
+        wrong = self.ask("/recovery/try", {"csrf": self.c.csrf(self.cookie.split("=", 1)[1]), "recovery": NEW_PW})[1]
+        self.assertIn("not this network", html.unescape(wrong))
+        self.assertNotIn(NEW_PW, wrong)
+        self.c.lock_store()                     # (the store closed: it stays closed)
+        st, out, _h = self.call("POST", "/api/recovery/try", {"recovery": " ".join((self.recovery[:20], self.recovery[20:])).lower()})
+        self.assertEqual((st, out, self.c.locked()), (200, {"good": True}, True))
+        self.log_in()
+        self.assertEqual((said()["ok"], said()["line"].split(" on ")[0], said()["do"]), (True, "Tried", []))
+        everybody = everything()
+        for secret in (self.recovery, self.recovery.lower(), NEW_PW):
+            self.assertNotIn(secret, everybody)
+        from kiwiserver import fleetstate
+        fleetstate.change(self.c.fleet_dir, lambda s: s["recovery_tried"].update(at=int(time.time()) - 400 * 86400))
+        self.c._reads.clear()
+        self.assertIsNone(said()["ok"])         # over a year ago: asked for again
+        self.assertIn("Last tried on", said()["line"])
+        fleetstate.change(self.c.fleet_dir, lambda s: s["recovery_tried"].update(at=int(time.time()), key="age1another"))
+        self.c._reads.clear()
+        self.assertEqual(said()["line"], "Never tried")         # another key since: this one was never tried
+
+    def test_a_wrong_recovery_key_is_taken_five_times(self):
+        self.closed_again()
+        for _ in range(5):
+            self.assertIsNone(self.c.reset_password("AGE-SECRET-KEY-1NOTTHEONE", NEW_PW, "127.0.0.1"))
+        st, out, _h = self.call("POST", "/api/recover", {"recovery": self.recovery, "new": NEW_PW})
+        self.assertEqual(st, 400, out)                                      # the right one neither, for ten minutes
+        self.assertIsNone(self.c.login(NEW_PW))
+
+    def test_the_command_hands_both_to_the_control_node(self):
+        """`control new-password` (Kiwi Server's Network password, New…): a line each on stdin, none among the arguments."""
+        self.closed_again()
+        api = controlsync.Api(self.url)
+        api.token = "tok"
+        for given, rc in (("%s\nshort\n" % self.recovery, 1), ("%s\n%s\n" % (self.recovery, NEW_PW), 0)):
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(controlsync, "api_for", lambda *a, **k: (api, "key")), mock.patch.object(sys, "stdin", io.StringIO(given)), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(cli.main(["control", "new-password", self.f.path]) or 0, rc, err.getvalue())
+            self.assertNotIn(self.recovery, out.getvalue() + err.getvalue())
+        self.c.lock_store()
+        self.assertIsNotNone(self.c.login(NEW_PW))
 
     # ---- Controllers: the SSH CA ------------------------------------------------------------------------------------
     def fake_sshca(self):

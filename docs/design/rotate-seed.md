@@ -12,7 +12,7 @@ who uses an onion address. This page lists each of them with what happens to it.
 |---|---|---|
 | Service secrets with `rotate: restart` | in the machine's files | new with the machine's apply |
 | Service secrets with a command (`rotate: {in, run}`) | in the app's database too | changed there first, then in the files. The command ends well only when the new value works in the app. One that does not work runs a second time, then keeps its value until [`--again`](#the-ones-that-kept-their-value). One that has several steps, of which only the first ones worked, keeps the machine waiting: the next call tries it again |
-| The generated password of an app's admin, with such a command | in the app | changed there while the admin still has it. The passwords of the seeds before are tried too: an app restored from an older backup has one of them. When none signs in (another password, name or address, or password logins off) nothing changes, the rotation says so and is done; the next new seed looks again |
+| The generated password of an app's admin, with such a command | in the app | changed there while the admin still has it. The passwords from before are tried too: an app restored from an older backup has one of them. When none signs in (another password, name or address, or password logins off) nothing changes, the rotation says so and is done; the next new seed looks again |
 | Service secrets without either | in the app | keep their value; `kiwi-server rotate NETWORK` lists them |
 | Keys that encrypt an app's data or the backups | in the app's settings | keep their value: a new one could not read what is there |
 | A machine's report key | on the machine | new with its apply. Until then its reports are refused and say why. SSH does not depend on it, so the apply always gets there |
@@ -54,7 +54,66 @@ it should the app come back, and no rotation waits for it.
 
 A machine that was off or skipped has an older seed. It takes an apply from any seed that the
 network had before (`KS_SEED_FROM`). A machine whose seed the network does not know refuses the
-apply; kiwi-server asks for the seed first and changes nothing in its databases then.
+apply; kiwi-server asks for the seed first and changes nothing in its databases then, unless the
+seed is a later one of the same network:
+
+## A network that is older than its machines
+
+A network backup made between two rotations was restored, or a spare control node took over in the
+middle of one. The machines have secrets of a seed that this network never had.
+
+Each machine keeps what it takes to go on from there, in `kiwi/env/given` of its stack (root's
+alone, on its encrypted disk): the id of its seed, the ids of the seeds that led to it, and those of
+its own secrets that a new seed does not change by itself, such as its database passwords, admin
+passwords, encryption keys and the LUKS keys of its data disks. The network keeps the same line of
+ids (`.seed-from/` in `secrets/pins.json`: which seed each new one replaced).
+
+The network signs that file for the one machine (HMAC-SHA256). The key is in the secret store and the
+network backups, on no machine, and stays the same through a rotation, so an older state of the network
+has it too. A file without the right signature counts as none.
+
+- **An apply** is refused before anything is sent, and says that the service secrets have to be
+  rotated. The machine's row says the same: *Newer service secrets*, with **Rotate keys**.
+- **Rotate service secrets** looks at each machine first. Its seed is a later one of this network when
+  the network's own line and the machine's have a seed in common. Then the network takes over that
+  machine's secrets as its databases and disks have them, and notes the
+  seed as known for it (`.seed-had/`). From there the rotation goes on as always: every machine ends
+  with secrets of the new seed. A machine that is off or skipped is taken in by its next apply.
+- **The network's own seed is one that the machine had and left since** (a rotation that was under way
+  came with the network backup): that rotation ends, and another new seed is made for every machine.
+  `--again` changes nothing then and says to rotate.
+- **No seed in common**: an apply is refused before anything is sent, and a rotation before a new seed is
+  made, when no machine that answers knows the network's own. The usual reason is that `secrets/seed` was
+  lost and made anew. Restore that file from a network backup: nothing else of the network changed.
+  The role script asks once more before its first step.
+- **No machine answers, or only ones with an older seed**: the network notes which seed each machine was
+  given last (`.seed-given/`). When that is one it does not know, or its own seed stands in none of its
+  links, the rotation is refused in the same way. Otherwise it begins, and each machine takes the new
+  seed when it is back.
+- **A machine without apps** keeps no such file. The key of a data disk is replaced there, as on every
+  machine, only by one that opens the disk. The apply says when it keeps the old one.
+
+What a person has to do after it:
+
+| What | Where it is named | What to do |
+|---|---|---|
+| A desktop enrolled before that network backup, with keys from a later rotation | its row and page, in Kiwi Server and `kiwi-server desktop list`: *Enrol it again* | make an enrolment code. Until then the LUKS password shown may not open its disk; the disk keeps the one it has |
+| An app added since that network backup | *Not reached*, as switched off | add it again: its database, admin and data disk open with what they had |
+| An app that did not take the secrets after a restore of its data | its machine's row: *older secrets* | nothing, or **Back up now**: each backup and each start of the stack tries again |
+| A restored app whose admin password the network never had | its machine's row: *unknown password* | set the one shown in Kiwi Server in the app, then **Back up now**. Or keep it: the next rotation notes it as a person's own |
+| An app admin's password that was changed right before the control node was lost, in the middle of a rotation: only the lost control node knew it | the rotation's last lines | reset the admin's password in the app, to the one shown in Kiwi Server. Databases and disks are not affected |
+| An onion service added since that network backup | - | add it again under the same name: it keeps its address |
+| An app admin's password, or a Talk server's secret, that a person set in the app | the rotation's last lines | it stays: look in the app |
+| Install media and network backups made before | *Outdated* at the media | make new ones |
+
+## An app that is restored from an older backup
+
+Each apply gives a machine, for its own apps, the values in force of the secrets that live in an app's
+data, and what they were before: from the older seeds, and from values that were set aside, among them
+passwords a person once typed for such a setting. They are in `kiwi/backup/secrets` (root's alone, in no
+backup). A move takes what the app had along to its new machine. No other machine gets it. After a restore
+the backup module sets the ones in force
+([backups](../backups-reference.md#restoring)); a rotation does the same with the same values.
 
 ## The order of steps, and a power cut between them
 
@@ -129,6 +188,13 @@ have not taken the new ones. A desktop that will not come back is removed: nothi
 from then on.
 
 ## Tried
+
+`tests/test_restored_seed.py` runs the real `rotate` and `apply` against stand-in machines that ask
+the real `lib.sh` whether they take the seed, after the role's own steps in their order: a network backup from between two rotations and from
+the middle of one, a spare that takes over, a machine that was off, an app and a data disk added
+since, a power cut at every third step, a seed that was lost and made anew, no machine that answers, a
+file that the network did not write. `tests/drills/disk-key-vm.sh` has a data disk in LUKS in a VM, with
+restarts and power cuts.
 
 `tests/test_new_seed.py` runs the agent's real script against the control page over HTTP: a
 desktop that is on, one that is off for a week and through two rotations, the rotation killed at

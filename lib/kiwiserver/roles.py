@@ -63,11 +63,19 @@ def names_lines(bundle):
     return [x for x in (names_view_line(bundle), names_ask_line(bundle)) if x]
 
 
+def seed_lines(host):
+    """KS_SEED_FROM for a machine that had a seed which only it knew of (seedline.take): the ones before this one, and that one.
+    After kiwi-modules' line, whose place it takes. None for every other machine."""
+    from . import seedline
+    had = seedline.had(host.secrets, host.hostname) if host.secrets.has_seed() else []
+    return [_bash_var("KS_SEED_FROM", " ".join(dict.fromkeys(host.secrets.seed_from().split() + had)))] if had else []
+
+
 def stack_manifest(host, profile, version, bundle):
-    """kiwi-modules' stack.sh (`kiwi-stack apply DIR`), with how its Pi-hole answers the network's names and whom its
-    machine asks for them (names_lines)."""
+    """kiwi-modules' stack.sh (`kiwi-stack apply DIR`), with how its Pi-hole answers the network's names, whom its
+    machine asks for them (names_lines), and a seed only this machine had (seed_lines)."""
     text = _manifest.stack_manifest(host, profile, version, bundle)
-    return text + "".join(x + "\n" for x in names_lines(bundle))
+    return text + "".join(x + "\n" for x in names_lines(bundle) + seed_lines(host))
 
 
 def resolve_settings(role, host, modset=None):
@@ -78,8 +86,10 @@ def resolve_settings(role, host, modset=None):
     try:
         out = _resolver.resolve_settings(role, host, modset)
     except KiwiError as e:
-        if re.search(r"(vpn-client\.wireguard_config|mesh\.config_a): file not found", str(e)):      # (its master issues it: the first set-up)
-            raise util.NamedError(util.NOT_INSTALLED, str(e), "%s is not installed yet" % host.name)
+        no = re.search(r"(vpn-client\.wireguard_config|mesh\.config_[ab]): file not found", str(e))
+        if no:      # (its master issues it: the first set-up; or it runs, and the network has a second master since)
+            raise util.NamedError(util.NOT_INSTALLED, str(e), "%s has no address on the second master yet: Give addresses on that master comes first" % host.name
+                                  if no[1] == "mesh.config_b" else "%s is not installed yet" % host.name)
         raise
     privacy.fill(host)
     return out
@@ -145,15 +155,27 @@ def stack_cli(path=None):
     return util.read_text(p)
 
 
+WHOSE = "/var/lib/kiwi-server/whose"        # which machine of which network this is (Fleet.machine_mark)
+
+
+def whose_lines(host):
+    """The machine's own mark, written by every apply before anything else changes: what cannot be taken back asks for it
+    first (wipe.py: an address or a name can lead to another network's machine). No setting: not in the data print."""
+    mark = host.secrets.machine_mark(host)
+    return ["# ---- which machine of which network this is ------------------------------",
+            "ks_whose() {"] + (["    printf '%%s\\n' %s | ks_write \"$KS_STATE_DIR/whose\" 0600" % _q(mark)] if mark else ["    :"]) + ["}", ""]
+
+
 def mount_lines(mounts, keys=None):
     """The role script's part for the data disks (fleet.yaml `mounts`): each in /etc/fstab
     (and, in LUKS, /etc/crypttab) between two marks, so a disk taken out of the fleet file
     leaves the files again, and mounted before the role's own steps. A new, empty disk is put
     in LUKS first unless its entry says otherwise; its key comes from the seed (`keys`: {where:
     key}), so a machine installed anew opens it again, and is kept on the system disk, which is
-    encrypted itself. A disk that is not there, or has no filesystem where none may be made,
-    ends the script with what to do: services writing into an empty folder on the system disk
-    would look like lost data later."""
+    encrypted itself. One that does not open the disk never takes the place of the key there.
+    A disk that is not there, or has no filesystem where none may be made, ends the script with
+    what to do: services writing into an empty folder on the system disk would look like lost
+    data later."""
     keys = keys or {}
     if not mounts:
         return ["# ---- data disks (fleet.yaml mounts): none, and none left from before -----",
@@ -202,8 +224,17 @@ def mount_lines(mounts, keys=None):
            "        [[ -n $real ]] || ks_die \"the data disk $dev is not there: plug it in, or take it out of mounts in the fleet file\"",
            "        name=kiwi-data$(tr / - <<< \"$at\")",
            "        kf=$etc/kiwi-server/disks/$name.key",
-           "        (umask 077; base64 -d <<< \"$key\" > \"$kf.new\" && mv \"$kf.new\" \"$kf\") || ks_die \"the key of the data disk $dev was not written\"",
            "        fs=$(blkid -o value -s TYPE \"$real\" 2>/dev/null || true)",
+           "        # on the disk before it takes the old one's place, and only when it opens this disk: the key here may be the only",
+           "        # one that does, and while the disk is open nobody notices",
+           "        (umask 077; base64 -d <<< \"$key\" > \"$kf.new\" && sync \"$kf.new\") || ks_die \"the key of the data disk $dev was not written\"",
+           "        if [[ $fs == crypto_LUKS && -s $kf && $(base64 -w 0 \"$kf\") != \"$key\" ]] \\",
+           "            && ! cryptsetup open --test-passphrase --key-file \"$kf.new\" \"$real\" 2>/dev/null; then",
+           "            rm -f \"$kf.new\"",
+           "            ks_warn \"the network's key does not open the data disk $dev: this machine keeps the key it has. The usual reason: the network's secrets/seed was lost. Restore that file from the network backup\"",
+           "        else",
+           "            mv -f \"$kf.new\" \"$kf\" || ks_die \"the key of the data disk $dev was not written\"",
+           "        fi",
            "        if [[ -z $fs ]]; then",
            "            [[ -n $fmt ]] || ks_die \"the data disk $dev has no filesystem: format: xfs in its mounts entry makes one\"",
            "            [[ -z $(wipefs -n \"$real\" 2>/dev/null) ]] || ks_die \"the data disk $dev is not empty and has no filesystem kiwi-server knows: look at it first\"",
@@ -334,13 +365,14 @@ def window_timer(host):
     """(its reboot timer, whether the window step turns it on: "1", off: "0", or leaves it as it is: "-"). Off when its
     updates are; on when they are, unless unlock switched it off on purpose: a disk that waits at boot for a Tang
     server a person forwards in must not restart unasked (unlock.bind, the same condition)."""
-    from . import unlock
+    from . import selfunlock, unlock
     from .targets import window_files
     timer = next((unit for _p, _t, _m, unit, _b in window_files(host) if unit.endswith(".timer")), "")
     if not host.updates()["enabled"]:
         return timer, "0"
     try:
-        held = unlock.wanted(host) and unlock.forwarded(host) and not unlock.opened_unasked(host)
+        held = (unlock.wanted(host) and unlock.forwarded(host) and not unlock.opened_unasked(host)
+                and not selfunlock.updates(host))
     except (KeyError, TypeError, ValueError):
         held = True             # (settings nobody can read: validate says so; the timer is left as it is)
     return timer, "-" if held else "1"
@@ -353,7 +385,7 @@ def window_file_lines(host):
     Then how its OS updates are installed (targets.os_updates): KS_WINDOW_UPDATES, and KS_WINDOW_APT[path]=$'its text'.
     Left out of the role's own fingerprint (cli._system_print) with KS_UPDATES_*: a window moved alone, or updates
     switched on or off, runs these small steps, not the whole role."""
-    from . import windows
+    from . import turns, windows
     from .targets import os_updates, window_files
     files = window_files(host)
     if (getattr(host, "role_settings", None) or {}).get("weekly_update"):
@@ -361,6 +393,8 @@ def window_file_lines(host):
         # made where that timer is; one that changes nothing only where a drop-in is there already
         text, make = windows.images_dropin(host)
         files = files + [(windows.IMAGES_DROPIN, text, 0o644, "kiwi-stack-update.timer", windows.IMAGES_TIMER if make else "")]
+    if host.role == "master":           # two masters in use, one after the other (turns.py): nothing, where they are not there
+        files = files + turns.files(host)
     out = ["declare -A KS_WINDOW_FILES=() KS_WINDOW_HOW=() KS_WINDOW_APT=()",
            "KS_WINDOW_ORDER=(%s)" % " ".join(_q(path) for path, *_rest in files)]
     for path, text, mode, unit, beside in files:
@@ -850,7 +884,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
             # (one image by two names would be two in the list, and one after `same`)
             data.append(_bash_var("KS_STACK_IMAGES", sorted({same(str(i)) for i in getattr(bundle, "images", [])}))
                         if line.startswith("KS_STACK_IMAGES=") else same(line))
-        for line in names_lines(bundle):
+        for line in names_lines(bundle) + seed_lines(host):
             lines.append(line)
             data.append(line)
     if bundle is not None and not folder:
@@ -873,6 +907,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
               '. "$KS_BUNDLE_DIR/%s"' % FOLDER_LIB if folder else lib_text.rstrip("\n"), "",
               "# ---- role: %s (roles/%s/apply.sh) --------------------------------" % (role.name, role.name),
               body.rstrip("\n"), ""]
+    lines += whose_lines(host)
     lines += watchdog_lines()
     lines += journal_lines()
     lines += motd_lines()
@@ -890,7 +925,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     from . import rings as ringsmod
     tangs = ringsmod.role_lines(host) if bundle is not None else []
     lines += tangs
-    lines += ["ks_role_apply() {", "    ks_watchdog", "    ks_journal_days", "    ks_motd", "    ks_mounts"] + (
+    lines += ["ks_role_apply() {", "    ks_whose", "    ks_watchdog", "    ks_journal_days", "    ks_motd", "    ks_mounts"] + (
         ["    ks_tang_stopped"] if tangs else []) + [
         "    ks_role_apply_role", "}", ""]
     lines += [

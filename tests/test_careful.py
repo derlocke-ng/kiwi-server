@@ -1,6 +1,7 @@
 """kiwi-server apply --careful (lib/kiwiserver/careful.py): the order, and asking a machine's sites."""
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import types
@@ -9,7 +10,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 
-from kiwiserver import careful  # noqa: E402
+from kiwiserver import careful, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 
@@ -83,7 +84,7 @@ class TestCareful(unittest.TestCase):
                               run=lambda t, s: sent.append(s) or next(outs), script=careful.MESH_SCRIPT,
                               sleep=lambda s: now.__setitem__(0, now[0] + s), clock=lambda: now[0])
         self.assertEqual(bad, [])                                           # the tunnel came back on the second look
-        self.assertIn('podman exec "$p" curl', sent[0])
+        self.assertIn('"$rt" exec "$p" curl', sent[0])
         self.assertIn("NAMES='pihole.lime.home vault.quince.home'", sent[0])
 
     def test_a_site_silent_before_a_masters_apply_is_not_asked_after_it(self):
@@ -94,7 +95,48 @@ class TestCareful(unittest.TestCase):
                              run=lambda t, s: sent.append(s) or b"bad ai.lemonaide.home:000\n")
         self.assertEqual(got, ["ai.lemonaide.home"])
         self.assertEqual(len(sent), 1)                                  # once: no waiting for it
-        self.assertIn("podman exec \"$p\" curl", sent[0])
+        self.assertIn('"$rt" exec "$p" curl', sent[0])
+
+    def on_a_master(self, script, runtime, pihole=True):
+        """What a script says on a master whose stack runs under `runtime`, with the other program there too (uCore)."""
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        util.write_text(os.path.join(d, "stack.env"), "STACK_PREFIX=km\nSTACK_RUNTIME=%s\n" % runtime)
+        for name in ("podman", "docker"):
+            with open(os.path.join(d, name), "w") as f:
+                f.write("#!/bin/sh\n" + ("exit 0\n" if name != runtime else
+                                        'case "$*" in\n"ps --filter health=unhealthy "*) echo km-vault ;;\n'
+                                        '"ps --filter "*) ;;\nps*) echo km-nginx; %s ;;\n'
+                                        '*"https://vault.quince.home/") printf 502 ;;\n*"https://"*) printf 200 ;;\n'
+                                        '*dig*quad9.net*) echo 192.0.2.9 ;;\nesac\n' % ("echo km-pihole" if pihole else ":")))
+            os.chmod(os.path.join(d, name), 0o755)
+        return subprocess.run(["sh", "-c", script], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                              env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"], KIWI_STACK_ENV=os.path.join(d, "stack.env"))).stdout.splitlines()
+
+    def test_the_stacks_own_runtime_is_asked(self):
+        """22 Dec 2026: on a master with `runtime: docker` the update said that the network's services answer, and had asked
+        none of them; `check` said that all 0 checks pass."""
+        from kiwiserver import cli
+        for runtime in ("podman", "docker"):
+            asked = "NAMES='pihole.lime.home vault.quince.home'\nLOOKUP='lime.home quad9.net'\n"
+            self.assertEqual(self.on_a_master(asked + careful.MESH_SCRIPT, runtime), ["bad vault.quince.home:502"])
+            self.assertEqual(self.on_a_master("NAMES=\n" + careful.VERIFY_SCRIPT, runtime)[0], "bad km-vault:unhealthy")
+            self.assertEqual(self.on_a_master(asked + cli.CHECK_SCRIPT, runtime), [
+                "https pihole.lime.home 200", "https vault.quince.home 502", "dns lime.home none", "dns quad9.net 192.0.2.9"])
+            # its Pi-hole does not run: nothing was asked, and that is said
+            self.assertEqual(self.on_a_master(asked + careful.MESH_SCRIPT, runtime, pihole=False), ["bad dns:down"])
+            self.assertEqual(self.on_a_master(asked + cli.CHECK_SCRIPT, runtime, pihole=False), ["skip no Pi-hole runs"])
+
+    def test_a_master_whose_pihole_does_not_run(self):
+        """Before its apply: none of the network's sites answers through it. After a reboot: that is what is not well."""
+        sites = ["pihole.lime.home", "vault.quince.home"]
+        down = lambda t, s: b"bad dns:down\n"           # noqa: E731
+        self.assertEqual(careful.silent(host("sorbet", role="master"), "t", sites, run=down), sites)
+        sorbet = types.SimpleNamespace(name="sorbet", domain="home", modules=["dns"], role_settings_raw={})
+        said = lambda t, s: b"bad dns:down\n" if careful.MESH_SCRIPT in s else b"bad\nbusy\n"      # noqa: E731
+        self.assertEqual(careful.unwell(sorbet, "t", [], sites, wait=0, run=said), ["its Pi-hole does not run"])
+        sorbet.modules = ["reverse-proxy"]              # (a master without the dns app: there is none to ask through)
+        self.assertEqual(careful.unwell(sorbet, "t", [], sites, wait=0, run=said), [])
 
     def test_only_the_machines_own_names_under_the_fleets_domain_are_asked(self):
         r = types.SimpleNamespace(scan=lambda: None, aliases={"cloud.home"},
@@ -103,8 +145,6 @@ class TestCareful(unittest.TestCase):
         self.assertEqual(careful.names_of(r, host("medlar")), ["git.medlar.home", "paste.medlar.home"])
 
     def test_the_script_counts_a_login_or_a_redirect_as_an_answer(self):
-        import subprocess
-        import tempfile
         d = tempfile.mkdtemp()
         with open(os.path.join(d, "curl"), "w") as f:
             f.write('#!/bin/sh\nfor a in "$@"; do u=$a; done\ncase $u in *ok*) printf 200 ;; *login*) printf 401 ;; *moved*) printf 302 ;; '
@@ -163,7 +203,6 @@ class TestRestartInSteps(unittest.TestCase):
     def test_a_masters_tang_server_is_asked_behind_its_gate(self):
         """kiwi2, 23 Dec 2026: the gate of a master's Tang port lets in enrolled machines only, so asked at the master's own
         address it never answered, and a master that was well was "not well: ring:7501" after each reboot."""
-        import subprocess
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
 

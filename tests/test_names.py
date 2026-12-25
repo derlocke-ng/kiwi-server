@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 os.environ["KIWI_SERVER_HOME"] = ROOT
-from kiwiserver import backup, cli, control as controlmod, controlsync, form as formmod, remote, store, takeover, util  # noqa: E402
+from kiwiserver import backup, cli, control as controlmod, controlsync, form as formmod, merge, remote, store, takeover, util  # noqa: E402
 from kiwiserver.toolchain import Toolchain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
@@ -169,6 +169,50 @@ class TestNames(unittest.TestCase):
         missing = {n: w for n, w in used.items() if not hasattr(self, "test_" + n.replace("-", "_"))}
         self.assertEqual(missing, {}, "a name the app or the page decides by, with no test here that makes it happen")
 
+    def test_offsite_host_key(self):
+        """restore --offsite at an SFTP server whose host key nobody confirmed yet: its fingerprint, and nothing sent there
+        (Kiwi Server shows it and asks)."""
+        from test_offsite_network import Sftp
+        with mock.patch.object(sys.stdin, "isatty", lambda: False), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.raised(cli.offsite_host_key, "sftp://sftp.example.org:23/kiwi", None, Sftp({})), "offsite-host-key")
+
+    def test_offsite_busy(self):
+        """A prune while the backup server's offsite copy holds its lock: its turn left out, no failure."""
+        def busy(argv, input=None, capture_output=True):
+            if "flock" in argv[-1]:
+                return types.SimpleNamespace(returncode=75, stdout=b"", stderr=b"%s: the offsite copy of this store runs\n" % backup.BUSY.encode())
+            return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+        self.assertEqual(self.raised(backup.prune_repository, "c@n", "podman", "/d/x", "r:1", "p", lock="/l", runner=busy), "offsite-busy")
+
+    def test_reset_closed(self):
+        """A credential reset with the store closed takes the controller's own key: it is sent then, and never before."""
+        from kiwiserver import credreset
+        self.assertEqual(self.raised(credreset.CredentialReset._its_key, "age1its-public-half", ""), "reset-closed")
+
+    def test_master_carries(self):
+        """The second master a standby master again, while a machine goes through that one alone."""
+        from kiwiserver import masters
+        with mock.patch.object(masters, "plan", lambda *a: {"stage": "standby", "waiting": [], "proven": []}), \
+                mock.patch.object(masters, "waits", lambda *a: [{"machine": "papaya", "text": "only gate-b hears it", "must": False}]):
+            self.assertEqual(self.raised(masters.stand_by, None, None, None, "gate-b"), "master-carries")
+
+    def test_masters_changed(self):
+        """The network changed between the masters' answers and the change made by them: the control node asks again."""
+        from kiwiserver import config, masters
+        self.assertEqual(self.raised(masters.stand_by, config.Fleet.load(self.path), None, None, "gate-b", False, {"of": "x"}), "masters-changed")
+
+    def test_swap_begun(self):
+        """The disk fails while the files of a credential reset are put in place: both new ones count, and it is finished later."""
+        from kiwiserver import store
+        with tempfile.TemporaryDirectory() as d:
+            s = store.Store(d)
+            real = util.settle
+            with mock.patch.object(util, "settle", lambda tmp, path: real(tmp, path) if store.SWAP in path else (_ for _ in ()).throw(OSError(5, "I/O"))):
+                self.assertEqual(self.raised(s.swap, {os.path.join(d, "x"): (b"new", 0o600)}), "swap-begun")
+            self.assertTrue(s.swap_begun())
+            self.assertTrue(s.finish_swap())
+            self.assertEqual(util.read_bytes(os.path.join(d, "x")), b"new")
+
     def test_a_terminal_sees_exactly_what_it_saw(self):
         """Without KIWI_NAMES nothing is added; with it, one line after the error, and the sentence as it was."""
         rc, out, err = self.run_cli("client", "list", self.path, names=False)
@@ -274,7 +318,7 @@ class TestNames(unittest.TestCase):
         with mock.patch("kiwiserver.merge.load_base", lambda d, k, name="": {}), \
                 mock.patch.object(controlsync, "_there_tree", lambda d, got, k: {"fleet.yaml": b"b"}), \
                 mock.patch.object(controlsync, "_tree", lambda d, n, k: {"fleet.yaml": b"a"}), \
-                mock.patch("kiwiserver.merge.merge", lambda base, here, there, keep=None: ({}, [], ["fleet.yaml"])):
+                mock.patch("kiwiserver.merge.merge", lambda *a, **kw: ({}, [], ["fleet.yaml"])):
             self.assertEqual(self.raised(controlsync._reconcile, self.tmp, "fleet.yaml", None, {}, "k", "the control node"),
                              "changed-both-sides")
 
@@ -288,6 +332,18 @@ class TestNames(unittest.TestCase):
             controlsync._reconcile(self.tmp, "fleet.yaml", mock.MagicMock(), {}, "k", "the control node's network data")
         self.assertEqual(util.said(err.getvalue()).names, ("one-sided-kept",))
         self.assertIn("Only here: 1 file in the secret store. Remove again", err.getvalue())
+
+    def test_controllers_changed(self):
+        """What came from the synced folder lets somebody new open the secret store, or left somebody out: the app says so."""
+        def said(what, *args):
+            err = io.StringIO()
+            with mock.patch.dict(os.environ, {util.NAMES_ASKED: "1"}), contextlib.redirect_stderr(err):
+                what(*args)
+            return util.said(err.getvalue()).names
+        one, two = ({merge.WAYS: ("# desktop (x)\nage1aaa\n" + more).encode()} for more in ("", "# laptop (x)\nage1bbb\n"))
+        self.assertEqual(said(controlsync._say_who, self.tmp, two, one), ("controllers-changed",))
+        self.assertEqual(said(controlsync._say_who, self.tmp, one, one, two), ("controllers-changed",))
+        self.assertEqual(said(controlsync._say_who, self.tmp, one, one, one), ())
 
     def test_restored_controllers(self):
         """A network backup opened on a computer: whose keys open its store again is said, by name."""
@@ -327,12 +383,34 @@ class TestNames(unittest.TestCase):
     def test_join_not_accepted(self):
         folder = os.path.join(self.tmp, "shared")
         os.makedirs(folder)
-        with mock.patch.object(controlsync, "folder_state", lambda f: {"fleet.yaml": "x"}), \
-                mock.patch.object(controlsync, "_folder_files", lambda f: {"secrets.recipients": b""}), \
+        with mock.patch.object(controlsync, "_in_folder", lambda f: ({}, {"secrets.recipients": b"", "secrets.age": b""}, "a revision")), \
                 mock.patch.object(store, "keyring_key", lambda *a: "AGE-SECRET-KEY-1X"), \
                 mock.patch.object(store.Store, "store_id", lambda self: "id"), \
-                mock.patch.object(controlsync, "_take", mock.Mock(side_effect=KiwiError("age: no identity matched"))):
+                mock.patch.object(merge, "store_tree", mock.Mock(side_effect=KiwiError("age: no identity matched"))):
             self.assertEqual(self.raised(controlsync._pull_dir, self.tmp, "fleet.yaml", folder), "join-not-accepted")
+
+    def test_folder_not_complete(self):
+        util.write_text(os.path.join(self.tmp, controlsync.MANIFEST), '{"files": {"fleet.yaml.age": "x"}}')
+        self.assertEqual(self.raised(controlsync.folder_state, self.tmp), "folder-not-complete")
+        util.write_text(os.path.join(self.tmp, controlsync.MANIFEST), "{")
+        self.assertEqual(self.raised(controlsync.folder_state, self.tmp), "folder-not-complete")
+
+    def test_removed_here(self):
+        """The finished list of keys leaves out the controller that is about to take it."""
+        here, there = {merge.WAYS: b"# desktop (x)\nage1aaa\n", "secrets/a": b""}, {merge.WAYS: b"# laptop (x)\nage1bbb\n"}
+        with mock.patch.object(controlsync, "_there_tree", lambda *a: there), mock.patch.object(controlsync, "_tree", lambda *a: here), \
+                mock.patch.object(merge, "load_base", lambda *a: here), mock.patch.object(store, "public_of", lambda k: "age1aaa"):
+            self.assertEqual(self.raised(controlsync._reconcile, self.tmp, "fleet.yaml", mock.MagicMock(), {}, "k", "the folder's network data",
+                                         folder=self.tmp), "removed-here")
+
+    def test_folder_not_signed(self):
+        folder, tree = os.path.join(self.tmp, "shared"), {merge.FOLDER_KEYS: store.folder_keys(None, "", first=True)}
+        os.makedirs(folder)
+        with mock.patch.object(controlsync, "_in_folder", lambda f: ({}, {"secrets.recipients": b"", "secrets.age": b""}, "a revision")), \
+                mock.patch.object(store, "keyring_key", lambda *a: "AGE-SECRET-KEY-1X"), \
+                mock.patch.object(store.Store, "store_id", lambda self: "id"), \
+                mock.patch.object(merge, "store_tree", lambda *a: tree):
+            self.assertEqual(self.raised(controlsync._pull_dir, self.tmp, "fleet.yaml", folder), "folder-not-signed")
 
     def test_control_node_silent(self):
         api = controlsync.Api("https://127.0.0.1:9")
@@ -448,6 +526,9 @@ class TestNames(unittest.TestCase):
     def test_unsigned_copy(self):
         self.assertEqual(self.raised(backup.check_signature, {}, "AGE-SECRET-KEY-1X"), "unsigned-copy")
 
+    def test_copy(self):
+        self.assertEqual(self.raised(backup.read_copy, b"any other file"), "copy")
+
     def test_copy_key_wrong(self):
         with mock.patch.object(backup, "read_copy", lambda data: ({"fleet": "fleet.yaml"}, {store.FILE: b"x", store.RECIPIENTS: b"y"})), \
                 mock.patch.object(store, "decrypt_file", mock.Mock(side_effect=KiwiError("age: no identity matched"))):
@@ -477,7 +558,7 @@ class TestNames(unittest.TestCase):
         node = types.SimpleNamespace(SHARED="*", controllers=lambda: [("lime", "age1lime")], controller_persons=lambda: {"lime": "*"})
         self.assertEqual(self.raised(controlmod.Control.set_admin_here, node, "lime", True, "lime", asked_by="lime"), "not-itself")
 
-    def test_recovery_not_sent(self):
+    def test_recovery_not_sent_from_the_app(self):
         """The control node's answer to a new recovery key is missing, or the settings are not encrypted for it yet."""
         key, both = store.keygen(False)[0], (400, {"error": "keep both recovery keys: the new one is in place", "both": True})
         for call in (mock.Mock(side_effect=KiwiError("no answer")), mock.Mock(return_value=both)):

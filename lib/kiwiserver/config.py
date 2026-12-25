@@ -52,6 +52,7 @@ DEFAULTS = {
     # TPM open it at boot. false: installed plain, by choice, and said so on every page
     "encryption": True,
     "standby": {},        # a master's standby machines (docs/design/standby.md)
+    "becomes_standby": False,     # a second master in use on its way back to a standby master (masters.stand_by writes it)
     "keep_ready": {},     # parts of this machine another machine keeps ready: {part: machine} (partstandby.py)
     "admin": {
         "user": "core",
@@ -192,6 +193,11 @@ DEFAULTS = {
         # boot: carried off, it locks itself. 0: no leash. A whole house without its network for that
         # long restarts too, so it is for machines that hold something worth it.
         "leash": 0,
+        # Self-unlock (selfunlock.py): its TPM unlocks its disk at one restart. How many hours it waits for that restart
+        # once a person turned it on; `self: updates`: turned on for the restart of an update too, in its maintenance
+        # window and by Update. Off by default: a machine stolen while it is on unlocks its own disk.
+        "self_hours": 8,
+        "self": "off",
         # openers (docs/design/unlock.md): the machines that open the way into this one's boot system
         # for a ring of theirs when it waits away from home. Empty (None): every ring's own machine
         # whose disk is encrypted; a list: only those.
@@ -726,6 +732,10 @@ class Host:
             errs.append("unlock.rings must be a list of Tang server names")
         if u.get("opens", "by-itself") not in ("by-itself", "by-a-person"):
             errs.append("unlock.opens is by-itself or by-a-person")
+        if u.get("self") not in ("off", "updates", False, "", None):       # (off without quotes is False in YAML)
+            errs.append("unlock.self is off or updates")
+        if not isinstance(u.get("self_hours", 8), int) or isinstance(u.get("self_hours"), bool) or not 1 <= u.get("self_hours", 8) <= 168:
+            errs.append("unlock.self_hours must be 1 to 168")
         if u.get("switch"):
             if not isinstance(u["switch"], str) or not re.fullmatch(r"[a-z0-9-]+", u["switch"]):
                 errs.append("unlock.switch is the name of one Tang server")
@@ -814,6 +824,12 @@ def pin_aside(pins, key, value):
         n += 1
         at = "removed/%s.%d/%s" % (day, n, key)
     pins[at] = value
+
+
+def old_seeds(pins):
+    """The pins that hold a seed from before (rotate.seed_begin), the oldest first. Not a data disk's key set aside whose path has
+    a folder of that name."""
+    return sorted(k for k in pins if re.fullmatch(r"removed/[^/]+/seed/[0-9a-f]+", k))
 
 
 class Fleet:
@@ -938,6 +954,11 @@ class Fleet:
         own = self.mesh_default()
         ms = [h for h in self.hosts.values() if h.role == "master" and not h.standby_of]
         return sorted(ms, key=lambda h: (self.mesh_of(h) != own, h.name))
+
+    def going_back(self):
+        """The second master in use that becomes a standby master again (masters.stand_by), else None. It is a master in use with
+        its own keys and peers until the first one was seen to carry the network without it."""
+        return next((m for m in self.masters()[1:] if m.cfg.get("becomes_standby") is True), None)
 
     def mesh_default(self):
         return str(((self.defaults.get("master") or {}).get("mesh_subnet")) or "10.8.0.0/16")
@@ -1230,7 +1251,7 @@ class Fleet:
         them only. All that the store keeps (rotate.seed_begin), so one that was off or skipped in several rotations too."""
         p = self.resolve_path("secrets/rotation.json")
         state = json.loads(util.read_text(p)) if util.there(p) else {}
-        ids = [m.group(1) for m in (re.fullmatch(r"removed/[^/]+/seed/([0-9a-f]+)", k) for k in sorted(self.pins())) if m]
+        ids = [k.rsplit("/", 1)[1] for k in old_seeds(self.pins())]
         ids += [str((state.get("last") or {}).get("seed_from") or ""), str((state.get("seed") or {}).get("from") or "")]
         now = self.seed_id() if self.has_seed() else ""
         return " ".join(x for x in dict.fromkeys(ids) if x and x != now)
@@ -1244,12 +1265,38 @@ class Fleet:
         pin = self.pins().get(key) or self.pins().get(MOVED + key)      # (back on a machine it was moved from: its old data)
         return pin[:length] if pin else derive_secret(self.seed(), *parts, length=length)
 
+    def older_secrets(self, hostname, module, key):
+        """What this generated secret of an app was before, the newest first: an app that is restored from an older backup has one of
+        them in its data, and the machine sets the one in force there (kiwi-modules' backup.sh; rotate.in_place). From the seeds
+        before this one, and values that were set aside. Of this machine alone: what a moved app had where it was before came along
+        under this one's name (partmove.pin_secrets)."""
+        from kiwimodules.machine import derive_secret
+        pins, own = self.pins(), "%s/%s/%s" % (hostname, module, key)
+        aside = [k for k in sorted(pins, reverse=True) if re.fullmatch(r"(?:removed/[^/]+/|%s)%s" % (re.escape(MOVED), re.escape(own)), k)]
+        out = (pins.get(".tried/" + own) or "").split()[::-1] + [pins.get(".given/" + own)]
+        out += [derive_secret(bytes.fromhex(pins[k]), hostname, module, key) for k in reversed(old_seeds(pins))]
+        out += [pins[k] for k in aside]
+        now = self.derive_secret(hostname, module, key)
+        return [x for x in dict.fromkeys(out) if x and x != now]
+
     def name_mark(self, kind, name):
         """What the report key of a machine ("machine", its host name) or the LUKS password of a desktop ("desktop", its name) is
         derived with besides its name: () for the first one of that name, (MARK,) for one added after another was removed. A machine's key opens
         the pieces made for it, its secrets among them: by the name alone, a removed one held its successor's."""
         mark = self.pins().get(".again/%s/%s" % (kind, name))
         return (mark,) if mark else ()
+
+    def machine_mark(self, host):
+        """The line a machine keeps that says which one it is, of which network (roles.whose_lines), or "" where this network has
+        no secret yet. It stays through a rotation of the service secrets; a machine that gets a removed one's name has another.
+        An id, not a secret (it opens nothing), and as short as one: the page's mask for key material leaves it readable."""
+        import hmac
+        try:
+            salt = self.derive_secret("box", "salt")
+        except KiwiError:
+            return ""
+        text = "/".join(("machine", host.name, host.hostname) + tuple(self.name_mark("machine", host.hostname)))
+        return "%s %s" % (host.name, hmac.new(salt.encode(), text.encode(), hashlib.sha256).hexdigest()[:16])
 
     def name_is_free(self, kind, name):
         """One of that name leaves the network: the next one derives others (name_mark), and the keys it had before a

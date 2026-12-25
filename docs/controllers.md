@@ -46,7 +46,7 @@ A removed controller still knows what it read before. If you do not trust it any
    | CA certificate | a new CA beside the old one; both are trusted until every machine has the new one |
    | Master WireGuard keys | per master: announced first, switched in its maintenance window, finished a day later |
 
-3. Change the control page's password if the controller knew it.
+3. Change the network password if the controller knew it.
 
 A machine that is off does not block a rotation: the old SSH key works until the last machine has changed. What is not
 rotated yet is listed in [The control node in detail](control-reference.md#rotate-keys).

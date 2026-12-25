@@ -27,14 +27,25 @@ what to do, a grey line is something the report cannot tell from there.
 
 | Check | A gap when |
 |---|---|
-| The network backup | no network backup was made, or the newest is older than 14 days. `kiwi-server backup` notes where and when it stored one; so does **Download network backup** on the control page. |
+| The network backup | no network backup was made, or the newest is older than 14 days. `kiwi-server backup` notes where and when it stored one; so does **Backup to file** on the control page. |
 | Each machine that keeps data | it has no backup app, no backup server, a backup server that is only itself, or a backup server that does not list it as a backup client. After a status check: its last backup is older than 36 hours. |
 | Each machine's restore test | the last test of one of its apps failed, its newest test is older than 14 days, or it was applied more than 14 days ago and has not tested a restore yet. A question mark: `backup.restore_test` is off, the machine was not applied since it was turned on, or an app had no room to be tested ([Restore tests](backups-reference.md#restore-tests)). |
 | An encrypted disk | all its Tang servers are on one other machine. If that machine is lost, the disk waits at its next boot until someone types its LUKS password. |
 | The master | the network has no copy of its VPN state, or it runs in memory and nothing applies its role after a reboot. The report also says whether it can be installed again from here. |
+| The master's public endpoint | it is an IP address, and the network has only this master or a machine at another site. With another IP address later, no machine and no device finds the master. Point a DNS name at it, set the name as the master's *Public endpoint* and apply every machine while the master still answers. |
 | The control node | two masters are in use and it is on the VPN of one of them only (`vpn-client` instead of the `mesh` app). When that master is Unreachable, desktops, phones and people's browsers lose the control page. With the mesh app it is on the VPN of both. |
 | The secret store | besides the recovery key, only one controller or control node can open it. |
-| The recovery key | never checked: a reminder to keep it where you can find it. |
+| The recovery key | never a gap, a question mark until you tried it, and again a year later. **Try…** takes the key you kept and says whether it is this network's. |
+
+**Try…** only compares: it opens nothing and changes nothing but the day it says from then on. A new recovery key counts as
+not tried. In a terminal, the key is asked for:
+
+```bash
+kiwi-server recovery ~/kiwi/fleet.yaml --try
+```
+
+Under the scenarios, *Ways in* lists each key and password, what it opens and where to look it up: the recovery key, the
+network password, the controllers, the LUKS passwords, and the logins of machines and apps. It shows none of them.
 
 A machine keeps data when one of its apps declares something to back up:
 Nextcloud, Vaultwarden, Immich, Paperless and the others. The VPN state of
@@ -69,11 +80,13 @@ on another machine or offsite restores its data automatically, then backs up
 as before. Every other machine starts empty.
 
 An app with a [warm standby](backups-reference.md#warm-standby-for-an-app) (kept ready on a second
-machine) waits for the rebuild too: its replica there is a minute behind, and is for moving
-the app while its machine runs. A lost machine's apps are restored from its backups. An app
-needed before the rebuild comes from the machine's newest backup onto another machine of its
-kind: `kiwi-server move fleet.yaml PART DEAD OTHER --gone`
-([backups.md](backups-reference.md#from-a-lost-machine)). What came after that backup is lost.
+machine) starts there when you say so: *Start on NAME* on the lost machine's page, or
+`kiwi-server switchover fleet.yaml APP --gone`
+([how](backups-reference.md#when-its-machine-does-not-answer)). What was written after its last
+replica, a minute old normally, is lost. Any other app needed before the rebuild comes from the
+machine's newest backup onto another machine of its kind: `kiwi-server move fleet.yaml APP DEAD
+OTHER --gone` ([backups.md](backups-reference.md#from-a-lost-machine)). What came after that
+backup is lost.
 
 A lost backup server (the backup-server app) with an offsite copy gets its repositories back
 from that copy automatically, once it is installed anew and set up, and then restores its own apps
@@ -236,8 +249,8 @@ it saw.
 
 **What you do.** Remove it, so it can no longer open the secret store or get
 anything new. Then rotate the SSH keys that open your machines, and the
-service secrets (the passwords inside your apps). If it knew the password of
-the control page, change that too.
+service secrets (the passwords inside your apps). If it knew the
+network password, change that too.
 
 - In Kiwi Server and on the control page: **Controllers**, the lost
   controller's ⋮, **Lost or stolen…**: *Rotate keys* opens with each step.
@@ -271,6 +284,10 @@ What is rotated and what is not yet:
 
 ## The controller or control node with the network data is lost
 
+The Recovery plan has this as two cases, *Control node lost* and *Network data lost*. When the control node is lost and there
+is a [spare control node](control-reference.md#a-spare-control-node), the spare takes over with the network password
+([Take over](control-reference.md#take-over)), and nothing below is needed.
+
 **Automatic.** The machines keep running and keep backing up their data;
 nothing on them changes. Nobody can change the network until it is back.
 Another controller that can open the secret store goes on as before.
@@ -282,7 +299,7 @@ newest network backup itself:
 - the address of one of the network's other machines, for example the rented
   server's (with `:PORT` where its SSH has another port than 22),
 - your recovery key,
-- the control page's password, as it was last. It stays the password.
+- the network password, as it was last. It stays the password.
 
 Every machine that keeps a network backup lets in one more SSH key for this,
 made from the recovery key and that password together. All it can do is hand over
@@ -304,6 +321,10 @@ Then, on the new machine's page:
    moves to its name on your VPN, as at the first set-up. The lost machine must
    stay switched off from then on.
 3. If it was stolen: rotate the SSH keys and the service secrets, as in the case above.
+4. If the service secrets were rotated after that network backup was made: rotate them once more
+   (**Rotate keys**, *Service secrets*). The machines' rows say *Newer service secrets* until then, and
+   no apply works. A desktop whose row says *Enrol it again* needs an enrolment code
+   ([why](design/rotate-seed.md#a-network-that-is-older-than-its-machines)).
 
 The control node makes a network backup automatically every day, so the newest is at
 most a day old.
@@ -319,7 +340,7 @@ kiwi-server restore --fetch 203.0.113.40 --into ~/kiwi
 ```
 
 The report says which machine has the newest network backup. Keep one network
-backup away from your machines too: **Download network backup** on the control
+backup away from your machines too: **Backup to file** on the control
 page, or
 `kiwi-server backup <fleet> --local <folder>` for a USB stick.
 
@@ -327,9 +348,13 @@ page, or
 
 This is the case of new hardware, and maybe a new Internet connection.
 
-**Automatic.** Nothing at home runs any more. A rented master keeps running.
+**Automatic.** Nothing at home runs any more. Rented machines keep running.
 Backups and network backups kept on machines in that home are gone with them;
 the ones kept elsewhere are not.
+
+A machine counts as rented when its `vps` names a provider or a server. A master does without that,
+unless it stands at home (`at_home`). Two rented machines count as one place, unless they are at two
+providers or you gave each a site of its own (`network.site`).
 
 **What you do.** Go in this order:
 

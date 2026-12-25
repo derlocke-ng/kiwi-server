@@ -100,7 +100,7 @@ others:
 
 - **Joined as controller to a control node** (with a controller invite): the
   control node does the rekey. Your controller sends its new public key, the
-  control password and the public half of the new recovery key. The recovery
+  network password and the public half of the new recovery key. The recovery
   key itself never leaves your controller. The secret store as it was stays on
   the control node. You delete it there with **Delete it** on Controllers, or
   from Kiwi Server: **Controllers**, **Idle timeout**, **Delete the store from
@@ -215,6 +215,11 @@ password in `secrets/luks/<host>.key`; losing that file locks the disk, so keep 
 backup. A master also gets a new volume key at that apply, which takes
 some minutes (`debian.reencrypt`).
 
+**Other encrypted disks in a machine**, like another system on a laptop's inner disk, are left alone. Kiwi Server looks only at
+the disk the machine's own system runs from. It tries no password on the others and changes nothing on them. A machine whose
+system is spread over more than one encrypted disk is refused with their names, and nothing is changed. Its data disks
+(`mounts`) open with a key of their own, as before.
+
 Encrypting a CoreOS root takes about 4 GiB of memory at the first boot: on
 less, use `target: debian`.
 
@@ -226,7 +231,8 @@ no Tang server yet) and removes the TPM: from then on the TPM unlocks nothing. A
 without a TPM is installed plain only after PLAIN at its console. A disk that unlocks only with
 its LUKS password (no Tang server) means the machine no longer reboots automatically for updates:
 they are fetched and take effect with the next reboot, which someone does, with the LUKS
-password at the console. A disk that is not encrypted is a Warning on the control page's Overview
+password at the console or sent by Kiwi over Boot SSH, which a machine alone on its site has
+from the start. A disk that is not encrypted is a Warning on the control page's Overview
 (under *Problems*), on the machine's page and in `status`.
 
 **kiwi-server's own install media** do the same for CoreOS and uCore machines: Tang servers
@@ -274,6 +280,10 @@ on one node runs a *Tang server*, and another machine's `unlock:` block binds it
 - Somebody was told a machine's LUKS password, or typed it on site: *New LUKS password* in the
   machine's ⋮ menu (`kiwi-server rotate <fleet> luks <host>`) replaces it while the machine runs. The new
   one is in the secret store before the disk changes, and a run that was cut off goes on with it.
+  It is generated, or your own: typed in the dialog, or with `--own` at a prompt or on the input. Your own
+  one has 12 to 512 characters: letters without accents, digits, spaces and the usual symbols, since a boot
+  screen cannot type others. Its keyboard may be a US one, where y, z and symbols are elsewhere. Until the
+  disk has it, it waits in `secrets/luks/<host>.own`, and the machine's next apply puts it in; the install media never hold it.
   A desktop's is the same in its ⋮ menu (`rotate <fleet> luks <desktop>`); its machine agent changes
   its disk with its next report.
 - A machine that cannot reach the Tang server at boot, such as a master on the
@@ -349,6 +359,42 @@ on one node runs a *Tang server*, and another machine's `unlock:` block binds it
   no other machine can unlock.
 - Back up the Tang keys: the `backup` app keeps them.
 
+<a id="self-unlock"></a>
+### Self-unlock
+
+A machine with a TPM 2.0 can unlock its own disk at its next reboot, once: for a reboot while nobody is there and no Tang server
+answers. Turn it on before the reboot. It does not help after a power cut nobody expected.
+
+```
+kiwi-server unlock fleet.yaml lychee --self                       # for its next reboot, 8 hours at most
+kiwi-server unlock fleet.yaml lychee --self --hours 2             # ...2 hours at most (1 to 168)
+kiwi-server unlock fleet.yaml lychee --self off                   # taken back
+kiwi-server power fleet.yaml lychee restart --self-unlock --yes   # turned on, then rebooted now
+```
+
+- **Not secure if somebody gets the machine while it is on**, also if it was switched off meanwhile. A few minutes are enough
+  to keep the disk's key, which opens it from then on, also when they give the machine back. The disk alone opens nothing.
+- The TPM checks PCR 7: whether Secure Boot is on, the firmware's keys, and who signed the boot loader. It does not check which
+  system starts: a USB stick of the same distribution gets the key too, and with Secure Boot off any system does.
+- A copy of the disk made while it is on (a snapshot, an image) opens later too, for whoever also has the machine's TPM.
+- It ends with that reboot, whoever unlocked the disk, or when its hours are over (`unlock.self_hours`, 8 by default). The hours
+  count while the machine runs: one that is switched off unlocks itself once when it is started, however late.
+- Only the disk its own system runs from is bound. Other encrypted disks in it are left alone.
+- Its Tang servers and its LUKS password stay as they are. An apply leaves it on until the reboot.
+- **For updates** (*Self-unlock for updates*, `unlock: { self: updates }`): on from right before the reboot an update needs, in its
+  maintenance window or by **Update**, until right after it. Off by default, for the control node's machine too. If it cannot be
+  turned on, the update reboots the machine as without it. Under `defaults:` it is the network's default, and
+  `self: off` leaves one machine out.
+- It is for admins, and the audit log has it: who turned it on or off, that its TPM unlocked the disk, that its hours ended.
+- After an update of the firmware or the Secure Boot keys (db, dbx) it is not turned on until the machine has rebooted once without
+  it: the TPM may refuse at that reboot. Kiwi Server knows of the updates it installed itself. After others the machine may wait
+  for its Tang servers or its LUKS password.
+- *Its TPM is locked after power cuts*: a TPM counts them and gives no key for a while. Try again later.
+- Debian with DHCP that finds no network at boot takes up to 6 minutes until its disk opens.
+
+The machine needs its LUKS password on record (it has one after its first apply) and LUKS2. How it works and what was measured:
+[Self-unlock](design/self-unlock.md).
+
 ## How long logs are kept
 
 Some logs name people: the addresses of devices and visitors, the names a device asked
@@ -417,14 +463,23 @@ A machine that keeps another machine's app ready as a warm standby
 (`secrets/standby/<machine>_ed25519`, on the machine with the warm standby in
 `/etc/kiwi-server/standby/key`). On the machine that runs that app the key is in
 root's `authorized_keys` with a forced command and `restrict`: whatever the machine with the
-warm standby asks, the sender (`/usr/local/sbin/kiwi-standby-send`) runs, and it accepts one
-request only: rsync reading one of the folders the warm standby keeps. Not writing, not another
-folder, not a shell. For root to log in with such a key and no other way, that machine's sshd
+warm standby asks, the sender (`/usr/local/sbin/kiwi-standby-send`) runs, and it accepts two
+kinds of request only: rsync reading one of the folders the warm standby keeps, and one of three
+words, `here` (does this machine answer?), `may APP` and `no APP` (it runs here, or on the warm
+standby), each for the apps that this warm standby keeps. Not writing, not another folder, not a shell. For root to log in with such a key and no other way, that machine's sshd
 gets `PermitRootLogin forced-commands-only`. The machine with the warm standby trusts the
 machine by its SSH host key, which an apply puts on record.
 
-A machine with a warm standby that was broken into can read the apps it keeps ready. It cannot
-change them on the machine that runs them.
+A machine with a warm standby that was broken into can read the apps it keeps ready, and stop them
+on the machine that runs them. It cannot change them there.
+
+## The link between two masters
+
+Two masters in use pass each other's VPN traffic over a WireGuard link of their own, by the VPN groups of
+both. A master that was broken into can reach the other master's own ports with any VPN address as the
+source, also one of an admin group, and answer in the place of a machine or a phone that the other one
+does not hear at that moment: treat both masters as one level of trust. TLS and SSH host keys still show
+who answers. A device that is cut off at one master does not get in there through the other one.
 
 ## SSH
 
@@ -432,7 +487,8 @@ change them on the machine that runs them.
   contact accepts a new machine's host key; a changed host key (a reinstall) is refused
   until you drop the old line (`ssh-keygen -R <host> -f secrets/known_hosts`).
 - **SSH off port 22**: `admin: { ssh_port: 41022 }` moves sshd at the next
-  apply without a lockout (both ports until the new one is proven).
+  apply without a lockout (both ports until the new one is proven). Back to 22 the same way: over the
+  VPN both ports stay open until SSH on 22 is reached without the redirect.
 - **A firewall on every machine** (uCore: firewalld; the others: nftables): only SSH and the ports of the
   machine's apps are open. Where it is ours, new SSH connections from one address are
   limited to 20 a minute ([Machines](machines-reference.md#firewall)).

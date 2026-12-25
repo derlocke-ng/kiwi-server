@@ -1,11 +1,14 @@
 """The spare control node (backlog 16, docs/design/control-twice.md): it gets the control node's data as it lies encrypted
 on its disk, whole or not at all, says how old it is, and does nothing with it."""
+import contextlib
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -222,6 +225,9 @@ class TestData(StoreBase):
             self.c.spare_tick()
             got = self.c.spare_state()
             self.assertEqual((got["level"], got["words"]), ("warn", "it does not answer: network data sent 10 min ago"))
+            # it took over itself, and the network's settings do not say so yet: it is not its own spare
+            with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "quince"}):
+                self.assertEqual(self.c.spare_name(), "")
             # no spare: nothing is asked, nothing is laid out for one
             info["hosts"].pop()
             self.c.spare_tick()
@@ -250,6 +256,20 @@ class TestData(StoreBase):
 
     def disk(self):
         return {n: util.read_bytes(os.path.join(self.dir, n)) for n in controlsync.ON_NODE if os.path.isfile(os.path.join(self.dir, n))}
+
+    def test_a_push_says_whether_the_spare_has_it(self):
+        """A rotation on another controller goes on only then (cli.spread)."""
+        sent = self.ticks()
+        self.assertEqual(self.c.spare_knows(), {})              # nobody else has the data: nobody is waited for
+        self.assertEqual(sent, [])
+        self.enterContext(mock.patch.object(self.c.charge, "asks", lambda: True))
+        self.assertEqual(self.c.spare_knows(), {"machine": "quince", "why": ""})
+        self.assertEqual(sent, [self.disk()])
+        self.changed()
+        with mock.patch.object(self.c, "SPARE_FIRST", 0.3), mock.patch.object(self.c, "spare_tick", lambda: time.sleep(2)):
+            self.assertEqual(self.c.spare_knows(), {"machine": "quince", "why": "it does not answer"})
+        self.assertEqual(self.c.spare_knows()["why"], "")
+        self.assertEqual(sent[-1], self.disk())
 
     def test_files_of_two_moments_are_never_sent(self):
         """A job writes the secret store, then the network file: between the two nothing goes to the spare, which would keep
@@ -351,6 +371,68 @@ class TestData(StoreBase):
         self.assertFalse([e for e in self.c.audit_tail(20) if "spare" in e["what"]])
 
 
+class TestARotationElsewhere(unittest.TestCase):
+    """`rotate` on another controller (cli.spread, backlog 316): the spare knows what is new before a machine has only that."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.path = os.path.join(self.tmp, "fleet.yaml")
+        self.enterContext(mock.patch.object(cli, "_spare_off", {}))
+        self.answer, self.asked = {}, []
+
+        def push_api(_dir, _name, spare=None, **_k):
+            self.asked.append(spare is not None)
+            if spare is not None:
+                spare.update(self.answer)
+            return 1
+        self.enterContext(mock.patch.object(controlsync, "remote_of", lambda d: {"url": "https://control.kiwi"}))
+        self.enterContext(mock.patch.object(controlsync, "push_api", push_api))
+
+    def spread(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(err):
+            self.assertTrue(cli.spread(self.path))
+        return err.getvalue()
+
+    def test_it_waits_and_says_when_the_spare_is_behind(self):
+        for self.answer in ({}, {"machine": "quince", "why": ""}):
+            self.assertEqual(self.spread(), "")
+        self.answer = {"machine": "quince", "why": "it does not answer"}
+        said = self.spread()
+        self.assertIn("it does not answer", said)
+        self.assertIn("do not take over with it", said)
+        # it is off: said once, and no machine after it waits a minute for it
+        self.assertEqual([self.spread(), self.spread()], ["", ""])
+        self.assertEqual(self.asked, [True, True, True, False, False])
+        with mock.patch.object(cli, "SPARE_AGAIN", 0):
+            self.answer = {}                                    # (nothing was new, or it has no spare any more)
+            self.assertEqual(self.spread(), "")
+            self.answer = {"machine": "quince", "why": ""}
+            self.assertIn("has the new keys", self.spread())
+        self.assertEqual(self.spread(), "")
+
+    def test_the_new_ssh_keys_and_a_luks_password_are_there_first(self):
+        """The order on a controller: known to the control node and its spare, then on the machine."""
+        order = []
+        host = mock.Mock(fleet=None)
+        host.name = "gate"
+        with mock.patch.object(cli, "share", lambda _p, action, spare=None: order.append("%s %s" % (action, spare is not None)) or True), \
+                mock.patch.object(cli, "load", lambda args: (mock.Mock(path=self.path, hosts={"gate": host}, select=lambda names: [host]), {}, None)), \
+                mock.patch.object(cli, "ssh_configure", lambda *a: None), mock.patch.object(cli, "forward_to_control", lambda *a, **k: False), \
+                mock.patch("kiwiserver.clientagent.names", lambda fleet: {}), mock.patch.object(cli.unlock, "_way", lambda h: "tang"), \
+                mock.patch.object(cli.remote, "reach", lambda h, *a: "core@gate"), \
+                mock.patch("kiwiserver.rotate.resolve", lambda *a: None), mock.patch("kiwiserver.rotate.begin", lambda *a: order.append("new keys")), \
+                mock.patch("kiwiserver.rotate.ssh", lambda *a: order.append("machines") or []), \
+                mock.patch.object(cli.luks, "renew", lambda h, tgt, keep, anew=False: (order.append("new password"), keep(), order.append("disk"), keep())), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            cli.main(["rotate", self.path, "ssh"])
+            self.assertEqual(order, ["pull False", "new keys", "push True", "machines", "push True"])
+            order.clear()
+            cli.main(["rotate", self.path, "luks", "gate"])
+            self.assertEqual(order, ["pull False", "new password", "push True", "disk", "push True", "push True"])
+
+
 class TestWords(unittest.TestCase):
     def test_how_old(self):
         self.assertEqual([spare.heard(1000, 1000 + s) for s in (0, 90, 600, 7300, 200000)],
@@ -361,6 +443,10 @@ class TestWords(unittest.TestCase):
         self.assertEqual(spare.said({"why": "it does not answer", "sent": 400}, 1000),
                          ("warn", "it does not answer: network data sent 10 min ago"))
         self.assertEqual(spare.said({"why": "it does not answer"}, 1000)[0], "bad")
+        older = spare.behind("2.9.0", "2.10.0")
+        self.assertEqual(spare.said({"sent": 990, "behind": older}, 1000),
+                         ("warn", "Kiwi Server 2.9.0, the control node 2.10.0: network data sent 10 s ago"))
+        self.assertEqual([spare.behind(*x) for x in (("2.10.0", "2.10.0"), ("2.11.0", "2.10.0"), ("", "2.10.0"), (None, "2.10.0"))], [""] * 4)
 
     def test_controllers_offers_it_where_a_machine_can_be_it(self):
         self.assertEqual(ui.spare_parts(None), [])
@@ -369,6 +455,9 @@ class TestWords(unittest.TestCase):
         self.assertEqual((form["do"], form["fields"][0]["options"]), ("spare-set", [("", "None"), ("quince", "quince")]))
         group, form = ui.spare_parts({"machine": "quince", "choices": ["quince"], "words": "network data sent 10 s ago", "url": "https://control-spare.kiwi"})
         self.assertEqual((group["rows"][0]["title"], form["fields"][0]["value"]), ("quince", "quince"))
+        self.assertEqual([b["do"] for b in group["rows"][0]["buttons"]], ["https://control-spare.kiwi"])
+        group = ui.spare_parts({"machine": "quince", "choices": ["quince"], "behind": "2.9.0, the control node 2.10.0"})[0]
+        self.assertEqual([(b["label"], b["do"]) for b in group["rows"][0]["buttons"]], [("Apply", "apply:quince")])
 
 
 class TestNetwork(Net):
@@ -454,7 +543,7 @@ class TestNetwork(Net):
             os.chmod(os.path.join(bin_, name), 0o755)
         node = os.path.join(self.tmp, "disk")
         _key, public = storemod.keygen(False)
-        write(os.path.join(node, "secrets.recipients"), "# store: 0123456789abcdef\n# control (the control page's password)\n%s\n" % public)
+        write(os.path.join(node, "secrets.recipients"), "# store: 0123456789abcdef\n# control (the network password)\n%s\n" % public)
         for name in ("secrets.age", "fleet.yaml.age", "control/salt"):
             write(os.path.join(node, name), "x")
         spare.stage(node, work)
@@ -562,7 +651,7 @@ class TestPage(unittest.TestCase):
 
     def received(self, at=4990, digest=None, mark=""):
         files = {n: b"x" for n in spare.NEEDED}
-        files["secrets.recipients"] = b"# control (the control page's password)\nage1x\n"
+        files["secrets.recipients"] = b"# control (the network password)\nage1x\n"
         files["SUMS"] = spare._sums(files)
         import hashlib
         d = hashlib.sha256(files["SUMS"]).hexdigest()
@@ -590,6 +679,9 @@ class TestPage(unittest.TestCase):
         # its time is the network's: the spare's container runs in UTC, and the network's file is closed there
         path = os.path.join(self.tmp, "spare", "about.json")
         about = json.loads(util.read_text(path))
+        for release, words in (("2.999.0", "%s, the control node 2.999.0" % VERSION), (VERSION, None)):     # it was updated alone
+            write(path, json.dumps(dict(about, release=release)))
+            (self.assertIn if words else self.assertNotIn)(words or "Kiwi Server</td>", self.ask("GET", "/")[1])
         for zone, when in (("Pacific/Auckland", "01 Jan 13:06"), ("Nowhere/None", None)):
             write(path, json.dumps(dict(about, timezone=zone)))
             text = self.ask("GET", "/")[1]

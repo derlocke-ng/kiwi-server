@@ -41,13 +41,14 @@ with a network cable, it does this unattended:
   without a TPM 2.0 (look for TPM, fTPM or PTT in its firmware settings) or with
   less than 4 GB of memory is installed without encryption only when you type
   PLAIN (or press the page's button), and it says so on every page after.
-- A machine alone on its site is unlocked with its LUKS password typed at its
-  screen after a reboot (*LUKS password* among the machine's logins: *Logins…*
-  in Kiwi Server, the *Services* tab on the control page; write it down). So it
-  never reboots automatically for updates; they start when you reboot it. With *SSH in
-  the initramfs* on, in the machine's settings, Kiwi on a phone in the same network
-  sends the password, and nobody has to stand at its screen. It holds from the
-  machine's next reboot on.
+- A machine alone on its site is unlocked with its LUKS password after a reboot
+  (*LUKS password* among the machine's logins: *Logins…* in Kiwi Server, the
+  *Services* tab on the control page; write it down). It has *Boot SSH* on, so
+  Kiwi on a phone in the same network sends the password; it can be typed at the
+  machine's screen too. Boot SSH holds from the machine's next reboot after its
+  first apply on, and the machine builds its initramfs at each OS update for it.
+  Such a machine never reboots automatically for updates; they start when you
+  reboot it. *Boot SSH* in the machine's settings switches it off.
 - When an install stops, the page says why, with what the installer said.
 - A machine that is installed already: it starts that system and says to take
   the starter stick out.
@@ -91,8 +92,8 @@ it finds on your controller (the computer you run it on) or decides for you:
 - the static IP address of a machine on site is one that does not answer right
   now, so it looks free;
 - the install disk is `auto`: the installer takes the machine's one disk;
-- the way to the Internet it suggests is Riseup, free and without an account
-  (a VPN provider of yours and the master's own connection are the other
+- devices reach the Internet through the master's own connection (Riseup, free
+  and without an account, and a VPN provider of yours are the other
   answers: [The way to the Internet](network-reference.md#the-way-to-the-internet));
 - every machine's disk is encrypted;
 - the secret store is made (the encrypted file with the network's keys and

@@ -89,6 +89,14 @@ class TestOlderKindOnThePage(OlderKindBase):
         write(os.path.join(self.tmp, "none.yaml"), "hosts: {}\n")
         self.assertFalse(backup._with_accounts(os.path.join(self.tmp, "none.yaml")))
 
+    def test_a_fleet_file_that_is_no_yaml_is_not_quoted(self):
+        """A fleet file that is no YAML is named by its line, never quoted (a review, 25 Dec 2026)."""
+        write(os.path.join(self.tmp, "cut.yaml"), "hosts: {a: [\npassword: SENTINEL-not-a-secret {\n")
+        with mock.patch.object(util, "warn") as warned:
+            self.assertTrue(backup._with_accounts(os.path.join(self.tmp, "cut.yaml")))
+        self.assertNotIn("SENTINEL", str(warned.call_args))
+        self.assertIn("line", str(warned.call_args))
+
     def test_with_the_accounts_app_no_controller_is_an_admin_by_it(self):
         """No record of whose the controllers are in it: roles count after the restore, and the persons are set again."""
         data, _fleet_file = self.older_copy({"a": {"role": "node", "node": {"modules": ["accounts"]}}})
@@ -147,7 +155,7 @@ class TestOlderKindOnThePage(OlderKindBase):
         self.assertFalse(os.path.exists(os.path.join(c.run, "restore-run")))
         self.assertEqual(self.plain_left([b"private", b"S" * 32, b"PrivateKey=x", PASSPHRASE.encode(), NEW.encode(),
                                           recovery.encode(), b"192.168.1.1"]), [])
-        # the store: what secrets/ held, the page's password and the new recovery key open it; no keyring's way
+        # the store: what secrets/ held, the network password and the new recovery key open it; no keyring's way
         self.assertEqual([n for n, _k in c.store.ways()], ["recovery", "control"])
         with open(os.path.join(folder, "secrets", "deep", "key")) as fh:
             self.assertEqual(fh.read(), "private")
@@ -595,18 +603,24 @@ class TestOlderKindThroughTheForm(OlderKindBase):
         fields = {"recovery": PASSPHRASE, "code": self.c.setup_code(), "password": NEW, "again": NEW}
         copy = {"copy": ("fleet-fleet.tar.enc", data)}
         port = int(self.url.rsplit(":", 1)[1])
-        slow = socket.create_connection(("127.0.0.1", port))        # one that is sending, slowly
+
+        def sending():                                              # one that is sending, slowly
+            s = socket.create_connection(("127.0.0.1", port))
+            s.sendall(b"POST /setup/restore HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1000000\r\n"
+                      b"Content-Type: multipart/form-data; boundary=x\r\n\r\n--x\r\n")
+            return s
+        # it has the one place once it was asked whether its address is locked out: nothing waits between the two, so the next
+        # request finds the place taken. Seen there, not guessed from the answers to others (one was taken, 23 Dec 2026)
+        asked, locked = threading.Event(), self.c.setup_code_locked
+
+        def noted(where):
+            asked.set()
+            return locked(where)
+        self.c.setup_code_locked = noted
+        self.addCleanup(setattr, self.c, "setup_code_locked", locked)
+        slow = sending()
         try:
-            slow.sendall(b"POST /setup/restore HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1000000\r\n"
-                         b"Content-Type: multipart/form-data; boundary=x\r\n\r\n--x\r\n")
-            held = 0
-            for _ in range(80):         # until it holds the one place: asked with a form without a network backup, which restores
-                # nothing (a whole one that got there first was taken, 23 Dec 2026). Three times in a row: a place is given back
-                # just after its answer, so one 429 may still be about the question before
-                held = held + 1 if self.send(fields, {})[0] == 429 else 0
-                if held == 3:
-                    break
-                time.sleep(0.1)
+            self.assertTrue(asked.wait(60))
             status, body, _h, cookie = self.send(fields, copy)
             self.assertEqual(status, 429)
             self.assertIn("Another network backup is being sent to this machine", body)

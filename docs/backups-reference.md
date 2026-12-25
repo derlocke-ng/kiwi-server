@@ -2,10 +2,10 @@
 
 Everything, with the commands and settings. The short page for everyday use: [Backups](backups.md).
 
-In Kiwi Server: the **Backups** area, with **Back up the network now**,
-**Download network backup** and **Restore network…** (this one also in the
+In Kiwi Server: the **Backups** area, with **Back up now**,
+**Backup to file** and **Restore network…** (this one also in the
 menu). On the control page: **Backups**, with **Back up now** per machine and
-**Download network backup** for the network itself. The commands below do the
+**Backup to file** for the network itself. The commands below do the
 same.
 
 Two things need a backup: the network data on your controller (the computer
@@ -38,8 +38,8 @@ sends a network backup to those machines:
 backup: { hosts: [sorbet, papaya] }
 ```
 
-On the control page, **Download network backup** on Backups downloads the
-file, and **Back up the network now** puts one on every machine that is set
+On the control page, **Backup to file** on Backups downloads the
+file, and **Back up now** puts one on every machine that is set
 up, or on `backup.hosts` when the fleet file names them.
 
 ### What a network backup holds
@@ -55,7 +55,7 @@ network backup is a plain tar of these files:
 | `secrets.recipients` | the public keys the secret store is encrypted for |
 | `fleet.yaml.age` | the fleet file |
 | `federation.yaml.age` | the linked networks, when there are any |
-| `<path>.age` | each file that `backup.extra` names. One that does not exist is reported when the backup is made and under **Recovery plan**, and listed as `without` in the manifest |
+| `<path>.age` | each file that `backup.extra` names. One that does not exist is reported when the backup is made and under **Recovery plan**, and listed as `without` in the manifest. So is what is not a file: a link that leads nowhere or to a folder, a socket |
 
 Every `.age` file is encrypted with `age` for the secret store's keys. So the
 recovery key opens a network backup, as it opens the secret store. No backup
@@ -129,9 +129,25 @@ any VPN:
 kiwi-server restore --from core@192.168.1.5 --into ~/kiwi
 ```
 
+Or from a backup server's offsite copy, when every machine is gone: its
+address (the backup server's Offsite URL), its user name, and the recovery key:
+
+```bash
+kiwi-server restore --offsite https://sd2dav.1und1.de/kiwi --offsite-user me@example.org --into ~/kiwi
+```
+
+It asks for the offsite host's password (or `KIWI_OFFSITE_PASSWORD`). For an
+`sftp://` address it first shows the SFTP server's host key fingerprint and
+asks whether it is the one its provider shows; `--offsite-host-key SHA256:…`
+gives it without asking. The password goes to that server only, and the
+restored network keeps that host key (`offsite_host_key`). `--offsite-ca FILE`
+takes the CA certificate of a WebDAV server with a CA of its own. Kiwi Server's
+**Restore network** has *Offsite copy*, and so has the control node's first page
+(*From offsite copy…*).
+
 The command asks for the recovery key. `--recovery-file FILE` or the
 variable `KIWI_RECOVERY_KEY` give it without a prompt. `--list` shows what
-the machine keeps, and `--name` picks one.
+the machine (or the offsite host) keeps, and `--name` picks one.
 
 - A recovery key that does not open the network backup writes nothing.
 - `--into` has to be a directory without a network in it.
@@ -240,10 +256,15 @@ another place. `offsite_url` says where:
 | A Hetzner Storage Box (SFTP) | `sftp://uNNNNN.your-storagebox.de:23/kiwi` | `uNNNNN` |
 | Any SFTP account (an external server) | `sftp://HOST:PORT/FOLDER` | the account there |
 
-An SFTP folder is in the account's home. The offsite server's SSH host key is
+An SFTP folder is in the account's home; without a folder the copy and its
+network backups are in the home itself. The offsite server's SSH host key is
 taken at the first offsite copy and kept in `offsite-known_hosts` beside the
 repositories, as ssh does: a different host key later stops the offsite copy.
 Delete that file only when the offsite server really changed its host key.
+Set `offsite_host_key` (a `known_hosts` line, as the provider shows it) and
+that key is the only one: nothing is taken at the first copy, and the copy
+stops where the file is lost. A restore from the offsite host sets it.
+No password in the address: it goes in `offsite_password`.
 
 ```yaml
 hosts:
@@ -255,7 +276,7 @@ hosts:
         offsite_password: ...          # kiwi-server secrets keep moves it into the store
 ```
 
-Every night (`offsite_time`, 05:30) rclone brings the offsite copy up to date:
+Every night from `offsite_time` (05:30) until `offsite_until` (07:00) rclone brings the offsite copy up to date:
 what is new goes there, what was pruned goes there too and is kept there for another
 30 days, in `.gone`. When this store has less than half of the backups of a machine that the
 offsite copy has, nothing is deleted there and the copy counts as failed until somebody
@@ -266,6 +287,62 @@ on top of each machine's own encryption: the offsite server sees files with
 names it cannot read, not which machines they are of. `offsite_bwlimit` (the
 bandwidth limit, say `5M`) keeps the home line usable meanwhile; `offsite_ca`
 takes the CA certificate of a server with a certificate of its own.
+
+**A window each night.** At `offsite_until` no new file starts, and the one under
+way is finished: nothing at the offsite host is left half-written. What is left goes
+on the next night, so a first offsite copy larger than one night is staged over
+several. Each night takes the store as it was when the run began, in three steps, each
+only after the one before ended whole: the data (restic's packs), then the indexes, then
+the backups (snapshots). What the store lost since the last complete copy (by its own
+lists, read whole, never a repository's config or keys) then goes into `.gone` there. A copy that stopped anywhere holds only backups whose data is
+there: the offsite host alone restores each. A backup that ends while the copy runs
+waits for the next night. The control node's prune and the copy do not meet: the prune
+waits up to ten minutes for a copy under way and else leaves its turn to the next try,
+and a copy waits up to twenty minutes for a prune and else leaves the night out, each
+with a line and no failure. A prune by another hand while the copy runs keeps that
+machine's last whole state there until the next night, and the run fails with a line. A run that
+ended by the clock is no failure: the backup server's row on **Backups** says
+*Copied 34.0 of 61.2 GiB · rest next night*. Where the last complete copy is older
+than last night, the row says when (*Last complete: 3 days ago*); after 7 days without
+one (a store that grows faster than its window) it turns to a warning and sends one
+notification. An empty `offsite_until` copies until it is done. With the line at 40 Mbit/s, 50 GB take about three hours; with
+`offsite_bwlimit` 2M a night of 90 minutes moves about 10 GB.
+
+**How full the offsite host is.** A WebDAV server tells its quota, and the copy
+counts it. `offsite_size` (say `50G`, in GB or TB as providers count them) is the most the copy may take there; set it
+where the offsite host tells nothing (most SFTP accounts) or where the copy may
+take only part of the account. Before each step the copy takes the smaller room of
+the two, keeps a fiftieth of it free (half a GB at least), and stops before it is
+full: no file is started that would not fit, and nothing is deleted to make room.
+An offsite host that answers "full" on the way (WebDAV's 507) stops it too. The row
+says *Offsite host: 41.0 of 50.0 GiB used*; at 90 % it turns to a warning and
+sends one notification, and a copy that stopped for it is *Offsite host full: copy
+stopped* and sends one. More space there, or a larger `offsite_size`, and the next
+night goes on. A full night deletes there only what is past its 30 days in `.gone`:
+what was pruned here stays there until a night that brought all three steps, for
+the backups there need their old indexes and packs while the new ones have no room.
+What is pruned here frees space there only 30 days after such a night.
+
+**The network backups go there too.** Each network backup (`kiwi-server backup`,
+the control node's daily one) also goes to every backup server with an offsite
+copy, whatever `backup.hosts` says, into `/var/lib/kiwi-server/backups/offsite`.
+There it is encrypted once more, whole, with `age` for the recovery key and the
+controllers' keys, and named by its time only (`20261225T030000Z.age`): its list
+of files names the network, its controllers and its version, and the offsite host
+sees none of it. The backup server needs no secret for that. Each night the newest
+three go to the folder `network` in the offsite folder first, before the store's
+copy, outside its encryption, whose key is in them. After the copy each is compared
+with the offsite host byte by byte. A name there is never written over: one that is not
+equal is put aside there (`NAME.TIME.differs`) and sent again. Older ones there are
+deleted only once all three that stay are equal there. Where the newest one did not
+get there, the row says *Network backup not copied* and sends one notification: the
+offsite host alone does not bring the network back then. So the offsite host's address, its login and the
+recovery key alone bring the network back: two separate things, and one alone opens
+nothing ([Restore a network backup](#restore-a-network-backup)). By hand:
+
+```bash
+age -d -i recovery.key 20261225T030000Z.age > fleet.tar
+```
 
 On the backup server, `kiwi/backup-offsite.sh list` shows what the offsite copy
 holds and `kiwi/backup-offsite.sh restore lime.home DIR` restores one machine's
@@ -331,6 +408,17 @@ repositories, then the other machines.
 The repository passwords derive from the seed, so with the seed the backups
 can be restored.
 
+A backup can be older than the last rotation of the service secrets. After the restore the machine
+sets the database and admin passwords in force in the app, before it counts as restored. It knows the
+earlier ones from the last apply. The backups hold none of them, only a keyed sum that shows which one an app has.
+
+- **An app that does not take them yet** runs with its data. Its machine's row says *older secrets*, and
+  the next backup or start of the stack tries again.
+- **An admin password that the network never had** stays, and the row says *unknown password*. Set the one
+  shown in Kiwi Server in the app, then back it up: the backup checks it.
+- **Until they are set**, the app takes the admin password of its backup. That is seconds as a rule, and up
+  to 15 minutes for an app that starts slowly.
+
 From your controller, `kiwi-server backups <fleet> <host>` lists what the
 backup servers keep of a machine; `--now` backs it up, `--restore MODULE... [--at
 TIME]` restores apps, and `--new` backs up a rebuilt machine without
@@ -341,6 +429,11 @@ has it under Backups (*Restore*, *Back up without restoring*).
 the machine runs. It leaves out the backups of an app that moved to another
 machine, and those of `vpn-server`, which is not restored from a backup, and
 it names them.
+
+A restore that failed is run again with *Retry* on its job. It restores what was
+asked for: the same app, from the same backup. One to the newest backup takes the
+newest from before you asked, not one made since. On the command line that is
+`--before TIME`.
 
 ### Restore tests
 
@@ -506,15 +599,18 @@ kiwi-server move ~/kiwi/fleet.yaml git medlar lychee --gone          # the plan
 kiwi-server move ~/kiwi/fleet.yaml git medlar lychee --gone --yes    # do it
 ```
 
-On the control page: the lost machine's page, section *Warm standby*, tick *… is lost*; in
-Kiwi Server, the same switch in *Move an app*. Recovery's case "A machine is lost or was
-replaced" leads there.
+On the control page and in Kiwi Server: the lost machine's page, **Backups**, *Move app*. While the
+machine does not answer, *Use last backup* is on. The Recovery plan's case *Machine lost* leads there.
 
 What came after that backup is lost: a person decides that. Steps 1 and 5 leave the lost
-machine out. A move refuses `--gone` while the machine answers, and refuses a plain move
-while it does not. Should the machine answer again, it still runs the app as before until it
+machine out. A move refuses `--gone` while the machine answers, or when its backups were only on
+that machine, and refuses a plain move while it does not answer. Should the machine answer again, it still runs the app as before until it
 is applied: apply it (`kiwi-server apply ~/kiwi/fleet.yaml medlar`), or install it
 anew.
+
+An app with a [warm standby](#warm-standby-for-an-app) can go to a third machine this way too. The warm standby then lets go of its
+replica before the app starts there. If the warm standby is unreachable as well, the control node tells it as soon as it is back, before
+it says anything to the old machine. Without a control node, apply the warm standby before the old machine is back.
 
 ## Warm standby for an app
 
@@ -536,13 +632,15 @@ replica, waits where the app looks for it.
 
 ```bash
 kiwi-server standby ~/kiwi/fleet.yaml               # which part is kept ready where, and how old each copy is
-kiwi-server switch ~/kiwi/fleet.yaml vault          # the plan
-kiwi-server switch ~/kiwi/fleet.yaml vault --yes    # medlar takes the part over
+kiwi-server switchover ~/kiwi/fleet.yaml vault          # the plan
+kiwi-server switchover ~/kiwi/fleet.yaml vault --yes    # medlar takes the app over
+kiwi-server switchover ~/kiwi/fleet.yaml vault --gone   # quince does not answer: what starting it on medlar would lose
 ```
 
 A switchover needs quince to answer: the app stops there and medlar fetches once more, so
 nothing is lost. If that last fetch does not work, the app starts on quince again and
-nothing is switched over. Then, within seconds:
+nothing is switched over. A switchover that is cut off begins again from its stop: given again, or
+started by the control node as soon as quince reports. Then, within seconds:
 
 1. the containers kept ready start on medlar (`kiwi-stack ready start`), and medlar's reverse
    proxy answers for the app's web address (its certificate carries that name already);
@@ -556,20 +654,89 @@ switchover writes `keep_ready: { vault: quince }` on medlar), so the two stay a 
 app can go back the same way. A machine that answers for names and was not applied since the
 warm standby was set up learns the new address with its apply.
 
-No switchover is automatic. When quince is Unreachable, the replica on medlar is a minute
-behind, and quince, back, would hold a second version of the same data: so the app waits for
-quince. A permanently lost quince is installed anew under its name and restores its data
-from its backups ([Recovery](recovery.md), "A machine is lost or was replaced").
+No switchover is automatic. When quince is Unreachable, a person decides.
+
+### When its machine does not answer
+
+*Start on medlar*, on quince's page, in Problems on Overview and in Kiwi Server, or
+`kiwi-server switchover ~/kiwi/fleet.yaml vault --gone --yes`, starts the app on medlar with the
+replica that is there. It says first how old the replica is and what is lost: everything written
+on quince after the replica was made. The command also names quince's newest backup, to compare;
+quince's page has it in the row below. A replica counts from the moment its copying began. When quince
+went away while the app's files were copied, the replica still counts, and the row and the question say
+from when those files are: they are newer than the database.
+
+It is refused, with the reason and the way out, while
+
+- quince answers in any way: over SSH, by its machine agent in the last three minutes, to
+  medlar, to any other machine at its site, or to a master's VPN server in the last three
+  minutes. A machine whose VPN alone is broken still runs the app for the people beside it;
+- quince said that it reboots, and is not back yet;
+- medlar has no whole replica, or a replica older than quince's newest backup. Then
+  `kiwi-server move ... --gone` starts the app from that backup, and less is lost;
+- medlar's clock was set back since its last copy, so nobody can say how old the replica is;
+- quince would start the app again at its next boot: its containers run under Docker, it was
+  not applied since it has the warm standby, or that apply could not change the app's services
+  (the apply says so);
+- quince is the control node too, and the network has a spare control node: take over there first.
+
+**The app never starts on both.** After a reboot, an app with a warm standby waits on its own machine
+until its warm standby or the control node says that it still runs there. That takes less than
+a minute normally. Once the app was started on medlar, neither says so again: quince comes back
+without it, gets its new role with the next apply, and becomes the warm standby. What it had
+written after the replica is kept beside the app's folders as `<folder>.kept-<date>` for 14
+days; quince's page says where.
+
+- When neither can be asked (medlar and the control node are off too), the app waits, and
+  quince's page and the login on quince say so. *Start anyway…*, or on the machine
+  `sudo kiwi-standby start vault --anyway`, starts it. Do that only when it does not run on
+  medlar: two versions of its data cannot be brought together again.
+- **A machine that only lost its connection is a different case.** When nothing can reach quince,
+  nobody can tell whether it is off or cut off, for example when the Internet line of its site
+  is down. Then the app still runs there for the people beside it, until quince is reached
+  again. Medlar tells it to stop every minute, until nothing of the app runs there. What was
+  written there meanwhile is lost for the app on medlar, and kept beside its folders for 14 days.
+  Switch quince off first if you can. When nothing else at its site answers, the plan says so.
+- **Both machines know it themselves**, on their own disks: medlar that it has the app, quince that
+  the app went to medlar. An older copy of the network, on another computer for example, still has the
+  app on quince. Its apply is refused on both machines before it changes anything: *vault runs on
+  medlar since ..., and this copy of the network does not know it*. The same holds after an ordinary
+  switchover. If the newer copy is lost, `kiwi-server switchover ~/kiwi/fleet.yaml vault --gone --yes`
+  brings the older one up to date.
+- A start that a restart of the control node cuts off is tried again automatically, three times.
+  After that its row on the page offers it again.
+- An ordinary switchover that was cut off waits for quince, which has to stop the app first: a
+  machine that does not answer is not one that has stopped. While it is unreachable, *Start on
+  medlar* starts the app there all the same, with the questions above.
+- When medlar goes away in the middle of it, nothing is started. Medlar may hold the app as its own
+  by then, so quince does not start it either until medlar has its next apply. The control node
+  does that when medlar answers again; without one, apply medlar. The same start can be given
+  again as soon as medlar answers.
+- An app changes machines once at a time: the same command given twice at once is refused the
+  second time.
+- A medlar without the backup app can start the app too, but nothing backs it up there and
+  quince does not become its warm standby: the plan says so. What was written on quince after the
+  replica then stays in the app's folders on quince.
+- A permanently lost quince is installed anew under its name ([Recovery](recovery.md), "A
+  machine is lost or was replaced"). Its other apps restore their data from its backups.
 
 What to know:
 
 - A folder a database lives in is read with the app's containers paused, for as long as
   the read takes (the same care the backup takes). With little change per minute that is a
   moment.
+- Three things keep that pause from lasting when the copy is cut off. The SSH server asks the warm
+  standby every 15 seconds whether it is there, and ends the copy of one that lost its power or its line
+  within about a minute. When that does not happen, the copy ends once nothing has moved for two minutes.
+  And no pause is longer than two minutes plus one minute for every 120 MB of the folder. The app
+  goes on, the replica stays the one from before, and the next copy tries again. A warm standby that
+  is only slow is waited for, unless its rsync does not get to run at all for two minutes: then it
+  gives that copy up itself.
 - Folders and named volumes are followed.
 - Both machines must be of one kind (two nodes) with the same stack folder.
-- The warm standby's SSH key can do one thing on the machine that runs the app: read the
-  folders kept ready (see [security](security-reference.md#a-warm-standbys-key)).
+- The warm standby's SSH key can do two things on the machine that runs the app: read the
+  folders kept ready, and say whether the app may run there (see
+  [security](security-reference.md#a-warm-standbys-key)).
 - A warm standby is not a backup: what is deleted on the first machine is deleted on the
   second a minute later.
 - When a machine starts to keep an app ready over a folder that holds data already (it ran

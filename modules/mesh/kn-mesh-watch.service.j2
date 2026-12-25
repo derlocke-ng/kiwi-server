@@ -7,9 +7,13 @@ PartOf=kn-mesh.service
 [Service]
 ExecStart=/bin/bash {{ docker_dir }}/kiwi/mesh.sh watch
 # however it ended: no direct route to a neighbour that nobody checks
-ExecStopPost=-/bin/sh -c 'ip link delete kiwi-mesh-site 2>/dev/null; true'
+ExecStopPost=-/bin/sh -c 'ip link delete kiwi-mesh-site 2>/dev/null; nft delete table inet kiwi_mesh_pc 2>/dev/null; for p in 153 154 155; do ip rule del pref $$p 2>/dev/null; done; true'
 Restart=always
 RestartSec=10
 
 [Install]
 WantedBy=multi-user.target
+
+# an apply in which this unit does not start ends with an error (kiwi-stack): it connects the tunnels
+[X-Kiwi]
+Needed=yes

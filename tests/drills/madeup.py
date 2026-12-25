@@ -20,6 +20,13 @@ import sys
 GB = 1048576
 
 
+GIB = 1 << 30
+OFFSITE_RUNS = {"clock": {"result": "clock", "copied": 34 * GIB, "total": 61 * GIB, "used": 35 * GIB, "size": 50 * GIB},
+                "done": {"result": "done", "copied": 61 * GIB, "total": 61 * GIB, "used": 41 * GIB, "size": 50 * GIB},
+                "near": {"result": "done", "copied": 61 * GIB, "total": 61 * GIB, "used": 46 * GIB, "size": 50 * GIB},
+                "full": {"result": "full", "copied": 48 * GIB, "total": 61 * GIB, "used": 49 * GIB, "size": 50 * GIB}}
+
+
 def facts(load, cpus, mem, disks, running, backup=None, up=400000, drives=None):
     f = {"applied": "2026-11-15T06:10:00+00:00", "role_failed": "", "box": "", "mac": "", "kernel": "6.17.7-200.fc43.x86_64", "kernel_stuck": None, "clock_synced": True,
          "clock_back": None, "fragmented": None, "skew": 0, "reboot": False, "reboot_age": None, "update_postponed": "", "update_missed": [], "went_back": [], "failed_units": [], "secureboot_ca_missing": False, "kiwi_units": [{"name": "kiwi-stack-update", "active": "inactive", "sub": "dead"}, {"name": "kiwi-runbook", "active": "inactive", "sub": "dead"}], "runtime": "podman", "opened": {}, "partner_masters": {},
@@ -73,8 +80,15 @@ ASLEEP = "off: on demand"       # as cli.py's status says it
 UPDATES = {"enabled": True, "days": ["Sun"], "time": "03:30", "length_minutes": 90}  # each one's update window, as listed
 
 
-# a company's size (docs/design/ui.md): KIWI_PREVIEW_MANY=1 adds 72 machines at five sites
+# a company's size (docs/design/ui.md): KIWI_PREVIEW_MANY=1 adds 72 machines at five sites, and 350 devices. A number above 1:
+# that many machines at forty sites, with 2000 people and 4000 devices (300, for the design of long lists)
 SITES = (("Main building", 30), ("IT department", 10), ("Building 2", 10), ("Building 3", 2), ("China HQ", 20))
+LARGE = int(os.environ["KIWI_PREVIEW_MANY"]) if os.environ.get("KIWI_PREVIEW_MANY", "").isdigit() and int(os.environ["KIWI_PREVIEW_MANY"]) > 1 else 0
+CITIES = ("Berlin Hamburg Munich Cologne Frankfurt Stuttgart Dortmund Leipzig Dresden Nuremberg Vienna Graz Linz Zurich Basel Geneva Paris Lyon "
+          "Toulouse Nantes Madrid Valencia Seville Lisbon Porto Rome Turin Naples Warsaw Krakow Prague Brno Oslo Bergen Stockholm Uppsala "
+          "Helsinki Tampere Dublin Rotterdam").split()
+if LARGE:
+    SITES = tuple((c, LARGE // 40 + (1 if i < LARGE % 40 else 0)) for i, c in enumerate(CITIES))
 ODD = {3: ("warn", [{"level": "warn", "key": "reboot-waits", "text": "an update has waited 16 days for a reboot", "line": "An update has waited 16 days"}], {}),
        11: ("down", [], {"locked": True}), 17: ("down", [], {}), 23: ("asleep", [], {}),
        34: ("down", [], {"stage": "installing", "story": "Its install media were made 12 minutes ago and it has not answered since."}),
@@ -96,12 +110,12 @@ def many(hosts, said):
     n = 0
     for site, count in SITES:
         for i in range(count):
-            name = "%s%02d" % ("".join(w[0] for w in site.lower().split())[:2].ljust(2, "x"), i + 1)
+            name = "%s%02d" % (site.lower()[:4] if LARGE else "".join(w[0] for w in site.lower().split())[:2].ljust(2, "x"), i + 1)
             modules = PARTS[n % len(PARTS)]
-            state, problems, more = ODD.get(n, ("ok", [], {}))
+            state, problems, more = ODD.get(n % 97 if LARGE else n, ("ok", [], {}))
             hosts.append({"name": name, "hostname": name + ".example", "role": "node", "modules": modules, "phase": "applied", "site": site,
                           "sites": ["%s.%s.example" % (m, name) for m in modules if m in ("cloud", "git")], "site_labels": {},
-                          "vpn_ip": "10.9.1.%d" % (n + 1), "next": "", "errors": [], "target": "ucore", "provider": "",
+                          "vpn_ip": "10.9.%d.%d" % (100 + n // 250, n % 250 + 2) if LARGE else "10.9.1.%d" % (n + 1), "next": "", "errors": [], "target": "ucore", "provider": "",
                           "address": "10.%d.0.%d" % (20 + len(site), 10 + i), "logins": []})
             f = facts(0.2 + (n % 7) / 10, 4, (16, 4 + n % 8), [("/var", 500, 500 * (0.86 if n == 58 else 0.2 + (n % 6) / 10))], len(modules),
                       backup=3600 * (1 + n % 30) if "backup" in modules else None) if state in ("ok", "warn", "bad") else {}
@@ -137,7 +151,7 @@ def well(hosts, said):
 
 
 # (admins sorts first and is not the group a new device should get: answers() names family for that)
-GROUPS = (("admins", "10.9.2.0/24"), ("family", "10.9.3.0/24"), ("guests", "10.9.4.0/24"), ("staff", "10.9.8.0/22"))
+GROUPS = (("admins", "10.9.2.0/24"), ("family", "10.9.3.0/24"), ("guests", "10.9.4.0/24"), ("staff", "10.9.32.0/19" if LARGE else "10.9.8.0/22"))
 
 
 def devices():
@@ -153,9 +167,9 @@ def devices():
                 "AllowedIPs = %s\nEndpoint = sorbet.example:51820\n" % (addr, "10.9.0.0/16" if split else "0.0.0.0/0, ::/0"))
     out = [("annas-phone", conf("10.9.3.2")), ("laptop", conf("10.9.3.3", True)), ("tablet", conf("10.9.4.2"))]
     if os.environ.get("KIWI_PREVIEW_MANY"):
-        for i in range(350):
+        for i in range(4000 if LARGE else 350):
             kind = ("laptop", "phone", "desk", "tablet")[i % 4]
-            out.append(("%s-%03d" % (kind, i + 1), conf("10.9.%d.%d" % (8 + i // 250, 2 + i % 250), kind == "desk")))
+            out.append(("%s-%03d" % (kind, i + 1), conf("10.9.%d.%d" % ((32 if LARGE else 8) + i // 250, 2 + i % 250), kind == "desk")))
     return out
 
 
@@ -312,6 +326,8 @@ def answers():
                                         "health": "", "stack": True},
                                        {"name": "kn-game-doom", "state": "inactive", "running": False, "asleep": True, "status": "", "image": "",
                                         "health": "", "stack": True}]
+    # quince's disk was opened by lychee's Tang server at its last start, as the control node says it (Control.opened)
+    next(w for w in said if w["host"] == "quince")["opened"] = {"at": int(time.time()) - 5 * 60, "how": "tang", "by": ["lychee"]}
     # kumquat's fwupd offers a firmware update (firmware.py): Install firmware updates on its page and in the app
     for w in said:
         if w["host"] == "kumquat":
@@ -359,6 +375,12 @@ def answers():
             w["facts"]["backup_store"] = {"mount": mount, "free_kib": free * GB, "repos": [
                 {"client": n + ".example", "kib": int(size * GB), "snapshots": k, "week_kib": 0} for n, size, k in kept]}
             h["offsite"] = {"place": place, "time": "05:30"}
+            run = OFFSITE_RUNS.get(os.environ.get("KIWI_PREVIEW_OFFSITE", "")) if place else None
+            if run:                 # how its last offsite copy ended (KIWI_PREVIEW_OFFSITE: clock, done, near, full)
+                h["offsite"]["until"] = "07:00"
+                w["facts"]["backup_store"]["offsite"] = {"last": 1, "age": 3600, "run": dict(run, at=1, networks=3)}
+                w["problems"] = w["problems"] + [p for p in _facts().assess(w["facts"])[1] if p["key"].startswith("offsite")]
+                w["state"] = max([w["state"]] + [p["level"] for p in w["problems"]], key=("ok", "warn", "bad").index)
         if (w["facts"].get("backup") or {}).get("last"):
             w["facts"]["backup"] = dict(w["facts"]["backup"], copies=[
                 {"server": "backup.%s.example" % s, "age": w["facts"]["backup"]["age"]} for s in stores
@@ -367,6 +389,8 @@ def answers():
     # reported from there for two days (the control node's `reported`, in `list`): its page offers Take friend
     for h in hosts:
         h["site"] = "friend" if h["name"] == "kumquat" else "home"
+        if h["name"] in ("papaya", "quince"):       # (their disks are encrypted: New LUKS password…)
+            h.update(luks_disk=True, luks_kept=True)
         if h["name"] == "lychee":
             h["reported"] = {"site": "friend", "since": int(time.time()) - 2 * 86400}
     hosts.append(dict(next(h for h in hosts if h["name"] == "sorbet"), name="sorbet-b", standby_of="sorbet", address="192.168.1.70"))
@@ -392,6 +416,28 @@ def answers():
                                                            "image": "", "health": "", "stack": True} for m in h["modules"]],
                          ai=ai_listing())
                 w.update(ok=True, state="ok", notes=[], facts=f)
+    # lychee keeps itself current and holds a restart for its maintenance window, as the control node says it in its last look
+    if os.environ.get("KIWI_SHOTS_HELD"):
+        next(w for w in said if w["host"] == "lychee")["engine"] = {
+            "state": "held", "held": ["reverse-proxy"], "window": "Sunday from 03:30", "whole": True}
+    # apps with a warm standby (KIWI_PREVIEW_STANDBY, partstandby.py): medlar does not answer, and kumquat has a replica of its git that
+    # a person may start, and one of its onion that is older than the backup, and its paste was being switched over when it went;
+    # quince's vault waits for a word after a reboot
+    if os.environ.get("KIWI_PREVIEW_STANDBY"):
+        now, by, on = int(time.time()), {h["name"]: h for h in hosts}, {w["host"]: w for w in said}
+        by["medlar"].update(keep_ready={"git": "kumquat", "onion": "kumquat"},
+                            standby={"asks": ["git", "onion"], "docker": False, "backup": now - 9 * 3600, "started": [
+                                {"part": "paste", "to": "kumquat", "at": now - 700, "gone": False, "done": None, "tries": 1, "copied": None, "folders": []}]})
+        for h in ("medlar", "kumquat"):
+            by[h]["modules"] = by[h]["modules"] + [x for x in ("backup",) if x not in by[h]["modules"]]
+        on["kumquat"]["facts"].setdefault("backup", {"last": now - 5 * 3600, "age": 5 * 3600})
+        on["kumquat"]["facts"]["standby"] = [{"part": "git", "from": "medlar.example", "age": 480, "copied": now - 480, "error": "", "pause": 0},
+                                             {"part": "onion", "from": "medlar.example", "age": 40000, "copied": now - 40000, "error": "", "pause": 0}]
+        by["quince"].update(keep_ready={"vault": "lychee"}, standby={"asks": ["vault"], "docker": False, "backup": now - 3 * 86400, "started": []})
+        on["quince"]["facts"]["gate"] = [{"part": "vault", "waits": True, "standby": "lychee", "containers": ["kn-vault"]}]
+        on["quince"]["problems"].insert(0, _facts().problem(
+            "bad", "vault waits: neither lychee, its warm standby, nor the control node has said that it still runs here", "standby-waits",
+            who="vault", target="kn-vault"))
     if WELL:
         well(hosts, said)
     if os.environ.get("KIWI_PREVIEW_MANY"):
@@ -496,7 +542,9 @@ def recovery(status_file):
     import contextlib
     import io
     import tempfile
-    from kiwiserver import cli, fleetstate
+    import types
+    from unittest import mock
+    from kiwiserver import cli, fleetstate, luks, recovery as recoverymod
     to = {"sorbet": "lychee", "papaya": "lychee", "lychee": "papaya", "quince": "lychee", "kumquat": "papaya", "lime": "lychee"}
     lines = ["defaults:", "  domain: example", "hosts:"]
     for name, role, modules, _sites, _state, _problems, _f in MACHINES:
@@ -515,7 +563,13 @@ def recovery(status_file):
         now = time.time()
         fleetstate.change(d, lambda st: st.update(applied={m[0]: now - 40 * 86400 for m in MACHINES}, copy={"hosts": {"lychee": now - 7 * 3600}}))
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
+        # its secret store: who opens it, and a recovery key nobody tried yet (no key is made: the report asks for no more)
+        class Kept:
+            for_fleet = classmethod(lambda cls, _path: cls())
+            exists = lambda self: True          # noqa: E731
+            ways = lambda self: [("control", "age1a"), ("desktop", "age1b"), ("office-laptop", "age1c"), ("recovery", "age1r")]  # noqa: E731
+        with mock.patch.object(recoverymod, "storemod", types.SimpleNamespace(Store=Kept)), \
+                mock.patch.object(luks, "shown_key", lambda h: "on record"), contextlib.redirect_stdout(out):
             cli.main(["recovery", path, "--porcelain", "--status", status_file])
         return json.loads(out.getvalue())
 
@@ -642,6 +696,14 @@ def access(listed):
             "who": accessmod.view(groups, partners, found, listed["domain"], addresses), "machines": found}
 
 
+def staff():
+    """The rest of the 2000 of a large network: (name, display name, Jabber, role), sixty of them admins or operators."""
+    first = "Ada Ben Cleo Dan Eva Finn Gina Hugo Ines Jan Kira Leo Mia Nils Olga Paul Rita Sam Tara Uwe Vera Will Yara Zoe Ali".split()
+    last = "Adler Brandt Conrad Dorn Engel Falk Graf Hahn Iven Jung Kern Lang Moor Nagel Ott Pohl Quast Roth Sommer Thiel".split()
+    return [("%s.%s%s" % (f.lower(), n.lower(), k or ""), "%s %s" % (f, n), i % 3 == 0, "admins" if i < 12 else "operators" if i < 60 else "")
+            for i, (k, n, f) in enumerate((k, n, f) for k in range(4) for n in last for f in first) if i < 1997]
+
+
 def accounts(*argv, user="admin"):
     """What `kiwi-server accounts` would say about a made-up sign-up: three people, two waiting, codes."""
     now = time.time()
@@ -659,7 +721,7 @@ def accounts(*argv, user="admin"):
     if what == "list":
         return [{"name": [n], "displayname": [d], "memberof": (["jabber@id.papaya.example"] if j else []) + ([r + "@id.papaya.example"] if r else [])}
                 for n, d, j, r in (("anna", "Anna Berg", True, "admins"), ("bert", "Bert", False, "operators"),
-                                   ("carla", "Carla from the club", False, ""))]
+                                   ("carla", "Carla from the club", False, ""), *(staff() if LARGE else ()))]
     if what == "invites":
         return [{"hint": "9c21", "uses": 3, "used": 1, "until": now + 9 * 86400, "note": "the climbing club", "live": True},
                 {"hint": "b0d4", "uses": 1, "used": 1, "until": now + 2 * 86400, "note": "Dora", "live": False}]

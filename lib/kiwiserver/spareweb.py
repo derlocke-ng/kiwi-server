@@ -27,13 +27,14 @@ SCREEN = """{% extends "base.html" %}{% block title %}Spare control node · Kiwi
 <div class="card"><table>
 <tr><td>Control node</td><td>{{ s.control or "none yet" }}</td></tr>
 <tr><td>Last heard</td><td class="{{ "warn" if s.old else "" }}">{{ s.heard }}</td></tr>
+{% if s.release %}<tr><td>Kiwi Server</td><td class="warn">{{ s.release }}</td></tr>{% endif %}
 <tr><td>Network data</td><td>{% if s.wrong %}<span class="bad">not usable</span>{% elif s.at %}as of {{ s.when }}{% else %}none yet{% endif %}</td></tr>
 {% if s.unsent %}<tr><td>Changes never sent</td><td>{{ s.unsent_words }}</td></tr>{% endif %}
 </table></div>
 {% if s.url %}<p class="muted">The control page: <a href="{{ s.url }}">{{ s.url }}</a></p>{% endif %}
 {% if s.ready and not s.taking %}<form method="post" action="/take" class="card"><h2>Take over</h2>
 <p>This machine becomes the control node. If {{ s.control }} answers, it hands over its newest data first and becomes the spare.</p>
-<input type="hidden" name="csrf" value="{{ csrf }}"><label for="pw">Control page's password</label><input id="pw" type="password" name="password" autocomplete="current-password" required>
+<input type="hidden" name="csrf" value="{{ csrf }}"><label for="pw">Network password</label><input id="pw" type="password" name="password" autocomplete="current-password" required>
 {% if s.busy %}<label><input type="checkbox" name="anyway" value="1"> Take over without its newest changes</label>{% endif %}
 <p><button class="primary">Take over</button></p></form>{% endif %}{% endblock %}"""
 
@@ -61,7 +62,7 @@ def state(fleet_dir, now=None, taker=None):
     return dict({"control": got.get("control") or in_charge(fleet_dir), "url": got.get("url") or "", "at": at, "heard": spare.heard(at, now),
                  "old": not at or now - at > spare.OLD,
                  "when": util.at(at, "%d %b %H:%M", zone) if at else "", "wrong": got.get("wrong") or "", "newer": bool(got.get("newer")),
-                 "ready": bool(got) and not got.get("wrong"), "unsent": left,
+                 "ready": bool(got) and not got.get("wrong"), "unsent": left, "release": spare.behind(VERSION, got.get("release")),
                  "unsent_words": ", ".join(util.at(t, "%d %b %H:%M", zone) for t in left[:5])},
                 **(taker.state() if taker else {"taking": False, "step": "", "error": "", "busy": ""}))
 
@@ -139,11 +140,13 @@ def make_app(fleet_path, clock=time.time, taker=None):
     @app.get("/api/charge")
     @app.get("/api/v1/charge")
     def api_charge(request: Request):
-        """Public: {role, number, name, acts, unsent, url}, for the control node, which asks each minute (charge.ask). `url`: where
-        the control node's page is."""
+        """Public: {role, number, name, acts, unsent, url, version, taking}, for the control node, which asks each minute
+        (charge.ask). `url`: where the control node's page is. `taking`: a takeover runs here; a control node that handed over
+        and waits starts again once it is false (takeover.SOON)."""
         charge = chargemod.read(fleet_dir)
         return chargemod.with_url({"role": charge["role"], "number": charge["number"], "name": charge["name"], "acts": False,
-                                   "unsent": takeover.unsent(fleet_dir)}, chargemod.other(pages(fleet_dir), request.headers.get("host")))
+                                   "unsent": takeover.unsent(fleet_dir), "version": VERSION, "taking": taker.state()["taking"]},
+                                  chargemod.other(pages(fleet_dir), request.headers.get("host")))
 
     def take(request, password, anyway):
         taker.start(password, (request.client.host if request.client else "") or "?", anyway)

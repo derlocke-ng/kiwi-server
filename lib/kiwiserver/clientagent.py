@@ -54,7 +54,13 @@ LIMIT = 64 * 1024
 # 50: one address on both masters (docs/design/one-address.md): its connections carry it alone, and where a master is asked is
 # told by the profile, never read from a route
 # 53: the control node's answers are signed with a key pair; the desktop has the public half
-VERSION = 53        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 54: on a LAN it checked it reaches the nodes there directly, over the LAN (docs/design/one-address.md, "A PC at home"); without
+# a kill switch it checks the LAN too, for that alone
+# 55: at home the site's node is the other end of its VPN, found by its handshake, and no LAN is trusted any more; the kill
+# switch's file names the nodes; every name is asked inside WireGuard (docs/design/pc-at-home.md)
+# 57: without kiwi-killswitch, IPv6 beside a VPN that carries the Internet is refused by policy rules, not by routes: they are gone
+# with the connection also after NetworkManager was restarted
+VERSION = 58        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -99,12 +105,11 @@ if [ -s /var/lib/kiwi-client/unlock.json ]; then [ -s /var/lib/kiwi-client/unloc
 # second), and where that connection asks its master for names, which is the master itself (its first DNS server):
 # which master is first goes by its group's exit, so only the address names it (agent 18; 48: no longer the first
 # address of a route, which is the desktop's own group's with one address on both masters)
-# gw is the network's gateway on a LAN the agent checked (exit_gateway, its name; agent 32), none no master (split tunnel,
-# or the kill switch's own or off)
+# At home with full tunnel the site's node does (exit_gateway, its name). none: no master (split tunnel, or the kill switch's
+# own or off)
 x=$(cat /var/lib/kiwi-client/exit 2>/dev/null)
 if [ -s /var/lib/kiwi-client/vpn-b.sum ]; then
-    if [ "$x" = gw ]; then
-        g=$(cut -d'|' -f1 /run/kiwi-client-watch/verified 2>/dev/null); [ -n "$g" ] && echo "exit_gateway $g"
+    if [ "$x" != none ] && [ -s /run/kiwi-client-watch/home ]; then echo "exit_gateway $(cut -d' ' -f2 /run/kiwi-client-watch/home)"
     elif [ "$x" != none ]; then
         echo "exit ${x:-a}"
         c=$(cat /var/lib/kiwi-client/vpn.name 2>/dev/null); [ "$x" = b ] && c=$c-b
@@ -112,6 +117,10 @@ if [ -s /var/lib/kiwi-client/vpn-b.sum ]; then
         case $n in ""|*[!0-9.]*) ;; *) echo "exit_via $n" ;; esac
     fi
 fi
+# Auto-connect on: the control node gives it its tickets and the network's gateway nodes; and the one that is the other end of its
+# VPN now, whose site's nodes it is named then (docs/design/pc-at-home.md; agent 55)
+[ "$(cat /var/lib/kiwi-client/auto 2>/dev/null)" = on ] && echo "near on"
+[ -s /run/kiwi-client-watch/home ] && echo "home $(cut -d' ' -f2 /run/kiwi-client-watch/home)"
 [ -s /var/lib/kiwi-client/auto ] && echo "auto_connect $(cat /var/lib/kiwi-client/auto)"        # on or off (agent 32; one master too: 39)
 # its kill switch, when something is wrong with it: none on a managed desktop, which has the network's locked file and its
 # Internet beside the VPN (backlog 274, found on a freshly installed one, 22 Dec 2026); a network file it refused, with its
@@ -123,7 +132,7 @@ if [ ! -e /var/lib/kiwi-client/ks.old ] && { [ -e /var/lib/kiwi-client/ks.going 
 if [ "$(cat /var/lib/kiwi-client/kind 2>/dev/null)" = managed ] && [ -s /var/lib/kiwi-client/ks.json ] && { [ ! -x /usr/local/sbin/kiwi-killswitchd ] || [ -n "$half" ]; }; then
     echo "killswitch missing$why"
 elif [ -e /var/lib/kiwi-client/ks.stopped ]; then echo "killswitch stopped"         # (its service does not run: agent 44)
-elif [ -s /var/lib/kiwi-client/ks.error ]; then echo "killswitch refused $(head -c 160 /var/lib/kiwi-client/ks.error | tr -cd ' -~')"
+elif [ -s /var/lib/kiwi-client/ks.error ]; then echo "killswitch refused$(sed 's/^/-/' /var/lib/kiwi-client/ks.stands 2>/dev/null) $(head -c 160 /var/lib/kiwi-client/ks.error | tr -cd ' -~')"
 elif [ -s /var/lib/kiwi-client/ks.aside ]; then echo "killswitch aside $(cut -d' ' -f2 /var/lib/kiwi-client/ks.aside | tr -cd '0-9')"   # (root's panic, since when: 44)
 elif [ -e /var/lib/kiwi-client/ks.old ]; then echo "killswitch old$why"; fi
 # the tunnel in force, and whether its person may change it, as the kill switch's status says (agent 46): `network_choice`
@@ -170,15 +179,13 @@ SCRIPT = r'''#!/bin/bash
 # update the system now, apply the profile now. Nothing else: never a command.
 d=%(dir)s
 VERSION=%(version)s
-KS_NEEDS=0.4.5          # the kiwi-killswitch it works with, or a later one (clientagent.KS_NEEDS)
-KS_MANAGED=0.5.0        # and on a managed computer: its app and switch for everybody (clientagent.KS_MANAGED)
+KS_NEEDS=0.7.0          # the kiwi-killswitch it works with, or a later one (clientagent.KS_NEEDS)
+KS_MANAGED=0.7.0        # and on a managed computer: its app and switch for everybody (clientagent.KS_MANAGED)
 . "$d/conf" || exit 0
 st=/var/lib/kiwi-client; mkdir -p -m 0700 "$st" 2>/dev/null
 ks_needs() { if [ "$(cat "$st/kind" 2>/dev/null)" = managed ]; then echo "$KS_MANAGED"; else echo "$KS_NEEDS"; fi; }
 ks_new() { local n; n=$(ks_needs); [ -n "$1" ] && [ "$(printf '%%s\n%%s\n' "$n" "$1" | sort -V | head -n 1)" = "$n" ]; }      # VERSION: new enough
-# With the kill switch in full, the control node's LAN address is reached while the network's gateway is trusted and the address
-# is on this computer's own LAN. While a master carries the Internet, only the gateways' check addresses are open on the
-# LAN, and only to root
+# With the kill switch in full, the control node's LAN address is not reached (the LAN is closed): its VPN address is, at home too
 ''' + machineagent.WAYS.strip("\n").replace("%", "%%") + r'''
 luks() {        # the LUKS disk the system starts from (under /sysroot on Fedora Atomic, else /), and once bound the one with
     # its UUID: not the first one lsblk lists, which may be a stick or a second encrypted disk (the outside review of
@@ -358,6 +365,7 @@ if [ "${1:-}" = leave ]; then
     # this computer leaves the network: everything the agent put on it goes, the agent last
     [ "$(id -u)" = 0 ] || { echo "as root: sudo $0 leave" >&2; exit 2; }
     systemctl disable --now -q kiwi-client-agent.timer 2>/dev/null; systemctl disable --now -q kiwi-client-watch.service 2>/dev/null
+    nft delete table ip kiwi_client_near 2>/dev/null; nft delete table ip kiwi_client_way 2>/dev/null; ip route flush proto 76 2>/dev/null
     dev=$(luks); slot=$(cat "$st/unlock.slot" 2>/dev/null)
     if [ -n "$slot" ] && [ -n "$dev" ]; then clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1 && echo "the disk no longer unlocks by the network's Tang servers (its LUKS password does, as before)"; fi
     con=$(cat "$st/vpn.name" 2>/dev/null)     # the one it made, not one of the same name made by hand
@@ -444,6 +452,7 @@ unlocked() {    # POLICY or nothing: a disk a person bound (bind) kept bound to 
     # (20 s: servers that cannot be reached held every report for over two minutes, 19 Dec 2026)
     : > "$st/unlock.tried"
     key=$(timeout "${KIWI_CLEVIS_WAIT:-20}" clevis luks pass -d "$dev" -s "$slot" 2>/dev/null) || { say "its disk's new Clevis policy waits: its Tang servers do not answer now"; return 0; }
+    key=$(printf '%%s' "$key" | tail -n 1)          # (cryptsetup's warning on a machine low on memory comes before the key, unlock.ADD_KEY_SCRIPT)
     before=$(slots "$dev")
     if printf '%%s' "$key" | clevis luks bind -y -k - -d "$dev" sss "$cfg" >/dev/null 2>"$err"; then
         new=$(slots "$dev" | comm -13 <(printf '%%s\n' "$before") - | head -n 1)
@@ -740,6 +749,10 @@ ks_put() {      # POLICY [quiet]: written whole, by a rename, and only when the 
     # switch's drills, 22 Dec 2026: another valid file, and a link, stayed). It is never taken away while the network has
     # a policy: the kill switch forgets its person's mode with the file
     local want=$1 f=/etc/kiwi-killswitch/network.json sum was own=
+    # (the first one: only once the masters' connections are made, with their mark and up by themselves. A kill switch that refuses
+    # its first file closes the computer but for WireGuard's packets with the marks of the connections there are, and only through
+    # those comes a file it takes; docs/design/pc-at-home.md)
+    if [ -n "$want" ] && [ ! -e "$f" ] && [ ! -e "$st/vpn.ready" ]; then return 0; fi
     if [ -z "$want" ]; then
         if [ -f "$st/killswitch.sum" ]; then rm -f "$f" "$st/killswitch.sum"; say "the kill switch's network policy is gone"; fi
         return 0
@@ -772,24 +785,26 @@ ks_afresh() {   # the network's file again, one line end longer: the kill switch
 }
 # ---- Its VPN and the kill switch (backlog 196, 18 Dec 2026; with one master as with two since agent 39). The masters'
 # connections are this agent's: up when the kill switch is set to full or network, the Internet through the first master that
-# answers, and through the network's gateway on a LAN this agent checked itself. The kill switch reads it all from its network
+# answers, and at home through the site's node, inside WireGuard too. The kill switch reads it all from its network
 # file and only protects: it changes none of the masters' connections (kiwi-killswitch's docs/network-masters.md). With
 # Auto-connect (the owner: "if we change location it can properly enable the VPN and change the kill switch properly") a
 # watch (kiwi-client-watch.service, `watch`) does so at once, told by NetworkManager and by the kill switch; with Auto-connect
 # off the minute's report looks
 wst=/run/kiwi-client-watch          # what the watch keeps between two looks: in RAM
-# what this agent checked of a LAN: in RAM, with this boot and NetworkManager's run (its InvocationID, which the kill switch
-# wants in the record as nm_invocation). NetworkManager numbers its activations from 1 again after a start: an older
-# record could name the activation of another LAN (review of 18 Dec 2026)
-vrec=$wst/verified
 ks_status() { kiwi-killswitch status 2>/dev/null; }
-ks_seen() {     # STATUS: whether the kill switch here is one this agent works with: 0.4.5 or later (ks_needs). Its status says
+ks_seen() {     # STATUS: whether the kill switch here is one this agent works with: 0.7.0 or later (ks_needs). Its status says
     # so (`version`, there from its start on, also before it has read the network's file; one without it is older). An older
-    # one is told plainly, once here and in each report, and no LAN counts as checked with it
-    local v e t
+    # one is told plainly, once here and in each report
+    local v e t c m
     [ -n "$1" ] || return 0
     # a file it refused (network_error: it keeps the last good one, or has none): said once for each reason, and in each report
     e=$(printf '%%s\n' "$1" | ks_key network_error | tr -cd ' -~' | cut -c1-160)
+    # (and how the computer stands meanwhile, network_refused: closed; or open, which with split tunnel is what the last good file
+    # says, and in any other mode means that nothing is protected. One before 0.7.0 without a good file: `armed` false and no mode)
+    c=$(printf '%%s\n' "$1" | ks_key network_refused); m=$(printf '%%s\n' "$1" | ks_key network_mode)
+    [ -n "$c" ] || [ -z "$e" ] || [ -n "$m" ] || [ "$(printf '%%s\n' "$1" | ks_key armed | tr 'A-Z' 'a-z')" = true ] || c=open
+    case $e:$c:$m in :*) c= ;; *:closed:*) c=closed ;; *:open:network) c= ;; *:open:*) c=open ;; *) c= ;; esac
+    if [ -n "$c" ]; then note "$st/ks.stands" "$c"; else rm -f "$st/ks.stands"; fi
     if [ -z "$e" ]; then rm -f "$st/ks.error"
     elif [ "$e" != "$(cat "$st/ks.error" 2>/dev/null)" ]; then
         printf '%%s\n' "$e" > "$st/ks.error"; say "the kill switch refused the network's file: $e"
@@ -797,6 +812,7 @@ ks_seen() {     # STATUS: whether the kill switch here is one this agent works w
     # the tunnel in force and whether its person may change it (network_mode, network_choice), for the report
     t=$(printf '%%s\n' "$1" | sed -n 's/^\(network_mode\|network_choice\) = \(.*\)/\1 \2/p' | tr 'A-Z' 'a-z')
     [ "$t" = "$(cat "$st/ks.tunnel" 2>/dev/null)" ] || printf '%%s\n' "$t" > "$st/ks.tunnel"
+    auto_own "$1"
     # set aside by root's `kiwi-killswitch panic` (network_aside): no protection until the network sends changed settings.
     # Root's way out of a file that locks a computer out, so the agent does not undo it; it says so, here and in each report
     if [ "$(printf '%%s\n' "$1" | ks_key network_aside | tr 'A-Z' 'a-z')" = true ]; then
@@ -814,26 +830,26 @@ ks_seen() {     # STATUS: whether the kill switch here is one this agent works w
 ks_now() {      # STAT: the kill switch's status (GetStatus, by its own command). The watch keeps what it read and reads again
     # after each of the kill switch's signals (events), every 5 minutes, and with every look while it gets no signals; a
     # look without the watch reads each time. Nothing without a kill switch here, or while it does not answer
-    if [ ! -x /usr/local/sbin/kiwi-killswitchd ]; then STAT= KS_AT=; rm -f "$st/ks.ok" "$st/ks.old" "$st/ks.error" "$st/ks.aside" "$st/ks.tunnel"; return 0; fi
+    if [ ! -x /usr/local/sbin/kiwi-killswitchd ]; then STAT= KS_AT=; auto_own ""; rm -f "$st/ks.ok" "$st/ks.old" "$st/ks.error" "$st/ks.stands" "$st/ks.aside" "$st/ks.tunnel"; return 0; fi
     if [ -z "${KS_LISTENS:-}" ] || [ -n "${KS_NEW:-}" ] || [ -z "${KS_STAT:-}" ] || [ $((SECONDS - ${KS_AT:-0})) -ge "${KIWI_KS_POLL:-300}" ]; then
-        KS_STAT=$(ks_status); KS_AT=$SECONDS; KS_NEW=; KS_WAIT=
+        KS_STAT=$(ks_status); KS_AT=$SECONDS; KS_NEW=
     fi
     STAT=$KS_STAT; ks_seen "$STAT"
 }
 ks_key() { sed -n "s/^$1 = //p" | head -n 1; }                      # KEY: its value in the kill switch's status (stdin)
 mode_of() {     # the mode that counts now, from STAT: the kill switch's (full, network, own, off: its person's pick, or the network's
     # on a managed computer). Without a kill switch here: how this computer was added, or what the network set (its profile: full, off, or
-    # network for split). Nothing while a kill switch that is here does not say
-    if [ -x /usr/local/sbin/kiwi-killswitchd ]; then printf '%%s\n' "$STAT" | ks_key network_mode
+    # network for split). Nothing while a kill switch that is here does not say. One that refused its first file is closed and names
+    # no mode: full then, so that the masters' connections come up, by which alone a better file comes (a real boot, 24 Dec 2026:
+    # left as they were, down since the last "off", the computer was shut out for good)
+    if [ -x /usr/local/sbin/kiwi-killswitchd ]; then
+        m=$(printf '%%s\n' "$STAT" | ks_key network_mode)
+        [ -n "$m" ] || [ "$(printf '%%s\n' "$STAT" | ks_key network_refused)" != closed ] || m=full
+        echo "$m"
     elif m=$(cat "$st/vpn.mode" 2>/dev/null) && { [ "$m" = full ] || [ "$m" = off ]; }; then echo "$m"
     else echo network; fi
 }
 boot_now() { cat /proc/sys/kernel/random/boot_id 2>/dev/null; }
-nm_run() {      # NetworkManager's run now: its InvocationID (32 hex digits), new with every start; nothing when it cannot be read
-    local id; id=$(systemctl show -p InvocationID --value NetworkManager.service 2>/dev/null)
-    case $id in *[!0-9a-f]*) return 0 ;; esac
-    [ "${#id}" = 32 ] && echo "$id"
-}
 watch_set() {   # yes|no: its watch enabled and running, or not; true when that changed it
     if [ "$1" = yes ]; then
         systemctl is-enabled -q kiwi-client-watch.service 2>/dev/null && return 1
@@ -843,54 +859,83 @@ watch_set() {   # yes|no: its watch enabled and running, or not; true when that 
         systemctl disable -q --now kiwi-client-watch.service 2>/dev/null
     fi
 }
-auto_of() {     # PROFILE: its masters, the network's gateways and the kill switch's file, kept for every look; and Auto-connect. Its
+auto_of() {     # PROFILE: its masters and the kill switch's file, kept for every look; and Auto-connect. Its
     # watch runs with a place on the VPN, on or off: the kill switch's mode is followed at once in both. Auto-connect
     # (off: `auto_connect off`, the choice made for this computer) only decides whether its VPN is moved: to the other
-    # master, and to the network's gateway on a LAN this agent checked (the owner, 22 Dec 2026)
-    local p=$1 was
+    # master, and at home to the site's node (the owner, 22 Dec 2026)
+    local p=$1
     sed -n 's/^master //p' "$p" > "$st/masters.new" && mv -f "$st/masters.new" "$st/masters"
-    sed -n 's/^gateway //p' "$p" > "$st/gateways.new" && mv -f "$st/gateways.new" "$st/gateways"
     sed -n 's/^killswitch //p' "$p" | base64 -d > "$st/ks.json.new" 2>/dev/null && mv -f "$st/ks.json.new" "$st/ks.json"
     rm -f "$st/ks.json.new"
     if [ ! -s "$st/masters" ]; then         # no place on the VPN (any more): nothing to look at
-        rm -f "$st/masters" "$st/gateways" "$st/ks.json" "$st/prefer" "$st/ksmode" "$st/exit" "$st/auto" "${vrec:?}"
+        rm -f "$st/vpn.ready" "$st/masters" "$st/ks.json" "$st/prefer" "$st/ksmode" "$st/exit" "$st/auto" "$st/auto.set" "$st/auto.own" "$st/near"
         watch_set no; return 0
     fi
     grep -q '^b ' "$st/masters" || rm -f "$st/prefer"
-    was=$(cat "$st/auto" 2>/dev/null)
-    if [ "$(sed -n 's/^auto_connect //p' "$p")" = off ]; then
-        echo off > "$st/auto"; [ "$was" = off ] || say "Auto-connect is off: its VPN stays with its first master, on every LAN"
-    else
-        echo on > "$st/auto"; [ "${was:-on}" = on ] || say "Auto-connect is on: its VPN follows where it is"
-    fi
+    if [ "$(sed -n 's/^auto_connect //p' "$p")" = off ]; then echo off > "$st/auto.set"; else echo on > "$st/auto.set"; fi
+    auto_now
     watch_set yes
     return 0
 }
-ks_text() {     # the kill switch's file: the network's (its profile), `prefer` the master that answers, and this agent's word on the
-    # LAN it checked (`verified`, with NetworkManager's run: nm_invocation, and how often the card had lost its link when
-    # it was checked: link_losses) while it is of this boot and of NetworkManager's run, and the file still lists that
-    # gateway: the kill switch refuses a whole file whose record names another
-    local j g dev act boot nm ll m
+auto_now() {    # Auto-connect as it counts ($st/auto): what the network set; or its person's own choice (auto_own), where the network
+    # leaves the tunnel to them: a computer that is not managed, or a managed one with `tunnel_choice` (the network's file says so)
+    local was now
+    line was "$st/auto"; line now "$st/auto.set"
+    if [ -s "$st/auto.own" ] && grep -Eq '"locked": *false|"choice": *true' "$st/ks.json" 2>/dev/null; then line now "$st/auto.own"; fi
+    [ -n "$now" ] && [ "$now" != "$was" ] || return 0
+    echo "$now" > "$st/auto"
+    if [ "$now" = off ]; then say "Auto-connect is off: its VPN stays with its first master, on every LAN"
+    elif [ -n "$was" ]; then say "Auto-connect is on: its VPN follows where it is"; fi
+}
+auto_own() {    # STATUS: its person's own choice, which the kill switch keeps (network_auto_connect: on or off; none without it)
+    local x= was
+    case $'\n'${1,,}$'\n' in *$'\nnetwork_auto_connect = on\n'*) x=on ;; *$'\nnetwork_auto_connect = off\n'*) x=off ;; esac
+    line was "$st/auto.own"; [ "$x" != "$was" ] || return 0
+    if [ -n "$x" ]; then echo "$x" > "$st/auto.own"; else rm -f "$st/auto.own"; fi
+    [ ! -s "$st/masters" ] || auto_now
+}
+ks_text() {     # the kill switch's file: the network's (its profile), `prefer` the master that answers, the nodes this computer may
+    # try as the other end of its VPN (`nodes`: WireGuard's own packets get out to these, on any LAN), and at home the
+    # site's DNS server before the master's, in that master's own list (docs/design/pc-at-home.md)
+    local j m k v l n=0 out= seen=" "
     j=$(cat "$st/ks.json" 2>/dev/null); [ -n "$j" ] || return 0
     if [ "$(cat "$st/prefer" 2>/dev/null)" = b ] && m=$(master_name b) && [ -n "$m" ]; then
         j=$(printf '%%s' "$j" | sed "s/\"prefer\": \"[^\"]*\"/\"prefer\": \"$m\"/")
     fi
-    if [ -e "$st/ks.ok" ] && [ -s "$vrec" ] && IFS='|' read -r g dev act boot nm ll < "$vrec" && [ -n "$act" ] && [ -n "$nm" ] && [ "$boot" = "$(boot_now)" ] \
-            && [ "$nm" = "$(nm_run)" ] && cut -d' ' -f4- "$st/gateways" 2>/dev/null | grep -qxF "$g"; then
-        case $ll in ""|*[!0-9]*) ;; *)
-            j="${j%%\}}, \"verified\": {\"activation\": \"$act\", \"device\": \"$dev\", \"gateway\": \"$g\", \"link_losses\": $ll, \"nm_invocation\": \"$nm\"}}" ;;
+    line v "$wst/home.dns"
+    if [ -n "$v" ]; then        # (LETTER ADDRESS [later]; the masters stand in the file in their letters' order. One without a server: left)
+        read -r l v m <<< "$v"; if [ "$l" = b ]; then l=2; else l=1; fi
+        case $m$j in
+            *'"dns": []'*) ;;
+            later*) j=$(printf '%%s' "$j" | sed "s/\"dns\": \[\([^]]*\)\]/\"dns\": [\1, \"$v\"]/$l") ;;
+            *) j=$(printf '%%s' "$j" | sed "s/\"dns\": \[/&\"$v\", /$l") ;;
         esac
     fi
+    if [ "$(cat "$st/auto" 2>/dev/null)" != off ] && [ -s "$st/near" ]; then
+        while read -r m k _ _ v _; do
+            case $m${v%%%%:*} in *[!A-Za-z0-9.-]*) continue ;; esac
+            case $k in *[!A-Za-z0-9+/=]*) continue ;; esac
+            case $v in 10.*:*|192.168.*:*|172.1[6-9].*:*|172.2[0-9].*:*|172.3[01].*:*) ;; *) continue ;; esac
+            case $seen in *" $k "*) continue ;; esac
+            seen="$seen$k "; n=$((n + 1)); [ "$n" -le 256 ] || break
+            out="$out${out:+, }{\"name\": \"$m\", \"key\": \"$k\", \"endpoint\": \"$v\"}"
+        done < "$st/near"
+    fi
+    [ -z "$out" ] || j="${j%%\}}, \"nodes\": [$out]}"
     printf '%%s' "$j"
 }
 ks_again() { [ -s "$st/ks.json" ] && killswitch quiet; }
-unverify() {    # the record of a checked LAN goes (another activation, another LAN, a check that failed); the kill switch is told
-    [ -e "$vrec" ] || return 0
-    rm -f "${vrec:?}" "${wst:?}/checked" "${wst:?}/failed"; ks_again
+ks_look() {     # the peers changed: the kill switch looks every 15 s only, and at once when its file is written. The same bytes, so
+    # that a set-aside stays
+    ks_again
+    ( flock -w 10 6; f=/etc/kiwi-killswitch/network.json
+      [ -s "$f" ] && [ ! -L "$f" ] && rm -f "$f.new" && cat "$f" > "$f.new" && chmod 0644 "$f.new" && mv -fT "$f.new" "$f" ) 6>/run/kiwi-client-ks.lock
 }
-forget() {      # nothing this agent checked counts any more: when its watch starts and when it stops (no record outlives it)
+forget() {      # the masters are the other end of its VPN again: when its watch starts and when it stops (no peer of a node outlives it)
     mkdir -m 0700 "$wst" 2>/dev/null
-    rm -f "${vrec:?}" "${wst:?}/tried" "${wst:?}/checked" "${wst:?}/failed"; ks_again
+    masters_read; home_off "its watch starts or stops"; near_off; near_tell; near_ways_off
+    rm -f "${wst:?}/near.took"              # (this run knows none of the nodes yet: the file is read anew, also after a watch that was killed)
+    ks_again
 }
 # The watch is this agent's one part that never rests, and each program it starts costs a laptop's battery 1 to 10 ms of CPU time:
 # 5 %% of a core with agent 49. What it does every 2 s starts none but the echo: `clock`, `line` and `masters_read` are the
@@ -898,13 +943,14 @@ forget() {      # nothing this agent checked counts any more: when its watch sta
 clock() { printf -v NOW '%%(%%s)T' -1; }                               # NOW: the time in seconds
 line() { local l_=; [ ! -e "$2" ] || IFS= read -r l_ 2>/dev/null < "$2"; printf -v "$1" %%s "$l_"; }       # VAR FILE: its first line
 note() { local n_; line n_ "$1"; [ "$n_" = "$2" ] || echo "$2" > "$1"; }                                       # FILE WORD: written only when it is another
-declare -A MN=() MA=() MC=()
-masters_read() { # the masters of its profile: MN its name, MA its own VPN address, MC its connection, each by its letter
-    local l n a c
-    MN=() MA=() MC=(); line c "$st/vpn.name"; MC[a]=$c MC[b]=$c-b
+declare -A MN=() MA=() MH=() MC=()
+masters_read() { # the masters of its profile, each by its letter: MN its name, MC its connection, MA its address there (a second master's is in its
+    # range for phones), MH its own VPN address: at home everything asks it there, a node that has no way to it goes through the other one
+    local l n a h c
+    MN=() MA=() MH=() MC=(); line c "$st/vpn.name"; MC[a]=$c MC[b]=$c-b
     [ -e "$st/masters" ] || return 0
-    while read -r l n _ _ a _; do
-        case $l in a|b) [ -n "${MN[$l]:-}" ] || { MN[$l]=$n; MA[$l]=$a; } ;; esac
+    while read -r l n _ _ a h _; do
+        case $l in a|b) [ -n "${MN[$l]:-}" ] || { MN[$l]=$n; MA[$l]=$a; MH[$l]=$h; } ;; esac
     done 2>/dev/null < "$st/masters"
 }
 conn_of() { local c; c=$(cat "$st/vpn.name" 2>/dev/null); [ "$1" = b ] && c=$c-b; echo "$c"; }       # LETTER: its connection
@@ -927,7 +973,7 @@ dns_of() {      # LETTER: its master's DNS server (the profile's), else its conn
     if [ -n "$ip" ] && [ "$ip" != - ]; then echo "$ip"; return 0; fi
     asked_of "$(conn_of "$1")"
 }
-echoes() {      # LETTER: its master answers an ICMP echo at its own VPN address, through its own connection, within a second. An
+echoes() {      # LETTER: its master answers an ICMP echo at its address there, through its own connection, within a second. An
     # echo and nothing else: a check that falls back to TCP takes a refusal for an answer (kiwi-app's finding). Every group
     # of the VPN may ping its master (kiwi-modules' vpn-server)
     # (MISS: asked in this very turn already, without an answer: still)
@@ -1001,22 +1047,25 @@ pick() {        # exit|prefer: PICK, a or b (after masters_read), the master tha
     fi
     return 0
 }
-v6_args() {     # yes|no (its never-default): V6, the IPv6 part of a master's connection. The network's VPN carries IPv4 only. With
-    # kiwi-killswitch here: IPv6 disabled on the connection, as ever (the kill switch blocks IPv6 itself). Without it, the
-    # connection that carries the Internet has an unreachable route for all of IPv6 while it is up, in two halves, which
-    # win over a LAN card's default route whatever its metric: a program gets "no route" at once and takes IPv4, and
-    # nothing leaves by IPv6 beside the VPN. The routes are in the connection's own profile: NetworkManager sets them
-    # and takes them away with the connection, also while this agent does not run. (never-default for IPv6: else
-    # NetworkManager routes IPv6 into the tunnel for a config whose AllowedIPs name ::/0, where it is dropped without
-    # an answer and a program waits for its timeout: NetworkManager 1.58, 22 Dec 2026)
-    V6=(ipv6.method disabled ipv6.never-default no ipv6.routes "")
-    if [ "$1" = no ] && [ ! -x /usr/local/sbin/kiwi-killswitchd ] && [ ! -e "$st/v6.none" ]; then
-        V6=(ipv6.method link-local ipv6.never-default yes ipv6.routes "::/1 type=unreachable, 8000::/1 type=unreachable")
-    fi
+v6_args() {     # yes|no (its never-default): V6, the IPv6 part of a master's connection. The network's VPN carries IPv4 only, so IPv6 is
+    # disabled on it. With kiwi-killswitch here nothing more (it blocks IPv6 itself). Without it, the connection that carries
+    # the Internet refuses all other IPv6 while it is up: a program gets "network unreachable" at once and takes IPv4, and
+    # nothing leaves by IPv6 beside the VPN. Two policy rules: the LAN's own routes first, then no way. (Not a route shorter
+    # than /7: one for the Internet in pieces, such as 2000::/3, is no LAN's.) Another VPN's own rules come before them when
+    # it starts later, and behind them when it was up first (wg-quick takes the next free priority). They are in the
+    # connection's own profile: NetworkManager sets them and takes them away
+    # with the connection, also while this agent does not run. Rules, not unreachable routes: a NetworkManager that
+    # was restarted or died with the connection up took its rules away with it afterwards, and left the routes: a computer
+    # without IPv6 until its next start (NetworkManager 1.58, tests/drills/desktop-ipv6.py, 25 Dec 2026)
+    # (never-default for either master's connection: NetworkManager's own rules for a config that names ::/0 would come first)
+    V6=(ipv6.method disabled ipv6.never-default no ipv6.routes "" ipv6.routing-rules "") V6_SHUT=
+    [ ! -x /usr/local/sbin/kiwi-killswitchd ] && [ ! -e "$st/v6.none" ] || return 0
+    V6[3]=yes
+    [ "$1" = yes ] || V6_SHUT=1 V6[7]="priority 32700 from ::/0 table 254 suppress_prefixlength 6, priority 32701 from ::/0 type unreachable"
 }
-v6_none() {     # CONNECTION: NetworkManager here does not take these routes (the type unreachable: 1.36 or later). Said once; its
+v6_none() {     # CONNECTION: NetworkManager here does not take these rules (an old one). Said once; its
     # IPv6 is as before, and it is tried again with the next profile
-    [ -e "$st/v6.none" ] || say "NetworkManager does not take an unreachable IPv6 route for its VPN connection $1 ($(tr '\n' ' ' < "$err" | cut -c1-120)): its IPv6 stays as it was"
+    [ -e "$st/v6.none" ] || say "NetworkManager does not take an unreachable IPv6 rule for its VPN connection $1 ($(tr '\n' ' ' < "$err" | cut -c1-120)): its IPv6 stays as it was"
     : > "$st/v6.none"
 }
 exit_set() {    # a, b, gw or none: the masters' connection with the default route (a: its first, b: its second; gw: neither, the
@@ -1033,10 +1082,13 @@ exit_set() {    # a, b, gw or none: the masters' connection with the default rou
         c=$(conn_of "$x"); nd=yes; [ "$x" = "$1" ] && nd=no
         v6_args "$nd"                                       # (its IPv6 part goes with it: asked and set together)
         u=$(conn_uuid "$c"); u=(${u:+uuid} "${u:-$c}")
-        [ "$(nmcli -g ipv4.never-default,ipv6.method connection show "${u[@]}" 2>/dev/null | tr '\n' ' ')" = "$nd ${V6[1]} " ] && continue
+        case $(nmcli -g ipv4.never-default,ipv6.never-default,ipv6.routing-rules connection show "${u[@]}" 2>/dev/null | tr '\n' ' ') in
+            "$nd ${V6[3]} "*unreachable*) [ -z "$V6_SHUT" ] || continue ;;
+            "$nd ${V6[3]} "*) [ -n "$V6_SHUT" ] || continue ;;
+        esac
         # (the one that is to take it waits: the other keeps it so long)
         again_ok "$c" "never-default $nd" || { [ "$nd" = yes ] && continue; break; }
-        if [ "${V6[1]}" != disabled ] && ! nmcli connection modify "${u[@]}" "${V6[@]}" >/dev/null 2>"$err"; then v6_none "$c"; v6_args "$nd"; fi
+        if [ -n "$V6_SHUT" ] && ! nmcli connection modify "${u[@]}" "${V6[@]}" >/dev/null 2>"$err"; then v6_none "$c"; v6_args "$nd"; fi
         nmcli connection modify "${u[@]}" ipv4.never-default $nd "${V6[@]}" >/dev/null 2>&1
         # up again, not `device reapply`: a reapply drops the peer's preshared key (lab, 7 Dec 2026)
         if active "$c"; then nmcli -w 15 connection up "${u[@]}" >/dev/null 2>&1; unset ACTIVE; fi
@@ -1157,100 +1209,579 @@ masters_set() { # yes|no [OWN]: the masters' connections up (and up by themselve
         fi
     done
 }
-gw_answers() {  # DEVICE CHECKS: a machine of the network answers at one of these (ADDRESS:PORT or ADDRESS:PORT=NAME, ...) out of
-    # this device, with a certificate of the network's CA for its name: NAME, the gateway's own page (its reverse proxy,
-    # which sends on to the network's status page), else the control page's. As root: the kill switch lets root through to
-    # exactly these until the LAN is checked. 0: one does. 2: none does, and one answered otherwise: with a certificate
-    # that is not of the network's CA or not for that name, or with no TLS (curl's 35, 51, 60, 83). 1: none does, and
-    # nothing answered at any (no connection, none in time)
-    # (the address from its settings: the watch runs on while a report moves it to the control page's new one)
-    local host= a name rc other= l
-    while IFS= read -r l; do case $l in URL=*) host=${l#URL=}; break ;; esac; done 2>/dev/null < "$d/conf"
-    host=${host:-$URL}
-    host=${host#https://}; host=${host%%%%/*}; host=${host%%%%:*}
-    for a in ${2//,/ }; do
-        name=$host; case $a in *=*) name=${a#*=}; a=${a%%%%=*} ;; esac
-        case $name in ""|*[!A-Za-z0-9.-]*) continue ;; esac
-        curl -sS --interface "$1" --connect-timeout 3 --max-time 6 --cacert "$d/ca.pem" --resolve "$name:${a##*:}:${a%%%%:*}" \
-            -o /dev/null "https://$name:${a##*:}/" 2>/dev/null; rc=$?
-        [ "$rc" = 0 ] && return 0
-        case $rc in 35|51|60|83) other=1 ;; esac
-    done
-    [ -z "$other" ] || return 2
+# ---- At home the site's node is the other end of its VPN (docs/design/pc-at-home.md; backlog 389). The control node names every
+# gateway node of the network with its LAN address ($st/near, a line with its LAN's router at the end), and gives a ticket for each
+# master and site with each report. On a LAN with such an address the agent makes that node one more WireGuard peer of the
+# connection its key belongs to, first without an address. Home is where it completes a handshake, which only the node's key
+# can, whichever machine is the LAN's gateway; no LAN is trusted. Then the masters get their tickets, each through its own
+# tunnel, and the node takes over the ranges of every master, with full tunnel the Internet too. The masters' peers stay, with
+# their server's address alone: made anew without ranges and without a keepalive, so that no session of before says anything
+# and the next handshake means that this computer is elsewhere. The other nodes there become peers of their own for their one
+# VPN address (near_turn). Every turn asks the node for an echo; when it is silent, or the LAN is another one, the masters are
+# the other end again within seconds. Nothing here goes past WireGuard but, with split tunnel, the Internet: through the
+# LAN's own router, also where DHCP names the node (home_ways)
+declare -A NN=() NP=() NK=() NX=() NL=() ND=()  # by VPN address: name, public key, pre-shared key, address at the second master, LAN address; a gateway node's router (or -)
+declare -A NG=() NT=() NW=() NR=() NQ=() NEAR_LAN=()  # and: "try" or "direct", when it is tried next, tries so far, bytes received and sent, the LAN it was tried on
+declare -A NEAR_LEFT=()                         # to be told that this computer is reached through the master again: its interface
+declare -A HM=() HT=() HP=() HB=() HW=()       # at home, by the master's letter: echoes missed, when its ticket is renewed, when it is given again, the pause for that, the ticket's end
+NEAR_IF='' NEAR_TX=0 NEAR_LEFT_N=0 NEAR_ASKED=0 NEAR_TOLD='' NEAR_MORE=0 NEAR_AT=0 NEAR_TRIES=''
+HOME_V='' HOME_LAN='' HOME_DEV='' HOME_L='' HOME_N=0 HOME_LIST='' SHUT=none HOME_MUTE=0
+declare -A HOLD=() HOLD_N=() HOLD_LAN=()        # by VPN address: a node through which no master answered is left alone until then, how often so far, on this LAN
+declare -A NO=()                                # by VPN address: a node that is not on this LAN, or has no router beside it (ways_shut)
+HOME_ROUTES=76                                  # the mark (`proto`) of the routes it sets, by which they go again
+lan_of() {      # ADDRESS: DEV, the card on whose LAN it is, by the kernel's routes (/proc/net/route); nothing: none. The shell's own
+    local d to gw fl _r _u _m mask _x n o=$IFS
+    DEV=; IFS=.; set -- $1; IFS=$o; [ $# = 4 ] || return 0
+    n=$(( $1 | $2 << 8 | $3 << 16 | $4 << 24 ))
+    while read -r d to gw fl _r _u _m mask _x; do
+        case $d in Iface|"${MC[a]:-}"|"${MC[b]:-}") continue ;; esac
+        [ "$gw$to" != 0000000000000000 ] && [ "$gw" = 00000000 ] && [ "$mask" != FFFFFFFF ] && [ $((16#$fl & 1)) = 1 ] || continue
+        if [ $((n & 16#$mask)) = $((16#$to)) ]; then DEV=$d; return 0; fi
+    done 2>/dev/null < /proc/net/route
+}
+lan_now() {     # DEVICE: LAN_IS, the card with how often it, and what lies directly under it (a bridge's, a bond's cards), lost its link since
+    # it exists (a cable moved within seconds is no new activation to NetworkManager). Another word: another LAN
+    local f x n=0 i
+    line i "/sys/class/net/$1/ifindex"
+    for f in "/sys/class/net/$1/carrier_down_count" "/sys/class/net/$1"/lower_*/carrier_down_count; do line x "$f"; n=$((n + ${x:-0})); done
+    LAN_IS="$1|$i|$n"
+}
+near_ask() {    # at home, or not any more: its report tells the control node now, not with the next minute's. Again after 12 s, twice at
+    # most, while no report said so (near_said): one that ran already had been written before
+    local x=- y; [ -z "$HOME_V" ] || x=${NN[$HOME_V]}
+    line y "$wst/near.said"; [ -n "$y" ] || y=-
+    if [ "$x" = "$y" ]; then NEAR_TOLD=$x; return 0; fi
+    if [ "$x" != "$NEAR_TOLD" ]; then NEAR_TOLD=$x NEAR_MORE=2
+    elif [ "$NEAR_MORE" -gt 0 ] && [ $((SECONDS - NEAR_ASKED)) -ge 12 ]; then NEAR_MORE=$((NEAR_MORE - 1))
+    else return 0; fi
+    NEAR_ASKED=$SECONDS
+    systemctl start --no-block kiwi-client-agent.service 2>/dev/null
+}
+near_said() {   # the control node took the report in $body: which node it named, or none; and its tickets are in the answer ($resp): "home MASTER
+    # PC UNTIL NODES SIGNATURE" a line. In RAM: each counts for an hour
+    local x
+    [ -d "$wst" ] || mkdir -m 0700 "$wst" 2>/dev/null
+    x=$(sed -n 's/^home //p' "$body" | head -n 1); echo "${x:--}" > "$wst/near.said"
+    (umask 077; grep -xE 'home [0-9.]+ [0-9.]+ [0-9]+ [0-9.,]+ [0-9a-f]+' "$resp" > "$wst/tickets.new"); mv -f "$wst/tickets.new" "$wst/tickets"
+}
+ticket() {      # LETTER ADDRESS: TK, what that master is given so that it moves this computer's address to the node with this VPN address, and
+    # TK_ENDS; nothing: no ticket that counts for two more minutes
+    local k ask pc until nodes sign
+    TK= TK_ENDS=0; clock
+    while read -r k ask pc until nodes sign; do
+        [ "$k" = home ] && [ "$ask" = "${MA[$1]:-}" ] && [ "$until" -gt $((NOW + 120)) ] && [ "$until" -gt "$TK_ENDS" ] || continue
+        case ",$nodes," in *",$2,"*) TK="$2 $pc $until $nodes $sign" TK_ENDS=$until ;; esac
+    done 2>/dev/null < "$wst/tickets"
+}
+hand() {        # LETTER ADDRESS: the ticket in TK to this master, at MA through its own connection, at MH through the node; its answer in hand.LETTER
+    # shellcheck disable=SC2016
+    timeout 2 bash -c 'exec 8<>"/dev/tcp/$1/51826" && printf "%%s\n" "$2" >&8 && IFS= read -r x <&8 && printf "%%s\n" "$x"' _ "$2" "$TK" > "$wst/hand.$1" 2>/dev/null
+}
+master_keep() { # LETTER: this master's peer as it is now, kept for the way back ($wst/home.LETTER: CONNECTION KEY ENDPOINT RANGES, its
+    # pre-shared key in $wst/psk.LETTER). 1: no such peer
+    local key psk ep ip _h _r _t _k nodes=" ${NP[*]} "
+    while read -r key psk ep ip _h _r _t _k; do
+        [ -n "$_k" ] && [ "$ip" != "(none)" ] || continue           # (its own line, and a peer without ranges)
+        case $nodes in *" $key "*) continue ;; esac
+        (umask 077; if [ "$psk" = "(none)" ]; then : > "$wst/psk.$1"; else printf '%%s\n' "$psk" > "$wst/psk.$1"; fi)
+        echo "${MC[$1]} $key $ep $ip" > "$wst/home.$1"
+        return 0
+    done < <(wg show "${MC[$1]}" dump 2>/dev/null)
     return 1
 }
-link_losses() { # DEVICE: how often this card, and what lies directly under it (a bridge's, a bond's cards), lost its link since it
-    # exists: the kernel's own count, as the kill switch reads it
-    cat "/sys/class/net/$1/carrier_down_count" "/sys/class/net/$1"/lower_*/carrier_down_count 2>/dev/null | awk '{s += $1} END {print s + 0}'
+master_peer() { # LETTER [RANGES [KEEPALIVE]]: this master's peer made anew: with its server's address, and these ranges or none. (Made anew: a new
+    # peer has no session and no timer of before)
+    local ifc key ep _ip a=()
+    read -r ifc key ep _ip 2>/dev/null < "$wst/home.$1" || return 1
+    [ ! -s "$wst/psk.$1" ] || a=(preshared-key "$wst/psk.$1")
+    [ "$ep" = "(none)" ] || a+=(endpoint "$ep")
+    [ -z "${3:-}" ] || a+=(persistent-keepalive "$3")
+    wg set "$ifc" peer "$key" remove peer "$key" ${a[@]+"${a[@]}"} allowed-ips "${2:-}" 2>/dev/null
 }
-home_check() {  # HOME_IS: the network's gateway on this LAN, when this agent checked it on this very activation: its name, else nothing.
-    # Its router is one of the network's gateways with one of its MAC addresses, and a machine of the network answers at one of
-    # the gateway's check addresses with a certificate of the network's CA (gw_answers). A new activation (a cable, a Wi-Fi, a
-    # resume), a lost link, a new boot or a new start of NetworkManager ends what was checked before: `verified` goes from
-    # the kill switch's file at once, and is written anew after the check. The record names how often the card had lost
-    # its link, counted before the check (link_losses). While the record stands the check is repeated every 20 s. The
-    # record goes when nothing answers twice in a row, and at once when something answers without the network's
-    # certificate (gw_answers)
-    local gw dev line macs checks name mac act nm ll rec now last rc
-    HOME_IS= HOME_DUE=                                      # (HOME_DUE: a check that did not pass is due again within the minute)
-    # no kill switch here that takes a checked LAN (ks_seen): none is checked
-    [ -e "$st/ks.ok" ] || return 0
-    read -r gw dev < <(ip -4 route show default table main 2>/dev/null \
-        | awk '$1 == "default" && $2 == "via" {for (i = 4; i < NF; i++) if ($i == "dev") {print $3, $(i + 1); exit}}')
-    mac=; [ -n "$gw" ] && [ -n "$dev" ] \
-        && mac=$(ip neigh show "$gw" dev "$dev" 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "lladdr") {print tolower($(i + 1)); exit}}')
-    # the network's gateway with this address and this MAC address: two sites may have their routers at one address
-    # (192.168.1.1 at both), and the first line with it was taken for both (the kill switch's session, 22 Dec 2026)
-    line=; [ -n "$mac" ] && line=$(awk -v ip="$gw" -v mac="$mac" '$1 == ip && index("," $2 ",", "," mac ",") {print; exit}' "$st/gateways" 2>/dev/null)
-    if [ -z "$line" ]; then unverify; return 0; fi
-    read -r _ macs checks name <<< "$line"
-    HOME_AT="$dev $checks"
-    act=$(nmcli -g GENERAL.CON-PATH device show "$dev" 2>/dev/null)
-    case $act in /org/freedesktop/NetworkManager/ActiveConnection/*) ;; *) act= ;; esac
-    case ${act##*/} in ""|*[!0-9]*) unverify; return 0 ;; esac
-    nm=$(nm_run); [ -n "$nm" ] || { unverify; return 0; }         # (NetworkManager's run unknown: nothing the kill switch takes)
-    ll=$(link_losses "$dev")
-    rec="$name|$dev|$act|$(boot_now)|$nm|$ll"
-    now=$(date +%%s)
-    if [ "$(cat "$vrec" 2>/dev/null)" = "$rec" ] && [ "$checks" != - ]; then
-        last=$(cat "$wst/checked" 2>/dev/null); case $last in ""|*[!0-9]*) last=0 ;; esac
-        if [ "$((now - last))" -ge 0 ] && [ "$((now - last))" -lt 20 ]; then HOME_IS=$name; return 0; fi
-        echo "$now" > "$wst/checked"
-        gw_answers "$dev" "$checks"; rc=$?
-        if [ "$rc" = 0 ]; then rm -f "$wst/failed"; HOME_IS=$name; return 0; fi
-        HOME_DUE=1
-        if [ "$rc" = 1 ] && [ ! -e "$wst/failed" ]; then : > "$wst/failed"; HOME_IS=$name; return 0; fi
-        echo "$rec" > "$wst/tried"; unverify
-        if [ "$rc" = 2 ]; then say "the check of the gateway $name on $dev was answered without the network's certificate: this LAN counts as checked no more"
-        else say "the check of the gateway $name on $dev got no answer twice in a row: this LAN counts as checked no more"; fi
-        return 0
+home_ranges() { # HOME_ALL: the ranges of every master, with the Internet in full tunnel; HOME_OTHER: those of the other master's connection
+    local l r _i _k _e mode; line mode "$wst/mode"
+    HOME_ALL= HOME_OTHER=
+    for l in a b; do
+        read -r _i _k _e r 2>/dev/null < "$wst/home.$l" || continue
+        for r in ${r//,/ }; do
+            case $r in 0.0.0.0/0) continue ;; *:*) continue ;; esac
+            case ",$HOME_ALL," in *",$r,"*) continue ;; esac
+            HOME_ALL="$HOME_ALL${HOME_ALL:+,}$r"; [ "$l" = "$HOME_L" ] || HOME_OTHER="$HOME_OTHER $r"
+        done
+    done
+    [ "$mode" != full ] || HOME_ALL="$HOME_ALL,0.0.0.0/0"
+}
+home_ways() {   # ADDRESS DEVICE: the masters' servers through the LAN's real router, which the control node knows: a node that is the LAN's
+    # gateway takes the way to them with it when it goes. With split tunnel the Internet goes there too, where DHCP names another gateway (the
+    # node, which sends its LAN out through a master). Traffic alone: every name is asked inside WireGuard. They stay while this LAN does
+    local r=${ND[$1]:--} l ep _x mode d gw at def=
+    [ "$r" != - ] || return 0
+    lan_of "$r"; [ "$DEV" = "$2" ] && [ "$r" != "${NL[$1]%%:*}" ] || return 0
+    line mode "$wst/mode"
+    for l in a b; do
+        read -r _x _x ep _x 2>/dev/null < "$wst/home.$l" || continue
+        case $ep in *.*.*.*:*) ip route replace "${ep%%:*}/32" via "$r" dev "$2" proto "$HOME_ROUTES" metric 1 2>/dev/null ;; esac
+    done
+    if [ "$mode" = network ]; then
+        read -r gw d < <(ip -4 route show default dev "$2" 2>/dev/null | awk '!/ proto '"$HOME_ROUTES"' / && $2 == "via" {print $3; exit}')
+        [ -z "$gw" ] || [ "$gw" = "$r" ] || def=1
     fi
-    unverify
-    [ "$checks" != - ] || return 0
-    HOME_DUE=1
-    # once on each activation, and again every minute while it does not pass
-    if [ "$(cat "$wst/tried" 2>/dev/null)" = "$rec" ] && [ -z "$(find "$wst/tried" -mmin +1 2>/dev/null)" ]; then return 0; fi
-    echo "$rec" > "$wst/tried"
-    if gw_answers "$dev" "$checks"; then
-        printf '%%s\n' "$rec" > "$vrec"; echo "$now" > "$wst/checked"; rm -f "$wst/failed"; ks_again
-        say "on the network's own LAN (the gateway $name, checked on $dev): its Internet goes through the gateway once the kill switch trusts it"
-        HOME_IS=$name HOME_DUE=
+    if [ -n "$def" ]; then
+        if [ -n "$(ip route show default proto "$HOME_ROUTES" dev "$2" 2>/dev/null)" ]; then return 0; fi
+        (echo > "/dev/udp/$r/9") 2>/dev/null; sleep 0.2                       # (is there one? The kernel asks for its MAC address)
+        case $(ip neigh show "$r" dev "$2" 2>/dev/null) in
+            *lladdr*) ip route replace default via "$r" dev "$2" proto "$HOME_ROUTES" metric 1 2>/dev/null && say "split tunnel: the Internet goes through this LAN's router $r, not through the node $gw" ;;
+            *) say "this LAN's router $r does not answer: the Internet stays with the gateway DHCP named ($gw)"; NO[$1]=1; ways_shut ;;
+        esac
+    else ip route del default proto "$HOME_ROUTES" 2>/dev/null; fi
+    return 0
+}
+ways_shut() {   # split tunnel never sends the Internet to a node that DHCP names as the gateway, also not in the second before home is proven
+    # and home_ways put the LAN's router in its place (measured, 24 Dec 2026: 20 to 33 packets each time). So whatever has a node as
+    # its next hop is dropped and sent again by its program; not what goes to the node itself, nor WireGuard's packets, known by the
+    # mark they carry as WireGuard says it (nmcli's 51820 is 0x51820 there: written here as a number it shut the masters out, 24 Dec
+    # 2026). No mark: no rule. It stays while this agent does not run. Lifted for a node that did not shake hands on this LAN (another LAN with these addresses), or that has
+    # no router beside it
+    local v x a= m=
+    if near_want; then
+        for x in a b; do
+            [ -n "${MN[$x]:-}" ] || continue
+            v=$(wg show "${MC[$x]}" fwmark 2>/dev/null)
+            case $v in 0x*) case ", $m, " in *", $v, "*) ;; *) m="$m${m:+, }$v" ;; esac ;; *) m=; break ;; esac
+        done
+        for v in $HOME_LIST; do
+            [ -n "${NL[$v]:-}" ] || continue
+            [ "${ND[$v]}" = - ] || [ -n "${NO[$v]:-}" ] || a="$a${a:+, }${NL[$v]%%%%:*}"
+        done
     fi
+    [ -n "$m" ] || a=
+    [ "$a" != "$SHUT" ] || return 0
+    SHUT=$a
+    if [ -z "$a" ]; then nft delete table ip kiwi_client_way 2>/dev/null; return 0; fi
+    nft -f - 2>/dev/null <<N || SHUT=none
+table ip kiwi_client_way
+delete table ip kiwi_client_way
+table ip kiwi_client_way {
+    set nodes { type ipv4_addr; elements = { $a }; }
+    chain out { type filter hook output priority -5; policy accept; meta mark { $m } accept; rt nexthop @nodes ip daddr != @nodes drop; }
+    chain on { type filter hook forward priority -5; policy accept; rt nexthop @nodes ip daddr != @nodes drop; }
+}
+N
+}
+names_at() {    # ADDRESS: does a DNS server answer there for the network's domain? (a question by way of a file: one write, one packet)
+    local dom q l got
+    dom=$(awk '{print $4; exit}' "$st/masters" 2>/dev/null); [ -n "$dom" ] || return 1
+    q='\114\152\001\000\000\001\000\000\000\000\000\000'
+    for l in $(echo "$dom" | tr . ' '); do q=$q$(printf '\\%%03o' "${#l}")$l; done
+    # shellcheck disable=SC2059
+    printf "$q"'\000\000\006\000\001' > "$wst/names.q"
+    { exec 6<>"/dev/udp/$1/53"; } 2>/dev/null || return 1
+    cat "$wst/names.q" >&6 2>/dev/null
+    got=$(timeout 1 head -c 4 <&6 2>/dev/null | od -An -tu1 | awk 'NF >= 4 {print $4 %% 16}')
+    exec 6>&-
+    [ "$got" = 0 ] || [ "$got" = 3 ]
+}
+names_go() {    # [ADDRESS [later]]: at home, where every name is asked: the site's DNS server there first, then the master's, both through the
+    # node; `later`: the master's first. The kill switch lets questions out to the servers in its file alone, so the site's is in it
+    # before it is asked whether it answers (names_first). Not at home (no HOME_V): each connection's own again. The kill switch
+    # sets it from its file (ks_text); without it here. The other connection's link reaches no server at home
+    local l s
+    if [ -n "$HOME_V" ] && [ -n "${1:-}" ]; then note "$wst/home.dns" "$HOME_L $1${2:+ $2}"; else rm -f "${wst:?}/home.dns"; fi
+    [ ! -x /usr/local/sbin/kiwi-killswitchd ] && command -v resolvectl >/dev/null 2>&1 || return 0
+    for l in a b; do
+        [ -n "${MN[$l]:-}" ] || continue
+        s=$(dns_of "$l")
+        if [ -n "$HOME_V" ]; then if [ "$l" != "$HOME_L" ]; then s=; elif [ -n "${2:-}" ]; then s="$s ${1:-}"; else s="${1:-} $s"; fi; fi
+        # shellcheck disable=SC2086
+        resolvectl dns "${MC[$l]}" ${s:-""} >/dev/null 2>&1
+    done
+}
+names_first() { # at home: the site's DNS server goes to the front once it answers, and back behind the master's when it answers no more.
+    # systemd-resolved goes on with the server it asked last while that one is in the new list too: the site's is given alone for a moment
+    local l v how
+    command -v resolvectl >/dev/null 2>&1 || return 0
+    read -r l v how 2>/dev/null < "$wst/home.dns" || { names_go "$HOME_V" later; ks_again; return 0; }
+    if [ -z "$how" ]; then
+        case $'\n'$(resolvectl status "$NEAR_IF" 2>/dev/null | tr -d ' ')$'\n' in *$'\n'"CurrentDNSServer:$v"$'\n'*) return 0 ;; esac
+    fi
+    if ! names_at "$v"; then [ -n "$how" ] || { names_go "$v" later; ks_again; }; return 0; fi
+    [ -z "$how" ] || { names_go "$v"; ks_again; say "its names are asked at ${NN[$v]:-$v} first"; }
+    resolvectl dns "$NEAR_IF" "$v" >/dev/null 2>&1
+    # shellcheck disable=SC2046
+    resolvectl dns "$NEAR_IF" "$v" $(dns_of "$HOME_L") >/dev/null 2>&1
+}
+home_on() {     # ADDRESS DEVICE: the node there has shaken hands and answered: the masters get their tickets, and it becomes the other end. 1: not now
+    local l x v=$1 ok= no= key=${NP[$1]}; local -A p=() ends=() t=()
+    HOME_L=a; [ "${MC[a]:-}" = "$NEAR_IF" ] || HOME_L=b
+    # full tunnel, and the other master's connection has the default route (this one's was silent): this one takes it, which makes
+    # its peers anew: tried again with the next turn
+    line x "$wst/mode"; [ "$x" != full ] || { line x "$st/exit"; [ "${x:-a}" = "$HOME_L" ] || { exit_set "$HOME_L"; NEAR_LAN[$v]=; return 1; }; }
+    for l in a b; do
+        [ -n "${MN[$l]:-}" ] || continue
+        ticket "$l" "$v"
+        if [ -z "$TK" ]; then           # (none yet, or too old: they come with a report)
+            if [ $((SECONDS - ${HOME_ASKED:--99})) -ge 20 ]; then HOME_ASKED=$SECONDS; systemctl start --no-block kiwi-client-agent.service 2>/dev/null; fi
+            return 1
+        fi
+        t[$l]=$TK ends[$l]=$TK_ENDS
+    done
+    for l in "${!t[@]}"; do master_keep "$l" || { rm -f "${wst:?}"/home.[ab] "${wst:?}"/psk.[ab]; return 1; }; done
+    for l in "${!t[@]}"; do TK=${t[$l]}; rm -f "${wst:?}/hand.$l"; hand "$l" "${MA[$l]}" & p[$l]=$!; done
+    for l in "${!p[@]}"; do
+        wait "${p[$l]}"; line x "$wst/hand.$l"
+        case $x in
+            "ok "*) ok="$ok$l" ;;
+            "") ! echoes "$l" || { no="$no$l"; note "$wst/home.no" "the master ${MN[$l]} takes no tickets"; } ;;     # (it is away: the node goes on without it)
+            *) no="$no$l"; note "$wst/home.no" "the master ${MN[$l]} refuses the ticket: ${x:0:60}" ;;
+        esac
+    done
+    line x "$wst/home.no"; [ -z "$no" ] || [ "$x" = "${HOME_NO:-}" ] || { HOME_NO=$x; say "$x: its VPN stays with the masters"; }
+    if [ -z "$ok" ] || [ -n "$no" ]; then
+        for l in a b; do case $ok in *$l*) read -r _ _ _ x < "$wst/home.$l"; master_peer "$l" "$x" 25 ;; esac; done      # (a handshake: its address comes back)
+        rm -f "${wst:?}"/home.[ab] "${wst:?}"/psk.[ab]; return 1
+    fi
+    rm -f "${wst:?}/home.no"; HOME_NO=
+    HOME_V=$v HOME_DEV=$2 HOME_N=0 HOME_LAN=${NEAR_LAN[$v]}               # (the LAN as it was when the node was tried: a cable moved since counts)
+    home_ways "$v" "$2"; echo "$HOME_LAN ${ND[$v]:--}" > "$wst/lan"
+    home_ranges
+    wg set "$NEAR_IF" peer "$key" allowed-ips "$v/32,$HOME_ALL" 2>/dev/null || { home_off "WireGuard took no ranges for ${NN[$v]}"; return 1; }
+    for l in "${!p[@]}"; do master_peer "$l"; done
+    for x in $HOME_OTHER; do ip route replace "$x" dev "$NEAR_IF" proto "$HOME_ROUTES" metric 1 2>/dev/null; done
+    echo "$HOME_L ${NN[$v]} $v $key $NEAR_IF" > "$wst/home"; HOME_MUTE=0
+    HM=() HT=() HP=() HB=() HW=(); for l in "${!p[@]}"; do case $ok in *$l*) HM[$l]=0 ;; *) HM[$l]=2 ;; esac; HW[$l]=${ends[$l]}; HT[$l]=$((SECONDS + 600)); done
+    prefer_set "$HOME_L"
+    names_go "$v" later; near_names; ks_look
+    say "at home: ${NN[$v]} is the other end of its VPN, on $2"
+    home_state; near_ask
+    return 0
+}
+home_off() {    # WHY: the masters are the other end again. Their peers are made anew with the ranges they had, which takes these from the
+    # node's peer, and shake hands at once: each master takes this computer's address back then
+    local l x _i _k _e key ifc name
+    [ -s "$wst/home" ] || [ -e "$wst/home.a" ] || [ -e "$wst/home.b" ] || return 0
+    for l in a b; do
+        read -r _i _k _e x 2>/dev/null < "$wst/home.$l" || continue
+        master_peer "$l" "$x" 25
+    done
+    if read -r l name _ key ifc 2>/dev/null < "$wst/home"; then
+        wg set "$ifc" peer "$key" remove 2>/dev/null
+        ip route flush proto "$HOME_ROUTES" dev "$ifc" 2>/dev/null
+        say "the masters are the other end of its VPN: $1 (it was $name)"
+    fi
+    rm -f "${wst:?}/home" "${wst:?}"/home.[ab] "${wst:?}"/psk.[ab]
+    x=$HOME_V; HOME_V= HOME_LAN= HOME_DEV=
+    names_go; near_off; near_names; ks_look
+    [ -z "$x" ] || { NEAR_LEFT[$x]=$ifc; NEAR_LEFT_N=10; }              # (it answers this computer where it heard it last: it is told, near_tell)
+    home_state; near_ask
+}
+home_state() { local m; line m "$wst/mode"; [ -z "$m" ] || connect_state "$m"; }
+home_stays() {  # is the node still the other end? An echo to it, one to a master through it, what WireGuard says; HOME_WHY when not. A node
+    # that answers and passes nothing on (its firewall, no way to a master of its own) is none: the PC would be shut in there
+    local l m= x v=$HOME_V key=${NP[$HOME_V]:-} p q=
+    HOME_WHY=; HOME_N=$((HOME_N + 1))
+    [ "$HOME_N" -lt 300 ] || unset "HOLD_N[$v]"
+    lan_now "$HOME_DEV"; if [ "$LAN_IS" != "$HOME_LAN" ]; then HOME_WHY="another LAN"; return 1; fi
+    lan_of "${NL[$v]%%:*}"; if [ "$DEV" != "$HOME_DEV" ]; then HOME_WHY="not on that LAN any more"; return 1; fi
+    near_dump
+    case ,${DA[$key]:-}, in *,"$v"/32,*/*) ;; *) HOME_WHY="its connection was made anew"; return 1 ;; esac
+    if [ $((HOME_N %% 2)) = 0 ] && [ -n "${MN[b]:-}" ]; then m=b; else m=a; fi
+    ping -n -q -c 1 -W 1 -I "$NEAR_IF" "$v" >/dev/null 2>&1 & p=$!
+    ping -n -q -c 1 -W 1 -I "$NEAR_IF" "${MH[$m]}" >/dev/null 2>&1 & q=$!
+    if ! wait "$p"; then
+        near_ping 56 3 0.5 "$v"
+        case $SAID in *" $v "*) ;; *) wait "$q"; HOME_WHY="${NN[$v]} does not answer"; return 1 ;; esac
+    fi
+    if wait "$q"; then
+        HM[$m]=0 HP[$m]= HOME_MUTE=0
+        # a newer ticket the same way, through the node, every ten minutes: the last one ends an hour after it was made
+        if [ "$SECONDS" -ge "${HT[$m]:-0}" ]; then
+            HT[$m]=$((SECONDS + 60)); ticket "$m" "$v"
+            if [ "$TK_ENDS" -gt "${HW[$m]:-0}" ]; then hand "$m" "${MH[$m]}"; line x "$wst/hand.$m"; case $x in "ok "*) HW[$m]=$TK_ENDS HT[$m]=$((SECONDS + 600)) ;; esac; fi
+        fi
+    else
+        HM[$m]=$((${HM[$m]:-0} + 1)); HOME_MUTE=$((HOME_MUTE + 1))
+        # (just come home: every master is asked at once, so that a node that passes nothing on is left with the first look)
+        if [ "$HOME_N" = 1 ]; then near_ping 56 3 0.5 "${MH[a]}" ${MN[b]:+"${MH[b]}"}; if [ "$SAID" = " " ]; then HOME_MUTE=2; else HOME_MUTE=0; fi; fi
+    fi
+    # a master that does not answer through the node while the node does: it is away, or it started anew and knows no ticket. It is given
+    # one through its own tunnel, which carries its own address alone meanwhile; the pause between two tries doubles, up to five minutes
+    for l in a b; do
+        [ -n "${MN[$l]:-}" ] && { [ "${HM[$l]:-0}" -ge 2 ] || [ "$HOME_MUTE" -ge 2 ]; } && [ "$SECONDS" -ge "${HP[$l]:-0}" ] || continue
+        ticket "$l" "$v"; [ -n "$TK" ] || continue
+        [ "$l" = "$HOME_L" ] || ip route replace "${MA[$l]}/32" dev "${MC[$l]}" proto "$HOME_ROUTES" metric 1 2>/dev/null
+        master_peer "$l" "${MA[$l]}/32"; hand "$l" "${MA[$l]}"; line x "$wst/hand.$l"; master_peer "$l"
+        wg set "$NEAR_IF" peer "$key" allowed-ips "${DA[$key]}" 2>/dev/null
+        [ "$l" = "$HOME_L" ] || ip route del "${MA[$l]}/32" dev "${MC[$l]}" proto "$HOME_ROUTES" 2>/dev/null
+        # (it takes the ticket, so it is there: does it answer through the node now? Its address moves within a second)
+        case $x in "ok "*) near_ping 56 7 0.5 "${MH[$l]}"; case $SAID in *" ${MH[$l]} "*) ;; *)
+            if [ "$HOME_MUTE" -ge 2 ]; then
+                HOLD_N[$v]=$((${HOLD_N[$v]:-0} + 1)); x=$((60 << (HOLD_N[$v] < 5 ? HOLD_N[$v] - 1 : 4))); clock
+                HOLD[$v]=$((NOW + x)); HOLD_LAN[$v]=$HOME_LAN; HOME_WHY="no master answers through ${NN[$v]}, tried again in $((x / 60)) min"
+                return 1
+            fi
+            x= ;; esac ;; esac
+        case $x in
+            "ok "*) HM[$l]=0 HOME_MUTE=0 HW[$l]=$TK_ENDS HT[$l]=$((SECONDS + 600)); say "the master ${MN[$l]} has its ticket again" ;;
+            *) x=${HB[$l]:-10}; HP[$l]=$((SECONDS + x)); x=$((x * 2)); [ "$x" -le 300 ] || x=300; HB[$l]=$x; break ;;
+        esac
+        HB[$l]=10; break                        # (one a turn: the node is to be asked again soon)
+    done
+    return 0
+}
+home_find() {   # is a gateway node of the network on a LAN this computer is on? Each is tried at once on a LAN that is new, then after a pause
+    # (near_later)
+    local v x new= there= m w
+    NEAR_TRIES=
+    for v in $HOME_LIST; do
+        lan_of "${NL[$v]%%:*}"
+        if [ -z "$DEV" ]; then          # (not on such a LAN: what was lifted for one before is shut again, also before a sleep)
+            [ -z "${NG[$v]:-}" ] || near_out "$v"
+            [ -z "${NO[$v]:-}" ] || { NO[$v]=; NEAR_LAN[$v]=; ways_shut; }
+            continue
+        fi
+        NEAR_TRIES=1; lan_now "$DEV"
+        if [ "$LAN_IS" != "${NEAR_LAN[$v]:-}" ]; then NEAR_LAN[$v]=$LAN_IS; NT[$v]=0; NW[$v]=0; [ -z "${NO[$v]:-}" ] || { NO[$v]=; ways_shut; }; fi
+        [ "$LAN_IS" = "${HOLD_LAN[$v]:-}" ] || unset "HOLD[$v]" "HOLD_N[$v]" "HOLD_LAN[$v]"
+        clock; [ "$NOW" -ge "${HOLD[$v]:-0}" ] || continue
+        if [ -z "${NG[$v]:-}" ]; then
+            [ "$NOW" -ge "${NT[$v]:-0}" ] || continue
+            wg set "$NEAR_IF" peer "${NP[$v]}" preshared-key <(printf '%%s\n' "${NK[$v]}") endpoint "${NL[$v]}" persistent-keepalive 25 allowed-ips "" 2>/dev/null || { near_later "$v"; continue; }
+            NG[$v]=try NT[$v]=$NOW new=1
+        fi
+        there="$there $v"
+    done
+    [ -n "$there" ] || return 1
+    [ -z "$new" ] || { near_keep; sleep 0.3; }
+    near_dump; clock
+    for v in $there; do
+        x=${NP[$v]}
+        if [ "${DH[$x]:-0}" = 0 ]; then
+            [ $((NOW - NT[$v])) -lt 6 ] || { near_out "$v"; near_later "$v"; NO[$v]=1; ways_shut; }
+            continue
+        fi
+        wg set "$NEAR_IF" peer "$x" allowed-ips "$v/32" 2>/dev/null || continue
+        line m "/sys/class/net/$NEAR_IF/mtu"; m=${m:-1280}
+        near_ping $((m - 28)) 1 1 "$v"; lan_of "${NL[$v]%%:*}"; w=$DEV
+        case $SAID in *" $v "*) home_ways "$v" "$w"; echo "${NEAR_LAN[$v]} ${ND[$v]:--}" > "$wst/lan"; if home_on "$v" "$w"; then for m in $there; do [ "$m" = "$v" ] || near_out "$m"; done; near_keep; return 0; fi ;; esac
+        near_out "$v"; near_later "$v"
+    done
+    return 1
+}
+near_want() {   # Auto-connect on, the kill switch's mode full or network, the network's nodes known? The shell's own, no program
+    [ -s "$st/near" ] && near_mode
+}
+near_mode() {   # the first two of it
+    local v
+    line v "$st/auto"; [ "$v" != off ] || return 1
+    line v "$wst/mode"; case $v in full|network) return 0 ;; esac
+    return 1
+}
+near_keep() {   # which peers it added, for a run of this agent that knows nothing of them (forget): "INTERFACE KEY ADDRESS"
+    local v
+    if [ -z "${!NG[*]}" ]; then rm -f "${wst:?}/near.on"; return 0; fi
+    for v in "${!NG[@]}"; do [ "$v" = "$HOME_V" ] || echo "$NEAR_IF ${NP[$v]} $v"; done > "$wst/near.on"
+    [ -s "$wst/near.on" ] || rm -f "${wst:?}/near.on"
+}
+near_out() {    # ADDRESS: its peer goes; the master carries it from the next packet on
+    wg set "$NEAR_IF" peer "${NP[$1]}" remove 2>/dev/null
+    [ "${NG[$1]:-}" != direct ] || { NEAR_LEFT[$1]=$NEAR_IF; NEAR_LEFT_N=10; }
+    unset "NG[$1]" "NR[$1]" "NQ[$1]"
+}
+near_off() {    # none any more: not at home any more, Auto-connect off, the watch stops
+    local ifc pub v
+    [ -n "$NEAR_IF${!NP[*]}" ] || [ -s "$wst/near.on" ] || return 0             # (none known: nothing is started for that every 2 s)
+    if [ -s "$wst/near.on" ]; then
+        while read -r ifc pub v; do
+            wg set "$ifc" peer "$pub" remove 2>/dev/null
+            [ "${NG[$v]:-direct}" != direct ] || { NEAR_LEFT[$v]=$ifc; NEAR_LEFT_N=10; }     # (forget knows no NG: each is told)
+        done < "$wst/near.on"
+        rm -f "${wst:?}/near.on"
+        NG=(); near_names
+    fi
+    NN=() NP=() NK=() NX=() NL=() ND=() NG=() NT=() NW=() NR=() NQ=() NEAR_LAN=(); NEAR_IF= NEAR_TRIES=; rm -f "${wst:?}/near.took"
+}
+near_tell() {   # a node answers where it heard this computer last: one ping through the master to each that was reached directly,
+    # again with the next turns while it does not answer (no network yet), ten at most
+    local v; local -A p=()
+    [ -n "${!NEAR_LEFT[*]}" ] || return 0
+    for v in "${!NEAR_LEFT[@]}"; do ping -n -q -c 1 -W 1 -I "${NEAR_LEFT[$v]}" "$v" >/dev/null 2>&1 & p[$v]=$!; done
+    for v in "${!p[@]}"; do if wait "${p[$v]}"; then unset "NEAR_LEFT[$v]"; fi; done
+    NEAR_LEFT_N=$((NEAR_LEFT_N - 1)); [ "$NEAR_LEFT_N" -gt 0 ] || NEAR_LEFT=()
+}
+near_names() {  # a second master gives a node's name an address of its own range (NX), which only that master knows: it means the
+    # node's VPN address while the node is reached directly. The chains stay once they were made, with a rule that needs connection
+    # tracking: without both the kernel translates an open connection no more either, and it breaks (lab, 24 Dec 2026)
+    local v r=
+    for v in "${!NG[@]}"; do { [ "${NG[$v]}" = direct ] || [ "$v" = "$HOME_V" ]; } && [ "${NX[$v]:--}" != - ] && r="$r ip daddr ${NX[$v]} dnat to $v;"; done
+    [ -n "$r" ] || nft list table ip kiwi_client_near >/dev/null 2>&1 || return 0
+    # (a connection that is open already is never translated: it stays with the second master, which translates it)
+    r=" tcp flags & syn != syn accept;$r"
+    nft -f - 2>/dev/null <<N
+table ip kiwi_client_near
+delete table ip kiwi_client_near
+table ip kiwi_client_near {
+    chain out { type nat hook output priority -110; policy accept;$r ct state new accept; }
+    chain pre { type nat hook prerouting priority -110; policy accept;$r ct state new accept; }
+}
+N
+}
+near_ready() {  # the nodes the control node named, and the connection that leads to them
+    local name pub psk vpn lan way x o v; local -A seen=()
+    if [ ! -e "$wst/near.took" ] || [ "$st/near" -nt "$wst/near.took" ]; then
+        : > "$wst/near.took"
+        while read -r name pub psk vpn lan way; do
+            o=-; case $vpn in *,*) o=${vpn#*,}; vpn=${vpn%%%%,*} ;; esac
+            case $vpn$o$lan$way in *[!0-9.:-]*) continue ;; esac
+            case $vpn/$lan in *.*.*.*/*.*.*.*:*) ;; *) continue ;; esac
+            seen[$vpn]=1; x="${NP[$vpn]:-} ${NK[$vpn]:-} ${NL[$vpn]:-}"
+            if [ "$x" != "$pub $psk $lan" ]; then
+                if [ "$vpn" = "$HOME_V" ]; then home_off "$name has another key or address"
+                elif [ -n "${NG[$vpn]:-}" ]; then near_out "$vpn"; fi
+                NT[$vpn]=0; NW[$vpn]=0
+            fi
+            NN[$vpn]=$name NP[$vpn]=$pub NK[$vpn]=$psk NX[$vpn]=$o NL[$vpn]=$lan
+            if [ -n "$way" ]; then ND[$vpn]=$way; else unset "ND[$vpn]"; fi
+        done < "$st/near"
+        for v in "${!NP[@]}"; do
+            [ -z "${seen[$v]:-}" ] || continue
+            if [ "$v" = "$HOME_V" ]; then home_off "it is named no more"; elif [ -n "${NG[$v]:-}" ]; then near_out "$v"; fi
+            unset "NN[$v]" "NP[$v]" "NK[$v]" "NX[$v]" "NL[$v]" "ND[$v]" "NT[$v]" "NW[$v]" "NEAR_LAN[$v]"
+        done
+        HOME_LIST=$(printf '%%s\n' "${!ND[@]}" | LC_ALL=C sort | tr '\n' ' ')
+        near_keep; ks_again                     # (the kill switch lets WireGuard's packets out to the ones in its file)
+    fi
+    [ -n "${!NP[*]}" ] || return 1
+    if [ -n "${WHOLE_TURN:-}" ] || [ "$SHUT" = none ]; then ways_shut; fi          # (its connection may be up only now: the mark is known then)
+    if ! command -v wg >/dev/null 2>&1; then
+        [ -e "$st/near.none" ] || { : > "$st/near.none"; say "wireguard-tools is not installed: the masters stay the other end of its VPN at home too"; }
+        return 1
+    fi
+    if [ -z "$NEAR_IF" ] || { [ -n "${WHOLE_TURN:-}" ] && [ -z "$HOME_V" ]; }; then
+        for v in "${!NP[@]}"; do break; done
+        x=$(ip -o route get "$v" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p')
+        case $x in "${MC[a]:-}"|"${MC[b]:-}") ;; *) x= ;; esac                  # (its connection is down)
+        if [ "$x" != "$NEAR_IF" ]; then for v in "${!NG[@]}"; do near_out "$v"; done; NEAR_IF=$x; near_keep; fi
+    fi
+    [ -n "$NEAR_IF" ]
+}
+declare -A DH=() DR=() DT=() DA=()
+near_dump() {   # what WireGuard says of its peers: the last handshake, bytes received and sent, the addresses, each by its key
+    local pub ip hs rx tx
+    DH=() DR=() DT=() DA=()
+    while read -r pub _ _ ip hs rx tx _; do [ -n "$tx" ] && DH[$pub]=$hs DR[$pub]=$rx DT[$pub]=$tx DA[$pub]=$ip; done < <(wg show "$NEAR_IF" dump 2>/dev/null)
+}
+near_ping() {   # SIZE PACKETS SECONDS ADDRESS ...: SAID, the ones that answered in time
+    local v s=$1 n=$2 w=$3; local -A p=(); shift 3; SAID=" "
+    for v; do ping -n -q -c "$n" -i 0.2 -W "$w" -M "do" -s "$s" -I "$NEAR_IF" "$v" >/dev/null 2>&1 & p[$v]=$!; done
+    for v in "${!p[@]}"; do if wait "${p[$v]}"; then SAID="$SAID$v "; fi; done
+}
+near_later() {  # ADDRESS: tried again after 10 s, for two minutes (the node hears of this computer with its next report), then after a
+    # pause that doubles, up to 15 minutes
+    local n=$((${NW[$1]:-0} + 1)) p=10
+    NW[$1]=$n; [ "$n" -le 12 ] || { n=$((n - 12)); [ "$n" -le 7 ] || n=7; p=$((10 << n)); [ "$p" -le 900 ] || p=900; }
+    clock; NT[$1]=$((NOW + p))
+}
+near_turn() {   # [quick]: after a look. At home the node is asked for an echo, and the other nodes there are looked at; else a node is looked for
+    # on the LANs it is on. A quick one starts no program while no LAN here has one that is due
+    local v x due='' odd='' ok='' new='' was m
+    LOST=
+    if ! near_want; then line x "$st/auto"; if [ "$x" = off ]; then x="Auto-connect is off"; else x="its VPN is not in use"; fi; home_off "$x"; near_off; near_ways_off; ways_shut; near_ask; near_tell; return 0; fi
+    WHOLE_TURN=; [ "${1:-}" = quick ] || WHOLE_TURN=1
+    if ! near_ready; then home_off "no connection leads to the nodes"; near_tell; return 0; fi
+    if [ -n "$HOME_V" ] && ! home_stays; then home_off "$HOME_WHY"; near_ready || return 0; fi
+    near_ways_off
+    if [ -z "$HOME_V" ] && ! home_find; then near_ask; near_tell; return 0; fi
+    near_ask
+    if [ -n "$WHOLE_TURN" ]; then           # (NetworkManager gives the links their DNS servers again with every change)
+        home_ways "$HOME_V" "$HOME_DEV"
+        x= m=; read -r _ x m 2>/dev/null < "$wst/home.dns"; names_go "$x" ${m:+later}
+    fi
+    line x "$wst/home.dns"
+    case $x in *" later") [ "$HOME_N" -le 5 ] || x= ;; *) x= ;; esac
+    if [ -n "$WHOLE_TURN$x" ]; then names_first; fi
+    # ---- the other nodes at home, each a peer for its one address; without one the node that is the other end carries it. While something is
+    # sent to it and nothing comes back it is asked, and goes when it does not answer
+    clock; was="${!NG[*]} ${NG[*]}"
+    for v in "${!NP[@]}"; do
+        [ -z "${ND[$v]:-}" ] || continue
+        case ${NG[$v]:-} in try) due=1 ;; "") [ "$NOW" -lt "${NT[$v]:-0}" ] || due=1 ;; esac
+    done
+    line x "/sys/class/net/$NEAR_IF/statistics/tx_packets"; x=${x:-0}
+    [ $((x - NEAR_TX)) -lt 4 ] && [ "$x" -ge "$NEAR_TX" ] || due=1
+    NEAR_TX=$x
+    if [ -z "$due$WHOLE_TURN" ]; then near_tell; return 0; fi
+    near_dump
+    for v in "${!NP[@]}"; do
+        [ -z "${ND[$v]:-}" ] || continue
+        x=${NP[$v]}
+        if [ "${NG[$v]:-}" = direct ]; then
+            if [ "${DA[$x]:-}" != "$v/32" ]; then unset "NG[$v]"; NT[$v]=0 NW[$v]=0       # (the connection was made anew)
+                        # (nothing came since the last look; or that one is a while ago, and what came may be from before)
+            elif [ $((${DT[$x]} - ${NQ[$v]:-0})) -gt 40 ] && { [ "${DR[$x]}" = "${NR[$v]:-}" ] || [ $((SECONDS - NEAR_AT)) -gt 3 ]; }; then odd="$odd $v"; fi
+            NR[$v]=${DR[$x]:-} NQ[$v]=${DT[$x]:-0}
+        fi
+        if [ -z "${NG[$v]:-}" ] && [ "$NOW" -ge "${NT[$v]:-0}" ]; then
+            lan_of "${NL[$v]%%%%:*}"; [ "$DEV" = "$HOME_DEV" ] || { near_later "$v"; continue; }
+            wg set "$NEAR_IF" peer "$x" preshared-key <(printf '%%s\n' "${NK[$v]}") endpoint "${NL[$v]}" persistent-keepalive 25 allowed-ips "" 2>/dev/null || { near_later "$v"; continue; }
+            NG[$v]=try NT[$v]=$NOW new=1
+        fi
+    done
+    NEAR_AT=$SECONDS
+    [ -z "$new" ] || { near_keep; sleep 0.3; near_dump; }           # (a handshake in a LAN takes a few milliseconds)
+    clock
+    for v in "${!NG[@]}"; do
+        [ "${NG[$v]}" = try ] && [ -z "${ND[$v]:-}" ] || continue
+        x=${NP[$v]}
+        if [ "${DH[$x]:-0}" != 0 ] && [ $((NOW - DH[$x])) -lt 150 ] && wg set "$NEAR_IF" peer "$x" allowed-ips "$v/32" 2>/dev/null; then ok="$ok $v"
+        elif [ $((NOW - NT[$v])) -ge 6 ]; then near_out "$v"; near_later "$v"; fi
+    done
+    if [ -n "$ok" ]; then
+        line m "/sys/class/net/$NEAR_IF/mtu"; m=${m:-1280}
+        # shellcheck disable=SC2086
+        near_ping $((m - 28)) 1 1 $ok
+        x=
+        for v in $ok; do
+            NG[$v]=direct
+            case $SAID in *" $v "*) NW[$v]=0 NR[$v]=0 NQ[$v]=0; unset "NEAR_LEFT[$v]"; x="$x ${NN[$v]}" ;;
+                *) near_out "$v"; near_later "$v" ;; esac
+        done
+        [ -z "$x" ] || say "reaches directly over this LAN:$x"
+    fi
+    if [ -n "$odd" ]; then
+        # shellcheck disable=SC2086
+        near_ping 56 3 0.5 $odd
+        for v in $odd; do
+            case $SAID in *" $v "*) continue ;; esac
+            near_out "$v"; near_later "$v"; say "${NN[$v]} does not answer over this LAN: through ${NN[$HOME_V]:-its master}"
+        done
+    fi
+    [ "$was" = "${!NG[*]} ${NG[*]}" ] || { near_keep; near_names; }
+    near_tell
+}
+near_ways_off() {       # the ways through a LAN's router (home_ways) go when that LAN is another one, or its card is gone
+    # (or its router is on none of this card's networks any more: another address on the same card, without a lost link)
+    local x r=-; read -r x r 2>/dev/null < "$wst/lan" || return 0
+    lan_now "${x%%%%|*}"; DEV=${x%%%%|*}; [ "$r" = - ] || lan_of "$r"
+    # (not because no node is named now: without the way by its router the Internet of split tunnel went to the node that DHCP names,
+    # 1523 packets while the control node had left a silent one out; drill, 24 Dec 2026)
+    if [ "$LAN_IS" != "$x" ] || [ "$DEV" != "${x%%%%|*}" ] || ! near_mode; then rm -f "${wst:?}/lan"; ip route flush proto "$HOME_ROUTES" 2>/dev/null; fi
+    return 0
 }
 connect_state() {       # MODE: what the agent does with its VPN now, for Kiwi Agent and anyone who looks; no secret in it
-    local x c l pf
+    local x c l pf n
     DOWN=; for l in a b; do [ -z "$(master_name "$l")" ] || active "$(conn_of "$l")" || DOWN=1; done      # (one of them is not up: still looked after)
     x=$(cat "$st/exit" 2>/dev/null); x=${x:-a}
     pf=$(cat "$st/prefer" 2>/dev/null); pf=${pf:-a}
     mkdir -m 0755 /run/kiwi-client 2>/dev/null
     {   echo "auto $(cat "$st/auto" 2>/dev/null || echo on)"; echo "mode ${1:-unknown}"
-        case $x in
+        n=; line n "$wst/home"; read -r _ n _ <<< "$n"          # (at home: the node that is the other end)
+        case $x${n:+-home} in
+            a-home|b-home) echo "exit node $n" ;;
             a|b) echo "exit master $(master_name "$x")" ;;
-            gw) echo "exit gateway $(cut -d'|' -f1 "$vrec" 2>/dev/null)" ;;
             *) echo "exit none" ;;
         esac
         echo "prefer $(master_name "$pf")"
-        [ -s "$vrec" ] && echo "home $(cut -d'|' -f2 "$vrec") $(cut -d'|' -f1 "$vrec")"
+        [ -z "$n" ] || echo "home $n"
         for l in a b; do
             [ -n "$(master_name "$l")" ] || continue
             c=$(conn_of "$l"); echo "master $l $c $(active "$c" && echo up || echo down) $(master_name "$l")"
@@ -1262,7 +1793,7 @@ connect_state() {       # MODE: what the agent does with its VPN now, for Kiwi A
     if [ "$(cat /run/kiwi-client/connect.new)" = "$(cat /run/kiwi-client/connect 2>/dev/null)" ]; then rm -f /run/kiwi-client/connect.new
     else chmod 0644 /run/kiwi-client/connect.new && mv -f /run/kiwi-client/connect.new /run/kiwi-client/connect; fi
 }
-look() {        # [quick]: one look: the mode, the masters' connections with it, the LAN checked, the master or the gateway that
+look() {        # [quick]: one look: the mode, the masters' connections with it, the master that
     # carries the Internet, the master that answers every name; what it found in /run/kiwi-client/connect. Quick (two
     # masters): only whether the master in use still answers (its byte counters), with what the last whole look found;
     # nothing else is asked then, so that a laptop's watch costs next to nothing between two changes. One at a time with the
@@ -1276,19 +1807,20 @@ look() {        # [quick]: one look: the mode, the masters' connections with it,
 }
 looked() {      # [quick]: the look itself, by whoever holds the lock
     # LOOKED: a whole look came to its end (the kill switch said its mode, and everything was asked)
-    local mode last want was rec home=
+    local mode last want was home=
     masters_read
     # (WHOLE: of this look only. The watch is one process, and a quick look after its first whole one asked a master that
     # answers no echo whether it stops, 2 s each time: found with two real masters, 22 Dec 2026)
     unset ACTIVE FILES WHOLE
     if [ "${1:-}" = quick ] && [ -e "$wst/mode" ]; then
         line was "$st/auto"; [ "$was" != off ] || return 0              # (Auto-connect off: its VPN is not moved)
+        [ ! -s "$wst/home" ] || return 0                                # (at home the node carries it: near_turn)
         line mode "$wst/mode"
         case $mode in
             full)
                 pick exit; want=$PICK; line was "$st/exit"
                 if [ "$want" != "${was:-a}" ]; then exit_set "$want"; prefer_set "$want"; connect_state full; fi ;;
-            network|gateway)
+            network)
                 pick prefer; want=$PICK; line was "$st/prefer"
                 if [ "$want" != "${was:-a}" ]; then prefer_set "$want"; connect_state "$mode"; fi ;;
         esac
@@ -1297,7 +1829,6 @@ looked() {      # [quick]: the look itself, by whoever holds the lock
     WHOLE=1
     ks_now
     ks_again                                    # (its file as this agent wrote it: mended here too, not only with the report)
-    [ -e "$st/ks.ok" ] || unverify              # (no kill switch that takes a checked LAN: none counts)
     mode=$(mode_of); last=$(cat "$st/ksmode" 2>/dev/null)
     case $mode in
         own|off)
@@ -1315,22 +1846,15 @@ looked() {      # [quick]: the look itself, by whoever holds the lock
             masters_set yes
             if [ "$(cat "$st/auto" 2>/dev/null)" = off ]; then
                 # Auto-connect off: its VPN is not moved. Its first master carries the Internet (or none, with the
-                # network only) and answers every name, on every LAN; no LAN is checked
-                unverify; want=a; [ "$mode" = full ] || want=none
+                # network only) and answers every name, on every LAN
+                want=a; [ "$mode" = full ] || want=none
                 prefer_set a; exit_set "$want"; connect_state "$mode"; echo "$mode" > "$wst/mode"; LOOKED=1
                 return 0
             fi
-            rec=$(cat "$vrec" 2>/dev/null); home_check; home=$HOME_IS
-            # The gateway carries the Internet only once the kill switch says that it trusts it (its status after it read
-            # the record). The master keeps the default route until then: no moment without either, and no lock-out when
-            # the kill switch does not take the record. A record of this very look it has not read yet: what the watch
-            # keeps of its status is of before (another LAN's gateway, trusted) and waits (KS_WAIT) until it is read
-            # again, which its signal brings about; without the watch its status is read once more
-            if [ -n "$home" ] && [ "$(cat "$vrec" 2>/dev/null)" != "$rec" ]; then
-                if [ -n "${KS_LISTENS:-}" ]; then KS_WAIT=1; else sleep 2; ks_now; fi
-            fi
-            [ -z "${KS_WAIT:-}" ] && [ "$(printf '%%s\n' "$STAT" | ks_key network_gateway)" = trusted ] || home=
-            if [ -n "$home" ]; then want=gw; pick prefer; prefer_set "$PICK"
+            line home "$wst/home"; home=${home%%%% *}
+            if [ -n "$home" ]; then             # at home: the connection the node's key belongs to
+                want=$home; [ "$mode" = full ] || want=none
+                prefer_set "$home"
             elif [ "$mode" = network ]; then want=none; pick prefer; prefer_set "$PICK"
             else pick exit; want=$PICK; prefer_set "$want"; fi ;;
         *) return 0 ;;                          # a kill switch that is here says nothing now: everything stays as it is
@@ -1338,7 +1862,7 @@ looked() {      # [quick]: the look itself, by whoever holds the lock
     exit_set "$want"
     connect_state "$mode"
     # what the quick looks go by: the exit (full tunnel through a master), else the master that answers every name
-    if [ -n "$home" ]; then echo gateway > "$wst/mode"; else echo "$mode" > "$wst/mode"; fi
+    echo "$mode" > "$wst/mode"
     LOOKED=1
 }
 still() {       # two masters: the turn between two whole looks while nothing is wrong. An echo to the master in use, and nothing else
@@ -1347,9 +1871,10 @@ still() {       # two masters: the turn between two whole looks while nothing is
     # asks them, the other master with every third, and a look when one of them answers
     local k cur v other=b
     ASK=
+    [ -z "$HOME_V" ] || return 0                                        # (at home near_turn asks)
     masters_read; [ -n "${MN[b]:-}" ] || return 0
     line v "$st/auto"; [ "$v" != off ] || return 0
-    line v "$wst/mode"; case $v in full) k=exit ;; network|gateway) k=prefer ;; *) return 0 ;; esac
+    line v "$wst/mode"; case $v in full) k=exit ;; network) k=prefer ;; *) return 0 ;; esac
     ASK=1
     line cur "$st/$k"
     if [ -e "$wst/$k.missed" ]; then
@@ -1387,28 +1912,19 @@ state_now() {   # NOW_IS: what a whole look goes by, as the kernel and the files
     for x in a b; do [ -z "${MN[$x]:-}" ] || { line f "/sys/class/net/${MC[$x]}/ifindex"; ways="$ways|$f"; }; done
     line x /sys/fs/cgroup/system.slice/NetworkManager.service/cgroup.procs
     [ ! -x /usr/local/sbin/kiwi-killswitchd ] || x="$x ks"
-    NOW_IS="$ways|$x|$(stat -c '%%n %%i %%a %%u %%s %%z' /etc/kiwi-killswitch/network.json "$st"/{masters,gateways,ks.json,auto,exit,prefer} \
-        "$st"/{vpn.name,vpn.mode,vpn.profile,vpn.made,vpn-b.made,killswitch.sum,ks.aside,v6.none} "$vrec" ${CONN_FILES[@]+"${CONN_FILES[@]}"} 2>/dev/null)"
+    NOW_IS="$ways|$x|$(stat -c '%%n %%i %%a %%u %%s %%z' /etc/kiwi-killswitch/network.json "$st"/{masters,ks.json,auto,exit,prefer,near} \
+        "$st"/{vpn.name,vpn.mode,vpn.profile,vpn.made,vpn-b.made,killswitch.sum,ks.aside,v6.none} "$wst"/{home,home.dns} ${CONN_FILES[@]+"${CONN_FILES[@]}"} 2>/dev/null)"
 }
-same() {        # is everything as the last whole look left it (SAME: what state_now said before it)? The gateway of a checked LAN is
-    # asked every 20 s here too, and the master in use its echo. False: a whole look
-    local last
+same() {        # is everything as the last whole look left it (SAME: what state_now said before it)? The master in use is asked its echo.
+    # False: a whole look
     ASK=
     [ -n "${SAME:-}" ] && [ -n "${KS_LISTENS:-}" ] && [ -z "${KS_NEW:-}" ] && [ $((SECONDS - ${KS_AT:-$WHOLE_AT})) -lt "${KIWI_KS_POLL:-300}" ] || return 1
     masters_read; state_now
     [ "$NOW_IS" = "$SAME" ] || return 1
-    if [ -s "$vrec" ]; then
-        line last "$wst/checked"; clock
-        case $last in ""|*[!0-9]*) return 1 ;; esac
-        if [ $((NOW - last)) -lt 0 ] || [ $((NOW - last)) -ge 20 ]; then
-            gw_answers "${HOME_AT%%%% *}" "${HOME_AT#* }" || return 1       # (the whole look asks again, and counts it)
-            clock; echo "$NOW" > "$wst/checked"; [ ! -e "$wst/failed" ] || rm -f "$wst/failed"
-        fi
-    fi
     still
 }
 whole() {       # a whole look, and whether the next ones may be spared (same). Not while something is not as it should be: the kill
-    # switch said nothing, a master's connection is down, what was set does not hold (again_ok), a check of the LAN is due again, the master in use is silent since
+    # switch said nothing, a master's connection is down, what was set does not hold (again_ok), the master in use is silent since
     # less than a minute (a whole look asks it whether it stops)
     local was k v l f
     masters_read; state_now; was=$NOW_IS; WHOLE_AT=$SECONDS SAME= AGAIN_DUE=
@@ -1422,8 +1938,8 @@ whole() {       # a whole look, and whether the next ones may be spared (same). 
     done <<< "${FILES:-}"
     line v "$wst/mode"
     case $v in
-        full|network|gateway)
-            [ -z "$DOWN$HOME_DUE$AGAIN_DUE" ] && [ "${#CONN_FILES[@]}" -gt 0 ] || return 0
+        full|network)
+            [ -z "$DOWN$AGAIN_DUE" ] && [ "${#CONN_FILES[@]}" -gt 0 ] || return 0
             k=prefer; [ "$v" != full ] || k=exit
             line v "$wst/$k.quiet"; clock
             case $v in *[!0-9]*) return 0 ;; ?*) [ $((NOW - v)) -ge 60 ] || return 0 ;; esac ;;
@@ -1451,13 +1967,12 @@ events() {      # what the watch waits for, a word a line. nm: NetworkManager sa
 ms_now() { MS=${EPOCHREALTIME/[.,]/}; MS=$((MS / 1000)); }                # MS: the time in milliseconds
 watch() {       # the watch (kiwi-client-watch.service): a whole look at once when NetworkManager or the kill switch says something
     # changed (events), and every 15 s one unless everything is as the last one left it (same: the kernel's and the files' own
-    # word, next to no CPU time); every 20 s while a LAN this agent checked stands in, when its check is due again
-    # (home_check). A whole one every 5 minutes anyway, and every 15 s while the events are not followed: they are started
+    # word, next to no CPU time). At home, and while a node is looked for, a turn every 2 s (near_turn). A whole look every 5 minutes anyway, and every 15 s while the events are not followed: they are started
     # again 30 s after their last start. With two masters the echo to the master in use in between, 2 s after the last turn
     # began (still). The kill switch's status is read when it signals, not with every look (ks_now). What was checked
     # before it ran counts not
     local w rc n how= what born= last=0 t0 left every
-    MISS= SAME= ASK= BUS_GONE= CONN_FILES=() WHOLE_AT=0 HOME_AT= HOME_DUE= DOWN= LOOKED= AGAIN_DUE=
+    MISS= SAME= ASK= BUS_GONE= LOST= CONN_FILES=() WHOLE_AT=0 DOWN= LOOKED= AGAIN_DUE=
     forget
     while :; do
         if [ ! -s "$st/masters" ]; then sleep 60; continue; fi
@@ -1471,17 +1986,22 @@ watch() {       # the watch (kiwi-client-watch.service): a whole look at once wh
             fi
         fi
         ms_now; t0=$MS
-        if [ "$how" = quick ]; then still || look quick
-        else
-            same || { if [ -n "$ASK" ]; then look quick; else whole; fi; }      # (everything the same, only the echo missing: counted as in between)
-            last=$SECONDS
-        fi
+        if [ "$how" = near ]; then near_turn quick
+        elif [ "$how" = quick ]; then still || look quick; near_turn quick
+        elif same; then last=$SECONDS; near_turn quick
+        elif [ -n "$ASK" ]; then look quick; last=$SECONDS; near_turn quick     # (everything the same, only the echo missing: counted as in between)
+        else whole; last=$SECONDS; near_turn; fi
         MISS=
-        every=${KIWI_WATCH_EVERY:-15}; [ -s "$vrec" ] && every=${KIWI_WATCH_EVERY:-20}
+        [ -z "$LOST" ] || { SAME= last=0; }
+        every=${KIWI_WATCH_EVERY:-15}
         left=$(( (last + every - SECONDS) * 1000 )); how=
         if [ -n "${MN[b]:-}" ]; then
             ms_now; n=$(( 2000 - MS + t0 ))
             if [ "$n" -lt "$left" ]; then left=$n; how=quick; fi
+        # one master: every 2 s at home and while a node that was just found is tried, every 5 s while one is looked for on this LAN
+        elif [ -n "$HOME_V$NEAR_TRIES" ] || [ -n "${!NEAR_LEFT[*]}" ]; then
+            n=5000; [ -z "$HOME_V${!NG[*]}" ] || { ms_now; n=$(( 2000 - MS + t0 )); }
+            if [ "$left" -gt "$n" ]; then left=$n; how=near; fi
         fi
         [ "$left" -ge 100 ] || left=100
         printf -v n '%%d.%%03d' $((left / 1000)) $((left %% 1000))
@@ -1731,7 +2251,8 @@ vpn_part() {    # PROFILE [again]: its VPN as NetworkManager connections, one fo
                 *) rm -f "$st/vpn-b.endpoint" ;;
             esac
             if ! con_swap "$conb" "$tmp/$conb.conf"; then
-                say "its VPN connection $conb could not be made: $(tr '\n' ' ' < "$err" | cut -c1-160)"; rm -rf "$tmp"; return 1
+                say "its VPN connection $conb could not be made: $(tr '\n' ' ' < "$err" | cut -c1-160)"; rm -rf "$tmp"
+                : > "$st/vpn.ready"; killswitch; return 1       # (the first one is there: it is protected now, and a better file comes through that one)
             fi
             rm -rf "$tmp"
             echo "$sum" > "$st/vpn-b.sum"
@@ -1740,6 +2261,7 @@ vpn_part() {    # PROFILE [again]: its VPN as NetworkManager connections, one fo
         [ -n "$again" ] && [ -z "$madeb" ] || conn_set "$conb" b "$madeb" "$upb"
         [ -z "$madeb" ] && [ -s "$st/vpn-b.made" ] || conn_keep "$conb" b
     fi
+    : > "$st/vpn.ready"; killswitch         # (the first file waited for them: ks_put)
     # one look now, under this lock: the exit, the names and the LAN as they are (`again`: the look that called goes on)
     [ -n "$again" ] || { [ -s "$st/masters" ] && looked; }
     return 0
@@ -1753,7 +2275,7 @@ conn_set() {    # CONNECTION LETTER [MADE] [WAS-UP]: a master's connection, whic
     [ "$on" = no ] && [ "$c" = "$own" ] && return 0
     if [ "$on" = yes ]; then ac=(connection.autoconnect yes); elif [ -n "${3:-}" ]; then ac=(connection.autoconnect no); fi
     v6_args "$nd"
-    if [ "${V6[1]}" != disabled ] && ! nmcli connection modify "$c" "${V6[@]}" >/dev/null 2>"$err"; then v6_none "$c"; v6_args "$nd"; fi
+    if [ -n "$V6_SHUT" ] && ! nmcli connection modify "$c" "${V6[@]}" >/dev/null 2>"$err"; then v6_none "$c"; v6_args "$nd"; fi
     nmcli connection modify "$c" ipv4.never-default $nd ipv4.dns-search "~.,$search" ipv4.dns-priority -50 \
         "${V6[@]}" wireguard.fwmark 51820 wireguard.listen-port 0 "${ac[@]}"
     if [ "$on" = yes ]; then nmcli connection up "$c" >/dev/null 2>&1 || say "its VPN connection $c did not come up now: NetworkManager tries again"
@@ -1854,6 +2376,23 @@ notice() {      # a notification on each of their desktops
         runuser -u "$who" -- env "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" \
             notify-send -a "Kiwi Agent" -u critical -i system-reboot-symbolic "$1" "$2" >/dev/null 2>&1
     done
+}
+near_take() {   # the nodes at its site, named by the control node's answer ("near SUM", "-" for none): fetched, signed for this computer,
+    # kept for the watch (near_turn). Root's alone: each line holds a pre-shared key
+    local want p h code got sum
+    want=$(sed -n 's/^near //p' "$1" | head -n 1)
+    case $want in
+        "") return 0 ;;
+        -) rm -f "$st/near"; return 0 ;;
+        *[!0-9a-f]*) return 0 ;;
+    esac
+    [ -s "$st/near" ] && [ "$(sha256sum < "$st/near" | cut -d' ' -f1)" = "$want" ] && return 0
+    p=$st/near.new; h=$(mktemp); asks near; rm -f "$p"
+    code=$(umask 077; curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$p" -D "$h" -w '%%{http_code}' "${hdr[@]}" "$URL/api/client/near" 2>/dev/null)
+    got=$(sed -n 's/^[Xx]-[Kk]iwi-[Ss]ign: *//p' "$h" | tr -d '\r\n'); rm -f "$h"
+    if [ "$code" = 200 ] && sum=$(sha256sum < "$p" | cut -d' ' -f1) && printf 'client-near-is\n%%s\n%%s' "$NAME" "$sum" | by_control "$got"; then
+        chmod 0600 "$p"; mv -f "$p" "$st/near"
+    else rm -f "$p"; [ "$code" != 200 ] || say "the nodes at its site are not signed by the control node: left"; fi
 }
 orders() {      # the control node's answer: lines "order ID WHAT - AT SIGNATURE"
     local kind id what target at sign said rc now mode
@@ -1995,6 +2534,7 @@ wg_next() {     # a master's new WireGuard key, announced in the profile (docs/d
     # one), it only comes up again. The control node may be reachable only through that very connection
     local letter addr old new con kf k to now since good
     [ -s "$st/vpn-next" ] || { rm -f "$st"/wgn-*; return 0; }
+    [ ! -s "$wst/home" ] || { rm -f "$st"/wgn-silent.*; return 0; }      # (at home it sends the masters nothing: their silence says nothing)
     command -v nmcli >/dev/null 2>&1 || return 0
     while read -r letter addr old new; do
         con=$(cat "$st/vpn.name" 2>/dev/null); [ -n "$con" ] || continue
@@ -2083,6 +2623,7 @@ if [ "$out" = 200 ]; then
             && [ "$(cat "$st/bind.boot" 2>/dev/null)" != "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" ]; then
         disk_network                            # the bind that waited for this start (clevis layered before it)
     fi
+    near_said; near_take "$resp"
     orders "$resp"
     roles_again
     # an order ran, or its disk has a new LUKS password: that goes at once, not with the next minute's report (once)
@@ -2306,6 +2847,19 @@ def clock_path(folder, name):
     return os.path.join(folder, "clients", name + ".clock")
 
 
+def enrol_path(folder, name):
+    """There while this desktop checks the answers with a key that the network does not have (it was restored from an older network
+    backup): the sum of the LUKS password its disk takes, as its last refused report said."""
+    return os.path.join(folder, "clients", name + ".enrol")
+
+
+def enrol_words(row):
+    """(words, level, what to do) when only a new enrolment brings a desktop back, for its row on every surface; else None.
+    `row`: one of rows()."""
+    return ("Enrol it again", "bad", "The network was restored from an older backup. Make an enrolment code; until then the LUKS password "
+            "here may not open its disk.") if (row or {}).get("enrol") else None
+
+
 def clock_words(row):
     """(words, level) when a client's clock needs a look, for its row on every surface; else None. `row`: one of rows()."""
     off = (row or {}).get("clock_off") or 0
@@ -2330,9 +2884,15 @@ def killswitch_words(row):
             return ("Kill switch missing: %s" % why, "bad",
                     "Its machine agent could not install kiwi-killswitch and tries again. Nothing keeps its Internet in the VPN.")
         return "Kill switch missing", "bad", "This managed desktop has no kiwi-killswitch: nothing keeps its Internet in the VPN. Its machine agent installs it."
+    if said.startswith("refused-open "):
+        return ("Kill switch off, it refused the network's file: %s" % said[len("refused-open "):], "bad",
+                "Nothing keeps this computer's Internet and DNS in the VPN.")
+    if said.startswith("refused-closed "):
+        return ("Kill switch refused the network's file: %s" % said[len("refused-closed "):], "bad",
+                "The computer is closed: only its VPN gets out. New settings have no effect until the kill switch takes them.")
     if said.startswith("refused "):
         return ("Kill switch refused the network's file: %s" % said[len("refused "):], "bad",
-                "kiwi-killswitch keeps the last file it took, or none. Its reason names what it does not take.")
+                "The rules of the last good file count. New settings have no effect until the kill switch takes them.")
     if what == "old":
         info = "Its machine agent needs kiwi-killswitch %s or later for the network's policy." % (
             KS_MANAGED if (row or {}).get("kind") == "managed" else KS_NEEDS)
@@ -2403,12 +2963,16 @@ def parse(text):
             out[k] = v[:200]
         elif k == "exit" and v in ("a", "b"):      # two masters: the one that carries its Internet now
             out[k] = v
-        elif k == "exit_gateway" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .:()-]{0,79}", v):     # or the gateway it checked (agent 32)
+        elif k == "exit_gateway" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .:()-]{0,79}", v):     # or the node at home (agent 55)
             out[k] = v
         elif k == "auto_connect" and v in ("on", "off"):      # Auto-connect (agent 32)
             out[k] = v
+        elif k == "near" and v == "on":           # Auto-connect on: it takes tickets and nodes (agent 55, near.py)
+            out[k] = v
+        elif k == "home" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,62}", v):      # the node that is the other end of its VPN now (agent 55)
+            out[k] = v
         elif k == "killswitch" and (v in ("old", "missing", "stopped")
-                                    or re.fullmatch(r"(refused|missing:|old:) [ -~]{1,160}|aside( [0-9]{1,12})?", v)):
+                                    or re.fullmatch(r"(refused|refused-open|refused-closed|missing:|old:) [ -~]{1,160}|aside( [0-9]{1,12})?", v)):
             # what is wrong with its kill switch (agent 39: old; 40: missing, refused with its reason; 44: stopped, set
             # aside by root's panic and since when; 45: why a managed desktop's agent could not install or update it)
             out[k] = v
@@ -2451,6 +3015,9 @@ def rows(folder, clients, boxes=None, now=None):
             return int(util.read_text(path)) if now - os.path.getmtime(path) <= FRESH else 0
         except (OSError, ValueError):
             return 0
+
+    def refused(name):
+        return dict({"clock_off": off(name)} if off(name) else {}, **({"enrol": True} if os.path.exists(enrol_path(folder, name)) else {}))
     for name in sorted(clients):
         path = report_path(folder, name)
         try:
@@ -2458,11 +3025,11 @@ def rows(folder, clients, boxes=None, now=None):
             facts = parse(util.read_text(path))
         except OSError:
             out.append({"name": name, "state": "never", "seen": None, "facts": {}, "box_of": None, "kind": kind(name),
-                        **({"clock_off": off(name)} if off(name) else {})})
+                        **refused(name)})
             continue
         out.append({"name": name, "state": "on" if now - came <= FRESH else "away", "seen": int(came), "facts": facts,
                     "box_of": (boxes or {}).get(facts.get("box")), "kind": kind(name),
-                    **({"clock_off": off(name)} if off(name) else {})})
+                    **refused(name)})
     return out
 
 
@@ -2564,13 +3131,14 @@ def tunnel_shown(block):
 
 
 def tunnel_problems(clients):
-    """What is wrong with the desktops' `tunnel` and `tunnel_choice` in the fleet file, for `validate`: [words]."""
+    """What is wrong with the desktops' `tunnel`, `tunnel_choice` and `lan_allow` in the fleet file, for `validate`: [words]."""
     out = []
     for name, block in clients.items() if isinstance(clients, dict) else ():
-        try:
-            tunnel_of(block if isinstance(block, dict) else {})
-        except KiwiError as e:
-            out.append("clients.%s.%s" % (name, e))
+        for check in (tunnel_of, lan_allow):
+            try:
+                check(block if isinstance(block, dict) else {})
+            except KiwiError as e:
+                out.append("clients.%s.%s" % (name, e))
     return out
 
 
@@ -2588,6 +3156,13 @@ def _ks_modes(block, conf_text):
     return list(MODES), "full" if full else "network", False, False     # a client added with --full starts with everything
 
 
+def auto_connect_own(block):
+    """Is Auto-connect its person's own choice (the owner, 23 Dec 2026)? On a computer that is not managed; on a managed one where
+    the admin allows it, with the tunnel: one permission, `tunnel_choice`. The agent's auto_now says the same."""
+    tunnel = tunnel_shown(block)
+    return tunnel is None or tunnel[1]
+
+
 def auto_connect(block):
     """Auto-connect (backlog 196, 18 Dec 2026, the owner: "enabled by default"): the machine agent's watch moves the VPN
     with this computer at once (Wi-Fi, cable, resume, the kill switch's mode), the Internet to the master that answers,
@@ -2597,13 +3172,13 @@ def auto_connect(block):
 
 
 # the kiwi-killswitch a desktop's machine agent works with (the script's ks_seen says the same), and what it takes in its
-# network file (its docs/network.md and docs/network-masters.md): masters, ranges and resolvers for each master, gateways,
-# MAC addresses and checks at each gateway, and the file's size. One list over its limit and it refuses the whole file, and
+# network file (its docs/network.md and docs/network-masters.md): masters, ranges and resolvers for each master, nodes, devices
+# on the LAN, and the file's size. One list over its limit and it refuses the whole file, and
 # a computer whose first file is refused is protected by nothing: the file is never written over them
 # (killswitch_masters), and the network is told (killswitch_problems). The one place for these numbers
-KS_NEEDS = "0.4.5"
-KS_MANAGED = "0.5.0"        # on a managed desktop, whose agent installs and updates it: one app for everybody, a person's choice
-KS_MASTERS, KS_RANGES, KS_RESOLVERS, KS_GATEWAYS, KS_MACS, KS_CHECKS = 8, 64, 8, 256, 16, 4
+KS_NEEDS = "0.7.0"          # (the nodes in its file: pc-at-home.md)
+KS_MANAGED = "0.7.0"        # on a managed desktop, whose agent installs and updates it
+KS_MASTERS, KS_RANGES, KS_RESOLVERS, KS_NODES, KS_ALLOW = 8, 64, 8, 256, 64      # (KS_NODES: the agent writes the nodes, ks_text)
 KS_BYTES = 256 * 1024
 
 
@@ -2620,18 +3195,17 @@ def _conf_lists(text):
     return mesh, dns
 
 
-def killswitch_masters(network, block, masters, gateways, checks=None):
+def killswitch_masters(network, block, masters):
     """kiwi-killswitch's /etc/kiwi-killswitch/network.json, version 2 (its docs/network-masters.md), for a desktop with a
-    place on the VPN: the modes it may use and its default, its masters, the network's gateways. `masters`: [(name,
+    place on the VPN: the modes it may use and its default, its masters, what a managed one may reach on the LAN. `masters`: [(name,
     connection, WireGuard config, its VPN subnet)] in the profile's order, the first its group's exit (`prefer`); one or
     two. Each master's ranges are its VPN subnet and those its config routes; one another master has is left out (the
     kill switch takes no range twice), and each master's own VPN subnet is its own before any config names it. A master
     whose VPN subnet lies in another's has no range and is left out (config refuses such a network). Its resolvers are
     the config's, inside its ranges. No master has domains of its own: each one's DNS answers every name of the network
     with addresses in its own VPN subnet (two-masters.md), so a name tied to one master would go with it; the connections
-    carry them (`search`). `checks` {gateway's address: ["ADDRESS:PORT"]}: where the agent checks that a gateway's LAN is
-    the network's own (gateway_checks); a gateway stands in for the VPN only after that check, never by its address and
-    MAC address alone, which any LAN can copy (security scan K1/K3, 22 Dec 2026). Never more of anything than the kill
+    carry them (`search`). No LAN is trusted (pc-at-home.md): `gateways` is empty (the kill switch wants the field), and the agent adds the network's
+    nodes, whose handshake it may try (ks_text), as it has them from the control node. Never more of anything than the kill
     switch takes (KS_…): the first of each list. None without a master.
     A person's own computer: every mode is its person's to pick, it starts as it was added. A managed one: the network
     decides (tunnel_of), locked; its people change nothing, or between full and split where it lets them."""
@@ -2675,21 +3249,38 @@ def killswitch_masters(network, block, masters, gateways, checks=None):
         out.append({"name": name, "vpn": conn, "mesh": [str(n) for n in nets], "dns": ips, "domains": []})
     if not out:
         return None
-    gws, seen = [], set()
-    for g in gateways:
-        if not g.get("macs") or len(gws) >= KS_GATEWAYS:
-            continue
-        name = g["name"] if g["name"] not in seen else "%s (%s)" % (g["name"], g["ip"])     # (a name once)
-        seen.add(name)
-        # (address and port only, each once: what the kill switch opens for the check)
-        there = list(dict.fromkeys(c.partition("=")[0] for c in (checks or {}).get(g["ip"]) or []))[:KS_CHECKS]
-        gws.append(dict({"name": name, "ip": g["ip"], "macs": list(g["macs"])[:KS_MACS]}, **({"check": there} if there else {})))
+    allow = lan_allow(block) if managed else []
     return dict({"version": 2, "network": network, "modes": modes, "default": default, "locked": managed, "masters": out,
-                 "prefer": out[0]["name"], "gateways": gws}, **({"choice": True} if choice else {}))
+                 "prefer": out[0]["name"], "gateways": [], "auto_connect": auto_connect(block)}, **({"choice": True} if choice else {}),
+                **({"lan_allow": allow} if allow else {}))
+
+
+def lan_allow(block):
+    """What a managed desktop may reach on the LAN with full tunnel, beside WireGuard (`lan_allow` in its block; pc-at-home.md):
+    [{name, address, anywhere?}], as the kill switch's file takes it. An address or a network of a private range; counted at
+    home alone, unless `anywhere: true`. A KiwiError says what is wrong with it."""
+    import ipaddress
+    given, out = (block or {}).get("lan_allow") or [], []
+    if not isinstance(given, list) or len(given) > KS_ALLOW:
+        raise KiwiError("lan_allow: a list of {name, address}, %d at most" % KS_ALLOW)
+    for a in given:
+        name, address = (str(a.get(k) or "") for k in ("name", "address")) if isinstance(a, dict) else ("", "")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._()-]{0,63}", name):
+            raise KiwiError("lan_allow: each device needs a name (letters, digits, spaces), like Printer")
+        try:
+            net = ipaddress.ip_network(address, strict=False)
+        except ValueError:
+            net = None
+        if net is None or net.version != 4 or not any(net.subnet_of(ipaddress.ip_network(n)) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+            raise KiwiError("lan_allow: %s: a private address or network, like 192.168.1.50" % name)
+        if a.get("anywhere", False) not in (True, False) or set(a) - {"name", "address", "anywhere"}:
+            raise KiwiError("lan_allow: %s: name, address and anywhere (true or false), nothing else" % name)
+        out.append(dict({"name": name, "address": address}, **({"anywhere": True} if a.get("anywhere") else {})))
+    return out
 
 
 def gateway_hosts(fleet):
-    """[(name, apps, LAN address, moving address)] of every machine, for gateways_of: its apps, or its preset's when it
+    """[(name, apps, LAN address, moving address)] of every machine, to know the gateway nodes: its apps, or its preset's when it
     names none (a gateway by its preset alone was never listed: kiwi2's mango, 18 Dec 2026)."""
     from . import setup as setupmod
     out, presets = [], {}
@@ -2726,28 +3317,10 @@ def _over_limits(fleet):
     desks = names(fleet)
     if not desks:
         return []
-    hosts, out = gateway_hosts(fleet), []
+    out = []
 
     def over(title, n, what, most, info, text):
         out.append({"title": title, "line": "%d %s, the kill switch takes %d" % (n, what, most), "info": info, "text": text})
-    moving = {}
-    for name, apps, _lan, vip in hosts:
-        if "vip" in apps and vip:
-            moving.setdefault(vip, []).append(name)
-    n = sum(1 for _n, apps, lan, _v in hosts if "gateway" in apps and lan) + len(moving)
-    if n > KS_GATEWAYS:
-        over("Gateways", n, "gateways", KS_GATEWAYS,
-             "A desktop knows its own site's gateways first. On the LAN of one left out, a master carries its Internet.",
-             "the network has %d gateways (machines with the gateway app, and moving addresses), and kiwi-killswitch "
-             "takes %d in a desktop's file: a desktop gets the gateway it stands behind and its site's first, then "
-             "others up to %d, and takes no other for the network's own LAN" % (n, KS_GATEWAYS, KS_GATEWAYS))
-    for vip, held in sorted(moving.items()):
-        if len(held) > KS_MACS:
-            over("Machines on %s" % vip, len(held), "machines", KS_MACS,
-                 "They share this moving address. While one that is left out holds it, a master carries a desktop's Internet there.",
-                 "the moving address %s is held by %d machines, and kiwi-killswitch takes %d MAC addresses at one "
-                 "gateway: a desktop's file names %d of them, and takes the address for the network's own only "
-                 "while one of those holds it" % (vip, len(held), KS_MACS, KS_MACS))
     masters = fleet.masters() if hasattr(fleet, "masters") else []
     if len(masters) > KS_MASTERS:
         over("Masters", len(masters), "masters", KS_MASTERS, "A desktop uses the first ones only.",
@@ -2785,75 +3358,6 @@ def _over_limits(fleet):
 def killswitch_problems(fleet):
     """killswitch_over's sentences, for `validate`."""
     return [x["text"] for x in killswitch_over(fleet)]
-
-
-def gateway_checks(fleet, gateways):
-    """{gateway's address: ["ADDRESS:443" or "ADDRESS:443=NAME"]}: where the machine agent checks that a gateway's LAN is
-    the network's own (backlog 196, 18 Dec 2026). An address and a MAC address any LAN can copy, a certificate of the
-    network's CA it cannot, so the agent asks a machine of the network there, as Kiwi on a phone checks a site:
-    - the control page at the control node's static LAN address, where that address lies in the gateway's LAN and both
-      stand at one site (with the control page's name);
-    - the gateway's own page (backlog 217): its reverse proxy at the gateway's address, with the machine's own name NAME,
-      which leads to the network's status page. So a site without the control node is recognised too.
-    A gateway without either is never taken for the network's own LAN: the VPN is used there too. By the gateway's
-    address, not its name: a moving address that one machine holds has that machine's name, as its own gateway line has
-    (the kill switch's session, 22 Dec 2026: that LAN was never recognised)."""
-    import ipaddress
-    from . import unlock as unlockmod
-    try:
-        c = machineagent.control_host(fleet)
-        lan = unlockmod._lan(c) if c is not None else None
-    except (AttributeError, KeyError, TypeError):
-        c, lan = None, None
-    out = {}
-    for g in gateways:
-        # the machines that hold it (a moving address: "lime or papaya"), where the network knows them
-        held = [fleet.hosts[n] for n in str(g.get("name") or "").split(" or ") if n in getattr(fleet, "hosts", {})]
-        there = []
-        try:
-            same = lan is not None and ipaddress.ip_address(str(g.get("ip") or "")) in lan.network
-        except ValueError:
-            continue
-        try:        # (the control node at another site: a LAN with the same numbers there is not this one)
-            if same and any(unlockmod._site(h) != unlockmod._site(c) for h in held):
-                same = False
-        except (AttributeError, KeyError, TypeError):
-            pass
-        if same:
-            there.append("%s:443" % lan.ip)
-        for h in held:
-            name = str(getattr(h, "hostname", "") or "")
-            if h.name in (g.get("pages") or ()) and re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?", name):
-                there.append("%s:443=%s" % (g["ip"], name))
-        if there:
-            out.setdefault(str(g["ip"]), [])
-            out[str(g["ip"])] += [x for x in there if x not in out[str(g["ip"])]]
-            out[str(g["ip"])] = out[str(g["ip"])][:KS_CHECKS]
-    return out
-
-
-def gateways_of(hosts, mac_of):
-    """The network's gateways for a client's kill switch: each machine with the gateway module at its
-    fixed LAN address, and each moving address with the MACs of every machine that may hold it.
-    `hosts`: [(name, modules, lan address, vip address)]; `mac_of(name)`: its last reported MAC.
-    Each is named after the machines that act (kiwi-killswitch shows the name; it takes no quotes
-    or apostrophes, at most 64 characters). `pages`: those of them with a reverse proxy, which answers
-    at that address with the machine's own name (gateway_checks)."""
-    out, moving = [], {}
-    for name, modules, lan, vip in hosts:
-        mac = (mac_of(name) or "").lower()
-        if not MAC.match(mac):
-            continue
-        page = [name] if "reverse-proxy" in modules else []
-        if "gateway" in modules and lan:
-            out.append({"name": name, "ip": lan, "macs": [mac], "pages": page})
-        if "vip" in modules and vip:
-            moving.setdefault(vip, []).append((name, mac, page))
-    for ip, held in sorted(moving.items()):
-        who = " or ".join(sorted({n for n, _m, _p in held}))
-        out.append({"name": who if len(who) <= 64 else "the virtual IP %s" % ip, "ip": ip,
-                    "macs": sorted({m for _n, m, _p in held}), "pages": sorted({n for _n, _m, p in held for n in p})})
-    return out
 
 
 DCONF_PATH = re.compile(r"^[a-z0-9][a-z0-9.-]*(/[a-zA-Z0-9.-]+)+$")
@@ -3028,8 +3532,9 @@ def with_range(data, mesh):
 
 
 def master_address(fleet, master):
-    """Where a desktop's connection reaches a master (cli.master_asked): the first master at its own VPN address, a second
-    one at that address's place in its own range. A desktop's agent sends its echoes there (the script's `echoes`)."""
+    """Where a desktop's own connection reaches a master (cli.master_asked): the first master at its own VPN address, a second
+    one at that address's place in its own range. A desktop's agent sends its echoes there (the script's `echoes`), and its tickets
+    when it comes home. Through a node at home it asks each at its own VPN address (cli.master_address)."""
     from . import cli
     try:
         return cli.master_asked(fleet, master)
@@ -3037,36 +3542,11 @@ def master_address(fleet, master):
         return ""
 
 
-def own_first(fleet, gateways, place):
-    """The gateways a desktop's file names when the network has more than kiwi-killswitch takes (KS_GATEWAYS): the one it
-    stands behind first (`place`, its report's sum of its router's MAC address), then those of that gateway's site, then
-    the others, in the order given. With fewer, and without a place, as given: the file stays the same wherever the
-    desktop is."""
-    gateways = [g for g in gateways if g.get("macs")]
-    if len(gateways) <= KS_GATEWAYS or not place:
-        return gateways
-    from . import unlock as unlockmod
-    s = salt(fleet)
-
-    def sites(g):
-        got = set()
-        for n in str(g.get("name") or "").split(" or "):
-            try:
-                got.add(unlockmod._site(fleet.hosts[n]))
-            except (AttributeError, KeyError, TypeError):
-                pass
-        return got
-    behind = [g for g in gateways if any(hashlib.sha256(("%s\n%s" % (s, m)).encode()).hexdigest()[:16] == place for m in g["macs"])]
-    here = set().union(*[sites(g) for g in behind]) if behind else set()
-    near = [g for g in gateways if g not in behind and sites(g) & here]
-    return behind + near + [g for g in gateways if g not in behind and g not in near]
-
-
-def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agent=None, place=None, page=None):
+def profile(fleet, name, linked=(), unlock=None, managed=None, agent=None, page=None):
     """The client's profile, as the agent reads it: one fact a line. The network's CA; its VPN (a
     WireGuard config, as NetworkManager imports it) when it has a place on the VPN, with how much
     goes through it: `split` only the network, `full` everything (the config's own AllowedIPs say
-    which); every name is asked at the network's DNS in both. `place`: where it reports from (own_first)."""
+    which); every name is asked at the network's DNS in both."""
     from . import answers, connect as connectmod
     domain = str(fleet.defaults.get("domain") or "home")
     tls = fleet.defaults.get("tls") or {}
@@ -3116,7 +3596,7 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agen
             if e:       # (the master where this computer's connection reaches it: a second master in its own range)
                 lines.append("vpn_next %s %s %s %s" % (letter, master_address(fleet, m) or e["address"], e["old"], e["new"]))
     if os.path.isfile(first):
-        # its masters (a: `vpn`, b: `vpn_b`) with their resolvers, the network's gateways with where they are checked, and
+        # its masters (a: `vpn`, b: `vpn_b`) with their resolvers, and
         # kiwi-killswitch's network file (version 2; backlog 196, 18 Dec 2026): the agent keeps the masters' connections,
         # the kill switch protects. With one master as with two (22 Dec 2026)
         import json
@@ -3124,23 +3604,16 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agen
         net = re.sub(r"[^a-z0-9-]", "", domain.split(".")[0].lower())
         conn = connectmod.connection_name(domain)
         mine = [m for m in list(order)[:2] if os.path.isfile(at(m))]
-        gateways = own_first(fleet, list(gateways), place)
         if mine:
             texts = [with_range(util.read_bytes(at(m)), fleet.mesh_of(m)).decode(errors="replace") for m in mine]
-            try:
-                checks = gateway_checks(fleet, list(gateways))
-            except (AttributeError, KeyError, TypeError, ValueError):
-                checks = {}
             policy = killswitch_masters(net, block, [(m.name, conn + ("-b" if i else ""), t, fleet.mesh_of(m))
-                                                    for i, (m, t) in enumerate(zip(mine, texts))], list(gateways), checks)
-            at_vpn = {m.name: master_address(fleet, m) for m in mine}
+                                                    for i, (m, t) in enumerate(zip(mine, texts))])
+            from . import cli
+            at_vpn = {m.name: (master_address(fleet, m), cli.master_address(fleet, m)) for m in mine}
             for letter, m in zip("ab", policy["masters"]):
                 # (the network's domain: the agent asks each master's DNS server whether it stops in a moment, `leaves`;
-                # its own VPN address: where the agent's echoes go, `echoes`)
-                lines.append("master %s %s %s %s %s" % (letter, m["name"], ",".join(m["dns"]) or "-", domain, at_vpn.get(m["name"]) or "-"))
-            for g in policy["gateways"]:        # (the agent's checks, with the name each one's certificate carries)
-                there = [c for c in checks.get(g["ip"]) or [] if c.partition("=")[0] in g.get("check", ())]
-                lines.append("gateway %s %s %s %s" % (g["ip"], ",".join(g["macs"]), ",".join(there) or "-", g["name"]))
+                # where the agent's echoes go, `echoes`; and its own VPN address, where a node at home reaches it too)
+                lines.append(" ".join(["master", letter, m["name"], ",".join(m["dns"]) or "-", domain] + [a or "-" for a in at_vpn[m["name"]]]))
             lines.append("killswitch " + base64.b64encode(json.dumps(policy, sort_keys=True).encode()).decode())
             if len(policy["masters"]) < len(mine):      # (a master the file leaves out: no connection to it either)
                 lines = [x for x in lines if not x.startswith(("vpn_b ", "vpn_next b "))]
@@ -3253,12 +3726,12 @@ def unlock_tree(name, block, servers, facts):
         if via.get(ring):
             where = str(via[ring])
         elif lan and unlockmod._site(server) == str(u.get("site") or "home"):
-            where = "http://%s:%d" % (lan.ip, port)
+            where = "http://%s:%d" % (util.bracketed(lan.ip), port)
         elif "vpn-server" in (getattr(server, "modules", None) or []) and \
                 ((server.module_settings or {}).get("vpn-server") or {}).get("wg_host"):
             # one on the master: at its public address, as for a machine at another site (unlock.url). Its port answers
             # only the addresses that the network's own computers last connected from
-            where = "http://%s:%d" % (server.module_settings["vpn-server"]["wg_host"], port)
+            where = "http://%s:%d" % (util.bracketed(server.module_settings["vpn-server"]["wg_host"]), port)
         else:
             raise KiwiError("%s: the Tang server %s is on %s, which has no static IP address on site: unlock.via says where "
                             "the desktop finds it at boot" % (name, ring, server.name))

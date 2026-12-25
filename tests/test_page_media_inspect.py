@@ -324,7 +324,7 @@ class TestMasking(Base):
                                           ms).script(fleet.hosts[name])
             texts = {"script": "\n".join(x for x in script.split("\n") if not x.startswith("KS_FILES["))}
             for rel, (content, _m) in bundle.files.items():
-                if not re.search(r"\.env$|password|privkey|fullchain|\.crt$|\.pem$|wg0\.conf", rel):
+                if not re.search(r"\.env$|env/given$|password|privkey|fullchain|\.crt$|\.pem$|wg0\.conf", rel):
                     texts[rel] = content.decode() if isinstance(content, bytes) else str(content)
             for rel, text in texts.items():
                 for value in sorted(secrets, key=len, reverse=True):

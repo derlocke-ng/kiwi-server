@@ -107,6 +107,32 @@ class AdminsPageTest(WebBase):
         with mock.patch.object(self.c, "accounts_answer", lambda: True):
             self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
 
+    def test_right_after_a_takeover_the_password_is_the_way_in(self):
+        """Review of 25 Dec 2026: this control node took over, the password is for emergencies only and the accounts answer.
+        The password was refused, and the account login sent the admin back to the control page's name, which still led to
+        the one before: nobody got in. The account counts once its way back leads here."""
+        from kiwiserver import charge, play
+        self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
+        self.c.set_password_emergency(True)
+        self.accounts_on()
+        self.c.role_note("anna", "admins", True)
+        charge.write(self.c.fleet_dir, charge.ACTING, 7, "quince", before="papaya", free=True)
+        self.c.charge.me = "quince"
+        there = {"role": charge.SPARE, "number": 7, "name": "quince", "acts": False, "unsent": [], "url": ""}
+        asked = []
+        ask = lambda urls, at, ca, timeout=8: asked.append(urls) or dict(there)       # noqa: E731
+        with mock.patch.object(play, "discover", lambda *a: {}), mock.patch.object(charge, "ask", ask):
+            self.assertTrue(self.c.login(self.PW, "10.0.0.1"))           # (the name leads to papaya: it says spare)
+            self.assertEqual(asked, [["https://control.papaya.example"]])
+            with mock.patch.object(self.c, "locked", lambda: False):
+                self.assertNotIn("Log in with account", self.ask("/login")[1])
+            there.update(role=charge.ACTING)                            # the masters followed: the name leads here
+            self.c._back_heard = None
+            self.assertIsNone(self.c.login(self.PW, "10.0.0.1"))
+            self.assertIn("log in with your account", self.c.login_why)
+            with mock.patch.object(self.c, "locked", lambda: False):
+                self.assertIn("Log in with account", self.ask("/login")[1])
+
     def test_the_login_page_puts_the_account_first(self):
         self.accounts_on()
         self.c.password_emergency = lambda: True

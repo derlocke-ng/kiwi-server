@@ -22,6 +22,8 @@ printf '%s\n' 'descriptor:x25519:{{ key }}' > "$D/{{ name }}/authorized_clients/
 {% endfor %}
 {% endfor %}
 chown -R tor:tor /var/lib/tor
+# (a new folder is open to look into, and Tor makes the self-check's socket only where nobody else may: it ended at every start)
+chmod 700 /var/lib/tor
 su-exec tor tor -f /etc/tor/torrc &
 tor=$!
 trap 'kill "$tor" 2>/dev/null; wait "$tor"; exit 0' TERM INT

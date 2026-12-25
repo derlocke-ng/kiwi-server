@@ -12,8 +12,14 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "lib"), os.path.join(ROOT, "tests", "drills"), os.path.join(ROOT, "tests")]
 
-from kiwiserver import form, ui, uihtml, util  # noqa: E402
+from kiwiserver import bootrelay, form, ui, uihtml, util  # noqa: E402
 import madeup  # noqa: E402
+
+
+# what `masters NAME --in-use --dry-run --porcelain` says of a standby master
+MASTER_USE = {"name": "crumble-b", "first": "crumble", "subnet": "10.11.0.0/16", "first_subnet": "10.10.0.0/16", "wg_host": "203.0.113.8",
+              "address": "10.10.0.2", "standby_left": False, "mesh": ["papaya"], "warnings": [{"machine": "", "text": "a warning"}],
+              "places": {"machines": ["papaya", "quince"], "desktops": [], "devices": ["anna-phone"]}}
 
 
 def made_up_net(**more):
@@ -96,11 +102,14 @@ def made_up_recovery(with_do=False):
         (("Disk unlock settings", "/hosts/quince?tab=settings&section=base:Disk+unlock"), ("Unlock disk", "run:unlock:quince")))] if with_do else []
     return {"looked": 1, "checks": gaps + [
                                     {"id": "copy", "ok": False, "title": "Network backup", "line": "None made yet", "fix": "Back up the network."},
-                                    {"id": "key", "ok": None, "title": "Recovery key", "line": "Check that you can find it", "fix": "Find it."},
+                                    {"id": "key", "ok": None, "title": "Recovery key", "line": "Never tried", "fix": "Find it.",
+                                     "do": [{"label": "Try…", "do": "recovery-try"}]},
                                     {"id": "data", "ok": True, "title": "Backup of quince", "line": "5 hours ago, to lychee", "fix": ""}],
+            "ways": [{"id": "recovery", "title": "Recovery key", "line": "The network data and every network backup", "info": "On paper."},
+                     {"id": "logins", "title": "Logins", "line": "On each machine's Services tab", "info": ""}],
             "cases": [{"id": "network", "title": "Network data lost", "auto": "Machines keep running",
                        "how": [{"label": "Restore network", "command": "x", "page": None, "app": "restore-copy"},
-                               {"label": "Download network backup", "command": "x", "page": "/backups/network.tar", "app": "copy"}]},
+                               {"label": "Backup to file", "command": "x", "page": "/backups/network.tar", "app": "copy"}]},
                       {"id": "machine", "title": "Machine lost", "auto": "The other machines keep running",
                        "how": [{"label": "Rebuild quince", "command": "x", "page": "/hosts/quince#rebuild", "app": "rebuild:quince"},
                                {"label": "quince's app elsewhere", "command": "x", "page": "/hosts/quince?tab=services#move",
@@ -252,27 +261,47 @@ def made_up_choices():
 
 
 def made_up_limits():
-    """The five rows of a network with more of everything than a desktop's kill switch takes, as `list` gives them."""
+    """The three rows of a network with more of everything than a desktop's kill switch takes, as `list` gives them."""
     import tempfile
     import types
     from kiwiserver import clientagent
-    host = lambda name, **node: types.SimpleNamespace(name=name, role="node", cfg={"network": {"address": "10.80.0.9/24"}, "node": node})      # noqa: E731
-    hosts = [host("g%d" % n, modules=["gateway"]) for n in range(clientagent.KS_GATEWAYS + 1)] \
-        + [host("v%d" % n, modules=["vip"], vip={"address": "10.80.0.1/24"}) for n in range(clientagent.KS_MACS + 1)]
     with tempfile.TemporaryDirectory() as d:
         with open(os.path.join(d, "conf"), "w") as f:
             f.write("DNS = %s\nAllowedIPs = %s\n" % (", ".join("10.8.0.%d" % n for n in range(clientagent.KS_RESOLVERS + 1)),
                                                     ", ".join("10.9.%d.0/24" % n for n in range(clientagent.KS_RANGES + 1))))
         rows = clientagent.killswitch_over(types.SimpleNamespace(
-            raw={"clients": {"desk": {}}}, defaults={}, hosts={h.name: h for h in hosts}, resolve_path=lambda p: os.path.join(d, "conf"),
+            raw={"clients": {"desk": {}}}, defaults={}, hosts={}, resolve_path=lambda p: os.path.join(d, "conf"),
             masters=lambda: [types.SimpleNamespace(name="m%d" % n) for n in range(clientagent.KS_MASTERS + 1)], mesh_of=lambda m: "10.8.0.0/16"))
     return [{k: x[k] for k in ("title", "line", "info")} for x in rows]
+
+
+def add_places():
+    """Every step of Add machine and of Add device."""
+    catalogue = [{"name": "git", "title": "Forgejo", "category": "productivity", "summary": "Git server"},
+                 {"name": "dns", "title": "Pi-hole", "category": "network", "summary": "DNS and blocklists"}]
+    presets = [("minimal", "VPN only", []), ("cloud", "Cloud", ["git"])]
+    yield ui.add_machine_place()
+    for kind in [k for k, _t, _x in ui.addflow.KINDS if k != "desktop"]:        # (a desktop: Add device's)
+        for alone, master in ((True, ""), (False, "sorbet")):
+            yield ui.add_machine_place(kind, None, alone, master)
+            for w in ui.addflow.ways(kind, alone, master):
+                at = ("netcup", "netcup") if w["key"] == "netcup" else None
+                yield ui.add_machine_place(kind, w, alone, master, ui.addflow.fields(w["form"], "", presets, made_up_choices(), "family", at), catalogue)
+    yield ui.add_device_place()
+    yield ui.add_device_place("pc")
+    for way in ("", "desktop", "managed", "vpn"):
+        yield ui.add_device_place("pc" if way else "phone", way, made_up_choices(), "family", "", ui.addone.missing(way, []), alone=not way)
 
 
 def places():
     net = made_up_net()
     yield ui.home(dict(net, info=dict(net["info"], limits=made_up_limits()))), ("app", "page")
     yield ui.help_place("2.999.0", {"ring": "lime-tang", "server": "lime"}), ("app", "page")
+    reset = {"state": "waiting", "by": "laptop", "person": "anna", "at": 1766500000, "left": 80000, "can": ["confirm", "stop"]}
+    yield ui.home(dict(net, reset=reset)), ("app", "page")
+    yield ui.home(dict(net, reset=dict(reset, left=0, confirmed="phone", can=["finish", "stop"]))), ("app", "page")
+    yield ui.controllers(dict(net, side="app", reset={"state": "none", "can": ["ask"]})), ("app",)
+    yield ui.controllers(dict(net, side="page", reset={"state": "none", "can": []})), ("page",)
     for tab in ("overview", "settings", "history"):
         yield ui.desktop_place(made_up_desktop(), tab), ("app", "page")
         yield ui.desktop_place(made_up_desktop("office-pc"), tab), ("app", "page")
@@ -291,6 +320,30 @@ def places():
     yield ui.linked_networks(made_up_partners(), made_up_cas(), saved=True, apply=["sorbet", "papaya"]), ("page",)    # (after Save)
     yield ui.accounts(made_up_accounts()), ("app", "page")
     yield ui.accounts({"available": False}), ("app", "page")
+    # Remove… of a machine (Kiwi Server draws it as its dialog, with the same fields)
+    disk = {"at": "", "size": "", "fate": "goes"}
+    q = {"host": "quince", "can": "", "instead": [], "stays": [], "unsure": False, "erased": False, "rented": False, "answers": True,
+         "seen": "0123456789abcdef", "server": "", "part": False, "apps": ["cloud"], "opens": "by a person", "lost": [{"what": "cloud", "why": "store does not answer"}],
+         "disks": [dict(disk, dev="/dev/vda4", what="system"), dict(disk, dev="/dev/sdb1", at="/mnt/data", what="data"),
+                   dict(disk, dev="/dev/sdc1", size="931.5G", fate="stays", what="other"), dict(disk, dev="", at="/mnt/old", fate="stays", what="missing"),
+                   dict(disk, dev="", at="/mnt/copied", fate="stays", what="twice"),
+                   dict(disk, dev="/dev/sdd1", size="20G", fate="readable", what="plain"), dict(disk, dev="/dev/vda3", fate="readable", what="boot")],
+         "others": [{"who": "papaya", "what": "Its disk needs its LUKS password at boot"}]}
+    yield ui.remove_place(q), ("page",)
+    yield ui.remove_place(dict(q, lost=[], others=[])), ("page",)
+    yield ui.remove_place(dict(q, can="quince does not answer", answers=False, disks=[], instead=["Power it on and erase it then."])), ("page",)
+    yield ui.remove_place(dict(q, can="The system disk of quince is not encrypted (/dev/vda1)",
+                               disks=[dict(disk, dev="/dev/vda1", at="/", fate="readable", what="system")])), ("page",)
+    yield ui.remove_place(dict(q, erased=True, answers=False, disks=[])), ("page",)
+    # a rented server that is silent, whose other losses are what nobody could look at
+    yield ui.remove_place(dict(q, rented=True, server="v2202612", answers=False, disks=[], provider=[
+        {"what": "disk", "name": "vda", "size": "256 GB"}, {"what": "snapshot", "name": "before-update", "at": "2026-12-01"}], lost=[
+        {"what": "server", "why": "Last report 3 days ago, content not known"},
+        {"what": "backups-before-move", "why": "Moved to fig; whether still here is not known"},
+        {"what": "disk-srv-films", "why": "/srv/films goes with the system's LUKS disk"}])), ("page",)
+    yield ui.remove_place(dict(q, part=True, rented=True, server="v2202612", answers=False, disks=[], can="quince is erased, its server at the provider is not",
+                               instead=["The provider does not answer. Try it again later."])), ("page",)
+    yield ui.remove_place({"host": "quince", "asking": True}), ("page",)
     # SCIM token… (Accounts ⋮): none yet, one made, a new one shown once
     yield ui.scim_place({"url": "https://control.papaya.example/scim/v2", "made": None}), ("app", "page")
     steps = [{"key": "ssh", "title": "SSH keys", "why": "They held the network's data", "on": True},
@@ -331,8 +384,11 @@ def places():
         for tab in ("services", "backups"):
             yield ui.machine_place(made_up_tabs(net, m["name"]), m["name"], tab), ("app", "page")
     yield ui.backups(net), ("app", "page")
+    for place in add_places():
+        yield place, ("app", "page")
     # a machine's Install media and Inspect: the page's places (Kiwi Server has them as its submenus)
     yield ui.media_place("quince", {"state": "ready", "size": 900 << 20, "file": "quince.iso"}, disk="/dev/sda", target="ucore"), ("page",)
+    yield ui.master_place("crumble-b", MASTER_USE), ("page",)
     yield ui.inspect_place("quince", "status", {"status": {"host": "quince", "target": "10.8.0.5", "ok": True, "output": "uptime: 3 days",
                                                          "problems": [], "notes": [], "facts": "os: Fedora", "seen": 1}}), ("page",)
     yield ui.inspect_place("quince", "script", {"code": "#!/usr/bin/env bash\n"}), ("page",)
@@ -344,6 +400,71 @@ def places():
 
 
 class PlacesTest(unittest.TestCase):
+    def test_a_standby_master_is_put_in_use_from_its_menu(self):
+        """Backlog 204: its ⋮ alone has it; then the machines without a VPN address on the second master are one row there."""
+        net = made_up_net(checked=1)
+        a, b = net["machines"][:2]
+        does = lambda m: [e["do"] for e in ui.machine_place(net, m["name"])["menu"]]     # noqa: E731
+        self.assertFalse([d for m in net["machines"] for d in does(m) if d.startswith("machine:in-use:") and not m["standby_of"]])
+        b.update(role="master", standby_of=a["name"])
+        self.assertIn("machine:in-use:%s" % b["name"], does(b))
+        # its first master away: it carries the network with that one's keys, so nothing puts it in use now
+        for state, away in (("ok", ""), ("warn", ""), ("unknown", ""), ("down", a["name"]), ("locked", a["name"])):
+            a.update(state=state, answered=state != "unknown")
+            self.assertEqual(ui.first_away(net, b["name"]), away, state)
+            does_ = [x["do"] for p in ui.master_place(b["name"], MASTER_USE, away)["parts"] for r in p["rows"] for x in r.get("buttons") or []]
+            self.assertEqual(does_, [] if away else ["master-use:%s" % b["name"]], state)
+        self.assertEqual(ui.first_away(net, a["name"]), "")             # (no standby master itself)
+        a.update(state="ok", answered=True)
+        ask = ui.master_ask(MASTER_USE)
+        self.assertIn("Use as standby is the way back", ask[1])
+        said = ui.master_preview_text(MASTER_USE)           # Kiwi Server's question: the page's rows as lines
+        for r in sum((list(x) for x in ui.master_rows(MASTER_USE)), []):
+            self.assertIn(r["title"], said)
+        b.update(standby_of="", pending="")
+        c = net["machines"][2]
+        c["places"] = [{"master": a["name"], "address": "10.10.0.9"}, {"master": b["name"], "address": ""}]
+        row = next(p for p in ui.machine_place(net, b["name"])["parts"] if p.get("key") == "places")["rows"][0]
+        self.assertEqual((row["sub"], row["buttons"][0]["do"]), (c["name"], "master-places:%s" % b["name"]))
+        b["pending"] = "Not applied"                        # its VPN server has no keys of its own yet
+        row = next(p for p in ui.machine_place(net, b["name"])["parts"] if p.get("key") == "places")["rows"][0]
+        self.assertTrue(row["off"] and "buttons" not in row)
+        c["places"][1]["address"] = "10.10.0.9"
+        self.assertFalse([p for m in (a, b) for p in ui.machine_place(net, m["name"])["parts"] if p.get("key") == "places"])
+
+    def test_the_second_master_is_a_standby_again_from_its_menu(self):
+        """Backlog 204, the way back: the ⋮ of the second master in use alone has it, its place says what goes with it, and has no
+        button while somebody would lose the VPN."""
+        net = made_up_net(checked=1)
+        a, b = net["machines"][:2]
+        does = lambda m: [e["do"] for e in ui.machine_place(net, m["name"])["menu"]]     # noqa: E731
+        self.assertFalse([d for m in net["machines"] for d in does(m) if d.startswith("machine:standby:")])
+        b.update(role="master", second_of=a["name"])
+        self.assertIn("machine:standby:%s" % b["name"], does(b))
+        rep = {"name": b["name"], "first": a["name"], "stage": "standby", "endpoint": "203.0.113.8", "groups": ["family"], "devices": [],
+               "waiting": ["old-phone"], "configs": ["anna-phone"], "places": {"machines": ["papaya", "quince"], "desktops": [], "devices": ["anna-phone"]},
+               "kept": ["vpn-client.wireguard_private_key"], "goes": ["vpn-server.wg_port"], "comments_kept": True, "blocked": []}
+        for r, buttons in ((rep, 1), (dict(rep, stage="devices", devices=["anna-phone"]), 1), (dict(rep, stage="first"), 1), (dict(rep, stage="rest"), 1),
+                           (dict(rep, blocked=[{"machine": "papaya", "text": "only %s hears it" % b["name"]}]), 0)):
+            place = ui.standby_place(b["name"], r)
+            got = [x["do"] for p in place["parts"] for w in p["rows"] for x in w.get("buttons") or []]
+            self.assertEqual(got, ["standby-use:%s" % b["name"]] * buttons)
+            said = ui.standby_preview_text(r)               # Kiwi Server's question: the page's rows as lines
+            for w in sum((list(x) for x in ui.standby_rows(r)), []):
+                self.assertIn(w["title"], said)
+            self.assertLessEqual(len(ui.standby_ask(r)[1]), 140)
+            self.assertIn(b["name"] if r["stage"] != "devices" else "anna-phone", ui.standby_done(r))
+        # on its way there: its page says so, and what that waits for; it can stay a master in use
+        self.assertNotIn("machine:in-use:%s" % b["name"], does(b))
+        b.update(going_back=True, standby_waits={"stage": "standby", "devices": [], "blocked": [
+            {"machine": a["name"], "text": "its apply comes first", "must": True}]}, answered=True, ok=True, state="ok", locked=False)
+        self.assertLessEqual({"machine:in-use:%s" % b["name"], "machine:standby:%s" % b["name"]}, set(does(b)))
+        self.assertEqual((ui.machine_banner(b)["title"], ui.machine_banner(b)["button"]["do"]),
+                         ("Becomes a standby · waits for %s" % a["name"], "machine:standby:%s" % b["name"]))
+        self.assertEqual(ui.machine_banner(dict(b, standby_waits=None))["title"], "Becomes a standby")
+        self.assertIn("stays", ui.master_ask({"name": b["name"], "first": a["name"], "stays": True})[1])
+        self.assertIn("papaya: only", ui.standby_preview_text(dict(rep, blocked=[{"machine": "papaya", "text": "only it"}])))
+
     def test_a_rented_server_restarts_at_its_provider(self):
         """The research of 13 Dec 2026: a rented server that hangs had no button; Help said "your provider's panel"."""
         net = made_up_net(checked=1)
@@ -449,6 +570,58 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(ui.boot_key_place("crumble-b", {})["parts"][0]["kind"], "status")     # nothing to accept
         self.assertEqual(ui.machine_banner(dict(m, problems=[]))["title"], "Unreachable")
 
+    def test_a_new_address_is_shown_beside_the_one_before_and_allowed_once(self):
+        """After a power cut a home may have a new public address: its machines wait where no master lets them in (backlog 395)."""
+        m = {"name": "damson", "locked": False, "answered": True, "ok": False, "state": "down", "wol": True, "last_seen": 0,
+             "problems": [{"key": "new-address", "level": "bad", "text": "waiting for unlock at a new address: 198.51.33.20"}]}
+        b = ui.machine_banner(m)
+        self.assertEqual((b["title"], b["button"]["do"]), ("Waits for unlock: new address", "machine:new-address:damson"))
+        x = {"machine": "damson", "address": "198.51.33.20", "was": ["198.51.100.7"], "near": "range", "site": [], "here": False, "beside": [], "let": [],
+             "others": [], "more": 0, "copied": False, "changes": False, "wait": None, "first": 900, "last": 990, "masters": ["crumble"]}
+        rows = ui.new_address_place("damson", {"asks": [x], "allowed": []}, now=1000)["parts"][0]["rows"]
+        self.assertEqual([r["title"] for r in rows], ["198.51.33.20", "198.51.100.7", "10 s ago", "Same range as before", "Allow once"])
+        self.assertFalse([r for r in rows if r.get("dot") == "ok"])            # nothing here says that it is fine: a thief may have that too
+        go = rows[-1]["buttons"][0]
+        self.assertEqual(go["do"], "address-allow:198.51.33.20:damson")
+        self.assertIn("a page that shows your IP address shows this one too; a router behind a carrier NAT does not", go["ask"][1])
+        self.assertLessEqual(len(bootrelay.COMPARE), 140)
+        # its key used at two addresses at once: said first, here and above the machine
+        place = ui.new_address_place("damson", {"asks": [dict(x, others=["192.0.2.66"], copied=True), dict(x, address="192.0.2.66", others=["198.51.33.20"], copied=True)],
+                                                "silent": ["crumble-b"]}, now=1000)
+        self.assertEqual([(p["title"], p["level"]) for p in place["parts"] if p["kind"] == "banner"],
+                         [("Several addresses at once: its disk may have been copied", "bad"), ("crumble-b could not be asked", "warn")])
+        self.assertIn("its disk may have been copied", place["parts"][-2]["rows"][-1]["buttons"][0]["ask"][1])
+        # out of one provider's range: said, and not in red
+        place = ui.new_address_place("damson", {"asks": [dict(x, others=["198.51.7.9"], changes=True, more=2)]}, now=1000)
+        self.assertEqual([p for p in place["parts"] if p["kind"] == "banner"], [])
+        rows = [r for p in place["parts"] for r in p.get("rows") or []]
+        self.assertIn(("Changes its address", None), [(r["title"], r.get("dot")) for r in rows])
+        self.assertEqual((rows[-1]["title"], rows[-1]["sub"]), ("2 more addresses", "Only three are listed"))
+        # one that is not listed is typed, on the page here and in the app by a dialog of its own
+        form = place["parts"][-1]
+        self.assertEqual((form["kind"], form["where"], form["do"], form["fields"][0]["name"]), ("form", "page", "address-typed:damson", "at"))
+        b = ui.machine_banner(dict(m, problems=[{"key": "new-addresses", "level": "bad", "text": "x"}]))
+        self.assertEqual((b["title"], b["level"]), ("Waits for unlock: several addresses", "bad"))
+        row = next(r for r in ui.new_address_place("damson", {"asks": [dict(x, beside=["kumquat"])]}, now=1000)["parts"][0]["rows"] if r["title"] == "kumquat")
+        self.assertEqual(row["sub"], "Of its site, dials from here too")
+        # a machine of its place is on the VPN from elsewhere: which one, from where, and what to do when it does not stand there
+        rows = ui.new_address_place("damson", {"asks": [dict(x, near="", site=[{"machine": "web", "address": "203.0.113.99"}])]}, now=1000)["parts"][0]["rows"]
+        self.assertEqual((rows[-1]["title"], rows[-1]["sub"]), ("web is on the VPN", "From 203.0.113.99, and stands at the same place"))
+        self.assertIn("Is web elsewhere? Set its site. Both here (carrier NAT)? Unlock over the LAN.", rows[-1]["info"])
+        self.assertLessEqual(len(rows[-1]["info"]), 140)
+        # one master lets it in already: who comes over the other one needs it there
+        both = ui.new_address_place("damson", {"asks": [dict(x, let=["crumble-b"])]}, now=1000)["parts"][0]["rows"]
+        self.assertIn(("Let in on crumble-b already", "Allowed, it answers through crumble too"), [(r["title"], r["sub"]) for r in both])
+        self.assertEqual([b["do"] for r in rows for b in r.get("buttons") or []], ["/hosts/web?tab=settings"])      # no Allow…
+        # a few minutes after a power cut: from when on, nothing about another place
+        rows = ui.new_address_place("damson", {"asks": [dict(x, wait={"machine": "web", "address": "198.51.100.7", "until": 1100})]}, now=1000)["parts"][0]["rows"]
+        self.assertEqual((rows[-1]["title"], rows[-1].get("dot")), ("Allow from %s on" % ui.clock_at(1100, 1000), None))
+        self.assertFalse([r for r in rows if r.get("buttons")])
+        let = ui.new_address_place("damson", {"allowed": [{"address": "198.51.33.20", "until": 2800}]}, now=1000)["parts"][0]["rows"][0]
+        self.assertEqual((let["title"], let["sub"]), ("198.51.33.20", "Until %s" % ui.clock_at(2800, 1000)))
+        self.assertEqual(ui.new_address_place("damson", {})["parts"][0]["kind"], "status")
+        self.assertEqual(ui.new_address_place("damson", {"error": "no"})["parts"][0]["kind"], "banner")
+
     def test_home_says_what_waits_for_kiwi_too(self):
         """Owner, 13 Dec 2026: the page said crumble-b waits, Kiwi said all is well: the page drew it in a slot of its
         own. Now a group of Home (page and Kiwi); Kiwi Server says it in its foot bar."""
@@ -544,7 +717,7 @@ class PlacesTest(unittest.TestCase):
         # (a lost controller is rare: its steps behind a controller's ⋮, a group of their own only while a rotation waits)
         groups = ["Controllers", "Controller invites", "Network data", "Spare control node", "This controller", "SSH CA"]
         for side in ("app", "page"):
-            ctl = ui.controllers(made_up_net(side=side, invites=madeup.open_invites()))
+            ctl = ui.controllers(made_up_net(side=side, invites=madeup.open_invites(), joined=True))
             drawn = [p for p in ui.for_side(ctl["parts"], side) if p["kind"] == "group"]
             self.assertEqual([p["title"] for p in drawn], groups, side)
             self.assertEqual([p["title"] for p in drawn if p.get("desc")], [], side)
@@ -553,6 +726,11 @@ class PlacesTest(unittest.TestCase):
             self.assertEqual([(r["title"], r.get("tag")) for r in first[:2]], [("desktop", "this controller"), ("office-laptop", "")])
             self.assertEqual(first[-1]["title"], "Controller keys")
             self.assertEqual([e["label"] for r in drawn[1]["rows"] for e in r["menu"]], ["Revoke…", "Revoke…"])
+            # a forgotten network password has its way on both sides (the login page names Kiwi Server's)
+            mine = next(p for p in drawn if p["title"] == "This controller")["rows"]
+            self.assertEqual([r["go"] for r in mine if r["title"] == "Network password"], [{"app": "network-password", "page": "/recover"}[side]])
+        alone = ui.controllers(made_up_net(side="app"))["parts"]       # no control node: no such password
+        self.assertNotIn("Network password", [r["title"] for p in alone if p.get("title") == "This controller" for r in p["rows"]])
         self.assertNotIn("Controller invites", [p.get("title") for p in ui.controllers(made_up_net(side="app"))["parts"]])
         laptop = next(r for r in ui.controllers(made_up_net(side="app"))["parts"][0]["rows"] if r["title"] == "office-laptop")
         self.assertEqual([e and e["label"] for e in ui.menu_lines(laptop["menu"])], ["Lost or stolen…", None, "Remove…"])
@@ -562,6 +740,27 @@ class PlacesTest(unittest.TestCase):
             self.assertEqual(titles[titles.index("This controller") + 1], "Rotate keys", side)
             waits = next(p for p in ctl["parts"] if p.get("title") == "Rotate keys")["rows"][0]
             self.assertEqual((waits["sub"], waits["go"]), ("lime, quince still on the old keys", "lost"))
+
+    def test_overview_has_one_row_for_backups_nobody_turned_on(self):
+        def part(net):
+            return next((p for p in ui.home(net)["parts"] if p.get("key") == "unbacked"), None)
+        net = made_up_net()
+        self.assertIsNone(part(net))
+        by = {m["name"]: m for m in net["machines"]}
+        by["quince"]["unbacked"] = ["cloud", "vault"]
+        one = part(net)["rows"]
+        self.assertEqual([(r["title"], r["sub"]) for r in one], [("Not backed up", "quince: cloud, vault")])
+        self.assertEqual([b["do"] for b in one[0]["buttons"]], ["/backups"])
+        self.assertEqual([e["do"] for e in one[0]["menu"]], ["mute:quince:no-backup"])
+        self.assertIsNone(one[0].get("dot"))                                    # nothing is wrong now: no alarm
+        by["papaya"]["unbacked"] = ["immich"]
+        both = part(net)["rows"]
+        self.assertEqual((len(both), len(both[0]["menu"])), (1, 2))             # one row, each machine its own no
+        by["papaya"]["phase"] = "install"                                       # never set up: nothing to lose yet
+        self.assertEqual([e["do"] for e in part(net)["rows"][0]["menu"]], ["mute:quince:no-backup"])
+        for m in net["machines"]:
+            m["role"] = "node"                                                  # no master: no backup can go anywhere
+        self.assertIsNone(part(net))
 
     def test_a_machines_overview_in_kiwi_servers_order(self):
         place = ui.machine_place(made_up_net(), "quince")
@@ -705,9 +904,11 @@ class PlacesTest(unittest.TestCase):
 
     def test_recovery_as_kiwi_server(self):
         place = ui.recovery(made_up_recovery(), now=121)
-        ready, cases = [p for p in place["parts"] if p["kind"] == "group"]
-        self.assertEqual(ready["title"], "Readiness")
-        self.assertTrue(ready["desc"].startswith("1 gap, each with what to do"))
+        ready, cases, ways = [p for p in place["parts"] if p["kind"] == "group"]
+        self.assertEqual([p["title"] for p in (ready, cases, ways)], ["Readiness", "Scenarios", "Ways in"])
+        self.assertEqual([(r["title"], r["sub"]) for r in ways["rows"]][0], ("Recovery key", "The network data and every network backup"))
+        self.assertEqual([b["do"] for b in ready["rows"][1]["buttons"]], ["recovery-try"])
+        self.assertTrue(ready["desc"].startswith("1 gap, with what to do"))
         self.assertIn("checked 2 min ago", ready["desc"])
         self.assertEqual([r["icon"][:2] for r in ready["rows"]], [["dialog-warning-symbolic", "warn"],
                                                                   ["dialog-question-symbolic", "dim"], ["emblem-ok-symbolic", "ok"]])
@@ -1147,14 +1348,49 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual([p.get("title") for p in ui.machine_backups(next(m for m in net["machines"] if m["name"] == "quince"), net)
                           if p["kind"] == "group"], ["Backups of quince", "Move app"])
 
+    def test_the_apps_of_a_machine_that_does_not_answer_move_from_its_last_backup(self):
+        """The Recovery plan leads to Move app of a lost machine, and the form was there only for one that answers."""
+        net = made_up_net()
+        up = next(m for m in net["machines"] if m["name"] == "papaya")
+        self.assertTrue(up["ok"])
+        silent = dict(up, ok=False, state="down")
+
+        def move(m, side="page"):
+            tabs = made_up_tabs(dict(net, machines=[m]), m["name"])
+            return next((p for p in ui.for_side(ui.machine_backups(m, tabs), side) if p.get("key") == "move"), None)
+
+        def last_backup(m):
+            return bool(next(f for f in move(m)["fields"] if f["name"] == "gone")["value"])
+        self.assertTrue(last_backup(silent))
+        self.assertEqual(move(silent)["desc"], "papaya is unreachable: from its last backup")
+        self.assertIn(' name="gone" value="1" checked', uihtml.draw([move(silent)], SheetCtx()))
+        self.assertEqual(move(silent, "app")["rows"][0]["buttons"][0]["do"], "move-gone:papaya")
+        self.assertEqual(move(up, "app")["rows"][0]["buttons"][0]["do"], "move:papaya")
+        self.assertFalse(last_backup(up))
+        # not lost: it waits for unlock, a person switched it off, or nobody looked at it yet. The form, without the last backup
+        for more in ({"state": "unlock", "locked": True}, {"state": "down", "locked": True}, {"state": "off"}, {"state": "restarting"},
+                     {"state": "unknown", "answered": False}):
+            self.assertFalse(last_backup(dict(silent, **more)), more)
+        # never set up: nothing of it can move, whatever its phase says
+        for more in ({"new": True, "state": "new"}, {"phase": "install"}, {"phase": "enroll", "new": True}):
+            self.assertIsNone(move(dict(silent, **more)), more)
+            self.assertIsNone(move(dict(silent, **more), "app"), more)
+        # a warm standby is a switchover's, which asks the machine: only while it answers
+        self.assertNotIn("Warm standby", [p.get("title") for p in ui.machine_backups(silent, made_up_tabs(net, "papaya"))])
+        finds = lambda m: [e[3] for e in ui.find_index(dict(net, machines=[m]), []) if e[0] == "action"]     # noqa: E731
+        self.assertIn("move-gone:papaya", finds(silent))
+        self.assertNotIn("move:papaya", finds(silent))
+        self.assertNotIn("move-gone:papaya", finds(up))
+
     def test_the_list_says_where_an_offsite_copy_goes_and_never_its_account(self):
         import types
         from kiwiserver import cli
         h = lambda apps, **a: types.SimpleNamespace(modules=apps, module_settings={"backup-server": a})     # noqa: E731
         self.assertIsNone(cli.offsite_listed(h(["cloud"], offsite_url="https://dav.example/kiwi")))
-        self.assertEqual(cli.offsite_listed(h(["backup-server"])), {"place": "", "time": "05:30"})
+        self.assertEqual(cli.offsite_listed(h(["backup-server"])), {"place": "", "time": "05:30", "until": ""})
         self.assertEqual(cli.offsite_listed(h(["backup-server"], offsite_url="sftp://u1:pw@box.example:23/kiwi", offsite_time="06:00",
-                                              offsite_user="u1", offsite_password="pw")), {"place": "box.example", "time": "06:00"})
+                                              offsite_until="07:30", offsite_user="u1", offsite_password="pw")),
+                         {"place": "box.example", "time": "06:00", "until": "07:30"})
         self.assertEqual(cli.offsite_listed(h(["backup-server"], offsite_url="https://[broken/"))["place"], "")
 
     def test_no_text_says_snapshot_for_a_backup(self):
@@ -1336,6 +1572,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual((line["title"], line["sub"], line.get("dot"), line["buttons"][0]["label"], line["buttons"][0]["do"], line["buttons"][0].get("style")),
                          ("Restart scheduled", "vpn-server, Sunday 03:30", None, "Restart now", "held-now:" + a, ""))
         self.assertEqual(line["buttons"][0]["ask"], ["Restart vpn-server now?", "It is away for a moment on %s." % a, "Restart now"])
+        self.assertIsNone(next(p for p in ui.machine_place(net, a)["parts"] if p.get("key") == "changes").get("where"))    # (Kiwi Server's too)
         failed = next(p for p in ui.machine_place(net, b)["parts"] if p.get("key") == "changes")["rows"][0]
         self.assertEqual((failed["title"], failed["dot"], failed["buttons"][0]["label"]), ("Change not applied", "bad", "Try again"))
         self.assertFalse([p for p in ui.machine_place(net, net["machines"][2]["name"])["parts"] if p.get("key") == "changes"])
@@ -1495,6 +1732,8 @@ class PlacesTest(unittest.TestCase):
                     "kept-on", "render-all", "build-all", "restore", "link-fleet"}
         # (Settings' rows Kiwi Server's form draws with its own: the test message, Disks it has… beside Data disks)
         app += '"tell-test": "disks":' if "def model_row(self, r)" in whole_app and "DisksDialog(self.win, self.scope" in whole_app else ""
+        # (Add machine's and Add device's forms: their own dialogs run kiwi-server for them)
+        app += '"add-machine": "add-device":' if "class AddForm" in whole_app and "addflow.command(" in whole_app else ""
         seen = set()
         for place, sides in places():
             for do in dos(dict(place, parts=[dict(p, rows=[r for r in p.get("rows") or [] if r.get("where") in (None,) + sides])
@@ -1727,7 +1966,7 @@ class SharedPageTest(unittest.TestCase):
         self.assertIn("Add controller…</button>", body.split("Controllers</h2>")[1].split('<div class="boxed-list">')[0])     # in the heading
         status, body = case.ask("/controllers/lost")            # Rotate keys, from kiwiserver.ui as Kiwi Server's dialog
         self.assertEqual(status, 200)
-        for title in ("SSH keys", "Service secrets", "Control page password"):
+        for title in ("SSH keys", "Service secrets", "Network password"):
             self.assertIn('<h2 class="heading">%s</h2>' % title, body)
         self.assertIn('name="action" value="rotate"', body)
         self.assertIn('action="/controllers/password"', body)

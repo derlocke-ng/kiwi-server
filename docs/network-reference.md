@@ -42,6 +42,12 @@ kiwi-server device list fleet.yaml                       # the devices: VPN grou
   `nmcli connection modify laptop ipv4.dns-search ~home,~internal ipv4.never-default yes`
   (your domain and the linked networks' domains). After it, only those names go through the
   tunnel. `kiwi-server connect` does the same for the controller it runs on.
+- The VPN carries IPv4 only. A full-tunnel config imported into NetworkManager by hand leaves IPv6
+  on the line of the place the laptop is at, beside the VPN. This line refuses IPv6 to the Internet
+  while the connection is up, and programs use IPv4 at once:
+  `nmcli connection modify laptop ipv6.never-default yes ipv6.routing-rules "priority 32700 from ::/0 table 254 suppress_prefixlength 6, priority 32701 from ::/0 type unreachable"`
+  A desktop of the network has the same from its machine agent. With `wg-quick`, IPv6 goes into the
+  tunnel and is dropped there.
 - `--public-key KEY` is for a device that made its own WireGuard key, such as a phone with Kiwi,
   the Android app. The master keeps only the public key, and the config has an empty
   `PrivateKey =` line that the device fills in. The running VPN server takes the key without a
@@ -57,11 +63,11 @@ Routers connect to the VPN with `kiwi-server openwrt` or the steps in
 Devices and nodes reach the Internet through the master.
 From there they leave one of three ways:
 
-- **Riseup** (what the first-run setup suggests): they come out at a Riseup server.
+- **The master's own connection** (the first-run setup's default): they come out at the
+  master's public IP address. This is the simplest; there is nothing to sign up for.
+- **Riseup**, a second VPN behind the master: they come out at a Riseup server.
   It is free and needs no account; Riseup is run by volunteers, so it is slower than a
   paid VPN provider. See [Riseup](#riseup).
-- **The master's own connection**: they come out at the master's public IP address.
-  This is the simplest; there is nothing to sign up for.
 - **A VPN provider**: they come out at the provider's servers, and the master's own
   address stays out of what they do. Every provider gluetun runs with WireGuard
   works: Mullvad, Proton VPN, NordVPN, Surfshark, AirVPN, Windscribe, IVPN and
@@ -357,6 +363,29 @@ home's dynamic DNS name (the one the router keeps up to date, such as a MyFRITZ 
 the VPN server's setting `relay_names` lets that name's current address through as well,
 looked up every 30 seconds.
 
+Without such a name, an admin allows the new address by hand. A machine whose boot system dials a master from
+an address the master does not know is shown as **Waits for unlock: new address**, with that address beside the
+one it had before. Compare it with the public IPv4 address of that site: open a page that shows your IP address
+there, or ask somebody who is there. The router shows the same one, except behind a carrier NAT or DS-Lite. The
+other machines of that site wait at the same address. **Allow once** lets it in for its unlock tunnel only, for
+30 minutes at most; then **Unlock disk** works. Three addresses are listed at most; another one can be typed and is
+allowed if the machine dials from there now.
+
+A stolen machine dials from a new address too. **Several addresses** means that its key is used in several places at
+once: its disk may have been copied, so allow none that you cannot place. **Unknown address** means that a machine
+of the same place is on the VPN from another address, and nothing can be allowed. That machine is named. If it
+stands somewhere else, at a relative's for example, give it a site of its own (`network.site`); a rented machine never counts.
+In the first three minutes after a power cut it is said from when on the address can be allowed. Only admins see
+the addresses.
+
+On the command line the control node does it where it answers. While it is one of the machines that wait, the
+computer asks the masters itself:
+
+```bash
+kiwi-server unlock --addresses
+kiwi-server unlock lime --allow-address 198.51.100.20
+```
+
 A Tang server on the master itself (`tang` on the master) works too, but then its Tang keys
 lie on a rented server: whoever copies them there and also gets hold of the machine can
 unlock its disk. kiwi-server does not suggest it; the Tang port forward is the way.
@@ -531,7 +560,16 @@ plain WireGuard app can tell two masters apart by range only, so through the sec
 master it reaches each machine at its place in that range, which the second master
 translates. Its VPN server listens at its standby address (`vpn-server.wg_host`).
 The VPN groups are the same on both masters; groups in the first master's own block
-move to the defaults, so both have them.
+move to the defaults, so both have them. It also starts with the first master's
+key at a commercial VPN provider. Give it one of its own (`vpn-client`,
+*WireGuard private key*): Mullvad, for one, asks for a separate key for each device
+and names connectivity issues otherwise. `validate` and the preview say so until it
+has one. An OpenVPN login has no such key.
+
+`--dry-run` says all of that and what comes next, and changes nothing. On the control
+page it is *Use as master…* in the ⋮ of the standby master, in Kiwi Server in the ⋮ of its
+first master: the same preview, then one question. Not while the first master is away: the
+standby master carries the VPN with that one's keys then, and in use it would make its own.
 
 It refuses a machine that is no standby master, a standby master without an
 address of its own, and a third master in use. The command then says what comes
@@ -539,20 +577,90 @@ next:
 
 1. Apply the second master. Its VPN server makes keys of its own at the first
    start; the first master's keys are taken off it.
-2. Give every machine, desktop and device a place on its VPN, with the VPN address it has:
+2. Apply the first master: now it knows the second one's key, for the link between the two.
+3. Give every machine, desktop and device a place on its VPN, with the VPN address it has:
    `kiwi-server masters ~/kiwi/fleet.yaml crumble-b --places`. A machine gets a key of its
-   own for the second master; a phone keeps its one key.
-3. Apply the nodes. Their `mesh` app connects them to both masters. A node with `vpn-client`
+   own for the second master; a phone keeps its one key. In the apps: *Give addresses* on
+   the second master's *Overview*, once it is applied.
+4. Apply the nodes. Their `mesh` app connects them to both masters. A node with `vpn-client`
    reaches the first master only: see [Mesh app and VPN client](#mesh-app-and-vpn-client).
-4. Scan each phone's QR code again: its config names both masters.
+5. Scan each phone's QR code again: its config names both masters.
 
 A machine that gets no answer from one of the two masters for five minutes, while that master
 answers elsewhere, has the warning *NAME unreachable*, and Overview says so beside that master.
 Its VPN goes through the other one meanwhile. The cause is often the router at that machine.
 
-The control node does the same with `POST /api/masters` (`{name, in_use: true}`, then `{name, places: true}`). Going back from a second
-master in use to a standby master is not built. This is to try out: it has not
-run on real machines yet.
+A second master whose `vpn-server.wg_host` is a LAN address (its standby address at home)
+can be reached only from that LAN. A machine at another site has the warning *Only through
+NAME* at once. It reaches that master through the other master, and is cut off while that
+one is down. `validate` names the master. The fix is an address the Internet reaches, with
+the UDP port forwarded to the master.
+
+The two masters have a WireGuard link to each other. A machine or device that only one of them
+hears is reached through the other one as well, over that link and by the same VPN groups:
+nothing has to be set. The link uses UDP 51823 (`vpn-server.masters_port`), which has to be open at
+one of the two at least. When a provider's firewall has it closed at both, the masters have the
+warning *Master link down*; the VPN works as before, but a machine that reaches one master only
+is then unreachable for everyone who goes through the other one.
+
+The control node does the same with `POST /api/masters` (`{name, in_use: true}`, then `{name, places: true}`).
+This is to try out: it has not run on real machines yet.
+
+### Back to a standby master
+
+The second master in use becomes the first one's standby master again:
+
+```bash
+kiwi-server masters ~/kiwi/fleet.yaml crumble-b --standby --dry-run
+kiwi-server masters ~/kiwi/fleet.yaml crumble-b --standby
+```
+
+`--dry-run` says what the next step changes and what it waits for, and changes nothing. On the control page and in
+Kiwi Server it is *Use as standby…* in the ⋮ of the second master, with the same preview. What goes with it in the end:
+
+- **Its places.** The WireGuard configs it issued for machines, desktops and devices go, and its VPN server's
+  own keys and range for phones. Every VPN address stays.
+- **Phones.** A config that names both masters names the first one alone. The phone goes on through the
+  first master with the config it has; its QR code can be scanned again when it suits.
+- **Exits.** A VPN group with this master as its exit leaves through the first master.
+- **Its settings.** What it has beside the first master's settings stays its own, for example its key at a
+  commercial VPN provider, and the command names it. Its VPN server's settings are the first master's again.
+
+The first master carries every machine and device the whole time, so this goes in steps. The second master stays
+in use, with its own keys, until the last one. Each step is the same command again. With a control node the
+first is yours, and it does the others itself as soon as nothing waits:
+
+1. **New configs**, only for phones whose Internet goes, or went, through the second master: their config names
+   the first master alone from now on. Scan their QR codes. A phone knows only the config it scanned, so
+   the next step waits until each one shows that it uses the new one: for ten minutes the first master
+   hears it and the second one does not. A phone that is off longer is named as waiting.
+2. **The first master alone.** The link between the two masters goes from the first one. Apply it:
+   `kiwi-server apply ~/kiwi/fleet.yaml crumble`. Both masters stay in use meanwhile.
+3. **The change itself**, once the first master was applied and carries the network: the second one is its standby
+   master in the network's data. Apply both and the nodes: `crumble-b` runs with its own keys until its
+   apply gives it those of the first master, and is the nodes' way when `crumble` is gone. A device that is cut
+   off or removed before that is taken off `crumble-b` too, or the command says that it was not.
+4. **Its old keys** go out of the network's data after its apply.
+
+Every step asks both masters who is connected, and waits while
+
+- the first master does not answer,
+- a machine or device is connected to the second master only,
+- a phone may still use the config from before, or
+- the second master does not answer, so nobody knows who still uses it.
+
+`--anyway` passes the last three, for a second master that is lost. Nothing passes the first one, and before the
+change itself the first master has to run its newest settings with its VPN server and its Pi-hole up. The page of the second
+master says what is waited for.
+
+Cut off at any point, the same command goes on from there. `--in-use` takes it back: the second master keeps the keys it
+runs with until its apply gave it others. Then `--places` gives the phones their configs with both masters, and
+the groups' exits are set again (`kiwi-server access`).
+
+It refuses the first master, a master with a standby master of its own, one whose Tang server unlocks a
+machine or a desktop (a standby master runs none: move it first), and a rotation of the masters' WireGuard keys that is
+under way. The control node does the same with `POST /api/masters` (`{name, standby: true}`). It has not run on
+real machines yet.
 
 ### Exit through one of two masters
 

@@ -71,6 +71,15 @@ These are behind the ⋮ on the machine's page. Each asks first.
 | **Rebuild…** | installs it anew under the same name. Press *Back up now* first: it gets its data back from the last backup |
 | **Remove…** | takes it out of the network. The machine itself is not erased, so wipe it or keep it safe |
 
+A rented server has two more, which work without a login on it:
+
+| | |
+|---|---|
+| **Restart at provider…** | off and on at its hosting provider, for a server that does not answer any more |
+| **Server snapshots…** | a copy of its disk at the provider: *Take* one before a risky change, and *Go back…* to it. What the server wrote since is gone then. They go with the server, so they are no backup. The same page starts the provider's *rescue system*, for a server that does not boot |
+
+The commands: [a server at netcup](getting-started-reference.md#a-server-at-netcup).
+
 ## More
 
 All settings, commands and special cases: [Machines in detail](machines-reference.md).

@@ -179,6 +179,56 @@ In the unlock kit a machine has `boot` instead of `tunnels`:
 boot system on its own LAN, which needs no master and no VPN, and is tried first. `tunnels` is gone:
 the boot address is the same through every master.
 
+## A PC at home
+
+The owner, 23 December 2026: "even on LAN they use the mesh address, but they connect over LAN directly", and that
+this "should go over LAN, like the PC desktop version does with the kill switch or without it". Backlog 389, the PC's
+half. A phone with the plain WireGuard app stays as it is.
+
+**At home the site's gateway node is the other end of the PC's VPN** ([A PC at home](pc-at-home.md)), and each other node
+there is one more WireGuard peer of the PC, at the node's LAN address and for its one VPN address, in the VPN connection the
+PC has already. WireGuard gives a packet to the peer with the narrowest range: the node's `/32` goes to the node, the rest
+to the gateway node, away from home to the masters. No address changes on the PC, so an open connection goes on.
+
+- **The check of a node.** A peer first gets no address. Once it completed a WireGuard handshake, which only the node's
+  key can, it gets the node's address, and a packet as big as the tunnel carries has to come back. While packets go to
+  it and none comes back, the agent sends it three pings within half a second; without an answer to any its peer goes.
+  It is tried again after 10 seconds, later after a pause that grows to 15 minutes.
+- **The return path.** WireGuard on the PC drops what a node sends another way than the PC's. So a node answers a PC where
+  it last heard it: a packet from the PC on `kiwi-mesh-site` sets the way, a packet through a master takes it back, and so
+  does a minute in which nothing of the PC came to `kiwi-mesh-site`. The PC sends a ping through the master when it stops
+  using a node's direct way.
+- **Nothing behind it.** Such a node takes a PC for the PC's own `/32` alone, and what comes in on `kiwi-mesh-site` may go to
+  the node's own VPN address alone. Without the firewall rule that says so the node has no direct connection at all.
+- **Who, and the access rules.** The control node names a PC to a node, and the node to the PC, only when the masters'
+  rules give the PC's VPN group all of that node, and the node's groups everything: the rule machines at one site have.
+  The groups are those each master is set up with: the module's own where the network's file names none.
+  A PC whose group is given one port, one web address or nothing gets no direct connection to that node and stays with
+  the master, which enforces it. So does a rule nobody can read. The node decides, not the PC: a key it was not given
+  gets no handshake.
+- **The end.** Both are named only while the PC's last report names this site's gateway node as the other end of its VPN, and
+  for 12 hours at most after it. A node asks the control node every minute. So when a group's rule narrows, a PC is removed or waits
+  for its removal, or its Auto-connect is turned off, the node drops the peer with its
+  next report, whatever the PC does: 65 seconds and the time that report takes, before its orders and its apply. While an
+  apply of that node runs already, once it ended. A node that cannot reach the control node drops every PC after an hour.
+  That is no worse than through a master: a master gets a cut key from the control node too, and one that cannot be
+  reached keeps the key with no limit. `kiwi-server device cut` alone takes the key off the masters only, and says so.
+- **Keys.** The pair's pre-shared key comes from the seed. The agent sets the peers, NetworkManager does not know them:
+  the connection up again drops them, and everything goes through the master until the agent has set them again, about a
+  second later. When the agent's watch ends, systemd takes the peers away.
+- **The second master's range.** Names asked at the second master have addresses in it (10.9.0.5). While `lime` is
+  direct, the PC translates a new connection to 10.9.0.5 to 10.8.0.5, so that it goes over the LAN too. It keeps the
+  translation of an open one when it leaves; one opened elsewhere stays with the second master.
+- **The kill switch** lets WireGuard's own packets out to the nodes in its file, on any LAN ([A PC at home](pc-at-home.md)).
+- **Who may change it.** It belongs to Auto-connect; there is no second switch. On a managed PC the admin sets it, on
+  unless turned off, and its person's own choice counts only with `tunnel_choice`, one permission with the tunnel. On any
+  other PC the person's choice counts. kiwi-killswitch keeps it, as the tunnel's; the agent reads it from its status
+  (`network_auto_connect`).
+- **Packages.** The PC needs `wg` (wireguard-tools). Without it the masters stay the other end, and the agent says so
+  once.
+
+`tests/drills/pc-at-home.py` is the proof.
+
 ## Tried
 
 `tests/netns/one-address.sh` and `one-address-master.sh` in kiwi-modules (22 December 2026): the
@@ -222,6 +272,8 @@ renders and whose neighbours it names from their reports.
 | The phone goes back to the first master while the second still answers | a connection on which it only receives goes on, 1.8 s of silence |
 | A phone with the plain app moves from the Internet to a site | the same address and connection, once it sent its next packet (at the latest its keepalive after 25 s) |
 
+A PC at home: `tests/drills/pc-at-home.py`, its results in [A PC at home](pc-at-home.md).
+
 The first version of the check asked a neighbour at its normal address. Once both sides had given the
 direct connection up, each answered through a master, and it never came back. The second had no IPv4
 address on `kiwi-mesh-site`: what a container or a LAN client behind a gateway sent to a neighbour left
@@ -236,16 +288,17 @@ rule before theirs.
 
 - **Encryption on the LAN.** Machines with fixed addresses talked without WireGuard at one site. A
   small board may be slower with it. Not measured on one yet.
-- **A phone or a desktop at home with its VPN on** got the LAN address of a machine with a fixed one.
-  Now it goes through a master. A device without the VPN reaches a machine through its site's gateway,
-  which reaches a neighbour directly.
+- **A phone at home with its VPN on** got the LAN address of a machine with a fixed one. Now it goes
+  through a master. A PC with the agent goes over the LAN (see A PC at home). A device without the VPN
+  reaches a machine through its site's gateway, which reaches a neighbour directly.
 - **A machine on the VPN client (gluetun) instead of the mesh app** has no direct connections. At one
   site it goes through the master, also with a fixed address. The presets have the mesh app; the client
   is there for the apps that need it (see Not built).
 - **More peers and packets.** Ten machines at one site are nine more peers on each, and each machine
   sends one full-size packet a second to every neighbour and a small one to every master.
 - **A machine that reaches only one of two masters** is answered there. A connection another machine
-  opens to it still starts through the first master and waits.
+  opens to it through the other master goes over the link between the two ([two masters](two-masters.md)),
+  one hop more. Without that link (UDP 51823 closed at both) it waits.
 - **An open TCP connection** goes on with its next retransmission after the route moved: 3 to 4
   seconds, not at once.
 - **The last /20 of the VPN subnet** is the boot names' range: no group and no device has a place there.
@@ -262,4 +315,5 @@ rule before theirs.
   other node has the mesh app from its preset, also in a network with one master.
 - Kiwi's own move of the VPN subnet between the masters (kiwi-app), and a kill switch file in which
   two masters share a range (kiwi-killswitch).
-- A machine that reaches one master only, told to the others.
+- A phone at home over the LAN. The Kiwi app has to set the nodes as peers itself, as the PC's agent does; the plain
+  WireGuard app cannot.

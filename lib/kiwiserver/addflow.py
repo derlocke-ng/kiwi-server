@@ -10,7 +10,7 @@ once), `desktop` (a person's computer)."""
 KINDS = (
     ("home", "Node", "Server at a site"),
     ("rented", "Master", "Rented server"),
-    ("board", "Board", "Odroid, Rock Pi …"),
+    ("board", "Board", "Odroid, Rock Pi and others"),
     ("desktop", "Desktop", "A person's PC"),
     ("router", "Router", "OpenWrt"),
 )
@@ -94,22 +94,25 @@ def picked(ticked, catalogue, node_type="node"):
     return [m for m in dict.fromkeys(str(t) for t in ticked or []) if m in allowed]
 
 
-# ---- the forms as data, for the API (GET /api/machines/add): the page's add.html, field by field ------
-# The page draws its forms in its template; these are the same fields with the same words, for Kiwi on a
-# phone to draw natively. tests/test_api_provision.py holds the two together (every input of a form here,
-# every field here on the form).
+# ---- the forms as data: the control page (ui.add_machine_place), Kiwi Server (AddMachineDialog) and the API (GET
+# /api/machines/add) draw these fields, with these words. ------------------------------------------------
 
 # the boards the page's Board field suggests: their names at dl.armbian.com (any other name is taken too)
 BOARDS = ("odroidm1", "odroidn2", "odroidc4", "odroidhc4", "rockpi-e", "rockpi-4b", "rock-5b", "orangepi5", "rpi4b")
 # the operating systems a form offers (the others come with a way: coreos with the starter stick, armbian
 # with a board)
-OS_CHOICES = (("ucore", "uCore (updates itself, rolls back)"), ("debian", "Debian 13"))
-FRUIT = "Empty: it is named after a fruit."
-PLAIN_DISK = ("Tick to accept it: its passwords and keys then rest on a disk that whoever takes it can read. Without "
-              "the tick, a machine whose disk is not encrypted gets none of them and is not adopted.")
-PLAIN_CARD = ("Tick to accept it: the disk image made here is not encrypted, so its passwords and keys rest on an SD "
-              "card or eMMC that whoever takes it can read. Without the tick, the board gets none of them and is not set up.")
-STATIC = "An address in your LAN that nothing else uses, like 192.168.1.30. Empty: DHCP (your router gives it one)."
+OS_CHOICES = (("ucore", "uCore"), ("debian", "Debian 13"))
+FRUIT = "Empty: named after a fruit."
+PLAIN_DISK = ("On: accepted. Whoever takes the disk can read its passwords and keys. Off: a machine with an unencrypted "
+              "disk is not adopted.")
+PLAIN_CARD = ("On: accepted. Whoever takes the SD card or eMMC can read its passwords and keys. Off: the board gets none "
+              "and is not set up.")
+STATIC = "A free address in your LAN, like 192.168.1.30. Empty: DHCP."
+
+# each form's button, and what follows it
+GO = {"stick": "Adopt", "debian": "Adopt", "master": "Add master", "router": "Add to VPN"}
+NEXT = {"media": "Next, on its page: its install media.", "board": "Next, on its page: its disk image.",
+        "bare": "Next, on its page: its install media. Its role later.", "master": "Next, on its page: its install."}
 
 # where the page's form for each way posts
 ROUTES = {"stick": "/machines/take-in", "media": "/machines/add", "debian": "/machines/adopt", "bare": "/machines/bare",
@@ -122,7 +125,7 @@ def _f(name, label, kind="text", help="", required=False, default=None, **more):
 
 
 def fields(form, router="", presets=(), groups=(), default_group="", provider=None):
-    """The fields of a way's form (ways()[i]["form"]), as add.html draws them: [{name, label, type, help, required,
+    """The fields of a way's form (ways()[i]["form"]): [{name, label, type, help, required,
     default, ...}]. `type`: text, password, choice (`choices`: [{value, label}]), check (true or false), apps (the
     module names ticked, from GET /api/machines/add's `apps`), sign-in and server (a hosting provider's login
     and the server picked from its list). `router`: the default gateway the network knows ("" asks for it,
@@ -134,10 +137,10 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
                 _f("modules", "Apps", "apps", "The apps it runs, by their module names. Left out: the preset's.")]
     name = _f("name", "Name", help=FRUIT)
     asked_gateway = [] if router else [_f("gateway", "Default gateway", placeholder="192.168.1.1", help=(
-        "Your router's address: no machine of this network reports it yet, and this one keeps the IP address it has. "
-        "Like 192.168.1.1." if form == "stick" else "Needed with a static IP address: no machine of this network "
-        "reports your router's address yet. Like 192.168.1.1."))]
-    os_pick = _f("target", "Operating system", "choice", default="ucore", choices=[{"value": k, "label": t} for k, t in OS_CHOICES])
+        "Your router's address: no machine reports it yet, and this one keeps its IP address." if form == "stick" else
+        "Your router's address, needed with a static IP address: no machine reports it yet."))]
+    os_pick = _f("target", "Operating system", "choice", "uCore updates itself and rolls back an update that fails.", default="ucore",
+                  choices=[{"value": k, "label": t} for k, t in OS_CHOICES])
     if form == "stick":
         return [_f("address", "IP address", required=True, placeholder="192.168.1.40"),
                 _f("code", "Setup code", required=True, placeholder="abcd-1234",
@@ -145,11 +148,11 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
     if form == "debian":
         return [_f("address", "IP address", required=True, placeholder="192.168.1.40", help="It keeps it as its static IP address."),
                 _f("login", "User name", required=True, default="root"),
-                _f("password", "Password", "password", "Used once to put the network's SSH key on it (and for sudo), kept nowhere.",
+                _f("password", "Password", "password", "Used once to put the network's SSH key on it, and for sudo. Kept nowhere.",
                    required=True)] + picker() + [name,
                 _f("gateway", "Default gateway", default=router if router and router != "?" else "", placeholder="192.168.1.1",
-                   help="The router of the LAN it is in now. Filled in: your network's; change it for a machine elsewhere."),
-                _f("plain", "Disk not encrypted", "check", default=False, info=PLAIN_DISK)]
+                   help="The router of the LAN it is in now, filled in with your network's."),
+                _f("plain", "Accept unencrypted disk", "check", default=False, info=PLAIN_DISK)]
     if form == "media":
         return picker() + [_f("address", "Static IP address", help=STATIC)] + asked_gateway + [name, dict(os_pick, advanced=True)]
     if form == "master":
@@ -157,41 +160,63 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
         if provider:
             pid, pname = provider
             picked = [_f("hoster", "Log in at %s and pick it" % pname, "sign-in", provider=pid,
-                         help="Log in at %s in your browser: its servers are listed, and the one you pick is installed for you "
-                              "later (everything on it is erased then)." % pname),
+                         help="Its servers are listed after your login there. The one you pick is erased and installed for you." ),
                       _f("provider_server", "Your server at %s" % pname, "server", provider=pid)]
         return picked + [
             _f("address", "Public IP address", required=not provider,
-               help="The IPv4 address your hosting provider shows, like 203.0.113.7, or a dynamic DNS name for a master on "
-                    "site." + (" Picked above: filled in." if provider else "")),
-            _f("name", "Name", help="Empty: it is named after a fruit dish.", advanced=True)]
+               help="As your hosting provider shows it, like 203.0.113.7. A master on site: its dynamic DNS name." + (
+                   " Picked above: filled in." if provider else "")),
+            _f("name", "Name", help="Empty: named after a fruit dish.", advanced=True)]
     if form == "standby":
         return [_f("address", "Public IP address", required=True, placeholder="203.0.113.8", help="As your hosting provider shows it."),
                 _f("name", "Name", help="Empty: the master's name with -b.")]
     if form == "board":
         return [_f("board", "Board", required=True, placeholder="odroidm1", help="Its name at dl.armbian.com.",
                    suggestions=list(BOARDS))] + picker() + [_f("address", "Static IP address", help=STATIC)] + asked_gateway + [
-                name, _f("plain", "SD card not encrypted", "check", default=False, info=PLAIN_CARD)]
+                name, _f("plain", "Accept unencrypted SD", "check", default=False, info=PLAIN_CARD)]
     if form == "router":
         from . import addone
         return [_f("name", "Name", required=True, default="router"),
                 _f("address", "IP address", required=True, placeholder="192.168.1.1"),
                 _f("password", "Root password", "password", "Used once to run its script there, kept nowhere.", required=True),
-                _f("full", "VPN traffic", "choice", default="no", info=addone.TRAFFIC_INFO,
+                _f("full", addone.TRAFFIC, "choice", default="no", info=addone.TRAFFIC_INFO,
                    choices=[{"value": "yes", "label": "Full tunnel"}, {"value": "no", "label": "Split tunnel"}])]
     if form == "desktop":
         from . import addone
-        out = [_f("name", "Name", required=True, placeholder="annas-laptop"),
-               _f("vpn", "On the VPN", "check", default=True, info="Its machine agent sets up its VPN connection, and keeps it.")]
-        if groups:
-            out.append(_f("group", "Group", "choice", default=default_group or None, info=addone.GROUP_INFO,
-                          choices=[{"value": g["name"], "label": g["name"] + (": %s" % g["says"] if g.get("says") else "")}
-                                   for g in groups]))
-        return out + [_f("traffic", "VPN traffic", "choice", default="network", info=addone.TRAFFIC_INFO,
-                         choices=[{"value": k, "label": t} for k, t in addone.TRAFFIC_CHOICES])]
+        # (a choice as one text: "family: every app")
+        return [dict(f, help="", info=f["help"], **({"choices": [{"value": c["value"], "label": ": ".join(x for x in (c["label"], c.get("sub")) if x)}
+                                                                 for c in f["choices"]]} if f.get("choices") else {}))
+                for f in addone.fields("desktop", groups, default_group) if f["name"] != "manage"]
     if form == "bare":
         return [name, os_pick]
     return []
+
+
+def command(form, v, kind=""):
+    """(kiwi-server's arguments, what it says meanwhile) for a filled-in form, as Kiwi Server runs it: "{fleet}" stands for
+    the network's file, a password is not in them (it goes to stdin, for --password-stdin). `v`: {field: value}, the name
+    given; `kind`: what the machine is (a board that runs Debian is an arm64)."""
+    t = lambda k: str(v.get(k) or "").strip()  # noqa: E731
+    name, address = t("name"), t("address")
+    apps = ["--preset", t("preset"), "--modules", ",".join(v.get("modules") or [])]
+    gateway = ["--gateway", t("gateway")] if t("gateway") else []
+    plain = ["--accept-plain-disk"] if v.get("plain") else []
+    adding = "Adding %s…" % name
+    if form == "stick":
+        return ["take-in", "{fleet}", address, "--code", t("code"), "--name", name] + apps + gateway, "Adopting the machine at %s…" % address
+    if form == "debian":
+        return (["add", "{fleet}", "node", name, "--take-over", "%s@%s" % (t("login") or "root", address), "--password-stdin"] + apps
+                + (["--arch", "arm64"] if kind == "board" else []) + plain + gateway), "Adopting %s at %s…" % (name, address)
+    if form in ("media", "board"):
+        return (["add", "{fleet}", "node", name, "--home"] + apps
+                + (["--target", "armbian", "--board", t("board").lower()] if form == "board" else ["--target", t("target") or "ucore"])
+                + plain + (["--address", address] if address else []) + gateway), adding
+    if form == "bare":
+        return ["add", "{fleet}", "bare", name, "--target", t("target") or "ucore"], adding
+    if form in ("master", "standby"):
+        return ["add", "{fleet}", form, name, "--address", address], adding
+    return (["openwrt", "{fleet}", "--router", name, "--apply", "root@%s" % address, "--password-stdin"]
+            + (["--full"] if t("full") == "yes" else [])), "Putting the router %s on the VPN…" % name
 
 
 # a KiwiError of Add a machine's functions, by the field it is about: (words in it, the field), the first that fits

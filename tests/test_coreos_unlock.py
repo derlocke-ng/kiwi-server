@@ -82,13 +82,13 @@ class TestTheSender(unittest.TestCase):
     def send(self, results, away=True, host=None):
         ran = []
 
-        def runner(argv, input=None, capture_output=True):
+        def runner(argv, input=None, capture_output=True, timeout=None):
             ran.append(input)
             return types.SimpleNamespace(**dict({"stdout": b"", "stderr": b""}, **results.pop(0)))
         t = iter(range(0, 10000, 50))
         with mock.patch.object(luks, "current_key", lambda h: "the key"), mock.patch.object(remote, "addresses", lambda h: ["10.0.0.5"]), \
                 mock.patch.object(remote, "_answers", lambda a, p: True), mock.patch.object(unlock, "_initramfs_ssh_argv", lambda *a: ["ssh"]), \
-                mock.patch.object(unlock, "_goes_away", lambda *a, **k: away), mock.patch("builtins.print"):
+                mock.patch.object(unlock, "_over", lambda *a, **k: "" if away else "its boot system answers still"), mock.patch("builtins.print"):
             return unlock.type_key(host or self.host(), runner=runner, clock=lambda: next(t), sleep=lambda s: None), ran
 
     def test_the_session_goes_with_the_boot_system(self):

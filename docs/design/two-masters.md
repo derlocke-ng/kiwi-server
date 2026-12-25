@@ -215,7 +215,8 @@ address, which any LAN can copy (the security scan's K1 and K3). Machine agent 3
 above say about version 1, about a kill switch that refuses version 2, and about a profile that
 differs with one master no longer holds:
 
-- **The profile** carries `killswitch` (the file version 2), `master a|b NAME DNS DOMAIN`,
+- **The profile** carries `killswitch` (the file version 2), `master a|b NAME DNS DOMAIN ADDRESS OWN`
+  (where its connection reaches the master, and the master's own VPN address, asked at home: [pc-at-home.md](pc-at-home.md)),
   `gateway IP MACS CHECKS NAME`, and `auto_connect off` when the desktop's block says so.
 - **The masters' connections are the agent's** in every case, also without kiwi-killswitch:
   each routes its master's VPN subnet and may carry the Internet, and `never-default` decides
@@ -270,8 +271,8 @@ Machine agent 43, after kiwi-killswitch's own drills against agent 39:
   its connection files) and makes a missing connection again at the next look (`conns_again`).
   A master that is named is made again at the address it last had when its name has none.
 - **A master that is gone without a word.** The tunnels' byte counters took 30 seconds and more.
-  Now `pick` sends an ICMP echo to the master's own VPN address (`master … ADDRESS` in the
-  profile, the fifth field) through its connection with every look, 2 seconds apart, counted
+  Now `pick` sends an ICMP echo to the master where its connection reaches it (`master … ADDRESS` in the
+  profile, the fifth field) through that connection with every look, 2 seconds apart, counted
   from when the look before began. Three in a row without an answer, and the other master takes
   over if it answers one. Only an echo counts: a check that falls back to TCP takes a refusal
   for an answer. A master that answers no echo is asked at a whole look whether it stops in a
@@ -442,8 +443,8 @@ fails is noticed after 15 seconds of silence; one that stops for an update need 
 - **Update network** (`apply --careful`, 22 December 2026, `careful.py`). Before a master's turn the other one is asked:
   unreachable or not well, and this one is skipped as the only master left. After a master's apply and its restart, the
   next machine waits until it is back: its VPN server's interface is up, its Pi-hole answers, `_kiwi-leaving.DOMAIN` is no
-  longer answered, the peers that shook hands with it before do so again when its VPN server was started anew (150
-  seconds; who has not by then has left, and when nobody has the update stops), and its machine agent reported to the
+  longer answered, the peers that shook hands with it before do so again when its VPN server was started anew (two
+  minutes; who has not by then has left, and when nobody has after 150 seconds the update stops), and its machine agent reported to the
   control node. A master skipped waits in the control node's book of applies (`waiting.json`, on its disk); the control
   node starts its update when the other master answers with nothing wrong in its look, as one job that takes them in
   turn. "Asked for by itself" is a person's word: the control node's own job (`KIWI_CONTROL_OWN`) looks at the other
@@ -464,6 +465,38 @@ fails is noticed after 15 seconds of silence; one that stops for an update need 
   word, a container's names took 3.5 seconds each for 20 seconds, then 0.2 seconds.
 - What still breaks: a connection that is open through the master that stops (a download, a call). Ending that needs one
   address per machine ([one-address.md](one-address.md), step 3).
+
+### Their own maintenance windows (25 December 2026)
+
+An update of the network took the masters in turn, their own windows did not: both reboot into an OS update on Sunday at
+03:30 unless somebody chose another time, within five minutes of each other, and nothing asked the other one. The weekly
+image update only started at different times. Now each master asks the other one itself (`turns.py`, `master-turn.sh`), before
+the reboot of its window and before its image update. No control node is needed.
+
+- **The question** goes over the link between the masters: the list of whom the other one hears (`masters.sh`), and its
+  Pi-hole, for `pi.hole`, `_kiwi-leaving.DOMAIN` and `_kiwi-turn.DOMAIN`. It is this master's turn when the other one answers,
+  its Pi-hole answers, neither of the two names does, and whoever this master hears is heard there too. After 75 looks
+  (150 seconds) one is enough: the others have left.
+- **Never both.** A master that wants its turn writes `_kiwi-turn.DOMAIN` into the folder its Pi-hole reads names from, waits until
+  its own Pi-hole answers it, and only then looks at the other one. So of two that want it at once at least one sees the
+  other's word, whatever the timing. The network's first master keeps its word, the second takes it back and asks again after 15
+  seconds. The word ends with the image update, or with the next start of the machine (its boot id is in the file).
+- **The other one is away or not well.** The master waits until its window ends, then for the next one. When the other one has been
+  like that for two days, it goes at the end of the window. `masters.sh` notes since when the link is down. For
+  a trouble other than that, the same trouble must have been there at every look since an earlier window, and the link not
+  down in between. So a master never follows the other one into an update that broke it in the same night.
+- **Blind.** With the link broken for two days, both go without asking. The first master goes 2 minutes before its window ends, the second
+  22, or at another moment that is 20 minutes away from the first one's when their windows differ.
+- **The control node's jobs.** Update network and *Reboot* for several machines say the same word for the master they work on
+  (`master-turn.sh claim`, for 90 minutes at most), and count the other one's word as "not well". A restart of one master by a
+  person does not say it. Its `kiwi-leave.service` does, 35 seconds before it stops.
+- **A standby master** has no link and carries nobody: it neither asks nor is asked. While it stands in for a master that is gone,
+  the other master finds that one away and waits as above. The standby reboots at the beginning of its window.
+- **Fedora CoreOS.** Zincati reboots a machine without asking anybody, so one of two masters takes the way of a machine with Tang
+  servers: rpm-ostree stages the update, and the window's own timer reboots it.
+- **Not covered:** a retry of a postponed image update (kiwi-stack, six hours later) does not ask. It says
+  `_kiwi-leaving` before it restarts the VPN server.
+- **Tried** in network namespaces with the rendered scripts and a real link (`tests/drills/master-windows-netns.py`).
 
 ### A LAN gateway (14 December 2026)
 
@@ -500,10 +533,108 @@ a standby master into the second master in use, in the fleet file:
   in use, `backup.other_masters_keys`): its wg-easy makes keys of its own at its next start, and the network keeps
   those as its copy. A state that is another master's is never kept as its own.
 - Refused: no such machine, not a standby master, two masters in use already, no address of its own.
-- The way back (a second master in use to a standby master) is not built: the places on it, the phones' configs that
-  name it and the groups whose exit it is would have to go with it.
 
 Not tried on machines yet.
+
+### And back to a standby master (24 December 2026)
+
+`kiwi-server masters NETWORK NAME --standby` (`masters.stand_by`, backlog 204). The network's data changes, nothing is applied.
+
+- **One gate.** A bundle, an apply, a careful apply, a push of new peers and a cut all follow the fleet file. So the
+  fleet file is where it is decided: the second master stays a master in use there, with its own keys and peers, until
+  the first one was seen to carry the network without it. The first run marks it (`becomes_standby`), and that takes
+  the link away from the first master only (`masters.link`). `masters.waits` is the gate: the first master runs its newest settings (its last
+  apply, or its agent's report of its bundle), its VPN server and Pi-hole are up (`careful.look`), and nobody is
+  connected through the second one alone. Then the block goes back under the first master's `standby:`. By that
+  change nothing of the first master's VPN server restarts: only the groups' rules lose the second master's own pages, and
+  those load while it runs.
+- **Phones.** A plain WireGuard app knows only the config it scanned, not the one kept here. So the file
+  `secrets/devices/NAME@MASTER.exit` remembers that a config with that master's peer first was issued, whenever such a config is
+  written over (`access --exit`, a new config, this command). It goes when the phone shows another config: a device shakes hands with every
+  peer of its config every two minutes, so one whose last handshake with the first master is ten minutes newer
+  than with the second has no peer for that one. Traffic would say less: an idle phone sends keepalives only. A second
+  master that was started a short time before does not count. What is not known waits, by name.
+- **A phone at home** signs its question for the gateway nodes with the pre-shared key of its first peer. While that
+  file is there, the control node takes the key of the config from before too (`masters.issued_before`).
+- **After the change, until its apply,** the second master still runs with its own keys and peers. They stay in the network's data
+  until then (`secrets/wg-easy/NAME.json`, the configs it issued): a cut or a removal goes there with the key the
+  device has there, and `--in-use` gives it back the keys it runs with. An apply of both takes the first master
+  first, the careful one too, and leaves the second alone while that one is not well (a person who asks for
+  the second alone gets it). When its apply is known, they go.
+- **The steps.** `devices`, `first`, `standby`, `rest`: which one is next is read from the data, so a run that was cut off
+  goes on. The secret store is saved before the network's file: a cut between the two leaves the step to be
+  done again, and no key is lost by it.
+- **The control node** goes on alone after the first run (`Control.standby_tick`, every two minutes), except that it
+  changes no phone's config unasked. It asks the masters without holding its lock, and does the step only when
+  the data is still what the answers were about.
+- **Its settings.** `--in-use` copied the first master's settings into its block. What still equals them goes, what
+  differs stays and is named: nobody can tell a wish from a leftover. Of the VPN server's settings only its own
+  `public_ip` stays, because a standby master is its first master there.
+- `--anyway` passes devices that may lose the VPN and a second master that is lost, never the first master's state.
+- Refused: the first master, a master with a standby master of its own, one whose Tang server unlocks a machine or a desktop, a
+  rotation of the masters' WireGuard keys under way, somebody who has a place on the second master only.
+
+Not tried on machines yet.
+
+### The link between the masters (23 December 2026)
+
+Both masters carry everything, but neither reached the other. A machine whose line reaches one master only was
+unreachable for everybody who goes through the other one, and a device whose tunnel ends at A could not open what B
+serves itself (its Pi-hole). So the two masters have a WireGuard interface to each other, `wg-masters`, in the
+VPN server's container beside `wg0` and `wg-fed` (kiwi-modules' `masters.sh`, vpn-server 1.15.0).
+
+- **The interface.** One peer, the other master; AllowedIPs is its own address and the address of each peer of this
+  master's own `wg0`: a device that is cut off here does not come in through the other master, which may not know it yet. It is no peer on `wg0`: there an
+  address belongs to one peer, and a packet that comes through the other master keeps its real source. UDP 51823
+  (`masters_port`), open in the master's own firewall; where a provider's firewall keeps it closed, one of the two
+  masters reachable there is enough, because both dial and keep the session up. The Internet is not in AllowedIPs,
+  so neither master can be the other's exit by it. A standby master has no link: it has its master's key, and the
+  two would take the session from each other.
+- **The keys.** The master's own VPN server key (read from the running `wg0`, written nowhere else), as
+  `kiwi-mesh-site` uses the machine's key, and a pre-shared key for the pair from the seed (`near.psk`). So
+  `rotate NETWORK wireguard MASTER` rotates it too: while a rotation is under way the other master knows both
+  public keys and takes the one that shook hands last. A new seed changes the pre-shared key: the link is down
+  between the applies of the two masters. A master that is removed leaves the other one's file, and the interface goes.
+- **What goes over it.** The other master's own `/32`, always. A machine or device (`/32` peers of this master's
+  own `wg0` only, never a range) while this master does not hear it and the other one does. Not the boot names,
+  not linked networks, not the Tang relay.
+- **Who is heard.** Every 2 seconds each master reads from `wg0` when each peer last sent something, with a
+  handshake in the last 3 minutes, and asks the other one for its list, over the link only (TCP 51825): `ADDRESS SECONDS`
+  a line, nothing secret. What the other one says of an address that this master hears, or does not know, is not used.
+  A master does not name whom it reaches over the link itself, so the two never send one address to each other.
+- **When a route comes and goes.** It comes when nothing came from the peer here for 6 seconds and the other master
+  hears it at three looks in a row (a machine with the mesh app sends every second), or for 60 seconds and the
+  other one heard it in the last 30 (a phone sends every 25). It goes when the peer is heard here at three looks in
+  a row, or at once when the other one has heard nothing for 6 seconds; when the other one does not hear it any
+  more; and when the other one did not answer twice. A machine that both hear keeps its direct way. A phone that
+  both hear is reached through the one it uses.
+- **The rules.** The sources stay real, so both masters' group rules decide: the first one's on the way in, the
+  other one's before the packet leaves for the machine or reaches the master itself. Whatever `start.sh` says about
+  `wg0` for the master's own ports (the groups, `admin_from_mesh`, the names' address) it says about `wg-masters` too.
+  One chain before everything else (`KIWI_MASTERS`): from the link only to `wg0`, into the link only from `wg0` and the
+  master's own containers, both ends in the VPN subnet, everything else dropped. The answer to what the other master
+  itself asked passes, also from a machine whose group does not reach that master.
+- **The reverse-path check** (`rp_filter`) of the container is loose (2): a machine is heard on `wg0` or over the link.
+  It is not worse than the strict one: on both interfaces WireGuard takes a source from the peer it belongs to and
+  drops every other, and on the stack network (`eth0`) `start.sh` drops every source of the VPN itself.
+- **The answer goes back the way the question came**, over the link or on `wg0`, by a mark of the connection and a
+  table for each: a phone with the plain WireGuard app takes the answer from the master it asked. Each question marks
+  anew, so an open connection follows its peer to the other master. `start.sh` lists all marks in one place.
+- **New trust.** A master that somebody has taken over can reach the other master's own ports with any address of
+  the VPN as its source, an admin group's included. To the machines it could before. A source that this master hears
+  itself is not refused there: a phone that both masters hear asks B's own address through A.
+  It can also say that it hears somebody: then it gets what the other master sends to a machine that one does not hear, and
+  to a phone that has been quiet for some seconds, and can answer in their place. TLS and SSH host keys still show it.
+- **Nothing waits for it.** `start.sh` starts it last and in the background, and again when it was killed (its routes go first);
+  every look has a time limit. Without the
+  link (the port is closed at both, the other master is away or restarts) the masters are as they were before it.
+  Without its firewall chain the link does not start. A master whose link is down for five minutes while the other master
+  answers says so in its row, with the port. With one master there is no interface, no rule and no open port of it.
+- **A machine that reaches A only** opens B's own address too: the mesh app (0.6.3) sends a master's address through
+  that master's tunnel, and through the other one's while it does not answer there.
+- **What it does not do.** A connection that a machine opens to a phone with the plain app through the second master
+  itself is dropped by the phone, as before (its peer for that master carries the range for phones only). Through the
+  first master it arrives.
 
 ## Decided
 

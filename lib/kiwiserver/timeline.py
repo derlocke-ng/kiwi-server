@@ -20,12 +20,15 @@ from . import auditwords, util
 VERBS = {"disk unlocked": "Unlocked the disk", "disk password refused": "LUKS password refused at boot",
          "boot key differs": "Boot system with another SSH key: nothing sent", "restarted unasked": "Restarted, and nobody had asked for it", "login": "Login", "login failed": "Login failed", "opened the secret store": "Store opened", "status": "Checked", "plan": "Previewed", "apply": "Applied", "check": "Checked the names",
          "backup": "Backed up the network", "watch": "Checked for rebooted masters", "save": "Backed up",
-         "update": "Updated", "self-update": "Updated the control node", "vps-restart": "Restarted at its hosting provider", "vps-snapshot": "Took a server snapshot of", "boot-keys": "Wrote the boot systems' SSH keys", "rotate": "Rotated the SSH keys", "setup": "Set up", "build": "Made the install media", "desk-build": "Made the install media", "desk-joined": "Removed the one-time VPN key of",
-         "restore": "Restored data", "unlock": "Unlocked", "remove": "Removed", "rotate-seed": "Rotated the service secrets",
+         "update": "Updated", "self-update": "Updated the control node", "vps-restart": "Restarted at its hosting provider", "vps-snapshot": "Took a server snapshot of", "boot-keys": "Wrote the boot systems' SSH keys", "address-allow": "Allowed a new address for the unlock of", "boot-key-accept": "Accepted a new boot key of", "router": "Set up the router",
+         "rotate-ca": "CA rotation", "rotate-wireguard": "WireGuard key rotation of a master",
+         "vps-revert": "Put back a server snapshot of", "vps-rescue": "Switched the rescue system of", "rotate": "Rotated the SSH keys", "setup": "Set up", "build": "Made the install media", "desk-build": "Made the install media", "desk-joined": "Removed the one-time VPN key of",
+         "restore": "Restored data", "unlock": "Unlocked", "remove": "Removed", "remove-erase": "Erased and removed", "rotate-seed": "Rotated the service secrets",
          "tell-test": "Sent a test notification", "start-new": "Backed up without restoring", "start-anyway": "Started without all of its data on", "backup-to": "Set where backups go:", "prune": "Removed old backups",
          "doctor": "Checked the tools of the control node", "adopt": "Adopted", "service": "Restarted, stopped or started a container, or chose its image",
          "reboot": "Rebooted", "poweroff": "Powered off", "firmware": "Installed firmware updates",
          "firmware-now": "Installed firmware updates and rebooted", "wake": "Powered on", "move": "Moved an app", "move-gone": "Moved an app from an unreachable machine", "switch": "Switched over to a warm standby",
+         "switch-gone": "Started an app on its warm standby",
          "old-data": "Removed old data",
          "mtu": "Measured the MTU", "mtu-write": "Wrote the MTU found", "rotate-luks": "Gave a new LUKS password to", "rotate-ring": "Rotated the Tang keys of a Tang server",
          "rotate-machine-key": "Rotated the machines' WireGuard keys",
@@ -33,6 +36,7 @@ VERBS = {"disk unlocked": "Unlocked the disk", "disk password refused": "LUKS pa
          "nbde-tang": "Set up network unlock",
          "nbde-off": "Turned network unlock off:", "nbde-on": "Turned network unlock on:",
          "ring-on": "Turned network unlock on:", "ring-window": "Opened an unlock window:",
+         "self-unlock-on": "Turned self-unlock on:", "self-unlock-off": "Turned self-unlock off:", "self-unlock over": "Self-unlock ended:",
          "erase": "Erased a person everywhere", "netboot": "Started a reinstall over the network",
          "netboot-cancel": "Cancelled a reinstall over the network", "export": "Exported a person's data",
          "ai-load": "Loaded a model on", "ssh login": "Logged in by SSH", "ssh sudo": "Ran with sudo",
@@ -41,26 +45,33 @@ VERBS = {"disk unlocked": "Unlocked the disk", "disk password refused": "LUKS pa
 # nothing happened); others keep their word and the mark that says it did not work
 FAILED = {"update": "Update failed", "self-update": "Control node update failed", "apply": "Apply failed", "backup": "Backup of the network failed", "save": "Backup failed",
           "restore": "Restore failed", "setup": "Setup failed", "move": "Move failed", "move-gone": "Move failed",
-          "switch": "Switchover failed", "old-data": "Old data not removed", "rotate": "SSH key rotation failed", "rotate-seed": "Secret rotation failed",
-          "rotate-ring": "Tang key rotation failed", "rotate-luks": "New LUKS password failed", "rotate-machine-key": "WireGuard key rotation not finished", "unlock": "Unlock failed", "reboot": "Reboot failed",
-          "build": "Install media failed", "desk-build": "Install media failed", "desk-joined": "One-time VPN key still there", "firmware": "Firmware update failed",
+          "switch": "Switchover failed", "switch-gone": "Start on the standby failed", "old-data": "Old data not removed", "rotate": "SSH key rotation failed", "rotate-seed": "Secret rotation failed",
+          "rotate-ring": "Tang key rotation failed", "rotate-luks": "New LUKS password failed", "rotate-machine-key": "WireGuard key rotation not finished", "unlock": "Unlock failed", "address-allow": "Address not allowed", "boot-key-accept": "Boot key not accepted", "router": "Router setup failed",
+          "rotate-ca": "CA rotation failed", "rotate-wireguard": "WireGuard key rotation failed",
+          "vps-revert": "Server snapshot not put back", "vps-rescue": "Rescue system not switched", "reboot": "Reboot failed",
+          "self-unlock-on": "Self-unlock not on", "self-unlock-off": "Self-unlock still on",
+          "remove-erase": "Erase not finished", "build": "Install media failed", "desk-build": "Install media failed", "desk-joined": "One-time VPN key still there", "firmware": "Firmware update failed",
           "firmware-now": "Firmware update failed", "netboot": "Reinstall failed"}
 # while it runs or waits (the control page's words since 2.200)
 DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "check": "Checking the names",
         "backup": "Backing up the network", "watch": "Checking for rebooted masters", "save": "Backing up",
         "update": "Updating the network", "self-update": "Updating the control node first",
         "vps-restart": "Restarting at its hosting provider:", "vps-snapshot": "Taking a server snapshot of",
-        "boot-keys": "Writing the boot systems' SSH keys", "rotate": "Rotating the SSH keys", "setup": "Setting up", "build": "Making the install media of", "desk-build": "Making the install media of", "desk-joined": "Removing the one-time VPN key of", "restore": "Restoring on", "unlock": "Unlocking", "wake": "Powering on", "remove": "Removing", "reboot": "Rebooting", "poweroff": "Powering off",
+        "boot-keys": "Writing the boot systems' SSH keys", "address-allow": "Allowing a new address for the unlock of", "boot-key-accept": "Accepting a new boot key of", "router": "Setting up the router",
+         "rotate-ca": "CA rotation", "rotate-wireguard": "WireGuard key rotation of a master",
+         "vps-revert": "Putting back a server snapshot of", "vps-rescue": "Switching the rescue system of", "rotate": "Rotating the SSH keys", "setup": "Setting up", "build": "Making the install media of", "desk-build": "Making the install media of", "desk-joined": "Removing the one-time VPN key of", "restore": "Restoring on", "unlock": "Unlocking", "wake": "Powering on", "remove": "Removing", "remove-erase": "Erasing and removing", "reboot": "Rebooting", "poweroff": "Powering off",
         "firmware": "Installing firmware updates on", "firmware-now": "Installing firmware updates and rebooting",
         "rotate-seed": "Rotating the service secrets", "tell-test": "Sending a test notification",
         "rotate-ring": "Rotating the Tang keys of a Tang server", "rotate-luks": "Giving a new LUKS password to",
         "rotate-machine-key": "Rotating the machines' WireGuard keys",
         "window": "Opening an unlock window:",
         "nbde-tang": "Setting up network unlock",
+        "self-unlock-on": "Turning self-unlock on:", "self-unlock-off": "Turning self-unlock off:",
         "nbde-off": "Turning network unlock off:", "nbde-on": "Turning network unlock on:",
         "ring-off": "Turning network unlock off:", "ring-on": "Turning network unlock on:",
         "ring-window": "Opening an unlock window:",
         "move": "Moving an app between", "move-gone": "Moving an app from its newest backup, between", "switch": "Switching over to its warm standby, from",
+        "switch-gone": "Starting an app on its warm standby, instead of on",
         "old-data": "Removing old data",
         "start-new": "Backing up without restoring:", "start-anyway": "Starting without all of its data on", "backup-to": "Setting where backups go:", "prune": "Removing old backups on",
         "doctor": "Checking the tools of this machine", "service": "Restarting, stopping or starting a container on",
@@ -68,18 +79,20 @@ DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "ch
         "netboot": "Preparing a reinstall over the network of",
         "netboot-cancel": "Cancelling a reinstall over the network of", "mtu": "Measuring the MTU of", "mtu-write": "Writing the MTU found for",
         "ai-load": "Loading a model on"}
-KIND_OF = {"apply": "change", "setup": "change", "restore": "change", "move": "change", "move-gone": "change", "switch": "change", "remove": "change",
+KIND_OF = {"apply": "change", "setup": "change", "restore": "change", "move": "change", "move-gone": "change", "switch": "change", "switch-gone": "change", "remove": "change", "remove-erase": "change",
            "old-data": "change",
            "adopt": "change", "rotate": "change", "rotate-seed": "change", "rotate-ring": "change", "rotate-luks": "change", "rotate-machine-key": "change", "update": "update",
            "self-update": "update",
            "backup": "backup", "save": "backup", "prune": "backup", "start-new": "backup", "start-anyway": "start", "backup-to": "change", "reboot": "start", "wake": "start",
-           "poweroff": "start", "unlock": "start", "disk unlocked": "start", "disk password refused": "start", "boot key differs": "start", "erase": "change", "firmware": "update", "firmware-now": "update",
+           "poweroff": "start", "self-unlock-on": "change", "self-unlock-off": "change", "self-unlock over": "change", "unlock": "start", "address-allow": "change", "boot-key-accept": "change", "router": "change", "rotate-ca": "change", "rotate-wireguard": "change", "vps-revert": "change", "vps-rescue": "change", "disk unlocked": "start", "disk password refused": "start", "boot key differs": "start", "erase": "change", "firmware": "update", "firmware-now": "update",
            "netboot": "change", "netboot-cancel": "change", "ai-load": "change",
            "ssh login": "task", "ssh sudo": "task"}     # (somebody at a machine: no change of the network's own)
 # what a machine told of who logged in there (Control.ssh_logins): folded in a list for people (fold), and with what is
 # said about them not counted where the newest lines are asked for (Control.audit_tail): they push nothing else out
 SSH = ("ssh login", "ssh sudo")
 SSH_SAID = SSH + ("ssh logins left out",)
+# what a controller does unasked, all the time: in the audit log's file, not in a list for people (Control.audit_tail)
+ROUTINE = ("watch token made", "unlock kit fetched")
 FILTERS = (("all", "All"), ("changes", "Changes"), ("backups", "Backups"), ("problems", "Problems"))
 SAME = 900          # seconds: the control node's record and the machine's own of one thing
 
@@ -129,7 +142,7 @@ def _own(e):
 
 
 def person(who):
-    """Who did it, as the audit log shows it: an admin by their account's name, the page's password as such (backlog 184)."""
+    """Who did it, as the audit log shows it: an admin by their account's name, the network password as such (backlog 184)."""
     who = str(who or "")
     return who[8:] if who.startswith("account:") else "network password" if who == "admin" else who
 
@@ -173,6 +186,9 @@ def _logged(e):
     if a in SSH and e.get("user") == "SSH key" and e.get("key"):    # (nobody's name: which key it was)
         detail = "Key %s" % e["key"]
         info = detail + "."
+    if a == "boot-key-accept" and e.get("key"):     # (which key, to compare with the one the machine shows)
+        detail = detail or "Key %s" % e["key"]
+        info = "Key %s." % e["key"]
     if a == "ssh sudo" and len(e.get("parts") or []) > 3:
         detail = "; ".join(x for x in (detail, ", ".join(e["parts"])) if x)
         info = ("%s Programs: %s." % (info, ", ".join(e["parts"]))).strip()
@@ -180,6 +196,8 @@ def _logged(e):
         what += " · %s%s" % (", ".join(e["parts"][:3]), " +%d" % (len(e["parts"]) - 3) if len(e["parts"]) > 3 else "")
     elif e.get("part"):
         what += " · %s" % e["part"]
+    if e.get("allowed_address"):                    # (there only for who may allow one: Control.audit_tail)
+        what += " · %s" % e["allowed_address"]
     if a == "ssh login" and (e.get("count") or 1) > 1:
         what += " · %d times" % e["count"]
     if a in ("erase", "export") and e.get("name"):      # whom: the account's name, nothing more of the person

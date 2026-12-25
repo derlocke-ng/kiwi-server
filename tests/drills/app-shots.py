@@ -145,7 +145,7 @@ def script(win):
                 yield from shot("%02d-%s-join" % (n, key), win)
                 win.get_visible_dialog().force_close()
                 yield 300
-            area.add_computer_page()
+            area.show_form("desktop")
             yield from settled(500)
             yield from shot("%02d-%s-add-a-computer" % (n, key), win)
             area.nav.pop()
@@ -229,15 +229,14 @@ def script(win):
             yield from shot("29-managed-desktop-settings", win)
             win.desk_tab = "overview"
     # Add a machine: its steps, as on the control page (addflow); nothing is added
-    from kiwiserver import addflow
     add = gui.AddMachineDialog(win)
     add.present(win)
     yield from settled(700)
     yield from shot("40-add-what", win)
-    add.ways_page("home", "A machine on site")
+    add.step("home")
     yield from settled(500)
     yield from shot("41-add-home", win)
-    add.go(addflow.way("home", "media"))
+    add.step("home", "media")
     yield from settled(500)
     yield from shot("42-add-media", win)
     sw = next((x for x in walk(add) if isinstance(x, Adw.ExpanderRow)), None)
@@ -248,12 +247,12 @@ def script(win):
     add.nav.pop()
     add.nav.pop()
     yield 300
-    add.ways_page("board", "A board")
+    add.step("board")
     yield from settled(500)
     yield from shot("43-add-board", win)
     add.nav.pop()
-    add.ways_page("router", "A router")
-    add.go(addflow.way("router", "openwrt"))
+    add.step("router")
+    add.step("router", "openwrt")
     yield from settled(500)
     yield from shot("44-add-router", win)
     add.force_close()

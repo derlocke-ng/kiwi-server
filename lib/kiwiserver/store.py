@@ -11,6 +11,7 @@ Design: docs/design/control-plane.md, Secrets.
 """
 import base64
 import contextlib
+import errno
 import getpass
 import glob
 import hashlib
@@ -102,6 +103,7 @@ OLD = ".classic"                    # beside each file a move to combined keys r
 OLD_LIST = "secrets.classic.json"   # which those are, so they are deleted together
 NEW = ".pq-new"                     # a file of a move, written whole beside the one it replaces
 KEPT = ".before-move"               # a key file's content of before, beside it while a move is under way
+SWAP = "secrets.swap"               # a folder: files on their way to their places, all in one step (Store.swap)
 JOURNAL = "secrets.move.json"       # a move under way: what it replaces and how far it got (no secret in it)
 BEFORE = ":before-move"             # in the keyring beside this computer's key: its key of before, until a move is settled
 _MOVING = set()                     # the stores this process is moving now: recover_move leaves them alone
@@ -497,6 +499,43 @@ def list_removals(before, ways, removed=None):
     return out
 
 
+# ---- the keys that sign a synced folder (docs/design/signed-folder.md) -------------------------
+FOLDER_KEYS = "folder-keys.json"        # in secrets/: {ID: {"key", "out": the removals in the list of keys it was made for}}; all of them sign
+
+
+def folder_keys_in(data):
+    """{ID: {"key", "out"}} of such a file, {} when it is none. A key's ID is worked out from the key: two keys never have the same."""
+    try:
+        got = json.loads(data or b"{}").values()
+    except (ValueError, AttributeError):
+        return {}
+    return {key_sum(v["key"]): {"key": str(v["key"]), "out": str(v.get("out") or "")} for v in got
+            if isinstance(v, dict) and re.fullmatch(r"[0-9a-f]{64}", str(v.get("key")))}
+
+
+def _folder_keys_text(keys):
+    return (json.dumps(keys, indent=1, sort_keys=True) + "\n").encode()
+
+
+def folder_keys(data, text, first=False, apart=False):
+    """The content of FOLDER_KEYS that goes with the list of keys `text`: `data`, with one key more unless one of them was made for
+    the removals in that list. None: as it is. Without any there is none, unless it is the `first`. `apart`: `data` is of two copies
+    that each had a key of their own; the one more is a key that nobody had who had only one of the two."""
+    keys = folder_keys_in(data)
+    out = hashlib.sha256("".join("%s %s\n" % r for r in sorted(list_removed(text))).encode()).hexdigest()
+    if not keys and not first or not apart and any(k["out"] == out for k in keys.values()):
+        return None
+    key = os.urandom(32).hex()
+    return _folder_keys_text({**keys, key_sum(key): {"key": key, "out": out}})
+
+
+def folder_keys_of_both(here, there):
+    """FOLDER_KEYS of two copies in one: every key of both."""
+    h, t = folder_keys_in(here), folder_keys_in(there)
+    both = {**t, **h}
+    return here if both == h else there if both == t else _folder_keys_text(both)
+
+
 class Store:
     def __init__(self, fleet_dir):
         self.dir = os.path.abspath(fleet_dir)
@@ -517,6 +556,11 @@ class Store:
         return list_id(util.read_text(self.recipients))
 
     # ---- who can open it: one key per computer, plus the recovery key ----------------------
+
+    def is_recovery(self, typed):
+        """Is `typed` this store's recovery key (its public half is on the list)? Opens nothing. KiwiError: age cannot say."""
+        key = "".join(str(typed or "").split()).upper()
+        return is_identity(key) and public_of(key) == dict(self.ways()).get("recovery")
 
     def ways(self):
         """[(name, public key)] in the order of secrets.recipients."""
@@ -624,7 +668,7 @@ class Store:
         for name, key in ways:
             note = "its secret key is in the keyring" if name == "desktop" else (
                 "kept by the owner" if name == "recovery" else
-                "the control node's password makes its secret key" if name == "control" else
+                "the network password makes its secret key" if name == "control" else
                 "its secret key is in that controller's keyring")
             lines += ["# %s (%s)" % (name, note), key]
         return "\n".join(lines) + "\n"
@@ -650,10 +694,19 @@ class Store:
         if not self.is_open():
             raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open first", page=util.STORE_CLOSED)
         self._unchanged_on_disk()
+        self._folder_keys(self._tree(), util.read_text(self.recipients))
         data = snapshot(self._tree())
         self._encrypt(data)
         with open(self._digest_file(), "w") as f:
             f.write(hashlib.sha256(data).hexdigest())
+
+    @staticmethod
+    def _folder_keys(tree, text, first=False):
+        """FOLDER_KEYS in the open `tree`, as they go with the list of keys `text`."""
+        path = os.path.join(tree, FOLDER_KEYS)
+        new = folder_keys(util.read_bytes(path) if os.path.isfile(path) else None, text, first)
+        if new:
+            util.write_bytes(path, new, 0o600)
 
     def join(self):
         """A key for this computer, kept in its keyring; the public half goes to a computer that
@@ -758,7 +811,7 @@ class Store:
     # ---- a classic store moved to combined keys (docs/design/engine.md, Cryptography) ------
     # A choice a person makes per network, never asked for. age encrypts a file for one kind of
     # key only, so every way in gets a new key: the recovery key, the ways that stay (this computer,
-    # the control node's password), the copy key with the recovery key. The other ways go: those
+    # the network password), the copy key with the recovery key. The other ways go: those
     # computers join again. Copies made before open only with the old recovery key.
 
     def old_files(self):
@@ -785,7 +838,7 @@ class Store:
                 keep_before=False):
         """This classic store encrypted anew for combined keys only (ML-KEM-768 with X25519).
         `stay`: {way: its new combined key, secret or public}: the ways that go on opening it (this
-        computer, the control node's password); every other way but the recovery key is dropped.
+        computer, the network password); every other way but the recovery key is dropped.
         `recovery`: the new recovery key, made before and kept (shown and typed back first), or its
         public half together with `copy_key` (a control node that is given only that); None: made here.
         `also`: {path: plain bytes} of files beside it encrypted for the store's keys (a control node's
@@ -874,15 +927,18 @@ class Store:
         self._unchanged_on_disk()
         sid = self.store_id()
         tree = self._tree()
+        text = self._next_text(kept, sid)
         work = tempfile.mkdtemp(prefix="move-", dir=self.runtime())     # in RAM: the open tree as it will be
         try:
-            copy = os.path.join(work, "secrets")
+            copy, signs = os.path.join(work, "secrets"), None
             extract(snapshot(tree), copy)           # (all of it, also while something writes into the open one)
             self._write_copy_key(os.path.join(copy, COPY_KEY), (copy_key + "\n").encode())
+            self._folder_keys(copy, text)
+            if os.path.isfile(os.path.join(copy, FOLDER_KEYS)):
+                signs = util.read_bytes(os.path.join(copy, FOLDER_KEYS))
             data = snapshot(copy)
         finally:
             shutil.rmtree(work, ignore_errors=True)
-        text = self._next_text(kept, sid)
         # in the order they are put in place: the store first, the list of its keys after the files
         # encrypted for them, the salt last
         files = [self.file] + list(also) + [self.recipients] + list(writes)
@@ -937,6 +993,8 @@ class Store:
             raise
         # the open tree takes the new copy key: it is the store on disk again
         self._write_copy_key(os.path.join(tree, COPY_KEY), (copy_key + "\n").encode())
+        if signs:
+            util.write_bytes(os.path.join(tree, FOLDER_KEYS), signs, 0o600)
         with open(self._digest_file(), "w") as f:
             f.write(hashlib.sha256(data).hexdigest())
         self._remember_file()
@@ -1066,9 +1124,106 @@ class Store:
         os.remove(path)
         return True
 
+    # ---- several files in one step ----------------------------------------------------------------------------------
+    def swap(self, files):
+        """{path: (bytes, mode)}, all of them put in place, or none: they are written beside the store first, with a list of
+        where they go. Once that list is there, a power cut in the middle is finished at the next start (finish_swap)."""
+        folder = os.path.join(self.dir, SWAP)
+        shutil.rmtree(folder, ignore_errors=True)
+        try:
+            os.makedirs(folder, mode=0o700)
+            for i, (data, mode) in enumerate(files.values()):
+                util.write_bytes(os.path.join(folder, str(i)), data, mode)
+            util.write_text(os.path.join(folder, "list"), json.dumps([[self._rel(p), mode] for p, (_data, mode) in files.items()]), 0o600)
+        except BaseException as e:
+            shutil.rmtree(folder, ignore_errors=True)
+            if isinstance(e, OSError):
+                raise KiwiError("the new files could not be written (%s): nothing changed" % e)
+            raise
+        try:
+            self._swap_in(folder)
+        except OSError as e:
+            raise util.NamedError("swap-begun", "the disk failed in the last step (%s). It is finished as soon as the disk takes it, at "
+                                                "the next start of the control node at the latest" % e)
+
+    def swap_begun(self):
+        """Is a swap under way whose list was written? Then what it brings is what counts, and is still to be put in place."""
+        return os.path.isfile(os.path.join(self.dir, SWAP, "list"))
+
+    def _swap_in(self, folder):
+        for i, (path, mode) in enumerate(json.loads(util.read_text(os.path.join(folder, "list")))):
+            new, path = os.path.join(folder, str(i)), self._abs(path)
+            if not os.path.exists(new):         # (in place before the cut)
+                continue
+            try:
+                util.settle(new, path)          # (a rename: it takes no room on a full disk)
+            except OSError as e:
+                if e.errno != errno.EXDEV:      # (another file system: a container's own mount)
+                    raise
+                util.write_bytes(path, util.read_bytes(new), mode)
+        os.remove(os.path.join(folder, "list"))
+        shutil.rmtree(folder, ignore_errors=True)
+
+    def finish_swap(self):
+        """A swap that was cut off: finished when its list was there, else nothing was changed. The open tree is from before
+        it: it closes. True when one was finished."""
+        folder = os.path.join(self.dir, SWAP)
+        if self.dir in _MOVING or not os.path.isdir(folder):
+            return False
+        with util.dir_lock(os.path.join(self.dir, "control")):      # (another process at it holds it: wait for its end)
+            done = os.path.isfile(os.path.join(folder, "list"))
+            if done:
+                if self.is_open():
+                    ram = self.runtime()
+                    os.remove(self.link)
+                    shutil.rmtree(ram, ignore_errors=True)
+                self._swap_in(folder)
+            shutil.rmtree(folder, ignore_errors=True)
+        return done
+
+    def new_ways(self, ways, copy_key, opens, also=None, writes=None, inside=None):
+        """Other keys for the open store and what lies beside it, in one step (swap): `also` ({path: plain bytes}) is encrypted
+        for them too, `writes` ({path: bytes}) goes in place as it is, `inside` ({name: bytes}) into the store itself. `opens`:
+        the secret of one of the new keys, which opens the new file before anything is changed."""
+        with util.dir_lock(os.path.join(self.dir, "control")), self.alone():
+            self.sync()
+            self._unchanged_on_disk()
+            work = tempfile.mkdtemp(prefix="ways-", dir=self.runtime())      # (in RAM: the open tree as it will be)
+            try:
+                copy, listed, made = [os.path.join(work, n) for n in ("secrets", "recipients", "made")]
+                extract(snapshot(self._tree()), copy)
+                self._write_copy_key(os.path.join(copy, COPY_KEY), (copy_key + "\n").encode())
+                for name, data in (inside or {}).items():
+                    util.write_bytes(os.path.join(copy, name), data, 0o600)
+                data, text = snapshot(copy), self._next_text(ways, self.store_id())
+                util.write_text(listed, text)
+                blob = encrypt_bytes(listed, data, " the secret store")
+                util.write_bytes(made, blob, 0o600)
+                r = _decrypt(opens, made)
+                if r.returncode != 0 or r.stdout != data:
+                    raise KiwiError("the secret store did not open with its new keys: nothing changed")
+                files = {self.file: (blob, 0o600), self.recipients: (text.encode(), 0o644)}
+                files.update({p: (encrypt_bytes(listed, plain, " %s" % os.path.basename(p)), 0o600) for p, plain in (also or {}).items()})
+                files.update({p: (b, 0o600) for p, b in (writes or {}).items()})
+                _MOVING.add(self.dir)       # (its own cut-off is not to be finished by another look at the store meanwhile)
+                try:
+                    self.swap(files)
+                finally:
+                    _MOVING.discard(self.dir)
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+            # the open tree is the store on the disk again
+            self._write_copy_key(os.path.join(self._tree(), COPY_KEY), (copy_key + "\n").encode())
+            for name, b in (inside or {}).items():
+                util.write_bytes(os.path.join(self._tree(), name), b, 0o600)
+            util.write_text(self._digest_file(), hashlib.sha256(data).hexdigest())
+            self._remember_file()
+            self._changed()
+
     def recover_move(self):
         """A move to combined keys that was cut off (a crash, a power cut): finished when its new files
         were being put in place, else undone. "finished", "undone" or None (nothing to do)."""
+        self.finish_swap()
         path = os.path.join(self.dir, JOURNAL)
         if self.dir in _MOVING or not os.path.isfile(path):
             return None

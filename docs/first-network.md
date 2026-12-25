@@ -17,7 +17,7 @@ and every device opens a WireGuard tunnel to the master, and together they are y
 | A USB stick | 4 GB or more | one is enough, one machine after the other |
 | A place for backups | any SFTP account (a storage box) or WebDAV folder (a Nextcloud) | it only ever sees encrypted files |
 | Your router's page | its address, and your local network, like `192.168.1.1` and `192.168.1.0/24` | it is often printed on the router |
-| Paper or a password manager | for the recovery key | it is shown once |
+| Paper or a password manager | for the recovery key | it is shown once; not a password manager on one of these machines |
 
 Sizes for other uses: [What the machines need](getting-started.md#what-the-machines-need).
 
@@ -46,7 +46,7 @@ Take these answers for the first network. Everything else has an answer that wor
 | Question | Answer |
 |---|---|
 | Where it runs (the master) | *A rented server at netcup*, or *A rented server somewhere else* |
-| Public IP address | the IPv4 address your hosting provider shows. With a login at netcup you pick the server from a list |
+| Public IP address | a DNS name of yours that points at the server, or the IPv4 address your hosting provider shows. Only with a name do your machines and devices find the server at another IP address. With a login at netcup you pick the server from a list |
 | How your devices reach the Internet on the VPN | *Through the master's own connection* is the fastest. Riseup hides the master's address and is slower |
 | Preset of the machine on site, or *What this machine does* | *Files, passwords and gateway (one machine does both)*. Take *Files and passwords* when your router should stay in charge of the local network |
 | Apps | the preset's are ticked, and *accounts* on the first machine that keeps files. Tick what else the machine runs: `immich` for photos, `paperless` for documents, `git`, `games` and more ([what each one does](apps.md)). You can add and remove apps later too |
@@ -61,8 +61,10 @@ until you tell your router so, at the end of this guide.
 Once that machine is set up, Controllers → Admins shows it with **Set password**; from then on you log in to the control
 page with it and its second factor. The network password stays for emergencies.
 
-At the end the **recovery key** is shown once. Write it down. It is the only way back when every device that manages
-the network is lost.
+At the end the **recovery key** is shown once. Write it down; the control page and Kiwi Server then ask for its last 8
+characters. It is the only way back when every device that manages the network is lost, so keep it on paper, or in a
+password manager that runs on none of the network's machines. The same goes for a **network backup** (*Backups →
+Backup to file*): the recovery key opens it, and the two together are the whole network.
 
 ## Build the machines
 
@@ -119,6 +121,10 @@ default gateway to use (by DHCP). Change that in one of two ways:
   first and the last address it may hand out (`192.168.1.100` and `192.168.1.250`, say) and the machine's own address as
   *Default gateway*, then *Apply*. **Only then** switch the DHCP server of your router off. Two at once hand out different
   answers, and none at all leaves every device without a network.
+
+If your router also advertises IPv6, switch that off as well. The gateway carries IPv4 only, so devices without the VPN
+send their IPv6 traffic by your router, past the VPN. The gateway's page says *IPv6 bypasses VPN* for as long as it hears
+such a router, and so does `kiwi-server status`. If your router has no such switch, use the VPN on the device itself.
 
 Switch the Wi-Fi of your phone off and on, then open `https://cloud.papaya.home` with Kiwi's VPN off: it opens, because
 the whole local network is on the VPN now. When the machine is off one day, undo the change on your router, and

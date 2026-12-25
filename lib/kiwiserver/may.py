@@ -73,25 +73,28 @@ JOBS = {
     # an apply goes to the machine as the network's data names it; to an address the asker names instead: settings
     "apply": {"": "jobs", "*": "settings"},
     "backup": "jobs", "save": "jobs",                                   # back up now: the network's data, a machine
-    "unlock": "jobs", "wake": "jobs", "reboot": "jobs", "poweroff": "jobs", "vps-restart": "jobs", "vps-snapshot": "jobs",
+    "unlock": "jobs", "wake": "jobs", "reboot": {"": "jobs", "*": "settings"}, "poweroff": "jobs", "vps-restart": "jobs", "vps-snapshot": "jobs",
     "mtu": "jobs",
     # a container restarted, stopped, started, its log; back to the image before an update, or that note let go
-    "service": {"": "jobs", "go-back": "updates", "forget": "updates"},
+    # (start-anyway: an app that may run on its warm standby already)
+    "service": {"": "jobs", "go-back": "updates", "forget": "updates", "start-anyway": "settings"},
     "update": "updates", "self-update": "updates", "firmware": "updates", "firmware-now": "updates",
     # what changes the network's data, or brings data back over what is there (a restore of the accounts app to a day
     # when one was an admin would make one again)
-    "setup": "settings", "build": "settings", "remove": "settings", "restore": "settings", "start-new": "settings",
+    "setup": "settings", "build": "settings", "remove": "settings", "remove-erase": "settings", "restore": "settings", "start-new": "settings",
     "start-anyway": "settings", "backup-to": "settings", "prune": "settings", "mtu-write": "settings",
     "vps-revert": "settings",
     "adopt": "settings", "adopt-debian": "settings", "router": "settings", "netboot": "settings", "ai-load": "settings",
-    "move": "settings", "move-gone": "settings", "switch": "settings", "old-data": "settings",
+    "move": "settings", "move-gone": "settings", "switch": "settings", "switch-gone": "settings", "old-data": "settings",
     "desk-joined": "settings", "desk-build": "settings",
     # how disks open at boot
     "window": "settings", "nbde-off": "settings", "nbde-on": "settings", "nbde-tang": "settings",
+    "self-unlock-on": "settings", "self-unlock-off": "settings",       # (its TPM: Restart with self-unlock above is the same)
     "ring-off": "settings", "ring-on": "settings", "ring-window": "settings",
     "erase": "accounts", "export": "accounts",
     "rotate": "controllers", "rotate-seed": "controllers", "rotate-machine-key": "controllers", "rotate-ring": "controllers", "rotate-luks": "controllers",
     "rotate-ca": "controllers", "rotate-wireguard": "controllers", "boot-keys": "controllers", "boot-key-accept": "controllers",
+    "address-allow": "controllers",     # past the gate that keeps a stolen machine out
     "vps-rescue": "secrets",            # its provider's rescue system: a root password of its own comes with it
 }
 
@@ -130,9 +133,10 @@ ROUTES.update(_routes(
     OPEN,
     # the login, the first run, a network brought back
     "GET:/login POST:/login GET:/login/account GET:/login/back GET:/recover POST:/recover",
-    "GET:/setup POST:/setup POST:/setup/fetch POST:/setup/hoster GET:/setup/hoster/{handle} POST:/setup/restore",
-    "GET:/api/setup POST:/api/setup POST:/api/setup/code POST:/api/setup/hoster GET:/api/setup/hoster/{handle}",
-    "POST:/api/join-me POST:/api/adopt",
+    "GET:/setup POST:/setup POST:/setup/fetch POST:/setup/offsite POST:/setup/hoster GET:/setup/hoster/{handle} POST:/setup/restore",
+    "GET:/api/setup POST:/api/setup POST:/api/setup/code POST:/api/setup/restore POST:/api/setup/hoster GET:/api/setup/hoster/{handle}",
+    # (store/open: a controller with the network password, an admin's login, also while nobody can say whose it is)
+    "POST:/api/join-me POST:/api/adopt POST:/api/recover POST:/api/store/open",
     # for everyone on the network, and for the Internet where the network says so
     "GET:/healthz GET:/status GET:/start GET:/status/public GET:/start/public GET:/api/registry GET:/api/registry/public",
     "GET:/api/ca GET:/api/client/ca GET:/ack GET:/audit",
@@ -143,7 +147,9 @@ ROUTES.update(_routes(
     "POST:/api/report POST:/api/machines/report POST:/api/agent/first-key GET:/api/pieces/{kind} GET:/api/bundle/{kind}",
     "GET:/api/netboot/{mac} POST:/api/client/report POST:/api/desktops/report POST:/api/client-report",
     "GET:/api/client/join/{code} GET:/api/desktops/enrol/{code} GET:/api/client/code/{code_id} GET:/api/client/agent",
-    "GET:/api/client/profile POST:/api/client/first-key",
+    "GET:/api/client/profile GET:/api/client/near POST:/api/client/first-key",
+    # a phone, signed with the pre-shared key of its WireGuard config
+    "GET:/api/device/near",
     # a controller that joins or proves its key
     "POST:/api/controller/hello POST:/api/join POST:/api/controller/join",
     # the game page: its own login and group
@@ -184,7 +190,7 @@ ROUTES.update(_routes(
     # install media: what there is (?info=1); the file itself: secrets
     "GET:/api/machines/{name}/media GET:/api/desktops/{name}/media",
     # what a button does (it does nothing), a controller's own watch token, the store opened with the network password
-    "POST:/api/act POST:/api/watch DELETE:/api/watch POST:/api/store/open"))
+    "POST:/api/act POST:/api/watch DELETE:/api/watch"))
 ROUTES.update(_routes(
     "jobs", "POST:/refresh POST:/api/check POST:/ack POST:/api/v1/ack POST:/hosts/{name}/again",
     # a job's log: what a machine printed (kept in memory only for that reason). Its state and summary: read
@@ -202,7 +208,10 @@ ROUTES.update(_routes(
     "POST:/machines/take-in GET:/api/machines/add POST:/api/machines/add POST:/api/machines/adopt POST:/api/machines/take-in",
     "POST:/api/routers POST:/api/masters POST:/api/hosters/{provider}/login GET:/api/hosters/{provider}/login/{handle}",
     "GET:/hosts/{name}/disks POST:/hosts/{name}/disks GET:/hosts/{name}/move POST:/hosts/{name}/move",
+    "GET:/hosts/{name}/remove POST:/hosts/{name}/remove GET:/api/hosts/{name}/erase",
     "POST:/hosts/{name}/switch POST:/hosts/{name}/keep-ready POST:/api/hosts/{name}/keep-ready",
+    "GET:/hosts/{name}/master POST:/hosts/{name}/master POST:/hosts/{name}/master/places",
+    "GET:/hosts/{name}/master/standby POST:/hosts/{name}/master/standby",
     "POST:/api/machines/{name}/keep-ready POST:/hosts/{name}/netboot POST:/hosts/{name}/netboot/cancel",
     "POST:/api/hosts/{name}/netboot DELETE:/api/hosts/{name}/netboot POST:/api/machines/{name}/netboot",
     "DELETE:/api/machines/{name}/netboot POST:/hosts/{name}/media/{what} POST:/api/machines/{name}/media",
@@ -229,11 +238,17 @@ ROUTES.update(_routes(
     "controllers",
     # (the list of admins carries the first admin's password link for a day: the whole area)
     "GET:/controllers GET:/controllers/admins GET:/controllers/lost GET:/controllers/move GET:/controllers/recovery",
+    # the public address a home dials from: for who may allow it (the job address-allow)
+    "GET:/hosts/{name}/new-address",
+    "POST:/recovery-kept GET:/recovery/try POST:/recovery/try POST:/api/recovery/try",
+    "GET:/hosts/{name}/luks-new POST:/hosts/{name}/luks-new",
     "GET:/controllers/{name}/person POST:/controllers/{what} POST:/controllers/password-mode GET:/api/controllers",
     "POST:/controllers/roles POST:/api/controllers/roles",
     "POST:/api/controllers/password GET:/api/controllers/waiting POST:/api/controllers/waiting/{name}",
     "DELETE:/api/controllers/{name} POST:/api/controllers/{name}/person POST:/api/controllers/{name}/admin-here",
     "POST:/api/control/password",
+    # the network password and the recovery key both lost (credreset.py); its stop and its state: every controller, below
+    "POST:/api/credential-reset",
     # the spare control node chosen, and "this is the control node" said again after another one took over
     "POST:/controllers/former-end GET:/api/control/former POST:/api/control/former",
     "POST:/controllers/spare POST:/api/spare POST:/controllers/act-again POST:/api/charge/again",
@@ -245,11 +260,16 @@ ROUTES.update(_routes(
     "POST:/lock POST:/api/store/lock POST:/api/store/close GET:/api/store POST:/api/store/delete-old",
     "POST:/api/store/move GET:/api/store/move/{move_id} POST:/api/store/move/{move_id}/cancel POST:/api/store/rekey POST:/api/store/recovery",
     "GET:/api/store/rekey/{move_id} POST:/api/store/rekey/{move_id}/cancel"))
+# (whoever is told of a credential reset may stop it: a controller of any role; the route asks for an admin's login)
+ROUTES[("POST", "/api/credential-reset/{what}")] = {"stop": SELF, "": "controllers"}
+ROUTES[("POST", "/credential-reset/{what}")] = {"stop": SELF, "": "controllers"}      # (the page: Stop and Confirm only)
+ROUTES[("GET", "/api/credential-reset")] = SELF
 ROUTES.update(_routes(
     "secrets",
     "GET:/api/fleet GET:/backups/network.tar GET:/hosts/{name}/media GET:/desktops/{name}/media",
     "GET:/api/hosts/{name}/luks-password GET:/api/hosts/{name}/rescue-password GET:/api/hosts/{name}/logins",
-    "GET:/api/machines/{name}/logins GET:/api/unlock/kit POST:/api/unlock/key POST:/api/unlock/done POST:/api/sshca/sign",
+    "GET:/api/machines/{name}/logins GET:/api/unlock/kit GET:/api/unlock/{name}/tunnel POST:/api/unlock/key POST:/api/unlock/done",
+    "POST:/api/sshca/sign",
     # a device's VPN configuration (its keys are in it)
     "GET:/api/devices/{name}"))
 
@@ -264,6 +284,27 @@ SHOWS = {"/hosts/{name}": {"luks": "secrets"}, "/desktops/{name}": {"luks": "sec
          "/hosts/{name}/server": {"rescue": "secrets"}}
 # folds of a place that lead to a change: a button to one is for who may make it
 MARKS = {"rebuild": "settings", "remove": "settings", "move": "settings", "link": "settings"}
+
+# ---- while a credential reset is under way (credreset.py): who manages the network, how it is told and the store stay as
+# they are, or who asked for it could take everybody's say away meanwhile. What reads, runs jobs and updates goes on ------
+FROZEN = ("settings", "accounts", "controllers")
+# the reset's own steps: an admin by the role as last read, however long ago (Control.account_role)
+KEPT = frozenset(["/api/credential-reset", "/api/credential-reset/{what}", "/credential-reset/{what}"])
+# ...but the reset itself, what takes the network password or the recovery key (it ends the reset), removing the controller
+# that asked (the route checks the name), and what is no change by a person
+UNFROZEN = frozenset([("POST", "/api/credential-reset", ""), ("POST", "/api/credential-reset/{what}", ""), ("POST", "/credential-reset/{what}", ""),
+                      ("POST", "/api/control/password", ""), ("POST", "/api/store/recovery", ""), ("POST", "/recovery-kept", ""),
+                      ("POST", "/recovery/try", ""), ("POST", "/api/recovery/try", ""), ("DELETE", "/api/controllers/{name}", ""),
+                      ("POST", "/api/v1/state", ""), ("POST", "/api/charge/again", ""), ("POST", "/controllers/act-again", "")]
+                     + [("POST", "/controllers/{what}", w) for w in ("password", "recovery", "recovery-key", "remove")])
+
+
+def frozen(method, path, params=None):
+    """Is this route refused while a credential reset is under way? A job: by its action's word (JOBS), where it starts."""
+    if method in ("GET", "HEAD") or route_rule(method, path, params) not in FROZEN:
+        return False
+    return not {(method, path, ""), (method, path, str((params or {}).get("what") or ""))} & UNFROZEN
+
 
 WORDS = tuple(word for word, _least in MAY)
 SPECIAL = (OPEN, SELF, WATCH, JOB, ORDER)

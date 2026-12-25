@@ -3,7 +3,7 @@
   Upstreams, in strict order: a node asks the masters' Pi-holes first (the network's first
   master, then the second one it reaches: master_ips), so the whole network shares one
   blocklist and leaves through a master's exit; the master asks the VPN client's
-  DNS-over-TLS resolver. The fallback is reached directly and only answers while no master
+  DNS-over-TLS resolver, or without one the fallbacks over TLS (dns_up). The fallback is reached directly and only answers while no master
   does (the tunnel is down in the same moment). Names under the fleet's domain go to the
   masters and never leave them.
 #}
@@ -25,7 +25,8 @@
 {% endif %}
 {% set upstreams = chain | join(';') %}
 {% if dns_up %}
-{# a node: the resolver in front (Corefile.j2) chooses between the master and the fallbacks #}
+{# a node: the resolver in front (Corefile.j2) chooses between the master and the fallbacks; a master without a VPN
+   client: it asks the fallbacks over TLS #}
 {% set upstreams = '127.0.0.1#5335' %}
 {% endif %}
 {# no-hosts: podman copies the host's /etc/hosts into the container, where the node's
@@ -231,7 +232,11 @@ services:
       - {{ docker_dir }}/{{ container_prefix }}-pihole/moving:/etc/kiwi-moving:ro,z
 {% endif %}
 {% if dns_up %}
+{% if node_type == 'master' %}
+  # what Pi-hole asks, in its network: the resolvers of the Internet over TLS
+{% else %}
   # in front of Pi-hole, in its network: the masters' Pi-holes while one answers, the fallbacks while none does
+{% endif %}
   {{ container_prefix }}-dns-up:
     image: {{ up_image }}
     container_name: {{ container_prefix }}-dns-up

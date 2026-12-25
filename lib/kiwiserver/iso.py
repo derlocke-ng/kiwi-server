@@ -17,6 +17,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import time
 from urllib.parse import urlparse
@@ -262,6 +263,41 @@ if [ -n "$why" ]; then
 fi
 """
 
+# CoreOS finds its own partitions by name at the first start: it encrypts and formats the one named root and copies the
+# system out of the file system labelled root. A second disk with such a name can be taken for it and be erased, and with a
+# second file system labelled boot CoreOS does not start at all. So the install stops while nothing is written yet (24 Dec 2026)
+OTHER_DISKS_SH = r"""
+other_system_disk() {   # DISK [DISK…]: the disk that is installed on, and those that do not count (the stick). Prints the first other
+    # disk with a partition named, or a file system labelled, boot or root
+    local own=" " d p found
+    for d in "$@"; do own+="$(readlink -f "$d") "; done
+    while read -r p; do
+        found=
+        while read -r d; do
+            case $own in *" $d "*) found=; break ;; esac
+            found=${found:-$d}
+        done < <(lsblk -nrspo NAME,TYPE "$p" 2>/dev/null | awk '$2 == "disk" { print $1 }')
+        [ -z "$found" ] || { echo "$found"; return 0; }
+    done < <(lsblk -nrpo NAME,LABEL,PARTLABEL 2>/dev/null | awk -F '[ ]' '$2 ~ /^(boot|root)$/ || $3 ~ /^(boot|root)$/ { print $1 }')
+    return 1
+}
+"""
+
+OTHER_DISKS_SCRIPT = r"""#!/bin/bash
+set -u
+@OTHER_DISKS_SH@
+target=@DISK@
+stick=$(findmnt -no SOURCE /run/media/iso 2>/dev/null | head -n1)
+[ -z "$stick" ] || { parent=$(lsblk -no PKNAME "$stick" 2>/dev/null | head -n1); stick=${parent:+/dev/$parent}; }
+if other=$(other_system_disk "$target" ${stick:+"$stick"}); then
+    for t in /dev/console /dev/tty1 /dev/ttyS0; do
+        printf '\nkiwi-server: @HOST@ is not installed: %s has a boot or root partition of another Linux system, and CoreOS could take it for its own and erase it.\nTake that disk out, or erase it if it is not needed, and start again from this stick. The disks here:\n%s\n' \
+            "$other" "$(lsblk -d -o NAME,SIZE,MODEL,TRAN)" 2>/dev/null > "$t" || true
+    done
+    exit 1
+fi
+""".replace("@OTHER_DISKS_SH@", OTHER_DISKS_SH.strip())
+
 AUTO_DISK_SCRIPT = r"""#!/bin/bash
 set -u
 src=$(findmnt -no SOURCE /run/media/iso 2>/dev/null || true)
@@ -343,6 +379,8 @@ def customize_args(host, ign_path, poweroff=True):
         pre_text += AUTO_DISK_SCRIPT.split("\n", 1)[1]
     else:
         argv += ["--dest-device", disk]
+    pre_text += OTHER_DISKS_SCRIPT.replace("@HOST@", host.name).replace(
+        "@DISK@", '"${disks[0]}"' if disk == "auto" else shlex.quote(str(disk))).split("\n", 1)[1]
     pre = os.path.join(util.parent(ign_path), host.name + ".pre-install.sh")
     util.write_text(pre, pre_text, mode=0o700)
     argv += ["--pre-install", pre]

@@ -44,6 +44,7 @@ class Machines:
         self.unlocked, self.down_at, self.guards = unlocked or {}, {}, {}
         self.sick, self.poor = sick or (lambda name, boots: ""), poor           # `poor`: a master whose VPN server is not up
         self.boots, self.rebooted, self.now, self.slept = {h.name: 1 for h in hosts}, [], 0.0, []
+        self.turns, self.window = [], ""                        # what a master is told of its turn (turns.py); one whose own window runs
 
     def reach(self, h, ssh=None):
         return h.name
@@ -64,6 +65,7 @@ class Machines:
             self.boots[tgt] = 2
         if "systemctl reboot" in script:
             self.rebooted.append(tgt)
+            self.turns.append("reboots " + tgt)
             if next(h for h in self.hosts if h.name == tgt).person:
                 self.down_at[tgt] = self.now + self.DOWN
             else:
@@ -83,7 +85,11 @@ class Machines:
             return b"started boot-%d\nheard peer=\n" % self.boots[tgt]
         if careful.BACK_SCRIPT in script:
             return ("bad%s\nstarted boot-%d\nshook 1\n" % (" vpn-server:down" if tgt == self.poor else "", self.boots[tgt])).encode()
-        if script == "true":
+        if script.endswith(careful.TURN_SCRIPT):
+            self.turns.append("asked " + tgt)
+            return b"turn\n" if tgt == self.window else b""
+        if script in (careful.CLAIM % careful.CLAIM_FOR, careful.UNCLAIM):
+            self.turns.append(("done " if script == careful.UNCLAIM else "claims ") + tgt)
             return b""
         self.guards[tgt] = self.now
         return b"rings-silent\n" if tgt in self.silent else b""         # (its guards)
@@ -97,7 +103,7 @@ class Machines:
                 mock.patch("kiwiserver.unlock.wanted", lambda h: bool((h.cfg.get("unlock") or {}).get("rings"))), \
                 mock.patch("kiwiserver.unlock.ssh_only", lambda h: False), mock.patch("kiwiserver.unlock._site", lambda h: "home"), \
                 mock.patch.object(careful, "to_ask", lambda r, roles, h: ([], h.role == "master")), \
-                mock.patch.object(careful, "network_names", lambda r: ["vault.papaya.home"]):
+                mock.patch.object(careful, "names_through", lambda r, fleet, h: ["vault.papaya.home"]):
             try:
                 careful.reboot(fleet, ROLES, self.asked(), types.SimpleNamespace(vip_pair=lambda h: []), me=me, run=self.run,
                                reach=self.reach, sleep=self.sleep, holds=lambda h, a: None, clock=lambda: self.now)
@@ -143,6 +149,19 @@ class TestOneAfterTheOther(unittest.TestCase):
         m = Machines(host("sorbet", "master"), host("mango"))
         self.assertEqual(m.go()[1], "")
         self.assertEqual(m.rebooted, ["mango", "sorbet"])
+
+    def test_the_masters_own_windows_wait_meanwhile(self):
+        """Each master says that it goes before the other one is looked at, so that one's own maintenance window waits (turns.py)."""
+        m = Machines(host("sorbet", "master"), host("compote", "master"), host("mango"))
+        self.assertEqual(m.go()[1], "")
+        self.assertEqual(m.turns, ["reboots mango", "claims sorbet", "asked compote", "reboots sorbet", "done sorbet",
+                                   "claims compote", "asked sorbet", "reboots compote", "done compote"])
+        m = Machines(host("sorbet", "master"), host("compote", "master"))           # compote's own window has begun: both stay as they are
+        m.window = "compote"
+        said, err = m.go()
+        self.assertIn("sorbet: not rebooted: compote reboots or updates in its maintenance window, and sorbet carries the network alone", said)
+        self.assertNotIn("sorbet", m.rebooted)
+        self.assertEqual(m.turns[:3], ["claims sorbet", "asked compote", "done sorbet"])
 
     def test_it_stops_at_one_that_is_not_back_or_not_well(self):
         m = Machines(host("apple"), host("mango"), host("quince"), stays=["mango"])
@@ -360,11 +379,11 @@ class TestAnUpdateThatReboots(Base):
         f, asked = self.manage_fleet(), []
 
         def answers(host, tgt, names, script=None, **kw):
-            asked.append((host.name, list(names), "pihole" if "podman exec" in (script or "") else "itself"))
+            asked.append((host.name, list(names), "pihole" if script is careful.MESH_SCRIPT else "itself"))
             return []
         with mock.patch.object(remote, "run", lambda *a, **k: b""), mock.patch.object(remote, "answering", lambda h: remote.target(h)), \
                 mock.patch.object(remote, "run_apart", tk.apart(lambda *a, **k: 0)), mock.patch.object(connect, "resolves", lambda n, s: True), \
-                mock.patch.object(careful, "network_names", lambda r: ["cloud.sh3.kiwi"]), mock.patch.object(careful, "answers", answers), \
+                mock.patch.object(careful, "names_through", lambda r, fleet, h: ["cloud.sh3.kiwi"]), mock.patch.object(careful, "answers", answers), \
                 mock.patch.object(careful, "master_back", lambda *a, **k: []), \
                 mock.patch.object(careful, "needs_restart", lambda *a, **k: (True, "boot-1")), \
                 mock.patch.object(careful, "kept_from_restart", lambda *a, **k: ""), \

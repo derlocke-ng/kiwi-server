@@ -1,0 +1,11 @@
+#!/usr/bin/bash
+# {{ hostname }}'s cache: this machine's address on its LAN, for the machines that look for the cache (https://{{ cache_host }}/lan).
+# The address of the card its router is on, asked of the main table: a VPN that takes all traffic routes it by rules.
+# Only a private one is said; none: the file is empty, and nobody goes looking
+set -u
+f="{{ docker_dir }}/{{ container_prefix }}-cache/lan/address"
+dev=$(ip -4 route show default table main 2>/dev/null | awk '$1 == "default" { for (i = 2; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
+at=$([ -z "$dev" ] || ip -4 -o address show dev "$dev" scope global 2>/dev/null | awk '{ sub("/.*", "", $4); print $4; exit }')
+case $at in 10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*) ;; *) at='' ;; esac
+[ "$(cat "$f" 2>/dev/null)" = "$at" ] && [ -e "$f" ] && exit 0
+mkdir -p "${f%/*}" && printf '%s\n' "$at" > "$f"      # (in place: the container has the folder mounted)

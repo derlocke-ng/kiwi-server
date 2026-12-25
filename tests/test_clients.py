@@ -797,19 +797,6 @@ class TestClientProfileAndOrders(unittest.TestCase):
             with self.assertRaises(KiwiError):
                 clientagent.dconf_files(bad)
 
-    def test_the_networks_gateways_with_every_mac_of_the_moving_address(self):
-        hosts = [("papaya", ["gateway", "vip"], "192.168.2.30", "192.168.2.69"), ("lime", ["gateway", "vip"], "192.168.2.64", "192.168.2.69"),
-                 ("quince", ["gateway"], "192.168.2.62", ""), ("sorbet", ["vpn-server"], "", ""), ("medlar", ["gateway"], "192.168.2.63", "")]
-        macs = {"papaya": "AA:00:00:00:00:30", "lime": "aa:00:00:00:00:64", "quince": "aa:00:00:00:00:62", "medlar": "nonsense"}
-        got = clientagent.gateways_of(hosts, macs.get)
-        self.assertEqual(got[-1], {"name": "lime or papaya", "ip": "192.168.2.69",
-                                   "macs": ["aa:00:00:00:00:30", "aa:00:00:00:00:64"], "pages": []})
-        self.assertIn({"name": "quince", "ip": "192.168.2.62", "macs": ["aa:00:00:00:00:62"], "pages": []}, got)
-        # (one with a reverse proxy answers there with its own name: the agent's second place to check, gateway_checks)
-        self.assertEqual(clientagent.gateways_of([("quince", ["gateway", "reverse-proxy"], "192.168.2.62", "")], macs.get)[0]["pages"], ["quince"])
-        self.assertFalse(any(set(g["name"]) & set("'<>&`") for g in got))      # kiwi-killswitch refuses those
-        self.assertNotIn("medlar", str(got))                               # no MAC known: not trusted
-
     def test_the_agent_writes_the_kill_switchs_file_and_keeps_the_routing_itself(self):
         """kiwi-killswitch's network file version 2: it changes none of the masters' connections (agent 39; the agent's
         looks: tests/test_auto_connect.py)."""
@@ -833,7 +820,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertEqual(oct(os.stat(os.path.join(self.t, "sys", "kiwi-killswitch", "network.json")).st_mode & 0o777), "0o644")
         nm = self.read("nm")
         self.assertIn("connection modify kiwi-home ipv4.never-default yes ipv4.dns-search ~.,~home ipv4.dns-priority -50 "
-                      "ipv6.method disabled ipv6.never-default no ipv6.routes  wireguard.fwmark 51820 wireguard.listen-port 0 connection.autoconnect yes", nm)
+                      "ipv6.method disabled ipv6.never-default no ipv6.routes  ipv6.routing-rules  wireguard.fwmark 51820 wireguard.listen-port 0 connection.autoconnect yes", nm)
         self.assertNotIn("ipv4.never-default no", nm)                      # the kill switch says network: never the Internet
         self.assertIn("connection up kiwi-home", nm)
         self.assertIn("AllowedIPs = 10.9.0.0/16, 0.0.0.0/0\n", self.read("imported"))

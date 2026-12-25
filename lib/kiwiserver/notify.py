@@ -103,18 +103,23 @@ def team(cfg):
     return out
 
 
-def send(cfg, title, text, level="bad", network=""):
+def send(cfg, title, text, level="bad", network="", only=None):
     """The message on every channel that is set: [(channel, went out, why not)]. An emergency also
-    goes to the team's addresses (team), as "team mail" and "team ntfy"."""
+    goes to the team's addresses (team), as "team mail" and "team ntfy". `only`: just the channels of these names, as given
+    back here (the ones that failed before)."""
     out = []
     if level == "emergency":
         for name, c in team(cfg).items():
+            if only and "team " + name not in only:
+                continue
             try:
                 (_mail(c, title, text) if name == "mail" else _ntfy(c, title, text, level))
                 out.append(("team " + name, True, ""))
             except (OSError, smtplib.SMTPException, urllib.error.URLError, ValueError, KeyError, KiwiError) as e:
                 out.append(("team " + name, False, str(e)[:200] or type(e).__name__))
     for name in channels(cfg):
+        if only and name not in only:
+            continue
         try:
             if name == "mail":
                 _mail(cfg["mail"], title, text)

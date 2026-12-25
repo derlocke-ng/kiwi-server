@@ -62,7 +62,8 @@ page goes with it. #590 (wg-easy 15) is not needed.
   a device or a phone reads the same on both).
 - **The master's wg0.conf** is rendered from them into `secrets/wg-easy/<name>.conf` for the master and each standby;
   vpn-server ships it (`server_config`) and its `run.sh` brings it up with wg-quick. A changed file is loaded with
-  `wg syncconf` within ten seconds; a new peer is also pushed onto the master at once.
+  `wg syncconf` within ten seconds; a new peer is also pushed onto the master at once. What `cut-keys` beside it names is
+  left out ([controllers.md](controllers.md), *A VPN device*).
 - **No longer needed** for such a master: the tunnel to port 51821, wg-easy's password, keeping a copy from the master,
   giving keys back after each change, the Node.js in the one-time place's timer (it removes the peer with `wg set`).
 - **Rotation** changes the key in the data and loads it without a restart. The machine agent reports the server's key

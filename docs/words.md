@@ -23,6 +23,7 @@ keep working, and the docs write them as the code has them:
 | `unlock.switch`, `kiwi-server ring` | Dedicated Tang server |
 | `unlock.ssh`, `unlock.ssh_from` | Boot SSH, Allowed networks |
 | `unlock.leash` | Reboot on Tang loss |
+| `unlock.self: updates`, `unlock.self_hours` | Self-unlock for updates, Self-unlock limit |
 | `unlock.control` | Secret store: Tang servers |
 | `recovery:` in the fleet file | Runbook; `recovery.unlock` is Control node unlock |
 
@@ -114,7 +115,7 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | QR code | the square barcode | [ISO/IEC 18004](https://www.iso.org/standard/62021.html) |
 | latest handshake | when a machine, desktop or device last talked to the master over the VPN | [wg(8)](https://man7.org/linux/man-pages/man8/wg.8.html) |
 | pre-shared key | WireGuard's extra symmetric key | [WireGuard protocol](https://www.wireguard.com/protocol/) |
-| Auto-connect | on a phone: Kiwi turns the VPN on automatically away from a site; on a desktop: its VPN moves to the master that answers, and to the network's gateway on a checked LAN | |
+| Auto-connect | on a phone: Kiwi turns the VPN on automatically away from a site; on a desktop: its VPN moves to the master that answers, and at home to the site's gateway node and the nodes there | |
 | exit | going out to the Internet through another master or a linked network | [Tailscale exit nodes](https://tailscale.com/kb/1103/exit-nodes) |
 | multihop | an exit through two hops | [Mullvad multihop](https://mullvad.net/en/help/multihop-wireguard) |
 | VPN server | the master's WireGuard server: plain WireGuard, or wg-easy where `wg_easy` is on | [wg-easy](https://github.com/wg-easy/wg-easy) |
@@ -227,6 +228,7 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | encryption | full-disk encryption with LUKS | [cryptsetup](https://man7.org/linux/man-pages/man8/cryptsetup.8.html) |
 | LUKS password | the secret typed at a LUKS prompt | [clevis-luks-bind(1)](https://github.com/latchset/clevis/blob/master/src/luks/clevis-luks-bind.1.adoc) |
 | Unlock disk | unlocking a disk that waits at boot | |
+| Self-unlock | a machine's TPM unlocking its own disk at its next reboot, once; *for updates*: at the reboot an update needs | [clevis-encrypt-tpm2(1)](https://github.com/latchset/clevis/blob/master/src/pins/tpm2/clevis-encrypt-tpm2.1.adoc) |
 | Control node unlock | the control node unlocking a waiting machine after a restart: it forwards a Tang server or types the LUKS password | [dropbear-initramfs](https://packages.debian.org/stable/dropbear-initramfs) |
 | Boot SSH | SSH into a machine that waits at boot (Dropbear in the initramfs); *Allowed networks* says where from | (same source) |
 | initramfs | the early-boot system | [kernel docs](https://docs.kernel.org/filesystems/ramfs-rootfs-initramfs.html) |
@@ -237,6 +239,7 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | secret store | the encrypted secrets on the control node and on each controller (`secrets.age`); it is opened and closed, never "unlocked" | |
 | idle timeout | Kiwi Server closing the secret store when unused | |
 | App lock | Kiwi's own lock on the phone | |
+| network password | logs in to the control page and opens the secret store there | not "control page password" |
 | recovery key | the secret store's emergency key (never a LUKS key) | |
 | hybrid keys | classical and post-quantum keys combined; classic stays the default | [RFC 9794](https://datatracker.ietf.org/doc/draft-ietf-pquip-pqt-hybrid-terminology/), [age](https://pkg.go.dev/filippo.io/age@v1.3.0) |
 | SSH keys | the keys that open machines over SSH (Admin SSH key) | [ssh-keygen](https://man.openbsd.org/ssh-keygen) |

@@ -82,12 +82,12 @@ def script(win):
     area.add_one("pc")                                      # a PC or laptop: how it is looked after
     yield from settled(500)
     yield from snap(win, "pc")
-    area.add_computer_page()
+    area.show_form("desktop")
     yield from settled(500)
     yield from snap(win, "pc-desktop")
     area.nav.pop()
     yield 300
-    area.add_computer_page(managed=True)
+    area.show_form("managed")
     yield from settled(500)
     yield from snap(win, "pc-managed")
     area.nav.pop()

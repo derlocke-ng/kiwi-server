@@ -1,40 +1,72 @@
 #!/usr/bin/bash
 # {{ hostname }}'s Paperless: what a person of the network's accounts may do here (docs/modules.md, "When a person leaves").
-#   paperless.sh end ID…       the user not active: sessions, API token and own password gone; its share links stay (told as "open")
-#   paperless.sh begin ID…     the user active again
+#   paperless.sh end ID…       the user not active: sessions, API token and own password gone, its share links closed
+#   paperless.sh begin ID…     the user active again, its share links open
 #   paperless.sh noadmin ID…   nothing: Paperless keeps admins of its own
+# A share link is closed by its end date, 400 years back (the calendar repeats itself after that many); 1500 stands for one without
+# an end, and for one that ends in 2300 or later (400 years less would still be to come). Paperless deletes a bundle of documents
+# whose date has passed: that one is marked as failed, with the state it had.
+# The links of a user who was not active before stay as they are and are named ("open ID links N"): whoever made that user inactive
+# in Paperless left them, and `begin` does not come for this one, so nothing would open them again.
 set -euo pipefail
 [[ $({{ runtime }} container inspect -f '{{ '{{.State.Running}}' }}' {{ container_prefix }}-paperless 2>/dev/null) == true ]] || { echo "Paperless does not run" >&2; exit 75; }
 [[ $1 != noadmin ]] || { echo "done"; exit 0; }
 {{ runtime }} exec -e KIWI_PEOPLE="$*" --user paperless -w /usr/src/paperless/src {{ container_prefix }}-paperless python3 manage.py shell -v 0 -c '
 import os
+from datetime import UTC, datetime
 from allauth.socialaccount.models import SocialAccount
 from django.db import transaction
-from django.db.models import Q
-from django.utils import timezone
-from documents.models import ShareLink
+from documents.models import ShareLink, ShareLinkBundle
 from rest_framework.authtoken.models import Token
 op, *ids = os.environ["KIWI_PEOPLE"].split()
 assert op in ("end", "begin")
+now, never, far = datetime.now(UTC), datetime(1500, 1, 1, tzinfo=UTC), datetime(2300, 1, 1, tzinfo=UTC)
+def moved(at, years):
+    at = at.astimezone(UTC)
+    return at.replace(year=at.year + years)
+def is_open(x):
+    return (x.expiration is None or x.expiration > now) and getattr(x, "status", "") != "failed"
+def links(u):
+    return [*ShareLink.objects.filter(owner=u), *ShareLinkBundle.objects.filter(owner=u)]
+def close(x):
+    if isinstance(x, ShareLinkBundle):
+        x.status, x.last_error = "failed", {"kiwi": x.status, "was": x.last_error}
+        return x.save(update_fields=["status", "last_error"])
+    x.expiration = moved(x.expiration, -400) if x.expiration and x.expiration < far else never
+    x.save(update_fields=["expiration"])
+def reopen(x):
+    if isinstance(x, ShareLinkBundle):
+        if x.status == "failed" and isinstance(x.last_error, dict) and "kiwi" in x.last_error:
+            x.status, x.last_error = x.last_error["kiwi"], x.last_error["was"]
+            x.save(update_fields=["status", "last_error"])
+    elif x.expiration and x.expiration.year < 1900:
+        x.expiration = moved(x.expiration, 400) if x.expiration != never else None
+        x.save(update_fields=["expiration"])
 for sa in SocialAccount.objects.filter(provider="accounts", uid__in=ids).select_related("user"):
     u = sa.user
     if op == "begin":
         if not u.is_active:
-            u.is_active = True
-            u.save()
+            with transaction.atomic():
+                u.is_active = True
+                u.save()
+                for x in links(u):
+                    reopen(x)
             print("changed", sa.uid)
         continue
     if SocialAccount.objects.filter(user=u).exclude(provider="accounts", uid__in=ids).exists():
         print("open", sa.uid, "shared")     # another account signs in as this user too: that one keeps it, a person has to look
         continue
+    was = u.is_active
     with transaction.atomic():
-        print("changed" if u.is_active else "already", sa.uid)
         u.is_active = False
         u.set_unusable_password()       # (and with it every session: each carries a hash of the password)
         u.save()
         Token.objects.filter(user=u).delete()
-    n = ShareLink.objects.filter(owner=u).filter(Q(expiration=None) | Q(expiration__gt=timezone.now())).count()
-    if n:
-        print("open", sa.uid, "links", n)
+        still = [x for x in links(u) if is_open(x)]     # (now that the user is not active: one made while this ran counts too)
+        for x in still if was else []:
+            close(x)
+    print("changed" if was else "already", sa.uid)
+    if still and not was:
+        print("open", sa.uid, "links", len(still))
 print("done")
 '

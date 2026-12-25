@@ -574,7 +574,7 @@ controller syncs after an update too. It goes when the secret store closes, and 
 a machine whose swap lies on a disk that is not encrypted. Without the key the node refuses what a
 controller syncs, and every change while such a sync waits: *log in on the control page with the
 network password first*. *Unlock disk* works all the same. A change that is not saved on the node's
-disk is never shown as done: the node saves it again every minute, and *Home* says so until then.
+disk is never shown as done: the node saves it again every minute, and *Overview* says so until then.
 
 A Tang server on another machine:
 

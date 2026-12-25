@@ -534,7 +534,7 @@ class Control:
         self._session_key = pysecrets.token_bytes(32)   # sessions end with the process, as the open store does
         self._ident = None                    # the key the password made, while the store is open (_identity)
         self._key_lock = threading.RLock()    # it is set, or the store closes: one of them (after answers.steady, never before)
-        self._unsaved = ""                    # why the last save failed: the loop saves again, Home says so until then
+        self._unsaved = ""                    # why the last save failed: the loop saves again, Overview says so until then
         self._held_closed = False             # a person pressed Lock: it stays closed until a login or a restart
         self._saved = {}                      # name -> sha256 of the fleet file as it was last saved or opened
         self._age = {}                        # name -> sha256 of its encrypted file on disk, as this process left it
@@ -1522,7 +1522,7 @@ class Control:
             self.lock.release()
 
     def unsaved(self):
-        """{title, text} for Home while something waits to be saved or to be opened, else None."""
+        """{title, text} for Overview while something waits to be saved or to be opened, else None."""
         if self.store is None or self.locked():
             return None
         if self._waits():

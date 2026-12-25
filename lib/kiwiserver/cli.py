@@ -14138,4 +14138,4 @@ def main(argv=None):
         util.QUIET = False      # (a command whose stdout is a value or a script sets it, for itself)
         saved = save_store(args)
     # what is not saved is not done. (Run by the control page: what the command did stands, and the page saves and judges: control.Gate)
-    return rc or (0 if saved or os.environ.get(util.PARENT_SAVES) else 1)
+    return rc or (1 if saved is False and not os.environ.get(util.PARENT_SAVES) else 0)

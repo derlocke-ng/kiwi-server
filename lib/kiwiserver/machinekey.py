@@ -25,6 +25,7 @@ ANSWERED = 60       # seconds after an apply until the machine's tunnel is expec
 LOOK = 3
 SPARE_ASK = "KIWI_SPARE_ASK"        # a folder of the control node's while it runs this as a job: spare_knows
 SPARE_WAIT = 75     # seconds until its answer at most (Control.spare_first takes 60)
+SPARE_BEHIND = "the spare control node does not have the new keys and passwords yet (%s): until it does, do not take over with it"
 
 HAS = "test -x /usr/local/bin/kiwi-stack && /usr/local/bin/kiwi-stack wg-key has %s >/dev/null 2>&1 && echo yes || echo no"
 MAKE = "/usr/local/bin/kiwi-stack wg-key make"

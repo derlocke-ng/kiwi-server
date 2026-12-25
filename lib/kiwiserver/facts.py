@@ -215,6 +215,8 @@ if [ -f /etc/kiwi-server/stack.env ]; then
         df -kP "$store" | awk 'NR>1{print "disk=" $6, $2, $3; print "backup_store=" $6, $4}'
         # when its offsite copy was last brought up to date (0: never), where one is set up
         [ -f "$STACK_DIR/kiwi/backup-offsite.sh" ] && kv backup_offsite "$(stat -c %Y "$STACK_DIR/${STACK_PREFIX:-km}-backup-server/offsite-last" 2>/dev/null || echo 0)"
+        # how its last run ended (done, clock, full, failed), what of the store is there, how full the offsite host is
+        [ -f "$STACK_DIR/kiwi/backup-offsite.sh" ] && kv backup_offsite_state "$(head -c 400 "$STACK_DIR/${STACK_PREFIX:-km}-backup-server/offsite-state" 2>/dev/null | head -n 1)"
         for repo in "$store"/*/; do
             [ -d "$repo/snapshots" ] || continue
             kv backup_repo "$(basename "$repo") $(du -sk "$repo" | cut -f1) $(ls "$repo/snapshots" | wc -l) $(find "$repo/data" -type f -mtime -7 -printf '%s\n' 2>/dev/null | awk '{s+=$1} END {print int(s/1024)}')"
@@ -227,8 +229,22 @@ if [ -f /etc/kiwi-server/stack.env ]; then
             ok=$(cat "/etc/kiwi-server/standby/state/$p.ok" 2>/dev/null); age=-1
             [ -n "$ok" ] && age=$(( $(date +%s) - ok ))
             kv standby_pause "$p $(cat "/etc/kiwi-server/standby/state/$p.pause" 2>/dev/null || echo 0)"
+            [ ! -s "/etc/kiwi-server/standby/state/$p.half" ] || kv standby_half "$p"
+            [ ! -s "/etc/kiwi-server/standby/state/$p.files" ] || kv standby_files "$p $(head -c 40 "/etc/kiwi-server/standby/state/$p.files")"
             kv standby "$p $age $(head -c 160 "/etc/kiwi-server/standby/state/$p.said" 2>/dev/null | tr '\n' ' ')"
         done
+        # what this machine held itself when it began to keep a part ready, beside the copy for 14 days (partstandby.PULL)
+        awk '{print $1, $4 ? $4 : $3}' /etc/kiwi-server/standby/pull.conf | while read -r p h; do
+            for k in "$h".kept-* "$h"/.kiwi-kept-*; do [ -e "$k" ] && kv standby_kept "$p $(stat -c %Y "$k") $k"; done
+        done | head -n 20
+    fi
+    # the parts it took over from a machine that was away (kiwi-server switchover --gone), and its own parts that another
+    # machine keeps ready: whether each may run here since the last boot (kiwi-standby, partstandby.py)
+    for f in /etc/kiwi-server/standby/state/*.taken; do
+        [ -s "$f" ] && kv standby_has "$(basename "$f" .taken) $(head -c 200 "$f" | cut -d' ' -f1)"
+    done
+    if [ -x /usr/local/sbin/kiwi-standby ]; then
+        /usr/local/sbin/kiwi-standby lines 2>/dev/null | head -n 40 | while read -r line; do kv gate "$line"; done
     fi
     for c in "${STACK_DIR:-}/${STACK_PREFIX:-km}-nginx/acme"/*/fullchain.pem; do
         [ -f "$c" ] || continue
@@ -391,6 +407,25 @@ def human(kib):
         if kib >= size:
             return ("%.1f %s" % (kib / size, unit)).replace(".0 ", " ")
     return "%d KB" % kib
+
+
+OFFSITE_ENDS = ("done", "clock", "full", "failed")
+OFFSITE_FULL = .9           # the offsite host this full: a word on the page and one notification
+OFFSITE_BEHIND = 7 * 86400  # no complete copy for this long (a store that grows faster than its window): a warning
+
+
+def offsite_run(line):
+    """The last offsite copy's run, from its offsite-state line (backup-offsite.sh's tell): {result, at, copied, total, used,
+    size, networks, complete, begun}, a number or None each (complete: when a run last brought everything there; begun: the
+    first run), and network: ok, missing (the newest network backup is not there), none (none here yet); None without a
+    line it wrote."""
+    pairs = dict(x.split("=", 1) for x in str(line or "").split() if "=" in x)
+    if pairs.get("result") not in OFFSITE_ENDS:
+        return None
+    num = lambda k: int(pairs[k]) if pairs.get(k, "").isdigit() else None       # noqa: E731
+    return {"result": pairs["result"], "at": num("at"), "copied": num("copied"), "total": num("total"), "used": num("used"),
+            "size": num("size"), "networks": num("networks"), "complete": num("complete"), "begun": num("begun"),
+            "network": pairs.get("network") if pairs.get("network") in ("ok", "missing", "none") else None}
 
 
 def lasts(days):
@@ -637,6 +672,7 @@ def parse(data, local_now=None):
     """The probe's lines as a dict."""
     raw, disks, containers, units, certificates, repos, copies, onion, opened, partner_masters = {}, {}, {}, [], [], [], [], [], {}, {}
     kept, stood, acted, restarts, out_extra, tests, firmware_found = [], {}, [], {}, {}, [], []
+    half, files, own_data, took, gate = set(), {}, [], [], []       # the parts another machine keeps ready, and those kept ready here
     silenced = []                   # what kiwi-stack keeps out of its log: [{name, since, message}]
     tang_keys = {}                  # the Tang servers it runs: {ring: [thumbprints of their signing keys]}
     bypath = {}                     # /dev/NAME -> its by-path name
@@ -751,11 +787,30 @@ def parse(data, local_now=None):
             p = value.split()
             if len(p) == 2 and p[1].isdigit():
                 stood[p[0]] = int(p[1])
+        elif key == "standby_half":             # (before the part's own line) its database was cut off while it was written
+            half.add(value.strip())
+        elif key == "standby_files":            # (before the part's own line) PART WHEN [database]: a copy of its files was cut off
+            p = value.split()
+            if len(p) in (2, 3) and p[1].isdigit():
+                files[p[0]] = (int(p[1]), len(p) == 3)
+        elif key == "standby_kept":             # PART WHEN PATH: what it held itself before it kept the part ready
+            p = value.split(" ", 2)
+            if len(p) == 3 and p[1].isdigit() and p[2].startswith("/") and len(own_data) < 20:
+                own_data.append({"part": p[0], "at": int(p[1]), "path": p[2].strip()[:300]})
+        elif key == "standby_has":              # PART HOSTNAME: taken over from a machine that was away
+            p = value.split()
+            if len(p) == 2:
+                took.append({"part": p[0], "from": p[1]})
+        elif key == "gate":                     # PART open|closed STANDBY CONTAINER...: may it run here since the last boot?
+            p = value.split()
+            if len(p) >= 4 and p[1] in ("open", "closed"):
+                gate.append({"part": p[0], "waits": p[1] == "closed", "standby": p[2], "containers": p[3:]})
         elif key == "standby":
             p = value.split(" ", 2)
             if len(p) >= 2 and p[1].lstrip("-").isdigit():
                 kept.append({"part": p[0], "age": int(p[1]) if int(p[1]) >= 0 else None, "said": (p[2] if len(p) > 2 else "").strip(),
-                             "pause": stood.get(p[0], 0)})
+                             "pause": stood.get(p[0], 0), **({"half": True} if p[0] in half else {}),
+                             **({"files": files[p[0]][0], "newer": files[p[0]][1]} if p[0] in files else {})})
         else:
             raw[key] = value.strip()
     services = []
@@ -851,12 +906,22 @@ def parse(data, local_now=None):
         if raw.get("backup_offsite", "").isdigit():
             last = int(raw["backup_offsite"])
             out["backup_store"]["offsite"] = {"last": last, "age": remote_now - last if last and remote_now else None}
+            run = offsite_run(raw.get("backup_offsite_state", ""))
+            if run:
+                out["backup_store"]["offsite"]["run"] = run
     if onion:
         out["onion"] = onion
     if certificates:
         out["certificates"] = [dict(c, left=c["expires"] - remote_now) for c in certificates if c["expires"] and remote_now]
-    if kept:
-        out["standby"] = kept
+    if kept:            # (copied: when its copying began, by the clock here, as every other time it is compared with)
+        out["standby"] = [dict(k, **({"copied": here_now - k["age"]} if remote_now and k["age"] is not None else {}),
+                               **({"files": here_now - (remote_now - k["files"])} if remote_now and k.get("files") else {})) for k in kept]
+    if gate:
+        out["gate"] = gate
+    if took:
+        out["standby_has"] = took
+    if own_data:
+        out["standby_kept"] = own_data
     if acted:
         out["runbook"] = acted
     if restarts:
@@ -959,6 +1024,10 @@ HINTS = {
     "kernel-stuck": "Reboot it. If it does not come back, switch it off and on. Its kernel log (dmesg) names the fault.",
     "disk-full": "Remove what is not needed there, or give the machine a bigger disk.",
     "backup-store-full": "Prune removes old backups; or give the backup server more space.",
+    "offsite-full": "More space at the offsite host, or a larger Offsite space: the next night goes on.",
+    "offsite-nearly-full": "More space at the offsite host, or a larger Offsite space, before the copy stops.",
+    "offsite-behind": "A later Copy until or a higher Bandwidth limit, so that a night brings it all there.",
+    "offsite-network": "It is tried again at the next copy. Its log says why it did not get there.",
     "memory": "Fewer apps on it, or more memory.",
     "clock": "Apply the machine: its time service is set up again.",
     "clock-back": "It passes automatically at the time named. Sooner: restart the VPN at the other end (the master's VPN server, or this machine's VPN client).",
@@ -973,6 +1042,7 @@ HINTS = {
     "restore-test": "Its backups may not restore that app. An app whose test failed once is tested again the next day.",
     "certificate": "Apply the machine to renew it. A public name: its DNS record must point at the master.",
     "standby-old": "Check that the machine that runs the app is reachable; its next apply sets up fetching the replica again.",
+    "standby-waits": "It starts when its standby or the control node says that it runs nowhere else. Start anyway: only if you know that.",
     "disk-plain": "No password or secret goes to a machine like this. Install it again with an encrypted disk, or mute "
                   "this warning.",
     "data-disk-plain": "Its data disk is encrypted when it is set up again empty, or mute this warning.",
@@ -1001,6 +1071,7 @@ SECUREBOOT_OFFERED = ("fwupd, the firmware updater, offers the certificate: its 
 # entry with `do` only is the shared places' alone
 _BACK_UP = {"label": "Back up now", "do": "backup-now:{host}"}
 _ITS_BACKUPS = {"label": "Its backups", "do": "/hosts/{host}?tab=backups"}
+_OFFSITE_SET = {"label": "Offsite copy", "do": "/hosts/{host}?tab=settings&section=mod:backup-server"}
 _CONTAINERS = {"label": "Containers", "do": "/hosts/{host}?tab=services#containers"}
 ACTIONS = {
     # an app kept down on half of its data ({target}: the app): from its backup again, or on what is there (backlog 251)
@@ -1032,6 +1103,10 @@ ACTIONS = {
                    {"label": "Restart", "do": "container:restart:{target}:{host}", "more": True},
                    {"label": "Log", "do": "container:logs:{target}:{host}", "more": True}],
     "image-moved": [{"label": "Restart", "do": "container:restart:{target}:{host}"}],
+    # an app with a warm standby after a restart, and nobody says that it still runs here (partstandby.py, "Never twice")
+    "standby-waits": [{"label": "Start anyway…", "do": "container:start-anyway:{target}:{host}",
+                       "ask": ["Start {who} on {host} anyway?", "Only if it does not run on its warm standby. If it runs on both, the "
+                                                                 "changes of one are lost.", "Start"]}],
     "restart-held": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "restart-held-backup": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "restart-held-master": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
@@ -1055,6 +1130,7 @@ ACTIONS = {
     "certificate": [{"label": "Apply", "run": "apply"}],
     "backups-held": [_ITS_BACKUPS, _BACKUPS], "backup-none": [_BACK_UP, _BACKUPS], "backup-old": [_BACK_UP, _BACKUPS],
     "backup-store-full": [{"label": "Prune now…", "do": "prune:{host}"}, _BACKUPS], "copy-old": [_BACK_UP],
+    "offsite-full": [_OFFSITE_SET], "offsite-nearly-full": [_OFFSITE_SET], "offsite-behind": [_OFFSITE_SET], "offsite-network": [_OFFSITE_SET],
     "restore-test": [_BREAKS, _BACKUPS],
 }
 
@@ -1110,6 +1186,10 @@ WORDS = {
     "kernel-stuck": ("Kernel stuck", ""),
     "disk-full": ("Disk almost full", ""),
     "backup-store-full": ("Backup space low", ""),
+    "offsite-full": ("Offsite host full", ""),
+    "offsite-nearly-full": ("Offsite host almost full", ""),
+    "offsite-behind": ("Offsite copy behind", ""),
+    "offsite-network": ("Network backup not offsite", ""),
     "memory": ("Memory low", ""),
     "clock": ("Clock not synchronised", "Its time service gets no answer"),
     "clock-back": ("Clock set back", ""),
@@ -1132,6 +1212,7 @@ WORDS = {
     "restore-test": ("Restore test failed", ""),
     "certificate": ("Certificate expires", ""),
     "standby-old": ("Replica too old", ""),
+    "standby-waits": ("{who} waits", "Standby and control node silent"),
     "disk-plain": ("Disk not encrypted", "Readable by whoever has it"),
     "data-disk-plain": ("Data disk unencrypted", "Readable by whoever takes it"),
     "swap-plain": ("Swap not encrypted", "Memory can land on the disk in the clear"),
@@ -1197,7 +1278,20 @@ def assess(f, quiet=(), now=None):
         problems.append(bad("the role failed: %s" % f["role_failed"], "role-failed"))
     elif not f.get("applied"):
         problems.append(warn("no role has been applied here yet", "not-applied"))
+    waiting = {c: g for g in f.get("gate") or [] if g["waits"] for c in g["containers"]}
+    for g in f.get("gate") or []:       # (the word comes within the first minute, normally)
+        if g.get("runs_on"):
+            notes.append(Note("%s runs on %s now: this machine becomes its warm standby with its next apply" % (g["part"], g["runs_on"]),
+                              "%s on %s" % (g["part"], g["runs_on"]), "Its next apply makes it the warm standby"))
+        elif g["waits"]:
+            said = "%s waits: neither %s, its warm standby, nor the control node has said that it still runs here" % (g["part"], g["standby"])
+            if booting:
+                notes.append(Note(said, "%s starting" % g["part"], "It asks %s and the control node first" % g["standby"]))
+            else:
+                problems.append(dict(bad(said, "standby-waits", who=g["part"], target=g["containers"][0]), who=g["part"]))
     for s in f.get("services", []):
+        if s["name"] in waiting and not s["running"]:
+            continue
         if s.get("asleep"):
             ring, who = s["name"].split("-tang-", 1)[-1], part_word(s["name"])
             notes.append(Note("its Tang server %s is off: network unlock is off" % ring, "Tang server %s off" % ring, "Network unlock is off")
@@ -1321,6 +1415,21 @@ def assess(f, quiet=(), now=None):
             problems.append((bad if days < 7 else warn)(
                 "the backups fill %s in about %s at last week's rate" % (st["mount"], lasts(days)), "backup-store-full",
                 "Full in about %s" % lasts(days)))
+    run = ((st or {}).get("offsite") or {}).get("run") or {}
+    if run.get("result") == "full":         # a person has to act: more room there, or less here
+        problems.append(bad("its offsite host is full: the offsite copy stopped, and what is new is not there", "offsite-full",
+                            "Offsite host full: copy stopped"))
+    elif run.get("used") and run.get("size") and run["used"] >= OFFSITE_FULL * run["size"]:
+        problems.append(warn("its offsite host is %d%% full: the offsite copy stops before it is full" % (100 * run["used"] // run["size"]),
+                             "offsite-nearly-full", "Offsite host %d %% full" % (100 * run["used"] // run["size"])))
+    if run.get("network") == "missing":     # the offsite host alone does not bring the network back then
+        problems.append(warn("the newest network backup is not at its offsite host: the offsite host alone does not bring the network back",
+                             "offsite-network", "Network backup not there"))
+    since = run.get("complete") or run.get("begun")
+    late = int(now if now is not None else time.time()) - since if since and run.get("result") != "full" else 0
+    if late > OFFSITE_BEHIND:               # every night "rest next night": what is new never gets there
+        problems.append(warn("its offsite copy was not complete for %d days: what is new is not at the offsite host" % (late // 86400),
+                             "offsite-behind", "Not complete for %d days" % (late // 86400)))
     m = f.get("memory") or {}
     if m.get("total") and m["available"] / m["total"] < .05:
         problems.append(warn("only %d MiB of memory free" % (m["available"] / 1024), "memory", "%d MiB free" % (m["available"] / 1024)))
@@ -1472,10 +1581,15 @@ def assess(f, quiet=(), now=None):
         if k["age"] is None:
             problems.append(warn("no replica yet of %s, its warm standby%s" % (k["part"], ": " + k["said"] if k["said"] else ""), "standby-old",
                                  "Warm standby of %s" % k["part"], title="No replica yet"))
-        elif k["age"] > max(STANDBY_LATE, every + 300):
+        elif k["age"] > max(STANDBY_LATE, every + 900):         # (its age counts from the start of a copy, which takes minutes for a big one)
             problems.append(warn("its replica of %s (warm standby) is %s old%s" % (
                 k["part"], lasts_s(k["age"]), ": " + k["said"] if k["said"] else ""), "standby-old",
                 "%s, fetched %s ago" % (k["part"], lasts_s(k["age"]))))
+    for k in f.get("standby_kept") or []:
+        # what this machine wrote before the part went to the other one, beside the copy it keeps now (partstandby.PULL)
+        until = util.at(k["at"] + 14 * 86400, "%d %b")
+        notes.append(Note("its own data of %s from before the switchover is in %s until %s" % (k["part"], k["path"], until),
+                          "Old data kept", "%s, until %s" % (k["part"], until), k["path"]))
     for o in f.get("onion") or []:
         if not o["ok"]:
             notes.append(Note("the onion service %s did not answer through Tor at the last status check" % o["service"],

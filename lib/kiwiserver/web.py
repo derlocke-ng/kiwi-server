@@ -32,7 +32,7 @@ from . import addflow, addone
 from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml
-from . import VERSION, charge as chargemod, credreset, firmware as firmwaremod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
+from . import VERSION, charge as chargemod, credreset, firmware as firmwaremod, form as formmod, health as healthmod, machtable, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
 from . import facts, may as maymod, scim as scimmod, store as storemod, thin, titles as titlesmod, windows as windowsmod
 from .control import ACTIONS, HOST, HOSTS_MOST, MANY, MODULE, PERSON, SAID_PERSON, Control, not_taken
 
@@ -622,9 +622,10 @@ proves that this is your machine.</p><input id="h-code" autocomplete="off">
 <select class="hoster-list" style="display:none" aria-label="{{ q.label }}"></select>
 <p class="hoster-say muted" aria-live="polite"></p></div>{% endmacro %}
 <p class="muted">First-run setup: nothing is set up on this machine yet. The suggestions are fine for most networks.</p>
-<details class="card"{% if back_error %} open{% endif %}><summary>Restore network…</summary>
-<p>For a network whose control node is gone. Its other machines keep the network backup.</p>
-{% if back_error and not back_file %}<p class="banner bad">{{ back_error }}</p>{% endif %}
+<details class="card"{% if back_error or back_offsite %} open{% endif %}><summary>Restore network…</summary>
+<p>{% if back_offsite %}For a network whose every machine is gone. Its offsite host keeps the network backup.{% else %}For a network whose
+control node is gone. Its other machines keep the network backup.{% endif %}</p>
+{% if back_error and not back_file and not back_offsite %}<p class="banner bad">{{ back_error }}</p>{% endif %}
 <form method="post" action="/setup/fetch" autocomplete="off">
 <label for="f-at">Address of one of its machines</label><p class="muted" style="margin:0 0 4px">The rented server's, for example: 203.0.113.40.
 Where its SSH has another port: 203.0.113.40:2222.</p>
@@ -637,13 +638,13 @@ Where its SSH has another port: 203.0.113.40:2222.</p>
 <input id="f-code" name="code" value="{{ back_code }}" required>
 <p class="muted">When it is back, look at the machines' names on the first page: they should be yours.</p>
 <div class="actions"><button class="primary">Restore network</button></div></form>
-<details{% if back_error and back_file %} open{% endif %}><summary>From a file…</summary>
+<details{% if back_error and back_file and not back_offsite %} open{% endif %}><summary>From a file…</summary>
 <p>Without that password, or when none of its machines can be reached. You need two things: a <strong>network backup</strong>
 (a file named <code>fleet-….tar</code>, from <em>Backup to file</em> on the Backups page, or kept on one of your machines) and
 its <strong>recovery key</strong>, the one you wrote down when the network was made.</p>
 <p class="muted">An older <code>fleet-….tar.enc</code> opens with its <strong>backup passphrase</strong> instead.
 This machine then makes a new recovery key.</p>
-{% if back_error and back_file %}<p class="banner bad">{{ back_error }}</p>{% endif %}
+{% if back_error and back_file and not back_offsite %}<p class="banner bad">{{ back_error }}</p>{% endif %}
 <form method="post" action="/setup/restore" enctype="multipart/form-data" autocomplete="off">
 <label for="b-copy">Network backup</label><input id="b-copy" type="file" name="copy" required>
 <label for="b-key" id="b-key-l">Recovery key</label><p class="muted" id="b-key-h" style="margin:0 0 4px">It starts with AGE-SECRET-KEY-.</p>
@@ -670,6 +671,30 @@ The network password from before stops working.</p>
 <label for="b-pw2">The password again</label><input id="b-pw2" type="password" name="again" autocomplete="new-password" required>
 <label style="display:flex;gap:8px;align-items:flex-start;font-weight:400"><input type="checkbox" name="unsigned" value="1" style="width:auto;margin-top:3px">
 <span>Open it without a signature{{ info("Only for a network backup made before 2.170.0: nobody can tell whether it was changed.") }}</span></label>
+<p class="muted">When it is back, look at the machines' names on the first page: they should be yours.</p>
+<div class="actions"><button class="primary">Restore network</button></div></form></details>
+<details{% if back_offsite %} open{% endif %}><summary>From offsite copy…</summary>
+<p>When every machine is gone. A backup server's offsite copy holds the newest network backups.</p>
+<p>You need its <strong>login</strong> and the <strong>recovery key</strong>. One alone opens nothing.</p>
+{% if back_offsite and back_offsite.error %}<p class="banner bad">{{ back_offsite.error }}</p>{% endif %}
+<form method="post" action="/setup/offsite" autocomplete="off">
+<label for="o-url">Offsite URL</label><p class="muted" style="margin:0 0 4px">As in the backup server's settings: https://… or sftp://….</p>
+<input id="o-url" name="url" value="{{ back_offsite.url if back_offsite else '' }}" autocapitalize="off" spellcheck="false" required>
+<label for="o-user">Offsite user name</label>
+<input id="o-user" name="user" value="{{ back_offsite.user if back_offsite else '' }}" autocapitalize="off" spellcheck="false" required>
+{% if back_offsite and back_offsite.fingerprints %}<div class="banner"><p>The SFTP server's host key:
+{% for fp in back_offsite.fingerprints %}<code>{{ fp }}</code>{{ ", " if not loop.last }}{% endfor %}.
+Is it the one its provider shows? Then send again: the password goes to that server only.</p></div>
+<input type="hidden" name="fingerprint" value="{{ back_offsite.fingerprints[0].split()[0] }}">{% endif %}
+<label for="o-pw">Offsite password</label>
+<input id="o-pw" type="password" name="offsite_password" autocomplete="off" required>
+<label for="o-key">Recovery key</label><p class="muted" style="margin:0 0 4px">It starts with AGE-SECRET-KEY-.</p>
+<input id="o-key" name="recovery" autocomplete="off" required>
+<label for="o-code">Setup code</label>{{ info("Shown where the control page was started: its terminal, or the log of kn-control.") }}
+<input id="o-code" name="code" value="{{ back_code }}" required>
+<label for="o-npw">New network password</label><p class="muted" style="margin:0 0 4px">12 characters at least.</p>
+<input id="o-npw" type="password" name="password" autocomplete="new-password" required>
+<label for="o-npw2">The password again</label><input id="o-npw2" type="password" name="again" autocomplete="new-password" required>
 <p class="muted">When it is back, look at the machines' names on the first page: they should be yours.</p>
 <div class="actions"><button class="primary">Restore network</button></div></form></details></details>
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
@@ -1217,8 +1242,11 @@ nothing is done.{% else %}In every case you are told, and nothing is done.{% end
 {% if m.phase not in fresh and (targets or standby) %}<h2 id="move">Move app · Warm standby</h2>
 <p class="muted small">An app moves to another machine with its data, its secrets and its name. An app in warm standby has its
 data copied to a second machine every minute (its replica): a switchover moves it there while this machine runs, with nothing lost.
-Nothing switches over by itself; a machine that is lost gets its data back from its backups once it is rebuilt.</p>
-{% for l in standby %}<div class="card row"><div><b>{{ ptitle(l.part) }}</b> has a warm standby on <a href="/hosts/{{ l.ready_on }}">{{ l.ready_on }}</a>:
+While this machine does not answer you start it there with the last replica. Nothing switches over automatically.</p>
+{% for x in starts %}<div class="card row"><div><b>{{ ptitle(x.part) }}</b> {{ x.line }}</div>{% if x.can %}
+<form class="inline" method="post" action="/hosts/{{ m.name }}/switch" onsubmit="return confirm(this.dataset.ask)" data-ask="{{ x.ask }}">{{ tok }}
+<input type="hidden" name="part" value="{{ x.part }}"><input type="hidden" name="gone" value="1"><button class="primary">Start on {{ x.to }}</button></form>{% endif %}</div>{% endfor %}
+{% for l in standby if not starts %}<div class="card row"><div><b>{{ ptitle(l.part) }}</b> has a warm standby on <a href="/hosts/{{ l.ready_on }}">{{ l.ready_on }}</a>:
 {% if l.age is none %}no replica there yet{% elif l.age < 90 %}its replica is current{% else %}its replica is {{ age(l.age) }} old{% endif %}.</div>
 <form class="inline" method="post" action="/hosts/{{ m.name }}/switch"
 onsubmit="return confirm('Switch over {{ l.part }} to {{ l.ready_on }} now? It stops on {{ m.name }}, {{ l.ready_on }} fetches the last of its data and starts it.')">{{ tok }}
@@ -3498,7 +3526,7 @@ def make_app(control: Control):
                         "over_vpn": bool(h.get("over_vpn")) and h.get("role") != "master", "control_url": h.get("control_url") or "",
                         "locked": bool((s or {}).get("locked")), "stage": (s or {}).get("stage") or "",
                         "waiting": h["name"] in waits,
-                        "keep_ready": h.get("keep_ready") or {}, "applied": h.get("applied") or 0,
+                        "keep_ready": h.get("keep_ready") or {}, "standby": h.get("standby"), "applied": h.get("applied") or 0,
                         "offsite": h.get("offsite"),    # a backup server's copy at another place: {place, time}
                         "unbacked": h.get("unbacked") or [],     # what it keeps while nobody turned its backups on
                         "ai": h.get("ai"),      # its local AI: engine, ai.model, whether it has Studio's key (backlog 41)
@@ -3867,10 +3895,10 @@ def make_app(control: Control):
         from . import setup as setupmod
         return [{"address": found["this"], "name": setupmod.free_name("node")}] if found.get("this") else []
 
-    def setup_page(values=None, errors=None, error=None, host="", back_error=None, back_code="", back_machine=None):
+    def setup_page(values=None, errors=None, error=None, host="", back_error=None, back_code="", back_machine=None, back_offsite=None):
         """The questionnaire of `kiwi-server init`, as the terminal and the app ask it; above it,
         the way back for a network that exists (back_error: what went wrong with that; back_machine: the address it was
-        to come from, None for a file)."""
+        to come from, None for a file; back_offsite: {url, user, error, fingerprints} of the way from an offsite copy)."""
         from . import setup as setupmod
         found, steps, first = first_run_questions(host)
         values = dict(values or {})
@@ -3886,7 +3914,8 @@ def make_app(control: Control):
         opened = [st["id"] for st in steps if any(q.get("advanced") and q["id"] in errors for q in st["questions"])]
         return page("setup.html", steps=steps, values=values, errors=errors, error=error, machines=machines,
                     blank=blank, free=free, open=opened, guess=not values and found["timezone"] in ("UTC", "Etc/UTC"),
-                    back_error=back_error, back_code=back_code, back_machine=back_machine or "", back_file=back_machine is None)
+                    back_error=back_error, back_code=back_code, back_machine=back_machine or "", back_file=back_machine is None,
+                    back_offsite=back_offsite)
 
     def setup_answers(form):
         """The posted form as the answers `setup.make` takes; a question that does not apply is left out."""
@@ -4362,6 +4391,36 @@ def make_app(control: Control):
             return login_page()
         return network_is_back(request, RedirectResponse("/", status_code=303), token)
 
+    @app.post("/setup/offsite")
+    async def setup_offsite(request: Request):
+        """A network back from the newest network backup at a backup server's offsite host, with its login and the recovery key
+        (Control.restore_offsite). An SFTP server's host key is shown first, and the password goes there once it is confirmed."""
+        if not control.fresh():
+            return login_page()
+        form = await request.form()
+        url, user, code, fp = (str(form.get(k, "")).strip() for k in ("url", "user", "code", "fingerprint"))
+        pw = str(form.get("password", ""))
+
+        async def back(why, fingerprints=()):
+            said = why[:1].upper() + why[1:] + ("" if not why or why.endswith((".", "?")) else ".")
+            return await run_in_threadpool(setup_page, None, None, None, request.headers.get("host", ""), said or None, code, None,
+                                           {"url": url, "user": user, "error": said, "fingerprints": list(fingerprints)})
+        if pw != str(form.get("again", "")):
+            return await back("The two passwords differ")
+        try:
+            from . import offsite as offsitemod
+            if offsitemod.where(url)[0] == "sftp" and not fp:
+                keys = await run_in_threadpool(control.offsite_host_keys, code, url, address(request))
+                return await back("", keys)
+            _recovery, token = await run_in_threadpool(control.restore_offsite, code, pw, url, user, str(form.get("offsite_password", "")),
+                                                       str(form.get("recovery", "")), address(request), fp)
+        except KiwiError as e:
+            await asyncio.sleep(1)
+            return await back(str(e))
+        if not token:
+            return login_page()
+        return network_is_back(request, RedirectResponse("/", status_code=303), token)
+
     def network_is_back(request, r, token):
         """The answer once the network is back: logged in, and a first look at the machines."""
         control.look()
@@ -4511,7 +4570,7 @@ def make_app(control: Control):
         if control.fresh():
             return RedirectResponse("/setup", status_code=303)
         return page("login.html", locked=control.locked(), auto=control.auto_state(), damaged=control.damaged(),
-                    account_login=bool(control.admin_client() and control.admin_back()), emergency=control.password_emergency())
+                    account_login=bool(control.admin_client() and control.admin_back() and control.back_here()), emergency=control.password_emergency())
 
     @app.post("/login")
     def login(request: Request, password: str = Form("")):
@@ -4521,7 +4580,7 @@ def make_app(control: Control):
         if not token:
             time.sleep(1)
             return page("login.html", locked=control.locked(), auto=control.auto_state(), emergency=control.password_emergency(),
-                        account_login=bool(control.admin_client() and control.admin_back()),
+                        account_login=bool(control.admin_client() and control.admin_back() and control.back_here()),
                         error=control.login_why or "Wrong password. After five tries, wait ten minutes.")
         if was_locked:                          # just unlocked: look at the machines right away
             control.look()
@@ -5711,6 +5770,7 @@ def make_app(control: Control):
         tab = tab if tab in ("overview", "services", "history", "backups") else "overview"
         mine, jobs = history_sources(name)
         standby = standby_on(m) if tab == "services" else []
+        starts = shown_starts(name) if tab == "services" and classic(request) else []
         own = control.own_history(name) if tab == "history" else None     # what the machine itself remembers
         show = request.query_params.get("show", "all")
         show = show if show in dict(timeline.FILTERS) else "all"
@@ -5758,7 +5818,7 @@ def make_app(control: Control):
                                                                           if tab == "history" else "/hosts/" + name))
                               if tab in ("overview", "services", "backups", "history") else "")
         return page("host.html", request, "/machines", live=True, m=m, **shared, tiles=tiles([m]), logins=logins_of(_info, name), tab=tab,
-                    chips=machine_chips(m, mine), history=mine[:60], jobs=jobs, standby=standby, own=own,
+                    chips=machine_chips(m, mine), history=mine[:60], jobs=jobs, standby=standby, starts=starts, own=own,
                     days=days, show=show, show_filters=timeline.FILTERS, badge=timeline.badge, clock=timeline.clock,
                     targets=same_kind(m, ms) if tab == "services" else [], fresh=machtable.FRESH,
                     pending=name in to_apply(ms, _info) or (bool(m.get("phase")) and m["phase"] not in ("applied",) + machtable.FRESH
@@ -5774,6 +5834,14 @@ def make_app(control: Control):
     def standby_on(m):
         """The parts of this machine another one keeps ready, with how old each copy is: [{part, on, ready_on, age}]."""
         return [l for l in control.standby() if l.get("on") == m["name"]] if m.get("keep_ready") else []
+
+    def shown_starts(name):
+        """The apps of a machine that does not answer which a person may start on their warm standby, or why not
+        (partstandby.offers), with the question first: [{part, to, copied, heard, backup, can, why, line, ask}]."""
+        m = next((x for x in page_net()[0]["machines"] if x["name"] == name), None) or {}
+        return [dict({k: x[k] for k in ("part", "to", "copied", "heard", "backup", "can", "why")},
+                     line=uimod.replica_line(x) if x["can"] else x["why"],
+                     ask=uimod.start_there(x)["ask"][1] if x["can"] else "") for x in m.get("starts") or []]
 
     def plan_of(name, part, to, gone):
         """What moving a part of this machine to another would do (the Move page): what stands in its way
@@ -5920,12 +5988,13 @@ def make_app(control: Control):
         return RedirectResponse("/jobs/" + jid, status_code=303)
 
     @app.post("/hosts/{name}/switch")
-    def switch_do(request: Request, name: str, part: str = Form(""), csrf: str = Form("")):
+    def switch_do(request: Request, name: str, part: str = Form(""), gone: str = Form(""), csrf: str = Form("")):
+        """An app over to its warm standby; `gone`: its machine does not answer, a person starts it there with the copy it has."""
         u = posted(request, csrf)
         if not u:
             return login_page()
         try:
-            jid = control.start("switch", [name], user=u, module=part)
+            jid = control.start("switch-gone" if gone else "switch", [name], user=u, module=part)
         except KiwiError as e:
             return went(request, "/hosts/%s?tab=services" % name, error=e)
         return RedirectResponse("/jobs/" + jid, status_code=303)
@@ -5996,7 +6065,9 @@ def make_app(control: Control):
         """Move a part and Keep it ready, for the Android app's Services tab: what the page shows, from the
         same functions. Without `part`: {parts, targets, standby}: the machine's parts, the machines a part can
         go to (set up, of its kind), and its parts another machine keeps ready ({part, ready_on, age}: seconds,
-        null while there is no copy). With `part` and `to` (gone=1: the machine is dead, the part comes from
+        null while there is no copy). `starts`: while the machine does not answer, each of those and whether it may be
+        started there with the copy it has: {part, to, copied, heard, backup (times), can, why, line, ask: the question
+        that comes first}; the start: {action: switch-gone, hosts: [name], module: part}. With `part` and `to` (gone=1: the machine is dead, the part comes from
         its newest backup): the plan as the Move page shows it, {part, name, steps, notes, stops, targets,
         standby}; nothing is done. `stops` not empty: it cannot be done as things are. The move itself: POST
         /api/jobs {action: move or move-gone, hosts: [name, to], module: part}; the switch: {action: switch,
@@ -6007,7 +6078,7 @@ def make_app(control: Control):
         if why:
             return why
         out = {"targets": same_kind(m, ms) if m["phase"] not in machtable.FRESH else [],      # the page offers none either
-               "standby": [{k: l.get(k) for k in STANDBY_SHOWN} for l in standby_on(m)]}
+               "standby": [{k: l.get(k) for k in STANDBY_SHOWN} for l in standby_on(m)], "starts": shown_starts(name)}
         if not part:
             return dict(out, parts=[str(p) for p in m["modules"]])
         plan = plan_of(name, part, to, gone not in ("", "0", "false"))
@@ -9270,7 +9341,7 @@ def make_app(control: Control):
             if not m.get("role"):
                 continue                    # a look at a machine the fleet file no longer names
             listed = {k: m.get(k) for k in ("role", "standby_of", "second_of", "going_back", "standby_waits", "hostname", "modules", "phase", "site", "reported", "vpn_ip", "applied",
-                                            "wol", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "provider", "ai", "offsite", "unbacked")}
+                                            "wol", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "provider", "ai", "offsite", "unbacked", "keep_ready", "standby")}
             listed["netboot"] = reinstalls.get(m["name"])
             listed["places"] = m.get("places")          # (two masters in use: its VPN address on each)
             x = uimod.machine(m["name"], listed, said.get(m["name"]), changed=changed, last_seen=m.get("seen") or 0, locked=locked)
@@ -9278,6 +9349,9 @@ def make_app(control: Control):
             x["sites"] = {site: healthmod.label(site) for site in m.get("sites") or []}
             x["logins"] = logins_of(info, m["name"])
             out.append(x)
+        others = {x["name"]: x for x in out}
+        for x in out:                       # (its apps that a person may start on their warm standby while it does not answer)
+            x["starts"] = partstandby.offers(x, others)
         net = {"machines": out, "info": info or {}, "locked": locked, "checked": st.get("time") or 0, "polling": control.looking,
                "store": {"kind": "age", "open": not locked}, "here": {}, "emergencies": control.emergencies() or [],
                "release": control.release_state(),
@@ -9515,6 +9589,7 @@ def make_app(control: Control):
                 "media-drop": {"post": "/hosts/%s/media/drop" % host, "fields": {"back": "media"}},
                 "move-plan": {"get": "/hosts/%s/move" % host},
                 "switch": {"post": "/hosts/%s/switch" % host, "fields": {"part": rest.split(":")[0]}},
+                "switch-gone": {"post": "/hosts/%s/switch" % host, "fields": {"part": rest.split(":")[0], "gone": "1"}},
                 "container": {"post": "/run", "fields": {"action": "service", "host": host, "module": rest.split(":")[1] if ":" in rest else "",
                                                          "at": rest.split(":")[0]}},
                 "control-unlock": dict({"post": "/unlock/control", "fields": {"on": "1" if rest == "on" else ""}},
@@ -9840,14 +9915,14 @@ def make_app(control: Control):
 
     @app.get("/api/charge")
     def api_charge(request: Request):
-        """Public: {role, number, name, acts, unsent, url} of this machine (charge.py). Its spare asks before anything acts there
+        """Public: {role, number, name, acts, unsent, url, version} of this machine (charge.py). Its spare asks before anything acts there
         again. `acts`: automatic jobs run here now. `url`: where the control node's page answers now: after a takeover the
         spare's address, and the control page's own once the masters' DNS servers lead there (Control.page_url). Another
         machine took over and this one's last jobs still end: the spare's answer already, and `ending` says what it still
         is, for the one that took over, which acts by itself only once this one stopped (charge.ask)."""
         charge, over = control.charge.now(), control.charge.over
         mine = {"role": charge["role"], "number": charge["number"], "name": charge["name"]}
-        said = dict(mine, acts=not control.charge.holds(), unsent=[])
+        said = dict(mine, acts=not control.charge.holds(), unsent=[], version=VERSION)
         if over is None:
             return chargemod.with_url(said, control.page_url())
         if charge["role"] == chargemod.ACTING:
@@ -10923,7 +10998,8 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=400)
         if new is None:
             return JSONResponse({"error": "the fleet here is another than the one you built on"}, status_code=409)
-        return {"revision": new}
+        # (`spare`: a rotation on that controller goes on once the spare control node has this too)
+        return dict({"revision": new}, **({"spare": await run_in_threadpool(control.spare_knows)} if body.get("spare") is True else {}))
 
     if getattr(control, "public_only", False):
         # the public pages' own container (publicpages.py): the website, the status page for the

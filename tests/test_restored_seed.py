@@ -59,7 +59,7 @@ class World(sk.Seeds):
         self.m = {n: {"seed": "", "given": "", "has": {}, "data": {}} for n in self.HOSTS}
         self.off, self.broken, self.cut, self.n, self.banner = set(), set(), 0, 0, ""
         for target, new in ((remote, {"run": self.run_there, "put": self.put, "reach": lambda h, *_a, **_k: "core@" + h.name}),
-                            (cli, {"share": lambda *_a: False, "out_dir_for": lambda *_a: os.path.join(self.tmp, "out")}),
+                            (cli, {"share": lambda *_a, **_k: False, "out_dir_for": lambda *_a: os.path.join(self.tmp, "out")}),
                             (storemod.Store, {"exists": lambda _s: True, "is_open": lambda _s: True, "sync": self.sync})):
             for k, v in new.items():
                 self.enterContext(mock.patch.object(target, k, v))

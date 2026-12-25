@@ -20,6 +20,13 @@ import sys
 GB = 1048576
 
 
+GIB = 1 << 30
+OFFSITE_RUNS = {"clock": {"result": "clock", "copied": 34 * GIB, "total": 61 * GIB, "used": 35 * GIB, "size": 50 * GIB},
+                "done": {"result": "done", "copied": 61 * GIB, "total": 61 * GIB, "used": 41 * GIB, "size": 50 * GIB},
+                "near": {"result": "done", "copied": 61 * GIB, "total": 61 * GIB, "used": 46 * GIB, "size": 50 * GIB},
+                "full": {"result": "full", "copied": 48 * GIB, "total": 61 * GIB, "used": 49 * GIB, "size": 50 * GIB}}
+
+
 def facts(load, cpus, mem, disks, running, backup=None, up=400000, drives=None):
     f = {"applied": "2026-11-15T06:10:00+00:00", "role_failed": "", "box": "", "mac": "", "kernel": "6.17.7-200.fc43.x86_64", "kernel_stuck": None, "clock_synced": True,
          "clock_back": None, "fragmented": None, "skew": 0, "reboot": False, "reboot_age": None, "update_postponed": "", "update_missed": [], "went_back": [], "failed_units": [], "secureboot_ca_missing": False, "kiwi_units": [{"name": "kiwi-stack-update", "active": "inactive", "sub": "dead"}, {"name": "kiwi-runbook", "active": "inactive", "sub": "dead"}], "runtime": "podman", "opened": {}, "partner_masters": {},
@@ -388,6 +395,12 @@ def answers():
             w["facts"]["backup_store"] = {"mount": mount, "free_kib": free * GB, "repos": [
                 {"client": n + ".example", "kib": int(size * GB), "snapshots": k, "week_kib": 0} for n, size, k in kept]}
             h["offsite"] = {"place": place, "time": "05:30"}
+            run = OFFSITE_RUNS.get(os.environ.get("KIWI_PREVIEW_OFFSITE", "")) if place else None
+            if run:                 # how its last offsite copy ended (KIWI_PREVIEW_OFFSITE: clock, done, near, full)
+                h["offsite"]["until"] = "07:00"
+                w["facts"]["backup_store"]["offsite"] = {"last": 1, "age": 3600, "run": dict(run, at=1, networks=3)}
+                w["problems"] = w["problems"] + [p for p in _facts().assess(w["facts"])[1] if p["key"].startswith("offsite")]
+                w["state"] = max([w["state"]] + [p["level"] for p in w["problems"]], key=("ok", "warn", "bad").index)
         if (w["facts"].get("backup") or {}).get("last"):
             w["facts"]["backup"] = dict(w["facts"]["backup"], copies=[
                 {"server": "backup.%s.example" % s, "age": w["facts"]["backup"]["age"]} for s in stores
@@ -427,6 +440,24 @@ def answers():
     if os.environ.get("KIWI_SHOTS_HELD"):
         next(w for w in said if w["host"] == "lychee")["engine"] = {
             "state": "held", "held": ["reverse-proxy"], "window": "Sunday from 03:30", "whole": True}
+    # apps with a warm standby (KIWI_PREVIEW_STANDBY, partstandby.py): medlar does not answer, and kumquat has a replica of its git that
+    # a person may start, and one of its onion that is older than the backup, and its paste was being switched over when it went;
+    # quince's vault waits for a word after a reboot
+    if os.environ.get("KIWI_PREVIEW_STANDBY"):
+        now, by, on = int(time.time()), {h["name"]: h for h in hosts}, {w["host"]: w for w in said}
+        by["medlar"].update(keep_ready={"git": "kumquat", "onion": "kumquat"},
+                            standby={"asks": ["git", "onion"], "docker": False, "backup": now - 9 * 3600, "started": [
+                                {"part": "paste", "to": "kumquat", "at": now - 700, "gone": False, "done": None, "tries": 1, "copied": None, "folders": []}]})
+        for h in ("medlar", "kumquat"):
+            by[h]["modules"] = by[h]["modules"] + [x for x in ("backup",) if x not in by[h]["modules"]]
+        on["kumquat"]["facts"].setdefault("backup", {"last": now - 5 * 3600, "age": 5 * 3600})
+        on["kumquat"]["facts"]["standby"] = [{"part": "git", "from": "medlar.example", "age": 480, "copied": now - 480, "error": "", "pause": 0},
+                                             {"part": "onion", "from": "medlar.example", "age": 40000, "copied": now - 40000, "error": "", "pause": 0}]
+        by["quince"].update(keep_ready={"vault": "lychee"}, standby={"asks": ["vault"], "docker": False, "backup": now - 3 * 86400, "started": []})
+        on["quince"]["facts"]["gate"] = [{"part": "vault", "waits": True, "standby": "lychee", "containers": ["kn-vault"]}]
+        on["quince"]["problems"].insert(0, _facts().problem(
+            "bad", "vault waits: neither lychee, its warm standby, nor the control node has said that it still runs here", "standby-waits",
+            who="vault", target="kn-vault"))
     if WELL:
         well(hosts, said)
     if os.environ.get("KIWI_PREVIEW_MANY"):

@@ -73,6 +73,16 @@ class PushKeysTest(WebBase):
                     pass
         return self.call("PUT", "/api/fleet", {"base": rev, "files": {n: base64.b64encode(b).decode() for n, b in out.items()}})
 
+    def test_a_push_may_wait_for_the_spare(self):
+        """A rotation on another controller asks with its push whether the spare control node has it too (cli.spread)."""
+        asked = []
+        self.c.spare_knows = lambda: asked.append(1) or {"machine": "quince", "why": "it does not answer"}
+        for more, answer in (({}, None), ({"spare": True}, {"machine": "quince", "why": "it does not answer"})):
+            rev, files = self.c.export()
+            status, got = self.call("PUT", "/api/fleet", dict({"base": rev, "files": {n: base64.b64encode(b).decode() for n, b in files.items()}}, **more))
+            self.assertEqual((status, got.get("spare")), (200, answer), got)
+        self.assertEqual(asked, [1])
+
     def said(self, n=12):
         return [e["what"] for e in self.c.audit_tail(n)]
 

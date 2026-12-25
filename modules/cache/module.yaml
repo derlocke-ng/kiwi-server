@@ -4,7 +4,7 @@ module:
   name: cache
   title: Package and image cache
   summary: "Keeps downloads on site, so updates are faster"
-  version: 1.0.3
+  version: 1.1.0
   description: "Keeps what the machines on this LAN would each fetch from the internet: container images (a pull-through mirror per registry, at cache.<hostname> behind the reverse proxy) and Debian packages (a proxy on port 3142). The other nodes on the same LAN use it by themselves and go direct when it is off."
   category: storage
   node_types: [node]
@@ -25,12 +25,20 @@ templates:
   compose: docker-compose.yml.j2
   apt_conf: apt-nginx.conf.j2
   files_conf: files-nginx.conf.j2
+  lan_script: cache-lan.sh.j2
+  lan_unit: cache-lan.service.j2
+  lan_timer: cache-lan.timer.j2
 
 outputs:
   apt_conf: { path: "{{ container_prefix }}-cache/apt-nginx.conf", mode: 0644, when: apt }
   files_conf: { path: "{{ container_prefix }}-cache/files-nginx.conf", mode: 0644, when: files }
+  # this machine's LAN address now, for the machines that look for the cache (kiwi-stack asks at https://cache.<hostname>/lan)
+  lan_script: { path: "{{ container_prefix }}-cache/lan.sh", mode: 0644, when: lan_said }
+  lan_unit: { kind: host_unit, name: "{{ container_prefix }}-cache-lan.service", when: lan_said }
+  lan_timer: { kind: host_unit, name: "{{ container_prefix }}-cache-lan.timer", when: lan_said }
 
 derived:
+  lan_said: "{{ 'true' if files or apt else '' }}"
   cache_host: "cache.{{ hostname }}"
   data_path: "{{ data_dir or docker_dir ~ '/' ~ container_prefix ~ '-cache' }}"
 
@@ -40,6 +48,7 @@ storage:
     - { each: registries, host: "{{ data_path }}/{{ item }}", type: dir }
     - { host: "{{ data_path }}/apt", type: dir, when: apt }
     - { host: "{{ data_path }}/files", type: dir, when: files }
+    - { host: "{{ docker_dir }}/{{ container_prefix }}-cache/lan", type: dir, when: lan_said }
 
 urls:
   - "Cache: https://{{ cache_host }} (images of {{ registries | join(', ') }}){{ ', apt proxy on port 3142' if apt else '' }}{{ ', installer images at /files/' if files else '' }}"
@@ -62,6 +71,9 @@ nginx:
       config: "set $mirror http://{{ container_prefix }}-cache-ghcr:5000; rewrite ^/v2/ghcr\\.io/(.*)$ /v2/$1 break; proxy_pass $mirror; proxy_set_header Host $host; proxy_buffering off;"
     - path: "~ ^/v2/quay\\.io/(.*)$"
       config: "set $mirror http://{{ container_prefix }}-cache-quay:5000; rewrite ^/v2/quay\\.io/(.*)$ /v2/$1 break; proxy_pass $mirror; proxy_set_header Host $host; proxy_buffering off;"
+    - path: "= /lan"
+      when: lan_said
+      config: "set $lan http://{{ container_prefix }}-cache-{{ 'files:8080' if files else 'apt:3142' }}; proxy_pass $lan;"
     - path: "/files/"
       when: files
       config: "set $files http://{{ container_prefix }}-cache-files:8080; proxy_pass $files; proxy_buffering on; proxy_read_timeout 900s;"

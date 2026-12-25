@@ -346,6 +346,9 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
             if [ "$applied" = 1 ] && [ -n "$prev" ] && [ -f "$eng/$prev/stack.sh" ]; then
                 if whole "$new.new" "$prev" && [ -f "$eng/$prev/role.sh" ]; then
                     KS_WAY_BACK=1 KS_HOLD_RESTARTS=$hold ${KIWI_ROLE_BASH:-bash} "$eng/$prev/role.sh" --force >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
+                    if [ -s "${KIWI_DATA_TABLE:-/etc/kiwi-server/disks/table}" ]; then
+                        echo "$plain $secret $tries $engine_said; its data disks stayed as they were" > "$eng/failed"
+                    fi
                 elif [ -x "$stack" ]; then
                     KS_HOLD_RESTARTS=$hold "$stack" apply "$eng/$prev" >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
                 fi

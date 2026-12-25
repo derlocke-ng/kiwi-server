@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import test_kiwiserver  # noqa: E402     (its classes by this name: one imported here would run here too)
 from test_kiwiserver import write  # noqa: E402
-from kiwiserver import cli, config, facts, luks, machineagent, remote, roles as rolesmod, unlock, util  # noqa: E402
+from kiwiserver import cli, config, facts, luks, machineagent, pieces, remote, roles as rolesmod, ui, unlock, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -776,11 +776,16 @@ class TestTheWayBack(OnTheMachine):
         write(os.path.join(self.t, "bin", "logger"), "#!/bin/sh\necho \"$*\" >> %s\n" % os.path.join(self.t, "logged"))
         os.chmod(os.path.join(self.t, "bin", "logger"), 0o755)
         r = subprocess.run(["bash", "-c", "eng=%s stack=/none NAME=x\nsig() { cat > /dev/null; echo signed; }\nfetch() { cp %s/sent.tgz \"$3\"; }\n%s\nengine %s/want"
-                            % (eng, eng, body, eng)], env=dict(self.env, KIWI_AGENT_RUN=os.path.join(self.t, "run")), capture_output=True, text=True, timeout=60)
+                            % (eng, eng, body, eng)], env=dict(self.env, KIWI_AGENT_RUN=os.path.join(self.t, "run"), KIWI_DATA_TABLE=os.path.join(self.t, "keys", "table")),
+                           capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("the pieces cc dd did not apply", util.read_text(os.path.join(self.t, "logged")))
         self.assertTrue(os.path.exists(os.path.join(self.t, "aa-bb")), "the pieces before did not run again")
         self.assertFalse(os.path.exists(os.path.join(self.t, "sent")))
+        self.assertIn("its data disks stay as they are", util.read_text(os.path.join(eng, "last.log")))
+        said = pieces.said("kiwi-engine agent 10\nkiwi-engine failed " + util.read_text(os.path.join(eng, "failed")))["failed"]["said"]
+        self.assertRegex(ui.engine_words({"state": "failed", "said": said, "tries": 1}),        # (what a person reads: the page and Kiwi Server)
+                         r"^What changed did not apply here \(tried 1 time\): applying them ended with 1: died: .*; its data disks stayed as they were\. It runs")
 
     def files(self):
         return self.etc("fstab"), self.etc("crypttab"), util.read_text(os.path.join(self.t, "keys", "table"))

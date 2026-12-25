@@ -400,8 +400,10 @@ def mounts_of(cfg, system_plain=False):
             raise KiwiError("mounts: %s is the system's own; a data disk goes under /mnt or /srv, e.g. /mnt/data" % at)
         if fmt not in ("", "xfs", "ext4"):
             raise KiwiError("mounts: format is xfs or ext4 (got %r)" % fmt)
-        if same_place(at) in [same_place(x[1]) for x in out]:       # (the second would lie over the first and hide its files)
-            raise KiwiError("mounts: two disks at %s" % at)
+        there = next((x[1] for x in out if same_place(x[1]) == same_place(at)), None)
+        if there:                           # (the second would lie over the first and hide its files)
+            raise KiwiError("mounts: two disks at %s" % at if there == at else
+                            "mounts: two disks at one place: %s and %s are the same folder on CoreOS" % (there, at))
         if dev in [x[0] for x in out]:      # (two Use for data for one disk at once would write it twice)
             raise KiwiError("mounts: %s is there twice: one disk is one data disk" % dev)
         out.append((dev, at, fmt, enc))

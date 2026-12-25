@@ -113,14 +113,14 @@ cut "$A" 'mv() { [[ $* != *.key* ]] || cut_off; command mv "$@"; }'
 is "B not there" "$(key) $(there)" "power cut before the right key takes its place: the file is whole, the wrong one"
 apply "$A"
 is "A the data" "$(key) $(there)" "the next apply ends it"
-vm "printf %s $C > /root/c; cryptsetup luksAddKey --key-file $kf /dev/disk/by-id/virtio-drill /root/c"
+vm "printf %s $C > /root/c; cryptsetup luksAddKey --key-file $kf /dev/disk/by-id/virtio-drill /root/c; printf %s $B > $kf; sync"
 cut "$C" 'mv() { command mv "$@"; [[ $* != *.key* ]] || cut_off; }'
-is "yes the data" "$(opens) $(there)" "power cut right after a new key that opens took the old one's place ($(key) is there)"
+is "yes the data" "$(opens) $(there)" "power cut right after the new key took the place of one that opens nothing ($(key) is there)"
 apply "$C"
 is "C the data" "$(key) $(there)" "the next apply ends it"
 cut "$C" 'trap cut_off EXIT'
 is "C the data" "$(key) $(there)" "power cut right at the end of an apply"
 apply "$C"
-is "" "$(vm "ls /etc/kiwi-server/disks | grep -v '^kiwi-data-srv-data.key$'; ls /etc | grep kiwi-new")" "nothing is left lying"
+is "" "$(vm "ls /etc/kiwi-server/disks | grep -vx -e kiwi-data-srv-data.key -e table; ls /etc | grep kiwi-new")" "nothing is left lying"
 say "$fails wrong"
 exit "$((fails > 0))"

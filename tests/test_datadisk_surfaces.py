@@ -27,7 +27,7 @@ ANSWER = ('NAME="sdc" SIZE="3.6T" TYPE="disk" FSTYPE="xfs" LABEL="archive" UUID=
           "bypath virtio-pci-0000:04:00.0-part1 /dev/vdb1\n"
           + "".join("signs %s %s\n" % pair for pair in SIGNS.items())
           + "".join("byid %s %s\n" % pair for pair in BYID_LINKS)).encode()
-PLAIN = "this machine's system disk is not"         # (the tests' machines: no Tang server, no LUKS password on record)
+PLAIN = "this machine's system disk is not"         # (the tests' machines: a plain disk that a person accepted, quiet: [disk-plain])
 
 
 def canned(mounts=(), change=None, plain=PLAIN):
@@ -53,7 +53,7 @@ class TestTheCommand(test_kiwiserver.Base):
 
     def setUp(self):
         super().setUp()
-        self.f = self.fleet({"defaults": self.base_defaults(), "hosts": {"x": {"role": "bare"}}})
+        self.f = self.fleet({"defaults": self.base_defaults(), "hosts": {"x": {"role": "bare", "quiet": ["disk-plain"]}}})
         self.erased, self.answer = [], ANSWER
 
         def run(tgt, script, *a, **kw):         # the machine: its disks, or the one act of erasing one

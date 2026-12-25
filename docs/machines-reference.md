@@ -1428,8 +1428,8 @@ nothing.
 The boot partition stays readable: it has the kernel, and with *Disk unlock* the boot system's SSH host key and the key of
 its unlock tunnel. That key opens no disk. When a machine is removed, erased or not, the masters stop accepting it.
 
-The machine's LUKS passwords are deleted with it. While a LUKS disk on it was not erased, or a data disk was not attached,
-they are set aside in the secret store instead (`secrets/luks/removed/<day>/`): that disk may still open with them.
+The machine's LUKS passwords are deleted with it. While a LUKS disk on it was not erased, or a data disk it has or had was not
+attached, they are set aside in the secret store instead (`secrets/luks/removed/<day>/`): that disk may still open with them.
 
 The control node is not erased this way. A copy of the disk made earlier, by you or by a provider Kiwi is not logged in
 to, still opens with the old LUKS password.

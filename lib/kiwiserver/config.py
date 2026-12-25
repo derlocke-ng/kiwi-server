@@ -396,7 +396,7 @@ def mounts_of(cfg, system_plain=False):
         if not _MOUNT_DEVICE.match(dev) or not _MOUNT_AT.match(at):
             raise KiwiError("mounts: %r is not a disk and a place, like LABEL=data /mnt/data "
                             "(the disk as LABEL=…, UUID=… or /dev/disk/by-id/…)" % (e,))
-        if at in _NOT_A_MOUNT or ".." in at.split("/"):
+        if at in _NOT_A_MOUNT or {"", ".", ".."} & set(at.split("/")[1:]):
             raise KiwiError("mounts: %s is the system's own; a data disk goes under /mnt or /srv, e.g. /mnt/data" % at)
         if fmt not in ("", "xfs", "ext4"):
             raise KiwiError("mounts: format is xfs or ext4 (got %r)" % fmt)
@@ -404,6 +404,10 @@ def mounts_of(cfg, system_plain=False):
         if there:                           # (the second would lie over the first and hide its files)
             raise KiwiError("mounts: two disks at %s" % at if there == at else
                             "mounts: two disks at one place: %s and %s are the same folder on CoreOS" % (there, at))
+        # (its volume, its key file and the note of its formatting are named by the place: unlock.data_name)
+        there = next((x[1] for x in out if same_place(x[1]).replace("/", "-") == same_place(at).replace("/", "-")), None)
+        if there:
+            raise KiwiError("mounts: %s and %s get one name on the machine: choose another place for one of them" % (there, at))
         if dev in [x[0] for x in out]:      # (two Use for data for one disk at once would write it twice)
             raise KiwiError("mounts: %s is there twice: one disk is one data disk" % dev)
         out.append((dev, at, fmt, enc))

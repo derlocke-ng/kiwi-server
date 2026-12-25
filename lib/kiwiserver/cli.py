@@ -5965,6 +5965,7 @@ def cmd_apply(args):
                         # control node's own machine failed while the machine it switched away from was gone)
                         util.warn("%s: its disk has no Clevis binding to its Tang servers yet: %s. It unlocks as before until an apply "
                                   "after they answer" % (h.name, e))
+                        data_disk_keys(h, tgt, away=True)
                         if h.target in ("coreos", "ucore"):
                             unlock.drop_standin(h, tgt)
                         renew_boot_ssh(h, tgt, servers)
@@ -6362,6 +6363,7 @@ def tang_away(h, tgt, servers, e):
         unlock.drop_standin(h, tgt)
     elif not bound:
         remote.run(tgt, unlock.INSTALL_KEY_ONLY)
+    data_disk_keys(h, tgt, away=True)
     renew_boot_ssh(h, tgt, servers)
 
 
@@ -9996,12 +9998,21 @@ def cmd_rotate(args):
 
         def rebind(h):
             # in place: the header has no room for a second binding beside Ignition's (CoreOS)
+            tgt = remote.reach(h)
             try:
-                unlock.regen(h, remote.reach(h))
+                unlock.regen(h, tgt)
             except KiwiError:
                 if not any(str(v).startswith("http://127.0.0.1:") for v in (h.cfg["unlock"].get("via") or {}).values()):
                     raise
-                unlock.bind(h, remote.reach(h), servers, force=True)     # a ring it reaches only at boot
+                unlock.bind(h, tgt, servers, force=True)     # a ring it reaches only at boot
+            # its data disks have a binding of their own to the same Tang servers: the old Tang keys go once every machine
+            # has changed, and one still bound to those stayed locked after its next restart. One that is not there now is
+            # bound anew when it is back: its LUKS password opens it
+            if unlock.data_way(h) == "tang" and unlock.data_rows(h):
+                got = unlock.data_disks(h, tgt, servers=servers, anew=True)
+                left = sorted(at for at, words in got.items() if words not in unlock.DATA_FINE + ("missing",))
+                if left:
+                    raise KiwiError("its data disk at %s is still bound to the old Tang keys: %s" % (left[0], got[left[0]]))
         
         left = []
         for name in names:
@@ -11063,14 +11074,16 @@ def cmd_disks(args):
 DRIVES_MARK = "KIWI-WHOLE-DISKS"
 
 
-def data_disk_keys(h, tgt):
+def data_disk_keys(h, tgt, away=False):
     """After a machine's role: its encrypted data disks get the machine's LUKS password, and the key file each needs
-    (unlock.data_disks). One bound to Tang servers is done by the binding of its system disk (unlock.bind). A disk
-    that could not be changed opens as before: said, and the apply goes on."""
-    if unlock.wanted(h) or not unlock.data_rows(h):
+    (unlock.data_disks). One bound to Tang servers is done by the binding of its system disk (unlock.bind). `away`: that was
+    not made, its Tang servers do not answer. Then the LUKS password alone: a new data disk has only the key that the machine
+    made for it until then, in a file on its system disk. A disk that could not be changed opens as before: said, and the
+    apply goes on."""
+    if unlock.wanted(h) and not away or not unlock.data_rows(h):
         return
     try:
-        unlock.data_disks(h, tgt)
+        unlock.data_disks(h, tgt, **({"password_only": True} if away else {}))
     except KiwiError as e:
         util.warn("%s: the key slots of its data disks were not looked at: %s" % (h.name, str(e).splitlines()[-1][:160]))
 
@@ -11117,6 +11130,7 @@ def disk_use(args, fleet, host, drives, mounts):
     else:
         if how == "erase":
             datadisk.erase(remote.run, remote.reach(host, args.ssh), drive)
+            luks.note_data(host, (), gone=[h["uuid"] for h in drive.get("holds") or [] if h.get("uuid")])
             util.say("%s is erased" % drive["title"])
         if getattr(args, "only_erase", False):      # (the control node's own: it writes the line itself, Control.use_disk)
             print(json.dumps({"host": host.name, "erased": drive["mark"]}))
@@ -12727,6 +12741,7 @@ def unlock_automated(fleet, h, state, servers):
                 raise KiwiError("%s: its LUKS password is not on record, so nothing would unlock it: Apply puts one on record" % h.name)
             unlock.unbind_rings(h, tgt)
             remote.run(tgt, unlock.INSTALL_KEY_ONLY)
+            data_disk_keys(h, tgt)      # (its data disks too: a key file on its system disk opens them, and no Tang server)
             if unlock.ssh_only(h):      # its boot system's key on record: its password is sent there when you press Unlock disk
                 unlock.boot_ssh(h, tgt)
         if new:

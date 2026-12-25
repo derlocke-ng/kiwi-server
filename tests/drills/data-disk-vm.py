@@ -2,7 +2,8 @@
 """Use for data… on real disks (docs/design/disks.md): one virtual machine with seven extra disks, on a VM host.
 
     tests/drills/data-disk-vm.py up debian13|debian12|coreos
-    tests/drills/data-disk-vm.py report | empty | refuse | twice | cut | formatting | swap | again | boot | key | tang | rotate | back
+    tests/drills/data-disk-vm.py report | empty | refuse | twice | cut | formatting | swap | again | boot | hidden | port |
+                              key | tang | place | newkeys | rotate | back
     tests/drills/data-disk-vm.py all          every step above, in that order
     tests/drills/data-disk-vm.py down         the VM, its disks and the drill's network are gone (the images stay)
 
@@ -23,11 +24,18 @@ What each step proves, a PASS or FAIL line per check:
   swap     another disk under the same name between the look and the click: refused, nothing erased (finding 1)
   again    an apply after all of it erases nothing: a disk that got data again under a used name keeps it (finding 2)
   boot     a restart: the data disks are mounted again, and a disk taken out is said as missing
+  hidden   a disk whose only data is in its middle is not empty: not offered as such, not formatted by an apply, erased by its
+           name; and a disk of which one partition belongs to a btrfs on two disks loses nothing of its other partition
+  port     a disk without a serial number, named by its port: another disk in that port is neither mounted at a start nor
+           formatted by an apply; the right one is mounted again when it is back
   key      a machine whose system disk is encrypted: the data disk in LUKS, its key in a file on the system disk
            and nowhere in the role script; the machine's LUKS password opens it too; a restart opens it
   tang     a machine that opens with Tang servers: the data disk bound to them and to the machine's LUKS password,
            the key file gone; a restart opens it after the network is up, also when the Tang server answers late
            while it is off: a person opens the disk with the machine's LUKS password (`unlock MACHINE --data`)
+  place    another disk at the place of one that is in use: the apply stops and writes to neither; when nothing uses the
+           first one it gives way, and it still opens with its own key when it is back
+  newkeys  `rotate ring`: the data disk is bound to the new Tang keys before the old ones go, and opens at the next start
   rotate   `rotate luks`: the new LUKS password opens the data disks, the old one does not
   back     the way back after pieces that did not apply, to a role from before the data disks: none of them is taken out
 
@@ -113,11 +121,24 @@ def vm(script, timeout=600, stdin=None):
     return r.returncode, "\n".join(x for x in (r.stdout + r.stderr).splitlines() if "Permanently added" not in x).strip()
 
 
+def tool():
+    """This tree's kiwi-server. Once the machine's encrypted system disk is stood in for (encrypted_system), its answer whether
+    that disk is encrypted is too: the cloud images' own is not, and no key of a data disk goes to such a one (atrest.check)."""
+    if not T.get("encrypted"):
+        return KIWI
+    at = os.path.join(S, "kiwi-encrypted")
+    with open(at, "w") as f:
+        f.write("#!/usr/bin/env python3\nimport sys\nsys.path.insert(0, %r)\nfrom kiwiserver import atrest, cli\natrest.measured = lambda tgt: 'luks'\n"
+                "sys.exit(cli.main(sys.argv[1:]))\n" % os.path.join(ROOT, "lib"))
+    os.chmod(at, 0o700)
+    return at
+
+
 def kiwi(*args, timeout=1800, stdin=None, env=None):
     """(exit code, output) of this tree's kiwi-server on the throwaway network."""
     e = dict(os.environ, KIWI_SSH_JUMP=VMHOST, KIWI_SSH_REUSE="0", **(env or {}))
     e.pop("SSH_AUTH_SOCK", None)
-    r = subprocess.run([KIWI, *args], capture_output=True, text=True, timeout=timeout, env=e,
+    r = subprocess.run([tool(), *args], capture_output=True, text=True, timeout=timeout, env=e,
                        **({"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}))
     return r.returncode, (r.stdout + r.stderr).strip()
 
@@ -328,8 +349,8 @@ def control():
                 "remote.reach = lambda host, override=None: _reach(host, override or (%r if host.name == %r else None))\n"
                 "if sys.argv[1:2] == ['remove']:        # (it asks first whether the machine answers, at the addresses a network knows)\n"
                 "    remote.answering = lambda host: %r if host.name == %r else None\n"
-                "luks.SWAP_SCRIPT = luks.SWAP_SCRIPT.replace(atrest.OWN_DISKS, atrest.OWN_DISKS + %r)\n"
-                "sys.exit(cli.main(sys.argv[1:]))\n" % (os.path.join(ROOT, "lib"), ssh_target(), HOST, ssh_target(), HOST, STANDIN if T.get("encrypted") else ""))
+                "%sluks.SWAP_SCRIPT = luks.SWAP_SCRIPT.replace(atrest.OWN_DISKS, atrest.OWN_DISKS + %r)\n"
+                "sys.exit(cli.main(sys.argv[1:]))\n" % (os.path.join(ROOT, "lib"), ssh_target(), HOST, ssh_target(), HOST, "atrest.measured = lambda tgt: 'luks'\n" if T.get("encrypted") else "", STANDIN if T.get("encrypted") else ""))
     os.chmod(at, 0o700)
     c = controlmod.Control(FLEET, kiwi_cmd=[at], run_dir=os.path.join(S, "control-run"))
     c.locked = lambda: False
@@ -349,8 +370,8 @@ def slow(target, iops=300):
     return on("%s blkdeviotune %s %s --total-iops-sec %d --live" % (V, VM, target, iops))
 
 
-# (the VM's disks are 2 GB) all signatures off a device, and its first and last megabytes zero: as a new disk has them
-CLEAN = "{ wipefs -qa %(dev)s; dd if=/dev/zero of=%(dev)s bs=1M count=32 conv=fsync; dd if=/dev/zero of=%(dev)s bs=1M seek=2016 count=32 conv=fsync; udevadm settle; } 2>/dev/null"
+# all signatures off a device, and all of it zero: as a new disk is
+CLEAN = "{ wipefs -qa %(dev)s; blkdiscard -f -z %(dev)s || dd if=/dev/zero of=%(dev)s bs=4M conv=fsync; udevadm settle; } 2>/dev/null"
 
 
 def held(dev):
@@ -606,7 +627,7 @@ def format_cuts(serial, target, way, moments):
         mapper = "kiwi-data" + at.replace("/", "-")
         vm("rm -f /etc/kiwi-server/disks/%s.*" % mapper)
         slow(target, *(iops or [40]))
-        p = subprocess.Popen([KIWI, "apply", FLEET, HOST, "--ssh", ssh_target()], env=dict(os.environ, KIWI_SSH_JUMP=VMHOST, KIWI_SSH_REUSE="0"),
+        p = subprocess.Popen([tool(), "apply", FLEET, HOST, "--ssh", ssh_target()], env=dict(os.environ, KIWI_SSH_JUMP=VMHOST, KIWI_SSH_REUSE="0"),
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         seen = vm("dev=%s name=%s; n=0; until %s; do n=$((n + 1)); [ $n -lt 9000 ] || exit 9; sleep 0.05; done 2>/dev/null" % (dev, mapper, test), 300)[0]
         on("%s destroy %s >/dev/null" % (V, VM))
@@ -763,6 +784,71 @@ def boot():
     wait(lambda: vm("systemctl is-active kiwi-data-disks.service")[1] == "active", 120, 5)
     said = facts_of().get("data_disks") or []
     check(said and all(d["state"] == "ok" for d in said), "put back in: mounted again at the next start (%s)" % name, said)
+
+
+@step
+def hidden():
+    """What a disk holds where no tool looks for a filesystem: in its middle, and in a partition of a btrfs that is mounted by its other disk."""
+    free_disks("KIWIDATA3", "KIWISCSI1")
+    name = by_id("KIWIDATA3")
+    dev = drives()[name]["path"]
+    vm("dd if=/dev/urandom of=%s bs=1M seek=900 count=64 conv=fsync 2>/dev/null" % dev)
+    was, d = held(dev), drives()[name]
+    check(d["is"] == "has-data" and d["ways"] == ["erase"], "64 MB of data in the middle of a disk, its first and last megabytes empty: it has data", d)
+    rc, out = use(name)
+    check(rc != 0 and "is not empty" in out and not [m for m in mounts() if name in m], "Use for data refuses it without its name", out)
+    fleet_edit(lambda h, _d: h.setdefault("mounts", []).append("/dev/disk/by-id/%s /mnt/hidden xfs" % name))
+    rc, out = apply()
+    check(rc != 0 and "is not empty and has no filesystem kiwi-server knows: nothing was done to it" in out and held(dev) == was,
+          "typed into the settings: the apply stops, and the disk holds what it held", out[-500:])
+    fleet_edit(lambda h, _d: h.__setitem__("mounts", [m for m in h["mounts"] if name not in m]))
+    rc, out = kiwi("disks", FLEET, HOST, name, "--ssh", ssh_target(), "--use", "--erase", name, "--mark", d["mark"], "--only-erase")
+    check(rc == 0 and drives()[name]["is"] == "empty", "erased by its name: an empty disk", out[-400:])
+    if vm("command -v mkfs.btrfs || { apt-get update -q; DEBIAN_FRONTEND=noninteractive apt-get install -y -q btrfs-progs; } >/dev/null 2>&1; command -v mkfs.btrfs && modprobe btrfs", 600)[0] != 0:
+        say("this system has no btrfs: its part of the step is left out")
+        return free_disks("KIWIDATA3", "KIWISCSI1")
+    first = drives()[by_id("KIWISCSI1")]["path"]
+    rc, out = vm("set -e; printf 'label: gpt\n,1G\n,\n' | sfdisk -q %s; udevadm settle; mkfs.btrfs -q -f %s %s1; mkfs.ext4 -q -F -L letters %s2; udevadm settle; mkdir -p /run/two; mount %s /run/two; echo here > /run/two/proof; sync"
+                 % (dev, first, dev, dev, first))
+    d = drives()[name]
+    check(rc == 0 and d["is"] == "has-data" and d["ways"] == ["erase"], "a disk of two partitions: one of a btrfs that is mounted by its other disk, one with an ext4 (the report cannot tell the first is in use)", (out, d))
+    rc, out = kiwi("disks", FLEET, HOST, name, "--ssh", ssh_target(), "--use", "--erase", name, "--mark", d["mark"], "--only-erase")
+    left = vm("blkid -p -o value -s LABEL %s2; blkid -p -o value -s TYPE %s1; btrfs scrub start -B /run/two 2>&1 | grep -ic 'no errors found'" % (dev, dev))[1].split()
+    check(rc != 0 and "nothing was erased: something on it is mounted or in use" in out and left == ["letters", "btrfs", "1"],
+          "its erase is refused before anything is written: the ext4 beside it is there, the btrfs without an error", (out[-400:], left))
+    vm("umount /run/two")
+    free_disks("KIWIDATA3", "KIWISCSI1")
+
+
+@step
+def port():
+    """A disk without a serial number has the name of its port, and so has every other disk in that port."""
+    d = next(d for d in drives().values() if d["is"] == "empty" and "/by-path/" in d["id"])
+    name, had = d["type_name"], mounts()
+    rc, out = use(name)
+    at = vm("realpath -m %s" % next(m.split()[1] for m in mounts() if m not in had))[1]
+    rc, out = apply()
+    line = vm("echo kept > %s/proof; sync; grep ' %s ' /etc/fstab" % (at, at))[1]
+    check(rc == 0 and line.startswith("UUID="), "a disk named by its port: mounted at boot by its filesystem's UUID, not by the port", (out[-400:], line))
+
+    def other(script):
+        on("%s destroy %s >/dev/null; cd %s && %s; %s start %s >/dev/null" % (V, VM, D, script, V, VM))
+        return wait(lambda: vm("true", 15)[0] == 0, 300, 3)
+    took = other("mv vde.qcow2 first.qcow2 && qemu-img create -q -f qcow2 vde.qcow2 2G")
+    dev = vm("readlink -f %s" % d["id"])[1]
+    was = held(dev)
+    check(took is not None and not vm("findmnt -rn %s" % at)[1], "another, empty disk in that port: the machine starts, nothing is mounted at the place", vm("findmnt %s" % at)[1])
+    rc, out = apply()
+    check(rc != 0 and "is another disk now" in out and held(dev) == was, "an apply stops there, and the other disk is as it was", out[-500:])
+    took = other("mv vde.qcow2 second.qcow2 && mv first.qcow2 vde.qcow2")
+    rc, out = apply()
+    check(took is not None and rc == 0 and vm("cat %s/proof" % at)[1] == "kept", "the first one back in it: mounted, with what was on it", out[-500:])
+    fleet_edit(lambda h, _d: h.__setitem__("mounts", had))
+    dev = vm("readlink -f %s" % d["id"])[1]
+    vm("umount %s; %s" % (at, CLEAN % {"dev": dev}))
+    rc, out = apply()
+    check(rc == 0 and not vm("cat /etc/kiwi-server/disks/ports 2>/dev/null")[1], "taken out of the settings: nothing of the port is left on the machine", out[-300:])
+    on("rm -f %s/second.qcow2" % D)
 
 
 def encrypted_system():
@@ -975,6 +1061,72 @@ def tang():
           vm("cat /run/kiwi-server/data-disks; systemctl status kiwi-data-disks --no-pager | tail -n 6")[1])
     rc, out = apply()
     check(rc == 0 and " ok tang" in vm("cat /run/kiwi-server/data-disks")[1], "an apply afterwards goes through and leaves it so", out[-500:])
+
+
+@step
+def place():
+    """Another disk at the place of one that is open there."""
+    encrypted_system()
+    free_disks("KIWIDATA4", "KIWISCSI1")
+    a, b, had = by_id("KIWIDATA4"), by_id("KIWISCSI1"), mounts()
+    paths = {n: drives()[n]["path"] for n in (a, b)}
+
+    def line(n):
+        return "/dev/disk/by-id/%s /mnt/shared xfs" % n
+    at = vm("realpath -m /mnt/shared")[1]
+    fleet_edit(lambda h, _d: h.__setitem__("mounts", had + [line(a)]))
+    rc, out = apply()
+    vm("echo first > %s/proof; sync; systemd-run -q --unit drill-holds --working-directory=%s sleep 3600" % (at, at))
+    check(rc == 0 and slots(paths[a])[0] >= 1, "the first disk, encrypted and in use", out[-400:])
+    was, table = held(paths[b]), vm("cat /etc/kiwi-server/disks/table")[1]
+    fleet_edit(lambda h, _d: h.__setitem__("mounts", had + [line(b)]))
+    rc, out = apply()
+    check(rc != 0 and "another disk is still in use at %s" % at in out and held(paths[b]) == was and vm("cat %s/proof; cat /etc/kiwi-server/disks/table" % at)[1] == "first\n" + table,
+          "another disk in the settings for its place: the apply stops, nothing is written to the other one, the first one stays mounted", out[-600:])
+    vm("systemctl stop drill-holds")
+    rc, out = apply()
+    said = vm("ls -A %s; findmnt -rno SOURCE %s; cryptsetup status $(basename $(findmnt -rno SOURCE %s)) | grep device:" % (at, at, at))[1]
+    check(rc == 0 and "is closed" in out and paths[b] in said and "proof" not in said, "nothing uses it any more: it is closed, and the other one is encrypted and mounted there", out[-500:] + said)
+    tree = tang_tree()[1] if any(m for m in had if "KIWIDATA2" in m) else None
+    if tree:            # (the other one is bound: its key file goes, and only its own)
+        got = data_disks(tree)
+        check(got.get("/mnt/shared", got.get(at)) == "bound", "the other one is bound to the Tang server; its key goes", got)
+    fleet_edit(lambda h, _d: h.__setitem__("mounts", had + [line(a)]))
+    rc, out = apply()
+    check(rc == 0 and vm("cat %s/proof" % at)[1] == "first", "the first one at its place again: it opens with its own key, with what was on it",
+          out[-600:] + vm("ls /etc/kiwi-server/disks; cat /etc/kiwi-server/disks/table")[1])
+    free_disks("KIWIDATA4", "KIWISCSI1")
+
+
+@step
+def newkeys():
+    """`rotate NETWORK ring`: new Tang keys, each machine bound to them, the old ones gone. The Tang server is the drill's own on
+    the VM (tang), and the VM's system disk is not bound to it: what asks those is stood in for, the rest is cmd_rotate's."""
+    encrypted_system()
+    url, _tree = tang_tree()
+    name = by_id("KIWIDATA2")
+    dev = drives()[name]["path"]
+    at = vm("realpath -m %s" % next(m.split()[1] for m in mounts() if name in m))[1]
+    data_disks(_tree)
+    check(slots(dev) == (2, 1), "before: bound to the Tang server", slots(dev))
+    from unittest import mock
+    from kiwiserver import cli, remote, unlock
+    folder = "/var/lib/drill-tang" if T["system"] == "coreos" else "/var/lib/tang"
+    keygen = ("podman exec drill-tang /usr/libexec/tangd-keygen /db" if T["system"] == "coreos" else
+              "$(command -v tangd-keygen || ls /usr/libexec/tangd-keygen /usr/lib/*/tangd-keygen 2>/dev/null | head -n 1) %s; chown -R --reference=%s %s/" % (folder, folder, folder))
+    new = "cd %s && for k in *.jwk; do mv $k .$k; done; %s" % (folder, keygen)
+    done = []
+    with mock.patch.object(unlock, "ring_servers", lambda *a, **k: {"home": (mock.Mock(), 7500)}), \
+            mock.patch.object(unlock, "tree", lambda *a: tang_tree()[1]), mock.patch.object(unlock, "regen", lambda *a: 1), \
+            mock.patch.object(unlock, "rotate_ring", lambda *a: done.append(vm(new)[0])), \
+            mock.patch.object(unlock, "finish_ring", lambda *a: done.append(vm("rm -f %s/.*.jwk" % folder)[0])), \
+            mock.patch.object(remote, "reach", lambda *a, **k: ssh_target()):
+        cli.main(["rotate", FLEET, "ring", "home"])
+    check(done == [0, 0], "rotate ring ran to its end: new Tang keys, the old ones gone", done)
+    took = restart()
+    opened = wait(lambda: "%s ok tang" % at in vm("cat /run/kiwi-server/data-disks")[1], 90, 5)
+    check(took is not None and opened is not None and slots(dev) == (2, 1) and opens(dev, T.get("password") or PW),
+          "a restart: the data disk opens with the new Tang keys", vm("cat /run/kiwi-server/data-disks")[1])
 
 
 @step

@@ -304,6 +304,7 @@ class TestOnTheMachine(unittest.TestCase):
                      ' *" NAME "*) printf "%%s\\n" /dev/fake /dev/fake1 /dev/fake2 ;; esac\n',
             "wipefs": 'echo "wipefs $*" >> %(t)s/said\ncase " $* " in *" -a "*) [ -e %(t)s/cut ] && [ "$2" = /dev/fake1 ] && exit 1; : > %(t)s/uuids; [ "$2" = /dev/fake ] && : > %(t)s/signatures; exit 0 ;; *) cat %(t)s/signatures ;; esac\n',
             "udevadm": "exit 0\n",
+            "readlink": "echo %(t)s/image\n",
             "blockdev": '[ "$1" != --getsize64 ] || stat -c %%s %(t)s/image\n',
             # (the real dd, on the file that is the disk here)
             "dd": 'rc=$(cat %(t)s/dd-rc 2>/dev/null); [ -z "$rc" ] || exit $rc\nn=$#; for x in "$@"; do case $x in if=/dev/disk/*) x=if=%(t)s/image ;; of=/dev/disk/*) x=of=%(t)s/image ;; '
@@ -329,7 +330,7 @@ class TestOnTheMachine(unittest.TestCase):
     def run_erase(self, drive=None):
         def run(tgt, script):
             env = dict(os.environ, PATH=os.path.join(self.t, "bin") + ":" + os.environ["PATH"])
-            return subprocess.run(["sh", "-c", script.replace('[ -b "$dev" ]', '[ -n "$dev" ]')], env=env, capture_output=True).stdout
+            return subprocess.run(["sh", "-c", script.replace('[ -b "$dev" ]', '[ -n "$dev" ]').replace("/run/kiwi-erase.lock", self.t + "/lock")], env=env, capture_output=True).stdout
         return datadisk.erase(run, "core@x", drive or self.drive)
 
     def image(self, *parts, size=14 * 1048576 + 4096):

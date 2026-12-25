@@ -141,6 +141,14 @@ def check(host, tgt=None):
     """KiwiError when no secret may go to this machine. `tgt`: its login, to ask the machine itself."""
     if not carries_secrets(host):
         return
-    why = refusal(host, measured(tgt) if tgt else "")
+    state = measured(tgt) if tgt else ""
+    why = refusal(host, state)
     if why:
         raise KiwiError(why)
+    # a person can accept a plain disk for the machine's secrets; the key of an encrypted data disk is none of those: it lay
+    # in the clear beside the disk it opens, and the data disk passed for encrypted
+    from . import unlock
+    rows = unlock.data_rows(host) if state == "none" else []
+    if rows:
+        raise KiwiError("%s: its system disk is not encrypted, so the key of its data disk at %s does not go there. Its settings say that it "
+                        "is encrypted: correct them (encryption: false), or add `plain` to the data disk's line" % (host.name, rows[0][0]))

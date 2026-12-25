@@ -2,7 +2,9 @@
 """Stand-ins for the disk tools the data disks' scripts call (tests/test_datadisk_keys.py): cryptsetup, clevis, blkid,
 findfs, wipefs, mkfs.*, findmnt, mount and systemctl, as one program (its first argument: the tool). The disks are a JSON file
 ($FAKE_LUKS): {"disks": {DEVICE: {"uuid", "luks", "slots": {SLOT: sha256 of the key}, "clevis": {SLOT: {"cfg", "key"}},
-"fs", "open", "mounted", "content": bytes at its beginning that no tool knows}}, "tang": does a Tang server answer}. A key slot opens with the key whose sum it holds, as LUKS
+"fs", "open", "mounted", "content": bytes at its beginning that no tool knows, "size": its megabytes (1), "blocks": {MEGABYTE: bytes
+there that no tool knows}, "dump_fails": luksDump does}}, "tang": does a Tang server answer, "dead": [the URLs of those that do not],
+"busy": does something use what is mounted}. A key slot opens with the key whose sum it holds, as LUKS
 does, so the tests see what really opens a disk after a script ran. Every call is a line of $FAKE_LUKS.log."""
 import hashlib
 import json
@@ -88,6 +90,15 @@ def cryptsetup(args, s):
             d["open"] = args[1]
             open(os.path.join(os.environ.get("FAKE_MAPPER", "/nonexistent"), args[1]), "w").close()
         return 0
+    if cmd == "close":
+        for d in s["disks"].values():
+            if d.get("open") == args[0]:
+                if d.get("mounted"):
+                    return 5
+                d["open"] = None
+                os.remove(os.path.join(os.environ["FAKE_MAPPER"], args[0]))
+                return 0
+        return 4
     if cmd == "luksAddKey":
         d = disk(s, args[0])
         if sum_of(kf) not in d["slots"].values():
@@ -111,6 +122,8 @@ def cryptsetup(args, s):
         return 0
     if cmd == "luksDump":
         d = disk(s, args[0])
+        if d.get("dump_fails"):
+            return 1
         print(json.dumps({"slots": sorted(d["slots"]), "clevis": sorted(d["clevis"])}))
         print("Keyslots:" + "".join("\n  %s: luks2" % n for n in sorted(d["slots"])))
         return 0
@@ -155,6 +168,8 @@ def clevis(args, s):
     if cmd == "pass":
         if slot not in d["clevis"] or not s.get("tang") or d["clevis"][slot].get("old_keys"):      # (bound to Tang keys that are gone)
             return 2
+        if any('"%s"' % u in d["clevis"][slot]["cfg"] for u in s.get("dead") or []):
+            return 2
         if s.get("low_memory"):     # (cryptsetup's own warning, which Clevis lets through: tests/test_opens.py)
             print("Warning: keyslot operation could fail as it requires more than available memory.")
         sys.stdout.write(d["clevis"][slot]["key"])
@@ -185,6 +200,10 @@ def blkid(args, s):
             if d.get("luks") and not d.get("gone"):
                 print(dev)
         return 0
+    if tag and tag.startswith("UUID="):         # (which devices have it)
+        got = [dev for dev, d in sorted(s["disks"].items()) if not d.get("gone") and tag[5:] in (d.get("uuid") if d.get("luks") else d.get("fs_uuid"),)]
+        print("".join(x + "\n" for x in got), end="")
+        return 0 if got else 2
     dev = args[-1]
     inner = next((d for d in s["disks"].values() if d.get("open") and dev.endswith("/" + d["open"])), None)
     if inner is not None:           # the opened volume: what is in it
@@ -248,7 +267,12 @@ def main():
         rc = 0
     elif tool == "findmnt":
         at = args[-1]
-        rc = 0 if any(d.get("mounted") == at for d in s["disks"].values()) else 1
+        if at in (s.get("left") or []):         # (a bind mount that a killed apply left)
+            sys.exit(0)
+        on = [(dev, d) for dev, d in s["disks"].items() if d.get("mounted") == at]
+        rc = 0 if on else 1
+        if on and "SOURCE" in args:
+            print(os.path.join(os.environ["FAKE_MAPPER"], on[0][1]["open"]) if on[0][1].get("open") else on[0][0])
     elif tool == "curl":            # does a Tang server answer
         rc = 0 if s.get("tang") else 7
     elif tool == "umount":
@@ -256,6 +280,17 @@ def main():
             os.unlink(args[-1])
             os.mkdir(args[-1])
         rc = 0
+        if args[-1] in (s.get("left") or []):
+            s["left"].remove(args[-1])
+        for d in s["disks"].values():
+            if d.get("mounted") == args[-1]:
+                rc = 32 if s.get("busy") else 0
+                d["mounted"] = d["mounted"] if rc else None
+    elif tool == "dmsetup":         # info -c --noheadings -o uuid NAME: whose volume is open under this name
+        d = next((x for x in s["disks"].values() if x.get("open") and x["open"] == args[-1]), None)
+        rc = 0 if d else 1
+        if d:
+            print("CRYPT-LUKS2-%s-%s" % (d["uuid"].replace("-", ""), args[-1]))
     elif tool == "mount" and args[0] == "--bind":
         os.rmdir(args[2])
         os.symlink(args[1], args[2])
@@ -267,10 +302,14 @@ def main():
         d = next((x for x in s["disks"].values() if x.get("open") and dev.endswith("/" + x["open"])), None) or disk(s, dev)
         rc = 1 if d.get("unreadable") else 0
         if tool == "blockdev":
-            print(1048576)
+            print(1048576 * d.get("size", 1))
             rc = 0
         elif not rc:
-            sys.stdout.buffer.write((d.get("content") or "").encode().ljust(1048576, b"\0"))
+            n = {k: int(v) for k, _, v in (a.partition("=") for a in args) if k in ("skip", "count")}
+            first = n.get("skip", 0)
+            for mb in range(first, min(d.get("size", 1), first + n.get("count", 1 << 30))):
+                what = (d.get("content") or "") if mb == 0 else ""
+                sys.stdout.buffer.write((what or (d.get("blocks") or {}).get(str(mb), "")).encode().ljust(1048576, b"\0"))
     elif tool == "systemd-escape":  # (the place itself stands for the unit's escaped name)
         print(args[-1] + ".mount")
         rc = 0
@@ -291,6 +330,7 @@ def main():
                 d["mounted"] = args[0]
         else:
             src, at = args
+            src = next((dev for dev, x in s["disks"].items() if src == "UUID=%s" % (x.get("fs_uuid") or "-") and not x.get("gone")), src)
             d = next((x for x in s["disks"].values() if x.get("open") and src.endswith("/" + x["open"])), None) or disk(s, src)
             rc = 32 if d.get("broken") else 0
             if rc == 0:

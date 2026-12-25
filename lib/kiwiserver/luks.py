@@ -255,9 +255,33 @@ def forget_earlier(host):
     that was taken out of its data disks while it was away was not looked at, and may have one: aside_keys.)"""
     path = _path(host.fleet, host.name, "before")
     if os.path.isfile(path):
-        aside = host.fleet.resolve_path("secrets/luks/removed/" + time.strftime("%Y-%m-%d"))
+        day = time.strftime("%Y-%m-%d")
+        aside = host.fleet.resolve_path("secrets/luks/removed/" + day)
         os.makedirs(aside, mode=0o700, exist_ok=True)
         _aside(path, os.path.join(aside, os.path.basename(path)))
+
+
+def data_ids(host):
+    """The LUKS UUIDs of the data disks that this machine's LUKS password opened when an apply looked (NAME.data). A disk that
+    was taken out of its settings, or lies in a drawer, is among them until it is erased here: while there is one, no LUKS
+    password of the machine is given up."""
+    if getattr(host, "fleet", None) is None:
+        return []
+    return [ln for ln in _read(_path(host.fleet, host.name, "data")).splitlines() if ln]
+
+
+def note_data(host, uuids, gone=()):
+    """Its LUKS password opens these data disks now; those in `gone` were erased."""
+    have, path = data_ids(host), _path(host.fleet, host.name, "data")
+    now = [u for u in have + [u for u in dict.fromkeys(uuids) if u not in have] if u not in gone]
+    if now == have:
+        return
+    if now:
+        util.guard_store_dir(os.path.dirname(path))
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        util.write_bytes(path, ("\n".join(now) + "\n").encode(), 0o600)
+    else:
+        os.remove(path)
 
 
 def make_key(host):
@@ -397,7 +421,7 @@ def swap(host, tgt, keep=lambda: None):
         raise KiwiError("no disk on the machine opens with %s or the LUKS password on record — installed from older install media? "
                         "Build new install media, or remove that file if the LUKS password was changed by hand" % once_file(host))
     from . import unlock
-    if unlock.data_rows(host):          # a data disk of the installation before still has that one's password: it opens it,
+    if unlock.data_rows(host) or data_ids(host):    # a data disk of the installation before still has that one's password: it opens it,
         keep_earlier(host, _read(key_path))     # and unlock.data_disks puts the new one in its place
     if wants_reencrypt(host):
         util.say("%s: giving the disk a new volume key, this takes some minutes" % host.name)
@@ -432,7 +456,7 @@ def renew(host, tgt, keep=lambda: None, anew=False):
     if at_first_boot(host):
         raise KiwiError("%s still has the one-time LUKS password of its install: its first apply replaces it" % host.name)
     renew_path = _path(host.fleet, host.name, "renew")
-    data = bool(unlock.data_rows(host))
+    data = bool(unlock.data_rows(host) or data_ids(host))       # (one taken out of the settings may need the old one later)
 
     def put(key, new, waited):
         keep()

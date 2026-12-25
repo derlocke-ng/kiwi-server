@@ -95,18 +95,9 @@ def preseed(host, version, poweroff=None):
         "d-i clock-setup/ntp boolean true",
         "",
         "### partitioning — THE WHOLE DISK IS WIPED WITHOUT ASKING",
-        # disk: auto. The one disk that holds no mounted file system (the install media does) and is not
-        # on USB (a backup disk left plugged in): with none or several the installer asks at the console
         # first of all the guard: this install media installed the machine already? Then nothing is erased
-        # (and is none of the machine's data disks: data-disks.sh says which those are, and stops when it cannot tell)
-        ("d-i partman/early_command string sh %s/guard.sh; " % CDROM_DIR + probe + ("X=$(sh %s/data-disks.sh auto); " % CDROM_DIR if data else "") +
-         "D=$(for d in $(list-devices disk); do " + ("case \"$X\" in *\" $d \"*) continue ;; esac; " if data else "") + "grep -q \"^$d\" /proc/mounts || "
-         "readlink -f /sys/block/${d##*/} | grep -q /usb || echo $d; done); "
-         "[ \"$(echo $D | wc -w)\" = 1 ] && debconf-set partman-auto/disk \"$D\" && debconf-set grub-installer/bootdev \"$D\""
-         if c.get("disk") == "auto" else
-         "d-i partman/early_command string sh %s/guard.sh%s%s\nd-i partman-auto/disk string %s" % (
-             CDROM_DIR, "; sh %s/data-disks.sh %s" % (CDROM_DIR, shlex.quote(str(c.get("disk") or "/dev/sda"))) if data else "",
-             ("; " + probe.rstrip("; ")) if probe else "", c.get("disk") or "/dev/sda")),
+        "d-i partman/early_command string " + "; ".join(x for x in ("sh %s/guard.sh" % CDROM_DIR, probe.rstrip("; "), install_disk_command(c.get("disk"), bool(data))) if x),
+        *([] if c.get("disk") == "auto" else ["d-i partman-auto/disk string %s" % (c.get("disk") or "/dev/sda")]),
         "d-i partman-auto/method string %s" % ("crypto" if d.get("encrypt") else d["partitioning"]),
         "d-i partman-auto-lvm/guided_size string max",
         "d-i partman-lvm/device_remove_lvm boolean true",
@@ -251,6 +242,31 @@ def late_script(host):
 MARK = "kiwi-installed"         # iso.MARK: the same file name on a uCore machine's boot partition
 
 
+# the installer goes no further: said on its consoles, switched off, and never a step on
+_STOP = ("{ for t in /dev/console /dev/tty1 /dev/ttyS0; do echo 'kiwi-server: not installed: %s. Nothing was erased.' > $t; done 2>/dev/null; "
+         "sleep 60; poweroff -f; while :; do sleep 60; done; }")
+
+
+def install_disk_command(disk, data):
+    """The shell of the installer's early command that settles which disk is erased, after the guard. `data`: the machine has data
+    disks. data-disks.sh says which those are, and stops when it cannot tell; it is asked for its yes here too, so one that is
+    missing or fails stops the installer as well.
+
+    disk: auto is the one disk that holds no mounted file system (the install media does), is not on USB (a backup disk left
+    plugged in) and is none of the data disks. With none the installer stops: it would take the one disk it sees, the USB disk or
+    the data disk (its system disk failed, say). With several it asks at its console, and stops where one can be a data disk."""
+    if disk != "auto":
+        return "" if not data else "sh %s/data-disks.sh %s > /dev/null || %s" % (
+            CDROM_DIR, shlex.quote(str(disk or "/dev/sda")), _STOP % "its data disks could not be told from the disk to install on")
+    return ((("X=$(sh %s/data-disks.sh auto) && [ -n \"$X\" ] || %s; " % (CDROM_DIR, _STOP % "its data disks could not be told from the other disks"))
+             if data else "")
+            + "D=$(for d in $(list-devices disk); do " + ("case \"$X\" in *\" $d \"*) continue ;; esac; " if data else "")
+            + "grep -q \"^$d\" /proc/mounts || readlink -f /sys/block/${d##*/} | grep -q /usb || echo $d; done); "
+            "case $(echo $D | wc -w) in 1) debconf-set partman-auto/disk \"$D\" && debconf-set grub-installer/bootdev \"$D\" ;; "
+            + ("*) %s ;; esac" % _STOP % "disk auto needs one disk beside its data disks and USB disks" if data else
+               "0) %s ;; esac" % _STOP % "disk auto found no disk, USB disks do not count"))
+
+
 def data_disks_script(host):
     """Run by the installer before it partitions, with the disk it is to install on (or auto): the machine's data disks
     on stdout, " /dev/sda ". Is the disk one of them, or cannot that be told, nothing is erased: the consoles say why and
@@ -270,7 +286,7 @@ def data_disks_script(host):
         "done",
         "sync",
         "poweroff -f 2>/dev/null || echo o > /proc/sysrq-trigger",
-        "sleep 3600",
+        "while :; do sleep 3600; done",
         "",
     ])
 

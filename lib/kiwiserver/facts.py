@@ -482,7 +482,7 @@ def disks_of(text, bypath=None, signs=None, byid=None):
     serial, wwn, tran, usb, is, mounts, parts, holds, mark}. `is`: system (it carries what the machine runs on), data (a
     filesystem of it is mounted elsewhere: a data disk), empty (no partition, no filesystem, no partition table:
     nothing with a UUID; and, where the disk itself was read, `signs`: {path: what datadisk.LOOK_SH said of it}, no
-    signature and nothing at its beginning and end), has-data (anything else that is not mounted), unreadable (it gives
+    signature and nothing in what is read of it), has-data (anything else that is not mounted), unreadable (it gives
     read errors, or was not read where the others were: never offered), or usb (a stick: not offered). `id`:
     /dev/disk/by-id/… or /dev/disk/by-path/…, the name that stays; "" when it has none. `holds`: its partitions and
     filesystems, [{name, type, fstype, label, size, uuid}]; `table`: it has a partition table; `mark`: the mark of what

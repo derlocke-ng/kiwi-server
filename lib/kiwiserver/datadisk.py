@@ -33,22 +33,32 @@ _STABLE = re.compile(r"^/dev/disk/by-(id|path)/[A-Za-z0-9._:-]+$")       # (what
 
 
 # What is on a disk beside what lsblk knows of it, read from the disk itself: "unreadable", or "N SUM": so many lines of
-# signatures (wipefs), and a sum of its first 8 MB and last 4 MB, - when they hold nothing. Nothing: zeros, or ones (a
-# flash disk after a discard). An encrypted volume without a header (VeraCrypt, plain dm-crypt) and a disk whose signatures
-# were wiped show no filesystem and no signature, and are full of data. Read past the cache, whole: a disk that gives read
-# errors shows nothing either (the review of #1003). In a POSIX shell; also in the role, under set -e.
-LOOK_SH = r"""kiwi_look() {     # DISK
+# signatures (wipefs), and a sum of what lies in the megabytes it looks at, - when they hold nothing. Nothing: each of them
+# all zeros, or all ones (a flash disk after a discard). An encrypted volume without a header (VeraCrypt, plain dm-crypt) and
+# a disk whose signatures were wiped show no filesystem and no signature, and are full of data; and a disk whose beginning and
+# end were wiped too has it in the middle. So the first 8 and the last 4 are read, 63 more spread evenly over the disk, and
+# those where btrfs and ext4 (on the disk itself or in a first partition) keep a copy of their superblock. Read past the
+# cache, whole: a disk that gives read errors shows nothing either (the review of #1003). In a POSIX shell; also in the role,
+# under set -e. FROM: only from that megabyte on.
+LOOK_SH = r"""kiwi_look() {     # DISK [FROM]
     kl_size=$(blockdev --getsize64 "$1" 2>/dev/null) || kl_size=0
-    kl_n=$((${kl_size:-0} / 1048576)); kl_head=8; kl_len=$((8388608 + kl_size - (kl_n - 4) * 1048576))
-    if [ "$kl_n" -lt 12 ]; then kl_head=$kl_n; kl_len=$((kl_n * 1048576)); fi
-    [ "$kl_n" -gt 0 ] && kiwi_ends "$1" > /dev/null && kl_s=$(wipefs -n "$1" 2>/dev/null) || { echo unreadable; return 0; }
+    kl_size=${kl_size:-0}
+    [ "$kl_size" -ge 1048576 ] && kl_s=$(wipefs -n "$1" 2>/dev/null) || { echo unreadable; return 0; }
     kl_s=$(printf '%s' "$kl_s" | awk 'END {print NR}')
-    if [ "$(kiwi_ends "$1" | tr '\377' '\000' | sha256sum)" = "$(head -c "$kl_len" /dev/zero | sha256sum)" ]; then echo "$kl_s -"
-    else echo "$kl_s $(kiwi_ends "$1" | sha256sum | cut -c1-16)"; fi
+    kl_got=$(for kl_b in $(kiwi_blocks "$kl_size" "${2:-0}"); do
+        { dd if="$1" bs=1M skip="$kl_b" count=1 iflag=direct 2>/dev/null || echo unreadable >&3; } | sha256sum
+    done 3>&1)
+    case $kl_got in *unreadable*) echo unreadable; return 0 ;; esac
+    kl_none=$(for kl_b in 1048576 $((kl_size % 1048576)); do
+        head -c "$kl_b" /dev/zero | sha256sum; head -c "$kl_b" /dev/zero | tr '\000' '\377' | sha256sum
+    done)
+    if [ "$(printf '%s\n==\n%s\n' "$kl_none" "$kl_got" | awk '$1 == "==" {on = 1; next} !on {none[$1] = 1; next} NF && !($1 in none) {n++} END {print n + 0}')" = 0 ]; then echo "$kl_s -"
+    else echo "$kl_s $(printf '%s\n' "$kl_got" | sha256sum | cut -c1-16)"; fi
 }
-kiwi_ends() {     # DISK: its first and last megabytes, where every signature lies
-    dd if="$1" bs=1M count="$kl_head" iflag=direct 2>/dev/null || return 1
-    [ "$kl_n" -lt 12 ] || dd if="$1" bs=1M skip=$((kl_n - 4)) iflag=direct 2>/dev/null
+kiwi_blocks() {     # BYTES FROM: the megabytes of a disk of this size that are looked at (the last one may be a part of one)
+    awk -v size="$1" -v from="$2" 'function out(i) { if (i >= from && i * 1048576 < size && !(i in done)) { done[i] = 1; print i } }
+        BEGIN { n = int(size / 1048576); for (i = 0; i < 8; i++) out(i); for (i = 1; i < 64; i++) out(int(i * n / 64))
+                out(64); out(65); out(128); out(129); for (i = n - 4; i <= n; i++) if (i >= 0) out(i) }'
 }
 """
 
@@ -109,8 +119,11 @@ def place(mounts):
 
 
 def _kept(drive):
-    """The one filesystem of a disk that can stay as it is, or None: exactly one, and one kiwi-server mounts."""
+    """The one filesystem of a disk that can stay as it is, or None: exactly one, and one kiwi-server mounts. (A disk with more
+    partitions than the report lists: what is on the others is not known.)"""
     holds = [h for h in drive.get("holds") or [] if h.get("fstype")]
+    if (drive.get("parts") or 0) > len([h for h in drive.get("holds") or [] if h.get("type") == "part"]):
+        return None
     return holds[0] if len(holds) == 1 and holds[0]["fstype"] in MOUNTABLE and holds[0].get("uuid") else None
 
 
@@ -180,36 +193,54 @@ def confirm(drive, typed, mark):
 
 
 # On the machine, as root: erase the disk $1 if it still holds what the mark $2 is of. One line says how it ended
-# (ERASED: the words). Never a disk of which something is mounted, or that carries LVM, RAID or an opened LUKS volume.
+# (ERASED: the words). Never a disk of which something is mounted or used: LVM, RAID, an opened LUKS volume, and what lsblk
+# does not show, a partition that a btrfs of several disks or a ZFS pool holds (the kernel reads the partition table again
+# only while nobody has a partition open: BLKRRPART). All of that is asked before anything is written.
+# One disk from the first look to the last: the name is followed once, the disk held open meanwhile (no other disk gets its
+# /dev name then), and at the end the name still leads to it.
 # One erase at a time on a machine: a second one, started while the first runs (a second click), ends at once.
-# After the signatures its first and last megabytes are zeroed, so it is an empty disk to every look after it (LOOK_SH);
-# wipefs goes first: it does not touch a disk that something else holds (a btrfs of several disks, a ZFS pool).
+# After the signatures the megabytes that LOOK_SH looks at are zeroed, so it is an empty disk to every look after it.
 ERASE_SH = LOOK_SH.replace("%", "%%") + r"""dev=%s; mark=%s
 lock=${KIWI_ERASE_LOCK:-/run/kiwi-erase.lock}
-if ( : >> "$lock" ) 2>/dev/null; then exec 9>> "$lock"; flock -n 9 || { echo "kiwi-erase: busy"; exit 0; }; fi
+( : >> "$lock" ) 2>/dev/null || { echo "kiwi-erase: no-lock"; exit 0; }
+exec 9>> "$lock"; flock -n 9 || { echo "kiwi-erase: busy"; exit 0; }
 [ -b "$dev" ] || { echo "kiwi-erase: gone"; exit 0; }
 case $dev in /dev/disk/by-id/*|/dev/disk/by-path/*) ;; *) echo "kiwi-erase: unnamed"; exit 0 ;; esac
-ids=$(lsblk -rno UUID,PTUUID "$dev" 2>/dev/null | tr ' ' '\n' | grep . | LC_ALL=C sort -u)
-if [ -n "$ids" ]; then now=$(printf '%%s\n' "$ids" | sha256sum | cut -c1-16); else now=$(kiwi_look "$dev"); now=${now#* }; fi
-[ "$now" = "$mark" ] || { echo "kiwi-erase: changed"; exit 0; }
-held=$(lsblk -rno TYPE,MOUNTPOINTS "$dev") || { echo "kiwi-erase: unreadable"; exit 0; }
+real=$(readlink -f "$dev"); same() { [ "$(readlink -f "$dev")" = "$real" ]; }
+( : < "$real" ) 2>/dev/null || { echo "kiwi-erase: gone"; exit 0; }
+exec 8< "$real"
+udevadm settle 2>/dev/null || true
+ids=$(lsblk -rno UUID,PTUUID "$real" 2>/dev/null | tr ' ' '\n' | grep . | LC_ALL=C sort -u)
+if [ -n "$ids" ]; then now=$(printf '%%s\n' "$ids" | sha256sum | cut -c1-16); else now=$(kiwi_look "$real"); now=${now#* }; fi
+[ "$now" = "$mark" ] && same || { echo "kiwi-erase: changed"; exit 0; }
+held=$(lsblk -rno TYPE,MOUNTPOINTS "$real") || { echo "kiwi-erase: unreadable"; exit 0; }
 [ -z "$(printf '%%s\n' "$held" | awk '($1 != "disk" && $1 != "part") || NF > 1')" ] || { echo "kiwi-erase: in-use"; exit 0; }
-for part in $(lsblk -rnpo NAME "$dev" | sed '1!G;h;$!d'); do
+n=0
+while LC_ALL=C blockdev --rereadpt "$real" 2>&1 | grep -qi busy; do      # (udev looks at a partition for a moment, too)
+    n=$((n + 1)); [ "$n" -lt 5 ] || { echo "kiwi-erase: in-use"; exit 0; }; sleep 1
+done
+udevadm settle 2>/dev/null || true
+parts=$(lsblk -rnpo NAME "$real") && [ -n "$parts" ] && same || { echo "kiwi-erase: unreadable"; exit 0; }
+for part in $(printf '%%s\n' "$parts" | sed '1!G;h;$!d'); do
     wipefs -a "$part" >/dev/null || { echo "kiwi-erase: failed $part"; exit 0; }
 done
 udevadm settle 2>/dev/null || true
-size=$(blockdev --getsize64 "$dev"); n=$((size / 1048576)); h=8; [ "$n" -ge 12 ] || h=$n
-[ "$n" -lt 12 ] || dd if=/dev/zero of="$dev" bs=1M seek=$((n - 4)) count=$((size - (n - 4) * 1048576)) iflag=count_bytes conv=fsync 2>/dev/null
-dd if=/dev/zero of="$dev" bs=1M count="$h" conv=fsync 2>/dev/null
-blockdev --rereadpt "$dev" 2>/dev/null || true
+size=$(blockdev --getsize64 "$real")
+for b in $(kiwi_blocks "$size" 0); do
+    n=$((size - b * 1048576)); [ "$n" -lt 1048576 ] || n=1048576
+    dd if=/dev/zero of="$real" bs=1M seek="$b" count="$n" iflag=count_bytes conv=notrunc 2>/dev/null || { echo "kiwi-erase: failed $real"; exit 0; }
+done
+sync "$real"
+blockdev --rereadpt "$real" 2>/dev/null || true
 udevadm settle 2>/dev/null || true
-[ "$(kiwi_look "$dev")" = "0 -" ] || { echo "kiwi-erase: failed $dev"; exit 0; }
+[ "$(kiwi_look "$real")" = "0 -" ] && same || { echo "kiwi-erase: failed $real"; exit 0; }
 echo "kiwi-erase: done"
 """
 ERASED = {"gone": "it is not there any more", "unnamed": "it is not named by its by-id name",
           "busy": "a disk of this machine is being erased right now: look again when that is done",
+          "no-lock": "its /run cannot be written, so it cannot tell whether another erase runs",
           "changed": "it holds something else now than what was shown",
-          "unreadable": "it could not be looked at", "in-use": "something on it is mounted or in use (LVM, RAID, an opened LUKS volume)"}
+          "unreadable": "it could not be looked at", "in-use": "something on it is mounted or in use (LVM, RAID, btrfs, ZFS, an opened LUKS volume)"}
 
 
 def erase(run, tgt, drive):
@@ -257,24 +288,31 @@ def why_plain(cfg, system_plain):
 # Install media and the data disks. An installer erases the disk it is told, and /dev/sda can be another disk at each
 # start (the review of #1003). So it looks for the machine's data disks first, by the names of them that stay, and stops
 # before anything is erased when the disk to install on is one of them, or when that cannot be told: one of them is not
-# found and the disk to install on is named by a name that changes, or by nothing (auto). In a POSIX shell: Debian's
-# installer has busybox. It sets KIWI_DATA (the whole disks, " /dev/sda /dev/sdb "); 1: stopped, why is in KIWI_WHY.
-MEDIA_SH = r"""kiwi_whole() {     # DEVICE: the whole disk it is on
-    kw=$(readlink -f "$1"); kw=${kw##*/}
-    if [ -e "${KIWI_SYS:-/sys}/class/block/$kw/partition" ]; then kw=$(readlink -f "${KIWI_SYS:-/sys}/class/block/$kw"); kw=${kw%/*}; kw=${kw##*/}; fi
-    echo "${KIWI_DEV:-/dev}/$kw"
-}
+# found, or is known by its port only (another disk may be in it now), and the disk to install on is not named by its by-id
+# name. In a POSIX shell: Debian's installer has busybox. It sets KIWI_DATA (the whole disks, " /dev/sda /dev/sdb ": those
+# under a volume of LVM or RAID too); 1: stopped, why is in KIWI_WHY.
+MEDIA_SH = r"""kiwi_whole() (     # DEVICE...: the whole disks it is on, a line each
+    for kw in "$@"; do
+        kw=$(readlink -f "$kw"); kw=${kw##*/}; kw_at=${KIWI_SYS:-/sys}/class/block/$kw
+        if [ -e "$kw_at/partition" ]; then kw=$(readlink -f "$kw_at"); kw=${kw%/*}; kw=${kw##*/}; fi
+        if [ -n "$(ls "$kw_at/slaves" 2>/dev/null)" ]; then kiwi_whole "$kw_at/slaves"/*; else echo "${KIWI_DEV:-/dev}/$kw"; fi
+    done
+)
 kiwi_data_disks() {     # the disk to install on, or auto
-    KIWI_DATA=" "; KIWI_WHY=; kd_gone=
+    KIWI_DATA=" "; KIWI_WHY=; kd_gone=; kd_port=
     udevadm settle --timeout=30 2>/dev/null || true
     for kd in @DISKS@; do
-        if [ -e "$kd" ]; then KIWI_DATA="$KIWI_DATA$(kiwi_whole "$kd") "; else kd_gone="$kd_gone $kd"; fi
+        case $kd in */disk/by-path/*) kd_port="$kd_port $kd" ;; esac
+        if [ -e "$kd" ]; then KIWI_DATA="$KIWI_DATA$(kiwi_whole "$kd" | tr '\n' ' ')"; else kd_gone="$kd_gone $kd"; fi
     done
     if [ "$1" != auto ] && [ -e "$1" ]; then
-        case "$KIWI_DATA" in *" $(kiwi_whole "$1") "*) KIWI_WHY="$1 is a data disk of this machine now"; return 1 ;; esac
+        for kd in $(kiwi_whole "$1"); do
+            case "$KIWI_DATA" in *" $kd "*) KIWI_WHY="$1 is a data disk of this machine now"; return 1 ;; esac
+        done
     fi
-    case $1 in */disk/by-*) return 0 ;; esac
+    case $1 in */disk/by-id/*) return 0 ;; esac
     [ -z "$kd_gone" ] || { KIWI_WHY="its data disk$kd_gone is not found here, so the disk to install on cannot be told from it"; return 1; }
+    [ -z "$kd_port" ] || { KIWI_WHY="its data disk is known by its port only:$kd_port. So the disk to install on cannot be told from it"; return 1; }
 }
 """
 MEDIA_TODO = ("Nothing was erased. Name the install disk by its /dev/disk/by-id/ name in the settings of %s and make the install "

@@ -59,15 +59,16 @@ Built with *Use for data…* (`tests/test_datadisk.py`, `tests/test_datadisk_sur
 2. What is on it is said before anything happens: its partitions and filesystems with their
    labels and sizes. A partition table alone is not empty. Empty is what the role takes for
    empty: no filesystem, nothing that `wipefs` finds, and nothing but zeros (or ones, a flash
-   disk after a discard) in its first 8 MB and last 4 MB (`datadisk.LOOK_SH`). A VeraCrypt volume,
+   disk after a discard) in what is read of it (below, "An empty disk"). A VeraCrypt volume,
    plain dm-crypt and a disk whose signatures were wiped show no filesystem and are full of data:
    such a disk is listed as "data without a filesystem known here" and is only erased by its name.
 3. Erasing is one act. The person types the disk's name for what they were shown, and every
    surface sends the mark of that (from the UUIDs of its partition table and filesystems, or a
-   sum of its first and last megabytes when it has none). The disk is erased at once, on the
+   sum of what is read of it when it has none). The disk is erased at once, on the
    machine, by a script that works the mark out again and erases only when it is the same; never
-   while something of the disk is mounted or in use. Its signatures go and its first and last
-   megabytes are zeroed, so the disk is an empty one and gets an empty disk's line. No word of the
+   while something of the disk is mounted or in use, by a btrfs of several disks or a ZFS pool too:
+   the kernel says so before anything is written. Its signatures go and the megabytes that are
+   read of it are zeroed, so the disk is an empty one and gets an empty disk's line. No word of the
    erase is in the fleet file, so no apply erases, whatever the disk holds later.
 4. An erase cut off in its middle leaves no line and blocks no apply. The disk is shown as what
    it holds then and is erased again by its name.
@@ -76,8 +77,9 @@ Built with *Use for data…* (`tests/test_datadisk.py`, `tests/test_datadisk_sur
    gives what it makes a UUID and notes it on the system disk before it begins (`NAME.making`).
    It formats again only what has that UUID and is not finished: no key slot, or no mount. Cut
    off before the UUID is on the disk, the disk holds noise and no signature: the note names the
-   disk (by-id name and size) that was empty when it was written. A disk is used only after the
-   note is gone.
+   disk (by-id name and size) that was empty when it was written. An encryption that was cut off
+   wrote nothing behind the first 32 MB: with something there the disk is left alone. A
+   disk is used only after the note is gone, and a disk that leaves the settings leaves no note.
 
 ## How a data disk is keyed
 
@@ -98,11 +100,18 @@ that is there gives way to another key only when it does not open the disk and t
 seed gives a new key: `unlock.data_disks` adds it to the disk before it replaces the file, then
 removes the old key.
 
+A CoreOS or uCore machine counts as encrypted from its settings (`encryption`), also before its first
+apply has put a LUKS password on record; one whose plain disk a person accepted (`quiet: [disk-plain]`)
+does not. When a machine answers that its system disk is not encrypted although its settings say so,
+an apply that has an encrypted data disk stops (`atrest.check`): no key goes onto that disk.
+
 **A machine with Tang servers.** The role cannot be given the machine's LUKS password (none
 travels in a bundle), and it must be able to set a disk up alone, at a first start too. So:
 
 1. The role encrypts the empty disk with a key it makes on the machine, in a file on the system
-   disk, which is encrypted. The key goes nowhere else.
+   disk, which is encrypted. The key goes nowhere else. It belongs to the disk, not to its place: it is
+   written under the LUKS UUID the disk gets (`disks/UUID.key`) before the disk is encrypted, and
+   `disks/NAME.key` is a copy of the key of the disk that is at the place now.
 2. `unlock.data_disks` runs over SSH with the binding of the system disk (`unlock.bind`: every
    apply, and the control node's `bind_tick` when the machine reports a data disk as `tang-file`).
    It adds the machine's LUKS password, opened with the key file, and binds the disk to the Clevis
@@ -112,12 +121,15 @@ travels in a bundle), and it must be able to set a disk up alone, at a first sta
    Clevis binds without asking a Tang server, so a binding alone proves nothing. For the same
    reason a binding to other Tang servers goes only after the new ones gave the key.
 
-Between 1 and 3 the key file is the disk's only key. When another disk takes its place at that
-moment, the key is kept under the LUKS UUID of the disk it opens (`disks/UUID.key`) and comes back
-with it. A machine that is installed anew before step 2 has lost it: what the apps wrote since the
+While the Tang servers do not answer, an apply adds the LUKS password alone.
+
+Until 2 the key file is the disk's only key. When another disk takes its place at that
+moment, the first one's key stays (`disks/UUID.key`) and opens it when it is back. A machine that is installed anew before step 2 has lost it: what the apps wrote since the
 first start is lost with it. The first apply closes that gap.
 
-A data disk that was not plugged in while the Tang keys were rotated is bound to keys that are gone,
+**New Tang keys** (`rotate … ring`): each machine's data disks are bound to them with its system disk,
+before the old ones go. One that cannot be bound leaves the machine on the list of those that wait, and
+the old Tang keys stay. A data disk that was not plugged in while the Tang keys were rotated is bound to keys that are gone,
 under the same URL. So each run asks for the disk's key; when the Tang servers answer and give
 none, the disk is bound anew.
 
@@ -137,12 +149,16 @@ report (`data_disks`: place, state, way) and the scripts below read.
 **The system disk's scripts.** A data disk in LUKS opens with the machine's LUKS password too. The
 scripts that bind the system disk or change its password look at the disk the system runs on and at
 no other (`atrest.OWN_DISKS`), and so does the machine agent's own binding; the agent then binds
-each bound data disk of the table to the same tree.
+each bound data disk of the table to the same tree. An old binding goes only after the new one gave the
+disk's key. `unlock --automated off` takes the Tang binding of the data disks too, and gives them the
+key file.
 
 **`rotate luks`** replaces the password on the system disk, then on each data disk
 (`luksChangeKey`). The old password stays on record (`secrets/luks/NAME.before`) while a data disk
 that was not there may still have it; every later run of `unlock.data_disks` replaces it, and the
-file goes when no disk is left.
+file goes when no disk is left. Which data disks the LUKS password opened is on record too, by their LUKS
+UUIDs (`secrets/luks/NAME.data`): a disk that was taken out of the machine and out of its settings still
+counts, so no earlier password is given up while there is one. An erase by Use for data takes it off.
 
 **Not covered:** a machine whose Tang servers are forwarded to its boot system keeps the key
 file.
@@ -153,11 +169,16 @@ role installs Clevis where a bound disk needs it: on a new Debian it comes with 
 system disk, which is after the role.
 
 **The install media** know the data disks (`datadisk.media_sh`): `auto` leaves them out; the installer
-stops when the disk it would take is one of them, or when one is not found and the system disk is `auto`
-or has a name that changes. `build` refuses when `disk:` is a data disk's own name.
+stops when the disk it would take is one of them, or when one is not found or is known by its port only
+(by-path) and the system disk is not named by its by-id name. `auto` takes the one disk that is left:
+with none, or with several beside data disks, the installer stops. `build` refuses when `disk:` is a data disk's own name.
 
-**A disk that cannot be read** is not an empty one. blkid and wipefs print nothing for both, so the role
-reads the disk's first 8 MB and last 4 MB past the cache first; on an error it stops and changes nothing.
+**An empty disk** has no signature and nothing in the megabytes that are read (`datadisk.LOOK_SH`): its
+first 8 and last 4, 63 spread evenly over it, and those where btrfs and ext4 keep a copy of their
+superblock. A disk whose beginning and end were wiped holds its data in the middle, and is not empty.
+
+**A disk that cannot be read** is not an empty one either. blkid and wipefs print nothing for both, so the
+role reads those megabytes past the cache first; on an error it stops and changes nothing.
 The list says `unreadable`, and such a disk is not offered.
 
 **Apps while the disk is away.** The disk's line in `/etc/fstab` is `nofail` and never `noauto`: kiwi-stack
@@ -166,14 +187,22 @@ start, its backup is not made of the empty folder, and kiwi-stack starts the app
 mounted. The folder below the mount is immutable (`ks_place`) as well, since docker starts what ran
 before kiwi-stack is asked, and makes the folders its containers miss.
 
+**Another disk at the same place.** The volume and the key file are named by the place. So an apply looks
+which LUKS volume is open there and what is mounted: another disk's is closed when nothing uses it, else
+the apply stops and writes to neither. Two places that give one name (`/mnt/a-b`, `/mnt/a/b`) are refused.
+
+**A disk without a serial number** is named by its port (by-path). The role notes what was on it
+(`disks/ports`): an apply that finds something else in that port stops, and at boot such a disk is mounted
+by its filesystem's UUID.
+
 **A disk leaves only by the settings.** Its lines in `/etc/fstab`, `/etc/crypttab` and the role's table
 change at the end of an apply that found every disk and opened it. When a machine's new pieces do not
 apply, its agent runs the ones before again. Those can be older than the disk, so that run takes no disk
 out (`KS_WAY_BACK`).
 
 **Remove and erase** erases the key slots of the data disks too, by the LUKS UUIDs in the role's table. A
-data disk that was not there keeps its keys, and so does a LUKS disk that no settings name (it can be a
-data disk that was taken out of them). The machine's LUKS passwords are set aside then, not deleted.
+data disk that was not there keeps its keys, also one that was taken out of the settings before
+(`NAME.data`), and so does a LUKS disk that no settings name. The machine's LUKS passwords are set aside then, not deleted.
 
 ## Open while building
 

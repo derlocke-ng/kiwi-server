@@ -27,7 +27,7 @@ from kiwiserver.util import KiwiError  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PW, OLD = "the-machines-password", "the-password-before"
-TOOLS = ("cryptsetup", "clevis", "clevis-luks-unlock", "blkid", "findfs", "wipefs", "mkfs.xfs", "mkfs.ext4", "findmnt", "mount", "umount", "systemctl", "systemd-escape", "udevadm", "curl", "blockdev", "dd", "chattr")
+TOOLS = ("cryptsetup", "clevis", "clevis-luks-unlock", "blkid", "findfs", "wipefs", "mkfs.xfs", "mkfs.ext4", "findmnt", "mount", "umount", "systemctl", "systemd-escape", "udevadm", "curl", "blockdev", "dd", "chattr", "dmsetup")
 URL = "http://192.168.1.10:7500"
 TREE = {"t": 1, "pins": {"tang": [{"url": URL, "adv": {"keys": []}}]}}
 
@@ -109,7 +109,7 @@ class TestTheWay(test_kiwiserver.Base):
         self.assertLess(one.index("rc, tgt = remote.run_apart(tgt, times + run_role("), one.rindex("data_disk_keys(h, tgt)"))
         bind = util.read_text(unlock.__file__)
         bind = bind[bind.index("def bind(host, tgt, servers, force=False):"):bind.index("def data_way(host):")]
-        self.assertIn("data_disks(host, tgt, wanted_tree)", bind)           # with the tree the system disk was bound to
+        self.assertIn("data_disks(host, tgt, wanted_tree, anew=force)", bind)           # with the tree the system disk was bound to
 
 
 @unittest.skipUnless(all(shutil.which(t) for t in ("sh", "bash", "awk", "base64", "realpath", "timeout")), "sh, bash or coreutils missing")
@@ -191,6 +191,43 @@ class OnTheMachine(unittest.TestCase):
                   .replace("== /dev/disk/by-id/*", "== %s*" % self.dev(""))
                   + "\nks_mounts\n")
 
+    def run_role(self, rows, ways, bundle=None):
+        script = self.role_script(rows, ways)
+        env = dict(self.env, **({"KS_BUNDLE_DIR": bundle} if bundle else {}))
+        write(os.path.join(self.t, "role.sh"), script)
+        r = subprocess.run(["bash", os.path.join(self.t, "role.sh")], env=env, capture_output=True, text=True, timeout=60)
+        if r.returncode == 0:
+            self.assertFalse(os.path.exists(os.path.join(self.t, "stopped")) and util.read_text(os.path.join(self.t, "stopped")), r.stdout)
+        return r
+
+    def etc(self, name):
+        return util.read_text(os.path.join(self.t, "etc", name))
+
+    def cut_at(self, what):
+        path = self.env["FAKE_LUKS"]
+        s = json.loads(util.read_text(path))
+        s["cut"] = what
+        write(path, json.dumps(s))
+
+    def run_slots(self, rows, pw=PW, old=(), tree=TREE):
+        head = [pw, str(len(old))] + list(old)
+        if tree is not None:
+            head += [json.dumps(tree, separators=(",", ":")), str(tree["t"]), "".join(u + " " for u in sorted(set(unlock.tang_urls(tree))))]
+        else:
+            head += ["", "", ""]
+        r = subprocess.run(["sh", "-c", self.here(unlock.DATA_SCRIPT)], input="\n".join(head + ["%s %s %s" % row for row in rows]) + "\n",
+                           env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        said = {}
+        self.opened = []            # (the disks its LUKS password opens: luks.data_ids)
+        for ln in r.stdout.splitlines():
+            _d, at, words = ln.split(" ", 2)
+            if words.startswith("opens "):
+                self.opened.append(words.split()[1])
+            else:
+                said.setdefault(at, []).append(words)
+        return said
+
     def low_memory(self):
         s = json.loads(util.read_text(self.state))
         s["low_memory"] = True
@@ -207,20 +244,6 @@ class OnTheMachine(unittest.TestCase):
 class TestTheKeySlots(OnTheMachine):
     """unlock.DATA_SCRIPT: after the role, each encrypted data disk gets the key slots its machine's way asks for."""
 
-    def run_slots(self, rows, pw=PW, old=(), tree=TREE):
-        head = [pw, str(len(old))] + list(old)
-        if tree is not None:
-            head += [json.dumps(tree, separators=(",", ":")), str(tree["t"]), "".join(u + " " for u in sorted(set(unlock.tang_urls(tree))))]
-        else:
-            head += ["", "", ""]
-        r = subprocess.run(["sh", "-c", self.here(unlock.DATA_SCRIPT)], input="\n".join(head + ["%s %s %s" % row for row in rows]) + "\n",
-                           env=self.env, capture_output=True, text=True, timeout=60)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        said = {}
-        for ln in r.stdout.splitlines():
-            said.setdefault(ln.split()[1], []).append(ln.split(" ", 2)[2])
-        return said
-
     def test_a_new_disk_of_a_machine_with_tang_servers_is_bound_and_its_key_file_goes(self):
         """As the role leaves it: one key slot, the key file's. Then: the machine's LUKS password, the Tang binding, and
         only when the Tang servers gave its key from the machine just now, the key file and its slot go."""
@@ -228,7 +251,7 @@ class TestTheKeySlots(OnTheMachine):
         kf = self.key_file(self.p("data"), "made-on-the-machine")
         self.table((self.p("data"), "uuid-a", "tang"))
         said = self.run_slots([(self.p("data"), "tang", "-")])
-        self.assertEqual(said[self.p("data")], ["password added", "bound now", "bound"])
+        self.assertEqual((said[self.p("data")], self.opened), (["password added", "bound now", "bound"], ["uuid-a"]))
         d = self.disk("a")
         self.assertTrue(self.opens("a", PW))
         self.assertFalse(self.opens("a", "made-on-the-machine"))                # its slot is gone,
@@ -552,18 +575,6 @@ class TestTheAgent(OnTheMachine):
 class TestTheRole(OnTheMachine):
     """roles.mount_lines, run for real (bash)."""
 
-    def run_role(self, rows, ways, bundle=None):
-        script = self.role_script(rows, ways)
-        env = dict(self.env, **({"KS_BUNDLE_DIR": bundle} if bundle else {}))
-        write(os.path.join(self.t, "role.sh"), script)
-        r = subprocess.run(["bash", os.path.join(self.t, "role.sh")], env=env, capture_output=True, text=True, timeout=60)
-        if r.returncode == 0:
-            self.assertFalse(os.path.exists(os.path.join(self.t, "stopped")) and util.read_text(os.path.join(self.t, "stopped")), r.stdout)
-        return r
-
-    def etc(self, name):
-        return util.read_text(os.path.join(self.t, "etc", name))
-
     def test_a_machine_with_tang_servers_makes_the_key_of_a_new_disk_itself(self):
         self.put(a={})
         at = os.path.join(self.t, "mnt", "data")
@@ -586,12 +597,6 @@ class TestTheRole(OnTheMachine):
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertEqual(util.read_bytes(kf), key)
         self.assertEqual(len([c for c in self.calls("cryptsetup") if "luksFormat" in c]), 1)
-
-    def cut_at(self, what):
-        path = self.env["FAKE_LUKS"]
-        s = json.loads(util.read_text(path))
-        s["cut"] = what
-        write(path, json.dumps(s))
 
     def test_a_power_cut_while_a_disk_is_formatted_is_made_good_by_the_next_apply(self):
         """A LUKS header without a key slot, or a filesystem that does not mount, passed for data: every apply after it

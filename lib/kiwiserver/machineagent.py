@@ -224,7 +224,7 @@ ssh_cert() {    # the SSH host certificate its pieces bring (sshca.host_cert), a
 # the thumbprint named), then removes the old one. No LUKS password travels. What it could not do waits in $eng/rings
 # ("waits WHY"), which its report says; an apply from the control node binds it with the LUKS password on record
 ring_bind() {   # DEV FILE: DEV bound as FILE says. 0: it is (now, or was); 1: not, and why is in $ring_why
-    local dev=$1 f=$2 listing slots slot want_t want_u have_t have_u tmp
+    local dev=$1 f=$2 listing slots slot want_t want_u have_t have_u tmp fresh
     ring_why=; ring_bound=
     # (without Self-unlock's own slot, which goes with the next start: selfunlock.py)
     listing=$(clevis luks list -d "$dev" 2>/dev/null | grep -v '^[0-9]*: tpm2 ')
@@ -235,6 +235,9 @@ ring_bind() {   # DEV FILE: DEV bound as FILE says. 0: it is (now, or was); 1: n
     want_u=$(grep -o '"url":"[^"]*"' "$f" | sort -u | tr '\n' ' ')
     if [ "$(printf '%s' "$slots" | wc -w)" = 1 ] && [ "$have_t" = "$want_t" ] && [ "$have_u" = "$want_u" ]; then return 0; fi
     apply_lock || { ring_why=busy; return 1; }      # an apply over SSH runs: it may bind it right now
+    # (a new binding that did not give the disk's key went again: the next try waits 15 minutes, each writes to the LUKS header)
+    ring_why="its new Tang servers do not give its key from this machine now"
+    [ -z "$(find "$eng/rings.tried" -mmin -15 2>/dev/null)" ] || return 1
     tmp=$(mktemp -d -p "${KIWI_AGENT_RUN:-/run}" kiwi-rings.XXXXXX) || { ring_why=busy; return 1; }
     chmod 0700 "$tmp"
     for slot in $slots; do
@@ -250,7 +253,18 @@ ring_bind() {   # DEV FILE: DEV bound as FILE says. 0: it is (now, or was); 1: n
         ring_why="the new binding did not take: $(tail -n 1 "$tmp/log" | tr -d '\r' | cut -c1-160)"
         rm -rf "$tmp"; return 1
     fi
+    fresh=                          # (the old bindings go only when the new one gave the key, as unlock.DATA_SCRIPT)
+    for slot in $(clevis luks list -d "$dev" 2>/dev/null | sed -n 's/^\([0-9]*\): sss .*/\1/p'); do
+        case " $slots" in *" $slot "*) ;; *) fresh=$slot ;; esac
+    done
+    if [ -z "$fresh" ] || ! clevis luks pass -d "$dev" -s "$fresh" 2>/dev/null > "$tmp/said" || ! tail -n 1 "$tmp/said" > "$tmp/key" \
+        || ! cryptsetup open --test-passphrase --key-file="$tmp/key" "$dev" >/dev/null 2>&1; then
+        [ -z "$fresh" ] || clevis luks unbind -f -d "$dev" -s "$fresh" >/dev/null 2>&1
+        rm -rf "$tmp"; touch "$eng/rings.tried"
+        ring_why="its new Tang servers do not give its key from this machine now"; return 1
+    fi
     rm -rf "$tmp"                   # (the key was in /run, RAM, for these seconds only)
+    rm -f "$eng/rings.tried"
     for slot in $slots; do
         clevis luks unbind -f -d "$dev" -s "$slot" >/dev/null 2>&1 || logger -t kiwi-agent "its old Tang binding in slot $slot stays: clevis luks unbind failed"
     done

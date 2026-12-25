@@ -13,6 +13,8 @@ the VM host of data-disk-vm.py, with an app that keeps a file on the data disk.
            the Tang server comes back: the disk opens and the app runs, nobody asked
   wrong    the disks change places, and media that name the system disk as it was called before: the installer stops,
            says why, and the data disk is byte for byte as it was
+  alone    the system disk is not there (it failed) and the media say disk: auto: the installer does not take the data disk
+           for the one disk of the machine, it stops, and the data disk is byte for byte as it was
   anew     media made again (disk: auto): installed on the system disk. The role brings Clevis, which a new installation has
            not. The data disk is listed first now and opens with the password on record: the one-time password goes from the
            system disk all the same. The app has its file
@@ -286,6 +288,20 @@ def wrong():
     d.fleet_edit(lambda h, _d: h.__setitem__("disk", "auto"))
 
 
+def alone():
+    switch_off()
+    data_copy()
+    d.fleet_edit(lambda h, _d: h.__setitem__("disk", "auto"))
+    media()
+    start([("data", "KIWIDATA1")], cd=True)
+    took = wait(off, 1500, 10)
+    said = console(20000)
+    check(took is not None and "disk auto needs one disk beside its data disks" in said, "the data disk is the only disk there: the installer stops and says why", said[-1500:])
+    on("%s destroy %s >/dev/null 2>&1" % (V, VM))
+    same, said = as_copied()
+    check(same, "the data disk is byte for byte as it was", said)
+
+
 def again(what):
     """Installed anew on the same disks, the data disk first."""
     media()
@@ -425,7 +441,7 @@ def erase():
 
 def main(argv):
     what = argv[0] if argv else ""
-    steps = [install, first, late, wrong, anew, away, error, rotate, erase]
+    steps = [install, first, late, wrong, alone, anew, away, error, rotate, erase]
     if what == "down":
         d.down()
         on("rm -f %s/anew.iso %s/data.qcow2 %s/data-before.qcow2 %s/system-before.qcow2" % (D, D, D, D))

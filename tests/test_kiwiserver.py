@@ -669,10 +669,11 @@ class TestDebian(Base):
     def test_the_installer_erases_no_data_disk(self):
         disk = "/dev/disk/by-id/ata-DATA"
         _h, ps, files = self.make(disk="auto", mounts=[disk + " /mnt/data xfs"])
-        self.assertIn("guard.sh; X=$(sh /cdrom/kiwi-server/data-disks.sh auto); D=$(for d in $(list-devices disk); do case \"$X\" in *\" $d \"*) continue ;; esac; grep", ps)
+        self.assertIn("guard.sh; X=$(sh /cdrom/kiwi-server/data-disks.sh auto) && [ -n \"$X\" ] || { for t in /dev/console", ps)
+        self.assertIn("; D=$(for d in $(list-devices disk); do case \"$X\" in *\" $d \"*) continue ;; esac; grep", ps)      # (run: test_datadisk_swapped.py)
         self.assertIn(disk, files["data-disks.sh"][0])
         _h, ps, files = self.make(disk="/dev/sda", mounts=[disk + " /mnt/data xfs"])
-        self.assertIn("d-i partman/early_command string sh /cdrom/kiwi-server/guard.sh; sh /cdrom/kiwi-server/data-disks.sh /dev/sda\n", ps)
+        self.assertIn("d-i partman/early_command string sh /cdrom/kiwi-server/guard.sh; sh /cdrom/kiwi-server/data-disks.sh /dev/sda > /dev/null || { for t in /dev/console", ps)
         self.assertEqual(subprocess.run(["sh", "-n"], input=files["data-disks.sh"][0], text=True).returncode, 0)
         with self.assertRaisesRegex(KiwiError, "is one of its data disks"):
             self.make(disk=disk, mounts=[disk + " /mnt/data xfs"])

@@ -19,7 +19,7 @@ import yaml  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-from kiwiserver import backup, cli, control, controlsync, masking, netcup, remote, ui, util, wipe  # noqa: E402
+from kiwiserver import backup, cli, control, controlsync, luks, masking, netcup, remote, ui, util, wipe  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 from test_kiwiserver import Base, FakeNetcup, WebBase, _have_web, have, write  # noqa: E402
 
@@ -652,6 +652,26 @@ class TestRemoveAndErase(Base):
                         self.assertIn(stays, said)
                         self.assertIn("a LUKS disk that was not erased may still unlock with them", said)
                     self.assertEqual(self.passwords(f), {"aside": ["its-password"]} if stays else {}, said)
+
+    def test_a_data_disk_in_a_drawer_keeps_the_password(self):
+        """Taken out of the machine and out of its settings: no disk there says that it exists, and the password that opens it went."""
+        gone = "0b5fd1f2-1111-4222-8333-444455556666"
+        there, table = {k: v for k, v in disks()["luks"].items() if k != "/dev/sdc1"}, "kiwi-data-mnt-data %s /mnt/data tang\n" % DATA
+        for ids, stays in (([DATA], False), ([DATA, gone], True)):
+            for cut in (False, True):
+                with self.subTest(ids=ids, cut=cut):
+                    f = self.net()
+                    luks.note_data(f.hosts["quince"], ids)
+                    self.up = True
+                    self.m.set(disks(luks=there, table=table, crypttab=""))
+                    if cut:
+                        self.cut_after_its_answer(f)
+                        self.up = False
+                    rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+                    self.assertEqual(rc, 0, said)
+                    self.assertEqual("Not erased: the data disk with LUKS UUID %s, which was this machine's." % gone in said, stays, said)
+                    self.assertEqual(self.passwords(f), {"aside": ["its-password"]} if stays else {}, said)
+        self.assertEqual([wipe.luks_stays([x]) for x in wipe.remains(None, rented=True, had=[gone])], [True])      # (its provider erased it, and it did not answer)
 
     def test_every_word_for_a_luks_disk_that_stays_is_known(self):
         found = {"missing": ["/mnt/a"], "twice": ["/mnt/b"], "other": [{"dev": "/dev/sdc1", "at": ""}, {"dev": "/dev/sdd1", "at": "/srv"}],

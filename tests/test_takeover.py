@@ -41,6 +41,7 @@ host=${@: -2:1}; host=${host#core@}; here=%(tmp)s/$host
 [ -e "$here/off" ] && exit 255
 script=${@: -1}; script=${script//\\/dev\\/shm\\/kn-control/$here/ram}; script=${script//\\/var\\/lib\\/kiwi-server\\/control/$here/register}
 script=${script//\\/etc\\/kiwi-server\\/stack.env/$here/stack.env}
+[ -e "$here/drops" ] && { HERE=$here eval "$script" | head -c 200; exit 255; }        # (the connection breaks after 200 bytes)
 HERE=$here eval "$script"
 '''
 SYSTEMCTL = '''#!/bin/bash
@@ -464,6 +465,28 @@ class TestTakingOver(Two):
         ends = [(e["job"], e["user"], e["what"], e["hosts"], e["result"], e.get("person"), e.get("left")) for e in c.audit_tail(50) if e.get("result")]
         self.assertEqual(ends, [("3-cut", "anna", "apply", ["gate", "quince"], "restarted", "anna", ["gate", "quince"]),
                                 ("1-done", "anna", "apply", ["gate"], "ok", None, None)])
+
+    def test_the_one_before_stays_a_holder_while_the_settings_are_not_known(self):
+        """Review of 25 Dec 2026: with the list of the network's machines failed (fleet_info None), or before name_me swapped the
+        settings after a takeover, nobody was known, the machine before was forgotten without a word, and the control node
+        stopped asking its spare whether it took over."""
+        self.sent()
+        self.close_old()
+        self.assertEqual(self.take().error, "")
+        c = self.control("quince")
+        self.assertIn("papaya", charge.holders(self.new))
+        asked = []
+        c._charge_cli = lambda what, *more: asked.append((what,) + more) or {"state": "gone"}
+        for info in (None, {"hosts": []}, {"hosts": [{"name": "quince", "modules": ["control-spare"]}, {"name": "papaya", "modules": ["control"]}]}):
+            with mock.patch.object(c, "fleet_info", lambda fresh=False, _i=info: _i):
+                c._forget_others("")
+            self.assertIn("papaya", charge.holders(self.new), info)
+        self.assertEqual(asked, [])
+        swapped = {"hosts": [{"name": "quince", "modules": ["control"]}, {"name": "papaya", "modules": []}]}
+        with mock.patch.object(c, "fleet_info", lambda fresh=False: swapped):
+            c._forget_others("")                # (no spare any more: it is asked to drop the data, and says so)
+        self.assertEqual(asked, [("forget", "--name", "papaya")])
+        self.assertNotIn("papaya", charge.holders(self.new))
 
     def test_a_job_that_runs_there_is_not_cut_off(self):
         self.sent()
@@ -1107,6 +1130,23 @@ class TestHowItEnds(Two):
         self.assertFalse(self.taker().state()["taking"])
         self.assertEqual(charge.read(self.new, spare=True)["role"], charge.SPARE)
 
+
+class TestBrokenHandOver(Two):
+    def test_a_connection_that_breaks_while_it_hands_over(self):
+        """Review of 25 Dec 2026: the machine before stopped and said so, and its data broke off on the way. That was taken for
+        a machine that does not answer: the spare took over with its older copy without a word. Now nothing is taken over,
+        and the one before starts again."""
+        self.sent()
+        self.close_old()
+        write(self.at("papaya", "drops"), "")
+        t = self.take()
+        self.assertIn("the connection broke while it sent its network data", t.error)
+        self.assertIn("take over again", t.error)
+        self.assertEqual(charge.read(self.new, spare=True)["role"], charge.SPARE)
+        os.remove(self.at("papaya", "drops"))
+        self.assertTrue(os.path.exists(self.at("papaya", "runs")))     # (the undo started it again)
+        self.assertEqual(self.take().error, "")                         # (the next try takes over, with its newest data)
+        self.assertEqual(charge.read(self.new)["role"], charge.ACTING)
 
 class TestCutOff(Two):
     """The spare's machine loses its power after each step; then it starts again."""

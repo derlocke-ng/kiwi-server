@@ -6080,8 +6080,14 @@ class Control:
         return [info.get("spare_url") or ""] + [h["control_url"] for h in info.get("hosts") or [] if h.get("control_url")]
 
     def _forget_others(self, name):
-        """A machine that is the spare no more loses the data it had: until it says so, it is asked whether it took over."""
-        known = {h["name"] for h in (self.fleet_info() or {}).get("hosts") or []}
+        """A machine that is the spare no more loses the data it had: until it says so, it is asked whether it took over.
+        Nothing while the network's settings are not read (the list failed: nobody would be known), or still name this machine
+        the spare: right after a takeover, until name_me swapped them, the machine before is the spare and looks like none."""
+        hosts = (self.fleet_info() or {}).get("hosts") or []
+        here = os.environ.get("KIWI_CONTROL_HOST")
+        if not hosts or any(h["name"] == here and spare.MODULE in (h.get("modules") or []) for h in hosts):
+            return
+        known = {h["name"] for h in hosts}
         for other, entry in chargemod.holders(self.fleet_dir).items():
             if other == name or other == "?":
                 continue
@@ -7057,10 +7063,27 @@ class Control:
                 out[who[8:]] = timeline.said_at(e.get("time"), "%d %b %H:%M")
         return out
 
+    def back_here(self):
+        """Whether the accounts send an admin back to this control node. Not right after a takeover: the control page's name
+        leads to the one before until the network's settings name this one and the masters follow (review of 25 Dec 2026:
+        with the password for emergencies only, nobody got in). Asked at that name, with the network's CA; for a minute."""
+        charge = self.charge.now()
+        if not charge["before"]:
+            return True
+        at, said = getattr(self, "_back_heard", None) or (None, None)
+        if at is not None and self.clock() - at < 60:
+            return said
+        back = self.admin_back()
+        heard = chargemod.ask([back[:-len("/login/back")]], [None], os.path.join(self.dir, "ca.pem"), timeout=5) if back else None
+        said = bool(heard) and (heard["role"], heard["number"], heard["name"]) == (chargemod.ACTING, charge["number"], charge["name"])
+        self._back_heard = (self.clock(), said)
+        return said
+
     def accounts_answer(self):
-        """Whether an admin could log in with their account now: account login on and the accounts answering."""
+        """Whether an admin could log in with their account now: account login on, the accounts answering, and their way back
+        leads here."""
         c = self.admin_client()
-        if not c or not self.admin_back():
+        if not c or not self.admin_back() or not self.back_here():
             return False
         from . import play as playmod
         try:

@@ -347,7 +347,78 @@ closed_again() { # SECONDS: its minutes are over within, and no key of it is in 
     while [ $(($(date +%s) - t0)) -lt "$1" ]; do now_open || return 0; sleep 5; done; return 1
 }
 
-STEPS="bound automatic on_demand unlock_disk twice tang_cut tang_alone lists peers planned pause person fallback not_sent two rotate rotate_one removed"
+STEPS="bound automatic on_demand unlock_disk twice tang_cut tang_alone lists peers planned pause person fallback not_sent two rotate rotate_one removed data_disk"
+
+# ---- a data disk of the machine (docs/design/disks.md): a third disk, in LUKS with its LUKS password, in its role's table as the
+# role writes it; the network's settings name it. Its binding is made by data_disks, as an apply makes it
+DD=/dev/disk/by-id/virtio-kiwidata
+kids_of() {     # DEVICE on the machine: the keys its Clevis bindings are made with (each Tang JWE's kid)
+    on $M "python3 -c '
+import base64, json, subprocess
+meta = json.loads(subprocess.run([\"cryptsetup\", \"luksDump\", \"--dump-json-metadata\", \"$1\"], capture_output=True, text=True).stdout)
+def b64(x): return base64.urlsafe_b64decode(x + \"=\" * (-len(x) % 4))
+kids = []
+def walk(jwe):
+    h = json.loads(b64(jwe.split(\".\")[0]))
+    if h.get(\"kid\"): kids.append(h[\"kid\"])
+    for inner in ((h.get(\"clevis\") or {}).get(\"sss\") or {}).get(\"jwe\") or []: walk(inner)
+for t in meta[\"tokens\"].values():
+    if t.get(\"type\") == \"clevis\": walk(t[\"jwe\"][\"protected\"] + \".\")
+print(\" \".join(kids))'"
+}
+header_sum() { on $M "cryptsetup luksDump --dump-json-metadata $DD | sha256sum | head -c 16"; }
+data_opens() {  # its data disk opens with what its Tang servers give for it now (clevis luks pass, no LUKS password)
+    on $M "s=\$(clevis luks list -d $DD | sed -n 's/^\([0-9]*\): .*/\\1/p' | head -n 1); k=\$(mktemp /run/k.XXXXXX)
+        timeout 40 clevis luks pass -d $DD -s \"\$s\" 2>/dev/null | tail -n 1 > \$k; cryptsetup open --test-passphrase --key-file=\$k $DD 2>/dev/null; r=\$?; rm -f \$k; exit \$r"
+}
+data_disks() { kpy "print(unlock.data_disks(h('m'), tgt('m'), servers=servers).get('/mnt/data'))" | tail -n 1; }
+mounts_m() {    # PYTHON-LIST: the machine's data disks in the network's settings (None: none)
+    kpy "
+import yaml
+from kiwiserver import fleettext
+text = open(fleet.path).read()
+util.write_text(fleet.path, fleettext.put(text, ('hosts', P + '-m', 'mounts'), $1), 0o600)"
+}
+
+step_data_disk() {
+    say "== A data disk: bound to the machine's own key, left alone while that is silent, on the new keys after a rotation"
+    local t n a b w o
+    kiwi unlock "$L/fleet.yaml" --at-boot automatic $P-m --quiet
+    unlocked
+    host "[ -e $D/data.qcow2 ] || qemu-img create -q -f qcow2 $D/data.qcow2 256M
+        $V domblklist $P-m | grep -q data.qcow2 || $V attach-disk $P-m $D/data.qcow2 vdc --driver qemu --subdriver qcow2 --targetbus virtio --serial kiwidata --persistent >/dev/null"
+    printf '%s\n' "$PW" | on $M 'set -eu; IFS= read -r pw
+        for i in $(seq 30); do [ -e '$DD' ] && break; sleep 1; done
+        if ! cryptsetup isLuks '$DD'; then k=$(mktemp /run/k.XXXXXX); printf %s "$pw" > $k
+            cryptsetup luksFormat -q --type luks2 --pbkdf argon2id --pbkdf-memory 262144 --key-file $k '$DD'; rm -f $k; fi
+        umask 077; mkdir -p /etc/kiwi-server/disks
+        echo "kiwi-data-mnt-data $(blkid -s UUID -o value '$DD') /mnt/data tang" > /etc/kiwi-server/disks/table'
+    check $? "$P-m has a data disk in LUKS, in its role's table"
+    mounts_m "['$DD /mnt/data ext4']"
+    [ "$(kpy "print(unlock.data_rows(h('m')))")" = "[('/mnt/data', 'tang')]" ]; check $? "its settings name it, bound to its Tang servers"
+    a=$(data_disks); [ "$a" = bound ]; check $? "an apply binds it ($a)"
+    t=$(thp); [ "$(kids_of $DD)" = "$t" ]; check $? "its binding is to $P-m's own key on t1 (${t:0:12}…), as its system disk's"
+    kiwi unlock "$L/fleet.yaml" --at-boot on-demand $P-m --quiet
+    closed_again 90; ! now_open; check $? "On demand: t1 is silent for $P-m now"
+    a=$(header_sum); o=$(data_disks); b=$(header_sum)
+    [ "$o" = bound ] && [ "$a" = "$b" ]; check $? "an apply while t1 is silent for it: bound, its LUKS header untouched ($o)"
+    ! data_opens; check $? "...and what t1 gives for it opens nothing now"
+    kiwi rotate "$L/fleet.yaml" ring t1 2>&1 | sed 's/^/    /'
+    n=$(thp)
+    [ -n "$n" ] && [ "$n" != "$t" ] && [ "$(kids_of $DD)" = "$n" ]; check $? "Rotate keys of t1 while On demand: its data disk is on the new key (${n:0:12}…)"
+    ! on $T1 "podman exec kn-tang-t1 sh -c 'ls -d /db/machines/$P-m.old.* /db/.$t.jwk'" >/dev/null 2>&1; check $? "its key before is gone from t1"
+    closed_again 30; check $? "t1 is silent for $P-m again after the rotation"
+    cut m; w=$(waits 45); check $? "a power cut: it waits ($w)"
+    kiwi unlock "$L/fleet.yaml" $P-m --quiet >/dev/null 2>&1; o=$(opens 120); check $? "Unlock disk: it runs ($o)"
+    kiwi unlock "$L/fleet.yaml" $P-m --quiet >/dev/null 2>&1
+    data_opens; check $? "while its minutes last, the new key opens its data disk"
+    # as it was: no data disk, Automatic
+    mounts_m None
+    on $M "rm -f /etc/kiwi-server/disks/table"
+    host "$V detach-disk $P-m vdc --persistent >/dev/null; rm -f $D/data.qcow2"
+    kiwi unlock "$L/fleet.yaml" --at-boot automatic $P-m --quiet
+    unlocked
+}
 
 step_rotate() {
     say "== Rotate keys of t1: a new key of its own, its disk bound to it with its LUKS password, the key before gone"

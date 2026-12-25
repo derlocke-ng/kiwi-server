@@ -255,7 +255,8 @@ rings() {
     tmp=$(mktemp -d -p "${KIWI_AGENT_RUN:-/run}" kiwi-rings.XXXXXX) || return 0
     chmod 0700 "$tmp"
     for slot in $slots; do
-        clevis luks pass -d "$dev" -s "$slot" > "$tmp/key" 2>/dev/null && [ -s "$tmp/key" ] && break
+        # (the last line: cryptsetup's warning on a machine low on memory comes before the key, unlock.ADD_KEY_SCRIPT)
+        clevis luks pass -d "$dev" -s "$slot" 2>/dev/null > "$tmp/said" && tail -n 1 "$tmp/said" > "$tmp/key" && [ -s "$tmp/key" ] && break
         : > "$tmp/key"
     done
     if [ ! -s "$tmp/key" ]; then

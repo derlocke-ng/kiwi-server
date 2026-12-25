@@ -147,8 +147,12 @@ if cryptsetup open --test-passphrase --key-file="$d/new" "$dev" >/dev/null 2>&1;
 fi
 slot=$(clevis luks list -d "$dev" 2>/dev/null | sed -n 's/^\([0-9]*\):.*/\1/p' | head -1)
 [ -n "$slot" ] || { echo none; exit 0; }
-clevis luks pass -d "$dev" -s "$slot" > "$d/old" || exit 1
-cryptsetup luksAddKey --batch-mode --key-file="$d/old" "$dev" "$d/new" || exit 1
+# (Clevis checks the key with `cryptsetup open --test-passphrase` and lets its stdout through: on a machine low on memory
+# cryptsetup 2.7 says there, before the key, that the key slot may need more than is free. The key Clevis made is one line,
+# the last. luksAddKey says the same, and stdout is this script's answer: backlog 464, 25 Dec 2026)
+clevis luks pass -d "$dev" -s "$slot" > "$d/said" || exit 1
+tail -n 1 "$d/said" > "$d/old"
+cryptsetup luksAddKey --batch-mode --key-file="$d/old" "$dev" "$d/new" >&2 || exit 1
 cryptsetup open --test-passphrase --key-file="$d/new" "$dev" >/dev/null 2>&1 || exit 1
 echo "added $dev"; echo "header $(headsum "$dev")"
 '''

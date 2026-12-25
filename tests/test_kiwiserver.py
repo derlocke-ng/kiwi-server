@@ -26054,7 +26054,7 @@ class TestFirstRunPage(StoreBase):
             self.assertEqual(api("GET", move, token="nope")[0], 401)
             # no part: the machine's parts, where one can go (set up, of its kind), what is kept ready of it
             code, got = api("GET", move)
-            self.assertEqual((code, got), (200, {"parts": [part, "backup"], "targets": [b],
+            self.assertEqual((code, got), (200, {"parts": [part, "backup"], "targets": [b], "starts": [],
                                                  "standby": [{"part": "cloud", "ready_on": b, "age": 42}]}))
             self.assertEqual(api("GET", move, token=None, cookie=cookie), (200, got))          # the page's login too
             self.assertEqual(api("GET", "/api/v1/hosts/%s/move" % a), (200, got))
@@ -26063,7 +26063,7 @@ class TestFirstRunPage(StoreBase):
             code, got = api("GET", move + "?part=%s&to=%s" % (part, b))
             self.assertEqual(code, 200)
             self.assertEqual(got, {"part": part, "name": plan["name"], "steps": plan["steps"], "notes": plan["notes"],
-                                   "stops": [], "targets": [b], "standby": [{"part": "cloud", "ready_on": b, "age": 42}]})
+                                   "stops": [], "targets": [b], "starts": [], "standby": [{"part": "cloud", "ready_on": b, "age": 42}]})
             self.assertIn("makes one last backup", self.ask("/hosts/%s/move?part=%s&to=%s" % (a, part, b), cookie=cookie)[1])
             got = api("GET", move + "?part=%s&to=%s&gone=1" % (part, b))[1]
             self.assertEqual(got["notes"][-1], "from its newest backup")
@@ -28346,7 +28346,7 @@ class TestRecovery(Base):
             with self.assertRaises(SystemExit):
                 cli.main(["switch", f.path, "vault", "papaya", "--yes"])
             self.assertIn("papaya is unreachable", buf.getvalue())
-            self.assertIn("install it anew under its name", buf.getvalue())
+            self.assertIn("With --gone it starts on lychee with the copy there", buf.getvalue())
             self.assertFalse(any("stop" in sc for _t, sc in ran if _t == "core@papaya"))
             away, ran[:] = False, []
             err = io.StringIO()
@@ -29472,10 +29472,11 @@ class TestRecovery(Base):
         papaya = f.raw["hosts"]["papaya"]
         kept = self.network(papaya=dict(papaya, keep_ready={"vault": "lychee"}))
         machine = next(k for k in self.report(kept)[0]["cases"] if k["id"] == "machine")
-        self.assertIn("Warm standby on a second machine: vault of papaya on lychee. That replica is for a switchover while its "
-                      "machine runs", machine["by_itself"])
-        self.assertFalse(any("switch" in (h["command"] or "") for h in machine["how"]))     # not from a dead machine
-        gone = next(h for h in ways(machine) if h["command"].endswith("--gone"))   # per machine with backups: a button
+        self.assertIn("Warm standby on a second machine: vault of papaya on lychee. You start the app there; what was written after "
+                      "its last copy, a minute old normally, is lost.", machine["by_itself"])
+        there = [h["command"] for h in machine["how"] if "switchover" in (h["command"] or "")]
+        self.assertEqual(there, ["kiwi-server switchover fleet.yaml vault papaya --gone"])      # a person's, with what is lost
+        gone = next(h for h in ways(machine) if re.search(r" move .*--gone$", h["command"]))    # per machine with backups: a button
         self.assertRegex(gone["command"], r"^kiwi-server move fleet\.yaml <app> [a-z]+ <other machine> --gone$")
         self.assertRegex(gone["page"], r"^/hosts/[a-z]+\?tab=services#move$")
         self.assertTrue(gone["app"].startswith("move:"))

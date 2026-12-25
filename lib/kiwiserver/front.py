@@ -63,7 +63,7 @@ NOUNS = {
     ),
     "app": (
         ("move", "<app> <from> <to>", "an app to another machine, with its data", "move"),
-        ("switchover", "<app>", "switch an app over to its warm standby", "switchover"),
+        ("switchover", "<app>", "switch an app over to its warm standby (--gone: its machine does not answer)", "switchover"),
         ("warm-standby", "", "the apps another machine keeps a warm standby of", "warm-standby"),
         ("list", "[machine...]", "what happens to each app when its machine stops", "parts"),
     ),

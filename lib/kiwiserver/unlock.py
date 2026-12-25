@@ -755,8 +755,9 @@ def rotate_ring(server, ring, names=()):
     for each of `names` (machines, NAME.now their emergency keys: tangkeys.py `new`). The old ones stay and answer as before,
     so what is bound to them still opens until `retire` (a machine bound anew) or `finish_ring`."""
     from . import tangkeys
-    # what tangd-rotate-keys does, which not every tang image has: the keys hidden, new ones made
-    _in_ring(server, ring, "sh -c 'set -e; o=$(stat -c %u:%g /db); cd /db; for k in *.jwk; do [ -e \"$k\" ] && mv \"$k\" \".$k\"; done; "
+    # what tangd-rotate-keys does, which not every tang image has: the keys hidden, new ones made. ./ before a name: a
+    # thumbprint may begin with "-", which mv took for its options (the lab, 25 Dec 2026: "-5nVDo….jwk", the rotation stopped)
+    _in_ring(server, ring, "sh -c 'set -e; o=$(stat -c %u:%g /db); cd /db; for k in *.jwk; do [ -e \"$k\" ] && mv \"./$k\" \"./.$k\"; done; "
                            "g=$(command -v tangd-keygen || echo /usr/libexec/tangd-keygen); \"$g\" /db; chown -R \"$o\" /db'")
     renew(server, ring, names)
     _forget_ring(server, ring)

@@ -251,6 +251,33 @@ class TestTheScriptInTheContainer(unittest.TestCase):
         self.s.t("gone", "quince")
         self.assertFalse([f for f in os.listdir(os.path.join(self.s.db(), "machines")) if f.startswith("quince.")])
 
+    def test_a_key_whose_name_begins_with_a_dash(self):
+        """A thumbprint may begin with "-" (the lab, 25 Dec 2026): cat and mv took such a name for their options."""
+        os.rename(os.path.join(self.s.db(), "sign.jwk"), os.path.join(self.s.db(), "-5nVDo.jwk"))
+        with open(os.path.join(self.s.db(), "-exch.jwk"), "w") as f:
+            f.write('{"kty":"EC","key_ops":["deriveKey"]}')
+        self.s.t("may", "1", "quince")
+        self.s.t("new", "quince")
+        self.assertTrue(self.s.answers("quince"))
+
+    def test_a_rotation_hides_keys_whose_name_begins_with_a_dash(self):
+        from kiwiserver import unlock
+        got = []
+        with mock.patch.object(unlock, "_in_ring", lambda _s, _r, command: got.append(command)), \
+                mock.patch.object(unlock, "renew", lambda *a: None), mock.patch.object(unlock, "_forget_ring", lambda *a: None):
+            unlock.rotate_ring(types.SimpleNamespace(name="lime"), "infra")
+        db = self.s.db()
+        for name in ("-5nVDo.jwk", "abc.jwk"):
+            with open(os.path.join(db, name), "w") as f:
+                f.write("{}")
+        with open(os.path.join(self.s.bin, "tangd-keygen"), "w") as f:
+            f.write('#!/bin/sh\necho "{}" > "$1/new.jwk"\n')
+        os.chmod(os.path.join(self.s.bin, "tangd-keygen"), 0o755)
+        r = subprocess.run(got[0].replace("/db", db), shell=True, capture_output=True, text=True, env=self.s.env, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([f for f in os.listdir(db) if f.endswith(".jwk") and not f.startswith(".")], ["new.jwk"])
+        self.assertTrue(os.path.exists(os.path.join(db, ".-5nVDo.jwk")) and os.path.exists(os.path.join(db, ".abc.jwk")))
+
     def test_only_its_commands(self):
         self.assertEqual(self.s.t("rm", ok=False).returncode, 2)
 

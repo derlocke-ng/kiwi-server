@@ -55,7 +55,7 @@ into() {        # it answers for this key
 out() { rm -f "/dev/shm/kiwi/$1.jwk" "/dev/shm/kiwi/$1.min"; }
 make() {        # a key that has no advertisement yet was never given to anyone: made again
     [ ! -s "machines/$1.adv" ] || return 0
-    sig=; for k in *.jwk; do case $(cat "$k") in *'"sign"'*) sig=$k; break ;; esac; done
+    sig=; for k in ./*.jwk; do case $(cat "$k") in *'"sign"'*) sig=$k; break ;; esac; done
     [ -n "$sig" ] || { echo "it has no signing key" >&2; exit 1; }
     m=machines/$1
     jose jwk gen -i '{"alg":"ECMR"}' -o "$m.jwk.new"; jose jwk thp -i "$m.jwk.new" -o "$m.thp"; mv -f "$m.jwk.new" "$m.jwk"

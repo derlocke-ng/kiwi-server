@@ -25,7 +25,7 @@ import yaml
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_kiwiserver import Base, have, write  # noqa: E402
-from kiwiserver import bootrelay, cli, luks, remote, unlock, util, wgeasy  # noqa: E402
+from kiwiserver import asleep, bootrelay, cli, control, luks, remote, store, ui, unlock, util, wgeasy  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 
@@ -469,6 +469,16 @@ class TestAnAddressNotKnown(Tunnel):
         """What sshd writes when a boot system logs in with its key."""
         self.tries.append("%d.123456 crumble sshd-session[%d]: %s" % (self.now, pid, said % (address, self.prints.get(name, name))))
 
+    def ss_says(self, held):
+        """ss's lines for (process, where it dialed from, port, else damson's) of each login that holds one."""
+        return "".join(
+            'LISTEN 0 128 172.64.0.1:%d 0.0.0.0:* users:(("sshd-session",pid=%d,fd=9))\n' % (port, p) + (
+                'ESTAB 0 0 %s:22 %s:40112 users:(("sshd-session",pid=%d,fd=4),("sshd-session",pid=%d,fd=4))\n' % (
+                    ("[::ffff:203.0.113.10]", "[%s]" % a, p, 9 * 10 ** 6 + p) if ":" in a else ("203.0.113.10", a, p, 9 * 10 ** 6 + p)) if a else "")
+            # (what it hands on comes from the VPN server's container, over the same process)
+            + 'ESTAB 0 0 172.64.0.1:%d 172.64.0.2:51000 users:(("sshd-session",pid=%d,fd=11))\n' % (port, p)
+            for p, a, port in (x if len(x) == 3 else x + (61009,) for x in held))
+
     def look(self, *ask, dump=True, ok=True):
         """The gate runs once, as its timer does, or asked for something: what it says."""
         write(self.path("dump"), "PRIVATE=\tSERVER=\t51820\toff\n" + "".join(
@@ -477,20 +487,17 @@ class TestAnAddressNotKnown(Tunnel):
             fh.write("".join(t + "\n" for t in self.tries))
         write(self.path("uptime"), "%d.42 100.00\n" % self.up)
         write(self.path("ps"), "".join("%d %d %s\n" % x for x in self.logins))
-        write(self.path("ss"), "".join(                                        # each holds damson's port, dialed from its address
-            'LISTEN 0 128 172.64.0.1:61009 0.0.0.0:* users:(("sshd-session",pid=%d,fd=9))\n' % p + (
-                'ESTAB 0 0 %s:22 %s:40112 users:(("sshd-session",pid=%d,fd=4),("sshd-session",pid=%d,fd=4))\n' % (
-                    ("[::ffff:203.0.113.10]", "[%s]" % a, p, 9 * 10 ** 6 + p) if ":" in a else ("203.0.113.10", a, p, 9 * 10 ** 6 + p)) if a else "")
-            # (what it hands on comes from the VPN server's container, over the same process)
-            + 'ESTAB 0 0 172.64.0.1:61009 172.64.0.2:51000 users:(("sshd-session",pid=%d,fd=11))\n' % p for p, a in self.held))
+        write(self.path("ss"), self.ss_says(self.held))
         self.tools.setdefault("podman", '[ "$1" = inspect ] && { echo 172.64.0.2; exit 0; }\ncat %s/dump\n' % self.d)
         env = self.stand_ins(self.d, nft="cat > /dev/null\n", getent="exit 0\n", logger="exit 0\n", journalctl='echo "$*" >> %s/asked\nfor a; do case $a in @*) since=${a#@} ;; esac; done\n'
                                         'awk -v since="${since:-0}" \'int($1) >= since\' %s/journal\n' % (self.d, self.d),
                              ss="cat %s/ss\n" % self.d, ps="while read -r p x; do [ ! -e /proc/$p ] || echo $p $x; done < %s/ps\n" % self.d,
                              # (every login that is to end is looked up so: with the lines as they are by then)
-                             pgrep='echo "$*" >> %s/cut\ncp %s/authorized_keys %s/lines-then\ncat %s/logins 2>/dev/null\n' % ((self.d,) * 4),
+                             # (ss-next: who holds a port right after that list was made)
+                             pgrep='echo "$*" >> %s/cut\ncp %s/authorized_keys %s/lines-then\ncat %s/logins 2>/dev/null\n'
+                                   '[ ! -e %s/ss-next ] || mv %s/ss-next %s/ss\n' % ((self.d,) * 7),
                              **dict({"date": '[ "$*" = +%%s ] && { echo %d; exit 0; }\nexec /bin/date "$@"\n' % self.now}, **self.tools))
-        if ask[:1] == ("allow",) and len(ask) == 3:
+        if ask[:1] in (("allow",), ("check",)) and len(ask) == 3:
             ask += (self.beside,)
         r = subprocess.run(["sh", "-c", self.script, "gate"] + list(ask), stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode == 0, ok, r.stderr)
@@ -692,6 +699,50 @@ class TestAnAddressNotKnown(Tunnel):
         self.look()
         self.assertEqual((self.let_in("damson"), self.was_cut()), ([self.OLD], True))
 
+    def test_the_end_of_one_machines_address_leaves_another_ones_tunnel(self):
+        """Two machines wait after a power cut. The first one is unlocked and is on the VPN again, so its address is allowed no
+        longer: the second one's tunnel, through which its disk is being opened just then, stays."""
+        self.allowed()
+        first, second, half = (self.process("sshd-session: kiwi-relay") for _ in range(3))
+        time.sleep(0.5)
+        self.logins = [(p.pid, 5, "sshd-session: kiwi-relay") for p in (first, second, half)]
+        self.held = [(first.pid, self.NEW), (second.pid, self.OLD, 61012)]
+        write(self.path("logins"), "".join("%d\n" % p.pid for p in (first, second, half)))
+        self.look("end", "damson")
+        # (one half way in may be the first one's: it read the lines as they were)
+        self.assertEqual((first.wait(timeout=10), half.wait(timeout=10)), (-9, -9))
+        self.assertIsNone(second.poll())
+        self.held = [(second.pid, self.OLD, 61012)]
+        self.assertEqual(self.said("up"), ["kumquat %s 1" % self.OLD])
+        self.look("cut")                                                       # a machine's key is another one: nobody stays
+        self.assertEqual(second.wait(timeout=10), -9)
+
+    def test_a_tunnel_that_comes_while_another_address_ends_stays(self):
+        """Its login was on the list of those to end, and took its port by its right a moment later."""
+        self.allowed()
+        first, second = (self.process("sshd-session: kiwi-relay") for _ in range(2))
+        time.sleep(0.5)
+        self.logins = [(p.pid, 5, "sshd-session: kiwi-relay") for p in (first, second)]
+        self.held = [(first.pid, self.NEW)]
+        write(self.path("logins"), "%d\n%d\n" % (first.pid, second.pid))
+        write(self.path("ss-next"), self.ss_says([(second.pid, self.OLD, 61012)]))
+        self.look("end", "damson")
+        self.assertEqual(first.wait(timeout=10), -9)
+        self.assertFalse(os.path.exists(self.path("ss-next")))
+        self.assertIsNone(second.poll())
+
+    def test_an_address_is_checked_and_nothing_changes(self):
+        self.allowed()
+        self.dials("damson", self.THIEF)
+        before = read(self.path("run.allowed"))
+        self.look("check", "damson", self.THIEF)
+        self.assertIn("does not dial from this address now", self.look("check", "damson", "192.0.2.99", ok=False)[-1])
+        self.peers[3] = (self.OLD, self.now)
+        self.assertIn("on the VPN from another address", self.look("check", "damson", self.THIEF, ok=False)[-1])
+        self.assertIn("the VPN server does not answer", self.look("check", "damson", self.THIEF, dump=False, ok=False)[-1])
+        self.assertEqual((read(self.path("run.allowed")), self.let_in("damson"), self.was_cut()), (before, [self.OLD, self.NEW], False))
+        self.look("check", "damson", "", ok=False)
+
     def test_a_look_that_was_broken_off_before_the_cut_is_made_up_for(self):
         self.look()
         write(self.path("run.cut"), "")
@@ -775,6 +826,8 @@ class TestAnAddressNotKnown(Tunnel):
         self.assertIn("open damson %s" % self.OLD, self.look("list"))
         self.assertEqual(late.wait(timeout=10), -9)
         self.assertEqual(self.look(ok=False), ["cannot write %s/authorized_keys" % self.d])     # its unit says so
+        self.dials("damson", self.THIEF)                                       # and none is said to be fine that could not be let in
+        self.assertEqual(self.look("check", "damson", self.THIEF, ok=False), ["cannot write %s/authorized_keys" % self.d])
 
     def test_what_hangs_ends_and_the_look_goes_on(self):
         self.allowed()
@@ -1144,7 +1197,7 @@ class TestAllowOnce(Tunnel):
             text, _err = self.unlock(f, "--addresses")
         # (crumble-b's clock is 1000 s slow: its times are by this one)
         self.assertEqual(got["asks"], [{"machine": "damson", "address": self.NEW, "was": [self.OLD], "near": "range", "site": [], "here": False,
-                                        "wait": None, "beside": [], "others": [], "more": 0, "copied": False, "changes": False,
+                                        "wait": None, "beside": [], "others": [], "more": 0, "copied": False, "changes": False, "let": [],
                                         "first": self.NOW - 300, "last": self.NOW - 5, "masters": ["crumble", "crumble-b"]}])
         self.assertEqual((got["allowed"], got["silent"]), ([], []))
         self.assertEqual({s for _t, s in asked}, {"list"})
@@ -1158,14 +1211,19 @@ class TestAllowOnce(Tunnel):
         f = self.carried()
         ask = self.says(self.knock())
         self.assertEqual(len(self.dials(f, self.says(), ask)["asks"]), 1)
-        # the master in use lets it in from there: its home is where it was
-        self.assertEqual(self.dials(f, self.says("open damson " + self.NEW), ask)["asks"], [])
-        self.assertEqual(self.dials(f, self.says("allowed damson %s %d %d" % (self.NEW, self.NOW - 9, self.NOW + 900)), ask)["asks"], [])
+        # one master lets it in from there: who comes over the other one does not reach it, so that one is still a question
+        for said in ("open damson " + self.NEW, "allowed damson %s %d %d" % (self.NEW, self.NOW - 9, self.NOW + 900)):
+            x = self.dials(f, self.says(said), ask)["asks"][0]
+            self.assertEqual((x["let"], x["masters"]), (["crumble"], ["crumble-b"]))
+            self.assertIn("crumble lets it in from there already: allowed here, it answers through crumble-b too.", bootrelay.dial_words(x))
+            self.assertEqual(self.dials(f, self.says(said), self.says(self.knock(), said))["asks"], [])
+        # (the first tries, noted before a master knew the address, are no question)
+        self.assertEqual(self.dials(f, self.says(self.knock(), "open damson " + self.NEW))["asks"], [])
         # a machine of its site is on the VPN from another address there, since it dials
         x = self.dials(f, self.says("seen plain %s %d" % (self.OLD, self.NOW - 100)), ask)["asks"][0]
         self.assertEqual((x["site"], x["here"], x["wait"]), ([{"machine": "plain", "address": self.OLD}], False, None))
-        self.assertIn("plain stands at the same place and is on the VPN from %s: nothing is allowed. If it stands elsewhere, set its site."
-                      % self.OLD, bootrelay.dial_words(x))
+        self.assertIn("plain stands at the same place and is on the VPN from %s: nothing is allowed. If it stands elsewhere, set its site. "
+                      "If both stand there, behind a carrier NAT, unlock it over its LAN or at its console." % self.OLD, bootrelay.dial_words(x))
         # from this very address
         x = self.dials(f, self.says("seen plain %s %d" % (self.NEW, self.NOW - 100)), ask)["asks"][0]
         self.assertEqual((x["site"], x["here"]), ([], True))
@@ -1320,10 +1378,11 @@ class TestAllowOnce(Tunnel):
             word = ask.split()
             if word[0] == "end":
                 state["allowed"].pop(word[1], None)
-            elif word[0] == "allow":
+            elif word[0] in ("allow", "check"):
                 if not any(x.startswith("knock %s %s " % tuple(word[1:3])) for x in has) and word[2] not in dials:
                     raise KiwiError("%s does not dial from this address now" % word[1])
-                state["allowed"][word[1]] = word[2]
+                if word[0] == "allow":
+                    state["allowed"][word[1]] = word[2]
             return self.says(*list(has) + ["allowed %s %s %d %d" % (n, a, self.NOW, self.NOW + bootrelay.ALLOW) for n, a in state["allowed"].items()])
         return says
 
@@ -1426,8 +1485,140 @@ class TestAllowOnce(Tunnel):
             got, _silent = bootrelay.allow(f.hosts["damson"], self.NEW)
         self.assertEqual(got["masters"], ["crumble", "crumble-b"])
         self.assertEqual([(m, " ".join(q.split()[:3])) for m, q in asked if q != "list"],
-                         [("crumble", "end damson"), ("crumble-b", "end damson"),
+                         [("crumble", "check damson " + self.NEW), ("crumble-b", "check damson " + self.NEW),
+                          ("crumble", "end damson"), ("crumble-b", "end damson"),
                           ("crumble", "allow damson " + self.NEW), ("crumble-b", "allow damson " + self.NEW)])
+
+    def test_the_master_that_knows_it_already_hinders_no_other(self):
+        """The person's VPN goes through crumble-b, which has not heard of the home since it restarted."""
+        f = self.carried()
+        asked = []
+        a, b = self.masters(asked, crumble=self.gate("open damson " + self.NEW), crumble_b=self.gate(self.knock()))
+        with a, b:
+            self.assertEqual(bootrelay.allow(f.hosts["damson"], self.NEW)[0]["masters"], ["crumble-b"])
+            self.assertEqual(bootrelay._record(f)["allowed"]["damson"]["masters"], ["crumble-b"])
+        self.assertEqual({m for m, q in asked if q != "list"}, {"crumble-b"})
+        # typed, and on no list: judged by the one that does not know it
+        a, b = self.masters(asked, crumble=self.gate("open damson " + self.THIEF), crumble_b=self.gate(dials=[self.THIEF]))
+        with a, b:
+            self.assertEqual(bootrelay.allow(f.hosts["damson"], self.THIEF)[0]["masters"], ["crumble-b"])
+        a, b = self.masters(asked, crumble=self.gate("open damson " + self.THIEF), crumble_b=self.gate("open damson " + self.THIEF))
+        with a, b, self.assertRaisesRegex(KiwiError, "its masters know this address already"):
+            bootrelay.allow(f.hosts["damson"], self.THIEF)
+
+    def test_an_address_that_no_master_would_allow_takes_nothing_away(self):
+        f = self.carried()
+        asked = []
+        gates = [self.gate(self.knock()), self.gate(self.knock())]
+        a, b = self.masters(asked, crumble=gates[0], crumble_b=gates[1])
+        with a, b:
+            bootrelay.allow(f.hosts["damson"], self.NEW)
+            asked.clear()
+            with self.assertRaisesRegex(KiwiError, "not allowed, the address allowed before stays: crumble: .*does not dial from this address now"):
+                bootrelay.allow(f.hosts["damson"], self.THIEF)
+            self.assertEqual([(x["address"], x["masters"]) for x in bootrelay.ask_dials(f)["allowed"]], [(self.NEW, ["crumble", "crumble-b"])])
+            self.assertEqual(bootrelay._record(f)["allowed"]["damson"]["address"], self.NEW)
+        self.assertNotIn("end", {q.split()[0] for _m, q in asked})
+        # one of them would: the other address goes, on every master
+        a, b = self.masters(asked, crumble=gates[0], crumble_b=lambda q, own=self.gate(self.knock(), dials=[self.THIEF]): own(q))
+        with a, b:
+            self.assertEqual(bootrelay.allow(f.hosts["damson"], self.THIEF)[0]["masters"], ["crumble-b"])
+            self.assertEqual([x["address"] for x in bootrelay.ask_dials(f)["allowed"]], [self.THIEF])
+
+    def test_a_master_that_refused_an_address_is_not_on_record_for_it(self):
+        """It says so, is away afterwards, and the home gets another address: nothing of the first one is left there."""
+        f = self.carried()
+        a, b = self.masters([], crumble=self.gate(self.knock()), crumble_b=self.gate())
+        with a, b:
+            self.assertEqual(bootrelay.allow(f.hosts["damson"], self.NEW)[0]["masters"], ["crumble"])
+        a, b = self.masters([], crumble=self.gate(self.knock(self.THIEF)), crumble_b=None)
+        with a, b:
+            self.assertEqual(bootrelay.allow(f.hosts["damson"], self.THIEF)[0]["masters"], ["crumble"])
+
+    def test_the_record_lasts_as_long_as_the_last_masters_allowance(self):
+        """Each master takes its time to answer, so the second one's 30 minutes begin more than a minute after the first question."""
+        f = self.carried()
+        ends = {}
+
+        def slow(name, took, knocks):
+            def says(ask):
+                if ask.startswith("allow "):
+                    self.NOW += took
+                    ends[name] = self.NOW + bootrelay.ALLOW
+                return self.says(*[self.knock(a) for a in knocks] + (["allowed damson %s %d %d" % (self.NEW, self.NOW, ends[name])] if name in ends else []))
+            return says
+        a, b = self.masters([], crumble=slow("crumble", 55, [self.NEW]), crumble_b=slow("crumble-b", 70, [self.NEW]))
+        with a, b:
+            bootrelay.allow(f.hosts["damson"], self.NEW)
+        self.assertGreaterEqual(bootrelay._record(f)["allowed"]["damson"]["until"], ends["crumble-b"] + 60)
+        self.NOW = ends["crumble-b"] - 5
+        a, b = self.masters([], crumble=self.gate(self.knock(self.THIEF)), crumble_b=None)
+        with a, b, self.assertRaisesRegex(KiwiError, "crumble-b does not answer and may let damson in"):
+            bootrelay.allow(f.hosts["damson"], self.THIEF)
+
+    def test_the_record_is_saved_before_a_master_allows(self):
+        """In a store that is open it is in RAM: a power cut of the control node would forget who lets the address in."""
+        f, done = self.carried(), []
+
+        def heard(own):
+            def says(ask):
+                done.append(ask.split()[0])
+                return own(ask)
+            return says
+
+        def sync(st):
+            done.append("saved " + bootrelay._record(f)["allowed"]["damson"]["address"])
+        a, b = self.masters([], crumble=heard(self.gate(self.knock())), crumble_b=heard(self.gate(self.knock())))
+        with a, b, mock.patch.object(store.Store, "sync", sync):
+            bootrelay.allow(f.hosts["damson"], self.NEW)
+        self.assertEqual(done, ["list", "list", "saved " + self.NEW, "allow", "allow", "saved " + self.NEW])
+        done.clear()
+        with a, b, mock.patch.object(store.Store, "sync", mock.Mock(side_effect=KiwiError("the disk is full"))), self.assertRaisesRegex(KiwiError, "full"):
+            bootrelay.allow(f.hosts["kumquat"], self.NEW)
+        self.assertNotIn("allow", done)
+
+    def test_the_masters_are_asked_side_by_side(self):
+        """Each may take most of a minute, and the control page gives the whole question 90 s: one that hangs is silent, what
+        the others said is kept."""
+        f = self.carried()
+        both, over = threading.Barrier(2), threading.Event()
+        self.addCleanup(over.set)
+
+        def slow(ask):
+            both.wait(20)                                                      # (one after the other: it breaks)
+            return self.says(self.knock())
+        a, b = self.masters([], crumble=slow, crumble_b=slow)
+        with a, b:
+            self.assertEqual(bootrelay.ask_dials(f)["asks"][0]["masters"], ["crumble", "crumble-b"])
+
+        def hangs(ask):
+            over.wait(60)
+            return self.says()
+        a, b = self.masters([], crumble=hangs, crumble_b=self.says(self.knock()))
+        with a, b, mock.patch.object(bootrelay._ask_all, "__defaults__", (None, 0.5)):
+            got = bootrelay.ask_dials(f)
+        self.assertEqual((got["silent"], got["asks"][0]["masters"]), (["crumble"], ["crumble-b"]))
+        c = control.Control(f.path)
+        with mock.patch.object(c, "locked", lambda: False), mock.patch.object(
+                subprocess, "run", mock.Mock(side_effect=subprocess.TimeoutExpired("kiwi-server", 90))):
+            self.assertEqual(c.new_addresses("damson"), {"error": "The masters took too long to answer."})
+            with self.assertRaisesRegex(KiwiError, "took too long"):
+                c.tunnel_doubt("damson")
+        self.assertLessEqual(bootrelay.ASKED, 75)
+
+    def test_no_answer_is_not_nothing_to_allow(self):
+        f = self.carried()
+        a, b = self.masters([], crumble=None, crumble_b=None)
+        with a, b:
+            out, err = self.unlock(f, "damson", "--addresses")
+        self.assertIn("not known", out)
+        self.assertNotIn("no machine dials", out)
+        self.assertIn("crumble, crumble-b could not be asked", err)
+        page = json.dumps(ui.new_address_place("damson", {"asks": [], "allowed": [], "silent": ["crumble", "crumble-b"]}))
+        self.assertNotIn("Nothing to allow", page)
+        self.assertIn("Not known", page)
+        self.assertIn("could not be asked", page)
+        self.assertIn("Nothing to allow", json.dumps(ui.new_address_place("damson", {"asks": [], "allowed": [], "silent": []})))
 
     def test_none_is_allowed_while_a_silent_master_may_let_another_one_in(self):
         """Unlock disk would send the LUKS password wherever that master's tunnel leads."""
@@ -1524,6 +1715,15 @@ class TestAllowOnce(Tunnel):
             for address in (self.NEW, self.THIEF, self.OLD):
                 self.assertNotIn(address, json.dumps(rows[key]))
         self.assertIn("several addresses at once", rows["new-addresses"]["problems"][0]["text"])
+        # off is the usual state of one that runs on demand, or that sleeps now: not when it dials
+        off = f.hosts["damson"].cfg
+        for way in ("on_demand", "sleep"):
+            with mock.patch.dict(off, {"on_demand": True} if way == "on_demand" else {}), \
+                    mock.patch.object(asleep, "now_asleep", lambda h, *a: way == "sleep"), \
+                    mock.patch.object(asleep, "window", lambda h: ("22:00", "07:00")), mock.patch.object(cli.config.Fleet, "load", lambda *a, **k: f):
+                self.assertEqual(self.status(f, self.says(self.knock()))["problems"][0]["key"], "new-address", way)
+                row = self.status(f, self.says())
+                self.assertEqual((row["state"], row["problems"]), ("asleep", []), way)
         self.assertEqual(self.status(f, self.says())["problems"][0]["key"], "unreachable")
 
     def test_a_machine_that_waits_through_a_master_is_warned_of_too(self):
@@ -1841,7 +2041,7 @@ class TestTheSender(Tunnel):
         """The LUKS password goes through a master only while the connection that holds the machine's port there comes from
         an address with a right: asked right before, every master that passes the port on."""
         ok, ran = self.send({("10.8.240.9", 22)}, [{"returncode": 0}])
-        self.assertEqual((ok, len(ran), self.asked), (True, 1, [("crumble", ["list"]), ("crumble-b", ["list"])]))
+        self.assertEqual((ok, len(ran), sorted(self.asked)), (True, 1, [("crumble", ["list"]), ("crumble-b", ["list"])]))
         text = self.refused("wrong damson")
         self.assertIn("damson: nothing sent: its unlock tunnel at crumble comes from an address that is not allowed", text)
         self.assertIn("not allowed", self.refused("up damson 198.51.100.7 1", "wrong damson"))      # at one of them
@@ -1858,8 +2058,7 @@ class TestTheSender(Tunnel):
             return unlock.open_disk(self.h, [], **kw)
         with mock.patch.object(unlock, "_forward", lambda *a: ("lime", "127.0.0.1:7500:127.0.0.1:7500")):
             self.assertIn("damson: no Tang server forwarded: its unlock tunnel at crumble", self.refused("wrong damson", by=by))
-            self.said["crumble"] = "up damson 198.51.100.7 0"
-            ok, ran = self.send({("10.8.240.9", 22)}, [{"returncode": 0, "stdout": unlock._CONNECTED.encode()}], by=by)
+        ok, _now, ran = self.world(lambda t, n: set() if n else {self.TUNNEL}, [(5, 0, unlock._CONNECTED)], by, heard=self.heard(lambda t: t < 5))
         self.assertEqual((ok, len(ran)), (True, 1))
 
     def test_a_tunnel_that_becomes_right_is_used(self):
@@ -1918,6 +2117,144 @@ class TestTheSender(Tunnel):
         self.assertFalse(asks("--through", "damson")["safe"])                  # no master
         self.said.update({"crumble": "", "crumble-b": ""})
         self.assertEqual(asks()["why"], "no master says where its unlock tunnel comes from")
+
+    def world(self, answers, sessions, by, until=300, asked=lambda now: None, heard=lambda now: {}):
+        """Unlock disk against a boot system whose ways answer as `answers(now, sessions so far)` says. Each session: (how long,
+        code, what it printed). `heard(now)`: what the masters' gates say. (its result or its error, when it was over, the
+        sessions' addresses)"""
+        now, ran = [0.0], []
+
+        def runner(argv, capture_output=True, timeout=None, **kw):
+            took, code, out = sessions.pop(0)
+            ran.append((now[0], argv[-2]))
+            now[0] += took
+            return mock.Mock(returncode=code, stdout=out.encode(), stderr=b"Connection closed")
+        real = bootrelay._ask_gate
+
+        def gate(m, args, run=None):
+            now[0] += asked(now[0]) or 0
+            self.said.update(heard(now[0]))
+            return real(m, args, run)
+        there = lambda a, p=22, timeout=4: (a, int(p)) in answers(now[0], len(ran))      # noqa: E731
+        with mock.patch.object(remote, "_answers", there), mock.patch.object(remote, "speaks_ssh", there), \
+                mock.patch.object(remote, "shows_key_from", lambda *a, **k: True), mock.patch.object(bootrelay, "_ask_gate", gate), \
+                mock.patch.object(bootrelay, "_ask_all", lambda masters, run=None, within=0: {m.name: x for m in masters for x in [self.one(m)] if x}), \
+                mock.patch.object(time, "time", lambda: 1000 + now[0]), mock.patch.object(unlock, "_forward", lambda *a: ("lime", "x")), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                got = by(runner=runner, clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s), timeout=until)
+            except KiwiError as e:
+                got = e
+        return got, now[0], ran
+
+    def one(self, m):
+        try:
+            return bootrelay._ask_gate(m, ["list"]), time.time()
+        except KiwiError:
+            return None
+
+    TUNNEL, LAN = ("10.8.240.9", 22), ("192.168.2.71", 2222)
+
+    def tang(self, **kw):
+        return unlock.open_disk(self.h, [], **kw)
+
+    def password(self, **kw):
+        return unlock.type_key(self.h, **kw)
+
+    def heard(self, up=lambda t: False, b=lambda t: ""):
+        """What the two masters say at a time: does the first one hold damson's tunnel, and what the other one hears."""
+        return lambda t: {"crumble": "up damson 198.51.100.7 0" if up(t) else "", "crumble-b": b(t)}
+
+    def test_a_tunnel_that_is_cut_is_no_open_disk(self):
+        """Another machine's address ended, or the VPN did: the session ends as it does when the disk opens. The boot system
+        dials again within 20 s, and the Tang server is brought to it once more."""
+        def there(t, n=0):
+            return {self.TUNNEL} if t < 5 or 25 <= t < 60 else set()
+        got, _now, ran = self.world(there, [(5, 255, unlock._CONNECTED), (30, 255, unlock._CONNECTED)], self.tang, heard=self.heard(there))
+        self.assertEqual((got, len(ran)), (True, 2))
+
+    def test_the_luks_password_is_never_sent_twice(self):
+        """CoreOS's boot system counts the tries: once it has the password, a lost connection is no reason to send it again."""
+        def there(t, n=0):
+            return {self.TUNNEL} if t < 5 or t >= 25 else set()
+        got, now, ran = self.world(there, [(5, 255, unlock.GIVEN)], self.password, heard=self.heard(there))
+        self.assertIsInstance(got, unlock.NotKnown)
+        self.assertRegex(str(got), "its boot system has the LUKS password, and whether its disk is open is not known: its boot system answers still. See the console")
+        self.assertEqual(len(ran), 1)
+        self.assertGreater(now, 290)                                           # (looked at for the whole time)
+        # on its LAN too, with a tunnel beside it
+        got, _now, ran = self.world(lambda t, n: {self.LAN, self.TUNNEL}, [(5, 255, unlock.GIVEN)], self.password, heard=self.heard(lambda t: True))
+        self.assertEqual((type(got), len(ran)), (unlock.NotKnown, 1))
+
+        def opens(t, n=0):                                                     # and it did open the disk, a while after the cut
+            return {self.TUNNEL} if t < 5 or 25 <= t < 60 else set()
+        got, now, ran = self.world(opens, [(5, 255, unlock.GIVEN)], self.password, heard=self.heard(opens))
+        self.assertEqual((got, len(ran)), (True, 1))
+        self.assertLess(now, 125)
+        # before it was given, a lost connection is tried again
+        got, _now, ran = self.world(lambda t, n: {self.TUNNEL}, [(5, 255, ""), (5, 0, "")], self.password, heard=self.heard(lambda t: True))
+        self.assertEqual((got, len(ran)), (True, 2))
+
+    def test_a_disk_is_open_when_nobody_hears_its_boot_system_any_more(self):
+        gone = lambda t, n=0: {self.TUNNEL} if t < 5 else set()                # noqa: E731
+        lan = lambda t, n=0: {self.LAN} if t < 5 else set()                    # noqa: E731
+        for by, said in ((self.tang, unlock._CONNECTED), (self.password, unlock.GIVEN)):
+            def ends(there, up=lambda t: False, **kw):
+                got, now, ran = self.world(there, [(5, 255, said)], by, heard=self.heard(lambda t: t < 5 or up(t), **kw))
+                self.assertEqual(len(ran), 1)
+                return got if got is True else str(got), now
+            # said after 40 s through a master, after 10 on its LAN, there with silent masters too
+            self.assertEqual([(got, now < 60) for got, now in [ends(gone)]], [(True, True)])
+            self.assertEqual([(got, now < 25) for got, now in [ends(lan), ends(lan, b=lambda t: None)]], [(True, True)] * 2)
+            # its LAN went, and it still waits: it answers at another address, or a master holds its tunnel
+            self.assertRegex(ends(lambda t, n=0: {self.TUNNEL} | lan(t), up=lambda t: False)[0], "answers still|no master says where")
+            self.assertRegex(ends(lan, up=lambda t: True)[0], "not known: crumble holds its unlock tunnel. See")
+            self.assertRegex(ends(gone, up=lambda t: True)[0], "not known: crumble holds its unlock tunnel. See")
+            # nobody closed that one, so its end says nothing: only the VPN does
+            self.assertRegex(ends(gone, up=lambda t: t < 65)[0], "not known: crumble holds its unlock tunnel")
+            got, now = ends(gone, up=lambda t: t < 65, b=lambda t: "seen damson 198.51.100.7 5" if t > 100 else "")
+            self.assertEqual((got, now < 130), (True, True))
+            # its key at an address that has no right, a master that says nothing
+            self.assertRegex(ends(gone, b=lambda t: "knock damson 192.0.2.66 1 5")[0], "not known: its key dials a master from an address that is not let in. See")
+            self.assertRegex(ends(gone, b=lambda t: "wrong damson" if t > 5 else "")[0], "not known: its key dials a master from an address that is not let in")
+            self.assertRegex(ends(gone, b=lambda t: None if t > 5 else "")[0], "not known: crumble-b says nothing. See")
+            self.assertEqual(ends(gone, b=lambda t: None if 5 < t < 80 else "")[0], True)
+
+    def test_a_tunnels_masters_are_asked_side_by_side(self):
+        both = threading.Barrier(2)
+
+        def gate(m, args, run=None, real=bootrelay._ask_gate):
+            both.wait(20)                                                      # (one after the other: it breaks)
+            return real(m, args, run)
+        with mock.patch.object(bootrelay, "_ask_gate", gate):
+            self.assertEqual(bootrelay.tunnel_doubt(self.h), "")
+
+    def test_an_unlock_whose_end_is_not_known_sends_no_password_after_it(self):
+        typed = []
+        with mock.patch.object(unlock, "open_disk", mock.Mock(side_effect=unlock.NotKnown("damson: not known"))), \
+                mock.patch.object(unlock, "wanted", lambda h: True), mock.patch.object(unlock, "password_over_ssh", lambda h: True), \
+                mock.patch.object(unlock, "type_key", lambda h, **kw: typed.append(h.name)), contextlib.redirect_stderr(io.StringIO()):
+            self.assertNotEqual(cli.main(["unlock", self.f.path, "damson"]), 0)
+        self.assertEqual(typed, [])
+
+    def test_a_tunnel_in_doubt_leaves_the_lan(self):
+        """The masters take 100 s and say nothing useful, twice; then its LAN answers."""
+        self.said["crumble"] = None
+        for by in (lambda **kw: unlock.type_key(self.h, **kw), lambda **kw: unlock.open_disk(self.h, [], **kw)):
+            got, _now, ran = self.world(lambda t, n: set() if n else {self.TUNNEL} | ({self.LAN} if t > 215 else set()),
+                                        [(5, 0, unlock._CONNECTED)], by, asked=lambda t: 50, until=1000)
+            self.assertEqual([a for _t, a in ran], ["root@192.168.2.71"])
+            self.assertIs(got, True)
+        # one slow answer is not the last: the next one says that the tunnel is right
+        got, _now, ran = self.world(lambda t, n: {self.TUNNEL}, [(5, 0, "")], lambda **kw: unlock.type_key(self.h, **kw), until=1000,
+                                    asked=lambda t: self.said.update(crumble=None if t < 100 else "up damson 198.51.100.7 0") or 50)
+        self.assertEqual((got, [a for _t, a in ran]), (True, ["root@10.8.240.9"]))
+        self.said["crumble"] = None
+        # and with no LAN it is over soon, not after the whole time
+        got, now, ran = self.world(lambda t, n: {self.TUNNEL}, [], lambda **kw: unlock.type_key(self.h, **kw), until=1000)
+        self.assertIn("nothing sent: crumble says nothing", str(got))
+        self.assertLess(now, 130)
+        self.assertEqual(ran, [])
 
     def test_the_lan_first_then_the_tunnel(self):
         ok, ran = self.send({("10.8.240.9", 22)}, [{"returncode": 0}])

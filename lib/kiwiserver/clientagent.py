@@ -1049,8 +1049,10 @@ pick() {        # exit|prefer: PICK, a or b (after masters_read), the master tha
 v6_args() {     # yes|no (its never-default): V6, the IPv6 part of a master's connection. The network's VPN carries IPv4 only, so IPv6 is
     # disabled on it. With kiwi-killswitch here nothing more (it blocks IPv6 itself). Without it, the connection that carries
     # the Internet refuses all other IPv6 while it is up: a program gets "network unreachable" at once and takes IPv4, and
-    # nothing leaves by IPv6 beside the VPN. Two policy rules, behind every other VPN's: the LAN's own routes first, then
-    # no way. (Not a route shorter than /7: one for the Internet in pieces, such as 2000::/3, is no LAN's.) They are in the connection's own profile: NetworkManager sets them and takes them away
+    # nothing leaves by IPv6 beside the VPN. Two policy rules: the LAN's own routes first, then no way. (Not a route shorter
+    # than /7: one for the Internet in pieces, such as 2000::/3, is no LAN's.) Another VPN's own rules come before them when
+    # it starts later, and behind them when it was up first (wg-quick takes the next free priority). They are in the
+    # connection's own profile: NetworkManager sets them and takes them away
     # with the connection, also while this agent does not run. Rules, not unreachable routes: a NetworkManager that
     # was restarted or died with the connection up took its rules away with it afterwards, and left the routes: a computer
     # without IPv6 until its next start (NetworkManager 1.58, tests/drills/desktop-ipv6.py, 25 Dec 2026)
@@ -1079,9 +1081,9 @@ exit_set() {    # a, b, gw or none: the masters' connection with the default rou
         c=$(conn_of "$x"); nd=yes; [ "$x" = "$1" ] && nd=no
         v6_args "$nd"                                       # (its IPv6 part goes with it: asked and set together)
         u=$(conn_uuid "$c"); u=(${u:+uuid} "${u:-$c}")
-        case $(nmcli -g ipv4.never-default,ipv6.routing-rules connection show "${u[@]}" 2>/dev/null | tr '\n' ' ') in
-            "$nd "*unreachable*) [ -z "$V6_SHUT" ] || continue ;;
-            "$nd "*) [ -n "$V6_SHUT" ] || continue ;;
+        case $(nmcli -g ipv4.never-default,ipv6.never-default,ipv6.routing-rules connection show "${u[@]}" 2>/dev/null | tr '\n' ' ') in
+            "$nd ${V6[3]} "*unreachable*) [ -z "$V6_SHUT" ] || continue ;;
+            "$nd ${V6[3]} "*) [ -n "$V6_SHUT" ] || continue ;;
         esac
         # (the one that is to take it waits: the other keeps it so long)
         again_ok "$c" "never-default $nd" || { [ "$nd" = yes ] && continue; break; }

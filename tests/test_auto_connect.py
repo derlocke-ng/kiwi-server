@@ -448,9 +448,10 @@ case "$*" in
           wireguard.fwmark) grep -q '^fwmark=' "T/nmfiles/$c" 2>/dev/null || sed -i "s/^\[wireguard\]$/&\nfwmark=$2/" "T/nmfiles/$c" 2>/dev/null ;;
           ipv6.method) echo "$2" > "T/v6.$c" ;; ipv6.never-default|ipv6.routes|ipv6.routing-rules) echo "$1 $2" >> "T/v6.$c" ;; esac; shift 2
       done ;;
-  "-g ipv4.never-default,ipv6.routing-rules connection show "*)
+  "-g ipv4.never-default,ipv6.never-default,ipv6.routing-rules connection show "*)
       while read -r u c; do [ "$c" = "${*: -1}" ] && cat "T/nd.$u" && echo; done < <(cat T/twins 2>/dev/null)      # (of a name: all)
       cat "T/nd.${*: -1}" 2>/dev/null || echo no
+      x=$(sed -n 's/^ipv6.never-default //p' "T/v6.${*: -1}" 2>/dev/null); echo "${x:-no}"
       sed -n 's/^ipv6.routing-rules //p' "T/v6.${*: -1}" 2>/dev/null | sed 's/:/\\\\:/g' ;;
   "-t -f NAME connection show") cat T/conns 2>/dev/null ;;
   "-t -f NAME connection show --active") cat T/active 2>/dev/null ;;
@@ -1289,13 +1290,14 @@ class TestTheAgent(Harness):
         os.remove(os.path.join(self.t, "bin", "kiwi-killswitchd"))              # it is taken off the computer
         self.w("active", "kiwi-home\nkiwi-home-b\n")
         self.look(1000)
-        self.assertEqual((self.nd(), self.v6()), (("no", "yes"), (self.V6_BLOCKS, self.V6_OFF)))
+        # (the other master's connection too: its config may name ::/0, and NetworkManager's own rules for that come first)
+        self.assertEqual((self.nd(), self.v6()), (("no", "yes"), (self.V6_BLOCKS, self.V6_NONE)))
         nm = self.read("nm")
         self.assertIn("connection modify kiwi-home ipv4.never-default no ipv6.method disabled ipv6.never-default yes "
                       "ipv6.routes  ipv6.routing-rules %s\n" % self.V6_RULES, nm)
         self.assertNotIn("type=unreachable", nm)
         self.assertIn("-w 15 connection up kiwi-home\n", nm)                    # up again: the rules count from then on
-        self.assertNotIn("connection modify kiwi-home-b", nm)                   # (the one that does not carry it: as it was)
+        self.assertIn("connection modify kiwi-home-b ipv4.never-default yes ipv6.method disabled ipv6.never-default yes ", nm)
         self.look(1015)                                                         # as it should be: nothing set anew
         self.assertNotIn("connection modify", self.read("nm"))
         self.w("bin/kiwi-killswitchd", "#!/bin/bash\nexit 0\n", 0o755)          # installed again: its IPv6 is the kill switch's

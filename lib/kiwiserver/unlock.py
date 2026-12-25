@@ -595,12 +595,12 @@ def url(client, ring, server, port):
         return str(via[ring])
     mine, theirs = _lan(client), _lan(server)
     if mine and theirs and theirs.ip in mine.network and _site(client) == _site(server):
-        return "http://%s:%d" % (theirs.ip, port)
+        return "http://%s:%d" % (util.bracketed(theirs.ip), port)
     mods = getattr(server, "modules", None) or []
     if "vpn-server" in mods and "tang" in mods:      # a ring on the master (away): its public address, gated
         public = (server.module_settings.get("vpn-server") or {}).get("wg_host")
         if public:
-            return "http://%s:%d" % (public, port)
+            return "http://%s:%d" % (util.bracketed(public), port)
     raise KiwiError("%s cannot reach the Tang server on %s at boot: they are not on one LAN with static IP addresses at one "
                     "site, and the network has no master for a Tang port forward (unlock.via says where else to find it)"
                     % (client.name, server.name))
@@ -1558,7 +1558,7 @@ def _forward(host, servers, ring=None):
     ring_at = next((a for a in remote.addresses(server) if remote._answers(a, port)), None)
     if not ring_at:
         raise KiwiError("the Tang server %s on %s does not answer from this controller" % (name, server.name))
-    return name, "127.0.0.1:%d:%s:%d" % (inside, ring_at, port)
+    return name, "127.0.0.1:%d:%s:%d" % (inside, util.bracketed(ring_at), port)
 
 
 class NotKnown(KiwiError):

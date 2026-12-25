@@ -66,6 +66,11 @@ else
     # network's salt itself and keeps only the sum (place_from_raw)
     [ -n "$gm" ] && kv gwmac "$gm"
 fi
+# a site's gateway that hears an IPv6 router beside itself (docs/design/ipv6.md, "Until it is built"): a default route learnt
+# from a router advertisement. The gateway carries IPv4 only: what has no VPN there sends its IPv6 by that router
+if systemctl is-active -q kn-gateway.service 2>/dev/null && [ -n "$(ip -6 route show default table main proto ra 2>/dev/null)" ]; then
+    kv ipv6_beside yes
+fi
 uuid=$(cat /sys/class/dmi/id/product_uuid 2>/dev/null | tr -d ' \n' | grep -viE '^[0-]*$|^[f-]*$')
 if [ -r /etc/kiwi-server/agent/salt ] && [ -n "$uuid" ]; then
     kv box "$(printf '%s\n%s' "$(cat /etc/kiwi-server/agent/salt)" "$uuid" | sha256sum | cut -c1-16)"
@@ -804,6 +809,8 @@ def parse(data, local_now=None):
         out["firmware"] = firmware_found
         # what restarts it after an install: its window (and only while its rings answer), its key, or nothing
         out["firmware_restart"] = raw.get("firmware_restart", "")[:20]
+    if raw.get("ipv6_beside") == "yes":     # a site's gateway: the site's router advertises IPv6
+        out["ipv6_beside"] = True
     if _int(raw.get("plaindata")):
         out["plain_data_disks"] = _int(raw["plaindata"])
     if raw.get("luks"):
@@ -1064,6 +1071,10 @@ WORDS = {
 }
 
 
+IPV6_BESIDE = ("Devices without the VPN send IPv6 by the site's router, not through the gateway: switch off IPv6 router "
+               "advertisement on that router.")
+
+
 def update_waits(f):
     """How long an OS update has been there without being in use (seconds): it waits for a reboot, or a newer OS image is out
     than the one the machine starts from (in RAM). 0: none waits."""
@@ -1302,6 +1313,9 @@ def assess(f, quiet=(), now=None):
     if f.get("vip"):
         notes.append(Note("%s the virtual IP %s" % ("holds" if f["vip"]["holds"] else "waits for", f["vip"]["address"]),
                           "Virtual IP", "%s %s" % ("Holds" if f["vip"]["holds"] else "Waits for", f["vip"]["address"])))
+    if f.get("ipv6_beside"):        # (a note: the site's router is a person's to set, and some have no switch for it)
+        notes.append(Note("IPv6 bypasses the VPN at its site: the site's router advertises IPv6, and devices without the VPN use it",
+                          "IPv6 bypasses VPN", "The site's router advertises IPv6", IPV6_BESIDE))
     if f.get("near"):               # the machines at its site: reached directly, or through a master while the LAN does not carry it
         direct = sorted(n for n, way in f["near"].items() if way == "direct")
         through = sorted(n for n, way in f["near"].items() if way != "direct")

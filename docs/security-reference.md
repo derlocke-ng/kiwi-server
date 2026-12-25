@@ -464,9 +464,11 @@ A machine that keeps another machine's app ready as a warm standby
 `/etc/kiwi-server/standby/key`). On the machine that runs that app the key is in
 root's `authorized_keys` with a forced command and `restrict`: whatever the machine with the
 warm standby asks, the sender (`/usr/local/sbin/kiwi-standby-send`) runs, and it accepts two
-kinds of request only: rsync reading one of the folders the warm standby keeps, and one of three
+kinds of request only: rsync reading one of the folders the warm standby keeps, and one of four
 words, `here` (does this machine answer?), `may APP` and `no APP` (it runs here, or on the warm
-standby), each for the apps that this warm standby keeps. Not writing, not another folder, not a shell. For root to log in with such a key and no other way, that machine's sshd
+standby), each for the apps that this warm standby keeps, and `clones FOLDER/` (can the disk of a
+database folder it keeps clone it? The sender tries with one file, as `FOLDER.kiwi-read` beside the
+folder, and removes it). Not writing, not another folder, not a shell. For root to log in with such a key and no other way, that machine's sshd
 gets `PermitRootLogin forced-commands-only`. The machine with the warm standby trusts the
 machine by its SSH host key, which an apply puts on record.
 

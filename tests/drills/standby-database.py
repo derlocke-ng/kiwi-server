@@ -8,7 +8,7 @@ as root: it runs containers of its own and adds one key with a forced command to
 The two scripts are the real ones, and so is the pause (podman pause). Each replica is then started, as a standby would, and
 checked: everything committed before the pause is in it, the sums of pgbench agree, pg_amcheck and the checksums find nothing.
 
-    python3 tests/drills/standby-database.py IMAGE [CASE ...] [--scale N] [--rate 400mbit] [--tps N] [--disk xfs|btrfs]
+    python3 tests/drills/standby-database.py IMAGE [CASE ...] [--scale N] [--rate 400mbit] [--tps N] [--disk xfs|btrfs] [--copies 2]
         cases: first, again, idle, cutlive, cutpause, cutlink, cutguard, killed, left, stopped, slow, plain
 
 IMAGE: as for standby-dead.py, with postgresql in --include as well. --scale: 15 MB each (330: 5 GB). Checkpoints come every 30 seconds.
@@ -40,6 +40,7 @@ p.add_argument("--scale", type=int, default=330)
 p.add_argument("--rate", default="400mbit")
 p.add_argument("--tps", type=int, default=150)
 p.add_argument("--disk", choices=("xfs", "btrfs"))
+p.add_argument("--copies", type=int, default=2, help="how many copies `again` makes")
 A = p.parse_args()
 if os.geteuid() or subprocess.run(["systemd-detect-virt", "-q", "--vm"]).returncode:
     sys.exit("standby-database: as root in a throwaway VM")
@@ -193,7 +194,8 @@ def down():
     for path in (DATA, THERE, CLONE):
         if os.path.isdir(path):
             subprocess.run(["rm", "-rf", "--", path])
-    for path in (ps.DIR + "/gate.conf", ps.GATE_PATH, GATE_RUN + "/may/db", GATE_RUN + "/heard-standby/db", "/run/kiwi-standby-clones-not"):
+    for path in (ps.DIR + "/gate.conf", ps.GATE_PATH, GATE_RUN + "/may/db", GATE_RUN + "/heard-standby/db", "/run/kiwi-standby-clones-not",
+                 "/run/kiwi-standby-clone" + DATA.replace("/", "_")):
         if os.path.exists(path):
             os.remove(path)
     if os.path.exists(DISK):
@@ -256,6 +258,8 @@ def cloned(what, load, said):
     else:
         check("kiwi-paused" not in said, "%s: read with the app paused, as ext4 cannot clone" % what, said)
     check(not os.path.exists(CLONE), "%s: no clone is left" % what)
+    # (each clone and what is written after it cut the database's files into more pieces, and a clone takes longer the more there are)
+    say("%s: the database's files over 1 MB are in %s pieces" % (what, sh("sh", "-c", "find %s -type f -size +1M -exec filefrag {} + | awk '{n += $(NF-2)} END {print n}'" % DATA)))
 
 
 def good(what, load, name="lychee", expect=True):
@@ -312,7 +316,7 @@ def case_first():
 
 
 def case_again():
-    for i in range(2):
+    for i in range(A.copies):
         with Load() as load:
             time.sleep(60)
             load.began = time.time()
@@ -477,7 +481,7 @@ def case_left():
         for x in ("^kiwi-guard ", ps.SEND_PATH, "^rsync --server --sender "):
             sh("pkill", "-9", "-f", x, ok=False)
         # (the boot: /run is empty, and the app runs again)
-        sh("sh", "-c", "rm -f /run/kiwi-standby-read.* /run/kiwi-standby-clones-not")
+        sh("sh", "-c", "rm -f /run/kiwi-standby-read.* /run/kiwi-standby-clone*")
         if sh("podman", "inspect", "-f", "{{.State.Status}}", "kn-db") == "paused":
             sh("podman", "unpause", "kn-db")
         for x in ends:

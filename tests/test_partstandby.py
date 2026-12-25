@@ -34,7 +34,7 @@ def bundle(text=BACKUP_SH):
 def sender(conf):
     """The sender script with its settings, its note and its list of folders that could not be cloned in the test's own folder."""
     return ps.SEND.replace("/etc/kiwi-server/standby/send.conf", conf).replace("/run/kiwi-standby-read.", conf + ".read.") \
-        .replace("/run/kiwi-standby-clones-not", conf + ".cannot")
+        .replace("/run/kiwi-standby-clones-not", conf + ".cannot").replace("/run/kiwi-standby-clone", conf + ".clone")
 
 
 class TestPause(unittest.TestCase):
@@ -289,7 +289,7 @@ class TestStandby(unittest.TestCase):
             self.assertEqual((rc != 0, said), (True, []), bad)
             self.assertIn("kiwi-standby:", err)
 
-    def sender(self, cp, state="paused"):
+    def sender(self, cp, state="paused", most="60000000000"):
         """(run, the folder kept ready): SEND over a real folder, with a made-up podman and rsync; `cp`: what it does; the file system
         that stat names: $FS, xfs if not set."""
         db, log = os.path.join(self.tmp, "db"), os.path.join(self.tmp, "log")
@@ -305,7 +305,7 @@ class TestStandby(unittest.TestCase):
             with open(os.path.join(self.tmp, "bin", n), "w") as fh:
                 fh.write("#!/bin/bash\n" + text + "\n")
             os.chmod(os.path.join(self.tmp, "bin", n), 0o755)
-        script = sender(self.tmp + "/send.conf")
+        script = sender(self.tmp + "/send.conf").replace("> 60000000000 ))", "> %s ))" % most).replace('clones "${path%/}" 90', 'clones "${path%/}" 1')
 
         def run(cmd="rsync --server --sender -logDtpre.iLsfxCIvu --timeout=30 --numeric-ids . %s/" % db, **env):
             if os.path.exists(log):
@@ -355,6 +355,31 @@ class TestStandby(unittest.TestCase):
         self.assertEqual(run()[:2], (0, ["podman pause kn-db", "rsync %s/ 1" % db, "podman unpause kn-db"]))
         os.remove(self.tmp + "/send.conf.cannot")                               # (/run: after a boot it is tried again)
         self.assertEqual(run("clones %s/" % db)[0], 0)
+
+    def test_a_clone_is_held_by_one_read_at_a_time(self):
+        """The standby lost its power while it read the clone, and came back before sshd had ended that read: the next copy's question
+        took the clone away under it, and that read, ending, took the next one's (the drill, 25 Dec 2026)."""
+        import fcntl
+        run, db = self.sender(self.CLONES)
+        os.makedirs(db + ".kiwi-read/base")
+        with open(self.tmp + "/send.conf.clone" + db.replace("/", "_"), "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(run("clones %s/" % db)[0], 1)                     # (not now: the standby reads it twice this time)
+            self.assertTrue(os.path.isdir(db + ".kiwi-read/base"))
+            # the read waits for it (90 s, here 1), then reads with the app paused, and leaves the other read's clone alone
+            self.assertEqual(run()[:2], (0, ["podman pause kn-db", "rsync %s/ 1" % db, "podman unpause kn-db"]))
+            self.assertTrue(os.path.isdir(db + ".kiwi-read/base"))
+        self.assertEqual(run()[:2], (0, ["podman pause kn-db", "podman unpause kn-db", "rsync %s.kiwi-read/ 1" % db]))
+        self.assertFalse(os.path.exists(db + ".kiwi-read"))
+
+    def test_a_clone_that_takes_long_is_not_read(self):
+        """A clone of files in very many pieces can take minutes, all of them with the app paused."""
+        run, db = self.sender(self.CLONES, most="0")
+        rc, said, err = run()
+        self.assertEqual((rc, said), (1, ["podman pause kn-db", "podman unpause kn-db"]))
+        self.assertIn("could not be cloned", err)
+        self.assertEqual(run("clones %s/" % db)[0], 1)
+        self.assertFalse(os.path.exists(db + ".kiwi-read"))
 
     def test_a_clone_of_an_app_that_ran_on_is_not_read(self):
         run, db = self.sender(self.CLONES, state="running")

@@ -3,6 +3,7 @@ that it never runs twice (partstandby.py, "Never twice"): the gate on the machin
 systemctl and ssh, in every order the two machines and the control node can come back in; what the command asks and
 refuses; what the control node answers a machine that is back; what each place shows."""
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -44,13 +45,19 @@ class Machine:
         self.bin, self.run_dir, self.units = (os.path.join(tmp, n) for n in ("bin", "run", "units"))
         for d in (self.run_dir, self.units, os.path.join(tmp, "standby", "state"), os.path.join(tmp, "profile.d"), os.path.join(tmp, "sbin")):
             os.makedirs(d, exist_ok=True)
-        commands(self.bin, logger="exit 0", systemctl='echo "$*" >> %s/said\n[ "$1" != is-active ] || cat %s/active 2>/dev/null' % (tmp, tmp))
+        # (active: what `systemctl is-active` says until it is stopped; hangs: it does not stop. busctl: what systemd has of the drop-ins)
+        commands(self.bin, logger="exit 0", podman="exit 1",
+                 systemctl='echo "$*" >> %s/said\ncase $1 in is-active) cat %s/active 2>/dev/null ;; stop) [ -e %s/hangs ] || rm -f %s/active ;; esac' % (
+                     (tmp,) * 4),
+                 busctl='if [ "$1" = call ]; then echo "o \\"/unit/${@: -1}\\""; exit; fi\n'
+                        'sed -n \'s|^ConditionPathExists=\\(.*\\)|a(sbbsi) 1 "ConditionPathExists" false false "\\1" 0|p\' "%s/${3##*/}.d/"*.conf 2>/dev/null' % self.units)
         self.env = {"PATH": self.bin + ":/usr/bin:/bin", "KIWI_STANDBY_DIR": tmp + "/standby", "KIWI_GATE_RUN": self.run_dir,
-                    "KIWI_SYSTEMD_DIR": self.units, "KIWI_PROFILE_DIR": tmp + "/profile.d"}
+                    "KIWI_GATE_STOPS": "0", "KIWI_SYSTEMD_DIR": self.units, "KIWI_PROFILE_DIR": tmp + "/profile.d"}
 
     def here(self, text):
         return (text.replace("/etc/kiwi-server/standby", self.t + "/standby").replace("/usr/local/sbin/kiwi-standby", self.t + "/sbin/kiwi-standby")
-                .replace(ps.MAY, self.run_dir + "/may").replace("/run/kiwi-server", self.run_dir).replace("/run/kiwi-standby.lock", self.t + "/lock"))
+                .replace(ps.MAY, self.run_dir + "/may").replace("/run/kiwi-server", self.run_dir).replace("/run/kiwi-standby.lock", self.t + "/lock")
+                .replace("/etc/systemd/system", self.units))
 
     def sh(self, text, *argv, **env):
         return subprocess.run(["bash", "-c", self.here(text), "sh", *argv], env=dict(self.env, **env), capture_output=True, text=True)
@@ -83,7 +90,7 @@ class Machine:
         out = util.read_text(p).splitlines() if os.path.exists(p) else []
         if out:
             os.remove(p)
-        return out
+        return [x for x in out if not x.startswith("is-active")]
 
 
 VAULT = {"vault": ("medlar", ["kn-vault", "kn-vault-db"])}
@@ -164,6 +171,74 @@ class TestGate(Base):
                          ["stop --no-block kn-vault.service", "stop --no-block kn-vault-db.service"])
         self.assertFalse(self.m.starts("kn-vault"))
 
+    def test_no_has_done_its_work_when_nothing_of_it_runs_any_more(self):
+        """The stop was only queued, and counted as done: the standby never said it again (a review, 25 Dec 2026)."""
+        self.m.apply(VAULT)
+        write(self.tmp + "/active", "active\n")
+        write(self.tmp + "/hangs", "")
+        self.assertEqual(self.m.gate("close", "vault", "said by medlar", "77")[0], 1)
+        self.assertEqual(self.m.gate("lines")[1], "vault open medlar kn-vault kn-vault-db")             # (the control node goes on, too)
+        self.assertIn("vault stops here: it runs on medlar now", self.m.gate()[1])
+        self.assertFalse(self.m.starts("kn-vault"))
+        write(self.tmp + "/active", "deactivating\n")
+        self.assertEqual(self.m.gate("close", "vault", "said by medlar", "77")[0], 1)
+        # its own take of the app is over, also while a copy of another app runs here
+        taken = self.tmp + "/standby/state/vault.taken"
+        write(taken, "medlar.home 1 kn-vault\n")
+        with open(self.tmp + "/lock", "w") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            commands(self.m.bin, systemctl='echo "$*" >> %s/said; [ "$*" != "stop kiwi-standby.timer kiwi-standby.service" ] || kill $(cat %s/copy)' % ((self.tmp,) * 2))
+            holder = subprocess.Popen(["sleep", "60"], pass_fds=[fh.fileno()])
+            write(self.tmp + "/copy", str(holder.pid))
+        self.m.said()
+        self.assertEqual((self.m.gate("close", "vault", "said by medlar", "77")[0], os.path.exists(taken)), (0, False))
+        self.assertEqual(self.m.said(), ["stop kiwi-standby.timer kiwi-standby.service", "start kiwi-standby.timer"])
+        holder.wait()
+        commands(self.m.bin, systemctl='echo "$*" >> %s/said; [ "$1" != is-active ] || cat %s/active' % ((self.tmp,) * 2))
+        write(self.tmp + "/active", "failed\n")                          # (its service gave up, and the container is still there)
+        commands(self.m.bin, podman="echo running")
+        self.assertEqual(self.m.gate("close", "vault", "said by medlar", "77")[0], 1)
+        commands(self.m.bin, podman="echo exited")
+        self.assertEqual(self.m.gate("close", "vault", "said by medlar", "77")[0], 0)
+        self.assertEqual(self.m.gate("lines")[1], "vault closed medlar kn-vault kn-vault-db")
+
+    def test_it_knows_itself_that_it_went_to_its_standby(self):
+        """An apply from an older copy of the network, with the app on the machine it left: its permission came with it (a review)."""
+        went = self.tmp + "/standby/state/vault.went"
+        self.m.apply(VAULT)
+        self.m.gate("close", "vault", "said by medlar", "77")
+        self.assertEqual(util.read_text(went), "medlar 77\n")
+        self.m.apply({}, ["git"])                                        # it became the standby
+        self.m.apply(VAULT)                                              # the old copy
+        self.assertFalse(self.m.starts("kn-vault"))
+        self.assertEqual(self.m.gate("open", "vault", "said by the control node")[0], 1)
+        self.assertFalse(self.m.starts("kn-vault"))
+        self.assertEqual(self.m.gate("may", "vault", "said by medlar")[0], 0)        # medlar gave it back (partstandby.UNSEAL)
+        self.assertEqual((self.m.starts("kn-vault"), os.path.exists(went)), (True, False))
+        self.m.gate("close", "vault", "said by medlar", "78")
+        self.assertEqual(self.m.gate("start", "vault", "--anyway")[0], 0)            # and a person decides
+        self.assertEqual((self.m.starts("kn-vault"), os.path.exists(went)), (True, False))
+
+    def test_an_app_waits_after_a_boot_only_where_systemd_says_so(self):
+        """One of its units could not be changed, and the app passed for one that waits: started on its standby, it ran twice
+        after the next boot (a review, 25 Dec 2026)."""
+        for n, broken in enumerate(("mkdir=1", "reload=1", "")):
+            with self.subTest(broken=broken):
+                m = Machine(os.path.join(self.tmp, str(n)))
+                if broken == "mkdir=1":
+                    write(m.units + "/kn-vault-db.service.d", "a file in its way\n")
+                elif broken:
+                    commands(m.bin, busctl='[ "$1" != call ] || echo "o \\"/unit/${@: -1}\\""')          # (it did not read them)
+                r = m.sh(ps._gate(ps.SET_GATE, ps.gate_conf(VAULT, "podman"), []))
+                self.assertEqual(r.stdout.split(), {"mkdir=1": ["kiwi-ungated", "vault", "kn-vault-db"], "reload=1": ["kiwi-ungated", "vault", "kn-vault", "kn-vault-db"],
+                                                    "": ["kiwi-gate", "vault"]}[broken], r.stderr)
+        # nor when its script or its list could not be written
+        for what in ("sbin/kiwi-standby", "standby/gate.conf"):
+            m = Machine(os.path.join(self.tmp, what.replace("/", "-")))
+            os.makedirs(os.path.join(m.t, what + ".new"))
+            r = m.sh(ps._gate(ps.SET_GATE, ps.gate_conf(VAULT, "podman"), []))
+            self.assertEqual((r.stdout, "its gate could not be set" in r.stderr), ("", True), r.stderr)
+
     def test_docker_has_no_gate(self):
         """Its containers start at every boot before anybody is asked: no app of such a machine is started elsewhere."""
         self.assertEqual(self.m.apply(VAULT, runtime="docker"), [])                       # not among those that ask
@@ -194,16 +269,17 @@ class TestTheStandbysWord(Base):
         self.assertNotEqual(ask("may vault", "lychee"), 0)               # another machine's key
         self.assertNotEqual(ask("may vault"), 0)
         self.assertNotEqual(ask("may git", "medlar"), 0)                 # an app it does not keep ready
-        for bad in ("may vault; id", "may vault x", "start vault", "open vault", "may ../vault", "no"):
+        for bad in ("may vault; id", "may vault x", "no vault 1 2", "no vault $(id)", "start vault", "open vault", "may ../vault", "no"):
             self.assertNotEqual(ask(bad, "medlar"), 0, bad)
         self.assertFalse(self.m.starts("kn-vault"))
         self.assertEqual(ask("may vault", "medlar"), 0)
         self.assertTrue(self.m.starts("kn-vault"))
-        self.assertEqual(ask("no vault", "medlar"), 0)
+        self.assertEqual(ask("no vault 77", "medlar"), 0)
+        self.assertEqual(util.read_text(self.state("vault.went")), "medlar 77\n")
         self.assertFalse(self.m.starts("kn-vault"))
 
     def pull(self, ssh="exit 0", **env):
-        commands(self.m.bin, ssh='echo "${@: -2}" >> %s/words\n%s' % (self.tmp, ssh), rsync='echo "${@: -1}" >> %s/copied\nsleep ${TAKES:-0}\nexit ${RC:-0}' % self.tmp)
+        commands(self.m.bin, ssh='echo "$*" | sed "s/.*root@[^ ]* //" >> %s/words\n%s' % (self.tmp, ssh), rsync='echo "${@: -1}" >> %s/copied\nsleep ${TAKES:-0}\nexit ${RC:-0}' % self.tmp)
         r = self.m.sh(ps.PULL, **env)
         self.assertEqual(r.returncode, 0, r.stderr)
         out = [util.read_text(self.tmp + "/" + n).splitlines() if os.path.exists(self.tmp + "/" + n) else [] for n in ("words", "copied")]
@@ -226,8 +302,8 @@ class TestTheStandbysWord(Base):
         # taken: never again, nothing is fetched over the app, and the machine hears it until it has heard it
         write(self.state("vault.taken"), "quince.home 1 kn-vault\n")
         write(self.state("vault.tell"), "quince.home\n")
-        self.assertEqual(self.pull(ssh="exit 255"), [["no vault"], []])
-        self.assertEqual(self.pull(), [["no vault"], []])
+        self.assertEqual(self.pull(ssh="exit 255"), [["no vault 1"], []])
+        self.assertEqual(self.pull(), [["no vault 1"], []])
         self.assertEqual(self.pull(), [[], []])
         self.assertTrue(os.path.exists(self.state("vault.taken")))
 
@@ -259,10 +335,11 @@ class TestTheStandbysWord(Base):
         self.pull()
         self.assertFalse(os.path.exists(self.state("vault.half")))
 
-    def seal(self, ssh="exit 255", run="one"):
+    def seal(self, ssh="exit 255", run="one", **more):
         commands(self.m.bin, ssh=ssh)
-        r = self.m.sh(ps.seal_script("vault", "quince.home", ["kn-vault"], run))
-        return r.stdout.strip()
+        r = self.m.sh(ps.seal_script("vault", "quince.home", ["kn-vault"], run, **more))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return re.sub(r"^(kiwi-taken) [0-9]+$", r"\1", r.stdout.strip())
 
     def test_the_take_is_one_step_under_the_lock_of_the_copies(self):
         conf = "vault quince.home /srv/v /srv/v bulk\ngit quince.home /srv/g /srv/g bulk\n"
@@ -299,11 +376,128 @@ class TestTheStandbysWord(Base):
         self.assertEqual(self.m.sh(ps.unseal_script("vault", "one")).stdout.strip(), "kiwi-left")         # (the second one builds on it)
         self.assertEqual((os.path.exists(taken), util.read_text(self.tmp + "/standby/pull.conf")), (True, ""))
         os.remove(taken)
-        # and one that comes while the first is in the middle of it, behind the lock: before pull.conf says no
-        script = ps.seal_script("vault", "quince.home", ["kn-vault"], "two").replace(
-            "flock -w 180 9 ||", "echo 'quince.home 1 kn-vault' > \"$d/state/$p.taken\"; echo one > \"$d/state/$p.run\"; flock -w 180 9 ||")
-        self.assertEqual(self.m.sh(script).stdout.strip(), "kiwi-taken")
-        self.assertEqual(util.read_text(self.state("vault.run")).split(), ["one", "two"])
+
+    def test_a_way_back_beside_a_second_start(self):
+        """Two controllers, each with a copy of the network of its own. The first one's way back asked whose take it is, and only then
+        waited for the lock: a second start was told in between that it has the app, and the take went from under it (a review,
+        25 Dec 2026). Now one of them has the lock, and asks behind it."""
+        conf = "vault quince.home /srv/v /srv/v bulk\n"
+        other = os.path.join(self.tmp, "other.sh")
+        for what, script in (("back", ps.unseal_script("vault", "one")), ("start", ps.seal_script("vault", "quince.home", ["kn-vault"], "two"))):
+            with self.subTest(first=what):
+                for n in os.listdir(os.path.dirname(self.state("x"))):
+                    os.remove(self.state(n))
+                write(self.tmp + "/standby/pull.conf", conf)
+                write(self.state("vault.ok"), "%d\n" % (time.time() - 300))
+                self.assertEqual(self.seal(run="one"), "kiwi-taken")
+                write(other, self.m.here(ps.seal_script("vault", "quince.home", ["kn-vault"], "two") if what == "back" else ps.unseal_script("vault", "one")))
+                # (the other one begins when this one has asked, and has ten times the time it needs)
+                asks = '[ "$(cat "$d/state/$p.run" 2>/dev/null)" = "$run" ]' if what == "back" else 'if [ -s "$d/state/$p.taken" ]; then'
+                self.assertEqual(script.count(asks), 1)
+                begin = "bash %s > %s.said 9>&- & /usr/bin/sleep 0.5\n" % (other, other)
+                r = self.m.sh(script.replace(asks, asks[:-6] + " && { %s true; }; then" % begin if what == "start" else asks + " && { %s true; }" % begin) + "\n")
+                time.sleep(0.7)
+                second = util.read_text(other + ".said")
+                if what == "back":      # undone, and the second one has it as its own: it asked the machine itself again
+                    self.assertRegex(second, r"^kiwi-taken [0-9]+\n$")
+                    self.assertEqual(util.read_text(self.state("vault.run")), "two\n")
+                else:                   # the second one builds on it: no way back
+                    self.assertEqual((r.stdout.split()[0], second), ("kiwi-taken", "kiwi-left\n"))
+                self.assertEqual((os.path.exists(self.state("vault.taken")), util.read_text(self.tmp + "/standby/pull.conf")), (True, ""))
+
+    def test_without_the_lock_nothing_is_taken_and_nothing_undone(self):
+        write(self.tmp + "/standby/pull.conf", "vault quince.home /srv/v /srv/v bulk\n")
+        write(self.state("vault.ok"), "5\n")
+        real = self.m.sh
+
+        def held(text):
+            with open(self.tmp + "/lock", "w") as fh:
+                fcntl.flock(fh, fcntl.LOCK_EX)
+                return real(text.replace("flock -w 180 9", "flock -w 0.1 9")).stdout.strip()
+        self.assertEqual(held(ps.seal_script("vault", "quince.home", [], "one")), "kiwi-no another copy still runs")
+        self.assertFalse(os.path.exists(self.state("vault.taken")))
+        self.assertEqual(self.seal(), "kiwi-taken")
+        self.assertEqual(held(ps.seal_script("vault", "quince.home", [], "two")), "kiwi-no another copy still runs")
+        self.assertEqual(held(ps.unseal_script("vault", "one")), "kiwi-left")
+        self.assertTrue(os.path.exists(self.state("vault.taken")))
+
+    def test_half_a_copy_is_not_taken_whatever_was_asked_before(self):
+        """Asked while the copy was whole, cut off, and given again: a copy in place had begun and broken off meanwhile (a review)."""
+        write(self.tmp + "/standby/pull.conf", "vault quince.home /srv/v /srv/v frozen\n")
+        self.assertEqual(self.seal(), "kiwi-no it has no whole replica of vault yet")
+        write(self.state("vault.ok"), "5\n")
+        write(self.state("vault.half"), "6\n")
+        for gone in (True, False):
+            self.assertEqual(self.seal(gone=gone), "kiwi-no its replica of vault is broken: it was cut off while the database was copied")
+        os.remove(self.state("vault.half"))
+        # (the power went in the middle of the take: its time was put aside already)
+        os.rename(self.state("vault.ok"), self.state("vault.was-ok"))
+        self.assertEqual(self.seal(gone=False), "kiwi-taken")
+        self.assertFalse(os.path.exists(self.state("vault.tell")))              # an ordinary switchover: that machine was asked itself
+        self.assertEqual(self.seal(run="two"), "kiwi-taken")                    # a person's start instead, when it was cut off
+        self.assertEqual(util.read_text(self.state("vault.tell")), "quince.home\n")
+
+    def test_the_mark_of_half_a_copy_is_on_the_disk_first(self):
+        """The power went right after the first bytes, and the mark was not on the disk yet (a review, 25 Dec 2026)."""
+        write(self.tmp + "/standby/pull.conf", "vault quince.home /srv/v %s/v frozen\n" % self.tmp)
+        order = self.tmp + "/order"
+        commands(self.m.bin, mountpoint="exit 0", ssh="exit 0", rsync="echo rsync >> " + order, sync='echo "sync $*" >> %s; exit ${NOSYNC:-0}' % order)
+        self.m.sh(ps.PULL)
+        said = util.read_text(order).splitlines()
+        self.assertEqual([x.split()[0] for x in said], ["sync", "rsync", "sync"])           # (and the copy before the mark goes)
+        self.assertIn("vault.half", said[0])
+        self.assertTrue(os.path.exists(self.state("vault.ok")) and not os.path.exists(self.state("vault.half")))
+        os.remove(order)
+        self.m.sh(ps.PULL, NOSYNC="1")
+        self.assertEqual([x.split()[0] for x in util.read_text(order).splitlines()], ["sync"])      # no mark: nothing is fetched
+
+    def test_the_replica_is_from_when_its_copying_began(self):
+        """It had the time of the end: with a big folder after the database, a backup that held more passed for the older one."""
+        write(self.tmp + "/standby/pull.conf", "vault quince.home /srv/v %s/v bulk\nvault quince.home /srv/w %s/w bulk\n" % (self.tmp, self.tmp))
+        began = time.time()
+        self.pull(TAKES="1.2")
+        self.assertLessEqual(int(util.read_text(self.state("vault.ok"))), began + 0.5)
+        # one that an earlier take put aside is not said beside a newer one
+        write(self.state("vault.ok"), "900\n")
+        write(self.state("vault.was-ok"), "500\n")
+        look = lambda: ps.looked(self.m.sh(ps.LOOK % {"dir": ps.DIR, "part": "vault"}).stdout)["ok"]            # noqa: E731
+        self.assertEqual(look(), 900)
+        os.remove(self.state("vault.ok"))
+        self.assertEqual(look(), 500)
+
+    def install(self, conf):
+        commands(self.m.bin, rsync="exit 0", ssh="exit 0")
+        r = self.m.sh((ps.INSTALL_PULL % {"dir": ps.DIR, "known": "", "conf": conf, "pull": ps.PULL_PATH, "script": ps.PULL, "unit": ps.UNIT,
+                                          "service": ps.SERVICE, "timer": ps.TIMER, "runtime": "podman"}).replace("/usr/local/sbin/", self.tmp + "/sbin/"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_an_apply_does_not_end_a_take(self):
+        """An older copy of the network, with the app still on quince: its apply took the mark away, and quince's old data came over
+        the app that runs here (a review, 25 Dec 2026)."""
+        old = "git quince.home /srv/g /srv/g bulk\nvault quince.home /srv/v /srv/v bulk\n"
+        write(self.state("vault.taken"), "quince.home 77 kn-vault\n")
+        write(self.state("vault.tell"), "quince.home\n")
+        self.install(old)
+        self.assertEqual(util.read_text(self.tmp + "/standby/pull.conf"), old.splitlines()[0] + "\n")
+        self.assertTrue(os.path.exists(self.state("vault.taken")) and os.path.exists(self.state("vault.tell")))
+        # what the machine says of itself, and what a copy of the network makes of it
+        write(self.state("git.went"), "lime 90\n")
+        said = self.m.sh(ps.RECORDS % {"dir": ps.DIR}).stdout
+        self.assertEqual([x.strip() for x in said.splitlines()], ["kiwi-record taken vault quince.home 77", "kiwi-record went git lime 90"])
+        here = lambda *mods: types.SimpleNamespace(name="medlar", role="node", role_settings_raw={"modules": list(mods)}, modules=list(mods))     # noqa: E731
+        self.assertEqual(ps.outdated(here("vault"), {}, said), ([], []))
+        self.assertEqual(ps.outdated(here("git"), {}, said), ([("vault", "medlar", 77), ("git", "lime", 90)], []))
+        self.assertEqual(ps.outdated(here("git"), {ps.KNOWN: {"vault": 77, "git": 89}}, said), ([("git", "lime", 90)], ["vault.taken"]))
+        # its own start, undone, and medlar could not be told: this copy knows of it. Not once a second start builds on it
+        write(self.state("vault.run"), "one\n")
+        for runs, want in (("one\n", ([], ["vault.taken"])), ("one\ntwo\n", ([("vault", "medlar", 77)], []))):
+            write(self.state("vault.run"), runs)
+            self.assertEqual(ps.outdated(here(), {ps.LEFT: {"medlar": "one"}}, self.m.sh(ps.RECORDS % {"dir": ps.DIR}).stdout.splitlines()[0]), want)
+        # one that knows of it, and the app is elsewhere since: only then the mark goes, and the app is fetched here again
+        r = self.m.sh(ps.CLEAR % {"dir": ps.DIR, "unit": ps.UNIT, "over": "vault.taken"})
+        self.assertEqual((r.returncode, os.path.exists(self.state("vault.taken")), os.path.exists(self.state("git.went"))), (0, False, True), r.stderr)
+        self.install(old)
+        self.assertEqual(util.read_text(self.tmp + "/standby/pull.conf"), old)
 
 
 class TestRemembered(unittest.TestCase):
@@ -342,7 +536,7 @@ class TestRemembered(unittest.TestCase):
 
 class TestCommand(Base):
     """kiwi-server switchover NETWORK vault papaya --gone."""
-    BACK = 'rm -f "$d/state/$p.tell" "$d/state/$p.lines" "$d/state/$p.taken"'          # (partstandby.UNSEAL)
+    BACK = 'rm -f "$d/state/$p.tell" "$d/state/$p.taken"'          # (partstandby.UNSEAL)
     network = tk.TestRecovery.network
 
     def setUp(self):
@@ -358,7 +552,7 @@ class TestCommand(Base):
         self.before = util.read_text(self.f.path)
         self.ran, self.applied, self.away = [], [], True
         self.look = {"ok": self.now - 600, "seen": self.now - 560}
-        self.sealed = "kiwi-taken"
+        self.sealed = "kiwi-taken 1700"
         self.silent = {"papaya"}        # who does not answer this computer
         self.on = {}            # text in a script: what it does (raises, or answers)
 
@@ -402,7 +596,7 @@ class TestCommand(Base):
         for w in words:
             self.assertIn(w, said)
         self.assertEqual((util.read_text(self.f.path), self.state().get(ps.TAKEN), self.applied), (self.before, None, []))
-        self.assertFalse([s for _t, s in self.ran if "kiwi-stack ready start" in s or ".taken" in s and "kiwi-now" not in s])
+        self.assertFalse([s for _t, s in self.ran if "kiwi-stack ready start" in s or ".taken.new" in s])
         return said
 
     def test_the_preview_says_how_old_the_copy_is_what_is_lost_and_what_never_happens_again(self):
@@ -414,7 +608,7 @@ class TestCommand(Base):
                   "lost: what was written on papaya after that. It is kept there for 14 days",
                   "the newest backup of papaya is from %s" % ps.clock_words(self.now - 40000),
                   "papaya does not start vault again when it comes back: it becomes its warm standby",
-                  "Then vault still runs there until it is reachable again", "--gone --yes"):
+                  "vault may still run on papaya: switched off or only cut off looks the same from here. What is written there from now on is lost for vault on lychee. Switch papaya off first if you can", "--gone --yes"):
             self.assertIn(w, said)
         self.assertEqual((util.read_text(self.f.path), self.state().get(ps.TAKEN), self.applied), (self.before, None, []))
 
@@ -510,7 +704,7 @@ class TestCommand(Base):
         self.on["kiwi-standby.lock"] = gone
         rc, said = self.go("--yes")
         self.assertIn("nothing was started on lychee. Apply lychee when it answers again: until then it may hold vault, and papaya does not start it", str(rc))
-        self.assertEqual((self.state().get(ps.TAKEN), self.state().get(ps.LEFT), self.applied), (None, {"lychee": 1}, []))
+        self.assertEqual((self.state().get(ps.TAKEN), list(self.state()[ps.LEFT]), self.applied), (None, ["lychee"], []))
         # given again when it answers: nothing is in its way
         self.on.clear()
         rc, said = self.go("--yes")
@@ -527,7 +721,7 @@ class TestCommand(Base):
         def sealing():
             seen["before"] = self.state()[ps.TAKEN]["papaya/vault"]
             seen["file"] = util.read_text(self.f.path)
-            return b"kiwi-taken\n"
+            return b"kiwi-taken 1700\n"
         self.on[".taken.new"] = sealing
         self.on["kiwi-stack ready start"] = lambda: seen.setdefault("started", util.read_text(self.f.path)) and b""
         rc, said = self.go("--yes")
@@ -568,7 +762,7 @@ class TestCommand(Base):
         self.assertEqual((util.read_text(self.f.path), self.state().get(ps.TAKEN), self.applied), (self.before, None, []))
         self.assertTrue([s for t, s in self.ran if t == "core@lychee" and self.BACK in s])
         # its report came just before that was remembered, and was answered with "it may run"
-        self.sealed, reports = "kiwi-taken", os.path.join(self.tmp, "reports")
+        self.sealed, reports = "kiwi-taken 1700", os.path.join(self.tmp, "reports")
         real = ps.begin
 
         def reported(*a, **k):
@@ -651,49 +845,177 @@ class TestCommand(Base):
         self.assertIn("Nothing runs vault until this start is done", str(rc))
         self.assertIn("papaya/vault", self.state()[ps.TAKEN])
 
-    def test_an_ordinary_one_that_was_cut_off_is_given_again(self):
-        """Its app is stopped and nothing runs it: the same command, with --gone or without it, brings it to its end."""
+    def switch(self, *more):
+        """An ordinary switchover of vault: (how it ended, what it said, what it did, in order)."""
+        out = io.StringIO()
+        args = cli.build_parser().parse_args(["switchover", self.f.path, "vault", "papaya", "--yes"] + list(more))
+        self.ran[:], self.applied[:] = [], []
+        with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@%s" % h.name), mock.patch.object(remote, "run", self.remote), \
+                mock.patch.object(remote, "answering", lambda h: None if h.name in self.silent else "core@%s" % h.name), \
+                mock.patch.object(cli, "changed_since_apply", lambda *a, **k: ["lychee", "papaya"]), \
+                mock.patch.object(cli, "main", lambda argv: self.applied.append(argv) or 0), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:
+                args.fn(args)
+                rc = 0
+            except SystemExit as e:
+                rc = e.code
+            except KiwiError as e:
+                rc = str(e)
+        words = [("back", self.BACK), ("take", ".taken.new"), ("fetch", "--last vault"), ("closed", "close vault"), ("start", "ready start"), ("stop", "systemctl stop"),
+                 ("again", "systemctl start")]
+        did = [next((w for w, text in words if text in s and (w not in ("stop", "again") or t == "core@papaya")), None) for t, s in self.ran]
+        return rc, out.getvalue(), [w for w in did if w]
+
+    def starts(self, at):
+        """(once the fleet file has it there, lychee's apply starts it)"""
+        self.assertEqual([a[2] for a in self.applied][:1], ["lychee"])
+        return ["start"] if at[1] == "write_fleet" else []
+
+    def cut_off(self, at):
+        """One that was cut off at `at` (partmove.write_fleet: before the fleet file says so; cli._run_there: after it)."""
         class Cut(BaseException):
             pass
 
         def cut(*a, **k):
             raise Cut()
+        cli.change_state(self.f, lambda s: s.pop(ps.TAKEN, None))
+        write(self.f.path, self.before)
+        self.on.clear()
+        self.away, self.on[ps.AGE] = False, lambda: b"vault 20\n"
+        with mock.patch.object(*at, cut), self.assertRaises(Cut):
+            self.switch()
+        rec = self.state()[ps.TAKEN]["papaya/vault"]
+        self.assertEqual((rec["gone"], rec["sealed"], rec["when"], rec.get("done")), (False, True, 1700, None))
+        self.on[ps.AGE] = lambda: b""               # (lychee has it: no replica is listed)
 
-        def switch(*more):
-            args = cli.build_parser().parse_args(["switchover", self.f.path, "vault", "papaya", "--yes"] + list(more))
-            self.ran[:] = []
-            with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@%s" % h.name), mock.patch.object(remote, "run", self.remote), \
-                    mock.patch.object(cli, "changed_since_apply", lambda *a, **k: ["lychee", "papaya"]), \
-                    mock.patch.object(cli, "main", lambda argv: self.applied.append(argv) or 0), contextlib.redirect_stdout(io.StringIO()):
-                args.fn(args)
-            return ["fetch" if "--last vault" in s else "stop" for t, s in self.ran if "--last vault" in s or t == "core@papaya" and "systemctl stop" in s]
-        self.away = False
-        self.on[ps.AGE] = lambda: b"vault 20\n"
-        for more in ((), ("--gone",)):
-            for ready, did in ((b"", ["stop", "fetch"]), (b"kiwi-not-ready\n", ["stop"])):
-                with self.subTest(more=more, ready=ready):
-                    cli.change_state(self.f, lambda s: s.pop(ps.TAKEN, None))
-                    write(self.f.path, self.before)
-                    self.on.pop("kiwi-not-ready", None)
-                    with mock.patch.object(partmove, "write_fleet", cut), self.assertRaises(Cut):
-                        switch()
-                    self.on["kiwi-not-ready"] = lambda ready=ready: ready         # (does lychee still fetch it?)
-                    self.assertEqual(switch(*more), did)
-                    self.assertIn("vault", yaml.safe_load(util.read_text(self.f.path))["hosts"]["lychee"]["node"]["modules"])
-                    self.assertTrue(self.state()[ps.TAKEN]["papaya/vault"]["done"])
-
-    def test_an_ordinary_switchover_is_remembered_the_same(self):
+    def test_an_ordinary_one_takes_the_same_way(self):
+        """On both machines' own disks: papaya knows that it went, lychee that it has it."""
         self.away, seen = False, {}
-        self.on["sed -i '/^vault /d'"] = lambda: seen.setdefault("rec", self.state()[ps.TAKEN]["papaya/vault"]) and b""
+        self.on[".taken.new"] = lambda: seen.setdefault("rec", self.state()[ps.TAKEN]["papaya/vault"]) and b"kiwi-taken 1700\n"
         self.on[ps.AGE] = lambda: b"vault 20\n"
-        args = cli.build_parser().parse_args(["switchover", self.f.path, "vault", "papaya", "--yes"])
-        with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@%s" % h.name), mock.patch.object(remote, "run", self.remote), \
-                mock.patch.object(cli, "changed_since_apply", lambda *a, **k: ["lychee", "papaya"]), \
-                mock.patch.object(cli, "main", lambda argv: self.applied.append(argv) or 0), contextlib.redirect_stdout(io.StringIO()):
-            args.fn(args)
-        self.assertEqual((seen["rec"]["gone"], seen["rec"]["to"]), (False, "lychee"))
+        rc, said, did = self.switch()
+        self.assertEqual((rc, did), (0, ["stop", "fetch", "take", "closed", "start"]), said)
+        self.assertEqual((seen["rec"]["gone"], seen["rec"]["sealed"], seen["rec"]["to"]), (False, False, "lychee"))
+        self.assertTrue([s for t, s in self.ran if t == "core@papaya" and s.startswith("! grep -q '^vault ' /etc/kiwi-server/standby/gate.conf")
+                         and s.endswith("close vault 'switched over to lychee' 1700")])
+        self.assertEqual(self.state()[ps.KNOWN], {"vault": 1700})
         self.assertFalse(ps.may_run(yaml.safe_load(self.before), self.state(), "papaya", "vault"))
         self.assertIn("papaya", [a for argv in self.applied for a in argv[2:]])
+
+    def test_an_ordinary_one_that_was_cut_off_is_given_again(self):
+        """Nothing runs the app: the same command begins again from its stop, since papaya may have run it in the meantime."""
+        for at in ((partmove, "write_fleet"), (cli, "_run_there")):
+            with self.subTest(at=at[1]):
+                self.cut_off(at)
+                rc, said, did = self.switch()
+                self.assertEqual((rc, did), (0, ["back", "stop", "fetch", "take", "closed"] + self.starts(at)), said)
+                self.assertIn("it was begun", said)
+                self.assertIn("vault", yaml.safe_load(util.read_text(self.f.path))["hosts"]["lychee"]["node"]["modules"])
+                self.assertTrue(self.state()[ps.TAKEN]["papaya/vault"]["done"])
+
+    def test_one_that_was_cut_off_and_the_machine_it_leaves_does_not_answer(self):
+        """It was taken for stopped, and the app started on lychee: papaya had restarted and ran it (a review, 25 Dec 2026)."""
+        for at in ((partmove, "write_fleet"), (cli, "_run_there")):
+            with self.subTest(at=at[1]):
+                self.cut_off(at)
+                self.away = True
+                rc, said, did = self.switch()
+                self.assertEqual((rc, did, self.applied), (1, [], []), said)
+                self.assertIn("papaya is unreachable", said)
+                self.assertIn("With --gone it starts on lychee with the replica there", said)
+                # a person starts it there: with the questions of any such start
+                self.look = {"ok": self.now - 600, "seen": time.time() - 60}
+                rc, said, did = self.switch("--gone")
+                self.assertEqual((rc, did), (1, []), said)
+                self.assertIn("it may be back in a moment", said)
+                self.look = {"ok": self.now - 600, "seen": self.now - 560}
+                rc, said, did = self.switch("--gone")
+                self.assertEqual((rc, did), (0, ["take"] + self.starts(at)), said)
+                self.assertIn("vault may still run on papaya", said)
+                self.assertEqual([self.state()[ps.TAKEN]["papaya/vault"].get(k) for k in ("gone", "done")], [True, True])
+
+    def test_one_that_was_cut_off_after_the_app_started_there(self):
+        """What lychee's app wrote since is not fetched over, and papaya says that nothing of it runs there, or nothing goes on."""
+        self.cut_off((cli, "_run_there"))
+        self.on["kiwi-runs"] = lambda: b"kiwi-runs\n"
+
+        def hangs():
+            raise KiwiError("kiwi-standby: vault still runs here, it does not stop")
+        self.on["close vault"] = hangs
+        rc, said, did = self.switch()
+        self.assertEqual(did, ["take", "closed"], said)
+        self.assertIn("papaya: vault did not stop there (kiwi-standby: vault still runs here, it does not stop): it was not started on lychee", str(rc))
+        self.assertFalse(self.state()[ps.TAKEN]["papaya/vault"].get("done"))
+        del self.on["close vault"]
+        rc, said, did = self.switch()
+        self.assertEqual((rc, did), (0, ["take", "closed"]), said)
+
+    def test_when_the_last_copy_or_the_take_fails(self):
+        """Papaya goes on with the app; once the fleet file says lychee, nothing runs it until the switchover is given again."""
+        def no():
+            raise KiwiError("not all of its data came")
+        for at, how, back in ((None, "vault runs on papaya again, nothing was switched over", ["back", "again"]),
+                              ((partmove, "write_fleet"), "vault runs on papaya again, nothing was switched over", ["back", "again"]),
+                              ((cli, "_run_there"), "nothing runs vault until this switchover is done: try it again", ["back"])):
+            for what, before in (("--last vault", ["fetch"]), (".taken.new", ["fetch", "take"])):
+                with self.subTest(at=at, what=what):
+                    if at:
+                        self.cut_off(at)
+                    else:
+                        cli.change_state(self.f, lambda s: s.pop(ps.TAKEN, None))
+                        self.away, self.on = False, {ps.AGE: lambda: b"vault 20\n"}
+                    self.on[what] = no
+                    rc, said, did = self.switch()
+                    self.assertIn(how, str(rc) + said)
+                    self.assertEqual((did, self.applied), ((["back"] if at else []) + ["stop"] + before + back, []))
+                    self.assertEqual(bool(self.state().get(ps.TAKEN)), at == (cli, "_run_there"))
+
+    def test_a_copy_of_the_network_that_does_not_know_of_it(self):
+        """Another computer's older copy, applied: it stopped the app where it runs and started it with old data (a review)."""
+        records = {"core@lychee": b"kiwi-record taken vault papaya.kiwi 1700\n", "core@papaya": b"kiwi-record went vault lychee 1700\n"}
+        ran = []
+
+        def run(tgt, script, data=None, **kw):
+            ran.append((tgt, script))
+            return records[tgt] if "kiwi-record" in script else b""
+
+        def refused(name):
+            ran[:] = []
+            with mock.patch.object(remote, "run", run):
+                try:
+                    cli.refuse_older_copy(self.f, self.f.hosts[name], "core@" + name)
+                    return ""
+                except KiwiError as e:
+                    return str(e)
+        self.assertIn("lychee: vault runs on lychee since", refused("lychee"))
+        said = refused("papaya")
+        self.assertIn("papaya: vault runs on lychee since", said)
+        self.assertIn("this copy of the network does not know it: it is an older one, and nothing was changed", said)
+        self.assertIn("kiwi-server switchover %s vault --gone --yes" % self.f.path, said)
+        self.assertFalse([s for _t, s in ran if "rm -f" in s])
+        # an apply asks that before anything else is done there
+        with mock.patch.object(remote, "run", run), mock.patch.object(remote, "put", lambda *a, **k: ran.append(("put", a[2]))), \
+                mock.patch.object(remote, "reach", lambda h, ssh=None: "core@%s" % h.name), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            ran[:] = []
+            self.assertNotEqual(cli.main(["apply", self.f.path, "lychee"]) or 0, 0)
+        self.assertIn("this copy of the network does not know it", err.getvalue())
+        self.assertEqual([x for x, _s in ran if x == "put"], [])
+        self.assertIn("kiwi-record", [s for t, s in ran if t == "core@lychee"][-1])
+        # one that knows of it, and has the app elsewhere since: what the machine knew is over
+        cli.change_state(self.f, lambda s: ps.know(s, "vault", 1700))
+        self.assertEqual((refused("lychee"), refused("papaya")), ("", ""))
+        self.assertTrue([s for t, s in ran if t == "core@papaya" and "for x in vault.went; do" in s])
+
+    def test_an_older_copy_learns_it_with_the_command_it_is_told(self):
+        """The copy that the app was switched over with is lost: papaya answers, and does not have it."""
+        self.away = False
+        self.on["kiwi-record"] = lambda: b"kiwi-record taken vault papaya.kiwi 1700\n"
+        rc, said = self.go("--yes")
+        self.assertEqual(rc, 0, said)
+        self.assertIn("lychee has it since", said)
+        self.assertIn("vault", yaml.safe_load(util.read_text(self.f.path))["hosts"]["lychee"]["node"]["modules"])
+        self.assertEqual(self.state()[ps.KNOWN], {"vault": 1700})
 
 
 class TestControlNode(Base):
@@ -732,10 +1054,19 @@ class TestControlNode(Base):
         self.assertEqual(self.answer(), [])                                 # it waits, and goes on waiting
         self.assertEqual([x[2] for x in self.answer(how="open")], ["no"])    # it never went down: it stops
         said = [e["what"] for e in self.c.audit_tail(10)]
-        self.assertEqual(said, ["quince still ran vault, which runs on medlar now: stopped there"])
+        self.assertEqual(said, ["quince still runs vault, which runs on medlar now: told to stop it"])
         self.answer(how="open")
         self.assertEqual(len(self.c.audit_tail(10)), 1)                     # (said once)
         self.assertEqual(auditwords.said({"what": said[0], "host": "quince"})["title"], "vault ran twice")
+        # that it stopped is said when that machine says that nothing of it runs any more, not when it was told to
+        self.answer()
+        self.answer()
+        said = [e["what"] for e in self.c.audit_tail(10)]
+        self.assertEqual((len(said), "quince stopped vault: it had run there and on medlar" in said), (2, True))
+        self.assertEqual(auditwords.said({"what": "quince stopped vault: it had run there and on medlar", "host": "quince"})["title"], "vault stopped on quince")
+        # and since when medlar has it, for that machine's own record
+        fleetstate.change(self.c.fleet_dir, lambda st: ps.mark(st, "quince", "vault", "when", 77))
+        self.assertEqual(self.answer(how="open")[0][2], "no:77")
         again = controlmod.Control(self.f.path, kiwi_cmd=["true"], run_dir=os.path.join(self.tmp, "ram2"))
         with mock.patch.object(again, "locked", lambda *a: False), mock.patch.object(again, "restored", lambda *a: None), \
                 mock.patch.object(again, "_agent_keys", lambda *a: {"quince": KEY}):
@@ -778,6 +1109,12 @@ class TestControlNode(Base):
             self.assertEqual(started, [(("switch-gone", ["quince"]), {"user": "control", "module": "vault"})])
             self.remember(tried=1, tries=ps.TRIES)
             self.assertIsNone(self.c.standby_start_tick())                         # a person's again
+            # an ordinary switchover: only while quince reports, which has to stop the app first
+            self.remember(tried=1, tries=1, gone=False)
+            self.assertIsNone(self.c.standby_start_tick())
+            write(os.path.join(self.c.reports_dir, "quince.txt"), "up 1\n")
+            self.assertEqual(self.c.standby_start_tick(), "j1")
+            self.assertEqual(started.pop(), (("switch", ["quince"]), {"user": "control", "module": "vault"}))
             self.remember(tried=1, tries=1)
             fleetstate.change(self.c.fleet_dir, lambda s: ps.mark(s, "quince", "vault", "done"))
             self.assertIsNone(self.c.standby_start_tick())
@@ -825,13 +1162,13 @@ class TestAgent(Base):
     def fn(self, name):
         return re.search(r"^%s\(\) \{.*?^\}$" % name, agent.SCRIPT, re.S | re.M).group(0)
 
-    def word(self, what, at=None, key=KEY, name="quince"):
+    def word(self, what, at=None, key=KEY, name="quince", waited=0):
         at = int(at or time.time())
         write(self.tmp + "/answer", "standby vault %s %d %s\n" % (what, at, agent.standby_signature(key, name, "vault", what, at)))
         head = re.search(r"^sig\(\) \{.*\}$", agent.SCRIPT, re.M).group(0)
         write(self.tmp + "/key", KEY)
         r = subprocess.run(["bash", "-c", "NAME=quince\nd=%s\n" % self.tmp + head + "\n" +
-                            self.fn("standby_word") + "\nstandby_word %s/answer" % self.tmp],
+                            "asked=$(($(cut -d. -f1 /proc/uptime) - %d))\n" % waited + self.fn("standby_word") + "\nstandby_word %s/answer" % self.tmp],
                            env=dict(os.environ, PATH=self.tmp + "/bin:" + os.environ["PATH"], KIWI_GATE_BIN=self.gate), capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         p = self.tmp + "/said"
@@ -842,8 +1179,14 @@ class TestAgent(Base):
 
     def test_only_a_fresh_word_signed_for_this_machine_counts(self):
         self.assertEqual(self.word("may"), ["open vault said by the control node"])
-        self.assertEqual(self.word("no"), ["close vault said by the control node"])
-        self.assertEqual(self.word("may", at=time.time() - 400), [])           # an answer of minutes ago, kept back
+        self.assertEqual([x.strip() for x in self.word("no")], ["close vault said by the control node"])
+        self.assertEqual(self.word("no:77"), ["close vault said by the control node :77"])           # (since when it runs there)
+        # an answer that lay here while an order ran: its standby may have the app since (a review, 25 Dec 2026). By this machine's
+        # own uptime, and by the clocks as far as they go: in less than the three minutes of silence that a start there waits for
+        self.assertEqual(self.word("may", at=time.time() - 200), [])
+        self.assertEqual(self.word("may", waited=70), [])
+        self.assertEqual(len(self.word("no", at=time.time() - 200, waited=200)), 1)                  # (that it may not run is no danger)
+        self.assertEqual(self.word("may", at=time.time() - 90, waited=30), ["open vault said by the control node"])
         self.assertEqual(self.word("may", key="another"), [])
         self.assertEqual(self.word("may", name="medlar"), [])
         self.assertEqual(self.word("maybe"), [])
@@ -903,7 +1246,8 @@ class TestWhatIsShown(unittest.TestCase):
                          ("vault", "Start on medlar", "switch-gone:vault:quince", "Start vault on medlar?", "Start"))
         self.assertEqual(b["ask"][1], "Its replica there is from %s, 60 s before quince was last heard. Lost: what was written on quince after "
                          "that (kept there for 14 days). Its newest backup is from %s. quince must not run vault again: when it answers, it "
-                         "becomes the warm standby. If quince only lost its connection, vault still runs there: switch it off first."
+                         "becomes the warm standby. vault may still run on quince: nobody can see that from here. What is written there meanwhile "
+                     "is lost: switch quince off first if you can."
                          % (ps.clock_words(self.NOW - 660), ps.clock_words(self.NOW - 40000)))
         self.assertEqual((rows[1]["title"], rows[1]["buttons"][0]["do"]), ("Newest backup", "move-gone:quince"))
         # a standby without the backup app: quince does not become its standby (as Kiwi Server has the machines too: by name, a report)
@@ -938,6 +1282,10 @@ class TestWhatIsShown(unittest.TestCase):
         self.assertEqual([(r["title"], r["sub"], r["buttons"]) for r in rows], [("vault: start cut off", "It goes on within minutes", [])])
         rows = ui.standby_app_rows(self.pair(started=[dict(rec, done=None, tries=ps.TRIES)])[0])
         self.assertEqual(rows[0]["buttons"][0]["do"], "switch-gone:vault:quince")
+        # an ordinary switchover waits for quince, which has to stop the app first; a person can start it all the same
+        r = ui.standby_app_rows(self.pair(started=[dict(rec, done=None, gone=False)])[0])[0]
+        self.assertEqual((r["title"], r["sub"], r["buttons"][0]["do"]), ("vault: switchover cut off", "Goes on when quince answers", "switch-gone:vault:quince"))
+        self.assertIn("vault may still run there", r["buttons"][0]["ask"][1])
 
     def test_an_app_that_waits_is_said_with_its_button(self):
         text = "now=1700000000\nuptime=900\napplied=1 x\ngate=vault closed medlar kn-vault\n"

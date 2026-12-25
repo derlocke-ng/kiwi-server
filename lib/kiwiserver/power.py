@@ -12,13 +12,15 @@ from .util import KiwiError
 ACTIONS = ("off", "restart")
 
 
-def words(action, master=False, control=False, opens="", ssh=False, wol=False, rented=False):
+def words(action, master=False, control=False, opens="", ssh=False, wol=False, rented=False, self_unlock=False):
     """[sentences]: what switching a machine off or restarting it means, for every surface (the terminal, the page,
     Kiwi Server, Kiwi) and without a command. `opens`: unlock._way. The research of 13 Dec 2026: the page said "back
     by itself" for every machine, also one whose disk then waits for its LUKS password, and for the control node's own
-    machine, whose page (the only place with Unlock disk) goes with it."""
+    machine, whose page (the only place with Unlock disk) goes with it. `self_unlock`: its TPM unlocks its disk."""
     if action not in ACTIONS:
         raise KiwiError("off or restart")
+    if self_unlock:
+        opens = "its TPM"
     person = str(opens).startswith("by a person")
     out = ["It shuts down and stays off."] if action == "off" else \
         ["It is away for a few minutes." if person else "It is away for a few minutes, then back by itself."]
@@ -34,6 +36,8 @@ def words(action, master=False, control=False, opens="", ssh=False, wol=False, r
             out.append("%s disk waits for its LUKS password: Unlock disk on its page sends it." % when)
         else:
             out.append("%s disk waits for its LUKS password, typed at its screen." % when)
+    elif self_unlock:
+        out.append("Its TPM unlocks its disk, once. Not secure if the machine is stolen meanwhile.")
     elif opens == "by itself" and action == "restart":
         out.append("Its disk unlocks by its Tang servers, when enough of them answer.")
     elif opens == "in RAM" and action == "restart":
@@ -61,7 +65,7 @@ def several(names, waits=(), control=False):
                     + ([WAITS % ", ".join(waits)] if waits else []) + ([CONTROL] if control else []))
 
 
-def what(host, roles, action):
+def what(host, roles, action, self_unlock=False):
     """[sentences]: what switching this machine off or restarting it means."""
     if action not in ACTIONS:
         raise KiwiError("off or restart")
@@ -69,7 +73,7 @@ def what(host, roles, action):
     return words(action, master=role is not None and role.node_type == "master",
                  control="control" in (host.modules or []) or os.environ.get("KIWI_CONTROL_HOST") == host.name,
                  opens=unlock._way(host), ssh=bool((host.cfg.get("unlock") or {}).get("ssh")) and unlock.takes_password(host),
-                 wol=bool((host.cfg.get("network") or {}).get("wol")), rented=bool(host.provider()))
+                 wol=bool((host.cfg.get("network") or {}).get("wol")), rented=bool(host.provider()), self_unlock=self_unlock)
 
 
 # the reason first, for the machine's last report (machineagent.py): the control node then knows the
@@ -87,7 +91,7 @@ def run(host, action, ssh=None, runner=None, why=None):
     tgt = remote.reach(host, ssh)
     script = GOING_DOWN % shlex.quote(why) + DO[action] if why else SCRIPT[action]
     try:
-        go(tgt, script + "; echo ok")
+        go(tgt, script + " || { rm -f /run/kiwi-server/going-down; exit 1; }; echo ok")        # (refused: nobody is told it goes)
     except KiwiError as e:
         if "255" not in str(e) and "closed" not in str(e).lower():
             raise

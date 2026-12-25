@@ -60,6 +60,8 @@ ACTIONS = {
     "window": ("unlock", True),         # auto-unlock off: it opens by itself for its unlock.window minutes
     "nbde-off": ("unlock", True),       # automated unlocking off for one machine on Tang servers that unlock others too
     "nbde-on": ("unlock", True),        # ...on again
+    "self-unlock-on": ("unlock", True),     # Self-unlock: its TPM unlocks its disk at its next restart, once (at: hours, or update)
+    "self-unlock-off": ("unlock", True),    # ...taken back
     "nbde-tang": ("unlock", False),     # the Tang servers at home for the machines that have none (rings.plan)
     "ring-off": ("unlock", False),      # a switched ring (module: its name) stopped: its machines wait at boot
     "ring-on": ("unlock", False),       # ...running again
@@ -111,7 +113,7 @@ HOSTS_MOST = 1000                                   # ...so many at most: more i
 # What an action may be asked with (POST /run, POST /api/jobs) besides its machines: `at`, `module`; and those that are the whole
 # network's, with no machine named. What an action does not take is refused (not_taken), never left out without a word: something
 # else ran then than what was asked for (a reinstall where its Cancel was meant, an apply to a name where an address was given)
-WITH_AT = {"setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "netboot", "rotate-seed", "rotate-machine-key", "rotate-ca",
+WITH_AT = {"reboot", "self-unlock-on", "setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "netboot", "rotate-seed", "rotate-machine-key", "rotate-ca",
            "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "ai-load", "remove-erase"}
 WITH_MODULE = {"remove-erase", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone", "switch",
                "switch-gone", "ring-on", "ring-off", "ring-window", "netboot"}
@@ -124,7 +126,7 @@ AGAIN = {"apply", "update", "self-update", "setup", "remove", "status", "plan", 
 AGAIN_BARE = {"apply", "update", "status", "plan", "check", "backup", "save", "unlock", "wake", "reboot", "mtu", "prune", "doctor",
               "tell-test"}        # ...of these also a job from before it was kept what else was asked: there is nothing else
 CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-machine-key", "rotate-ring", "rotate-luks", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "desk-joined", "restore", "unlock", "window",
-           "ring-off", "ring-on", "ring-window", "nbde-off", "nbde-on", "nbde-tang", "remove", "remove-erase",
+           "ring-off", "ring-on", "ring-window", "nbde-off", "nbde-on", "nbde-tang", "self-unlock-on", "self-unlock-off", "remove", "remove-erase",
            "start-new", "start-anyway", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "switch-gone", "erase",
            "old-data",
            "netboot", "mtu-write", "ai-load", "address-allow", "boot-key-accept", "router",
@@ -469,6 +471,9 @@ class Control:
         self._erase_lock, self._erase_asks = threading.Lock(), {}       # {machine: what erase_asked was told, and when}
         self._boots = {}                      # machine -> the boot its last report came from
         self._opened = None                   # who opened each machine's disk at its last start (opened)
+        self._self_asked = {}                 # machine -> its maintenance window's last question for Self-unlock, when, which window
+        self._self_on = {}                    # machine -> the last job that turns Self-unlock on there: one at a time
+        self._self_lock = threading.Lock()
         self._opened_ask = {}                 # machine -> until when a Tang server's report may still tell it
         self._opened_lock = threading.Lock()
         self._several = {}                    # the last restarts of several machines, by their job's id: its meta (_told_down)
@@ -496,7 +501,6 @@ class Control:
         self._pieces_failed = -1e9            # when a making of them failed last (time.monotonic)
         self._orders_lock = threading.Lock()  # orders.json
         self._kept_seen = {}                  # machine -> what it said it keeps of an app's data from before (_note_kept)
-        self._ran_on = set()                  # (machine, app): it ran on there although it was started on its standby
         self._down_lock = threading.Lock()    # _down
         self._down_from_jobs()
         self._coming = set()                  # machines a look after their report is under way for
@@ -2432,8 +2436,9 @@ class Control:
     def standby_start_tick(self):
         """A start on the standby that a restart of this node or a failure cut off goes on: the person's yes stands, and
         nothing else may run the app meanwhile. partstandby.TRIES times, then it is a person's again (its page offers it).
+        An ordinary switchover goes on only while the machine it leaves reports: it has to stop the app there first.
         The job, or None."""
-        from . import fleetstate, partstandby
+        from . import fleetstate, machineagent as agent, partstandby
         if self.locked() or self.restored() is not None:
             return None
         for machine, part, rec in partstandby.takes(fleetstate.read(self.fleet_dir)):
@@ -2443,7 +2448,9 @@ class Control:
             if any(j.get("action") in ("switch", "switch-gone") and j.get("hosts") == [machine] and j.get("state") in ("waiting", "running")
                    for j in self.jobs(20)):
                 continue
-            return self.start("switch-gone", [machine], user="control", module=part)
+            if not rec.get("gone") and agent.fresh_report_at(self.reports_dir, machine) is None:
+                continue
+            return self.start("switch-gone" if rec.get("gone") else "switch", [machine], user="control", module=part)
         return None
 
     def standby_answer(self, name, body):
@@ -2464,16 +2471,20 @@ class Control:
             if rec and not partstandby.there(rec):
                 continue                    # (a start that was cut off before its standby said that it took the app: that one knows,
                 #                              and says it. With both saying it, one yes and one no, the app started and stopped in turn)
+            if how == "closed" and rec.get("ran_on") and not rec.get("stopped"):
+                # (closed: nothing of it runs there any more, as that machine says itself: kiwi-standby lines)
+                fleetstate.change(self.fleet_dir, lambda s, part=part: partstandby.mark(s, name, part, "stopped"))
+                self.audit("control", "%s stopped %s: it had run there and on %s" % (name, part, rec.get("to")), host=name)
             may = partstandby.may_run(raw, state, name, part) and not self._standby_has(name, part)
             if may and (how == "open" or own):
                 continue
             if not may and how == "closed":
                 continue                    # (it waits, and goes on waiting: its apply comes)
-            what = "may" if may else "no"
-            if not may and rec.get("gone") and (name, part) not in self._ran_on:
+            what = "may" if may else "no:%d" % rec["when"] if rec.get("when") else "no"
+            if not may and rec.get("gone") and not rec.get("ran_on"):
                 # (a machine that only lost its connection: nothing could tell it. Said, since both sides wrote)
-                self._ran_on.add((name, part))
-                self.audit("control", "%s still ran %s, which runs on %s now: stopped there" % (name, part, rec.get("to")), host=name)
+                fleetstate.change(self.fleet_dir, lambda s, part=part: partstandby.mark(s, name, part, "ran_on"))
+                self.audit("control", "%s still runs %s, which runs on %s now: told to stop it" % (name, part, rec.get("to")), host=name)
             out.append("standby %s %s %d %s" % (part, what, now, agent.standby_signature(key, name, part, what, now)))
         return out
 
@@ -4740,8 +4751,24 @@ class Control:
         if action in ("reboot", "poweroff"):    # the page asked first, with what it means
             if len(hosts) != 1 and (action == "poweroff" or not hosts):
                 raise KiwiError("which machine?")
+            if at and (at != "self" or action != "reboot" or len(hosts) != 1):
+                raise KiwiError("Reboot with self-unlock: one machine at a time")
             # (several restarted: one after the other, careful.reboot)
-            return list(self.kiwi) + ["power", self.fleet_path] + list(hosts) + ["off" if action == "poweroff" else "restart", "--yes"]
+            return (list(self.kiwi) + ["power", self.fleet_path] + list(hosts) + ["off" if action == "poweroff" else "restart", "--yes"]
+                    + (["--self-unlock"] if at == "self" else []))
+        if action in ("self-unlock-on", "self-unlock-off"):
+            if len(hosts) != 1:
+                raise KiwiError("which machine?")
+            if action == "self-unlock-off":
+                return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--self", "off"]
+            if at.startswith("update:"):        # its maintenance window's question: for as long as that waits
+                from . import selfunlock
+                if not re.fullmatch(selfunlock.QUESTION, at[7:]):
+                    raise KiwiError("no question of a maintenance window: %r" % at[7:])
+                return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--self", "update", "--question", at[7:]]
+            if at and not re.fullmatch(r"[0-9]{1,3}", at):
+                raise KiwiError("how many hours?")
+            return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--self", "on"] + (["--hours", at] if at else [])
         if action in ("firmware", "firmware-now"):  # the page listed the updates and asked first
             from . import firmware as firmwaremod
             if len(hosts) != 1:
@@ -4881,7 +4908,15 @@ class Control:
             meta["until"] = int(until)
         if action in ("netboot", "old-data"):   # reinstall (restart: now) or cancel; the part: what its state and History say
             meta["module"] = module.strip()
-        self._write(meta)
+        if action == "self-unlock-on":
+            with self._self_lock:
+                for h in hosts:
+                    if (self.job(self._self_on.get(h) or "") or {}).get("state") in ("waiting", "running"):
+                        raise KiwiError("%s: Self-unlock is being turned on already" % h)
+                self._write(meta)
+                self._self_on.update({h: jid for h in hosts})
+        else:
+            self._write(meta)
         if action in CHANGES:
             more = {k: v for k, v in (("part", module.strip()), ("from", at.strip())) if v and action == "restore"}
             if action == "ai-load":         # which model (a name, no secret)
@@ -4892,6 +4927,10 @@ class Control:
                 more = {"key": at.strip()}
             if action == "netboot" and module.strip():
                 more = {"netboot": module.strip()}
+            if action == "self-unlock-on" and at.strip():
+                more = {"part": "for an update" if at.strip().startswith("update:") else "%s h" % at.strip()}
+            if action == "reboot" and at.strip() == "self":
+                more = {"part": "with self-unlock"}
             if action == "service":
                 more = {"part": "%s: %s" % (module.strip(), at.strip())}
             if action in ("move", "move-gone", "switch", "switch-gone", "old-data"):
@@ -5128,7 +5167,7 @@ class Control:
                 os.remove(path)
 
     # the jobs that work on the machines they name and on nothing the others share: they run side by side
-    SIDE_BY_SIDE = ("apply", "status", "plan", "reboot", "poweroff", "firmware", "firmware-now", "service", "desk-build",
+    SIDE_BY_SIDE = ("apply", "status", "plan", "reboot", "self-unlock-on", "self-unlock-off", "poweroff", "firmware", "firmware-now", "service", "desk-build",
                     "vps-snapshot", "prune",     # prune: its backup servers only (restic locks the repository itself)
                     "old-data")                  # old-data: folders of its one machine that nothing there uses any more
 
@@ -6672,9 +6711,11 @@ class Control:
 
     def unlock_picture(self):
         """Who opens whom (unlock.picture), as `kiwi-server unlock FLEET --porcelain` gives it."""
+        from . import selfunlock
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        return self._read_once("unlock", self._unlock_picture)
+        said = {h.get("host"): h.get("facts") for h in (self.status() or {}).get("hosts") or []}
+        return [dict(r, self_unlock=selfunlock.shown(r, said.get(r.get("name")))) for r in self._read_once("unlock", self._unlock_picture)]
 
     def _unlock_picture(self):
         try:
@@ -7660,7 +7701,8 @@ class Control:
         if host is None:
             self._opened_ask.pop(name, None)
             return
-        until = self._opened_ask.setdefault(name, self.clock() + bootopen.WAIT)
+        itself = bool(said.get("self_started"))      # (Self-unlock was on at that start)
+        until = self._opened_ask.setdefault(name, self.clock() + (bootopen.SELF_WAIT if itself else bootopen.WAIT))
         cfg, bound = host.cfg.get("unlock") or {}, said.get("encryption") == "bound"
         answers = []
         for n in fleet.hosts:
@@ -7670,7 +7712,7 @@ class Control:
                 if "\ntang_opened=" in text:
                     answers += [(n, x["ring"], x["at"]) for x in facts.parse(text, local_now=os.path.getmtime(p)).get("tang_opened") or []]
         got = bootopen.resolve(boot, bootopen.keys(fleet), bound=[str(r) for r in cfg.get("rings") or []] if bound else (),
-                               threshold=int(cfg.get("threshold") or 1), tpm=bound and not said.get("tang_urls"), answers=answers,
+                               threshold=int(cfg.get("threshold") or 1), tpm=itself or bound and not said.get("tang_urls"), answers=answers,
                                machines={str(a): h.name for h in fleet.hosts.values() for a in remote.addresses(h)},
                                told=self._unlock_told.get(name), waited=self.clock() >= until)
         if got is None:
@@ -7894,8 +7936,8 @@ class Control:
                 skip = [s["name"] for s in steps if s.get("state") == "left"]
             if not hosts:
                 return None
-        if len(hosts) > 1 and action not in MANY:
-            return None
+        if len(hosts) > 1 and action not in MANY or action == "reboot" and (job.get("ask") or {}).get("at"):
+            return None                     # (Reboot with self-unlock: chosen again, with what it means in front of it)
         ask, said = Control.asked_again(job), ""
         if action == "restore":
             from . import timeline
@@ -10009,6 +10051,7 @@ class Control:
         self._note_role_failed(name, body)
         os.makedirs(self.reports_dir, mode=0o700, exist_ok=True)
         path = os.path.join(self.reports_dir, name + ".txt")
+        self._self_unlock_seen(name, body, path)
         tmp = "%s.%d.tmp" % (path, threading.get_ident())
         with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as fh:
             fh.write(body)
@@ -10288,6 +10331,32 @@ class Control:
             return
         self._pieces_stamp = None
         self.publish()
+
+    SELF_ASKED_AGAIN = 20 * 3600        # seconds: windows are a day apart at least
+
+    def _self_unlock_seen(self, name, body, path):
+        """What a machine's report says of Self-unlock (selfunlock.py): its maintenance window asks for it before the restart of
+        an update, turned on as this node's own job while its settings say so; ended without a restart: into the audit log."""
+        from . import config, selfunlock, windows
+        question = selfunlock.asked(body)
+        had = self._self_asked.get(name) or ("", 0, None)
+        if question and had[0] != question:
+            try:
+                host = config.Fleet.load(self.fleet_path).hosts.get(name)
+                window = windows.parse(host.updates()) if host is not None and selfunlock.updates(host) else None
+                # (one new question for each window: a machine cannot fill this node with jobs. Another time set is another window)
+                if window and (had[2] != window or not 0 <= self.clock() - had[1] < self.SELF_ASKED_AGAIN):
+                    self._self_asked[name] = (question, self.clock(), window)
+                    self.start("self-unlock-on", [name], user="control", at="update:" + question)
+            except (KiwiError, OSError, ValueError) as e:       # (its window goes on without it)
+                util.warn("control: Self-unlock for the update of %s: %s" % (name, e))
+        try:
+            with open(path, "rb") as fh:
+                had = fh.read()
+        except OSError:
+            return
+        if selfunlock.ended(had, body):
+            self.audit("control", "self-unlock over", hosts=[name])
 
     def _note_role_failed(self, name, body):
         """A machine says its last apply failed: it does not have what it was sent. This node's own machine counts as

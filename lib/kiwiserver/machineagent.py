@@ -135,7 +135,10 @@ orders() {      # the control node's answer: lines "order ID WHAT TARGET AT SIGN
 }
 # ---- an app of this machine that another one keeps ready (partstandby.py, "Never twice"): the control node's answer to a
 # report that says "gate=APP closed" (after a boot), the line "standby APP may|no AT SIGNATURE": it still runs here, or it
-# was started on its warm standby meanwhile. Said in this answer or not at all: one that is minutes old says nothing
+# was started on its warm standby meanwhile. Said in this answer or not at all: one that is minutes old says nothing.
+# "may" counts for 60 seconds after this machine asked, by its own uptime, whatever the two clocks say: its standby takes the app
+# after 180 seconds of silence at the earliest (partstandby.QUIET). "no" always stops it
+asked=$(cut -d. -f1 /proc/uptime)
 standby_word() {
     local kind part what at sign want now gate=${KIWI_GATE_BIN:-/usr/local/sbin/kiwi-standby}
     [ -x "$gate" ] || return 0
@@ -148,8 +151,8 @@ standby_word() {
         now=$(date +%s)
         if [ $((now - at)) -gt 300 ] || [ $((at - now)) -gt 300 ]; then continue; fi
         case $what in
-            may) "$gate" open "$part" "said by the control node" ;;
-            no) "$gate" close "$part" "said by the control node" ;;
+            may) if [ $(($(cut -d. -f1 /proc/uptime) - asked)) -le 60 ] && [ $((now - at)) -le 120 ]; then "$gate" open "$part" "said by the control node"; fi ;;
+            no|no:*) "$gate" close "$part" "said by the control node" "${what#no}" ;;
         esac
     done < "$1"
 }
@@ -277,7 +280,8 @@ rings() {
         return 0
     fi
     dev=$1
-    listing=$(clevis luks list -d "$dev" 2>/dev/null)
+    # (without Self-unlock's own slot, which goes with the next start: selfunlock.py)
+    listing=$(clevis luks list -d "$dev" 2>/dev/null | grep -v '^[0-9]*: tpm2 ')
     slots=$(printf '%s\n' "$listing" | sed -n 's/^\([0-9]*\): .*/\1/p' | tr '\n' ' ')
     have_t=$(printf '%s\n' "$listing" | head -n 1 | sed -n "s/^[0-9]*: sss '{\"t\":\([0-9]*\).*/\1/p")
     have_u=$(printf '%s\n' "$listing" | grep -o '"url":"[^"]*"' | sort -u | tr '\n' ' ')
@@ -780,7 +784,7 @@ else
     fi
     wait=20
 fi
-now=$(date +%s); boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+now=$(date +%s); asked=$(cut -d. -f1 /proc/uptime); boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 sum=$(sha256sum "$body" | cut -d' ' -f1)
 sign=$(printf '%s\n%s\n%s\n%s' "$NAME" "$now" "$boot" "$sum" | openssl dgst -sha256 -hmac "$(cat "$d/key")" -r 2>/dev/null | cut -d' ' -f1)
 send() {
@@ -811,8 +815,8 @@ if [ "$out" = 200 ]; then
     logins_taken
     near_take "$resp"   # the machines and PCs at its site, for the mesh app's direct connections. First: one that lost its
     #                     rights is out now, not after an order or an apply that takes minutes
+    standby_word "$resp"    # its apps with a warm standby: may they run here? Before an order that takes minutes
     orders "$resp"
-    standby_word "$resp"    # its apps with a warm standby: may they run here?
     engine_ran=""
     zone_take "$resp"   # a master or a site's gateway: the network's names
     engine "$resp"      # (a machine from its install media has no kiwi-stack yet: its first pieces bring the role)

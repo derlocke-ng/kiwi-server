@@ -27131,6 +27131,7 @@ class TestFirstRunPage(StoreBase):
         os.remove(txt)                                                          # none of it here yet: the same
         self.assertEqual(self.c.coming_back(), [b])
         util.write_text(txt, "now=1\n", 0o600)                                 # back
+        os.utime(txt, (time.time() + 1,) * 2)       # (later than its last one: both written within one tick of the clock have one time)
         self.assertEqual(self.c.coming_back(), [])
         self.assertIsNotNone(agentmod.fresh_report_at(self.c.reports_dir, b))
         os.utime(txt, (before, before))
@@ -28379,15 +28380,14 @@ class TestRecovery(Base):
             ran.append((tgt, script))
             if script == partstandby.AGE:
                 return b"vault 20\n"
-            if tgt == "core@lychee" and "pull.conf" in script and "sed -i" in script:
-                self.assertIn("sed -i '/^vault /d' /etc/kiwi-server/standby/pull.conf", script)     # nothing fetches over it later
+            if tgt == "core@lychee" and ".taken.new" in script:         # (it takes it: nothing fetches over it from then on)
                 raise KiwiError("ssh: connection reset by peer")
             return b""
         err = io.StringIO()
         with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@%s" % h.name), mock.patch.object(remote, "run", breaks), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             self.assertNotEqual(cli.main(["switch", f.path, "vault", "papaya", "--yes"]) or 0, 0)
-        self.assertIn("lychee: nothing was switched over, vault runs on papaya again", err.getvalue())
+        self.assertIn("vault runs on papaya again, nothing was switched over", err.getvalue())
         self.assertIn("connection reset by peer", err.getvalue())
         self.assertEqual(util.read_text(f.path), before)
         last = next(i for i, (_t, sc) in enumerate(ran) if "--last vault" in sc)
@@ -29004,7 +29004,7 @@ class TestRecovery(Base):
             rc, out, err = self.run_cli("power", f.path, "quince", "restart", "--yes")
             self.assertEqual(rc, 0, err)
             self.assertEqual(len(told), 1)
-            self.assertTrue(told[0].endswith("systemctl reboot --no-block; echo ok"), told)
+            self.assertTrue(told[0].endswith("systemctl reboot --no-block || { rm -f /run/kiwi-server/going-down; exit 1; }; echo ok"), told)
             self.assertIn("/run/kiwi-server/going-down", told[0])          # its last report says why (machineagent.py)
             rc, out, err = self.run_cli("power", f.path, "sorbet", "off", "--porcelain")
             self.assertIn("It is the master", " ".join(json.loads(out)["what"]))

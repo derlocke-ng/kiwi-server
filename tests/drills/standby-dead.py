@@ -11,7 +11,8 @@ machine is installed by its own code, and the command is the real one; stand-ins
 rest of an apply (the service enabled or not), podman and kiwi-stack inside the machines, and the control node's answer to a
 report (partstandby.may_run, asked every few seconds). A power cut is `podman kill`: the machine's /run is gone, its files stay.
 
-    python3 tests/drills/standby-dead.py IMAGE [CASE ...]        cases: boot, early, dead, beside, cutoff, twice, seal, control
+    python3 tests/drills/standby-dead.py IMAGE [CASE ...]
+        cases: boot, early, dead, beside, cutoff, slow, twice, apart, older, seal, control, ordinary
 
 IMAGE: Debian with systemd, dbus, openssh-server, rsync, iproute2, iputils-ping, bsdutils, procps, e.g.
     debootstrap --variant=minbase --include=systemd,systemd-sysv,dbus,openssh-server,rsync,iproute2,iputils-ping,bsdutils,procps trixie rootfs
@@ -24,8 +25,10 @@ import io
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from unittest import mock
@@ -162,7 +165,7 @@ class Lab:
         with open(self.path, "w") as fh:
             fh.write(self.first)
         self.f = config.Fleet.load(self.path)
-        cli.change_state(self.f, lambda s: [s.pop(k, None) for k in (ps.TAKEN, ps.GATED)])
+        cli.change_state(self.f, lambda s: [s.pop(k, None) for k in (ps.TAKEN, ps.GATED, ps.KNOWN, ps.LEFT)])
         for name in ("papaya", "lychee"):
             on(name, "systemctl stop %s %s.timer %s.service; systemctl disable %s; rm -rf /etc/kiwi-server/standby /run/kiwi-server/may /var/lib/book %s.kept-* %s/*"
                % (" ".join(self.units), ps.UNIT, ps.UNIT, " ".join(self.units), self.data, self.data))
@@ -192,6 +195,8 @@ class Lab:
                 if on(n, "systemctl is-system-running") in ("running", "degraded"):
                     break
                 time.sleep(0.25)
+            # (a container has another network card after each start, which a machine has not: the others are told)
+            on(n, "for a in %s; do ping -c 1 -W 1 $a; done" % " ".join(a for m, a in AT.items() if m != n and up(m)))
 
     # ---- what the control node does
     def run(self, tgt, script, data=None, **kw):
@@ -214,11 +219,18 @@ class Lab:
         f = config.Fleet.load(self.path)
         if name not in AT or not up(name) or name in self.hides:
             return 1
+        try:                                # (the real one's first question)
+            with mock.patch.object(remote, "run", self.run):
+                cli.refuse_older_copy(f, f.hosts[name], "core@" + name)
+        except KiwiError as e:
+            self.refused = str(e)
+            return 1
         mine = "vault" in cli_listed(f.hosts[name])
         on(name, ("systemctl enable %s; systemctl start %s" if mine else "systemctl disable --now %s; :  %s") % ((" ".join(self.units),) * 2))
         gated = ps.after_apply(f, f.hosts[name], "core@" + name, self.roles, self.ms, lambda h: self.script(f, h), runner=self.run)
 
         def note(state):
+            (state.get(ps.LEFT) or {}).pop(name, None)
             state.setdefault(ps.GATED, {})[name] = gated or []
             for machine, part, _rec in ps.takes(state):
                 if machine == name and gated is not None and not mine:
@@ -226,16 +238,16 @@ class Lab:
         cli.change_state(f, note)
         return 0
 
-    def command(self, *more):
+    def command(self, *more, gone=True):
         """`kiwi-server switchover NETWORK vault --gone ...`: (how it ended, what it said)."""
         def inner(argv):
-            return max([0] + [self.apply(n) for n in argv[2:] if not n.startswith("-") and n != "papaya"]) if argv[0] == "apply" else 0
+            return max([0] + [self.apply(n) for n in argv[2:] if not n.startswith("-") and not (gone and n == "papaya")]) if argv[0] == "apply" else 0
         out = io.StringIO()
         self.calls = 0
-        args = cli.build_parser().parse_args(["switchover", self.path, "vault", "--gone"] + list(more))
+        args = cli.build_parser().parse_args(["switchover", self.path, "vault"] + ["--gone"] * gone + list(more))
         with mock.patch.object(remote, "run", self.run), mock.patch.object(remote, "reach", lambda h, ssh=None: "core@" + h.name), \
                 mock.patch.object(remote, "answering", self.answering), mock.patch.object(cli, "main", inner), \
-                mock.patch.object(cli, "changed_since_apply", lambda *a, **k: ["lychee"]), \
+                mock.patch.object(cli, "changed_since_apply", lambda *a, **k: ["lychee"] + ["papaya"] * (not gone)), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             try:
                 args.fn(args)
@@ -398,7 +410,7 @@ def case_cutoff(lab):
     lab.hides = {"papaya"}
     silent()
     rc, said = lab.command("--yes")
-    check(rc == 0 and "only lost its connection" in said and lab.runs("lychee"), "cutoff: started on lychee; the plan says that it may still run on papaya", said)
+    check(rc == 0 and "vault may still run on papaya" in said and lab.runs("lychee"), "cutoff: started on lychee; the plan says that it may still run on papaya", said)
     check(lab.runs("papaya"), "cutoff: and it does")
     time.sleep(5)
     sh("podman", "network", "connect", "--ip", AT["papaya"], "standby-drill", "papaya")
@@ -413,6 +425,127 @@ def case_cutoff(lab):
     while time.time() < end and not on("papaya", "cat /etc/kiwi-server/standby/state/vault.ok"):
         time.sleep(1)
     check(on("papaya", "tail -qn 1 %s.kept-*/log" % lab.data).endswith(" %d" % last), "cutoff: everything it wrote meanwhile is kept there (to line %d)" % last)
+
+
+def case_slow(lab):
+    """As cutoff, and the app takes half a minute to stop: lychee says it until nothing of it runs any more."""
+    lab.fresh()
+    lab.control = False
+    on("papaya", "mkdir -p /etc/systemd/system/%s.service.d; printf '[Service]\\nExecStop=/bin/sleep 35\\n' > /etc/systemd/system/%s.service.d/slow.conf; "
+                 "systemctl daemon-reload" % (lab.unit, lab.unit))
+    sh("podman", "network", "disconnect", "standby-drill", "papaya")
+    lab.hides = {"papaya"}
+    silent()
+    rc, said = lab.command("--yes")
+    check(rc == 0 and lab.runs("lychee") and lab.runs("papaya"), "slow: it runs on both, and nobody can see it", said)
+    sh("podman", "network", "connect", "--ip", AT["papaya"], "standby-drill", "papaya")
+    lab.hides = set()
+    told = lambda: bool(on("lychee", "cat /etc/kiwi-server/standby/state/vault.tell 2>/dev/null"))        # noqa: E731
+    back, end = time.time(), time.time() + 120
+    while time.time() < end and told():
+        time.sleep(0.5)
+    took, left = time.time() - back, lab.book("papaya")[-1][0]
+    time.sleep(3)
+    check(not told() and took > 30 and lab.book("papaya")[-1][0] == left, "slow: lychee is done with it when papaya has stopped it, after %.0f s, not before" % took)
+    on("papaya", "rm -rf /etc/systemd/system/%s.service.d/slow.conf; systemctl daemon-reload" % lab.unit)
+
+
+def copy_of(lab):
+    """Another copy of the network, on another computer: (its folder, its fleet file)."""
+    there = tempfile.mkdtemp(prefix="kiwi-copy-")
+    shutil.copytree(os.path.dirname(lab.path), there, dirs_exist_ok=True, symlinks=True)
+    return there, os.path.join(there, os.path.basename(lab.path))
+
+
+def case_apart(lab):
+    """The same start from two copies of the network at once: no lock on a computer holds both, only the one on lychee."""
+    for n in range(3):
+        lab.fresh()
+        lab.kill("papaya")
+        silent()
+        other, got = copy_of(lab), {}
+        ts = [threading.Thread(target=lambda i=i, p=p: got.__setitem__(i, subprocess.run(
+            [sys.executable, __file__, IMAGE, "--again", lab.net.tmp, p], capture_output=True, text=True))) for i, p in enumerate((lab.path, other[1]))]
+        for x in ts:
+            x.start()
+            time.sleep(n * 1.5)
+        [x.join() for x in ts]
+        book = lab.book("lychee")
+        check(lab.runs("lychee") and [x for _t, x in book] == list(range(book[0][1], book[0][1] + len(book))),
+              "apart: from two computers at once: it runs on lychee, started once, its data in one piece", [g.stdout + g.stderr for g in got.values()])
+        lab.boot("papaya")
+        time.sleep(12)
+        check(not lab.runs("papaya") and lab.runs("lychee") and lab.together() == 0, "apart: papaya does not start it")
+        shutil.rmtree(other[0])
+
+
+def case_older(lab):
+    """A copy of the network from before the start, on another computer, is applied to both machines."""
+    lab.fresh()
+    old, path = copy_of(lab), lab.path
+    lab.kill("papaya")
+    silent()
+    rc, said = lab.command("--yes")
+    lab.boot("papaya")
+    time.sleep(12)
+    for turned in (False, True):
+        if turned:                      # (papaya has its role as the standby: its gate for the app is gone)
+            check(lab.apply("papaya") == 0 and lab.apply("lychee") == 0, "older: with the newer copy: papaya is the standby", getattr(lab, "refused", ""))
+        lab.path = old[1]
+        for name in ("lychee", "papaya"):
+            lab.refused = ""
+            check(lab.apply(name) == 1 and "vault runs on lychee since" in lab.refused, "older: applied to %s: refused: %s" % (name, lab.refused[:150]))
+            # (and what an apply does there after its role, without that question)
+            f = config.Fleet.load(lab.path)
+            ps.after_apply(f, f.hosts[name], "core@" + name, lab.roles, lab.ms, lambda h: lab.script(f, h), runner=lab.run)
+            on(name, "systemctl restart %s.timer" % ps.UNIT)
+        lab.path = path
+        time.sleep(15)
+        book = lab.book("lychee")
+        check(lab.runs("lychee") and not lab.runs("papaya") and lab.together() == 0 and [x for _t, x in book] == list(range(book[0][1], book[0][1] + len(book))),
+              "older: the app goes on on lychee, with its data, and not on papaya")
+    lab.path = old[1]
+    rc, said = lab.command("--yes")
+    check(rc == 0 and "learns it" in said and lab.settle() == "lychee", "older: the command it is told brings that copy up to date", "%s\n%s" % (said, rc))
+    lab.path = path
+    shutil.rmtree(old[0])
+
+
+def case_ordinary(lab):
+    """An ordinary switchover, its control node gone before each of its calls. Papaya restarts, a person starts the app there again,
+    and papaya is cut off: given again, the switchover waits for it. Then it is reached, and the switchover comes to its end."""
+    n = 0
+    while True:
+        n += 1
+        lab.fresh()
+
+        def hook(name, script):
+            if lab.calls == n:
+                raise Cut()
+        lab.hook = hook
+        rc, said = lab.command("--yes", gone=False)
+        lab.hook = None
+        if rc != "cut":
+            check(rc == 0 and lab.settle() == "lychee" and lab.together() == 0, "ordinary: it ended before call %d" % n, said)
+            return
+        rec = ps.taken(lab.state(), "papaya", "vault") or {}
+        started = lab.runs("lychee")
+        if rec.get("done"):
+            continue
+        lab.kill("papaya")
+        lab.boot("papaya")
+        if not started:
+            on("papaya", "/usr/local/sbin/kiwi-standby start vault --anyway")
+            time.sleep(3)
+        mine = lab.book("papaya")[-1][1]
+        lab.hides = {"papaya"}
+        rc, said = lab.command("--yes", gone=False)
+        check(rc == 1 and "papaya is unreachable" in said and lab.runs("lychee") == started, "ordinary, cut off before call %d: papaya does not answer: nothing goes on" % n, said)
+        lab.hides = set()
+        rc, said = lab.command("--yes", gone=False)
+        where, first = lab.settle(), (lab.book("lychee") or [(0, 0)])[0][1]
+        check(rc == 0 and where == "lychee" and lab.together() == 0 and (started or first > mine), "ordinary, cut off before call %d: it answers: the app is on %s, with all "
+              "that papaya wrote meanwhile (line %d after %d), never twice" % (n, where, first, mine), "%s\n%s" % (said, rc))
 
 
 def case_twice(lab):
@@ -437,18 +570,20 @@ def case_twice(lab):
 
 def case_seal(lab):
     """The power goes at every step of the take, on the warm standby and on the machine at once; then both come back."""
-    lines = ps.SEAL.splitlines()
-    first = next(i for i, x in enumerate(lines) if x.startswith("exec 9>"))
-    steps = [i for i in range(first, len(lines) + 1) if i == len(lines) or not re.match(r"^\s*(-o|echo \"kiwi-no \$from|fi)", lines[i])]
-    for i in steps:
+    stop = "touch /run/here; sleep 600; "
+    steps = [("exec 9>/run", stop)] + [(x, "{ %s} && " % stop) for x in (
+        'mkdir -p "$d/state" &&', '{ grep "^$p " "$d/pull.conf" 2>/dev/null || true; }', '{ [ ! -e "$d/state/$p.ok" ] || mv', '{ if [ -n "$gone" ]; then echo "$from" >',
+        'echo "$run" > "$d/state/$p.run" &&', 'echo "$from $at', 'sync "$d/state/$p.taken.new"', 'mv -f "$d/state/$p.taken.new"', 'sync "$d/state"; } || no')] + [
+        ('[ ! -e "$d/pull.conf" ] || sed', stop), ('end "kiwi-taken $at"', stop)]
+    for step, before in steps:
         lab.fresh()
         lab.kill("papaya")
         silent()
 
-        def hook(name, script, i=i):
-            if name == "lychee" and "kiwi-taken" in script and ".taken.new" in script:
-                got = script.splitlines()
-                return "\n".join(got[:i] + ["touch /run/here; sleep 600"] + got[i:])
+        def hook(name, script, step=step, before=before):
+            if name == "lychee" and ".taken.new" in script:
+                assert script.count(step) == 1, step
+                return script.replace(step, before + step)
         lab.hook = hook
 
         def cut():
@@ -467,7 +602,7 @@ def case_seal(lab):
         # (taken, and the control node could not take it back: the app waits on both until lychee's apply, which the control node keeps)
         check(where == ("nobody" if there else "papaya") and lab.together() == 0 and ("Apply lychee when it answers" in str(rc)) >= there,
               "seal, cut before %r: taken on the disk: %s; the app runs on %s, never twice" % (
-                  (lines[i] if i < len(lines) else "the end")[:60], "yes" if there else "no", where), "%s\n%s" % (said, rc))
+                  step[:60], "yes" if there else "no", where), "%s\n%s" % (said, rc))
         lab.apply("lychee")
         check(lab.settle(40) == "papaya" and lab.together() == 0, "seal: after lychee's apply papaya runs it")
         old = on("lychee", "cat /etc/kiwi-server/standby/state/vault.ok") or "0"
@@ -528,7 +663,8 @@ if "--again" in CASES:              # (case_twice: this process is one of the tw
     sys.exit(0 if rc == 0 else 1)
 lab = Lab()
 lab.make()
-ALL = {"boot": case_boot, "early": case_early, "dead": case_dead, "beside": case_beside, "cutoff": case_cutoff, "twice": case_twice, "seal": case_seal, "control": case_control}
+ALL = {"boot": case_boot, "early": case_early, "dead": case_dead, "beside": case_beside, "cutoff": case_cutoff, "slow": case_slow,
+       "twice": case_twice, "apart": case_apart, "older": case_older, "ordinary": case_ordinary, "seal": case_seal, "control": case_control}
 try:
     for c in CASES or ALL:
         say("---- %s" % c)

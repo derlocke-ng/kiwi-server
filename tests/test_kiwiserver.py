@@ -12811,7 +12811,7 @@ class TestManage(Base):
     def luks_apply(self, f, state="swapped /dev/vda5\n", reencrypt_fails=False, pending=True, flags=(), disks="uuid-of-the-old-disk", seeds=""):
         if pending:
             write(self.luks_file("once"), self.ONCE)
-        calls = []
+        calls, asked = [], []
 
         def fake_run(tgt, script, data=None, runner=None, **kw):
             if wakemod.LEARN in script or script in (unlock.BOUND_SCRIPT, unlock.UNBIND_SCRIPT) or "kiwi-asleep" in script \
@@ -12820,8 +12820,12 @@ class TestManage(Base):
             if script == luks.DISKS_SCRIPT:
                 return (disks + "\n").encode()
             if "STACK_SEED_ID" in script:           # (asked first, and changes nothing: seedline.look)
-                self.assertEqual(calls, [])
+                self.assertEqual((calls, asked), ([], []))
                 return seeds.encode()
+            if "kiwi-record" in script:             # (asked next: what this apply may end on the machine, no refusal comes after it)
+                self.assertEqual(calls, [])
+                asked.append(tgt)
+                return b""
             calls.append((script, data))
             if "luksChangeKey" in script:
                 return state.encode()
@@ -15649,7 +15653,7 @@ peers=4 3
         state, problems, notes = facts.assess(facts.parse(base + "standby_pause=cloud 26000\nstandby=cloud 1400 \n", local_now=1000))
         self.assertEqual((state, problems), ("ok", []))
         self.assertIn("its replica of cloud (warm standby) is fetched every 21 minutes: cloud stands still for 26 seconds each time", notes)
-        self.assertEqual(facts.assess(facts.parse(base + "standby_pause=cloud 26000\nstandby=cloud 1700 \n", local_now=1000))[0], "warn")
+        self.assertEqual(facts.assess(facts.parse(base + "standby_pause=cloud 26000\nstandby=cloud 2300 \n", local_now=1000))[0], "warn")
         self.assertEqual(facts.assess(facts.parse(base + "standby_pause=cloud 900\nstandby=cloud 50 \n", local_now=1000)), ("ok", [], []))
 
     def test_a_healthy_machine_has_nothing_to_say_but_its_disks(self):

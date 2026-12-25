@@ -24,7 +24,7 @@ import re
 import socket
 import time
 
-from . import atrest, backup, config, facts, netcup, partmove, recovery, remote, roles as rolesmod, timeline, util
+from . import atrest, backup, config, facts, luks, netcup, partmove, recovery, remote, roles as rolesmod, timeline, util
 from .util import KiwiError
 
 # the record's steps: told to erase and no answer yet | its disks are, its server at the provider is not | nothing is left to do
@@ -54,7 +54,7 @@ slots() {
 #   ram | tool
 #   system DEV UUID SLOTS        LUKS under /, all the way down
 #   open DEV WHERE               in the clear: / itself, or where Kiwi's own files are
-#   data DEV UUID SLOTS WHERE    a data disk of its settings, by the LUKS id in the crypttab line that Kiwi wrote
+#   data DEV UUID SLOTS WHERE    a data disk of its settings, by the LUKS id in the role's table of them (roles.mount_lines) or in the crypttab line that Kiwi wrote
 #   missing WHERE                one of those that is not attached
 #   twice WHERE                  two disks have its LUKS id (a copy of it is attached) and neither is mounted there
 #   also WHERE                   another volume on the system's LUKS disk (LVM): it goes with it
@@ -105,7 +105,7 @@ root=$src
 while IFS='	' read -r at spec before; do
     [ -n "$at" ] || continue
     real=$(realpath -m "$at" 2>/dev/null || echo "$at")         # (/mnt is /var/mnt on CoreOS)
-    id=$(awk -v n="kiwi-data$(echo "$real" | tr / -)" '$1 == n && $2 ~ /^UUID=/ { print substr($2, 6); exit }' /etc/crypttab 2>/dev/null); id=${id:-$before}
+    id=$({ awk -v at="$real" '$3 == at && $2 != "-" { print $2 }' /etc/kiwi-server/disks/table; awk -v n="kiwi-data$(echo "$real" | tr / -)" '$1 == n && $2 ~ /^UUID=/ { print substr($2, 6) }' /etc/crypttab; } 2>/dev/null | head -n 1); id=${id:-$before}
     if [ -n "$id" ]; then       # by its LUKS id: the name in the settings (/dev/sdb1) can be another disk's by now
         # the one that is mounted there; a copy of it, plugged in, has the same id
         d=; m=$(from --mountpoint "$real")
@@ -794,6 +794,13 @@ def stays(host, ms):
                 ", and by itself where it reaches its Tang servers" if way == "by itself" else "")]
 
 
+def luks_stays(rest):
+    """Whether a LUKS disk stays as it was, by the sentences about what an erase left (remains, run): a data disk that is not attached or
+    whose keys are not gone, or one that is in no settings (a data disk taken out of them, for one). A data disk opens with the machine's LUKS
+    passwords, so those are set aside then and not deleted."""
+    return any(words in line for line in rest for words in ("the data disk at ", "the LUKS disk ", "the data disk with LUKS UUID "))
+
+
 def when_silent(host):
     """What a person can do with a machine that does not answer: [sentences]."""
     if opens(host) == "in RAM":
@@ -868,11 +875,15 @@ def client_of(fleet, host):
     return netcup.Netcup(token, os.environ.get("KIWI_NETCUP_API") or netcup.BASE), ""
 
 
-def remains(found, rented=False, why_not=""):
-    """What an erase leaves readable or in one piece somewhere, in sentences. The provider formats every disk it has."""
+def remains(found, rented=False, why_not="", had=()):
+    """What an erase leaves readable or in one piece somewhere, in sentences. The provider formats every disk it has. `had`: the LUKS
+    UUIDs of the data disks that its LUKS password opened (luks.data_ids): one that is not there now is in a drawer somewhere, whether
+    its settings still name it or not."""
     out = ["Its server snapshots at the provider, if it has any, stay: %s. Delete them there." % why_not] if why_not else []
     if found is None:
-        return out
+        return out + ["Not known whether it is erased: the data disk with LUKS UUID %s, which was this machine's." % x for x in had]
+    there = {d["uuid"] for d in (found.get("system") or []) + (found.get("data") or [])}
+    out += ["Not erased: the data disk with LUKS UUID %s, which was this machine's." % x for x in had if x not in there]
     out += ["Not attached, so not erased: the data disk at %s." % x for x in found["missing"]]
     if not rented:
         out += ["Not erased: the data disk at %s. Two disks have its LUKS id, one is a copy." % x for x in found["twice"]]
@@ -909,7 +920,7 @@ def run(fleet, ms, host, ssh=None, say=util.say, asked=""):
         raise KiwiError(refusal(against))
     same_as_shown(name, asked, shown_as(fleet, host, seen))
     found, server = seen["found"], seen["server"]
-    rest = remains(found, server is not None, seen["why_not"])
+    rest = remains(found, server is not None, seen["why_not"], luks.data_ids(host))
     done = rec.get("step") in (PART, ERASED)
     if found is not None and (found["ram"] or not cannot(host, found)):
         # how many key slots each disk had before the first try: with all of them it lost nothing

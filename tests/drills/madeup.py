@@ -52,6 +52,26 @@ PAPAYA_DRIVES = [
      "model": "SanDisk Ultra", "tran": "usb", "usb": True, "is": "usb", "mounts": []}]
 
 
+def disks():
+    """What `kiwi-server disks NETWORK papaya --porcelain` answers: the disks above as they are when they are looked at, one
+    of them empty, one with files that can be kept, one with two partitions that can only be erased. The words are datadisk's."""
+    from kiwiserver import datadisk
+    mounts = [["/dev/disk/by-id/ata-ST2000DM008-2UB102_ZK20", "/var/mnt/data", "xfs", True]]
+    more = [{"name": "sdd", "path": "/dev/sdd", "id": "/dev/disk/by-id/ata-ST4000VN008-2DR166_ZDH1", "size": 4000787030016, "model": "ST4000VN008-2DR166",
+             "serial": "ZDH1", "tran": "sata", "usb": False, "is": "has-data", "mounts": [], "parts": 1, "table": "gpt", "mark": "0da67a461f7d003c",
+             "holds": [{"name": "sdd1", "type": "part", "fstype": "xfs", "label": "archive", "size": 4000785960960, "uuid": "66666666-0001"}]},
+            {"name": "sde", "path": "/dev/sde", "id": "/dev/disk/by-id/ata-CT1000MX500SSD1_2045E4", "size": 1000204886016, "model": "CT1000MX500SSD1",
+             "serial": "2045E4", "tran": "sata", "usb": False, "is": "has-data", "mounts": [], "parts": 2, "table": "gpt", "mark": "5b1c9a7734e0d2f1",
+             "holds": [{"name": "sde1", "type": "part", "fstype": "vfat", "label": "EFI", "size": 536870912, "uuid": "66666666-0002"},
+                       {"name": "sde2", "type": "part", "fstype": "ext4", "label": "photos", "size": 999666966528, "uuid": "66666666-0003"}]}]
+    drives = [dict(d, serial=d["id"].rsplit("_", 1)[-1]) for d in PAPAYA_DRIVES if not d["usb"]] + more
+    for d in drives:
+        can, why = datadisk.ways(d, mounts)
+        d.update(ways=can, why=why, title=datadisk.title(d), what=datadisk.what_is_on(d), type_name=datadisk.name_of(d),
+                 at=datadisk.place(mounts) if can else "", plain="", keyed="tang", says={w: datadisk.said(d, mounts, w, plain="", keyed="tang") for w in can})
+    return {"host": "papaya", "disks": [], "mounts": mounts, "drives": drives}
+
+
 MACHINES = [
     ("sorbet", "master", ["vpn-client", "vpn-server", "dns", "reverse-proxy", "backup"], ["wg", "pihole"], "ok", [],
      facts(0.21, 2, (4, 1.3), [("/var", 60, 14)], 9, 7 * 3600)),

@@ -666,6 +666,18 @@ class TestDebian(Base):
         self.assertIn('$6!="usb"', iso.AUTO_DISK_SCRIPT)                          # nor on CoreOS
         self.assertIn("d-i grub-installer/bootdev string default", ps)
 
+    def test_the_installer_erases_no_data_disk(self):
+        disk = "/dev/disk/by-id/ata-DATA"
+        _h, ps, files = self.make(disk="auto", mounts=[disk + " /mnt/data xfs"])
+        self.assertIn("guard.sh; X=$(sh /cdrom/kiwi-server/data-disks.sh auto) && [ -n \"$X\" ] || { for t in /dev/console", ps)
+        self.assertIn("; D=$(for d in $(list-devices disk); do case \"$X\" in *\" $d \"*) continue ;; esac; grep", ps)      # (run: test_datadisk_swapped.py)
+        self.assertIn(disk, files["data-disks.sh"][0])
+        _h, ps, files = self.make(disk="/dev/sda", mounts=[disk + " /mnt/data xfs"])
+        self.assertIn("d-i partman/early_command string sh /cdrom/kiwi-server/guard.sh; sh /cdrom/kiwi-server/data-disks.sh /dev/sda > /dev/null || { for t in /dev/console", ps)
+        self.assertEqual(subprocess.run(["sh", "-n"], input=files["data-disks.sh"][0], text=True).returncode, 0)
+        with self.assertRaisesRegex(KiwiError, "is one of its data disks"):
+            self.make(disk=disk, mounts=[disk + " /mnt/data xfs"])
+
     def test_literal_passphrase_is_kept_and_warned_about(self):
         h, ps, _files = self.make(debian={"encrypt": True, "passphrase": "secret-pass"})
         self.assertIn("d-i partman-crypto/passphrase password secret-pass\n", ps)
@@ -6348,12 +6360,11 @@ class TestSshCa(Base):
     def test_the_agent_binds_its_disk_to_the_tang_servers_its_pieces_name(self):
         """docs/design/engine.md, "Tang servers": the machine agent binds its disk again by itself when its pieces name
         other Tang URLs or another threshold. It opens with the binding it has (clevis luks pass), binds the new one,
-        then removes the old one; no LUKS password travels. What it cannot do it says ("waits WHY")."""
+        then removes the old one once the new one gave the disk's key; no LUKS password travels. What it cannot do it says
+        ("waits WHY")."""
         from kiwiserver import machineagent
         s = machineagent.SCRIPT
-        body = re.search(r"^own_disks\(\) \{.*?^\}$", s, re.S | re.M).group(0) + "\n" \
-            + re.search(r"^apply_lock\(\) \{.*?^\}$", s, re.S | re.M).group(0) + "\n" \
-            + re.search(r"^rings\(\) \{.*?^\}$", s, re.S | re.M).group(0)
+        body = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, s, re.S | re.M).group(0) for f in ("own_disks", "apply_lock", "ring_bind", "rings"))
         self.assertIn("(rings) || true", s)
         m = tempfile.mkdtemp(dir=self.tmp)
         eng, run, bin_, st = (os.path.join(m, x) for x in ("engine", "run", "bin", "clevis"))
@@ -6373,10 +6384,12 @@ case "$1 $2" in
 "luks unbind") echo "unbind ${@: -1}" >> "$S/log"; grep -v "^${@: -1}:" "$S/listing" > "$S/l.new"; mv "$S/l.new" "$S/listing" ;;
 esac
 """ % st)
+        # (cryptsetup open --test-passphrase: the key of any of those slots opens it)
+        write(os.path.join(bin_, "cryptsetup"), "#!/bin/bash\nfor x; do case $x in --key-file=*) grep -qx 'k[0-9]' \"${x#*=}\"; exit ;; esac; done; exit 1\n")
         write(os.path.join(bin_, "findmnt"), "#!/bin/sh\necho /dev/mapper/root\n")
         write(os.path.join(bin_, "lsblk"), "#!/bin/sh\necho '/dev/mapper/root crypt'; echo '/dev/vda4 part'\n")
         write(os.path.join(bin_, "logger"), "#!/bin/sh\nexit 0\n")
-        for x in ("clevis", "findmnt", "lsblk", "logger"):
+        for x in ("clevis", "cryptsetup", "findmnt", "lsblk", "logger"):
             os.chmod(os.path.join(bin_, x), 0o755)
 
         def tree(t, *urls):
@@ -7716,18 +7729,24 @@ class TestMounts(Base):
         self.assertIn("mounts: 'nope' is not a disk and a place", " ".join(self.host(["nope"]).validate(self.roles)))
 
     def test_the_role_script_mounts_it_before_the_role(self):
+        # (a machine whose system disk is encrypted: only there may a data disk's key lie, tests/test_datadisk.py)
+        self.enterContext(mock.patch.object(unlock, "plain_system", lambda host: False))
         h = self.host(["LABEL=data /mnt/data", "UUID=0a1b-2c /srv/media xfs"])
         script = self.render(self.fleet({"defaults": self.base_defaults(), "hosts": {
             "x": {"role": "bare", "mounts": ["LABEL=data /mnt/data", "UUID=0a1b-2c /srv/media xfs"]}}}), "x")
         self.assertIn("ks_role_apply_role() {", script)                  # the role's own steps, under another name
         tail = script.split("# ---- data disks (fleet.yaml mounts)", 1)[1]
-        self.assertRegex(tail, r"LABEL=data /mnt/data - 1 [A-Za-z0-9+/=]{20,}\nUUID=0a1b-2c /srv/media xfs 1 [A-Za-z0-9+/=]{20,}\nKS_MOUNTS")
-        keys = re.findall(r"^(?:LABEL|UUID)=\S+ \S+ \S+ 1 (\S+)$", tail, re.M)
+        # how each disk's key is kept, never the key (it comes before the role, or with the machine's pieces)
+        self.assertIn("LABEL=data /mnt/data - 1 file\nUUID=0a1b-2c /srv/media xfs 1 file\nKS_MOUNTS", tail)
+        keys = [unlock.data_key(h, at) for at in ("/mnt/data", "/srv/media")]
         self.assertEqual(len(set(keys)), 2)                              # a key of its own for each disk
-        again = self.render(self.fleet({"defaults": self.base_defaults(), "hosts": {
-            "x": {"role": "bare", "mounts": ["LABEL=data /mnt/data", "UUID=0a1b-2c /srv/media xfs"]}}}), "x")
-        self.assertIn(keys[0], again)                                    # from the seed: the same after an install anew
-        self.assertIn("cryptsetup luksFormat --batch-mode --type luks2 --key-file", tail)
+        again = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "x": {"role": "bare", "mounts": ["LABEL=data /mnt/data", "UUID=0a1b-2c /srv/media xfs"]}}}).hosts["x"]
+        self.assertEqual(unlock.data_key(again, "/mnt/data"), keys[0])   # from the seed: the same after an install anew
+        for k in keys:
+            self.assertNotIn(k, script)
+            self.assertNotIn(util.b64(k), script)
+        self.assertIn("cryptsetup luksFormat --batch-mode --type luks2 --uuid", tail)
         self.assertIn("$etc/crypttab", tail)
         self.assertIn("etc=${KS_ETC:-/etc}", tail)
         self.assertIn('[[ $enc == 1 ]]', tail)                            # only a new, empty disk is encrypted
@@ -7741,6 +7760,7 @@ class TestMounts(Base):
         self.assertEqual(subprocess.run(["bash", "-n", p]).returncode, 0)
         plain = self.render(self.fleet({"defaults": self.base_defaults(), "hosts": {"x": {"role": "bare"}}}), "x")
         self.assertNotIn("KS_MOUNTS", plain)                             # a machine with one disk: nothing to mount
+        self.assertIn("mounts): none", plain)
         self.assertNotIn("cryptsetup luksFormat", plain)
         self.assertLess(plain.index("    ks_mounts\n"), plain.index("    ks_role_apply_role\n"))         # only to take away what was
         del h
@@ -7783,8 +7803,9 @@ class TestMounts(Base):
         write(os.path.join(t, "etc", "fstab"), before)
         write(os.path.join(t, "etc", "crypttab"), "")
         rows = [("LABEL=a", os.path.join(t, "mnt", "a"), None, False), ("LABEL=b", os.path.join(t, "mnt", "b"), None, False)]
-        script = ("ks_die() { echo \"died: $*\"; exit 1; }\nks_say() { :; }\n" + "\n".join(rolesmod.mount_lines(rows, {r[1]: "S0VZ" for r in rows})) + "\nks_mounts\n")
-        env = dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], KS_ETC=os.path.join(t, "etc"))
+        script = ("ks_die() { echo \"died: $*\"; exit 1; }\nks_say() { :; }\n" + "\n".join(rolesmod.mount_lines(rows, {})) + "\nks_mounts\n")
+        env = dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], KS_ETC=os.path.join(t, "etc"),
+                   KS_SBIN=os.path.join(t, "sbin"), KS_SYSTEMD_DIR=os.path.join(t, "units"), KIWI_DATA_RUN=os.path.join(t, "run"))
         r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("LABEL=b is not there", r.stdout)
@@ -7806,9 +7827,9 @@ class TestMounts(Base):
         """Another network's key, or one of a seed that was made anew: while the disk is open nobody would notice, and at the next
         start it stays closed. Against stand-ins of the disk tools; tests/drills/disk-key-vm.sh has a real disk and real power cuts."""
         t = os.path.join(self.tmp, "key")
-        for d in ("etc/kiwi-server/disks", "bin", "mnt"):
+        for d in ("etc/kiwi-server/disks", "bin", "mnt", "pieces/kiwi/disks"):
             os.makedirs(os.path.join(t, d))
-        stubs = {"findfs": "echo /dev/fake-a\n", "findmnt": "exit 0\n", "systemctl": "exit 0\n",
+        stubs = {"findfs": "echo /dev/fake-a\n", "findmnt": "exit 0\n", "mount": "exit 0\n", "umount": "exit 0\n", "chattr": "exit 0\n", "systemctl": "exit 0\n",
                  "blkid": 'case " $* " in *" -s TYPE "*) cat %(t)s/type 2>/dev/null ;; *) echo 1234-abcd ;; esac\n',
                  # what opens it is in the file `opens`: a key a line
                  "cryptsetup": 'echo "$*" >> %(t)s/said\nwhile (( $# )); do [[ $1 != --key-file ]] || k=$2; shift; done\ngrep -qxf "$k" %(t)s/opens\n'}
@@ -7819,30 +7840,32 @@ class TestMounts(Base):
         key = os.path.join(t, "etc/kiwi-server/disks/kiwi-data%s.key" % os.path.realpath(at).replace("/", "-"))
 
         def turn(new, there, opens, fs="crypto_LUKS", also=""):
-            """(ended well, the key after it, was the disk asked whether a key opens it, was the way out said)"""
-            for p, text in ((key, there), (os.path.join(t, "opens"), opens), (os.path.join(t, "type"), fs), (os.path.join(t, "said"), "")):
+            """(ended well, the key after it, was the disk asked whether a key opens it)"""
+            for p, text in ((key, there), (os.path.join(t, "opens"), opens), (os.path.join(t, "type"), fs), (os.path.join(t, "said"), ""),
+                            (os.path.join(t, "pieces/kiwi/disks/kiwi-data%s.key" % at.replace("/", "-")), new)):
                 if os.path.exists(p):
                     os.remove(p)
                 if text is not None:
                     write(p, text)
             rows = [("LABEL=a", at, None, True)]
-            script = ("ks_die() { echo \"died: $*\"; exit 1; }\nks_say() { :; }\nks_warn() { echo \"warning: $*\"; }\n" + also
-                      + "\n".join(rolesmod.mount_lines(rows, {at: util.b64(new)})) + "\nks_mounts\n")
+            script = ("ks_die() { echo \"died: $*\"; exit 1; }\nks_say() { :; }\n" + also + "\n".join(rolesmod.mount_lines(rows, {at: "file"})) + "\nks_mounts\n")
             r = subprocess.run(["bash", "-c", script], env=dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"],
+                                                                 KS_BUNDLE_DIR=os.path.join(t, "pieces"), KS_SBIN=t, KS_SYSTEMD_DIR=t, KS_PLACE_DIR=os.path.join(t, "place"),
                                                                  KS_ETC=os.path.join(t, "etc")), capture_output=True, text=True)
-            self.assertEqual(os.path.exists(key + ".new"), bool(also), r.stdout + r.stderr)
-            return (r.returncode == 0, util.read_text(key) if os.path.exists(key) else None,
-                    "--test-passphrase" in util.read_text(os.path.join(t, "said")), "Restore that file" in r.stdout)
-        self.assertEqual(turn("new", "old", "new"), (True, "new", True, False))
-        self.assertEqual(turn("new", "old", "old\nnew"), (True, "new", True, False))
-        self.assertEqual(turn("new", "old", "old"), (True, "old", True, True))          # the disk opens with it, and is mounted
-        self.assertEqual(turn("new", "old", "typed"), (False, "old", True, True))       # with neither: it ends there, as before
-        self.assertEqual(turn("new", None, "new"), (True, "new", False, False))         # installed anew
-        self.assertEqual(turn("new", "", "new"), (True, "new", False, False))           # nothing in it after a power cut
-        self.assertEqual(turn("old", "old", "old"), (True, "old", False, False))        # every other apply asks nothing
-        self.assertEqual(turn("new", "old", "", fs="xfs"), (True, None, False, False))  # not encrypted: no key
-        for step in ("sync", "mv", "cryptsetup"):                                       # cut off there: the old one, and it opens
-            self.assertEqual(turn("new", "old", "old\nnew", also=step + "() { exit 7; }\n")[:2], (False, "old"), step)
+            return (r.returncode == 0, util.read_text(key) if os.path.exists(key) else None, "--test-passphrase" in util.read_text(os.path.join(t, "said")))
+        self.assertEqual(turn("new", "old", "new"), (True, "new", True))
+        self.assertEqual(turn("new", "old", "old\nnew"), (True, "old", True))   # it opens the disk: the control node changes it (unlock.data_disks)
+        self.assertEqual(turn("new", "old", "old"), (True, "old", True))        # the disk opens with it, and is mounted
+        self.assertEqual(turn("new", "old", "typed"), (False, "old", True))     # with neither: it ends there
+        self.assertEqual(turn("new", None, "new"), (True, "new", True))         # installed anew
+        self.assertEqual(turn("new", "", "new"), (True, "new", True))           # nothing in it after a power cut
+        self.assertEqual(turn("new", None, "typed"), (False, None, True))       # the network's key opens it not: it is not written
+        self.assertEqual(turn("old", "old", "old"), (True, "old", False))       # every other apply asks nothing
+        self.assertEqual(turn("new", "old", "", fs="xfs"), (True, None, False))         # not encrypted: the key is another disk's, and stays
+        aside = os.path.join(os.path.dirname(key), hashlib.sha256(b"old").hexdigest()[:16] + ".key")
+        self.assertEqual(util.read_text(aside), "old")
+        for step in ("sync", "mv"):                                             # cut off there: the old one
+            self.assertEqual(turn("new", "old", "new", also=step + "() { exit 7; }\n")[:2], (False, "old"), step)
 
     def test_disks_lists_them_and_says_the_line_for_one_that_is_not_mounted(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"x": {"role": "bare"}}})
@@ -15370,7 +15393,9 @@ class TestFacts(Base):
             disk("sdc", 1 << 40, model="Crucial", children=[part("sdc1", "xfs", ["/var/mnt/data"])], idl="ata-Crucial"),
             disk("sdd", 32 << 30, tran="usb", model="SanDisk", children=[part("sdd1", "vfat")], idl="usb-SanDisk"),
             disk("vdb", 20 << 30, tran="virtio")]}, separators=(",", ":"))
-        got = {d["name"]: d for d in facts.disks_of(report, {"/dev/vdb": "pci-0000:00:09.0"})}
+        # (the by-id names: read from /dev/disk/by-id, not asked of lsblk, whose column for it is too new for Debian 12)
+        ids = {"/dev/" + d["name"]: d["id-link"] for d in json.loads(report)["blockdevices"] if d.get("id-link")}
+        got = {d["name"]: d for d in facts.disks_of(report, {"/dev/vdb": "pci-0000:00:09.0"}, None, ids)}
         self.assertNotIn("zram0", got)
         self.assertEqual({n: d["is"] for n, d in got.items()},
                          {"nvme0n1": "system", "sda": "empty", "sdb": "has-data", "sdc": "data", "sdd": "usb", "vdb": "empty"})

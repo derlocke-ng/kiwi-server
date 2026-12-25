@@ -7,8 +7,9 @@ those as files instead of one giant late_command line keeps the preseed
 readable — and the same directory is what `render` leaves next to it.
 """
 import ipaddress
+import shlex
 
-from .. import luks, unlock
+from .. import datadisk, luks, unlock
 from . import AGENT_INSTALL, AGENT_INSTALL_KEY, ROLE_DIR, ROLE_SCRIPT, WINDOW_SCRIPT, agent_files, on_calendar, role_unit, window_restart_sh
 
 CDROM_DIR = "/cdrom/kiwi-server"
@@ -35,6 +36,7 @@ def preseed(host, version, poweroff=None):
     cache = getattr(host, "install_cache", None)
     probe = ("P=%s; if http_proxy=$P wget -q -T 5 -O /dev/null http://%s%s/dists/%s/Release; then debconf-set mirror/http/proxy $P/; fi; "
              % (cache, d["mirror"], d["directory"], d["release"])) if cache and not d.get("proxy") else ""
+    data = datadisk.media_sh(host)
     a = host.admin
     u = host.updates()
     net = host.static_network()
@@ -93,16 +95,9 @@ def preseed(host, version, poweroff=None):
         "d-i clock-setup/ntp boolean true",
         "",
         "### partitioning — THE WHOLE DISK IS WIPED WITHOUT ASKING",
-        # disk: auto. The one disk that holds no mounted file system (the install media does) and is not
-        # on USB (a backup disk left plugged in): with none or several the installer asks at the console
         # first of all the guard: this install media installed the machine already? Then nothing is erased
-        ("d-i partman/early_command string sh %s/guard.sh; " % CDROM_DIR + probe +
-         "D=$(for d in $(list-devices disk); do grep -q \"^$d\" /proc/mounts || "
-         "readlink -f /sys/block/${d##*/} | grep -q /usb || echo $d; done); "
-         "[ \"$(echo $D | wc -w)\" = 1 ] && debconf-set partman-auto/disk \"$D\" && debconf-set grub-installer/bootdev \"$D\""
-         if c.get("disk") == "auto" else
-         "d-i partman/early_command string sh %s/guard.sh%s\nd-i partman-auto/disk string %s" % (
-             CDROM_DIR, ("; " + probe.rstrip("; ")) if probe else "", c.get("disk") or "/dev/sda")),
+        "d-i partman/early_command string " + "; ".join(x for x in ("sh %s/guard.sh" % CDROM_DIR, probe.rstrip("; "), install_disk_command(c.get("disk"), bool(data))) if x),
+        *([] if c.get("disk") == "auto" else ["d-i partman-auto/disk string %s" % (c.get("disk") or "/dev/sda")]),
         "d-i partman-auto/method string %s" % ("crypto" if d.get("encrypt") else d["partitioning"]),
         "d-i partman-auto-lvm/guided_size string max",
         "d-i partman-lvm/device_remove_lvm boolean true",
@@ -247,6 +242,55 @@ def late_script(host):
 MARK = "kiwi-installed"         # iso.MARK: the same file name on a uCore machine's boot partition
 
 
+# the installer goes no further: said on its consoles, switched off, and never a step on
+_STOP = ("{ for t in /dev/console /dev/tty1 /dev/ttyS0; do echo 'kiwi-server: not installed: %s. Nothing was erased.' > $t; done 2>/dev/null; "
+         "sleep 60; poweroff -f; while :; do sleep 60; done; }")
+
+
+def install_disk_command(disk, data):
+    """The shell of the installer's early command that settles which disk is erased, after the guard. `data`: the machine has data
+    disks. data-disks.sh says which those are, and stops when it cannot tell; it is asked for its yes here too, so one that is
+    missing or fails stops the installer as well.
+
+    disk: auto is the one disk that holds no mounted file system (the install media does), is not on USB (a backup disk left
+    plugged in) and is none of the data disks. With none the installer stops: it would take the one disk it sees, the USB disk or
+    the data disk (its system disk failed, say). With several it asks at its console, and stops where one can be a data disk."""
+    if disk != "auto":
+        return "" if not data else "sh %s/data-disks.sh %s > /dev/null || %s" % (
+            CDROM_DIR, shlex.quote(str(disk or "/dev/sda")), _STOP % "its data disks could not be told from the disk to install on")
+    return ((("X=$(sh %s/data-disks.sh auto) && [ -n \"$X\" ] || %s; " % (CDROM_DIR, _STOP % "its data disks could not be told from the other disks"))
+             if data else "")
+            + "D=$(for d in $(list-devices disk); do " + ("case \"$X\" in *\" $d \"*) continue ;; esac; " if data else "")
+            + "grep -q \"^$d\" /proc/mounts || readlink -f /sys/block/${d##*/} | grep -q /usb || echo $d; done); "
+            "case $(echo $D | wc -w) in 1) debconf-set partman-auto/disk \"$D\" && debconf-set grub-installer/bootdev \"$D\" ;; "
+            + ("*) %s ;; esac" % _STOP % "disk auto needs one disk beside its data disks and USB disks" if data else
+               "0) %s ;; esac" % _STOP % "disk auto found no disk, USB disks do not count"))
+
+
+def data_disks_script(host):
+    """Run by the installer before it partitions, with the disk it is to install on (or auto): the machine's data disks
+    on stdout, " /dev/sda ". Is the disk one of them, or cannot that be told, nothing is erased: the consoles say why and
+    the machine is switched off, as the guard does (datadisk.MEDIA_SH)."""
+    return "\n".join([
+        "#!/bin/sh",
+        "# kiwi-server: this machine's data disks. The installer never erases one of them.",
+        datadisk.media_sh(host).rstrip("\n"),
+        "if kiwi_data_disks \"$1\"; then echo \"$KIWI_DATA\"; exit 0; fi",
+        "logger -t kiwi-server \"not installed: $KIWI_WHY\"",
+        "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do",
+        "    for t in /dev/console /dev/tty1 /dev/ttyS0; do",
+        "        printf '\\n\\nkiwi-server: %s is not installed: %%s.\\n%s.\\nIt is switched off in a minute.\\n' \"$KIWI_WHY\" > $t 2>/dev/null || true"
+        % (host.name, datadisk.MEDIA_TODO % host.name),
+        "    done",
+        "    sleep 5",
+        "done",
+        "sync",
+        "poweroff -f 2>/dev/null || echo o > /proc/sysrq-trigger",
+        "while :; do sleep 3600; done",
+        "",
+    ])
+
+
 def guard_script(host):
     """Run by the installer before it partitions (partman/early_command), in its small shell: install
     media left in a machine must not install it again (iso.py says more). The media's id is on the
@@ -346,6 +390,7 @@ def iso_files(host, role_script):
         **ssh_files,
         "late.sh": (late_script(host), 0o755),
         "guard.sh": (guard_script(host), 0o755),
+        **({"data-disks.sh": (data_disks_script(host), 0o755)} if datadisk.media_sh(host) else {}),
         "role.sh": (role_script, 0o600),
         **{("agent-install.key" if p.endswith(".key") else "agent-install.sh"): (t, 0o600) for p, (t, _m) in agent_files(host).items()},
         "kiwi-role.service": (role_unit(host), 0o644),

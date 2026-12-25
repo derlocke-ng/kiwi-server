@@ -163,6 +163,17 @@ class Restarted(WebBase):
         self.assertEqual(util.read_text(self.c.fleet_path), before)
         self.assertFalse([w for w in self.said() if "settings" in w])
 
+    def test_a_disk_is_not_erased_while_a_push_waits(self):
+        """Use for data (#1003) erases on the machine first and writes the settings after it: it said "Nothing was changed" of an erased disk."""
+        from test_datadisk_surfaces import MARK, SSD, canned
+        self.restart(key=False)
+        self.pushed_over_ssh()
+        self.c.kiwi = [sys.executable, "-c", "open(%r, 'a').write('erased')" % self.ran]
+        with mock.patch.object(self.c, "disks", lambda name: canned([])), self.assertRaisesRegex(util.Unsaved, "log in.*Nothing was changed"):
+            self.c.use_disk("a", SSD, "erase", typed=SSD, mark=MARK)
+        self.assertFalse(os.path.exists(self.ran))
+        self.assertFalse([w for w in self.said() if "disk erased" in w])
+
     def test_a_job_that_waits_for_the_key_says_so(self):
         self.restart(key=False)
         self.pushed_over_ssh()

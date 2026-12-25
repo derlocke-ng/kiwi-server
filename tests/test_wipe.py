@@ -19,7 +19,7 @@ import yaml  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-from kiwiserver import backup, cli, control, controlsync, masking, netcup, remote, ui, util, wipe  # noqa: E402
+from kiwiserver import backup, cli, control, controlsync, luks, masking, netcup, remote, ui, util, wipe  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 from test_kiwiserver import Base, FakeNetcup, WebBase, _have_web, have, write  # noqa: E402
 
@@ -143,10 +143,12 @@ class Machine:
         if kind == "erase" and self.between:
             self.between()
         write(os.path.join(self.tmp, "whose"), self.whose + "\n" if self.whose else "")
+        write(os.path.join(self.tmp, "table"), self.state.get("table", ""))
         if self.ostree:
             write(os.path.join(self.tmp, "ostree"), "")
         for a, b in (("/proc/swaps", "swaps"), ("/run/kiwi-server", "run"), ("/run/ostree-booted", "ostree"), ("/sys/", "sys/"), ("/etc/crypttab", "crypttab"),
-                     ("/etc/kiwi-server/stack.env", "stack.env"), ("/var/lib/kiwi-server/whose", "whose")):
+                     ("/etc/kiwi-server/stack.env", "stack.env"), ("/var/lib/kiwi-server/whose", "whose"),
+                     ("/etc/kiwi-server/disks/table", "table")):
             script = script.replace(a, os.path.join(self.tmp, b))
         r = subprocess.run(["sh", "-c", script], input=data, capture_output=True,
                            env={"PATH": os.path.join(self.tmp, "bin") + ":" + os.environ["PATH"], "FAKE_DISKS": self.path})
@@ -265,6 +267,17 @@ class OnMachine(unittest.TestCase):
         with self.assertRaisesRegex(wipe.Nothing, "another one"):
             self.erase(found)
         self.assertEqual((m.slots()[SYS], m.ran("systemd-run")), (2, []))
+
+    def test_a_data_disk_that_opens_with_tang_servers_goes_too(self):
+        """It has no line in crypttab: the role's table has its LUKS UUID (data disks bound to Tang servers, #1003)."""
+        got = self.fates(crypttab="", table="kiwi-data-mnt-data %s /mnt/data tang\n" % DATA)
+        self.assertEqual([got[d] for d in ("/dev/vda4", "/dev/sdb1", "/dev/sdc1")], [("goes", "system"), ("goes", "data"), ("stays", "other")])
+        luks = {k: v for k, v in disks()["luks"].items() if k != "/dev/sdb1"}
+        got = self.fates(crypttab="", table="kiwi-data-mnt-data %s /mnt/data tang\n" % DATA, luks=luks, mounts={"/": "/dev/mapper/luks-root"})
+        self.assertEqual(got["/mnt/data"], ("stays", "missing"))
+        plain = self.fates(crypttab="", table="kiwi-data-mnt-data - /mnt/data plain\n", types={"/dev/sdb1": "xfs"}, slaves={"dm-0": ["vda4"]},
+                           mounts={"/": "/dev/mapper/luks-root", "/mnt/data": "/dev/sdb1"}, luks={k: v for k, v in luks.items()})
+        self.assertEqual(plain["/dev/sdb1"], ("readable", "plain"))
 
     # ---- what the system is, and what is not ----
     def test_a_persons_luks_disk_at_home_is_named_and_stays(self):
@@ -480,7 +493,7 @@ class TestRemoveAndErase(Base):
         self.assertEqual(self.m.slots()[SYS], 2)
         self.assertTrue(self.there(f))
 
-    def test_erased_then_out_of_the_network_and_its_password_gone(self):
+    def test_erased_then_out_of_the_network(self):
         f = self.net()
         rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 0, said)
@@ -489,8 +502,7 @@ class TestRemoveAndErase(Base):
         self.assertIn("/dev/sdc1", said)
         self.assertFalse(self.there(f))
         self.assertEqual(self.rec(f), {})
-        self.assertFalse(os.path.exists(f.resolve_path("secrets/luks/quince.key")))
-        self.assertFalse(os.path.exists(f.resolve_path("secrets/luks/removed")))
+        self.assertEqual(self.passwords(f), {"aside": ["its-password"]})        # (/dev/sdc1 stays: test_the_password_goes_only_with_…)
 
     def test_its_tunnel_key_is_taken_back_and_a_silent_master_is_said(self):
         for words in (["--yes"], ["--erase", "quince", *self.LOSE]):
@@ -554,7 +566,8 @@ class TestRemoveAndErase(Base):
 
     def test_cut_off_after_its_answer_it_is_shown_as_erased_and_not_asked_again(self):
         f = self.net()
-        with mock.patch.object(cli.luks, "drop", side_effect=KiwiError("cut off")):
+        cut = KiwiError("cut off")
+        with mock.patch.object(cli.luks, "drop", side_effect=cut), mock.patch.object(cli.luks, "set_aside", side_effect=cut):
             self.assertEqual(self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)[0], 1)
         self.assertTrue(self.there(f))
         self.assertEqual(self.first_problem(f), "Erased")
@@ -564,7 +577,8 @@ class TestRemoveAndErase(Base):
         self.assertFalse(self.there(f))
 
     def cut_after_its_answer(self, f):
-        with mock.patch.object(cli.luks, "drop", side_effect=KiwiError("cut off")):
+        cut = KiwiError("cut off")
+        with mock.patch.object(cli.luks, "drop", side_effect=cut), mock.patch.object(cli.luks, "set_aside", side_effect=cut):
             self.assertEqual(self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)[0], 1)
         self.assertEqual(self.rec(f)["step"], wipe.ERASED)
 
@@ -590,6 +604,85 @@ class TestRemoveAndErase(Base):
         self.assertEqual(rc, 1)
         self.assertIn("Nothing was erased", said)
         self.assertTrue(os.path.exists(f.resolve_path("secrets/luks/quince.key")))
+
+    def test_the_password_of_a_data_disk_that_was_not_there_is_set_aside(self):
+        """It opens with the machine's LUKS password (#1003), and nothing else is left that opens it."""
+        f = self.net()
+        self.m.set(disks(crypttab="", table="kiwi-data-mnt-data %s /mnt/data tang\n" % DATA, mounts={"/": "/dev/mapper/luks-root"},
+                         luks={k: v for k, v in disks()["luks"].items() if k != "/dev/sdb1"}))
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual(rc, 0, said)
+        self.assertIn("Not attached, so not erased: the data disk at /mnt/data", said)
+        self.assertFalse(os.path.exists(f.resolve_path("secrets/luks/quince.key")))
+        kept = [os.path.join(d, x) for d, _s, files in os.walk(f.resolve_path("secrets/luks/removed")) for x in files]
+        self.assertEqual([open(x).read() for x in kept if x.endswith("quince.key")], ["its-password"], kept)
+
+    def passwords(self, f):
+        """The LUKS passwords of quince that are still on record, under its name or set aside: {where: [password]}."""
+        top, out = f.resolve_path("secrets/luks"), {}
+        for d, _s, files in os.walk(top):
+            for x in files:
+                if x.endswith("quince.key"):
+                    out.setdefault("aside" if os.sep + "removed" in d else "its own", []).append(util.read_text(os.path.join(d, x)).strip())
+        return out
+
+    def test_the_password_goes_only_with_every_disk_it_opens(self):
+        """Each way a LUKS disk stays: its password is set aside, not deleted. (#1003 with #1190: a data disk opens with it)"""
+        own = "/dev/sdc1"                                                       # (a LUKS disk that no settings name)
+        def of(luks, **more):
+            return disks(**dict({"luks": luks, "table": "kiwi-data-mnt-data %s /mnt/data tang\n" % DATA, "crypttab": ""}, **more))
+        luks = {k: v for k, v in disks()["luks"].items() if k != own}
+        root, two = {"/": "/dev/mapper/luks-root"}, dict(luks, **{"/dev/sda1": {"uuid": DATA, "slots": [0]}})
+        for words, now, stays in (("every disk of it went", of(luks), ""),
+                                  ("not attached", of({k: v for k, v in luks.items() if k != "/dev/sdb1"}, mounts=root), "Not attached, so not erased: the data disk at /mnt/data"),
+                                  ("a copy of it beside it", of(two, mounts=root, slaves={"dm-0": ["vda4"]}), "Two disks have its LUKS id"),
+                                  ("a data disk taken out of the settings", of(dict(luks, **{own: {"uuid": USB, "slots": [0]}})), "the LUKS disk /dev/sdc1")):
+            for cut in (False, True):
+                with self.subTest(words, cut=cut):
+                    f = self.net()
+                    self.up = True
+                    self.m.set(now)
+                    if cut:             # (this computer stopped after the machine's answer: the next try goes by the record)
+                        self.cut_after_its_answer(f)
+                        self.up = False
+                    rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+                    self.assertEqual(rc, 0, said)
+                    self.assertFalse(self.there(f))
+                    if stays:
+                        self.assertIn(stays, said)
+                        self.assertIn("a LUKS disk that was not erased may still unlock with them", said)
+                    self.assertEqual(self.passwords(f), {"aside": ["its-password"]} if stays else {}, said)
+
+    def test_a_data_disk_in_a_drawer_keeps_the_password(self):
+        """Taken out of the machine and out of its settings: no disk there says that it exists, and the password that opens it went."""
+        gone = "0b5fd1f2-1111-4222-8333-444455556666"
+        there, table = {k: v for k, v in disks()["luks"].items() if k != "/dev/sdc1"}, "kiwi-data-mnt-data %s /mnt/data tang\n" % DATA
+        for ids, stays in (([DATA], False), ([DATA, gone], True)):
+            for cut in (False, True):
+                with self.subTest(ids=ids, cut=cut):
+                    f = self.net()
+                    luks.note_data(f.hosts["quince"], ids)
+                    self.up = True
+                    self.m.set(disks(luks=there, table=table, crypttab=""))
+                    if cut:
+                        self.cut_after_its_answer(f)
+                        self.up = False
+                    rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+                    self.assertEqual(rc, 0, said)
+                    self.assertEqual("Not erased: the data disk with LUKS UUID %s, which was this machine's." % gone in said, stays, said)
+                    self.assertEqual(self.passwords(f), {"aside": ["its-password"]} if stays else {}, said)
+        self.assertEqual([wipe.luks_stays([x]) for x in wipe.remains(None, rented=True, had=[gone])], [True])      # (its provider erased it, and it did not answer)
+
+    def test_every_word_for_a_luks_disk_that_stays_is_known(self):
+        found = {"missing": ["/mnt/a"], "twice": ["/mnt/b"], "other": [{"dev": "/dev/sdc1", "at": ""}, {"dev": "/dev/sdd1", "at": "/srv"}],
+                 "plain": [{"dev": "/dev/sde1", "at": ""}], "boot": ["/dev/vda3"]}
+        said = wipe.remains(found, why_not="its token is missing")
+        self.assertEqual([wipe.luks_stays([x]) for x in said], [False, True, True, True, True, False, False], said)
+        src = util.read_text(wipe.__file__)
+        for x in ("Still opens with its LUKS key: the data disk at %s.", "Not known whether its LUKS keys are gone: the data disk at %s."):      # (run's own)
+            self.assertIn(x, src)
+            self.assertTrue(wipe.luks_stays([x % "/mnt/data"]))
+        self.assertFalse(wipe.luks_stays([]))
 
     def test_remove_alone_keeps_the_password_of_one_that_was_installed_anew(self):
         f = self.net()

@@ -2668,9 +2668,11 @@ def remove_place(q):
         parts.append({"kind": "form", "title": "Remove and erase", "do": do, "key": "erase", "complete": True,
                       "info": ERASE_RENTED_INFO if q["rented"] else ERASE_INFO, "fields": erase_fields(q),
                       "submit": button("Remove and erase", do, "destructive")})
+    parts.append({"kind": "note", "text": REMOVE_NETWORK, "links": [], "where": "page"})
     return place
 
 
+REMOVE_NETWORK = "The whole network: Kiwi Server, menu, Delete network."        # (the control node goes with it: no button here)
 DELETE_INFO = "Permanent: every machine loses its LUKS keys, the control node last. No LUKS password opens their disks again."
 DELETE_ASKING = "Asking every machine for its disks and backups. This takes a few minutes."
 DELETE_OWN = "The backups on this network's own machines go with it."

@@ -109,7 +109,7 @@ data() {
 {"domain": "home", "timezone": "UTC", "keyboard": "us", "locale": "en_US.UTF-8", "master_where": "vps", "master_name": "sorbet",
  "master_address": "${IP[sorbet]}", "exit": "direct", "lan_subnet": "10.84.0.0/24", "lan_gateway": "10.84.0.1", "accounts": false,
  "nodes": [$([ "${LAB:-}" = two ] || echo "{\"name\": \"plum\", \"preset\": \"minimal\", \"address\": \"${IP[plum]}\", \"target\": \"debian\"},")
-           {"name": "pear", "apps": ["paste"], "address": "${IP[pear]}", "target": "debian"}], "backup": "machine"}
+           {"name": "pear", "apps": ["paste"], "address": "${IP[pear]}", "target": "debian"}], "backup": "$([ "${LAB:-}" = two ] && echo later || echo machine)"}
 JSON
     k init $F --answers answers.json > /dev/shm/delnet-init.$$ 2>&1 </dev/null; local rc=$?
     # (the recovery key is shown once: it stays in RAM on the VM host, for the network backup that is opened with it)
@@ -294,10 +294,10 @@ gone() { k delete-network $F "$@"; }          # the command, as it is typed (its
 machines_left() { vh "cd $D/ctl && $ENV python3 -c 'import yaml; print(*yaml.safe_load(open(\"$F\"))[\"hosts\"])'"; }
 says() { grep -qF -- "$2" "$1"; check $? "it says: $2"; }
 all_off() { local n; for n in "$@"; do wait_for 60 is_off $n; check $? "$n has powered off"; done; }
-hold() {        # NAME before|after: its next luksErase waits there, for a minute, before or after the keys go
+hold() {        # NAME before|after [DEV]: its next luksErase (of DEV) waits there, for a minute, before or after the keys go
     on $1 "mkdir -p /usr/local/sbin; cat > /usr/local/sbin/cryptsetup; chmod 755 /usr/local/sbin/cryptsetup; rm -f /run/held; /usr/local/sbin/cryptsetup --version >/dev/null" <<SH
 #!/bin/sh
-[ "\$1" = luksErase ] || exec /usr/sbin/cryptsetup "\$@"
+case "\$*" in luksErase*${3:-}*) ;; *) exec /usr/sbin/cryptsetup "\$@" ;; esac
 [ $2 = after ] || { touch /run/held; sleep 60; }
 /usr/sbin/cryptsetup "\$@"; rc=\$?
 [ $2 = before ] || { sync; touch /run/held; sleep 60; }
@@ -385,6 +385,15 @@ header() {      # FILE OFFSET-IN-SECTORS: what is left in this LUKS header, read
         /usr/sbin/cryptsetup luksDump $R/h | awk '/^Keyslots:/{k=1} /^Tokens:/{k=2} /^Digests:/{k=3} k==1&&/^ +[0-9]+: /{a++} k==2&&/^ +[0-9]+: /{b++} END{printf \"key slots %d, tokens %d, \", a, b}'
         printf 'key material: %s bytes that are not zero of %s, sum %s\n' \$(dd if=$R/h bs=1024 skip=32 count=16352 status=none | tr -d '\\000' | wc -c) \$((16352 * 1024)) \$(dd if=$R/h bs=1024 skip=32 count=16352 status=none | sha256sum | cut -c1-12); rm -f $R/h"; }
 
+material() {    # FILE KEY...: the slots of the header from before (the kept image) put back over what is on the disk now: do the old keys open it?
+    local f=$1; shift
+    vh "cd $D; umask 077; s=0; [ $f != pear.img ] || s=\$(partx -g -o START -n 3 $f | tr -d ' '); s=\$((s / 2048))
+        dd if=$f of=$R/now bs=1M skip=\$s count=17 status=none; dd if=kept/$f of=$R/old bs=1M skip=\$s count=17 status=none
+        cp $R/old $R/mixed; dd if=$R/now of=$R/mixed bs=1024 skip=32 seek=32 count=16352 conv=notrunc status=none
+        for k in $*; do for h in old mixed; do /usr/sbin/cryptsetup open --test-passphrase --key-file $R/keys/\$k $R/\$h 2>/dev/null && printf '%s:%s ' \$h \$k; done; done
+        for a in \$(/usr/sbin/cryptsetup luksDump $R/old | awk '/^Tokens:/{exit} /Area offset:/{sub(/.*offset:/, \"\"); print \$1 / 1024}'); do
+            printf 'same bytes in the slot at %s KiB: %s of 258048; ' \$a \$((258048 - \$(cmp -l -n 258048 -i \$((a * 1024)) $R/old $R/now | wc -l))); done; echo; rm -f $R/old $R/now $R/mixed"; }
+
 t_erase() {
     local log=$LOGS/erase.log; say "erase: pear with its system disk and a listed data disk; two more disks come after the list"
     question; is "password recovery tang 3 slots" "$(opens pear)" "before: the system disk"; is "key 1 slots" "$(opens_data)" "before: the data disk"
@@ -395,27 +404,37 @@ t_erase() {
     is "0 slots" "$(opens pear)" "the system disk: neither its LUKS password nor the recovery key nor Tang's answer opens it"
     is "0 slots" "$(opens_data)" "the data disk: its key does not open it"
     say "    system header after:  $(header pear.img part)"; say "    data header after:    $(header pear-data.img 0)"
+    say "    system disk, with the header from before: $(material pear.img pear.password pear.recovery pear.tang)"
+    say "    data disk, with the header from before:   $(material pear-data.img data)"
     unchanged; grep -q "vdc\|LUKS disk" "$log"; check $? "the LUKS one is named"; grep -q "vdd" "$log"; check $? "the plain one is named"
     is "sorbet plum" "$(machines_left)" "pear is out of the network"
     start pear; sleep 45; ! runs pear; check $? "started again, pear does not come up"; off pear; }
 
+cut_pear() {    # LOG: Remove and erase, and pear's power cut while its erase is held
+    { erase_pear > "$1" 2>&1 </dev/null; echo "ends with $?" >> "$1"; } & local c=$!
+    wait_for 200 on pear 'test -e /run/held'; check $? "pear is held in its erase"; off pear; wait $c; say "    the command says:"; tail -n 3 "$1" | sed 's/^/      /'; }
 t_erasecut() {
-    local log=$LOGS/erasecut.log; say "erasecut: the power goes before the first key, then between the system disk and the data disk"
-    question; hold pear before
-    { erase_pear > "$log.1" 2>&1 </dev/null; echo "ends with $?" >> "$log.1"; } & c=$!
-    wait_for 200 on pear 'test -e /run/held'; check $? "pear is told to erase its disks"; off pear; wait $c; say "    the command says:"; tail -n 6 "$log.1" | sed 's/^/      /'
+    local log=$LOGS/erasecut.log; say "erasecut: the power goes before the first key, then between the data disk and the system disk; the same command each time"
+    question; hold pear before; cut_pear "$log.1"
     still pear; is "key 1 slots" "$(opens_data)" "the data disk opens as before"
     start pear; wait_for 300 runs pear; check $? "pear unlocks through its Tang server and runs"; wait_for 120 on pear 'findmnt /mnt/data'; check $? "its data disk is mounted"
-    question; hold pear after
-    { erase_pear > "$log.2" 2>&1 </dev/null; echo "ends with $?" >> "$log.2"; } & c=$!
-    wait_for 200 on pear 'test -e /run/held'; check $? "the second try: the system disk's keys are gone, the data disk's not yet"; off pear; wait $c; say "    the command says:"; tail -n 6 "$log.2" | sed 's/^/      /'
-    is "0 slots" "$(opens pear)" "nothing opens the system disk"; say "    the data disk opens with: $(opens_data)"
+    question; hold pear after; cut_pear "$log.2"
+    is "0 slots" "$(opens_data)" "nothing opens the data disk"; still pear
     is "sorbet plum pear" "$(machines_left)" "pear is still in the network"
-    start pear; sleep 60; ! runs pear; check $? "pear does not start any more"
-    say "    the third try, pear silent:"; question; erase_pear > "$log.3" 2>&1 </dev/null; echo "ends with $?" >> "$log.3"; sed 's/^/      /' "$log.3"
-    say "    the data disk opens with: $(opens_data)"; off pear
-    k remove $F pear --yes > "$log.4" 2>&1 </dev/null; echo "ends with $?" >> "$log.4"; say "    removed without --erase:"; sed 's/^/      /' "$log.4"
+    start pear; wait_for 300 runs pear; check $? "pear starts all the same: its system disk is the last one"
+    on pear 'ls -la --time-style=full-iso /etc/crypttab /etc/fstab; grep kiwi-data /etc/crypttab; journalctl -b --no-pager | grep -iE "kiwi-agent|role|crypt|vdb|mnt-data" | tail -n 40' > "$LOGS/erasecut.pear1" 2>&1
+    question
+    on pear 'ls -la --time-style=full-iso /etc/crypttab /etc/fstab; grep kiwi-data /etc/crypttab; journalctl -b --no-pager | grep -iE "kiwi-agent|role|crypt|vdb|mnt-data" | tail -n 60; ls -la --time-style=full-iso /var/log/kiwi* /var/lib/kiwi-server | tail -n 30' > "$LOGS/erasecut.pear2" 2>&1
+    erase_pear > "$log.3" 2>&1 </dev/null; is 0 $? "the same command ends it"; grep -E "keys of|erased and out" "$log.3" | sed 's/^/      /'
+    all_off pear; is "0 slots" "$(opens pear)" "nothing opens the system disk"; is "0 slots" "$(opens_data)" "nothing opens the data disk"
     is "sorbet plum" "$(machines_left)" "pear is out of the network"; }
+t_erasecut2() {
+    local log=$LOGS/erasecut2.log; say "erasecut2: the power goes after the last key, before pear says so"
+    question; hold pear after vda; cut_pear "$log.1"
+    is "0 slots" "$(opens pear)" "nothing opens the system disk"; is "0 slots" "$(opens_data)" "nothing opens the data disk"
+    start pear; sleep 60; ! runs pear; check $? "pear does not start any more"
+    question; erase_pear > "$log.2" 2>&1 </dev/null; echo "ends with $?" >> "$log.2"; say "    the same command, pear silent:"; tail -n 3 "$log.2" | sed 's/^/      /'; off pear
+    k remove $F pear --yes > "$log.3" 2>&1 </dev/null; is 0 $? "Remove takes it out"; is "sorbet plum" "$(machines_left)" "pear is out of the network"; }
 
 trial() {
     local t; [ $# -gt 0 ] || set -- words backup cuts answer left

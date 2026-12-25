@@ -14,8 +14,8 @@ checked: everything committed before the pause is in it, the sums of pgbench agr
 IMAGE: as for standby-dead.py, with postgresql in --include as well. --scale: 15 MB each (330: 5 GB). Checkpoints come every 30 seconds.
 cutlive, cutpause: the standby loses its power while the copy comes, and while the database is paused for it; cutlink: the line between
 them goes during the pause: sshd ends the copy within about a minute; cutguard: the power, without Kiwi's setting for sshd: the sender's guard
-ends it after two; killed: the sender is killed. What lies on the standby is the replica from before then, whole. stopped, slow: the
-receiving rsync stands still for a minute, and does next to nothing for three: the copy goes through. `plain` is the counter-proof: a copy
+ends it after two; killed: the sender is killed. What lies on the standby is the replica from before then, whole. stopped: the
+receiving rsync stands still for a minute; slow: the standby's disk writes 15 MB a second: the copy goes through, however long it takes. `plain` is the counter-proof: a copy
 made without the pause, which must be found broken. One PASS or FAIL line for each check.
 """
 import argparse
@@ -322,15 +322,16 @@ def case_stopped():
 
 
 def case_slow():
-    """A disk that is far too slow: the receiver works for a moment every ten seconds, for longer than the guard waits."""
-    def crawl(pid):
-        end = time.time() + 180
-        while time.time() < end:
-            on("lychee", "kill -STOP %s" % pid, ok=False)
-            time.sleep(9.9)
-            on("lychee", "kill -CONT %s" % pid, ok=False)
-            time.sleep(0.1)
-    late("slow", 180, crawl)
+    """The standby builds the files anew on a disk that writes 15 MB a second: for minutes nothing but its signs of life comes from it."""
+    unit = os.path.basename(sh("podman", "inspect", "-f", "{{.State.CgroupPath}}", "lychee"))
+    disk = "/dev/" + sh("lsblk", "-ndo", "PKNAME", sh("findmnt", "-no", "SOURCE", "--target", THERE))
+
+    def limit(rate):
+        sh("systemctl", "set-property", "--runtime", unit, "IOWriteBandwidthMax=" + rate)
+    try:
+        late("slow", 0, lambda _pid: limit("%s 15M" % disk))
+    finally:
+        limit("")
 
 
 def late(what, for_, do):
@@ -350,6 +351,8 @@ def late(what, for_, do):
         say("%s: %.0f s after the receiver was let go the copy is over" % (what, time.time() - since - for_))
     stood = max([b - a for a, b in load.pauses.seen] or [0])
     check(not t.is_alive() and "rc 0" in got[0] and stamps() > ok, "%s: the copy goes through; the app stood still for %.0f s" % (what, stood), got)
+    if what == "slow":
+        check(stood > 125, "slow: longer than the guard waits for one that is gone")
     say("%s: said: %s" % (what, " / ".join(ended(since)) or "nothing"))
     good(what, load)
 

@@ -811,6 +811,12 @@ class TestRemoveAndErase(Base):
         rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual((rc, self.rec(f).get("step")), (1, wipe.SENT), said)
         self.assertNotIn("works as before", said)
+        # again, and nothing goes this time: what the first one took stays on record, and is said
+        self.m.set(dict(self.m.state, refuse=["/dev/vda4"]))
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual((rc, self.rec(f).get("step"), self.m.slots()[SYS]), (1, wipe.SENT, 1), said)
+        self.assertIn("An earlier erase of it was not confirmed", said)
+        self.assertNotIn("works as before", said)
 
     # ---- the last master in use ----
     def test_a_standby_is_no_other_master(self):

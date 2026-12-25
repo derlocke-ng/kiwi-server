@@ -366,13 +366,15 @@ def renew(host, tgt, keep=lambda: None, anew=False):
         raise KiwiError("%s still has the one-time LUKS password of its install: its first apply replaces it" % host.name)
     renew_path = _path(host.fleet, host.name, "renew")
 
-    def put(key, new):
+    def put(key, new, waited):
         keep()
         words = remote.run(tgt, SWAP_SCRIPT, ("%s\n%s\n\n" % (key, new)).encode()).decode(errors="replace").split()
         if not words or words[0] not in ("swapped", "already"):
-            os.remove(renew_path)
+            if not waited:          # one from a run that was cut off stays: the disk may have it, and this is its only copy
+                os.remove(renew_path)
             several(host, " ".join(words))
-            raise KiwiError("%s: no disk there opens with the LUKS password on record, so it stays as it is. Was it changed by hand?" % host.name)
+            raise KiwiError("%s: no disk there opens with the LUKS password on record, so it stays as it is. Was it changed by hand?%s"
+                            % (host.name, " The new one from the run before is kept in %s" % renew_path if waited else ""))
         util.settle(renew_path, key_file(host))
         if os.path.isfile(opens_path(host)):
             os.remove(opens_path(host))
@@ -383,11 +385,11 @@ def renew(host, tgt, keep=lambda: None, anew=False):
         util.say("%s: the LUKS password chosen for it before is not used, a generated one is" % host.name)
     new, own = _read(renew_path), chosen(host)
     if new and (anew or own and own != new):
-        put(key, new)
+        put(key, new, True)
         key, new = new, ""
     if own and own == key:              # (it was the one that waited, and the disk has it now)
         _chosen_is_on(host)
         keep()
     else:
-        put(key, new or _make(renew_path, KEY_LENGTH, own))
+        put(key, new or _make(renew_path, KEY_LENGTH, own), bool(new))
     util.say("%s has a new LUKS password; the old one opens its disk no longer" % host.name)

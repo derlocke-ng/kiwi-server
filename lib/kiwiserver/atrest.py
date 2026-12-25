@@ -54,10 +54,11 @@ OWN_DISKS = r'''own_disks() {
         kiwi_on=$(findmnt -n -o SOURCE --target "$kiwi_at" 2>/dev/null </dev/null | sed 's/\[.*//')
         case $kiwi_on in /dev/*) echo "$kiwi_on" ;; *) continue ;; esac
         # (btrfs on several disks names one of them)
-        [ "$(findmnt -n -o FSTYPE --target "$kiwi_at" 2>/dev/null </dev/null)" = btrfs ] || continue
+        [ "$(findmnt -n -o FSTYPE --target "$kiwi_at" 2>/dev/null </dev/null)" = btrfs ] || break
         for kiwi_on in /sys/fs/btrfs/"$(findmnt -n -o UUID --target "$kiwi_at" 2>/dev/null </dev/null)"/devices/*; do
             [ ! -e "$kiwi_on" ] || echo "/dev/${kiwi_on##*/}"
         done
+        break           # (/sysroot only where / is an image: elsewhere it is a folder somebody may mount another system at)
     done | sort -u | while read -r kiwi_on; do
         lsblk -n -s -p -r -o NAME,TYPE "$kiwi_on" 2>/dev/null </dev/null | awk 'f && $2 != "crypt" { print $1; f = 0 } $2 == "crypt" { f = 1 }'
     done | sort -u

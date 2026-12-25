@@ -27,7 +27,7 @@ from kiwiserver.util import KiwiError  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PW, OLD = "the-machines-password", "the-password-before"
-TOOLS = ("cryptsetup", "clevis", "clevis-luks-unlock", "blkid", "findfs", "wipefs", "mkfs.xfs", "mkfs.ext4", "findmnt", "mount", "umount", "systemctl", "udevadm", "curl", "blockdev", "dd", "chattr")
+TOOLS = ("cryptsetup", "clevis", "clevis-luks-unlock", "blkid", "findfs", "wipefs", "mkfs.xfs", "mkfs.ext4", "findmnt", "mount", "umount", "systemctl", "systemd-escape", "udevadm", "curl", "blockdev", "dd", "chattr")
 URL = "http://192.168.1.10:7500"
 TREE = {"t": 1, "pins": {"tang": [{"url": URL, "adv": {"keys": []}}]}}
 
@@ -1097,6 +1097,18 @@ class TestTheOpener(OnTheMachine):
         self.assertEqual((rc, lines[1]), (1, p("data2") + " ok tang"))          # opened and mounted; the missing one still fails it
         self.assertEqual(self.disk("b")["mounted"], p("data2"))
         self.assertEqual(facts.data_disks_of("|".join(lines))[2], {"at": p("data3"), "state": "missing", "way": "tang"})
+
+    def test_a_disk_is_mounted_by_systemds_unit_and_once(self):
+        """systemd mounts it in the moment its volume is there: a mount of our own beside that one lay over the other, and
+        after an umount the disk was still in use (a VM, 25 Dec 2026)."""
+        p = self.p
+        self.put(a={"slots": ["key-file"], "at": p("data")})
+        self.key_file(p("data"), "key-file")
+        self.table((p("data"), "uuid-a", "file"))
+        rc, lines, _out = self.look("--once")
+        self.assertEqual((rc, lines, self.disk("a")["mounted"]), (0, [p("data") + " ok file"], p("data")))
+        self.assertEqual(self.calls("mount"), [])
+        self.assertEqual(self.calls("systemctl start"), ["systemctl start %s.mount" % p("data")])
 
     def test_the_report_takes_only_what_it_knows(self):
         self.assertEqual(facts.data_disks_of("/mnt/data ok file|/mnt/data2 locked tang-file|/mnt/x ok rm -rf|nope|/mnt/y gone tang|"),

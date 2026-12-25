@@ -721,6 +721,12 @@ def facts_of():
     return facts.parse(out)
 
 
+def once_mounted():
+    """Each data disk is mounted once: systemd and Kiwi's own unit both mount it when its volume is there."""
+    n = vm("cut -d' ' -f3 /etc/kiwi-server/disks/table | while read -r at; do echo $(grep -c \" $at \" /proc/self/mounts); done")[1].split()
+    check(n and set(n) == {"1"}, "every data disk is mounted once, not one over the other", n)
+
+
 @step
 def boot():
     """A restart; and a data disk that is not there."""
@@ -728,6 +734,7 @@ def boot():
     wait(lambda: vm("systemctl is-active kiwi-data-disks.service")[1] == "active", 120, 3)       # (it starts after the network is up)
     rc, out = vm("cat /run/kiwi-server/data-disks; systemctl is-active kiwi-data-disks.service")
     places = [m.split()[1] for m in mounts()]
+    once_mounted()
     check(took is not None and all("%s ok " % vm("realpath -m %s" % p)[1] in out for p in places) and out.endswith("active"),
           "after a restart (%s s) every data disk is mounted again: %s" % (took, ", ".join(places)), out)
     said = facts_of().get("data_disks")
@@ -818,6 +825,7 @@ def key():
     kept = vm("cat %s/proof" % at)[1]           # (SSH answers before systemd has opened the disk: its lines say nofail)
     check(took is not None and kept == "kept" and said is not None,
           "a restart: opened with its key file and mounted (%s s)" % took, vm("cat /run/kiwi-server/data-disks; journalctl -b -u kiwi-data-disks --no-pager | tail -n 5")[1])
+    once_mounted()
     rc, out = apply()
     check(rc == 0 and "key of its data disk" not in out and "LUKS password opens it now" not in out, "a second apply changes nothing on it", out[-500:])
     left = as_installed_anew([at])[1]

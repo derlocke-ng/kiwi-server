@@ -197,8 +197,10 @@ look() {
             fi
         fi
         if [ "$state" = ok ] && ! findmnt -rn "$at" >/dev/null 2>&1; then
-            # (twice: systemd mounts it too in the moment its volume is there)
-            if ! mount "$at" >/dev/null 2>&1 && ! mount "$at" >/dev/null 2>&1 && ! findmnt -rn "$at" >/dev/null 2>&1; then
+            # by systemd's unit for it: systemd mounts it too in the moment its volume is there, and with a mount of our own
+            # beside that one the disk was mounted twice, one over the other (a VM, 25 Dec 2026)
+            timeout 40 systemctl start "$(systemd-escape --path --suffix=mount "$at" 2>/dev/null)" >/dev/null 2>&1
+            if ! findmnt -rn "$at" >/dev/null 2>&1 && ! mount "$at" >/dev/null 2>&1 && ! findmnt -rn "$at" >/dev/null 2>&1; then
                 if [ "$uuid" = - ]; then state=missing; else state=unmounted; fi
             fi
         fi

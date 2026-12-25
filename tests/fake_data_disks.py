@@ -269,6 +269,14 @@ def main():
             rc = 0
         elif not rc:
             sys.stdout.buffer.write((d.get("content") or "").encode().ljust(1048576, b"\0"))
+    elif tool == "systemd-escape":  # (the place itself stands for the unit's escaped name)
+        print(args[-1] + ".mount")
+        rc = 0
+    elif tool == "systemctl" and args[0] == "start" and args[-1].endswith(".mount"):      # systemd's unit for a line of fstab
+        d = next((x for x in s["disks"].values() if x.get("at") == args[-1][:-len(".mount")]), None)
+        rc = 0 if d is not None and not d.get("gone") and (not d.get("luks") or d.get("open")) else 1
+        if rc == 0:
+            d["mounted"] = d["at"]
     elif tool == "mount":
         look = opt(args, "-o")
         if look:                    # a look, read-only

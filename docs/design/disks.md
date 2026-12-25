@@ -166,6 +166,11 @@ start, its backup is not made of the empty folder, and kiwi-stack starts the app
 mounted. The folder below the mount is immutable (`ks_place`) as well, since docker starts what ran
 before kiwi-stack is asked, and makes the folders its containers miss.
 
+**A disk leaves only by the settings.** Its lines in `/etc/fstab`, `/etc/crypttab` and the role's table
+change at the end of an apply that found every disk and opened it. When a machine's new pieces do not
+apply, its agent runs the ones before again. Those can be older than the disk, so that run takes no disk
+out (`KS_WAY_BACK`).
+
 **Remove and erase** erases the key slots of the data disks too, by the LUKS UUIDs in the role's table. A
 data disk that was not there keeps its keys, so the machine's LUKS passwords are set aside then, not
 deleted.

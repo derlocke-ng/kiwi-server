@@ -9,10 +9,12 @@ tests/drills/data-disk-vm.py."""
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -482,7 +484,6 @@ class TestTheAgent(OnTheMachine):
     that are bound to Tang servers follow the same tree."""
 
     def rings(self, urls):
-        import re
         import shlex
         s = machineagent.SCRIPT
         body = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, s, re.S | re.M).group(0) for f in ("own_disks", "apply_lock", "ring_bind", "rings"))
@@ -526,13 +527,17 @@ class TestTheAgent(OnTheMachine):
 class TestTheRole(OnTheMachine):
     """roles.mount_lines, run for real (bash)."""
 
-    def run_role(self, rows, ways, bundle=None):
+    def role_script(self, rows, ways):
+        """The role's part for these data disks (none: what it does without any), on this machine's stand-ins."""
         lines = "\n".join(rolesmod.mount_lines(rows, ways))
         # (-E and the trap: as in the role, where a command that fails inside <(…) says that the role stopped)
-        script = ("set -Eeuo pipefail\ntrap 'echo \"the role stopped: $BASH_COMMAND\" >> %s' ERR\n" % os.path.join(self.t, "stopped") + "ks_die() { echo \"died: $*\"; exit 1; }\nks_say() { echo \":: $*\"; }\n"
+        return ("set -Eeuo pipefail\ntrap 'echo \"the role stopped: $BASH_COMMAND\" >> %s' ERR\n" % os.path.join(self.t, "stopped") + "ks_die() { echo \"died: $*\"; exit 1; }\nks_say() { echo \":: $*\"; }\n"
                   + lines.replace("$etc/kiwi-server/disks", os.path.join(self.t, "keys")).replace("/dev/mapper/", os.path.join(self.t, "mapper") + "/")
                   .replace("== /dev/disk/by-id/*", "== %s*" % self.dev(""))
                   + "\nks_mounts\n")
+
+    def run_role(self, rows, ways, bundle=None):
+        script = self.role_script(rows, ways)
         env = dict(self.env, **({"KS_BUNDLE_DIR": bundle} if bundle else {}))
         write(os.path.join(self.t, "role.sh"), script)
         r = subprocess.run(["bash", os.path.join(self.t, "role.sh")], env=env, capture_output=True, text=True, timeout=60)
@@ -752,10 +757,67 @@ class TestTheRole(OnTheMachine):
         self.assertFalse(os.path.exists(os.path.join(self.t, "keys", "table")) or os.path.exists(os.path.join(self.t, "units", "kiwi-data-disks.service")))
 
 
+class TestTheWayBack(OnTheMachine):
+    """Pieces that did not apply: the agent runs the ones before again. Those can be from before a data disk was in the network's
+    settings (an apply over SSH brought it, and the agent's own pieces are older), and their role took the disk's lines out of
+    crypttab and fstab as a disk that is no data disk any more (seen in a lab, 25 Dec 2026: a disk that did not open at a start)."""
+    run_role, role_script, etc = TestTheRole.run_role, TestTheRole.role_script, TestTheRole.etc
+
+    def engine(self, before, new):
+        """The agent's engine is told to run the pieces whose role is `new`, and runs the ones with the role `before`."""
+        eng, body = os.path.join(self.t, "engine"), "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, machineagent.SCRIPT, re.S | re.M).group(0)
+                                                                for f in ("whole", "apply_lock", "run_pieces", "engine"))
+        for folder, role in (("aa-bb", before), ("sent", new)):
+            for name, text in (("role.sh", role + "echo ran >> %s\n" % os.path.join(self.t, folder)), ("role.sum", folder), ("stack.sh", "")):
+                write(os.path.join(eng, folder, name), text)
+        write(os.path.join(eng, "current"), "aa bb\n")
+        subprocess.run(["tar", "-czf", os.path.join(eng, "sent.tgz"), "-C", os.path.join(eng, "sent"), "."], check=True)
+        write(os.path.join(eng, "want"), "want cc dd %d now - signed\n" % time.time())
+        write(os.path.join(self.t, "bin", "logger"), "#!/bin/sh\necho \"$*\" >> %s\n" % os.path.join(self.t, "logged"))
+        os.chmod(os.path.join(self.t, "bin", "logger"), 0o755)
+        r = subprocess.run(["bash", "-c", "eng=%s stack=/none NAME=x\nsig() { cat > /dev/null; echo signed; }\nfetch() { cp %s/sent.tgz \"$3\"; }\n%s\nengine %s/want"
+                            % (eng, eng, body, eng)], env=dict(self.env, KIWI_AGENT_RUN=os.path.join(self.t, "run")), capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("the pieces cc dd did not apply", util.read_text(os.path.join(self.t, "logged")))
+        self.assertTrue(os.path.exists(os.path.join(self.t, "aa-bb")), "the pieces before did not run again")
+        self.assertFalse(os.path.exists(os.path.join(self.t, "sent")))
+
+    def files(self):
+        return self.etc("fstab"), self.etc("crypttab"), util.read_text(os.path.join(self.t, "keys", "table"))
+
+    def locked(self, name, at):
+        """After a restart: its key file opens it no longer."""
+        s = json.loads(util.read_text(self.env["FAKE_LUKS"]))
+        s["disks"][self.dev(name)].update(slots={"0": sha(b"another")}, mounted="", open="")
+        util.write_text(self.env["FAKE_LUKS"], json.dumps(s))
+        os.remove(os.path.join(self.t, "mapper", unlock.data_name(at)))
+
+    def test_a_disk_that_does_not_open_keeps_its_lines(self):
+        at = self.p("data")
+        for others in ((), ("b",)):         # the pieces before know of no data disk, or of another one
+            with self.subTest(others):
+                self.put(a={"slots": ["its-key"], "fs": "xfs"}, b={"slots": ["its-key"], "fs": "xfs"})
+                rows = [(self.dev("b"), at + "2", "xfs", True)] if others else []
+                for x in (at, at + "2"):
+                    write(self.key_file(x), "its-key")
+                ways = {at: "file", at + "2": "file"}
+                r = self.run_role(rows + [(self.dev("a"), at, "xfs", True)], ways)      # an apply over SSH: it is a data disk
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                was = self.files()
+                self.assertTrue(all(unlock.data_name(at) in x for x in was), was)
+                self.locked("a", at)
+                self.engine(self.role_script(rows, ways), self.role_script(rows + [(self.dev("a"), at, "xfs", True)], ways))
+                self.assertEqual(self.files(), was)
+                self.assertTrue(os.path.exists(os.path.join(self.t, "units", "kiwi-data-disks.service")))
+                r = self.run_role(rows, ways)       # taken out of the settings: an apply of its own takes its lines out
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertNotIn(unlock.data_name(at) + " ", self.etc("fstab") + self.etc("crypttab"))
+
+
 class TestInstalledAnew(OnTheMachine):
     """The review of #1003: a new installation has a new system disk, no table, no key file and no Clevis, and its data
     disk opens with the LUKS password of the installation before."""
-    run_role = TestTheRole.run_role
+    run_role, role_script = TestTheRole.run_role, TestTheRole.role_script
 
     def drop(self, tool, script=None):
         path = os.path.join(self.t, "bin", tool)

@@ -2,7 +2,7 @@
 """Use for data… on real disks (docs/design/disks.md): one virtual machine with seven extra disks, on a VM host.
 
     tests/drills/data-disk-vm.py up debian13|debian12|coreos
-    tests/drills/data-disk-vm.py report | empty | refuse | twice | cut | formatting | swap | again | boot | key | tang | rotate
+    tests/drills/data-disk-vm.py report | empty | refuse | twice | cut | formatting | swap | again | boot | key | tang | rotate | back
     tests/drills/data-disk-vm.py all          every step above, in that order
     tests/drills/data-disk-vm.py down         the VM, its disks and the drill's network are gone (the images stay)
 
@@ -29,6 +29,7 @@ What each step proves, a PASS or FAIL line per check:
            the key file gone; a restart opens it after the network is up, also when the Tang server answers late
            while it is off: a person opens the disk with the machine's LUKS password (`unlock MACHINE --data`)
   rotate   `rotate luks`: the new LUKS password opens the data disks, the old one does not
+  back     the way back after pieces that did not apply, to a role from before the data disks: none of them is taken out
 
 The VM (hdisk-lab, 3 GB) is on libvirt's NAT network `default` of the VM host (VMHOST, default sh3); kiwi-server
 reaches it through that host (KIWI_SSH_JUMP). The network is a throwaway one in $XDG_RUNTIME_DIR/kiwi-datadisk (keys as
@@ -988,6 +989,24 @@ def rotate():
     check(took is not None and wait(lambda: "locked" not in vm("cat /run/kiwi-server/data-disks")[1] and " ok " in vm("cat /run/kiwi-server/data-disks")[1], 240, 5) is not None,
           "a restart afterwards: the data disks open as before", vm("cat /run/kiwi-server/data-disks")[1])
     keep(password=new)
+
+
+@step
+def back():
+    """The way back after pieces that did not apply: a role from before the data disks runs again, and takes none out."""
+    files = "/etc/fstab /etc/crypttab /etc/kiwi-server/disks/table"
+    was, had = vm("cat " + files)[1], mounts()
+    fleet_edit(lambda h, _d: h.pop("mounts", None))
+    try:            # (what the agent runs then: machineagent.engine)
+        r = subprocess.run([KIWI, "script", FLEET, HOST], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300)
+        rc, out = vm("umask 077; cat > /run/before.sh; KS_WAY_BACK=1 bash /run/before.sh --force 2>&1; rc=$?; rm -f /run/before.sh; exit $rc", 1800, stdin=r.stdout)
+    finally:
+        fleet_edit(lambda h, _d: h.__setitem__("mounts", had))
+    check(rc == 0 and "kiwi-data" in was and vm("cat " + files)[1] == was, "the way back to a role that knows no data disk: fstab, crypttab and the table are as before",
+          (out[-800:], was, vm("cat " + files)[1]))
+    took = restart()
+    check(took is not None and wait(lambda: vm("cat /run/kiwi-server/data-disks")[1].count(" ok ") == len(had), 240, 5) is not None,
+          "a restart after it: every data disk is mounted", vm("cat /run/kiwi-server/data-disks")[1])
 
 
 if __name__ == "__main__":

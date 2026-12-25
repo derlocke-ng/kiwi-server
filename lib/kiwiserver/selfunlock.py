@@ -11,7 +11,7 @@ So it is off by default, for admins, and never on for longer than its hours.
 """
 import re
 
-from . import bootopen, luks, remote, unitsh, util
+from . import atrest, bootopen, luks, remote, unitsh, util
 from .util import KiwiError
 
 PATH = "/usr/local/sbin/kiwi-self-unlock"
@@ -102,18 +102,7 @@ no() { if [ -n "$asked" ] && wanted; then rm -f "$ask"; fi; echo "no $*"; exit 1
 is_on() { until=0 why=; if [ -s "$on" ]; then read -r until why < "$on"; fi; [ "$until" -gt "$(date +%s)" ]; }
 locked() { tpm2_getcap properties-variable 2>/dev/null | grep -q 'inLockout: *1'; }     # (the TPM counts power cuts: no key for a while)
 
-# the encrypted disks this machine's system is on, which a restart has to open: one, else it is not said which
-roots() {
-    for at in / /sysroot /usr /var/lib; do
-        src=$(findmnt -n -o SOURCE --target "$at" 2>/dev/null | sed 's/\[.*//')
-        case $src in /dev/*) echo "$src" ;; *) continue ;; esac
-        # (btrfs on several disks names one of them)
-        [ "$(findmnt -n -o FSTYPE --target "$at" 2>/dev/null)" = btrfs ] || continue
-        for one in /sys/fs/btrfs/"$(findmnt -n -o UUID --target "$at" 2>/dev/null)"/devices/*; do [ ! -e "$one" ] || echo "/dev/${one##*/}"; done
-    done | sort -u | while read -r src; do
-        lsblk -n -s -p -r -o NAME,TYPE "$src" 2>/dev/null </dev/null | awk 'f { print $1; f = 0 } $2 == "crypt" { f = 1 }'
-    done | sort -u
-}
+OWN_DISKS_HERE
 # a disk's LUKS header, read whole ($head), for what follows
 head=
 look() {
@@ -165,7 +154,7 @@ clean() {
 }
 drop() {
     rm -f "$on"
-    disks=$(roots) bad=
+    disks=$(own_disks) bad=
     [ -n "$disks" ] || { echo "its encrypted system disk is not found" >&2; return 1; }
     for disk in $disks; do clean "$disk" || bad=1; done
     [ -z "$bad" ]
@@ -183,12 +172,12 @@ undo() {        # `on` broke off: what it made goes now, or each minute until it
 opens() { timeout 40 clevis luks pass -d "$1" -s "$2" 2>/dev/null </dev/null | cryptsetup open --test-passphrase --key-slot "$2" --key-file=- "$1" >/dev/null 2>&1; }
 # its TPM opens the system's disk now, through the slot its header names
 works() {
-    disk=$(roots)
+    disk=$(own_disks)
     [ "$(printf '%s\n' "$disk" | grep -c .)" = 1 ] && look "$disk" 2>/dev/null || return 1
     s=$(says "$disk" "$(ours | head -n 1)" slot)
     [ -n "$s" ] && ! locked && opens "$disk" "$s"
 }
-there() { for disk in $(roots); do if look "$disk" 2>/dev/null; then [ -z "$(ours)" ] || return 0; else [ ! -e "$on" ] || return 0; fi; done; return 1; }
+there() { for disk in $(own_disks); do if look "$disk" 2>/dev/null; then [ -z "$(ours)" ] || return 0; else [ ! -e "$on" ] || return 0; fi; done; return 1; }
 
 (umask 022; mkdir -p "$ran")
 case ${1:-} in
@@ -198,7 +187,7 @@ state)
     elif [ "$until" -gt $(( $(date +%s) - 120 )) ]; then :              # (its timer is at it)
     elif flock -n "$lock" true && there && ! is_on; then echo stuck; fi         # (another run at it has the lock: no state yet)
     exit 0 ;;
-ready) is_on && [ ! -e "$ran/firmware-waits" ] && works && echo "$disk"; exit ;;
+ready) if is_on && [ ! -e "$ran/firmware-waits" ] && works; then echo "$disk"; exit 0; fi; exit 1 ;;
 esac
 exec 9> "$lock"
 flock -w 120 9 || no busy
@@ -210,7 +199,7 @@ on)
     wanted || no asked
     if [ "$reason" = update ] && is_on && works; then rm -f "$ask"; echo "on $until"; exit 0; fi
     ! locked || no locked
-    dev=$(roots)
+    dev=$(own_disks)
     case $(printf '%s\n' "$dev" | grep -c .) in 0) no system ;; 1) ;; *) no several ;; esac
     look "$dev" || no header
     case $head in *Keyslots:*) ;; *) no luks1 ;; esac
@@ -252,7 +241,7 @@ left) [ -e "$on" ] || drop || exit 1 ;;
 start)
     [ ! -e "$on" ] || exit 0            # (its restart is still to come)
     # (its slot was there when the disk was unlocked: the TPM may have done it, bootopen.resolve)
-    for disk in $(roots); do
+    for disk in $(own_disks); do
         look "$disk" || exit 1
         for t in $(ours); do
             if [ "$(says "$disk" "$t" boot)" != "$(boot)" ] && [ ! -e "$began" ] && slots | grep -qx "$(says "$disk" "$t" slot)"; then
@@ -263,7 +252,7 @@ start)
     drop ;;
 *) echo "on, off, start, over, left, ready or state" >&2; exit 2 ;;
 esac
-'''.replace("TOKEN_HERE", TOKEN)
+'''.replace("TOKEN_HERE", TOKEN).replace("OWN_DISKS_HERE\n", atrest.OWN_DISKS)
 
 SERVICE = """[Unit]
 Description=kiwi-server: Self-unlock ends, its TPM's key slot goes

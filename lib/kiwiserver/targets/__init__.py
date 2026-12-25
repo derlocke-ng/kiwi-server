@@ -100,7 +100,7 @@ busy() { [ "$jobs" = 1 ] || return 0; systemctl list-units --no-legend --plain -
 self_on() { [ -x %(unlock)s ] && %(unlock)s ready >/dev/null; }
 self_ask() {
     if [ -x %(agent)s ] && [ ! -e %(firmware)s ] && [ "$(cat /sys/class/tpm/tpm0/tpm_version_major 2>/dev/null)" = 2 ] \
-            && [ -n "$(blkid -c /dev/null -t TYPE=crypto_LUKS -o device)" ] && ! self_on; then
+            && lsblk -n -s -o TYPE "$(findmnt -n -o SOURCE --target /var/lib | sed 's/\[.*//')" 2>/dev/null | grep -qx crypt && ! self_on; then
         # (a question of its own: turned on for this one alone, not once this window has given up)
         mkdir -p /run/kiwi-server && cat /proc/sys/kernel/random/uuid > %(ask)s
         systemctl start --no-block kiwi-agent.service 2>/dev/null

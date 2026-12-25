@@ -128,6 +128,8 @@ class WordsTest(unittest.TestCase):
             self.assertLessEqual(len(x["title"]), ui.TEXT_LIMITS["title"], x)
             self.assertLessEqual(len(x["why"]), ui.TEXT_LIMITS["sub"], x)
         parts = ui.offboard_place(v)["parts"]
+        self.assertIn("Their public links close", json.dumps(parts))
+        self.assertNotIn("stay open", json.dumps(parts))
         self.assertEqual([p["title"] for p in parts], ["Access", "By hand", "Rotate"])
         self.assertIn("thinkpad", [r["title"] for r in parts[0]["rows"]])      # (2): a controller without a person, to judge
         rec = {"name": "carla", "steps": [{"key": "ca", "title": "CA certificate", "state": "begun", "job": "j1"},

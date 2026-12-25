@@ -274,6 +274,33 @@ class TestTheLine(unittest.TestCase):
         kept = datadisk.said(DRIVES["sdc"], [], "keep")
         self.assertIn("Nothing on it is erased. It is not encrypted.", kept)
 
+    def test_the_page_and_the_app_say_it_in_a_line(self):
+        """Backlog 498: under the disk and what is on it, the page and the app say what a way does in one short line,
+        each fact once: never the disk or its partitions again; how it opens, or why it is not encrypted, behind the
+        ⓘ. The command line keeps its sentences (said)."""
+        from kiwiserver import ui
+        at = datadisk.place([("/dev/disk/by-id/x", "/mnt/data", "xfs", True)])
+        self.assertEqual(at, "/mnt/data2")
+        said = {(how, plain, keyed): datadisk.line_of(how, at, plain, keyed) for how in ("use", "keep", "erase")
+                for plain in ("", "this machine's system disk is not", "this machine has encryption off") for keyed in ("file", "tang")}
+        self.assertEqual(said[("erase", "", "tang")], {"text": "Erased now. At the next apply: encrypted xfs, mounted at /mnt/data2.",
+                                                      "info": "LUKS: this machine's Tang servers open it, or its LUKS password."})
+        self.assertEqual(said[("use", "", "file")], {"text": "At the next apply: encrypted xfs, mounted at /mnt/data2.",
+                                                    "info": "LUKS: its key on the encrypted system disk."})
+        self.assertEqual(said[("use", "this machine's system disk is not", "file")],
+                         {"text": "At the next apply: xfs, mounted at /mnt/data2, not encrypted.",
+                          "info": "Not encrypted: this machine's system disk is not."})
+        self.assertEqual(said[("keep", "", "tang")], {"text": "At the next apply: mounted at /mnt/data2 as it is, not encrypted.", "info": ""})
+        for (how, _plain, _keyed), got in said.items():
+            self.assertLessEqual(len(got["text"]), ui.TEXT_LIMITS["text"], got)
+            self.assertLessEqual(len(got["info"]), ui.TEXT_LIMITS["info"], got)
+            self.assertEqual(got["text"].count(at), 1, got)
+            self.assertEqual(got["text"].count("rased"), 1 if how == "erase" else 0, got)
+            for d in DRIVES.values():
+                self.assertNotIn(datadisk.title(d), got["text"] + got["info"])
+                self.assertNotIn(datadisk.what_is_on(d), got["text"] + got["info"])
+        self.assertLessEqual(len(datadisk.FREE_INFO), ui.TEXT_LIMITS["info"])
+
     def test_no_key_of_a_data_disk_on_a_system_disk_that_is_not_encrypted(self):
         """The owner's rule: no secret at rest in the clear. A machine whose system disk is not encrypted gets no key
         file and no key in its role script; a disk found in LUKS there ends the script (the review of #1003, 8)."""

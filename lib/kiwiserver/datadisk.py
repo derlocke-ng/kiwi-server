@@ -278,6 +278,20 @@ def said(drive, mounts, how, fmt="xfs", plain="", keyed="file"):
     return "%s is empty. %s at the next apply and is mounted at %s.%s" % (title(drive), crypt, at, tail)
 
 
+def line_of(how, at, plain="", keyed="file", fmt="xfs"):
+    """What a way does, as the page and the app say it under the disk and what is on it (backlog 498: one fact once,
+    a short line): {text, info}. How the disk opens, or why it is not encrypted, is behind the ⓘ (`info`)."""
+    if how == "keep":
+        return {"text": "At the next apply: mounted at %s as it is, not encrypted." % at, "info": ""}
+    then = ("%s, mounted at %s, not encrypted." % (fmt, at) if plain else "encrypted %s, mounted at %s." % (fmt, at))
+    return {"text": ("Erased now. " if how == "erase" else "") + "At the next apply: " + then,
+            "info": "Not encrypted: %s." % plain if plain else "LUKS: %s." % (KEYED.get(keyed) or KEYED["file"])}
+
+
+# under the list of a machine's partitions: what its button does
+FREE_INFO = "A filesystem that is not mounted can become a data disk: mounted before the containers start, never erased."
+
+
 def why_plain(cfg, system_plain):
     """Why a new data disk of this machine is not encrypted, or "" when it is."""
     if system_plain:

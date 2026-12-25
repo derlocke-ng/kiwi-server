@@ -32,7 +32,7 @@ from . import addflow, addone
 from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml
-from . import VERSION, charge as chargemod, credreset, firmware as firmwaremod, form as formmod, health as healthmod, machtable, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
+from . import VERSION, charge as chargemod, credreset, datadisk, firmware as firmwaremod, form as formmod, health as healthmod, machtable, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
 from . import facts, may as maymod, scim as scimmod, store as storemod, thin, titles as titlesmod, windows as windowsmod
 from .control import ACTIONS, HOST, HOSTS_MOST, MANY, MODULE, PERSON, SAID_PERSON, Control, not_taken
 
@@ -312,7 +312,7 @@ a{color:var(--accent)}.muted{color:var(--muted)}.small{font-size:.88em}
 .state{font-weight:600}.ok{color:var(--ok)}.warn{color:var(--warn)}.bad,.down,.failed{color:var(--bad)}
 button,.btn{font:inherit;font-weight:700;padding:6px 14px;border-radius:6px;border:0;background:var(--btn);
 color:var(--fg);cursor:pointer;text-decoration:none;display:inline-block;line-height:1.45}button:hover,.btn:hover{background:var(--btnh)}
-button.primary,.btn.primary{background:var(--accentbg);color:var(--onaccent)}button.primary:hover,.btn.primary:hover{background:color-mix(in srgb,var(--accentbg) 88%,#000)}
+button.primary,.btn.primary{background:var(--accentbg);color:var(--onaccent)}button.danger,form:has(input[name=how][value=erase]:checked) button.primary{background:var(--badfill);color:#fff}button.danger:hover,form:has(input[name=how][value=erase]:checked) button.primary:hover{background:color-mix(in srgb,var(--badfill) 88%,#000)}button.primary:hover,.btn.primary:hover{background:color-mix(in srgb,var(--accentbg) 88%,#000)}
 button:disabled{opacity:.45;cursor:not-allowed}
 form.inline{display:inline}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px}
@@ -369,6 +369,7 @@ input:focus,select:focus,textarea:focus{outline:2px solid color-mix(in srgb,var(
 button:focus-visible,a:focus-visible{outline:2px solid color-mix(in srgb,var(--accentbg) 60%,transparent);outline-offset:1px}
 input[type=checkbox],input[type=radio]{width:auto;margin:0;accent-color:var(--accentbg)}.check{display:flex;gap:8px;align-items:baseline;font-weight:400;margin:8px 0}
 details.card>summary{font-weight:600}
+label.check:has(>input[type=radio]:not(:checked))+p.way,form:has(input[value=keep]:checked) .erasing{display:none}
 label{display:block;margin:10px 0 4px;font-weight:600}label:has(>input[type=checkbox]),label:has(>input[type=radio]){font-weight:400}details{margin:8px 0}summary{cursor:pointer;color:var(--accent)}
 .qr{background:#fff;padding:10px;border-radius:10px;display:inline-block}.qr svg{display:block;width:260px;height:260px}
 dl{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin:8px 0}dt{color:var(--muted)}dd{margin:0}
@@ -1395,8 +1396,7 @@ poll();
 </script>{% endblock %}""",
 
     "disks.html": """{% extends "base.html" %}{% set bar = {"title": "Disks of " + name, "back": "/hosts/" + name + "/settings", "to": "Settings of " + name} %}{% block main %}
-<p class="muted">As {{ name }} sees them. A filesystem that is not mounted can become a data
-disk: it is mounted before the containers start and never erased.</p>
+<p class="muted">As {{ name }} sees them.{{ info(free_info) }}</p>
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 {% if added %}<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="apply">
 <input type="hidden" name="host" value="{{ name }}"><button class="primary">Apply {{ name }}</button></form>{% endif %}
@@ -1419,11 +1419,10 @@ disk: it is mounted before the containers start and never erased.</p>
 <form method="post" action="/hosts/{{ name }}/disks/use">{{ tok }}<input type="hidden" name="disk" value="{{ d.type_name }}">
 <input type="hidden" name="mark" value="{{ d.mark }}">
 {% for w in d.ways %}{% if d.ways|length > 1 %}<label class="check"><input type="radio" name="how" value="{{ w }}"{% if loop.first %} checked{% endif %}><span>{{ {"use": "Use it", "keep": "Keep its data", "erase": "Erase it"}[w] }}</span></label>
-{% else %}<input type="hidden" name="how" value="{{ w }}">{% endif %}<p class="muted small">{{ said[w] }}</p>
-{% endfor %}{% if "erase" in d.ways %}<label>Its name, to erase it<input name="typed" autocomplete="off" spellcheck="false" placeholder="{{ d.type_name }}"></label>
-<p class="muted small">Erasing is done at once and cannot be undone.</p>{% endif %}
+{% else %}<input type="hidden" name="how" value="{{ w }}">{% endif %}<p class="muted small way">{{ said[w].text }}{% if said[w].info %}{{ info(said[w].info) }}{% endif %}</p>
+{% endfor %}{% if "erase" in d.ways %}<div class="erasing"><label>Its name, to erase it<input name="typed" autocomplete="off" spellcheck="false" placeholder="{{ d.type_name }}"></label>
+<p class="muted small">Erasing cannot be undone.</p></div>{% endif %}
 <button class="{{ "danger" if d.ways == ["erase"] else "primary" }}">Use for data</button> <a class="btn" href="/hosts/{{ name }}/disks">Cancel</a></form>
-<p class="muted small">Apply {{ name }} afterwards: it mounts the disk at {{ d.at }}.</p>
 {% endblock %}""",
 
     "move.html": """{% extends "base.html" %}{% set bar = {"title": "Move " ~ ptitle(plan.part), "back": "/hosts/" ~ src ~ ("?tab=backups#move" if adw_look() else "?tab=services#move"), "to": src} %}{% block main %}
@@ -6380,7 +6379,8 @@ def make_app(control: Control):
             got, error = {"disks": [], "mounts": []}, str(e)
         set_up = [m[0] for m in got.get("mounts") or []]
         return page("disks.html", request, "/machines", name=name, disks=got.get("disks") or [], set_up=set_up, error=error,
-                    drives=[d for d in got.get("drives") or [] if d.get("is") != "usb"], added=came(request).get("disk"))
+                    drives=[d for d in got.get("drives") or [] if d.get("is") != "usb"], added=came(request).get("disk"),
+                    free_info=datadisk.FREE_INFO)
 
     @app.get("/hosts/{name}/disks/use")
     def host_disk_use(request: Request, name: str, disk: str = ""):
@@ -6395,7 +6395,7 @@ def make_app(control: Control):
         d = next((x for x in got.get("drives") or [] if disk and disk == x.get("type_name") and x.get("ways")), None)
         if d is None:
             return went(request, "/hosts/%s/disks" % name, error="This disk cannot be used for data now.")
-        return page("disk-use.html", request, "/machines", name=name, d=d, said=d.get("says") or {})
+        return page("disk-use.html", request, "/machines", name=name, d=d, said=d.get("lines") or {})
 
     @app.post("/hosts/{name}/disks/use")
     def host_disk_use_do(request: Request, name: str, disk: str = Form(""), how: str = Form(""), typed: str = Form(""),
@@ -6412,8 +6412,9 @@ def make_app(control: Control):
     @app.get("/api/machines/{name}/disks")
     async def api_disks(request: Request, name: str):
         """A machine's whole disks, asked of it now: {drives: [{id, type_name, title, model, serial, size, is, what,
-        mark, ways, why, says, at, plain}], mounts}. `ways`: what Use for data… can do with it (use, keep, erase), `says`
-        what each would do, in a sentence; `type_name`: its name, and `mark`: of what is on it, both to give back."""
+        mark, ways, why, says, lines, at, plain}], mounts}. `ways`: what Use for data… can do with it (use, keep, erase), `says`
+        what each would do, in a sentence, `lines` the same short ({text, info}); `type_name`: its name, and `mark`: of what
+        is on it, both to give back."""
         if not bearer(request):
             return JSONResponse({"error": "who?"}, status_code=401)
         try:

@@ -71,7 +71,8 @@ def disks():
     for d in drives:
         can, why = datadisk.ways(d, mounts)
         d.update(ways=can, why=why, title=datadisk.title(d), what=datadisk.what_is_on(d), type_name=datadisk.name_of(d),
-                 at=datadisk.place(mounts) if can else "", plain="", keyed="tang", says={w: datadisk.said(d, mounts, w, plain="", keyed="tang") for w in can})
+                 at=datadisk.place(mounts) if can else "", plain="", keyed="tang", says={w: datadisk.said(d, mounts, w, plain="", keyed="tang") for w in can},
+                 lines={w: datadisk.line_of(w, datadisk.place(mounts), "", "tang") for w in can})
     return {"host": "papaya", "disks": [], "mounts": mounts, "drives": drives}
 
 

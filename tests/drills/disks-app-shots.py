@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Use for data… in Kiwi Server with the made-up network, drawn into PNGs: a machine's Overview with its Disks, the dialog with
-its disks as they are now, and the question for an empty disk, for one whose files can be kept, and for one that can only be
-erased, before and after its name is typed. Prints when the button can be pressed, and what it sends. Nothing is erased.
+its disks as they are now, and the question for an empty disk, for one whose files can be kept (also with Erase it picked),
+and for one that can only be erased, before and after its name is typed. Prints when the button can be pressed, and what it
+sends. Nothing is erased.
 
     KIWI_SHOTS=FOLDER [KIWI_SHOTS_DARK=1] tests/drills/app-preview.sh tests/drills/disks-app-shots.py
 
@@ -65,6 +66,13 @@ def script(win):
         ask = win.get_visible_dialog()
         print(what, "| Use for data can be pressed:", use_button(ask).get_sensitive(), flush=True)
         yield from shot("%d-app-%s%s" % (n, what, TAG), win)
+        if what == "keep":          # the same question with Erase it picked: its line, its ⓘ and the name to type
+            pick = {w.get_label(): w for w in walk(ask) if isinstance(w, Gtk.CheckButton)}
+            pick["Erase it"].set_active(True)
+            yield 500
+            yield from shot("17-app-keep-erase" + TAG, win)
+            pick["Keep its data"].set_active(True)
+            yield 300
         if what == "erase":
             entry = next(w for w in walk(ask) if isinstance(w, Gtk.Entry))
             entry.set_text(d["type_name"][:-1])

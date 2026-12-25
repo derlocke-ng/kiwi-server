@@ -723,6 +723,16 @@ RECORDS = r'''for f in %(dir)s/state/*.taken %(dir)s/state/*.went; do
     echo "kiwi-record ${p##*.} ${p%%.*} $(cut -d' ' -f1,2 "$f") $(paste -sd, "${f%%.taken}.run" 2>/dev/null)"
 done
 '''
+# Can the standby still fetch from a machine? Its apply after a switchover takes its key away
+FETCHES = "[ -s %(dir)s/key ] && grep -q ^%(host)s' ' %(dir)s/known_hosts 2>/dev/null && echo kiwi-fetches; true"
+
+
+def recorded(said, what, part, other):
+    """When an app went to another machine (`went`) or came from it (`taken`), by a machine's own record: 0 when it has none."""
+    return next((int(w[4]) for w in (x.split() for x in (said or "").splitlines())
+                 if w[:4] == ["kiwi-record", what, part, other] and len(w) > 4 and w[4].isdigit()), 0)
+
+
 # ...and what it knew of some of them is over, says a copy of the network that knows of it: the app went elsewhere since then
 CLEAR = r'''cd %(dir)s/state || exit 1
 exec 9>/run/kiwi-standby.lock

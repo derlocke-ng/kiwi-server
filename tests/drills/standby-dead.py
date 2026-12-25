@@ -167,7 +167,8 @@ class Lab:
         self.f = config.Fleet.load(self.path)
         cli.change_state(self.f, lambda s: [s.pop(k, None) for k in (ps.TAKEN, ps.GATED, ps.KNOWN, ps.LEFT)])
         for name in ("papaya", "lychee"):
-            on(name, "systemctl stop %s %s.timer %s.service; systemctl disable %s; rm -rf /etc/kiwi-server/standby /run/kiwi-server/may /var/lib/book %s.kept-* %s/*"
+            on(name, "systemctl stop %s %s.timer %s.service; systemctl disable %s; rm -rf /etc/kiwi-server/standby /run/kiwi-server/may /var/lib/book %s.kept-* %s/* "
+               "/etc/systemd/system/*.service.d/50-kiwi-standby.conf; systemctl daemon-reload"
                % (" ".join(self.units), ps.UNIT, ps.UNIT, " ".join(self.units), self.data, self.data))
         self.apply("papaya")
         self.apply("lychee")
@@ -513,10 +514,11 @@ def case_older(lab):
 
 def case_ordinary(lab):
     """An ordinary switchover, its control node gone before each of its calls. Papaya restarts, a person starts the app there again,
-    and papaya is cut off: given again, the switchover waits for it. Then it is reached, and the switchover comes to its end."""
-    n = 0
+    and papaya is cut off: given again, the switchover waits for it. Then it is reached, and the switchover comes to its end. Where the
+    app had started on lychee, a second time: lychee restarts too, and does not run it when the switchover is given again."""
+    n, down = 0, False
     while True:
-        n += 1
+        n += not down
         lab.fresh()
 
         def hook(name, script):
@@ -530,27 +532,32 @@ def case_ordinary(lab):
             return
         rec = ps.taken(lab.state(), "papaya", "vault") or {}
         started = lab.runs("lychee")
+        at = "ordinary, cut off before call %d%s" % (n, ", lychee's app down too" if down else "")
+        was, down = down, started and not down          # (`down`: the next round is this call again)
         if rec.get("done") or (not rec and "vault" in cli_listed(config.Fleet.load(lab.path).hosts["lychee"])):
-            check(lab.settle() == "lychee" and lab.together() == 0, "ordinary, cut off before call %d: it had come to its end" % n)
+            check(lab.settle() == "lychee" and lab.together() == 0, "%s: it had come to its end" % at)
+            down = False
             continue
         lab.kill("papaya")
         lab.boot("papaya")
-        if not started:
+        if was:
+            on("lychee", "systemctl stop " + " ".join(lab.units))
+        elif not started:
             on("papaya", "/usr/local/sbin/kiwi-standby start vault --anyway")
             time.sleep(3)
         mine = lab.book("papaya")[-1][1]
         lab.hides = {"papaya"}
         rc, said = lab.command("--yes", gone=False)
-        check(rc == 1 and "papaya is unreachable" in said and lab.runs("lychee") == started, "ordinary, cut off before call %d: papaya does not answer: nothing goes on" % n, said)
+        check(rc == 1 and "papaya is unreachable" in said and lab.runs("lychee") == (started and not was), "%s: papaya does not answer: nothing goes on" % at, said)
         lab.hides = set()
         for _ in range(3):              # (the last copy can fail right after papaya's boot: then nothing runs it, and it says so)
             rc, said = lab.command("--yes", gone=False)
             if "nothing runs vault until this switchover is done: try it again" not in str(rc) + said:
                 break
-            check(not lab.runs("papaya") and not lab.runs("lychee"), "ordinary, cut off before call %d: the last copy did not come: nothing runs it, and it says so" % n)
+            check(not lab.runs("papaya") and not lab.runs("lychee"), "%s: the last copy did not come: nothing runs it, and it says so" % at)
         where, first = lab.settle(), (lab.book("lychee") or [(0, 0)])[0][1]
-        check(rc == 0 and where == "lychee" and lab.together() == 0 and (started or first > mine), "ordinary, cut off before call %d: it answers: the app is on %s, with all "
-              "that papaya wrote meanwhile (line %d after %d), never twice" % (n, where, first, mine), "%s\n%s" % (said, rc))
+        check(rc == 0 and where == "lychee" and lab.together() == 0 and (started or first > mine), "%s: it answers: the app is on %s, with all that papaya wrote meanwhile "
+              "(line %d after %d), never twice" % (at, where, first, mine), "%s\n%s" % (said, rc))
 
 
 def case_twice(lab):

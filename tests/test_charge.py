@@ -144,6 +144,21 @@ class TestTwoMachines(unittest.TestCase):
         self.assertTrue(w.acts("papaya"))
         self.assertEqual(w.register, {"gate": None, "fig": None})        # the masters are not asked meanwhile
 
+    def test_it_never_waits_for_its_own_word(self):
+        """Found in the lab, 25 Dec 2026: the machine that took over stood in its own list of who has the data, and its spare's
+        word alone did not confirm it any more."""
+        w = World(self)
+        w.pass_(60)
+        self.assertTrue(w.take("quince"))
+        w.pass_(120)
+        self.assertEqual(charge.read(w.dir("papaya"))["role"], charge.SPARE)
+        charge.note_holder(w.dir("quince"), "quince", ["https://quince"], ["quince"])
+        w.start("quince")
+        w.gone.update(w.register)               # (the masters are away)
+        w.pass_(120)
+        self.assertTrue(w.acts("quince"))
+        self.assertFalse(w.acts("papaya"))
+
     def test_with_the_spare_off_the_masters_confirm_it(self):
         w = World(self)
         w.pass_(60)

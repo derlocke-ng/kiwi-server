@@ -4136,7 +4136,8 @@ def spare_parts(s):
     if now and now not in dict(options):
         options.append((now, now))
     rows = [row(now, s.get("words") or "", lines=0, dot=s.get("level") or "", mark=("spare", now),
-                buttons=[button("Open its page", s["url"])] if s.get("url") else [])] if now else []
+                buttons=([button("Apply", "apply:" + now, "suggested")] if s.get("behind") else [])
+                + ([button("Open its page", s["url"])] if s.get("url") else []))] if now else []
     return held + ([group("Spare control node", rows, info=SPARE_INFO)] if rows else []) + [
         {"kind": "form", "title": "" if rows else "Spare control node", "key": "spare", "do": "spare-set", "info": "" if rows else SPARE_INFO,
          "submit": button("Save", "spare-set"),

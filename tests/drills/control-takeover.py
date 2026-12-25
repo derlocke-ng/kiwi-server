@@ -3,6 +3,7 @@
 
     tests/drills/control-takeover.py FLEET CONTROL SPARE                          # both run: a planned handover
     tests/drills/control-takeover.py FLEET CONTROL SPARE --down CMD --up CMD      # CONTROL is off, and comes back afterwards
+    tests/drills/control-takeover.py FLEET CONTROL SPARE --down CMD               # CONTROL is off for good
     tests/drills/control-takeover.py FLEET CONTROL SPARE --cut 4 --reset CMD      # SPARE loses its power 4 s into it
 
 CMD is a shell command that switches the machine off or on from outside, for a VM for example
@@ -12,11 +13,15 @@ Both machines are asked every 2 s which of them is the control node and which on
 at the end exactly one. A SPARE that lost its power after the deciding step has its store closed: the drill logs in there.
 CONTROL, back as the spare, must refuse a read and a change by name (409 not-in-charge), get the network data from SPARE, and have
 started no job since SPARE took over (both machines' own records of their jobs, over SSH).
-Then SPARE, CONTROL and the masters are applied, so that every name leads to the new one.
-`--back` hands over to CONTROL again at the end. One PASS or FAIL line per check.
+The control page's name has to lead to SPARE before anything is applied; then SPARE, CONTROL and the masters are applied by it.
+What the network has is compared from before to after: the secrets, the settings, the audit log's last lines, who logs in.
+`--back` hands over to CONTROL again at the end. `--job` starts an apply of the masters just before the takeover, whose end has to be
+on record. `--also FOLDER` is another controller's copy of the network (`control join … --identity FOLDER/key`), a phone's
+stand-in: it logs in afterwards too. One PASS or FAIL line per check.
 """
 import argparse
 import getpass
+import hashlib
 import json
 import os
 import shlex
@@ -69,11 +74,11 @@ class Watch(threading.Thread):
 
 
 class Drill:
-    def __init__(self, path, old, new, others, password, places, machines=None):
+    def __init__(self, path, old, new, others, password, places, machines=None, also=""):
         self.path, self.old, self.new, self.others, self.password, self.fails = path, old, new, others, password, 0
         self.folder, self.urls = os.path.dirname(os.path.abspath(path)), places["urls"]
         self.ca = os.path.join(self.folder, controlsync.CA)
-        self.places, self.machines = places, machines or {}
+        self.places, self.machines, self.also = places, machines or {}, also
         self.ask = lambda name: charge.ask(places["urls"], places[name], self.ca, timeout=4)
 
     def check(self, ok, what):
@@ -166,21 +171,97 @@ class Drill:
         self.check(any(j.get("action") == "apply" and j.get("state") == "ok" and j["id"] not in old for j in new.values()),
                    "%s ran the apply, and %s has no record of it" % (self.new, self.old))
 
-    def by_name(self):
-        """The control page's own name leads to the new one. A computer that does not resolve the name cannot tell."""
+    def by_name(self, limit=0):
+        """The control page's own name leads to the new one, after `limit` seconds at most. A computer that does not resolve the
+        name cannot tell."""
         host = urllib.parse.urlsplit(self.urls[0]).hostname if self.urls else ""
         try:
             socket.getaddrinfo(host, 443)
         except OSError:
             return say("SKIP %s does not resolve on this computer: open it from a device on the VPN" % (host or "the name"))
-        said = charge.ask(self.urls[:1], [None], self.ca) or {}
-        self.check((said.get("role"), said.get("name")) == (charge.ACTING, self.new), "%s leads to %s" % (host, self.new))
 
-    def run(self, down="", up="", cut=None, reset=""):
-        self.check(self.fresh(), "%s is the spare and has the newest network data" % self.new)
+        def leads():
+            said = charge.ask(self.urls[:1], [None], self.ca) or {}
+            return (said.get("role"), said.get("name")) == (charge.ACTING, self.new)
+        t0 = time.time()
+        took = 0 if leads() else wait(leads, limit)
+        self.check(took is not None, "%s leads to %s%s" % (host, self.new, ", nothing applied yet (%d s)" % (time.time() - t0) if limit else ""))
+
+    def data(self):
+        """What the network has, as this controller gets it: {what: its value}. A file of the secret store counts by its
+        content, one with a line or a name for each thing by those: a takeover may add some."""
+        rc, out = kiwi("control", "pull", self.path)
+        if not self.check(rc == 0, "a controller gets the network data"):
+            say("  " + "\n  ".join(out[-3:]))
+            return {}
+        got, top = {}, os.path.realpath(os.path.join(self.folder, "secrets"))
+        for base, _dirs, names in os.walk(top):
+            for n in names:
+                path = os.path.join(base, n)
+                raw = util.read_bytes(path)
+                rel = os.path.relpath(path, top)
+                try:
+                    parts = {str(k): json.dumps(v, sort_keys=True) for k, v in json.loads(raw).items()} if n.endswith(".json") else \
+                        {line: "" for line in raw.decode().splitlines() if line.strip()} if n == "known_hosts" else {}
+                except (ValueError, AttributeError):
+                    parts = {}
+                got.update({(rel, k): v for k, v in parts.items()} if parts else {(rel, ""): hashlib.sha256(raw).hexdigest()})
+        raw = config.Fleet.load(self.path).raw
+        for name, block in (raw.get("hosts") or {}).items():
+            own = block.get(block.get("role") or "") or {}
+            got["machine", name] = json.dumps([{k: v for k, v in block.items() if k != block.get("role")},
+                                               {k: v for k, v in own.items() if k not in ("modules", "control", "control-spare")},
+                                               sorted(m for m in own.get("modules") or [] if m not in ("control", "control-spare"))], sort_keys=True)
+        for part in ("clients", "devices", "accounts", "federation"):
+            got.update({(part, k): json.dumps(v, sort_keys=True) for k, v in (raw.get(part) or {}).items()} if isinstance(raw.get(part), dict) else {})
+        try:
+            log = controlsync.activity_api(self.folder).get("entries") or []
+        except KiwiError as e:
+            say("  %s" % e)
+            log = []
+        got.update({("audit log", json.dumps([e.get("at") or e.get("time"), e.get("what")])): "" for e in log})
+        return got
+
+    def kept(self, before):
+        """Nothing of `before` (data) is gone or another. The audit log's page has its last lines only: the newest five count."""
+        after = self.data()
+        log = [k for k in before if k[0] == "audit log"][:5]
+        gone = [k for k in before if (k in log or k[0] != "audit log") and after.get(k) != before[k]]
+        self.check(bool(before) and not gone, "nothing of the network's data is gone: %d things compared%s" % (
+            len(before), "".join("\n    %s: %s" % (k[0], str(k[1])[:100]) for k in gone[:10])))
+
+    def logins(self):
+        """This controller and the other one (--also) log in, at the address each of them has."""
+        for folder in [self.folder] + [self.also] * bool(self.also):
+            key = os.path.join(folder, "key")
+            try:
+                api, _key = controlsync.api_for(folder, util.read_text(key).strip() if os.path.isfile(key) else None)
+                status, me = api.call("GET", "/api/me")
+            except KiwiError as e:
+                status, me = 0, {"name": str(e)}
+            self.check(status == 200 and bool(me.get("may")), "the controller %s logs in (%s)" % (me.get("name"), me.get("role")))
+
+    def begin(self):
+        """An apply of the masters on the control node, begun and not waited for: its id."""
+        api, _key = controlsync.api_for(self.folder)
+        status, out = api.call("POST", "/api/jobs", {"action": "apply", "hosts": self.others})
+        self.check(status in (200, 201, 202) and bool(out.get("job")), "a job begins on %s: %s" % (self.old, out.get("job") or out))
+        return out.get("job") or ""
+
+    def named(self, job):
+        """How the job that ran at the takeover ended, by the record of the machine it ran on."""
+        got = (self.jobs(self.old) or {}).get(job) or {}
+        self.check(got.get("state") not in (None, "", "waiting", "running"), "the job that ran is on record on %s: %s%s" % (
+            self.old, got.get("state") or "nothing", ", " + str(got.get("error")) if got.get("error") else ""))
+
+    def run(self, down="", up="", cut=None, reset="", job=False):
+        before = self.data()
+        self.check(wait(self.fresh, 90) is not None, "%s is the spare and has the newest network data" % self.new)
+        self.logins()
         watch = Watch(self.ask, (self.old, self.new))
         self.check(in_charge(watch.look()) == self.old, "%s is the control node" % self.old)
         ahead = self.clock(self.old)
+        ran = self.begin() if job else ""
         if down:
             self.outside(down, "%s is switched off" % self.old)
             self.check(wait(lambda: self.ask(self.old) is None, 120) is not None, "%s is silent" % self.old)
@@ -204,25 +285,36 @@ class Drill:
         self.check(wait(lambda: acting(watch.look()) == [self.new], LONGEST) is not None,
                    "it starts automatic jobs after %d s" % (time.time() - t0))
         since = time.time()
+        self.by_name(300)
+        self.logins()
+        self.kept(before)
         if up:
             self.outside(up, "%s is switched on again" % self.old)
-        took = wait(lambda: (self.ask(self.old) or {}).get("role") == charge.SPARE, 1200)
-        self.check(took is not None, "%s runs as the spare (%s s)" % (self.old, took))
-        self.check(self.refuses(self.old), "%s refuses a read and a change: it is not in charge" % self.old)
-        rc, _out = kiwi("control", "pull", self.path)
-        self.check(rc == 0, "a controller gets the network data from %s" % self.new)
-        rc, out = kiwi("control", "run", self.path, "apply", self.new, self.old, *self.others)
+        off = bool(down) and not up         # (for good: a person looked, and says so)
+        if off:
+            rc, out = kiwi("control", "spare", self.path, "off")
+            self.check(rc == 0, "%s is no spare any more" % self.old)
+        else:
+            took = wait(lambda: (self.ask(self.old) or {}).get("role") == charge.SPARE, 1200)
+            self.check(took is not None, "%s runs as the spare (%s s)" % (self.old, took))
+            self.check(self.refuses(self.old), "%s refuses a read and a change: it is not in charge" % self.old)
+        if ran and not off:
+            self.named(ran)
+        rc, out = kiwi("control", "run", self.path, "apply", self.new, *([] if off else [self.old]), *self.others)
         self.check(rc == 0, "the machines and the masters are applied by %s" % self.new)
         if rc:
             say("  " + "\n  ".join(out[-5:]))
-        self.check(wait(lambda: self.fresh(self.old), 600) is not None, "%s, the spare now, has the newest network data" % self.old)
-        self.once(since, ahead)
+        if not off:
+            self.check(wait(lambda: self.fresh(self.old), 600) is not None, "%s, the spare now, has the newest network data" % self.old)
+            self.once(since, ahead)
         self.by_name()
+        self.kept(before)
         time.sleep(4)
         watch.over.set()
         watch.join(30)
         self.check(not watch.both, "never both at once%s" % (": both at %s s" % watch.both[:5] if watch.both else ""))
-        self.check(acting(watch.look()) == [self.new], "%s alone acts at the end" % self.new)
+        # (its own apply, detached, may restart its page once more: waited for)
+        self.check(wait(lambda: acting(watch.look()) == [self.new], 300) is not None, "%s alone acts at the end" % self.new)
 
 
 def main():
@@ -232,9 +324,11 @@ def main():
     extra.add_argument("--cut", type=float)
     extra.add_argument("--reset", default="")
     extra.add_argument("--back", action="store_true")
+    extra.add_argument("--job", action="store_true")
+    extra.add_argument("--also", default="")
     opts, rest = extra.parse_known_args()
-    if bool(opts.down) != bool(opts.up) or (opts.cut is not None) != bool(opts.reset):
-        sys.exit("drill: --down goes with --up, and --cut with --reset")
+    if (opts.up and not opts.down) or (opts.cut is not None) != bool(opts.reset):
+        sys.exit("drill: --up goes with --down, and --cut with --reset")
     if opts.back and opts.down:
         sys.exit("drill: --back is a handover while both run: without --down")
     sys.argv = [sys.argv[0]] + rest
@@ -247,8 +341,8 @@ def main():
     places.update({x.name: machineagent.places(x.host) for x in m.values()})
     masters = [h.name for h in fleet.hosts.values() if h.role == "master"]
     password = getpass.getpass("network password: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
-    d = Drill(args.fleet, args.control, args.spare, masters, password, places, {x.name: x for x in m.values()})
-    d.run(opts.down, opts.up, opts.cut, opts.reset)
+    d = Drill(args.fleet, args.control, args.spare, masters, password, places, {x.name: x for x in m.values()}, opts.also)
+    d.run(opts.down, opts.up, opts.cut, opts.reset, opts.job)
     if opts.back and not d.fails:
         say("and back to %s" % args.control)
         config.Fleet.load(args.fleet)           # (the pulled copy names the new one: it has to load)

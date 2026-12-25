@@ -1192,6 +1192,11 @@ class TestAController(Net):
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
                 cli.control_take_over(args, self.tmp, None)
             self.assertIn("quince is the control node now. Its page: https://control-spare.kiwi", out.getvalue())     # (where it answers now)
+            # the control page's name still leads to the one before, which answers as the spare
+            there = {"192.168.1.40": said, None: dict(said, role=charge.SPARE)}
+            with mock.patch.object(charge, "ask", lambda urls, at, ca, timeout=8: next((there[a] for a in at if a in there), None)), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                cli.control_take_over(args, self.tmp, None)
 
 
 class TestTheDrill(unittest.TestCase):
@@ -1544,7 +1549,7 @@ class TestAReplacedControlNode(Two):
         self.replaced()
         said = json.loads(self.ask("GET", "/api/charge", token="", Host="control.kiwi")[1])
         still = {k: mine[k] for k in ("role", "number", "name")}
-        self.assertEqual(said, {"role": charge.SPARE, "number": 1, "name": "quince", "acts": False, "unsent": [], "ending": still,
+        self.assertEqual(said, {"role": charge.SPARE, "number": 1, "name": "quince", "acts": False, "unsent": [], "version": VERSION, "ending": still,
                                 "url": "https://control-spare.kiwi"})
         with mock.patch.object(controlsync.Api, "call", lambda *a, **k: (200, said)):
             heard = charge.ask(["https://control.kiwi"], [], None)

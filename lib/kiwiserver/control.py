@@ -5522,20 +5522,22 @@ class Control:
     GLANCE = 10             # seconds between two looks whether the other one took over (charge.Charge.glance), and at the names
 
     def spare_name(self):
-        """The spare control node's machine, or ""."""
+        """The spare control node's machine, or "". Never this one: right after it took over the network's settings still name it."""
         if self.locked():
             return ""
-        return next((h["name"] for h in (self.fleet_info() or {}).get("hosts") or [] if spare.MODULE in (h.get("modules") or [])), "")
+        return next((h["name"] for h in (self.fleet_info() or {}).get("hosts") or [] if spare.MODULE in (h.get("modules") or [])
+                     and h["name"] != os.environ.get("KIWI_CONTROL_HOST")), "")
 
     def spare_state(self):
-        """{machine, url, sent, none, why, words, level, choices}: the spare as the page, the API and Kiwi Server say it."""
+        """{machine, url, sent, none, why, behind, words, level, choices}: the spare as the page, the API and Kiwi Server say it."""
         info = self.fleet_info() or {}
         name, got = self.spare_name(), dict(self._spare)
         if got.get("machine") != name:
             got = {}
+        heard = self.charge.said(name) or {}
         out = {"spare": False, "machine": name, "url": info.get("spare_url") or "", "sent": got.get("sent") or 0,
-               "none": got.get("did") == "none", "acting": got.get("did") == "acting",
-               "unsent": (self.charge.said(name) or {}).get("unsent") or [], "why": got.get("why") or "", "choices": info.get("spare_choices") or []}
+               "none": got.get("did") == "none", "acting": got.get("did") == "acting", "behind": spare.behind(heard.get("version"), VERSION),
+               "unsent": heard.get("unsent") or [], "why": got.get("why") or "", "choices": info.get("spare_choices") or []}
         out["level"], out["words"] = spare.said(out, self.clock()) if name else ("", "")
         out["holds"] = self.charge.holds()
         out["former"] = self.former_names()
@@ -5666,7 +5668,8 @@ class Control:
             return files, int(self.clock())
         return (files, at) if self._spare_jobs else (None, 0)
 
-    SPARE_ASKS = ("rotate-machine-key",)    # the jobs that ask for it themselves, machine after machine (machinekey.spare_knows)
+    # the jobs that ask for it themselves, before a machine has only what they made new (cli.spread, machinekey.spare_knows)
+    SPARE_ASKS = ("rotate", "rotate-seed", "rotate-machine-key", "rotate-ring", "rotate-luks", "rotate-ca", "rotate-wireguard")
 
     @contextlib.contextmanager
     def _spare_asked(self, meta, env):
@@ -5719,6 +5722,22 @@ class Control:
         t = threading.Thread(target=tell, daemon=True)
         t.start()
         t.join(self.SPARE_FIRST)
+
+    def spare_knows(self):
+        """{machine, why}: does the spare have the network data as it lies here now? It is told, and waited for as spare_first does;
+        `why` it has it not, "" when it does. {} without a spare."""
+        if not self.charge.asks():
+            return {}
+        if self.locked():
+            return {"machine": "", "why": "the control node's secret store is closed"}
+        name = self.spare_name()
+        for _ in range(2 if name else 0):       # (saved again in that moment: that is sent too)
+            self.spare_first()
+            if self._spare_had is not None and self._spare_had == spare.net_files(self.fleet_dir):
+                return {"machine": name, "why": ""}
+            if self._spare.get("why"):
+                break
+        return {"machine": name, "why": self._spare.get("why") or "it does not answer"} if name else {}
 
     def spare_tick(self):
         """The network data to the spare, and its word that it has it (spare.send). What the page's own key does not open is

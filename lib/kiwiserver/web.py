@@ -9739,14 +9739,14 @@ def make_app(control: Control):
 
     @app.get("/api/charge")
     def api_charge(request: Request):
-        """Public: {role, number, name, acts, unsent, url} of this machine (charge.py). Its spare asks before anything acts there
+        """Public: {role, number, name, acts, unsent, url, version} of this machine (charge.py). Its spare asks before anything acts there
         again. `acts`: automatic jobs run here now. `url`: where the control node's page answers now: after a takeover the
         spare's address, and the control page's own once the masters' DNS servers lead there (Control.page_url). Another
         machine took over and this one's last jobs still end: the spare's answer already, and `ending` says what it still
         is, for the one that took over, which acts by itself only once this one stopped (charge.ask)."""
         charge, over = control.charge.now(), control.charge.over
         mine = {"role": charge["role"], "number": charge["number"], "name": charge["name"]}
-        said = dict(mine, acts=not control.charge.holds(), unsent=[])
+        said = dict(mine, acts=not control.charge.holds(), unsent=[], version=VERSION)
         if over is None:
             return chargemod.with_url(said, control.page_url())
         if charge["role"] == chargemod.ACTING:
@@ -10819,7 +10819,8 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=400)
         if new is None:
             return JSONResponse({"error": "the fleet here is another than the one you built on"}, status_code=409)
-        return {"revision": new}
+        # (`spare`: a rotation on that controller goes on once the spare control node has this too)
+        return dict({"revision": new}, **({"spare": await run_in_threadpool(control.spare_knows)} if body.get("spare") is True else {}))
 
     if getattr(control, "public_only", False):
         # the public pages' own container (publicpages.py): the website, the status page for the

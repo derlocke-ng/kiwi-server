@@ -23,7 +23,7 @@ One more node of the network keeps the control node's work ready. A person start
    (`controlsync.py`): the secret store encrypted as it is, the network file encrypted for the store's recipients. The spare
    cannot read either until somebody logs in with the network password. A job writes these files one after the other, so
    while one runs the spare gets them as they were when it began, and with them what the control node keeps beside them (who is
-   being offboarded). A rotation tells the spare before it makes anything new.
+   being offboarded). A rotation tells the spare before it makes anything new, and again before a machine has only the new keys or passwords.
 3. **Its page** has one screen: which control node it is the spare of, when that one was last heard, how old the network data
    is, and *Take over*.
 4. **Taking over** asks for the network password. The spare then

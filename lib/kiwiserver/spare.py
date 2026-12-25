@@ -22,7 +22,7 @@ import stat
 import tarfile
 import time
 
-from . import controlsync, remote, shape as shapemod, store as storemod, util
+from . import VERSION, controlsync, remote, selfupdate, shape as shapemod, store as storemod, util
 from .util import KiwiError
 
 MODULE = "control-spare"
@@ -270,7 +270,7 @@ def send(host, tgt, work, url="", me="", now=None, run=remote.run, number=0, pag
     out = os.path.join(work, "out")
     files = {os.path.relpath(os.path.join(base, f), out): util.read_bytes(os.path.join(base, f)) for base, _d, fs in os.walk(out) for f in fs}
     digest = hashlib.sha256(files[SUMS]).hexdigest()
-    about = json.dumps({"control": me, "spare": host.name, "url": url, "page": page, "digest": digest, "number": int(number), "shape": mark,
+    about = json.dumps({"control": me, "spare": host.name, "url": url, "page": page, "digest": digest, "number": int(number), "shape": mark, "release": VERSION,
                         "timezone": str(util.zone() or ""),
                         "at": int(time.time() if now is None else now)}).encode() + b"\n"
     names = {"dir": shlex.quote(controlsync.remote_dir(host)), "digest": digest}
@@ -293,7 +293,7 @@ def about(fleet_dir):
 
 
 def received(fleet_dir):
-    """What the control node sent: {control, url, timezone, at, digest, dir, wrong, newer}. `at`: when it last said that this is its newest;
+    """What the control node sent: {control, url, timezone, release, at, digest, dir, wrong, newer}. `at`: when it last said that this is its newest;
     `wrong`: why nobody can take over with it, "" when it is whole; `newer`: because a newer release wrote it. None: nothing
     came yet."""
     folder = os.path.join(fleet_dir, FOLDER)
@@ -303,7 +303,7 @@ def received(fleet_dir):
         return None
     word = about(fleet_dir)
     out = {"control": str(word.get("control") or ""), "url": str(word.get("url") or ""), "digest": digest, "number": int(word.get("number") or 0),
-           "timezone": str(word.get("timezone") or ""),
+           "timezone": str(word.get("timezone") or ""), "release": str(word.get("release") or "")[:20],
            "at": int(word.get("at") or 0) if word.get("digest") == digest else 0, "dir": os.path.join(folder, digest)}
     # (a mark sent later than the folder is no way around this: takeover.readable looks at the one in the folder too)
     newer = shapemod.unread(str(word.get("shape") or ""), str(word.get("spare") or ""))
@@ -377,6 +377,12 @@ def swapped(raw, fleet, old, new):
     return named(data)
 
 
+def behind(runs, control):
+    """The words for a spare on the release `runs` while the control node runs the newer `control`; "" when it does not. It takes
+    over all the same: one that could not read the network data says that (received, newer)."""
+    return "%s, the control node %s" % (runs, control) if selfupdate.newer(runs, control) else ""
+
+
 def said(state, now=None):
     """What the control node says of its spare, ("", "warn" or "bad", words). `state`: Control.spare_state()."""
     sent = "network data sent %s" % heard(state.get("sent"), now) if state.get("sent") else "no network data sent yet"
@@ -389,4 +395,6 @@ def said(state, now=None):
         return "warn", "not set up yet"
     if state.get("acting"):
         return "warn", "it still acts as the control node: %s" % sent
+    if state.get("behind"):
+        return "warn", "Kiwi Server %s: %s" % (state["behind"], sent)
     return "", sent

@@ -2,7 +2,7 @@
 """A machine with a data disk, installed anew from its own install media (docs/design/disks.md): one virtual machine on
 the VM host of data-disk-vm.py, with an app that keeps a file on the data disk.
 
-    tests/drills/data-disk-anew.py debian13|debian12     every step below, in that order (about 90 minutes)
+    tests/drills/data-disk-anew.py debian13|debian12     every step below, in that order (about 100 minutes)
     tests/drills/data-disk-anew.py down                  the VM and its disks are gone
     KIWI_DRILL_RUNTIME=docker tests/drills/data-disk-anew.py debian13      the apps run with docker (else podman)
 
@@ -20,6 +20,8 @@ the VM host of data-disk-vm.py, with an app that keeps a file on the data disk.
            disk with the LUKS password of the installation before, and the apply goes through
   error    a disk that gives read errors where its filesystem lies: the apply stops, nothing is written to it
   rotate   `rotate luks`: the system disk and the data disk have the new LUKS password, the old one opens neither
+  erase    `remove --erase`, twice from the same state. With the data disk attached: its key slots go too. With it not
+           attached: it is byte for byte as it was, and the LUKS password that opens it is set aside, not deleted
 
 Stood in for: the Tang server runs on the VM (its keys are put back after each installation, as if it were another
 machine), at an address of the VM's own; the drill hands its Clevis tree over (unlock.data_disks). The system disk is
@@ -30,6 +32,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -365,12 +368,67 @@ def rotate():
           "and the app runs", states())
 
 
+def data_slots():
+    """How many key slots the data disk's LUKS header has, read on the VM host while the VM is off (LUKS2: its JSON begins at 4096)."""
+    head = on("qemu-img dd -f qcow2 -O raw bs=4096 count=4 if=%s/data.qcow2 of=%s/head.raw >/dev/null && tail -c +4097 %s/head.raw | tr -d '\\0'; rm -f %s/head.raw" % (D, D, D, D))[1]
+    try:
+        return len(json.JSONDecoder().raw_decode(head)[0]["keyslots"])
+    except (ValueError, KeyError):
+        return head[:200]
+
+
+def erase():
+    d.fleet_edit(lambda _h, doc: doc["hosts"].setdefault("plum", {"role": "bare", "target": "debian", "network": {"dhcp": True}, "updates": {"enabled": False}}))
+    password, here, kept = secret("key"), os.path.join(S, "fleet"), os.path.join(S, "fleet-before")
+    switch_off()
+    shutil.rmtree(kept, ignore_errors=True)
+    shutil.copytree(here, kept, symlinks=True)
+    rc, out = on("cp --sparse=always %s/system.qcow2 %s/system-before.qcow2" % (D, D), 900)
+    if rc != 0:
+        raise SystemExit("no copy of the system disk to go back to: " + out)
+    data_copy()
+    before = data_slots()
+    check(before == 2, "before: the data disk has two key slots (its Tang servers, the LUKS password)", before)
+    for attached in (False, True):
+        start([("system", "KIWISYSTEM")] + ([("data", "KIWIDATA1")] if attached else []), cd=False)
+        boot()
+        if attached:
+            wait(lambda: " ok tang" in states(), 300, 5)
+        r = at_its_address("remove", FLEET, HOST, "--erase", "", "--dry-run", "--porcelain")
+        try:
+            q = json.loads(r.stdout)
+        except ValueError:
+            raise SystemExit("no question: " + (r.stdout + r.stderr)[-1500:])
+        r = at_its_address("remove", FLEET, HOST, "--erase", HOST, "--lose", ",".join(x["what"] for x in q["lost"]))
+        said = r.stdout + r.stderr
+        gone = wait(off, 120, 3) is not None
+        aside = []
+        for f, _dirs, names in os.walk(os.path.join(here, "secrets", "luks")):
+            for n in names:
+                if n == HOST + ".key":
+                    with open(os.path.join(f, n)) as x:
+                        aside.append((os.path.relpath(f, os.path.join(here, "secrets", "luks")).split(os.sep)[0], x.read().strip() == password))
+        if attached:
+            check(r.returncode == 0 and gone and "the LUKS keys of 2 disks are gone" in said and data_slots() == 0,
+                  "erased with the data disk attached: the key slots of both disks are gone, the machine is off", (said[-1200:], data_slots()))
+            check(aside == [], "no LUKS disk of it is left: its LUKS password is deleted", aside)
+        else:
+            check(r.returncode == 0 and gone and "Not attached, so not erased: the data disk at %s" % AT in said and "the LUKS keys of 1 disk are gone" in said,
+                  "erased without the data disk: said as not erased, the machine is off", said[-1200:])
+            check(aside == [("removed", True)], "the LUKS password that opens the data disk is set aside, not deleted", aside)
+            same, words = as_copied()
+            check(same, "the data disk is byte for byte as it was", words)
+            on("rm -f %s/system.qcow2; mv %s/system-before.qcow2 %s/system.qcow2" % (D, D, D))
+            shutil.rmtree(here)
+            shutil.move(kept, here)
+
+
 def main(argv):
     what = argv[0] if argv else ""
-    steps = [install, first, late, wrong, anew, away, error, rotate]
+    steps = [install, first, late, wrong, anew, away, error, rotate, erase]
     if what == "down":
         d.down()
-        on("rm -f %s/anew.iso %s/data.qcow2 %s/data-before.qcow2" % (D, D, D))
+        on("rm -f %s/anew.iso %s/data.qcow2 %s/data-before.qcow2 %s/system-before.qcow2" % (D, D, D, D))
     elif what in ("debian13", "debian12"):
         only = argv[1:]
         if not only or "install" in only:       # (a new network with it)

@@ -84,6 +84,10 @@ if still; then echo "device $dev"; echo "header $ksum"
 elif cryptsetup open --test-passphrase --key-file="$d/key" "$dev" >/dev/null 2>&1; then echo "device $dev"; echo "header $(headsum "$dev")"
 else echo none; exit 0; fi
 bindings "$dev"
+# the keys each Clevis binding is made with: its token, public (the advertisements it was bound to), one a line (_bound_keys)
+cryptsetup luksDump "$dev" 2>/dev/null </dev/null | sed -n '/^Tokens:/,/^Digests:/s/^  \([0-9][0-9]*\): clevis$/\1/p' | while read -r t; do
+    printf 'token %s\n' "$(cryptsetup token export --token-id "$t" "$dev" 2>/dev/null </dev/null | tr -d '\n')"
+done
 exit 0
 '''
 
@@ -836,12 +840,77 @@ def tang_urls(cfg):
     return sorted(out)
 
 
-def _sig(cfg):
-    """A clevis sss tree in a form two of them compare by: threshold, tang URLs, sub-trees."""
+def _sig(cfg, keys=False):
+    """A clevis sss tree in a form two of them compare by: threshold, tang URLs, sub-trees. `keys`: each URL with the exchange
+    keys of its advertisement, so that a disk bound to another key of the same Tang server (the general one, a key before a
+    rotation, one of a Tang server made anew) is told from one bound to the machine's own key now."""
     pins_ = (cfg or {}).get("pins") or {}
     subs = pins_.get("sss") or []
-    return (int(cfg.get("t", 1)), tuple(sorted(p["url"] for p in pins_.get("tang") or [] if isinstance(p, dict))),
-            tuple(sorted(_sig(s) for s in (subs if isinstance(subs, list) else [subs]))))
+    tang = [p for p in pins_.get("tang") or [] if isinstance(p, dict)]
+    return (int(cfg.get("t", 1)), tuple(sorted((p["url"], _exchange(p.get("adv"))) if keys else p["url"] for p in tang)),
+            tuple(sorted(_sig(s, keys) for s in (subs if isinstance(subs, list) else [subs]))))
+
+
+def _b64json(text):
+    text = str(text or "")
+    return json.loads(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)))
+
+
+def _exchange(adv):
+    """The exchange keys (ECMR, deriveKey) of a Tang advertisement, as a JWS or as its key set: what a binding is made with."""
+    try:
+        if isinstance(adv, str):
+            adv = json.loads(adv)
+        if isinstance(adv, dict) and "payload" in adv:
+            adv = _b64json(adv["payload"])
+        return tuple(sorted("%s:%s:%s" % (k.get("crv"), k.get("x"), k.get("y")) for k in (adv or {}).get("keys") or []
+                            if isinstance(k, dict) and "deriveKey" in (k.get("key_ops") or [])))
+    except (ValueError, TypeError, AttributeError):
+        return ()
+
+
+def _jwe_sig(header):
+    """_sig(keys=True) of a binding, from the protected header of its JWE (Clevis's token): the tree it was made with."""
+    c = (header or {}).get("clevis") or {}
+    if c.get("pin") == "tang":
+        return None
+    sss = c.get("sss") or {}
+    tang, subs = [], []
+    for compact in sss.get("jwe") or []:
+        h = _b64json(str(compact).split(".", 1)[0])
+        inner = h.get("clevis") or {}
+        if inner.get("pin") == "tang":
+            tang.append(((inner.get("tang") or {}).get("url"), _exchange((inner.get("tang") or {}).get("adv"))))
+        elif inner.get("pin") == "sss":
+            subs.append(_jwe_sig(h))
+        else:
+            return None                 # (another pin, a TPM's: no Tang tree)
+    return (int(sss.get("t", 1)), tuple(sorted(tang)), tuple(sorted(subs)))
+
+
+def _bound_keys(listing):
+    """{slot: _sig(keys=True)} of each Clevis binding whose token LIST_SCRIPT gave."""
+    out = {}
+    for m in re.finditer(r"^token (\{.*\})\s*$", listing, re.M):
+        try:
+            tok = json.loads(m.group(1))
+            got = _jwe_sig(_b64json((tok.get("jwe") or {}).get("protected")))
+        except (ValueError, TypeError, AttributeError, KeyError):
+            continue
+        for slot in tok.get("keyslots") or []:
+            out[str(slot)] = got
+    return out
+
+
+def _right(listing, wanted_tree):
+    """Is the disk bound as wanted, and to the keys wanted: one binding, the same tree, each Tang server with the key the
+    tree names (by the tokens; without them, by the tree alone)."""
+    sigs = _bound_sigs(listing)
+    if sigs != [_sig(wanted_tree)]:
+        return False
+    keys = _bound_keys(listing)
+    slots = [b[0] for b in _bound(listing)]
+    return not keys or all(keys.get(s) == _sig(wanted_tree, keys=True) for s in slots)
 
 
 def _ip_setting(host):
@@ -1467,12 +1536,15 @@ def _rebind(host, tgt, key, wanted_tree, force=False):
         raise KiwiError("%s: no disk on the machine opens with the LUKS password on record" % host.name)
     dev = listing.split()[1]
     now = _bound(listing)
-    if _bound_sigs(listing) == [_sig(wanted_tree)] and not force:
+    if _right(listing, wanted_tree) and not force:
         return False
     old = " ".join(b[0] for b in now)
     data = "%s\n%s\n%s\n%s\n" % (key, dev, json.dumps(wanted_tree, separators=(",", ":")), old)
     if b"self-unlock off" in remote.run(tgt, BIND_SCRIPT, data.encode()):
         util.warn("%s: Self-unlock is off: its LUKS header has no room for both" % host.name)
+    after = _listing(host, tgt, key)        # (by the tokens: which keys it is bound to now, without asking a Tang server)
+    if _bound_keys(after) and not _right(after, wanted_tree):
+        raise KiwiError("%s: its disk is not bound to the keys its Tang servers have for it now" % host.name)
     util.say("%s: its disk is unlocked by %d of the Tang servers %s%s; its LUKS password stays for the console"
              % (host.name, int(host.cfg["unlock"].get("threshold") or 1), ", ".join(host.cfg["unlock"]["rings"]),
                 ", or its emergency key on any one of them after Unlock disk" if emergency(host) else ""))

@@ -1572,6 +1572,47 @@ class TestAdopt(Base):
             self.assertTrue(unlock._rebind(h, "t", "key", tree, force=True))         # rotated: bound again
             self.assertIn(unlock.BIND_SCRIPT, ran)
 
+    def test_a_disk_bound_to_another_key_of_the_same_tang_server_is_bound_again(self):
+        """The outside review of 25 Dec 2026 (3.2): the same URLs and threshold counted as bound, whatever key the disk was
+        bound to (the general key, a key before a rotation, one of a Tang server made anew). The tokens say which keys."""
+        def b64(o):
+            return base64.urlsafe_b64encode(json.dumps(o).encode()).decode().rstrip("=")
+
+        def adv(x):
+            return {"payload": b64({"keys": [{"alg": "ES512", "key_ops": ["verify"], "x": "s"},
+                                             {"alg": "ECMR", "crv": "P-521", "key_ops": ["deriveKey"], "x": x, "y": "y"}]})}
+
+        def token(url, x):
+            inner = b64({"alg": "ECDH-ES", "clevis": {"pin": "tang", "tang": {"url": url, "adv": _b64d(adv(x)["payload"])}}})
+            head = {"alg": "dir", "clevis": {"pin": "sss", "sss": {"t": 1, "jwe": [inner + "..iv.ct.tag"]}}}
+            return "token " + json.dumps({"type": "clevis", "keyslots": ["2"], "jwe": {"protected": b64(head)}}) + "\n"
+
+        def _b64d(t):
+            return json.loads(base64.urlsafe_b64decode(t + "=" * (-len(t) % 4)))
+        url = "http://192.168.2.61:7500"
+        listing = "device /dev/vda3\n2: sss '{\"t\":1,\"pins\":{\"tang\":[{\"url\":\"%s\"}]}}'\n" % url
+        tree = {"t": 1, "pins": {"tang": [{"url": url, "adv": adv("own")}]}}
+        self.assertTrue(unlock._right(listing + token(url, "own"), tree))
+        self.assertFalse(unlock._right(listing + token(url, "general"), tree))     # another key of the same Tang server
+        self.assertTrue(unlock._right(listing, tree))                               # no tokens (an old cryptsetup): the tree alone
+        h = types.SimpleNamespace(name="papaya", cfg={"unlock": {"rings": ["house"]}})
+        now, ran = {"x": "general"}, []
+
+        def run(tgt, script, data=b""):
+            ran.append(script)
+            return (listing + token(url, now["x"])).encode() if script == unlock.LIST_SCRIPT else b""
+        with mock.patch.object(remote, "run", run), mock.patch.object(util, "say", lambda *a: None), \
+                mock.patch.object(unlock.luks, "keep_opens", lambda *a: None), mock.patch.object(unlock.luks, "known_opens", lambda *a: ""):
+            # bound to the wrong key, and the binding did not take: said, never taken for done
+            with self.assertRaisesRegex(KiwiError, "papaya: its disk is not bound to the keys its Tang servers have for it now"):
+                unlock._rebind(h, "t", "key", tree)
+            self.assertIn(unlock.BIND_SCRIPT, ran)
+            now["x"] = "own"
+            self.assertFalse(unlock._rebind(h, "t", "key", tree))       # its own key: left as it is
+        path = os.path.join(self.tmp, "list.sh")
+        write(path, unlock.LIST_SCRIPT)
+        self.assertEqual(subprocess.run(["bash", "-n", path]).returncode, 0)
+
     def test_a_joined_computer_reads_the_control_nodes_look(self):
         """`status --porcelain` (what the app asks) on a computer joined to a control node: the control
         node's last look, not a login to every machine from here; asked from here when it is old,

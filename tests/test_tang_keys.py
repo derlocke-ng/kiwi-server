@@ -366,6 +366,19 @@ class TestWhoMay(unittest.TestCase):
             self.assertEqual(c.tang_lines("lime"), ["tang lime ...", "tang lychee ..."])
             self.assertEqual(c.tang_lines("quince"), [])                        # (it runs no Tang server)
 
+    def test_a_planned_restart_puts_it_in_and_takes_it_back_once_it_runs(self):
+        from kiwiserver import cli, unlock
+        f = self.fleet(quince={"rings": ["infra"], "at_boot": "planned"}, sloe={"rings": ["infra"], "at_boot": "on-demand"})
+        said = []
+        with mock.patch.object(unlock, "ring_servers", lambda fleet, resolve: {}), \
+                mock.patch.object(unlock, "wanted", lambda h: True), \
+                mock.patch.object(cli, "unlock_disks", lambda fleet, servers, names, planned=False: said.append(("in", names, planned))), \
+                mock.patch.object(tangkeys, "shut", lambda fleet, servers, names: said.append(("out", names)) or {}):
+            self.assertTrue(cli.planned_open(f, {}, {}, f.hosts["quince"]))
+            self.assertFalse(cli.planned_open(f, {}, {}, f.hosts["sloe"]))           # On demand: no person asked
+            cli.planned_over(f, {}, {}, f.hosts["quince"])
+        self.assertEqual(said, [("in", ["quince"], True), ("out", ["quince"])])
+
     def test_at_boot_is_the_machines_then_the_networks(self):
         self.assertEqual(tangkeys.mode({}), "automatic")
         self.assertEqual(tangkeys.mode({}, {"unlock": {"at_boot": "planned"}}), "planned")

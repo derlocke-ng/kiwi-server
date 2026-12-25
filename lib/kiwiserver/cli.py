@@ -6186,6 +6186,8 @@ def cmd_apply(args):
                 if why:
                     if itself:
                         self_unlock_over(h)
+                    if opened:
+                        planned_over(fleet, roles, ms, h)
                     util.say("%s: its OS update waits for a reboot, but %s: not rebooted (Restart on its page when it can "
                              "be unlocked)" % (h.name, why))
                 elif needs:
@@ -6196,6 +6198,8 @@ def cmd_apply(args):
                         if itself:              # (it runs on, or it is away: then the next start ends it)
                             self_unlock_over(h)
                         raise
+                    if opened:                  # it runs again: its planned minutes are over now
+                        planned_over(fleet, roles, ms, h)
                     ports = carefulmod.ring_ports(h)
                     bad = carefulmod.unwell(h, remote.reach(h), own, [n for n in every if n not in silent] if master else [])
                     if bad:
@@ -12455,6 +12459,19 @@ def planned_open(fleet, roles, ms, h):
         return True
     except KiwiError:
         return False
+
+
+def planned_over(fleet, roles, ms, h):
+    """After the restart of an update, once the machine runs again, or when it was not restarted after all: what planned_open put
+    in is taken back at once (docs/design/unlock.md), so that a power cut in its minutes does not open it. One that cannot be
+    told ends them by its timer."""
+    from . import tangkeys
+    try:
+        failed = tangkeys.shut(fleet, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)), [h.name])
+    except KiwiError as e:
+        failed = {("", ""): str(e)}
+    for (ring, _machine), why in sorted(dict(failed or {}).items()):
+        util.warn("%s: its planned minutes on the Tang server %s end by its timer (%s)" % (h.name, ring or "?", why))
 
 
 def unlock_too(fleet, roles, ms, hosts):

@@ -12011,6 +12011,14 @@ def _switch(args, held):
             partstandby.know(now, part, at)
         change_state(fleet, note)
         return at
+
+    def over_there():
+        """One that was cut off after the machine it leaves had noted that the app went (GATE close), which a person's start there
+        takes back: nothing was written there since, and the standby holds it all. It goes on, without another fetch: the
+        standby may be applied already, and has no key for one any more (the drill, 25 Dec 2026: nothing ran the app, on every try)."""
+        took, went = (partstandby.recorded(remote.run(tgt, partstandby.RECORDS % {"dir": partstandby.DIR}).decode(errors="replace"), what, part, other)
+                      for tgt, what, other in ((d_tgt, "taken", src.hostname), (s_tgt, "went", dst_name)))
+        return 0 < took <= went
     hold_agents(held, *(([] if gone else [(src_name, s_tgt)]) + [(dst_name, d_tgt)]))
     timer = "systemctl %%s %s.timer 2>/dev/null || true" % partstandby.UNIT
     taken_when = 0              # (when the standby took it, by its clock)
@@ -12041,11 +12049,16 @@ def _switch(args, held):
             undo(str(no) or "%s could not take it over" % dst_name, taken=not str(no))
         except KiwiError as e:
             undo("%s could not take it over (%s)" % (dst_name, str(e).splitlines()[-1][:80]))
-    elif again and runs_on(d_tgt, services):
-        # it was cut off after its start there: that stays, and the machine it left is stopped again
+    elif again and (runs_on(d_tgt, services) or over_there()):
+        # it was cut off after its start there, or right before it: that stays, and the machine it left is stopped again
         remember(False)
         taken_when = seal(False)
     else:
+        if again and p["carry"] and b"kiwi-fetches" not in remote.run(d_tgt, partstandby.FETCHES % {"dir": partstandby.DIR, "host": shlex.quote(src.hostname)}):
+            why = "%s was started on %s again after it had gone to %s, which was applied since and cannot fetch what was written on %s meanwhile: " \
+                "nothing was changed" % (part, src_name, dst_name, src_name)
+            raise util.Worded("%s. To go on without that: sudo kiwi-standby close %s on %s, then switch over again" % (why, part, src_name),
+                              "%s. The command line says how it goes on without that" % why)
         if again:               # (counted before anything can fail: the control node tries it three times, not for ever)
             change_state(fleet, lambda now: partstandby.begin(now, src_name, part, tried=int(began), tries=int(again.get("tries") or 0) + 1))
         if again and b"kiwi-left" in remote.run(d_tgt, partstandby.unseal_script(part, again.get("run") or run)):

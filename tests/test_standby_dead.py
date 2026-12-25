@@ -887,6 +887,7 @@ class TestCommand(Base):
         rec = self.state()[ps.TAKEN]["papaya/vault"]
         self.assertEqual((rec["gone"], rec["sealed"], rec["when"], rec.get("done")), (False, True, 1700, None))
         self.on[ps.AGE] = lambda: b""               # (lychee has it: no replica is listed)
+        self.on["echo kiwi-fetches"] = lambda: b"kiwi-fetches\n"
 
     def test_an_ordinary_one_takes_the_same_way(self):
         """On both machines' own disks: papaya knows that it went, lychee that it has it."""
@@ -949,6 +950,42 @@ class TestCommand(Base):
         del self.on["close vault"]
         rc, said, did = self.switch()
         self.assertEqual((rc, did), (0, ["take", "closed"]), said)
+
+    def test_one_that_was_cut_off_when_papaya_had_noted_that_it_went(self):
+        """Lychee was applied and restarted: it runs nothing yet and has no key for papaya any more. A last fetch failed on every
+        try, and nothing ran the app (the drill, 25 Dec 2026). By papaya's own record nothing was written there since."""
+        records = {"core@lychee": b"kiwi-record taken vault papaya.kiwi 1700 one\n", "core@papaya": b"kiwi-record went vault lychee 1700\n"}
+
+        def cut():
+            self.cut_off((cli, "_run_there"))
+            self.on["echo kiwi-fetches"] = lambda: b""
+            self.on["kiwi-record"] = lambda: records[self.ran[-1][0]]
+        cut()
+        rc, said, did = self.switch()
+        self.assertEqual((rc, did), (0, ["take", "closed"]), said)
+        self.assertTrue(self.state()[ps.TAKEN]["papaya/vault"]["done"])
+        # a person started it on papaya again meanwhile (that takes the record back), or the record is an older one's: what was
+        # written there would be lost without a word
+        for there in (b"", b"kiwi-record went vault lychee 1600\n"):
+            with self.subTest(there=there):
+                records["core@papaya"] = there
+                cut()
+                rc, said, did = self.switch()
+                self.assertEqual((did, self.applied), ([], []), said)
+                self.assertIn("vault was started on papaya again after it had gone to lychee", str(rc))
+                self.assertIn("sudo kiwi-standby close vault on papaya", str(rc))
+        # the machines' own words for it
+        m = Machine(self.tmp + "/m")
+        write(os.path.join(m.t, "standby", "state", "vault.went"), "lychee 1700\n")
+        said = m.sh(ps.RECORDS % {"dir": ps.DIR}).stdout
+        self.assertEqual([ps.recorded(said, *x) for x in (("went", "vault", "lychee"), ("taken", "vault", "lychee"), ("went", "vault", "quince"))], [1700, 0, 0])
+        ask = ps.FETCHES % {"dir": ps.DIR, "host": "papaya.kiwi"}
+        self.assertEqual(m.sh(ask).stdout.strip(), "")
+        write(os.path.join(m.t, "standby", "key"), "k")
+        write(os.path.join(m.t, "standby", "known_hosts"), "papaya.kiwi.example ssh-ed25519 A\n")
+        self.assertEqual(m.sh(ask).stdout.strip(), "")
+        write(os.path.join(m.t, "standby", "known_hosts"), "papaya.kiwi ssh-ed25519 A\n")
+        self.assertEqual(m.sh(ask).stdout.strip(), "kiwi-fetches")
 
     def test_when_the_last_copy_or_the_take_fails(self):
         """Papaya goes on with the app; once the fleet file says lychee, nothing runs it until the switchover is given again."""

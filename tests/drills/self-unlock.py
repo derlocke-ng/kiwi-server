@@ -8,6 +8,8 @@ model=tpm-crb,type=emulator,version=2.0). FILE: its LUKS password, a test value 
 does what the machine cannot, by its word: `tang-on`, `tang-off`; `cut`: when "KIWI-CUT" comes on its serial console it takes the
 power (virsh destroy) and gives it back, within two minutes, else it fails.
 
+    first:   its script and unit are not there yet; turned on, and the power goes at once: gone after the next start. No file has the
+             LUKS password meanwhile.
     restart: the Tang server off, Self-unlock on, restart: it comes up by itself and the header is as before.
     off:     on and taken back; and once with 40 seconds, without a restart: its timer.
     apply:   on, then what an apply lists and drops: it is not among them and stays.
@@ -32,7 +34,7 @@ import drill
 from kiwiserver import atrest, facts, luks, selfunlock, targets, unlock
 from kiwiserver.util import KiwiError
 
-STEPS = ("restart", "off", "apply", "window", "others", "reads", "cuts")
+STEPS = ("first", "restart", "off", "apply", "window", "others", "reads", "cuts")
 # (its own token, Clevis's key slot, Clevis's token; the other way round when it goes)
 CUTS = (("on", "after 1 token import"), ("on", "after 1 luksAddKey"), ("on", "after 2 token import"),
         ("start", "before 1 token remove"), ("start", "after 1 token remove"), ("start", "after 1 luksKillSlot"),
@@ -161,6 +163,27 @@ box("systemctl is-active kiwi-self-unlock-over.timer && %s off" % selfunlock.PAT
 lab("tang-on")
 HEADER = header()
 drill.say("its LUKS header:", HEADER.replace("\n", " | "))
+if "first" in steps:
+    # its very first use, and the power goes right after it: the unit that removes the slot is there at the next start
+    box("systemctl disable %(u)s; rm -f %(p)s /etc/systemd/system/%(u)s; systemctl daemon-reload; sync" % {"u": selfunlock.UNIT, "p": selfunlock.PATH})
+    looks = subprocess.Popen(["ssh", "-o", "BatchMode=yes"] + shlex.split(opts.ssh) + [opts.box, "k=$(cat); rm -f /run/drill.stop; n=0; "
+                              "while [ ! -e /run/drill.stop ] && [ $n -lt 2000 ]; do n=$((n + 1)); printf '%s\\n' \"$k\" | grep -rlsF -f - /run /tmp /var/tmp /dev/shm; "
+                              "done; echo \"looks $n\""], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    looks.stdin.write(PASSWORD.encode())
+    looks.stdin.close()
+    on()
+    was = boot_id()
+    box("touch /run/drill.stop")
+    seen = looks.stdout.read().decode(errors="replace").split()
+    check(seen[:1] == ["looks"] and int(seen[1]) > 5, "the LUKS password was in no file while it was turned on (%s)" % " ".join(seen))
+    # (again, from nothing: only seconds between its unit and the power cut)
+    box("%(p)s off; systemctl disable %(u)s; rm -f %(p)s /etc/systemd/system/%(u)s; systemctl daemon-reload; sync" % {"u": selfunlock.UNIT, "p": selfunlock.PATH})
+    on()
+    subprocess.Popen(["ssh", "-o", "BatchMode=yes"] + shlex.split(opts.ssh) + [opts.box, "echo KIWI-CUT > /dev/ttyS0"], stdin=subprocess.DEVNULL)
+    check(lab("cut", must=False), "the first time: the power went there")
+    back(was, "the first time")
+    clean(HEADER, "the first time", used=True)
+    box("tpm2_dictionarylockout --clear-lockout")
 if "restart" in steps:
     lab("tang-off")
     began = time.time()

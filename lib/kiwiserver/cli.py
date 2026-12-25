@@ -12137,6 +12137,8 @@ def cmd_firmware(args):
     for w in got["words"]:                  # what was installed, and what had nothing to install; the rest below
         if w.startswith(host.name + ": "):
             util.say(w)
+    if firmwaremod.waits(got["installed"]) and (args.now or not got["restart"]):
+        remote.run(tgt, firmwaremod.WAITS)          # (MARK says it too)
     if got["restart"]:
         if args.now:
             powermod.run(host, "restart", args.ssh, why="firmware updates installed (kiwi-server firmware)")

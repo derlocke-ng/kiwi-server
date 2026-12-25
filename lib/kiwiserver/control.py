@@ -470,7 +470,9 @@ class Control:
         self._erase_lock, self._erase_asks = threading.Lock(), {}       # {machine: what erase_asked was told, and when}
         self._boots = {}                      # machine -> the boot its last report came from
         self._opened = None                   # who opened each machine's disk at its last start (opened)
-        self._self_asked = {}                 # machine -> its maintenance window's last question for Self-unlock
+        self._self_asked = {}                 # machine -> its maintenance window's last question for Self-unlock, when, which window
+        self._self_on = {}                    # machine -> the last job that turns Self-unlock on there: one at a time
+        self._self_lock = threading.Lock()
         self._opened_ask = {}                 # machine -> until when a Tang server's report may still tell it
         self._opened_lock = threading.Lock()
         self._several = {}                    # the last restarts of several machines, by their job's id: its meta (_told_down)
@@ -4782,7 +4784,15 @@ class Control:
             meta["until"] = int(until)
         if action in ("netboot", "old-data"):   # reinstall (restart: now) or cancel; the part: what its state and History say
             meta["module"] = module.strip()
-        self._write(meta)
+        if action == "self-unlock-on":
+            with self._self_lock:
+                for h in hosts:
+                    if (self.job(self._self_on.get(h) or "") or {}).get("state") in ("waiting", "running"):
+                        raise KiwiError("%s: Self-unlock is being turned on already" % h)
+                self._write(meta)
+                self._self_on.update({h: jid for h in hosts})
+        else:
+            self._write(meta)
         if action in CHANGES:
             more = {k: v for k, v in (("part", module.strip()), ("from", at.strip())) if v and action == "restore"}
             if action == "ai-load":         # which model (a name, no secret)
@@ -10180,16 +10190,21 @@ class Control:
         self._pieces_stamp = None
         self.publish()
 
+    SELF_ASKED_AGAIN = 20 * 3600        # seconds: windows are a day apart at least
+
     def _self_unlock_seen(self, name, body, path):
         """What a machine's report says of Self-unlock (selfunlock.py): its maintenance window asks for it before the restart of
         an update, turned on as this node's own job while its settings say so; ended without a restart: into the audit log."""
-        from . import config, selfunlock
+        from . import config, selfunlock, windows
         question = selfunlock.asked(body)
-        if question and self._self_asked.get(name) != question:
-            self._self_asked[name] = question
+        had = self._self_asked.get(name) or ("", 0, None)
+        if question and had[0] != question:
             try:
                 host = config.Fleet.load(self.fleet_path).hosts.get(name)
-                if host is not None and selfunlock.updates(host):
+                window = windows.parse(host.updates()) if host is not None and selfunlock.updates(host) else None
+                # (one new question for each window: a machine cannot fill this node with jobs. Another time set is another window)
+                if window and (had[2] != window or not 0 <= self.clock() - had[1] < self.SELF_ASKED_AGAIN):
+                    self._self_asked[name] = (question, self.clock(), window)
                     self.start("self-unlock-on", [name], user="control", at="update:" + question)
             except (KiwiError, OSError, ValueError) as e:       # (its window goes on without it)
                 util.warn("control: Self-unlock for the update of %s: %s" % (name, e))

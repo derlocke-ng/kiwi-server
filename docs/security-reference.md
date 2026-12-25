@@ -372,10 +372,11 @@ kiwi-server unlock fleet.yaml lychee --self off                   # taken back
 kiwi-server power fleet.yaml lychee restart --self-unlock --yes   # turned on, then rebooted now
 ```
 
-- **Not secure if the machine is stolen while it is on**: it unlocks its own disk, also if it was switched off meanwhile. The
-  disk alone opens nothing.
-- With Secure Boot off, any system started on that machine gets the key from the TPM too, one on a USB stick for example. Turn
-  Secure Boot on where the machine allows it.
+- **Not secure if somebody gets the machine while it is on**, also if it was switched off meanwhile. A few minutes are enough
+  to keep the disk's key, which opens the disk for good, also when they give the machine back. The disk alone opens nothing.
+- The TPM checks PCR 7: whether Secure Boot is on, the firmware's keys, and who signed the boot loader. It does not check which
+  system starts: a USB stick of the same distribution gets the key too, and with Secure Boot off any system does.
+- A copy of the disk made while it is on (a snapshot, an image) opens later too, for whoever also has the machine's TPM.
 - It ends with that reboot, whoever unlocked the disk, or when its hours are over (`unlock.self_hours`, 8 by default). The hours
   count while the machine runs: one that is switched off unlocks itself once when it is started, however late.
 - Only the disk its own system runs from is bound. Other encrypted disks in it are left alone.
@@ -385,7 +386,9 @@ kiwi-server power fleet.yaml lychee restart --self-unlock --yes   # turned on, t
   turned on, the update reboots the machine as without it. Under `defaults:` it is the network's default, and
   `self: off` leaves one machine out.
 - It is for admins, and the audit log has it: who turned it on or off, that its TPM unlocked the disk, that its hours ended.
-- After a firmware update the TPM may refuse. The machine then waits for its Tang servers or its LUKS password.
+- After an update of the firmware or the Secure Boot keys (db, dbx) it is not turned on until the machine has rebooted once without
+  it: the TPM may refuse at that reboot. Kiwi Server knows of the updates it installed itself. After others the machine may wait
+  for its Tang servers or its LUKS password.
 - *Its TPM is locked after power cuts*: a TPM counts them and gives no key for a while. Try again later.
 - Debian with DHCP that finds no network at boot takes up to 6 minutes until its disk opens.
 

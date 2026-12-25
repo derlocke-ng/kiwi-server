@@ -2241,17 +2241,18 @@ def self_unlock_rows(m):
     s, name = m.get("self_unlock") or {}, m["name"]
     if not s or m["way"] in ("in RAM", "not encrypted"):
         return []
-    if not s.get("can"):
-        return [row("Self-unlock once", s.get("why") or "", off=True)]
     on = bool(s.get("until") or s.get("stuck"))
+    for_updates = row("Self-unlock for updates", "Its TPM unlocks it after an update's reboot", value="On" if s.get("updates") else "Off",
+                      go="/hosts/%s?tab=settings&section=%s" % (name, urllib.parse.quote("base:Disk unlock")))
+    if not s.get("can") and not on:     # (what is on can be turned off, whatever changed meanwhile)
+        why = s.get("why") or ""
+        return [row("Self-unlock once", why, lines=0, off=True)] + ([for_updates] if why == selfunlock.WHY_NOT["firmware"] else [])
     sub = "Still on: its key slot was not removed" if s.get("stuck") else \
         "On for %s, until %s" % ("its update" if s.get("for") == selfunlock.UPDATE else "the next reboot", clock_at(s["until"])) if on else \
         "Its TPM unlocks it at the next reboot, within %d h" % (s.get("hours") or selfunlock.HOURS)
-    return [row("Self-unlock once", sub, lines=0, info=info_of(selfunlock.INFO, s.get("firmware")),
+    return [row("Self-unlock once", sub, lines=0, info=info_of(selfunlock.INFO),
                 switch=dict({"on": on, "do": "run:self-unlock-%s:%s" % ("off" if on else "on", name), "tip": "Self-unlock once"},
-                            **({} if on else {"ask": selfunlock.ask(name, s)}))),
-            row("Self-unlock for updates", "Its TPM unlocks it after an update's reboot", value="On" if s.get("updates") else "Off",
-                go="/hosts/%s?tab=settings&section=%s" % (name, urllib.parse.quote("base:Disk unlock")))]
+                            **({} if on else {"ask": selfunlock.ask(name, s)}))), for_updates]
 
 
 def nbde(machines, said, error="", waiting=()):

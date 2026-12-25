@@ -328,6 +328,8 @@ class TestTheMachinesScript(unittest.TestCase):
         self.assertEqual(self.on().stdout, "no system\n")
         self.assertEqual(self.run_it("off").returncode, 1)              # (none found: what its header has is not known to be gone)
         self.nothing_left()
+        self.m.on([self.m.own])
+        self.assertEqual((self.run_it("off").returncode, self.run_it("state").stdout), (0, ""))
 
     def test_a_header_that_cannot_be_read_is_not_empty(self):
         """cryptsetup fails once at each place where the header is read: nothing of anybody else's goes, no success is claimed
@@ -397,12 +399,73 @@ class TestTheMachinesScript(unittest.TestCase):
             if token:
                 h["tokens"]["7"] = token
             self.m.set_head(h)
-            self.assertEqual(self.run_it("off").returncode, 0, what)
-            self.assertEqual((self.m.head()["slots"].get("31"), self.m.head()["tokens"].get("7"), self.named()), (slot, token, []), what)
+            self.assertEqual(self.run_it("off").returncode, 1, what)    # and its own token stays with it: reported, not forgotten
+            self.assertEqual((self.m.head()["slots"].get("31"), self.m.head()["tokens"].get("7"), self.named()), (slot, token, ["31"]), what)
+            self.assertEqual(self.run_it("state").stdout, "stuck\n", what)
+            self.assertEqual(self.on().stdout, "no before left\n", what)
         only = dict(mine, slots={"31": mine["slots"]["31"]})
         self.m.set_head(only)
         self.assertEqual(self.run_it("off").returncode, 1)              # the last way in
         self.assertEqual(self.m.head()["slots"], only["slots"])
+
+    def test_a_clevis_with_other_rounds(self):
+        """Its token names the slot, so it is Self-unlock's whatever Clevis made of it (before 19: cryptsetup's own rounds)."""
+        self.m.put("rounds", "200000")
+        for end in ("off", "over", "start"):
+            self.assertRegex(self.on().stdout, r"^on \d+\n$")
+            if end == "start":
+                self.m.boot()
+            r = self.run_it(end)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.nothing_left(end)
+
+    def test_what_the_next_start_would_not_take_away_does_not_stay(self):
+        with mock.patch.object(selfunlock, "SCRIPT", selfunlock.SCRIPT.replace("    tpm2) echo ours ;;", "    tpm2) echo other ;;")):
+            self.assertEqual(self.on().stdout, "no bind left\n")
+        self.assertFalse(self.m.there("run/kiwi-server/self-unlock"))
+        self.assertEqual(self.run_it("left").returncode, 0)
+        self.nothing_left()
+
+    def test_what_fails_is_reported_and_tried_again(self):
+        unread = " ".join(str(i) for i in range(1, 99))
+        self.on()                                                       # the header cannot be read after the start
+        self.m.boot()
+        self.m.put("unread", unread)
+        self.assertEqual((self.run_it("start").returncode, self.run_it("state").stdout), (1, "stuck\n"))
+        self.m.gone("unread", "dumps")
+        self.assertEqual((self.run_it("start").returncode, self.run_it("state").stdout), (0, ""))
+        self.nothing_left()
+        self.on("604800", "restart")                                    # nor when it is turned on a second time
+        self.m.gone("dumps")
+        self.m.put("unread", " ".join(str(i) for i in range(2, 99)))
+        r = self.on()
+        self.assertEqual((r.stdout, self.named()), ("no before left\n", ["31"]))
+        self.assertTrue([ln for ln in self.m.log("systemd-run") if "kiwi-self-unlock-left" in ln and "--on-active=60" in ln], self.m.log("systemd-run"))
+        self.m.gone("unread", "dumps")
+        self.assertEqual(self.run_it("state").stdout, "stuck\n")
+        self.assertEqual((self.run_it("left").returncode, self.run_it("state").stdout), (0, ""))
+        self.nothing_left()
+
+    def test_the_password_is_in_no_file_and_no_command_line(self):
+        for shell in [s for s in ("sh", "dash", "bash") if shutil.which(s)]:
+            self.m.put("meanwhile", "grep -rl %s %s/run %s/log > %s/found; kill -TERM $PPID" % (self.m.PASSWORD, self.tmp, self.tmp, self.tmp))
+            self.m.sh("trap '' TERM\n" + selfunlock.SCRIPT, "on", "3600", "restart", data=self.m.PASSWORD + "\n", shell=shell)
+            self.assertEqual(open(self.tmp + "/found").read(), "", shell)
+            self.m.gone("meanwhile")
+            self.assertEqual(subprocess.run(["grep", "-rl", self.m.PASSWORD, self.tmp + "/run"], capture_output=True, text=True).stdout, "", shell)
+            self.run_it("off")
+            self.nothing_left(shell)
+        self.assertNotIn("mktemp", selfunlock.SCRIPT)
+
+    def test_a_connection_that_ends_leaves_a_state_that_is_known(self):
+        """The script goes on without it, or ends in the middle: on for its hours, or gone with its timer."""
+        for word, on in (("ends \"$left.timer\"\n", True), ("    fine=\n", False)):
+            self.assertEqual(selfunlock.SCRIPT.count(word), 1)
+            self.m.sh(selfunlock.SCRIPT.replace(word, word + "    kill -HUP $$\n"), "on", "3600", "restart", data=self.m.PASSWORD + "\n")
+            self.assertEqual(self.run_it("state").stdout.split()[:1], ["on"] if on else ["stuck"])
+            self.assertIn("kiwi-self-unlock-%s.timer" % ("over" if on else "left"), self.m.timers())
+            self.assertEqual(self.run_it("off" if on else "left").returncode, 0)
+            self.nothing_left(word)
 
     def test_a_slot_that_is_gone_lets_nothing_restart(self):
         self.on()
@@ -471,7 +534,7 @@ class TestTheMachinesScript(unittest.TestCase):
         self.m.put("no-tpm")
         self.m.put("meanwhile", "echo %s > %s/unread" % (" ".join(str(i) for i in range(1, 99)), self.tmp))
         self.m.gone("dumps")
-        self.assertEqual(self.on().stdout, "no tried left\n")
+        self.assertEqual(self.on().stdout, "no header left\n")
         self.assertTrue([ln for ln in self.m.log("systemd-run") if "kiwi-self-unlock-left" in ln and "--on-active=60" in ln], self.m.log("systemd-run"))
         self.m.gone("meanwhile", "unread", "no-tpm")
         self.assertEqual(self.run_it("state").stdout, "stuck\n")
@@ -488,6 +551,10 @@ class TestTheMachinesScript(unittest.TestCase):
         self.m.put("lockout", "  inLockout:                 1\n")
         self.assertEqual(why(), "no locked\n")
         self.m.gone("lockout")
+        self.m.put("run/kiwi-server/firmware-waits")                    # firmware, or Secure Boot's keys: another PCR 7 at the next start
+        self.assertEqual(why(), "no firmware\n")
+        self.assertEqual(why("3600", "update"), "no firmware\n")
+        self.m.gone("run/kiwi-server/firmware-waits")
         self.m.put("tpm/tpm0/tpm_version_major", "1\n")
         self.assertEqual(why(), "no tpm\n")
         self.m.put("tpm/tpm0/tpm_version_major", "2\n")
@@ -516,7 +583,7 @@ class TestTheMachinesScript(unittest.TestCase):
         self.assertGreater(len(said), 15)
         self.assertEqual(said - set(selfunlock.WHY_NOT), set())
         self.assertEqual(set(selfunlock.WHY_NOT) - said, {"ram"})
-        for w in list(selfunlock.WHY_NOT.values()) + [selfunlock.LEFT, selfunlock.INFO, selfunlock.FIRMWARE_WAITS]:
+        for w in list(selfunlock.WHY_NOT.values()) + [selfunlock.LEFT, selfunlock.INFO]:
             self.assertLessEqual(len(w), 140)
 
 
@@ -549,11 +616,30 @@ class TestTurnedOn(unittest.TestCase):
         self.assertIn("did not say why", self.on(["installed\n", ""])[0])
         said, asked = self.on([], machine("coreos-ram"))
         self.assertEqual((asked, "RAM" in said), ([], True))
-        with mock.patch.object(util, "warn") as warned:                 # a person is told, an update does without
-            self.on(["firmware\ninstalled\n", "on 1\n"])
-            self.assertIn("firmware update", warned.call_args[0][0])
-        said, asked = self.on(["firmware\ninstalled\n"], why="update")
-        self.assertEqual((len(asked), "firmware update" in said), (1, True))
+        for why in ("restart", "update"):
+            self.assertIn("Self-unlock is not on. Its firmware or Secure Boot keys were updated", self.on(["installed\n", "no firmware\n"], why=why)[0])
+
+    def test_the_connection_ends_and_the_machine_is_asked(self):
+        for state, want in (("on 1800000000 restart\n", "damson: The connection ended, but Self-unlock is on until %s." % util.at(1800000000)),
+                            ("", "damson: Self-unlock is not on: the connection ended."),
+                            ("stuck\n", "damson: Self-unlock is not on: the connection ended. " + selfunlock.LEFT), (None, "Its next report says whether it is on.")):
+            ran = []
+
+            def run(tgt, script, data=b"", state=state, ran=ran):
+                ran.append(script)
+                if len(ran) == 1:
+                    return b"installed\n"
+                if len(ran) == 2 or state is None:
+                    raise KiwiError("exit status 255")
+                return state.encode()
+            with mock.patch.object(selfunlock.luks, "current_key", return_value="the-luks-password"), self.assertRaises(KiwiError) as e:
+                selfunlock.turn_on(machine(), "t", run=run)
+            self.assertIn(want, str(e.exception))
+            self.assertIn("flock -w", ran[2])                           # (it may still be at it there)
+
+    def test_its_unit_is_on_the_disk_before_the_header_names_a_slot(self):
+        for t in ("debian", "coreos"):
+            self.assertRegex(selfunlock.install_text(machine(t)), r"\nsync\b[^\n]*\necho installed\n$")
 
     def test_debians_boot_system_gets_the_tpm_once(self):
         self.assertIn("clevis-tpm2", selfunlock.install_text(machine("debian")))
@@ -638,6 +724,7 @@ class TestWhatItSays(unittest.TestCase):
         self.assertIn("not encrypted", selfunlock.cannot("by a person", {"tpm2": True, "encryption": "none"}))
         self.assertIn("RAM", selfunlock.cannot("in RAM", {}))
         self.assertIn("not reported", selfunlock.cannot("by a person", None))
+        self.assertEqual(selfunlock.cannot("by itself", {"tpm2": True, "encryption": "bound", "firmware_waits": True}), selfunlock.WHY_NOT["firmware"])
         row = {"way": "by itself", "self_unlock": {"updates": True, "hours": 8}}
         self.assertEqual(selfunlock.shown(row, {"tpm2": True, "encryption": "bound", "self_unlock": {"until": 5, "why": "restart"}}),
                          {"updates": True, "hours": 8, "can": True, "why": "", "until": 5, "stuck": False, "for": "restart"})
@@ -689,9 +776,14 @@ class TestItsButtons(unittest.TestCase):
         row, = self.rows(tpm2=False)
         self.assertEqual((row["sub"], row.get("switch")), ("It has no TPM 2.0.", None))
 
+    def test_after_new_secure_boot_keys_it_says_why_and_can_still_be_turned_off(self):
+        once, for_updates = self.rows(updates=True, firmware_waits=True)
+        self.assertEqual((once["sub"], once.get("switch"), for_updates["value"]), (selfunlock.WHY_NOT["firmware"], None, "On"))
+        for was in ({"until": 1800000000, "why": "restart"}, {"stuck": True}):
+            self.assertEqual(self.rows(firmware_waits=True, self_unlock=was)[0]["switch"]["do"], "run:self-unlock-off:quince")
+
     def test_each_way_to_turn_it_on_says_what_a_theft_means(self):
         self.assertIn(selfunlock.THEFT, power.words("restart", opens="by itself", self_unlock=True)[-1])
-        self.assertIn(selfunlock.FIRMWARE_WAITS, selfunlock.ask("quince", {"hours": 1, "firmware": selfunlock.FIRMWARE_WAITS})[1])
         self.assertIn("within 1 hour.", selfunlock.ask("quince", {"hours": 1})[1])
         field = next(f for _title, fields in form.BASE_GROUPS for f in fields if f["path"] == ("unlock", "self"))
         self.assertIn("steals", field["help"])
@@ -744,8 +836,31 @@ class TestTheControlNode(StoreBase):
         self.report("damson", "self_ask=1800000000")                    # no question of a window
         self.report("crumble", "self_ask=" + QUESTION)                   # its word alone turns nothing on
         self.assertEqual(len(self.jobs), 1)
+        for i in range(50):                                             # a machine cannot fill this node with jobs
+            self.report("damson", "self_ask=%08d%s" % (i, QUESTION[8:]))
+        self.assertEqual(len(self.jobs), 1)
+        had, at, window = self.c._self_asked["damson"]
+        self.c._self_asked["damson"] = had, at - 86400 + 600, window
         self.report("damson", "self_ask=" + QUESTION.replace("1", "2"))                    # the next window
         self.assertEqual(len(self.jobs), 2)
+        with mock.patch.object(config.Host, "updates", lambda h: dict(WINDOW, time="05:00")):
+            self.report("damson", "self_ask=" + QUESTION.replace("1", "3"))                # another time set: another window
+        self.assertEqual(len(self.jobs), 3)
+        with mock.patch.object(config.Host, "updates", lambda h: dict(WINDOW, enabled=False)):
+            self.report("damson", "self_ask=" + QUESTION.replace("1", "4"))                # no window at all
+        self.assertEqual(len(self.jobs), 3)
+
+    def test_one_job_at_a_time_turns_it_on(self):
+        with mock.patch.object(self.c, "_run", lambda *a: None):        # (it stays waiting)
+            first = self.c.start("self-unlock-on", ["damson"], user="admin")
+            with self.assertRaisesRegex(KiwiError, "damson: Self-unlock is being turned on already"):
+                self.c.start("self-unlock-on", ["damson"], user="control", at="update:" + QUESTION)
+            self.assertEqual([j["id"] for j in self.c.jobs()], [first])
+            self.assertEqual(len([e for e in self.c.audit_tail(20) if e["what"] == "self-unlock-on"]), 1)
+            self.c.start("self-unlock-on", ["crumble"], user="admin")   # another machine
+            self.c.start("self-unlock-off", ["damson"], user="admin")   # and Off is not held up
+            self.c._write(dict(self.c.job(first), state="done"))
+            self.c.start("self-unlock-on", ["damson"], user="admin")
 
     def test_the_end_of_its_hours_is_in_the_audit_log(self):
         t = int(time.time())

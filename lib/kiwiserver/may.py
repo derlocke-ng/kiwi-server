@@ -73,7 +73,7 @@ JOBS = {
     # an apply goes to the machine as the network's data names it; to an address the asker names instead: settings
     "apply": {"": "jobs", "*": "settings"},
     "backup": "jobs", "save": "jobs",                                   # back up now: the network's data, a machine
-    "unlock": "jobs", "wake": "jobs", "reboot": {"": "jobs", "self": "settings"}, "poweroff": "jobs", "vps-restart": "jobs", "vps-snapshot": "jobs",
+    "unlock": "jobs", "wake": "jobs", "reboot": {"": "jobs", "*": "settings"}, "poweroff": "jobs", "vps-restart": "jobs", "vps-snapshot": "jobs",
     "mtu": "jobs",
     # a container restarted, stopped, started, its log; back to the image before an update, or that note let go
     "service": {"": "jobs", "go-back": "updates", "forget": "updates"},

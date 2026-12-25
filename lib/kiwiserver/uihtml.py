@@ -792,7 +792,9 @@ def draw(parts, ctx):
             out.append(grid(p, ctx) if p.get("widths") else table(p, ctx))
         elif p["kind"] == "note":
             links = [(label, ctx.act(go, label)) for label, go in p.get("links") or []]
-            out.append('<p class="caption adw-note"><span class="dim">%s</span>%s</p>' % (esc(p["text"]), "".join(
+            out.append('<p class="caption adw-note">%s%s</p>' % (
+                ('<span class="warn-t">%s %s</span>' % (theme_icon("dialog-warning-symbolic"), esc(p["text"])) if p.get("warn")
+                 else '<span class="dim">%s</span>' % esc(p["text"])), "".join(
                 ' <a href="%s">%s</a>' % (esc(a["href"]), esc(label)) for label, a in links if a and "href" in a)))
         elif p["kind"] == "status":
             buttons = "".join(control(b, ctx, "adw-btn pill") for b in p.get("buttons") or [])

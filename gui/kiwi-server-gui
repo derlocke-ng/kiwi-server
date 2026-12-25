@@ -11955,7 +11955,11 @@ class Window(Adw.ApplicationWindow):
                 out.append(fold)
             elif p["kind"] == "note":
                 box = Gtk.Box(spacing=8)
+                if p.get("warn"):           # (a warning's icon and colour, as the page draws it)
+                    box.append(Gtk.Image(icon_name="dialog-warning-symbolic", css_classes=["warning"], valign=Gtk.Align.START))
                 text = caption(p["text"])
+                if p.get("warn"):
+                    text.add_css_class("warning")
                 text.set_wrap(True)
                 text.set_ellipsize(0)
                 text.set_natural_wrap_mode(Gtk.NaturalWrapMode.NONE)    # (as wide as its words, not squeezed by a link)

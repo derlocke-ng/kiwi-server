@@ -10376,12 +10376,12 @@ class TestUnlock(Base):
         lychee.cfg["unlock"]["rings"] = []                                     # encrypted, no Tang server at all
         self.assertEqual({r["name"]: r for r in unlock.picture(f, roles, ms)}["lychee"]["power_cut"], "you")
         # kiwi2 as it is: a master in RAM that the control node applies again, two machines he unlocks
+        # (a master in RAM: who sets it up again, a warning when nothing does; dropped by 4adfe3b5, back since the review)
         said = unlock.summary([{"name": "crumble", "power_cut": "empty", "refill": "damson"},
                                {"name": "crumble-b", "power_cut": "you"}, {"name": "damson", "power_cut": "you"}])
-        self.assertEqual(said, ("warn", "After a restart, crumble-b and damson wait for a manual unlock (Unlock disk "
-                                        "or LUKS password); crumble runs in memory and starts empty: the "
-                                        "control node damson applies its role again."))
-        self.assertIn("nothing applies its role again", unlock.summary([{"name": "x", "power_cut": "empty", "refill": ""}])[1])
+        self.assertEqual(said, ("ok", "After a restart: crumble-b and damson wait for you. crumble runs in RAM: damson sets it up again."))
+        self.assertEqual(unlock.summary([{"name": "sorbet", "power_cut": "empty", "refill": ""}]),
+                         ("warn", "After a restart: Nothing to unlock. sorbet runs in RAM: nothing sets it up again."))
         self.assertEqual(unlock.summary([{"name": "a", "power_cut": "waits"}, {"name": "b", "power_cut": "you"}])[0], "bad")
 
     def servers(self, f):

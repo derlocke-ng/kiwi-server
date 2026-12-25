@@ -24,7 +24,7 @@ A place is plain data (dicts and lists, JSON as it is: the Kiwi app could draw i
     menu   [{label, line, do, ask}]
     tile   {value, label, level, go, tip}
            {kind: "table", counts, filter, buttons, menu, bar, cols, groups, empty}  the Machines table (machines())
-           {kind: "note", text, links: [(label, go)]}  a dimmed line under the rest
+           {kind: "note", text, links: [(label, go)], warn}  a dimmed line under the rest (warn: a warning's colour and icon)
            {kind: "form", title, info, do, fields: [{name, label, hint, pattern, required}], submit}  a group of entry
            rows (AdwEntryRow; on the page a form) and its button: `do` gets what was typed, by the fields' names;
            a `submit` with an `ask` asks first
@@ -2343,6 +2343,11 @@ def ways_to_unlock(machines, m, waiting=()):
     return out
 
 
+def _either_and(names):
+    from .unlock import _either
+    return _either(names, "and")
+
+
 def nbde(machines, said, error="", waiting=()):
     """Disk unlock as page and apps have it (`unlock --porcelain`, unlock.picture; docs/design/unlock.md): on top the machines
     that wait now with Unlock disk (Unlock all for several), else what a restart does; Pause automatic unlock; each machine
@@ -2369,7 +2374,7 @@ def nbde(machines, said, error="", waiting=()):
         words, then = unlock.restart_words(machines)
         state = (said or ("ok",))[0]
         top.append(row("After a restart", words, lines=0, info=info_of(then),
-                       icon=["dialog-warning-symbolic", "warn", ""] if state == "bad" else None))
+                       icon=["dialog-warning-symbolic", "warn", ""] if state in ("bad", "warn") else None))
     paused = any(m.get("paused") for m in machines)
     top.append(row("Pause automatic unlock", "Only planned restarts unlock by themselves" if paused
                    else "Automatic machines unlock after every restart", lines=0,
@@ -2407,7 +2412,10 @@ def nbde(machines, said, error="", waiting=()):
     if rows:
         parts.append(group("Each machine", rows, info=NBDE_INFO, link="docs/design/unlock.md"))
     if none:
-        parts.append({"kind": "note", "text": "Nothing to unlock: %s" % ", ".join(none)})
+        # (a machine in RAM that nothing sets up again: said, and a warning, as the summary says it)
+        alone = [n for n, who in unlock.in_ram(machines) if not who]
+        parts.append(dict({"kind": "note", "text": "Nothing to unlock: %s" % ", ".join(none) + (
+            ". Nothing sets %s up again." % _either_and(alone) if alone else "")}, **({"warn": True} if alone else {})))
     tangs = tang_rows(machines)
     if tangs:
         parts.append(group("Tang servers", tangs, info="Off: it answers nobody. Who it unlocks waits for Unlock disk."))

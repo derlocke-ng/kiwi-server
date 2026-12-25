@@ -933,6 +933,17 @@ class PlacesTest(unittest.TestCase):
         for r in each["rows"]:
             self.assertLessEqual(len(r["sub"]), 50, r["sub"])
         self.assertIn("Nothing to unlock: sorbet (runs in RAM)", [p.get("text") for p in place["parts"]])
+        note = next(p for p in place["parts"] if p.get("text", "").startswith("Nothing to unlock"))
+        self.assertFalse(note.get("warn"))                              # papaya, the control node, sets it up again
+        # a master in RAM that nothing sets up again: said and a warning (dropped by 4adfe3b5, back since the review)
+        from kiwiserver import unlock
+        ram, _said = made_up_nbde()
+        ram = [dict(r, refill="") if r["name"] == "sorbet" else r for r in ram]
+        alone = ui.nbde(ram, unlock.summary(ram))
+        note = next(p for p in alone["parts"] if p.get("text", "").startswith("Nothing to unlock"))
+        self.assertEqual((note["text"], note.get("warn")), ("Nothing to unlock: sorbet (runs in RAM). Nothing sets sorbet up again.", True))
+        self.assertEqual(alone["parts"][0]["rows"][0]["icon"][1], "warn")          # After a restart
+        self.assertIn('<span class="warn-t"><svg', str(uihtml.draw([note], SheetCtx())))        # (the page; the app: its warning class)
         self.assertEqual([b["do"] for b in rows["quince"]["buttons"]], ["run:unlock:quince"])   # (On demand: its button at hand)
         ways = {n: [x["title"] for x in r["expand"]] for n, r in rows.items()}
         self.assertEqual(ways["quince"], ["At boot", "Tang", "Boot SSH", "Self-unlock", "LUKS password"])

@@ -2418,15 +2418,28 @@ def restart_words(rows):
     return " ".join(said), ("Then %s unlock%s by Tang." % (_either(follow, "and"), s(follow)) if follow else "")
 
 
+def in_ram(rows):
+    """[(machine, who sets it up again or "")] of the machines that run in RAM and start empty after a restart."""
+    return [(r["name"], r.get("refill") or "") for r in rows if r.get("power_cut") == "empty" and not r.get("new")]
+
+
+def ram_words(rows):
+    """A sentence for each machine in RAM, naming who sets it up again: the only place that says one stays empty (the
+    review of 25 Dec 2026 put it back; 4adfe3b5 had dropped it)."""
+    return ["%s runs in RAM: %s sets it up again." % (n, who or "nothing") for n, who in in_ram(rows)]
+
+
 def summary(rows):
     """(state, sentence): what a restart of every machine at once does, for the whole network. `bad` only when a machine that
-    should unlock by itself cannot; a machine that waits for a person by its settings is his choice and no warning (the owner,
-    19 Dec 2026: "why is it orange?"); `new` when none is installed yet."""
+    should unlock by itself cannot; `warn` when a machine in RAM is set up again by nothing; a machine that waits for a person
+    by its settings is his choice and no warning (the owner, 19 Dec 2026: "why is it orange?"); `new` when none is installed
+    yet."""
     if rows and all(r.get("new") for r in rows):
         return "new", "No machine is installed yet."
     words, then = restart_words(rows)
     stuck = [r for r in rows if r.get("power_cut") == "waits" and not r.get("first")]
-    return ("bad" if stuck else "ok"), "After a restart: " + words + (" " + then if then else "")
+    state = "bad" if stuck else "warn" if any(not who for _n, who in in_ram(rows)) else "ok"
+    return state, " ".join(["After a restart: " + words + (" " + then if then else "")] + ram_words(rows))
 
 
 def say_picture(rows, out=print):

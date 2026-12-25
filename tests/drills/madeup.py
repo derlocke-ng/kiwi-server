@@ -235,7 +235,8 @@ def nbde():
         r.update(more)
         return r
     rows = [
-        dict(name="sorbet", way="in RAM", rings=[], needs=[], power_cut="empty", at_boot="automatic", acts="automatic", paused=paused),
+        dict(name="sorbet", way="in RAM", rings=[], needs=[], power_cut="empty", refill="papaya", at_boot="automatic", acts="automatic",
+             paused=paused),
         machine("papaya", [tang("lychee-tang", "lychee"), tang("lime-tang", "lime")], is_control=True),
         machine("lychee", [tang("lime-tang", "lime"), tang("medlar-tang", "medlar")], threshold=2,
                 serves=[dict(ring="lychee-tang", on=True, unlocks=["papaya", "quince"], alone=[], plain=False, rented=False)]),

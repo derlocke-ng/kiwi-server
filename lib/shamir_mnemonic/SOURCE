@@ -1,0 +1,25 @@
+# SatoshiLabs' reference implementation of SLIP-39 (Shamir's secret sharing as words), vendored unchanged for the parts of
+# emergency recovery (docs/design/emergency-recovery.md, backlog 365). Never edited here: a new release is copied in whole,
+# this list made anew, and tests/test_parts.py checks every file against it.
+source     https://github.com/trezor/python-shamir-mnemonic
+release    v0.3.0 (PyPI shamir-mnemonic 0.3.0, 2024-05-15; the newest tag on 25 Dec 2026)
+commit     08bbb74bdcb58c918981836cb3ccf401e57ecfb4
+licence    MIT (LICENSE beside this file)
+left out   cli.py (the `shamir` command; needs click, Kiwi does not use it), the tests and build files
+compared   every file below is byte for byte the same in the GitHub tag, the PyPI sdist (sha256 bc04886a1ddfe2a6...), the
+           PyPI wheel (sha256 188c6b5bd00d5e75...) and Debian's python-shamir-mnemonic_0.3.0.orig.tar.gz (sha256
+           6994ab80ace0f49c..., the archive's .dsc); Debian's has no vectors.json
+spec       https://github.com/satoshilabs/slips/blob/1034540b1fb78697aa0c287b5a20d2bc492d949b/slip-0039.md: its
+           slip-0039/wordlist.txt is the same file as wordlist.txt below; its test vectors are this release's vectors.json
+sha256     efc4925a7f1c88c9d65d9788f9539a0aa11a4d86decc8b9e8240898bddfcb648  lib/shamir_mnemonic/__init__.py
+sha256     193c0bc5d90a28fd2f139e4d17e5a6e072666765d72eb527198ec71fb128ffdc  lib/shamir_mnemonic/cipher.py
+sha256     434696830041652cc08d6f837b763d7333aec149c1b2fd976aa2bd20350a147b  lib/shamir_mnemonic/constants.py
+sha256     8f84928d5a4d84798149148347932d7570d5b0fe6d4e87a8a85272b4b8adcc80  lib/shamir_mnemonic/recovery.py
+sha256     7527b6ab5b0de8ef90697699f24c4bd615dbc77ec988e90590bfcf80146e8391  lib/shamir_mnemonic/rs1024.py
+sha256     a7a3db954f0a3638f3e98574c2da2e8b8af1338ed3bc33aef937afbfffce465f  lib/shamir_mnemonic/shamir.py
+sha256     3ee6f46415ba34dd8c1bc5f92601b17151854a35425e098d1de857ca714205c5  lib/shamir_mnemonic/share.py
+sha256     9bf6d2c71b11788ac1adabe156e71e43365f8c17f99cadf19aa8e78f5a066ee4  lib/shamir_mnemonic/utils.py
+sha256     f246d5c397155a377cb7344f6a3986e197210469cd575c83fbbfae2bcfe09975  lib/shamir_mnemonic/wordlist.py
+sha256     bcc4555340332d169718aed8bf31dd9d5248cb7da6e5d355140ef4f1e601eec3  lib/shamir_mnemonic/wordlist.txt
+sha256     332f92f7f90a1c957b473b902a5daf39ad5eb179d8828e0304b4c40faa0123c0  lib/shamir_mnemonic/LICENSE
+sha256     13ebecebdd869dd2bc2cdf69e7ce3a158cf106cac76c39d17682b1c6cdabbdc4  tests/slip39/vectors.json

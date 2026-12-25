@@ -262,8 +262,9 @@ applied there and the log shows here (on by default).
 
 The menu holds what is about a network as a whole and about Kiwi Server:
 *Open fleet file…*, *Start a new network…*, *Join as controller…*,
-*Restore network…*, *Recent*, *Sync now*, *Preferences*, *Help* and
-*About Kiwi Server*.
+*Restore network…*, *Recent*, *Sync now*, *Preferences*, *Help*,
+*About Kiwi Server* and, in a section of its own at the end, *Delete network…*
+([Delete a network](machines-reference.md#delete-a-network)).
 
 ## How it talks to the machines
 
@@ -274,7 +275,9 @@ node's own status check: it watches the machines all the time, and they report
 to it automatically, so nothing is asked of the machines from here. Kiwi Server
 also follows the control node's changes (`kiwi-server control watch`): when a
 status check, a job or an apply there changes something, it asks within ten
-seconds instead of at the next minute. Without a
+seconds instead of at the next minute. A machine that somebody restarts or switches
+off is *Restarting* or *Switched off* there, not *Unreachable*; while the control node
+itself restarts, a line above every page says who planned it and since when. Without a
 control node, or when its word on a machine is older than 15 minutes, the
 machines are asked from here, over SSH and read-only. A machine is reached at
 its name, or at another address of it that an apply has met before, so `.home`

@@ -14,8 +14,10 @@ today is in the [documentation](../README.md).
 | [A PC at home](pc-at-home.md) | the PC's VPN stays up; at home the site's node is its other end instead of the masters (proposal) |
 | [The phone's VPN in Kiwi](phone-vpn.md) | Kiwi, the Android app, switches the VPN by network, takes what goes through it from the page, moves the Internet to the other master |
 | [GDPR, GoBD and security rules](compliance.md) | what companies and public bodies need, what is there, what to build (proposal) |
+| [A firewall of our own](firewall.md) | what each group, device and app may reach, inside and on the Internet, as one list of rules at the masters, the gateways and the machines (proposal) |
 | [LAN groups and VLANs](lans.md) | a subnet or VLAN at a site given what it may reach |
 | [Autonomy and recovery](recovery.md) | what runs by itself when something breaks, and what is planned |
+| [Emergency recovery by other people](emergency-recovery.md) | a key in three parts on paper, any two of which open the backups, disks and vaults (proposal) |
 | [Tor, Nostr and answers from the road](emergency-channel.md) | a way to the machines when the VPN is down, messages over Nostr, who may answer a question of the control node (proposal) |
 | [Desktops and Kiwi Agent](clients.md) | desktops, laptops and pentest systems known and kept by the network. Built (2.329.0 to 2.336.0) |
 | [Onion services](onion.md) | services for strangers over Tor, never through a home connection |

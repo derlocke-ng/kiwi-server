@@ -51,7 +51,7 @@ import re
 import time
 import urllib.parse
 
-from . import addflow, addone, areas, bootopen, facts, health, luks as luksmod, machtable, may, partstandby, scim, selfunlock, timeline, util
+from . import addflow, addone, areas, bootopen, facts, health, jobsummary, luks as luksmod, machtable, may, partstandby, scim, selfunlock, timeline, util
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
@@ -293,6 +293,14 @@ def capital(text):
     return text[:1].upper() + text[1:]
 
 
+def job_failed(job):
+    """Why a job failed, above its log: its reason (`error`), or that each of its machines has its own."""
+    steps = [s for s in (job.get("summary") or {}).get("steps") or [] if s.get("error")]
+    if len(steps) > 1 or not job.get("error"):
+        return "Failed. Each machine below says why." if steps else "Failed. Its log says why."
+    return "Failed: %s%s" % (job["error"], "" if job["error"].endswith((".", "?", "!")) else ".")
+
+
 def job_ended(what, ok, said=""):
     """How a job ended, in one line, from what it was said to do ("Backing up papaya…"): done, or failed and why, its last
     `error:` or else its last line."""
@@ -300,7 +308,7 @@ def job_ended(what, ok, said=""):
     if ok:
         return what + ": done"
     lines = [x.strip() for x in str(said or "").splitlines() if x.strip()]
-    why = next((x[7:] for x in reversed(lines) if x.startswith("error: ")), lines[-1] if lines else "")
+    why = jobsummary.reason(lines) or jobsummary.plain(lines[-1] if lines else "")
     return what + ": failed" + (": " + why if why else "")
 
 
@@ -338,7 +346,7 @@ def chips(m, now=None):
     if "backup" in m["modules"]:
         if b and b.get("last") and b.get("age") is not None:
             out.append(("backup %s ago" % duration(b["age"]), "ok" if b["age"] < 129600 else "bad"))
-        else:
+        elif f:                 # (one that has not answered says nothing of its backups)
             out.append(("no backup seen yet", "warn"))
     disks = [d for d in f.get("disks") or [] if d.get("size")]
     if disks:
@@ -754,6 +762,25 @@ def going(down, ending=None):
     return {"title": "%s %s" % (x["name"] or "The control node", "updates" if x["why"] == "update" else "restarts"),
             "line": line + (" Then its disk waits for its LUKS password: send it with Kiwi or Kiwi Server." if x.get("unlock") else ""),
             "back": not x.get("unlock"), "quiet": quiet}
+
+
+def heard_down(got, at, now, away=False):
+    """What Kiwi Server makes of the last `down` it heard of the control node ({down, say}, at `at`), which it keeps while that
+    node is away: (the machines still down on purpose, what to show of the node itself or None). As control.down ends it: a
+    restart that takes longer than one may is a fault. `away`: the node does not answer (`quiet`: shown only then)."""
+    from . import watchdog
+    late = now - at > watchdog.PLANNED_WAIT
+    down = [x for x in (got or {}).get("down") or [] if x["why"] == "poweroff" or not late]
+    ending = (got or {}).get("say") or {}
+    return down, going(down) or (ending if ending.get("quiet") and away and not late else None)
+
+
+NODE_SILENT = re.compile(r"the control node at \S+ does not answer: .*|the control node (?:does|did) not answer", re.I | re.S)
+
+
+def node_silent(text, say):
+    """A sentence that says the control node does not answer, while it restarts as planned (`say`: heard_down): why it does not."""
+    return NODE_SILENT.sub(lambda _m: say["title"] + ". " + say["line"], text) if say else text
 
 
 def checked_line(net):
@@ -1244,7 +1271,8 @@ def machine_overview(m, first=""):
                         buttons=[button("Apply", "apply:%s" % name, "suggested")], lines=0))
     rows.append(row("Check now", "A status check of the machine. Changes nothing.", go="check:%s" % name, act=True))
     rows.append(row("Preview", "Shows what Apply would change. Changes nothing.", go="preview:%s" % name, act=True)
-                if m["ok"] or m["new"] else row("Preview", "Unreachable; Preview needs it", off=True))
+                if m["ok"] or m["new"] else row("Preview", "%s; Preview needs it" % (
+                    WORDS[m["state"]] if m["state"] in machtable.RESTS else "Unreachable"), off=True))
     fw = m.get("firmware")
     if m["ok"] and fw:
         rows.append(row("Install firmware updates…", facts.listed(fw["names"], TEXT_LIMITS["sub"]),
@@ -1369,11 +1397,11 @@ def counts(net):
     """The machines by state, once for every summary that counts them (the UX review of 8 Dec 2026: Overview's tiles, its
     first line, the sidebar's foot and Machines' counts said four different numbers): machtable's states (Critical,
     Unreachable, Waiting for unlock, Warning, Being installed, Not installed, Pending, Suspended, OK) over what the
-    Machines table lists. {total, by: {state: n}, list: [{key, words, n, level}], reachable}."""
+    Machines table lists. {all, total: all but those away on purpose, by: {state: n}, list: [{key, words, n, level}], reachable}."""
     t = machtable.table(table_input(net), "", net.get("titles") or {})
     by = {c["key"]: c["n"] for c in t["counts"]}
     # (one that restarts or was switched off on purpose is no "5 of 6": left out while it is)
-    return {"total": t["all"] - by.get("restarting", 0) - by.get("off", 0), "by": by, "list": [] if net.get("locked") else t["counts"],
+    return {"all": t["all"], "total": t["all"] - by.get("restarting", 0) - by.get("off", 0), "by": by, "list": [] if net.get("locked") else t["counts"],
             "reachable": sum(by.get(k, 0) for k in ("ok", "warn", "bad", "unlock"))}
 
 
@@ -2896,6 +2924,97 @@ def remove_place(q):
         parts.append({"kind": "form", "title": "Remove and erase", "do": do, "key": "erase", "complete": True,
                       "info": ERASE_RENTED_INFO if q["rented"] else ERASE_INFO, "fields": erase_fields(q),
                       "submit": button("Remove and erase", do, "destructive")})
+    parts.append({"kind": "note", "text": REMOVE_NETWORK, "links": [], "where": "page"})
+    return place
+
+
+REMOVE_NETWORK = "The whole network: Kiwi Server, menu, Delete network."        # (the control node goes with it: no button here)
+DELETE_INFO = "Permanent: every machine loses its LUKS keys, the control node last. No LUKS password opens their disks again."
+DELETE_ASKING = "Asking every machine for its disks and backups. This takes a few minutes."
+DELETE_OWN = "The backups on this network's own machines go with it."
+DELETE_KEPT = "Signed, encrypted for the recovery key, read back and compared. Not opened with the recovery key: this computer does not have it."
+DELETE_OUTSIDE = "Backups outside the network need its secrets: keep a network backup."
+DELETE_STATES = {"waits": "Waiting", "begins": "Being erased…", "done": "Erased", "left": "Not erased", "unsure": "Not confirmed", "stays": "Left as it is, with its data"}
+
+
+def _stays_rows(q, leave=()):
+    """What is still readable or in one piece somewhere when the network is gone: (machine and disk, why)."""
+    rows = [row(r["host"], DELETE_STATES["unsure" if r.get("unsure") else "stays"]) for r in q["rows"] if r["host"] in leave]
+    return rows + [row("%s: %s" % (r["host"], a), b) for r in q["rows"] if not r["erased"] and r["host"] not in leave
+                   for (a, b), d in zip(disk_rows(r), r["disks"]) if d["fate"] != "goes" and d["what"] != "boot"]
+
+
+def delete_place(q):
+    """Delete network, Kiwi Server's window (netdelete.look; {"name", "asking"} while the machines are asked): what goes, which machines
+    stop it, what is nowhere else, what stays; then a network backup or none, and the network's name. `began`: an earlier run was cut off."""
+    parts, began = [], q.get("began") or {}
+    place = {"key": "delete-network", "title": "Delete network", "sub": q["name"], "parts": parts}
+    if began.get("done"):
+        parts.append({"kind": "note", "text": "This network is deleted. Its folder is still on this controller.", "links": []})
+        return place
+    if began:
+        parts.append({"kind": "banner", "title": "Deletion not finished", "level": "warn", "button": button("Keep the rest", "keep-rest:", ask=[
+            "Keep the rest?", "No other machine is erased. The ones that are left stay a network.", "Keep the rest"])})
+    if q.get("asking"):
+        parts.append({"kind": "note", "text": DELETE_ASKING, "links": []})
+        return place
+    if q.get("error"):
+        parts.append({"kind": "note", "text": "Not now: %s" % q["error"], "links": []})
+        return place
+
+    def line(r):
+        if r["erased"]:
+            return DELETE_STATES["done"]
+        if r["why"]:
+            return r["why"]
+        n = sum(1 for d in r["disks"] if d["fate"] == "goes")
+        return "Formatted at its hosting provider" if r["rented"] else "%s LUKS keys" % (
+            "Its disk loses its" if n == 1 else "%d disks lose their" % n)
+    parts.append(group("Machines", [row(r["host"], line(r)) for r in q["rows"]]))
+    lost = {}
+    for r in q["rows"]:
+        for x in r["lost"]:
+            lost.setdefault((r["host"], x["why"]), []).append(lost_label(x["what"], r))
+    if lost:
+        parts.append(group("Lost for good", [row("%s: %s" % (host, ", ".join(whats)), why) for (host, why), whats in lost.items()]))
+    parts.append({"kind": "note", "text": DELETE_OWN, "links": []})
+    if q["outside"]:
+        parts.append({"kind": "note", "text": DELETE_OUTSIDE, "links": []})
+    if _stays_rows(q):
+        parts.append(group("Not erased", _stays_rows(q)))
+    if q["desktops"]:
+        parts.append(group("Desktops", [row(n, "Opens with its LUKS password alone: note it first") for n in q["desktops"]]))
+    stops = [r for r in q["rows"] if r["why"]]
+    fields = [{"name": "leave:" + r["host"], "kind": "check", "label": "Leave " + r["host"], "required": True,
+               "hint": "Its erase is not confirmed" if r.get("unsure") else "As it is, with its data"} for r in stops]
+    fields.append({"name": "backup", "kind": "choice", "label": "Network backup", "required": True, "pattern": "keep|none",
+                   "options": [("", "Choose…"), ("keep", "Keep a file"), ("none", "Keep none")]})
+    fields.append({"name": "typed", "label": "Type " + q["name"], "required": True, "pattern": re.escape(q["name"])})
+    parts.append({"kind": "form", "title": "Delete network", "do": "delete-network:", "key": "delete", "complete": True, "info": DELETE_INFO, "fields": fields,
+                  "submit": button("Delete network", "delete-network:", "destructive")})
+    return place
+
+
+def delete_progress(q, states, leave=(), ended="", kept="", said=""):
+    """The same window while it runs and when it has ended. `states`: {machine: begins, done, left}; `ended`: "" (it runs), "done", "stopped"
+    (`said`: why); `kept`: the file of the network backup."""
+    left = {r["host"]: ("unsure" if r.get("unsure") else "stays") if r["host"] in leave else "done" if r["erased"] else "waits" for r in q["rows"]}
+    now = {n: states.get(n, s) for n, s in left.items()}
+    if ended == "stopped":
+        now = {n: {"waits": "left", "begins": "unsure"}.get(s, s) for n, s in now.items()}
+    parts = [group("Machines", [row(n, DELETE_STATES[s], dot={"done": "ok", "left": "bad", "unsure": "bad", "begins": "warn"}.get(s, "dim")) for n, s in now.items()])]
+    place = {"key": "delete-network", "title": "Delete network", "sub": q["name"], "parts": parts}
+    if not ended:
+        parts.append({"kind": "note", "text": "This window can be closed. Delete network goes on where it stopped.", "links": []})
+        return place
+    if ended == "stopped":
+        parts.insert(0, {"kind": "note", "text": "Stopped: %s" % said if said else "Stopped.", "links": []})
+        parts.append({"kind": "note", "text": "The machines that are left still work. Delete network goes on from here.", "links": []})
+        return place
+    parts.insert(0, {"kind": "note", "text": "%s is deleted." % q["name"], "links": []})
+    parts.append(group("Left", ([row("Network backup", kept, info=DELETE_KEPT)] if kept else []) + [row("Network folder", q["folder"])] +
+                       ([row("Synced folder", q["synced"])] if q.get("synced") else []) + _stays_rows(q, leave) +
+                       [row(n, "Rented: cancel it at its hosting provider") for n in q["rented"]]))
     return place
 
 
@@ -4748,7 +4867,7 @@ def sidebar(net):
     the foot (a line leads to them), and the secret store's line with its one button."""
     ms, locked = net["machines"], net.get("locked")
     c = counts(net)                     # (the same numbers as Overview's and Machines')
-    states, total = c["list"], c["total"]
+    states, total = c["list"], c["all"]
     s = net.get("store") or {}
     if not s:
         store = None

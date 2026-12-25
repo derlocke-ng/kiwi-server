@@ -1461,7 +1461,7 @@ its unlock tunnel. That key opens no disk. When a machine is removed, erased or 
 The machine's LUKS passwords are deleted with it. While a LUKS disk on it was not erased, or a data disk it has or had was not
 attached, they are set aside in the secret store instead (`secrets/luks/removed/<day>/`): that disk may still open with them.
 
-The control node is not erased this way. A copy of the disk made earlier, by you or by a provider Kiwi is not logged in
+The control node is not erased this way, only with the whole network (below). A copy of the disk made earlier, by you or by a provider Kiwi is not logged in
 to, still opens with the old LUKS password.
 
 `remove` alone does not touch the machine. It still has what it had: wipe it, or power it off.
@@ -1469,3 +1469,45 @@ What the network kept for it is set aside in the secret store, not deleted: the 
 apps (`secrets/pins.json`, under `removed/<day>/`) and its disk's LUKS passwords
 (`secrets/luks/removed/<day>/`). The disk still unlocks with that LUKS password until it is
 wiped. A machine added later under the same name makes its own.
+
+### Delete a network
+
+In Kiwi Server: *Delete network…*, the last entry of the menu. The window lists what goes, which machines do not answer and
+what no other place has. Then you choose whether to keep a network backup and type the network's name. It shows each
+machine as it is erased, and at the end what is left. It can be closed: until the deletion is finished, Kiwi Server says so
+at the top of its window, and *Go on…* continues with the machines that are left. *Keep the rest* ends it there, and those
+machines stay a network. The control page has no such entry, because the control node goes with the network.
+
+The same on the command line:
+
+```bash
+kiwi-server delete-network fleet.yaml --backup ~/Documents --dry-run
+kiwi-server delete-network fleet.yaml --backup ~/Documents
+```
+
+Every machine is erased as with `remove --erase`: the nodes first, those that keep the backups of others after them, then
+the masters, the control node last. Run it on a controller, in the LAN of the control node: without its master the
+control node is not reachable over the VPN. Its address there can come from a DHCP server.
+
+First it syncs this copy of the network, with the control node or the synced folder, and compares its machines with the
+control node's. When that is not possible, nothing is erased. It does the same once more before the last master goes: a
+machine added meanwhile keeps its master. After the first sync it looks at every machine and at the providers of
+rented servers, and lists the disks and the data that go. The backups that the network keeps on its own machines go with
+it, so an app counts as lost unless it has a copy outside. It names the desktops whose disks open with the network's Tang
+servers: note their LUKS passwords first.
+
+It asks for the name of the network (`--name NAME` gives it on the command line), and on every run for one of two:
+`--backup FOLDER` keeps a network backup on the controller before the first machine is erased: its secret store is encrypted
+anew for the recovery key, the file is signed, written, read back and compared. It is not opened with the recovery key: the
+controller does not have it. The folder may not be the network's own, the synced folder, a folder in memory (tmpfs), or a share
+of a machine of the network. `--no-backup` keeps none. A network backup holds the settings and secrets, not the data of the apps.
+
+A machine that does not answer or whose disk is not encrypted stops it before anything is erased. `--leave quince`
+leaves that machine as it is, with its data. What was listed is written down with the name you type, and each machine is
+compared with it right before its turn: one that is another machine by then, has other disks or has data that was not
+listed is left alone and named, and the others go on. The last master and the control node stay then, so that the machine
+can still be reached.
+
+When it was cut off, the same command goes on with the machines that are left. `--keep-rest` ends it there instead: they
+stay a network. A machine that was told to erase its disks and has not answered since stops it too: start it, or name it with
+`--leave`. The end then says that its erase is not confirmed. If it was erased, its disk refuses its LUKS password at the next start. The folder of the network on your controllers stays; delete it there.

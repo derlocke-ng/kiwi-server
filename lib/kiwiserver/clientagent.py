@@ -62,7 +62,9 @@ LIMIT = 64 * 1024
 # with the connection also after NetworkManager was restarted
 # 59: a master by a DNS name is followed to a new address, both masters: while it is silent its name is asked through the other
 # master, else outside the VPN, and its connection is made anew from the last profile (backlog 478)
-VERSION = 59        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 60: with the kill switch armed, a master's new address that the kill switch found (kiwi-killswitch 0.8.0, network_master_found) is
+# taken; its file names each master's server (backlog 517 a)
+VERSION = 60        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -1845,6 +1847,7 @@ looked() {      # [quick]: the look itself, by whoever holds the lock
             note "$st/ksmode" "$mode"
             conns_again
             masters_read                                    # (conns_again may have made them anew)
+            ks_moved; masters_read
             masters_set yes
             if [ "$(cat "$st/auto" 2>/dev/null)" = off ]; then
                 # Auto-connect off: its VPN is not moved. Its first master carries the Internet (or none, with the
@@ -2502,6 +2505,30 @@ peer_key() {    # CONNECTION: the WireGuard key of its master as NetworkManager 
     local kf; kf=$(nmcli -t -f NAME,FILENAME connection show 2>/dev/null | awk -F: -v n="$1" '$1 == n {print $2; exit}')
     [ -n "$kf" ] && [ -f "$kf" ] && sed -n 's/^\[wireguard-peer\.\([A-Za-z0-9+/=]*\)\]$/\1/p' "$kf" | head -n 1
 }
+ks_found() {    # LETTER NAME: the address the kill switch found for this master (from STAT): kiwi-killswitch 0.8.0 asks a master's `server` itself,
+    # past the VPN, once no master has had a session for 20 s, and says `network_master_found = NAME ADDRESS[, NAME ADDRESS]`, NAME
+    # the master's in its file (or its server)
+    local x n a _x
+    x=$(printf '%%s\n' "$STAT" | ks_key network_master_found)
+    [ -n "$x" ] || return 0
+    while read -r n a _x; do
+        [ "$n" = "${MN[$1]:-}" ] || [ "$n" = "$2" ] || continue
+        a=$(printf '%%s\n' "$a" | v4s); [ -z "$a" ] || { echo "$a"; return 0; }
+    done <<< "${x//, /$'\n'}"
+}
+ks_moved() {    # by whoever holds the watch's lock: the masters whose new address the kill switch found, made anew at it (as follow does)
+    local l f eph epi a again=
+    [ -s "$st/vpn.profile" ] && [ ! -s "$wst/home" ] || return 0
+    for l in a b; do
+        f=$st/vpn.endpoint; [ "$l" = a ] || f=$st/vpn-b.endpoint
+        [ -n "${MN[$l]:-}" ] && read -r eph epi 2>/dev/null < "$f" && [ -n "$eph" ] || continue
+        a=$(ks_found "$l" "$eph"); [ -n "$a" ] && [ "$a" != "$epi" ] || continue
+        say "the kill switch found its master $eph at $a (was $epi): its VPN connection ${MC[$l]} is made anew"
+        FOUND[$l]=$a; again=$again$l
+    done
+    [ -n "$again" ] || return 0
+    vpn_part "$st/vpn.profile" again "$again"; FOUND=(); unset ACTIVE FILES
+}
 follow() {      # a master by a DNS name (one at home, whose line gets a new address) is followed to its new address (backlog 478).
     # One that answers through its connection: its name as the VPN gives it; one of several addresses of the name is no move then.
     # One that has been silent since the report before (a minute; two lost pings alone are no silence): every name goes into a tunnel
@@ -2535,6 +2562,7 @@ follow() {      # a master by a DNS name (one at home, whose line gets a new add
             CARDS=; [ "$(printf '%%s\n' "$STAT" | ks_key armed | tr 'A-Z' 'a-z')" = true ] || cards_out
             # shellcheck disable=SC2086 # (cards, a space between)
             all=$(name_on "$eph" $via $CARDS)
+            [ -n "$all" ] || all=$(ks_found "$l" "$eph")         # (what the kill switch found: there only while no master has a session)
         fi
         [ -n "$all" ] || continue
         case " $all " in *" $epi "*) [ -n "$since" ] || continue ;; esac
@@ -3301,6 +3329,20 @@ def _conf_lists(text):
     return mesh, dns
 
 
+_SERVER = re.compile(r"^(?=.{1,253}$)(?!.*\.\.)[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*\.?$")
+
+
+def _conf_server(text):
+    """The DNS name a WireGuard config's master is dialled by (its Endpoint without the port), or "" for an address or none. The kill
+    switch looks it up itself while no master has a session (kiwi-killswitch 0.8.0, `server`; backlog 517)."""
+    for line in text.splitlines():
+        key, _eq, value = line.partition("=")
+        if key.strip().lower() == "endpoint":
+            host = value.strip().rpartition(":")[0]
+            return host if _SERVER.match(host) and not re.fullmatch(r"[0-9.]+", host) else ""
+    return ""
+
+
 def killswitch_masters(network, block, masters):
     """kiwi-killswitch's /etc/kiwi-killswitch/network.json, version 2 (its docs/network-masters.md), for a desktop with a
     place on the VPN: the modes it may use and its default, its masters, what a managed one may reach on the LAN. `masters`: [(name,
@@ -3308,7 +3350,7 @@ def killswitch_masters(network, block, masters):
     two. Each master's ranges are its VPN subnet and those its config routes; one another master has is left out (the
     kill switch takes no range twice), and each master's own VPN subnet is its own before any config names it. A master
     whose VPN subnet lies in another's has no range and is left out (config refuses such a network). Its resolvers are
-    the config's, inside its ranges. No master has domains of its own: each one's DNS answers every name of the network
+    the config's, inside its ranges; `server`, the name a master is dialled by, where it is one. No master has domains of its own: each one's DNS answers every name of the network
     with addresses in its own VPN subnet (two-masters.md), so a name tied to one master would go with it; the connections
     carry them (`search`). No LAN is trusted (pc-at-home.md): `gateways` is empty (the kill switch wants the field), and the agent adds the network's
     nodes, whose handshake it may try (ks_text), as it has them from the control node. Never more of anything than the kill
@@ -3352,7 +3394,8 @@ def killswitch_masters(network, block, masters):
                 continue
             if any(ip in n for n in nets) and str(ip) not in ips and len(ips) < KS_RESOLVERS:
                 ips.append(str(ip))
-        out.append({"name": name, "vpn": conn, "mesh": [str(n) for n in nets], "dns": ips, "domains": []})
+        out.append(dict({"name": name, "vpn": conn, "mesh": [str(n) for n in nets], "dns": ips, "domains": []},
+                        **({"server": _conf_server(text)} if _conf_server(text) else {})))
     if not out:
         return None
     allow = lan_allow(block) if managed else []

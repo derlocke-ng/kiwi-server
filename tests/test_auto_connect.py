@@ -165,6 +165,16 @@ class TestTheProfile(unittest.TestCase):
         self.assertEqual((v2["modes"], v2["default"], v2["locked"]), (["full"], "full", True))     # a managed desktop's
         self.assertIsNone(clientagent.killswitch_masters("home", {}, []))
 
+    def test_each_master_by_a_name_is_named_to_the_kill_switch(self):
+        """Backlog 517 a: the kill switch looks a master's name up itself while no master has a session: `server`, the name its
+        connection dials, without the port; none for a master at an address."""
+        a = CONF_A.replace("203.0.113.10", "home.example.org")
+        v2 = clientagent.killswitch_masters("home", {}, [("crumble", "kiwi-home", a, "10.10.0.0/16"),
+                                                         ("crumble-b", "kiwi-home-b", CONF_B, "10.11.0.0/16")])
+        self.assertEqual([m.get("server") for m in v2["masters"]], ["home.example.org", None])
+        for bad in ("[2001:db8::1]", "-x.example.org", "a..b", "10.0.0.1"):
+            self.assertEqual(clientagent._conf_server(CONF_A.replace("203.0.113.10", bad)), "", bad)
+
     def test_what_a_managed_desktop_may_reach_on_the_lan(self):
         one = [("crumble", "kiwi-home", CONF_A, "10.10.0.0/16")]
         block = {"kind": "managed", "lan_allow": [{"name": "Printer", "address": "192.168.1.50"}, {"name": "Lab", "address": "10.20.0.0/24", "anywhere": True}]}
@@ -2571,6 +2581,35 @@ class TestOneMaster(Harness):
         self.w("out.enp1s0.vpn.test", "203.0.113.77\n")
         self.silent_at(5000, 5060, 5120)
         self.assertEqual((self.read("resolved"), self.read("nm").count("connection import")), ("", 1))
+
+    def test_the_address_the_kill_switch_found_is_taken(self):
+        """Backlog 517 a: with the kill switch armed the agent asks no name outside the VPN; the kill switch does, and says what it found
+        (network_master_found). The watch's look makes the connection anew at once, and so does a report; an answer that names the
+        address in use, or another master, changes nothing."""
+        self.named(a="vpn.test")
+        self.w("ip.vpn.test", "203.0.113.9\n")
+        self.lan("10.79.0.9")
+        self.apply()
+        self.w("active", "kiwi-home\n"), self.w("silent", "10.10.0.1\n"), self.w("served", "")
+        self.w("out.enp1s0.vpn.test", "203.0.113.5\n")
+        armed = FULL + "armed = true\n"
+        for found in ("crumble 203.0.113.9", "other 203.0.113.44, nobody 203.0.113.45", "crumble 300.1.2.3"):
+            self.w("ks-status", armed + "network_master_found = %s\n" % found)
+            self.w("now", "4000\n"), self.w("nm", "")
+            self.quiet_run("look")
+        self.assertEqual(self.read("imported.kiwi-home").count("203.0.113.9:51820"), 1)
+        self.w("ks-status", armed + "network_master_found = other 198.51.100.1, crumble 203.0.113.77\n")
+        self.w("now", "4015\n"), self.w("nm", "")
+        self.quiet_run("look")
+        self.assertIn("Endpoint = 203.0.113.77:51820", self.read("imported.kiwi-home"))
+        self.assertEqual(self.read("state/vpn.endpoint"), "vpn.test 203.0.113.77\n")
+        self.assertIn("the kill switch found its master vpn.test at 203.0.113.77 (was 203.0.113.9)", self.read("logged"))
+        # a report finds it as well (the watch did not run), and asks nothing outside the VPN itself
+        self.w("ks-status", armed + "network_master_found = vpn.test 203.0.113.78\n")
+        self.silent_at(5000, 5060)
+        self.assertIn("Endpoint = 203.0.113.78:51820", self.read("imported.kiwi-home"))
+        self.assertEqual(self.read("resolved"), "")
+        self.assertEqual(self.policy()["masters"][0]["server"], "vpn.test")
 
     def test_a_name_without_an_address_at_first_is_followed(self):
         """Review of #1233, 9: the name gave no address when the connection was made (NetworkManager was left to ask it): follow

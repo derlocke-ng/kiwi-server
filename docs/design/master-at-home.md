@@ -68,9 +68,14 @@ Many home lines get a new address with every reconnect, on some lines every nigh
 provider, everything goes on through it. With the only master at home, everything outside is off the VPN for that time;
 machines at the home site go on over the LAN endpoint.
 
-**A desktop with the kill switch armed** sends every name into the VPN and shuts other resolvers out. With two masters the other
-one answers the name. With the only master moved, nothing answers it until the kill switch looks the name up itself, as it does
-for a person's own VPN (DNS over HTTPS). That is the kill switch's part.
+**A desktop with the kill switch armed** sends every name into the VPN and shuts other resolvers out; the agent asks none outside
+it then. With two masters the other one answers the name. With the only master moved, the kill switch looks the name up itself
+(kiwi-killswitch 0.8.0): its network file names each master's `server`, the DNS name it is dialled by. Once no master has had a
+session for 20 s, the kill switch asks for exactly that name by DNS over HTTPS, past the VPN, and opens the address it found for
+WireGuard's own packets only. Its status says `network_master_found` ("NAME ADDRESS"), and the agent makes that master's
+connection anew at that address, at once in the watch and with the next report. An answer that still has the address in use
+finds nothing (the master is only down), and an address left is not taken again for ten minutes. Worst case about 3 minutes
+(WireGuard gives a silent session up after that) plus the lookup.
 
 ## Unlock from outside and Allow once
 

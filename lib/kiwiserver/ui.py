@@ -2820,7 +2820,18 @@ REMOVE_NETWORK = "The whole network: Kiwi Server, menu, Delete network."        
 DELETE_INFO = "Permanent: every machine loses its LUKS keys, the control node last. No LUKS password opens their disks again."
 DELETE_ASKING = "Asking every machine for its disks and backups. This takes a few minutes."
 DELETE_OWN = "The backups on this network's own machines go with it."
-DELETE_KEPT = "Signed, encrypted for the recovery key, read back and compared. Not opened with the recovery key: this computer does not have it."
+DELETE_KEPT = "Signed, encrypted for the recovery key, read back and compared. Not checked with the recovery key: this computer does not have it."
+DELETE_OPENED = "Signed, encrypted for the recovery key, read back and compared. Checked with the recovery key before the first machine went."
+# (the step after Keep a file: why a delete asks for the recovery key. The owner, 25 Dec 2026: "Why is it called delete network if we
+# are recovering it?")
+DELETE_KEY_TITLE = "Check recovery key"
+DELETE_KEY_LINE = "Proves it opens the network backup first"
+DELETE_KEY_INFO = "The network backup is the only way back once the network is deleted, and only the recovery key opens it. This computer cannot."
+DELETE_KEY_SKIP = "Without it, the network backup stays unchecked."
+# (the brief's "Not this network's recovery key. Nothing was erased." is 52 characters: a row's line has 50 (tests/test_short_texts.py),
+# its title three words)
+DELETE_KEY_WRONG, DELETE_KEY_WRONG_TITLE = "Not this network's key. Nothing was erased.", "Wrong recovery key"
+DELETE_KEY_CHECKED, DELETE_KEY_NOT = "Checked: it opens the network backup", "Not checked"
 DELETE_OUTSIDE = "Backups outside the network need its secrets: keep a network backup."
 DELETE_STATES = {"waits": "Waiting", "begins": "Being erased…", "done": "Erased", "left": "Not erased", "unsure": "Not confirmed", "stays": "Left as it is, with its data"}
 
@@ -2883,9 +2894,24 @@ def delete_place(q):
     return place
 
 
-def delete_progress(q, states, leave=(), ended="", kept="", said=""):
+def delete_key_place(q, said=""):
+    """Delete network's step after Keep a file, in Kiwi Server's window: the recovery key, which the network backup is checked with
+    once it is written, before the first machine goes (netdelete.keep_backup); or Skip. `said`: why the last one was not taken
+    (DELETE_KEY_WRONG, or what `recovery --try` said), as an error where it happened (docs/design/look.md). The key is compared and
+    passed on stdin, never shown again (the owner, 25 Dec 2026)."""
+    parts = [group("", [row(DELETE_KEY_WRONG_TITLE, said, icon=["dialog-warning-symbolic", "bad", ""], lines=0) if said == DELETE_KEY_WRONG
+                        else failed("Not checked", said)])] if said else []
+    parts.append({"kind": "form", "title": DELETE_KEY_TITLE, "desc": DELETE_KEY_LINE, "do": "delete-key:", "key": "delete-key", "complete": True,
+                  "info": DELETE_KEY_INFO, "fields": [{"name": "recovery", "label": "Recovery key", "kind": "password", "required": True,
+                                                       "autocomplete": "off"}],
+                  "submit": button("Check", "delete-key:", "suggested")})
+    parts.append({"kind": "note", "text": DELETE_KEY_SKIP, "links": [("Skip", "delete-key-skip:")]})
+    return {"key": "delete-network", "title": "Delete network", "sub": q["name"], "parts": parts}
+
+
+def delete_progress(q, states, leave=(), ended="", kept="", said="", opened=False):
     """The same window while it runs and when it has ended. `states`: {machine: begins, done, left}; `ended`: "" (it runs), "done", "stopped"
-    (`said`: why); `kept`: the file of the network backup."""
+    (`said`: why); `kept`: the file of the network backup, `opened`: whether the recovery key opened it."""
     left = {r["host"]: ("unsure" if r.get("unsure") else "stays") if r["host"] in leave else "done" if r["erased"] else "waits" for r in q["rows"]}
     now = {n: states.get(n, s) for n, s in left.items()}
     if ended == "stopped":
@@ -2900,7 +2926,9 @@ def delete_progress(q, states, leave=(), ended="", kept="", said=""):
         parts.append({"kind": "note", "text": "The machines that are left still work. Delete network goes on from here.", "links": []})
         return place
     parts.insert(0, {"kind": "note", "text": "%s is deleted." % q["name"], "links": []})
-    parts.append(group("Left", ([row("Network backup", kept, info=DELETE_KEPT)] if kept else []) + [row("Network folder", q["folder"])] +
+    key = row("Recovery key", DELETE_KEY_CHECKED if opened else DELETE_KEY_NOT, dot="ok" if opened else "warn")
+    parts.append(group("Left", ([row("Network backup", kept, info=DELETE_OPENED if opened else DELETE_KEPT), key] if kept else []) +
+                       [row("Network folder", q["folder"])] +
                        ([row("Synced folder", q["synced"])] if q.get("synced") else []) + _stays_rows(q, leave) +
                        [row(n, "Rented: cancel it at its hosting provider") for n in q["rented"]]))
     return place

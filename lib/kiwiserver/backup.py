@@ -26,6 +26,7 @@ the store, outside that copy's encryption (its key is in them): the offsite host
 network back (offsite.py, kiwi-server restore --offsite):
   age -d -i KEYFILE 20261225T030000Z.age > X
 """
+import contextlib
 import datetime
 import io
 import json
@@ -35,12 +36,14 @@ import shutil
 import hashlib
 import hmac
 import shlex
+import signal
 import stat
 import subprocess
 import sys
 import tarfile
 import zlib
 import tempfile
+import threading
 import time
 import yaml
 
@@ -551,29 +554,49 @@ def made_at(data):
         return None
 
 
+@contextlib.contextmanager
+def stopped_as_interrupt():
+    """SIGTERM (Stop in Kiwi Server, a shutdown) as Ctrl+C while this runs, so that what it staged or wrote is cleaned up on the way
+    out (Python's own SIGTERM ends the process at once, past every `finally`). SIGKILL cannot be caught: what open_copy stages is
+    encrypted and in memory (XDG_RUNTIME_DIR, /dev/shm), and goes with the session. Only in the main thread, where signals are."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(_sig, _frame):
+        raise KeyboardInterrupt()
+    before = signal.signal(signal.SIGTERM, stop)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, before)
+
+
 def open_copy(data, identity, unsigned_ok=False, emergency=False):
     """(the fleet file's name, {name: plain bytes}, the store's two files) of a copy, opened
-    with a key of its store. Nothing reaches a disk: what age reads is staged in memory. Its
-    signature is checked first (check_signature; `emergency`: `identity` is the emergency key, from parts)."""
+    with a key of its store. Nothing reaches a disk: what age reads is staged in memory, and is
+    removed on every way out, a SIGTERM too (stopped_as_interrupt). Its signature is checked first
+    (check_signature; `emergency`: `identity` is the emergency key, from parts)."""
     manifest, files = read_copy(data)
     plain = {}
-    tmp = tempfile.mkdtemp(prefix="kiwi-copy-", dir=os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm")
-    try:
-        staged = os.path.join(tmp, "one.age")
-        for name in [storemod.FILE] + sorted(n for n in files if n not in (storemod.FILE, storemod.RECIPIENTS)):
-            util.write_bytes(staged, files[name], 0o600)
-            try:
-                opened = storemod.decrypt_file(identity, staged)
-            except storemod.AgeTooOld:
-                raise           # the key may be right: this computer's age is too old for it, and it says what helps
-            except KiwiError:
-                if name == storemod.FILE:
-                    raise util.NamedError("copy-key-wrong", "that key does not open this network backup")
-                raise KiwiError("the network backup is damaged: the key opens its secret store but not %s" % name)
-            if name != storemod.FILE:
-                plain[name[:-4]] = opened
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+    with stopped_as_interrupt():
+        tmp = tempfile.mkdtemp(prefix="kiwi-copy-", dir=os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm")
+        try:
+            staged = os.path.join(tmp, "one.age")
+            for name in [storemod.FILE] + sorted(n for n in files if n not in (storemod.FILE, storemod.RECIPIENTS)):
+                util.write_bytes(staged, files[name], 0o600)
+                try:
+                    opened = storemod.decrypt_file(identity, staged)
+                except storemod.AgeTooOld:
+                    raise           # the key may be right: this computer's age is too old for it, and it says what helps
+                except KiwiError:
+                    if name == storemod.FILE:
+                        raise util.NamedError("copy-key-wrong", "that key does not open this network backup")
+                    raise KiwiError("the network backup is damaged: the key opens its secret store but not %s" % name)
+                if name != storemod.FILE:
+                    plain[name[:-4]] = opened
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
     # the key opens it: now whether it is the network's own (a forged one opens with it too)
     said = check_signature(manifest, identity, unsigned_ok, emergency)
     if said:

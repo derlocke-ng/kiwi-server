@@ -5,12 +5,15 @@ It works on what the network is now: this copy is synced with the control node (
 compared with the control node's; without that nothing is erased. Then everything is looked at, and nothing is touched while a machine
 would be left with its data: one that does not answer, whose disk is not encrypted, or whose server at the provider is not
 surely it, stops it, unless the person names it (--leave). What was shown of each machine, and what of it is nowhere outside the
-network, is written down with the typed name. Each run asks what stays of the network: a network backup, which is written and read
-back before the first machine goes, or none. Then, one after the other, each as `remove --erase` does it: cut off anywhere, what is
-left is a smaller network that works, and the same command goes on. Before its turn each machine is compared with what was shown: one
+network, is written down with the typed name. Each run asks what stays of the network: a network backup, which is written, read
+back and checked with the recovery key (unless the person skips that) before the first machine goes, or none. The key is read and
+compared first of all, before anything is started. Then, one after the
+other, each as `remove --erase` does it: cut off anywhere, what is left is a smaller network that works, and the same command goes on. Before its turn each machine is compared with what was shown: one
 that is another one by then is left alone and named, and the others go on. The last master and the control node are erased at the end,
 in that order, and stay in the fleet file as erased; while a machine nobody gave up is still there, they stay with it."""
 import argparse
+import contextlib
+import getpass
 import ipaddress
 import json
 import os
@@ -268,7 +271,10 @@ def differs(row, shown):
 
 # what is checked of the network backup before the first machine goes, and what is not
 KEPT_CHECKED = "signed, encrypted for the recovery key, read back and compared"
-KEPT_NOT = "not opened with the recovery key: this computer does not have it"
+KEPT_NOT = "not checked with the recovery key: this computer does not have it"
+KEPT_OPENED = "checked with the recovery key"
+NOT_THE_KEY = "that is not this network's recovery key"
+NOT_THE_KEY_APP = "Not this network's recovery key. Nothing was erased."
 _NET_FS = ("nfs", "nfs4", "cifs", "smb3", "smbfs", "fuse.sshfs", "sshfs", "davfs", "fuse.davfs2", "fuse.rclone", "9p", "ceph", "glusterfs",
            "fuse.glusterfs")
 
@@ -351,26 +357,142 @@ def _for_recovery(fleet, path, manifest, files, key):
         raise KiwiError("the network backup in %s is not encrypted for this network's recovery key: nothing was erased" % path)
 
 
-def keep_backup(fleet, folder):
-    """The network backup into `folder` on this controller, checked as KEPT_CHECKED says: its path."""
+def _no_store():
+    return util.Worded("this network has no secret store: make its network backup with its passphrase first (kiwi-server "
+                       "backup --local), then --no-backup",
+                       "this network has no secret store: make its network backup with its backup passphrase first")
+
+
+def keep_backup(fleet, folder, recovery=""):
+    """The network backup into `folder` on this controller, checked as KEPT_CHECKED says, and with the recovery key, where it is given,
+    opened as a restore opens it (open_kept): its path. A file that does not pass all of it, or whose check was stopped (Ctrl+C, a
+    SIGTERM: Stop in Kiwi Server), is removed: it is no network backup, and nothing was erased."""
     if not backup.has_store(fleet):
-        raise util.Worded("this network has no secret store: make its network backup with its passphrase first (kiwi-server "
-                          "backup --local), then --no-backup",
-                          "this network has no secret store: make its network backup with its backup passphrase first")
+        raise _no_store()
     folder = place_for_backup(fleet, folder)
     key = _sealed(fleet)
     data = backup.create_copy(fleet)
     short = backup.shortfalls(fleet, data)
     if short:
         raise KiwiError("the network backup is not complete: %s. Nothing was erased" % "; ".join(str(x) for x in short))
-    path = backup.store_local(data, folder, backup.archive_name(fleet))
-    with open(path, "rb") as fh:
-        os.fsync(fh.fileno())
-        kept = fh.read()
-    if kept != data:
-        raise KiwiError("%s does not hold what was written: nothing was erased" % path)
-    _for_recovery(fleet, path, *backup.read_copy(kept), key)
+    path = None
+    try:
+        with backup.stopped_as_interrupt():
+            path = backup.store_local(data, folder, backup.archive_name(fleet))
+            with open(path, "rb") as fh:
+                os.fsync(fh.fileno())
+                kept = fh.read()
+            if kept != data:
+                raise KiwiError("%s does not hold what was written: nothing was erased" % path)
+            _for_recovery(fleet, path, *backup.read_copy(kept), key)
+            if recovery:
+                open_kept(path, recovery)
+    except BaseException:
+        if path is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+        raise
     return path
+
+
+class NotTheKey(util.NamedError):
+    """Not this network's recovery key (open_kept), named as `recovery --try` names it."""
+    def __init__(self, message=NOT_THE_KEY, page=None):
+        super().__init__("not-the-recovery-key", message, page)
+
+
+def _not_the_key():
+    return NotTheKey("%s: nothing was erased. Give it again, or --skip-key" % NOT_THE_KEY, NOT_THE_KEY_APP)
+
+
+def recovery_key(args):
+    """The recovery key that the network backup is checked with before the first machine goes (the owner, 25 Dec 2026: a key nobody
+    holds any more would show only once everything is erased), or "" where it is left out (--skip-key, Enter alone at the terminal).
+    Read and compared with the store's list first of all, before anything is started (the outside review, 25 Dec 2026: the network's
+    loading starts ssh-keygen, git and systemd-run, the sync and the look ssh, and each of them had stdin with the key still in it; a
+    wrong key was found only after the sync had sent this copy and every machine was asked). From stdin with --key-stdin (Kiwi
+    Server, a script), at the terminal without echo. It is kept in memory only: no file, no log, no argument."""
+    if not args.backup:
+        if args.key_stdin or args.skip_key:
+            raise KiwiError("--key-stdin and --skip-key go with --backup: nothing was erased")
+        return ""
+    if args.key_stdin and args.skip_key:
+        raise KiwiError("either --key-stdin or --skip-key: nothing was erased")
+    if args.skip_key:
+        return ""
+    if args.key_stdin:
+        key = _clean(sys.stdin.readline())
+        if not key:
+            raise KiwiError("no recovery key on stdin (--key-stdin): nothing was erased. --skip-key leaves it out")
+        if not is_the_key(args.fleet, key):
+            raise _not_the_key()
+        return key
+    if not sys.stdin.isatty():
+        raise KiwiError("the network backup is checked with the recovery key before the first machine goes: --key-stdin gives it on stdin, "
+                        "--skip-key leaves that out. Nothing was erased")
+    is_the_key(args.fleet, "")              # (no secret store, no recovery key on its list: said before it is asked for)
+    while True:
+        try:
+            typed = getpass.getpass("Recovery key, to check that it opens the network backup (Enter alone skips this): ")
+        except EOFError:
+            raise KiwiError("no recovery key given: nothing was erased") from None
+        if typed == "":                     # (Enter alone; spaces pasted by mistake are no key, and unseen without echo)
+            return ""
+        key = _clean(typed)
+        if is_the_key(args.fleet, key):
+            return key
+        util.say("%s. Type it again, or press Enter alone to go on without it" % NOT_THE_KEY)
+
+
+def _clean(typed):
+    """The recovery key as it was typed or pasted, in one piece (store.is_recovery reads it so)."""
+    return "".join(str(typed or "").split()).upper()
+
+
+def _public(key):
+    """The public half of a typed key, or "" where it is none (a typo: age-keygen does not take it). Its age being too old, or missing,
+    still says so."""
+    from . import store as storemod
+    if not storemod.is_identity(key):
+        return ""
+    try:
+        return storemod.public_of(key)
+    except storemod.NotAKey:
+        return ""
+
+
+def is_the_key(fleet_path, key):
+    """Whether `key` is the recovery key on the secret store's list, compared as the Recovery plan's Try… does it (store.is_recovery):
+    nothing is opened, and nothing but age-keygen is started. A network without a secret store, or whose list names no recovery key, is
+    refused in words."""
+    from . import store as storemod
+    st = storemod.Store.for_fleet(fleet_path)
+    if not st.exists() or not os.path.isfile(st.recipients):
+        raise _no_store()
+    ours = storemod.recovery_public(util.read_text(st.recipients))
+    if not ours:
+        raise KiwiError("the secret store names no recovery key: nothing would open the network backup once the network is gone. Nothing was erased")
+    return bool(key) and _public(key) == ours
+
+
+def open_kept(path, key):
+    """The network backup in `path`, opened with the recovery key the way a restore opens it (backup.open_copy: the key goes to age on
+    its stdin, what it reads is staged in memory, nothing of it reaches a disk). NotTheKey: not its recovery key;
+    another KiwiError: it does not open."""
+    from . import store as storemod
+    with open(path, "rb") as fh:
+        data = fh.read()
+    _manifest, files = backup.read_copy(data)
+    ours = storemod.recovery_public(files.get(storemod.RECIPIENTS, b"").decode(errors="replace"))
+    if not ours or _public(key) != ours:
+        raise _not_the_key()
+    try:
+        backup.open_copy(data, key)
+    except NotTheKey:
+        raise
+    except KiwiError as e:
+        raise KiwiError("the network backup in %s does not open with the recovery key (%s): it was removed, nothing was erased"
+                        % (path, str(e).rstrip(".")))
 
 
 def _command(argv):
@@ -393,6 +515,8 @@ def run(args):
     from . import cli, ui
     if os.environ.get("KIWI_CONTROL_HOST"):
         raise KiwiError("a network is deleted from a controller: this control node goes with it")
+    # (first of all, before the network is loaded: recovery_key says why)
+    key = "" if args.dry_run or args.porcelain or args.keep_rest else recovery_key(args)
     fleet, roles, ms = cli.load(args)
     if args.keep_rest:
         began = wipe.fleet_state(fleet).get("delete")
@@ -455,16 +579,20 @@ def run(args):
         return
     if bool(args.backup) == bool(args.no_backup):       # (each run: what an earlier one kept can be gone, or older than the network)
         raise KiwiError("say what stays of the network: --backup FOLDER keeps a network backup there, --no-backup keeps none")
+    if key and not is_the_key(fleet.path, key):     # (the list as the sync brought it, before the file is written)
+        raise _not_the_key()
     typed = args.name
     if typed is None and sys.stdin.isatty():
         typed = input("These machines are erased for good, with their data and backups. Type the network's name, %s, to go ahead: " % name)
     if (typed or "").strip() != name:
         raise KiwiError("not confirmed, nothing touched: --name takes the network's name, %s" % name)
     shown = read_shown(args.shown) if args.shown else shown_of(rows)
-    kept = keep_backup(fleet, args.backup) if args.backup else ""
+    kept = keep_backup(fleet, args.backup, key) if args.backup else ""
+    opened = bool(kept and key)
     if kept:
-        say("the network backup is in %s: %s. It was %s" % (kept, KEPT_CHECKED, KEPT_NOT))
-    cli.change_state(fleet, lambda state: state.__setitem__("delete", {"at": int(time.time()), "shown": shown, "leave": leave, "backup": kept}))
+        say("the network backup is in %s: %s. It was %s" % (kept, KEPT_CHECKED, KEPT_OPENED if opened else KEPT_NOT))
+    cli.change_state(fleet, lambda state: state.__setitem__("delete", {"at": int(time.time()), "shown": shown, "leave": leave, "backup": kept,
+                                                                       "opened": opened}))
     own = ["backups-of-" + x for x in fleet.hosts] + ["backups-before-move", "network-backup", *ITS_OWN]          # (ui.DELETE_OWN)
     alone = {}
     for r in [r for r in rows if not r["end"] and r["host"] not in leave]:
@@ -538,6 +666,9 @@ def run(args):
         % (name, ", without %s" % ", ".join(left) if left else "", " The erase of %s is not confirmed: told to erase, %s not answered since."
                                                                       % (", ".join(told), "it has" if len(told) == 1 else "they have") if told else "",
            cli.shown_path(fleet.dir), ", and its copy in the synced folder %s" % synced if synced else ""))
+    began = wipe.fleet_state(fleet).get("delete") or {}
+    if began.get("backup"):
+        say("the network backup is in %s: %s" % (began["backup"], KEPT_OPENED if began.get("opened") else KEPT_NOT))
     if any(h.provider() for h in fleet.hosts.values()):
         say("rented servers still cost money: cancel them at their hosting provider")
 
@@ -546,6 +677,8 @@ def options(s):
     s.add_argument("--name", metavar="NAME", help="the network's name, typed")
     s.add_argument("--backup", metavar="FOLDER", help="keep a network backup in this folder first; asked on every run")
     s.add_argument("--no-backup", action="store_true", help="keep none")
+    s.add_argument("--key-stdin", action="store_true", help="with --backup: the recovery key on stdin, to check the network backup with before the first machine goes")
+    s.add_argument("--skip-key", action="store_true", help="with --backup: do not check the network backup with the recovery key")
     s.add_argument("--leave", metavar="A,B", help="these machines stay as they are, with their data")
     s.add_argument("--keep-rest", action="store_true", help="after a deletion that was cut off: the machines that are left stay a network")
     s.add_argument("--shown", help=argparse.SUPPRESS)       # (what Kiwi Server showed: read_shown)

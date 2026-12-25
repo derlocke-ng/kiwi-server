@@ -182,6 +182,10 @@ class AgeTooOld(KiwiError):
     """Post-quantum keys, and no age here that knows them: neither this computer's nor one in a container image."""
 
 
+class NotAKey(KiwiError):
+    """age-keygen does not take what was typed as a key (a typo: its checksum does not match)."""
+
+
 class KindError(KiwiError):
     """A key of the other kind than the store's."""
 
@@ -353,7 +357,7 @@ def password_identity(password, salt_hex, pq=False):
 def public_of(identity):
     r = _age(["age-keygen", "-y"], is_pq(identity), identity + "\n", text=True)
     if r.returncode != 0 or not r.stdout.startswith("age1"):
-        raise KiwiError("age-keygen did not take the key")
+        raise NotAKey("age-keygen did not take the key")
     return r.stdout.strip()
 
 

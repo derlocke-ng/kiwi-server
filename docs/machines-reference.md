@@ -980,8 +980,9 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
   tunnel), unless the desktop was added as a full tunnel, with everything through the VPN; every
   name is asked at the network's DNS server, so its blocklist works on the desktop wherever it is.
   The VPN carries IPv4 only: with a full tunnel and without kiwi-killswitch, the VPN connection
-  has an unreachable route for all of IPv6 while it is up, so no IPv6 traffic leaves the desktop
-  beside the tunnel (machine agent 42 or later).
+  refuses IPv6 to the Internet while it is up, so none leaves the desktop beside the tunnel and
+  programs use IPv4 at once. The local network's own IPv6 (a printer, a NAS) stays reachable.
+  When the connection goes down, IPv6 is back.
 - With [kiwi-killswitch](https://github.com/derlocke-ng/kiwi-killswitch) on the desktop (0.7.0
   or later), the kill switch decides what goes through the VPN:
   full tunnel (`full`: everything, at home through the site's gateway node, inside the VPN

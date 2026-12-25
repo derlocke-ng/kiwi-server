@@ -15,8 +15,9 @@ CONTROL, back as the spare, must refuse a read and a change by name (409 not-in-
 started no job since SPARE took over (both machines' own records of their jobs, over SSH).
 The control page's name has to lead to SPARE before anything is applied; then SPARE, CONTROL and the masters are applied by it.
 What the network has is compared from before to after: the secrets, the settings, the audit log's last lines, who logs in.
-`--back` hands over to CONTROL again at the end. `--job` starts an apply of the masters just before the takeover, whose end has to be
-on record. `--also FOLDER` is another controller's copy of the network (`control join … --identity FOLDER/key`), a phone's
+`--back` hands over to CONTROL again at the end. `--job` starts an apply of the masters just before the takeover: CONTROL does not hand
+over while it runs and names it, and SPARE takes over once it has ended; with `--force` it takes over in the middle of it. The job's end
+has to be on record either way. `--also FOLDER` is another controller's copy of the network (`control join … --identity FOLDER/key`), a phone's
 stand-in: it logs in afterwards too. One PASS or FAIL line per check.
 """
 import argparse
@@ -86,14 +87,27 @@ class Drill:
         self.fails += 0 if ok else 1
         return ok
 
-    def take(self):
-        """`control take-over` in the background, the password on its stdin; it says each step."""
-        p = subprocess.Popen([os.path.join(ROOT, "bin", "kiwi-server"), "control", "take-over", self.path], stdin=subprocess.PIPE,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    def take(self, force=False):
+        """`control take-over` in the background, the password on its stdin; it says each step (p.said: its lines)."""
+        p = subprocess.Popen([os.path.join(ROOT, "bin", "kiwi-server"), "control", "take-over", self.path] + ["--force"] * force,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
         p.stdin.write(self.password + "\n")
         p.stdin.close()
-        threading.Thread(target=lambda: [say("  " + line.rstrip()) for line in p.stdout], daemon=True).start()
+        p.said = []
+        threading.Thread(target=lambda: [(p.said.append(line), say("  " + line.rstrip())) for line in p.stdout], daemon=True).start()
         return p
+
+    def after_the_job(self, p, job, watch):
+        """While `job` runs the control node does not hand over, names it, and stays in charge. Once it has ended: taken over again."""
+        if self.ended(p, 600) == 0:         # (it ended first: nothing to wait for)
+            return p
+        time.sleep(1)
+        self.check(any("does not hand over: apply" in x for x in p.said), "%s does not hand over while the job runs, and names it" % self.old)
+        self.check(in_charge(watch.look()) == self.old, "%s stays the control node" % self.old)
+        took = wait(lambda: ((self.jobs(self.old) or {}).get(job) or {}).get("state") not in (None, "", "waiting", "running"), 900)
+        self.check(took is not None, "the job has ended (%s s)" % took)
+        self.check(wait(self.fresh, 180) is not None, "%s has the newest network data" % self.new)
+        return self.take()
 
     def outside(self, command, what):
         say(what)
@@ -262,7 +276,7 @@ class Drill:
         self.check(got.get("state") not in (None, "", "waiting", "running"), "the job that ran is on record on %s: %s%s" % (
             self.old, got.get("state") or "nothing", ", " + str(got.get("error")) if got.get("error") else ""))
 
-    def run(self, down="", up="", cut=None, reset="", job=False):
+    def run(self, down="", up="", cut=None, reset="", job=False, force=False):
         before = self.data()
         self.check(wait(self.fresh, 90) is not None, "%s is the spare and has the newest network data" % self.new)
         self.logins()
@@ -274,7 +288,9 @@ class Drill:
             self.outside(down, "%s is switched off" % self.old)
             self.check(wait(lambda: self.ask(self.old) is None, 120) is not None, "%s is silent" % self.old)
         watch.start()
-        t0, p = time.time(), self.take()
+        t0, p = time.time(), self.take(force)
+        if ran and cut is None and not down and not force:
+            p = self.after_the_job(p, ran, watch)
         if cut is not None:
             time.sleep(cut)
             self.outside(reset, "%s loses its power %d s into it" % (self.new, cut))
@@ -333,6 +349,7 @@ def main():
     extra.add_argument("--reset", default="")
     extra.add_argument("--back", action="store_true")
     extra.add_argument("--job", action="store_true")
+    extra.add_argument("--force", action="store_true")
     extra.add_argument("--also", default="")
     opts, rest = extra.parse_known_args()
     if (opts.up and not opts.down) or (opts.cut is not None) != bool(opts.reset):
@@ -350,7 +367,7 @@ def main():
     masters = [h.name for h in fleet.hosts.values() if h.role == "master"]
     password = getpass.getpass("network password: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
     d = Drill(args.fleet, args.control, args.spare, masters, password, places, {x.name: x for x in m.values()}, opts.also)
-    d.run(opts.down, opts.up, opts.cut, opts.reset, opts.job)
+    d.run(opts.down, opts.up, opts.cut, opts.reset, opts.job, opts.force)
     if opts.back and not d.fails:
         say("and back to %s" % args.control)
         config.Fleet.load(args.fleet)           # (the pulled copy names the new one: it has to load)

@@ -315,6 +315,7 @@ class Api:
         self.token = None
         self.timeout = 60
         self.again = False          # login's
+        self.page = ""              # the control page's address by the network's settings, as its answer to login said it
 
     def _connection(self, timeout=None):
         host, port = self.u.hostname, self.u.port
@@ -469,6 +470,7 @@ class Api:
         if code != 200 or "challenge" not in out:
             raise util.NamedError("unknown-controller", "the control node does not know a controller called %s (not accepted yet, "
                                   "or removed)" % name)
+        self.page = str(out.get("page") or "")
         tmp = os.path.join(scratch_dir, ".challenge.age")
         os.makedirs(scratch_dir, mode=0o700, exist_ok=True)
         try:
@@ -561,6 +563,12 @@ def api_for(fleet_dir, key=None, timeout=None, again=False):
         # have taken over, and the name leads there only once the masters are applied (control-twice.md)
         if not (util.named(e, "control-node-silent", "does not answer") or util.named(e, "not-in-charge", "is the control node now")):
             raise
+        if r.get("next") and answers_at(r["next"], ca, r.get("address")):       # its name changed, and it is not at the one before any more
+            api = Api(r["next"], ca if os.path.isfile(ca) else None, r.get("address"))
+            api.timeout, api.again = timeout or api.timeout, again
+            api.login(r["name"], key, os.path.join(fleet_dir, "control"))
+            note_remote(fleet_dir, url=r["next"], next=None, asked=None)
+            return api, key
         for address in elsewhere(fleet_dir):
             api = Api(r["url"], ca if os.path.isfile(ca) else None, address)
             try:
@@ -577,7 +585,49 @@ def api_for(fleet_dir, key=None, timeout=None, again=False):
                 util.note("the control node answers at %s: its name does not lead there" % address)
             return api, key
         raise
+    follow_page(fleet_dir, r, api.page)
     return api, key
+
+
+NEXT_EVERY = 600        # seconds until a new address that did not answer yet is tried again
+
+
+def note_remote(fleet_dir, **change):
+    """What this controller keeps of its control node (control/remote), changed; None takes a value out."""
+    now = dict(remote_of(fleet_dir) or {}, **change)
+    util.write_text(os.path.join(fleet_dir, REMOTE), json.dumps({k: v for k, v in now.items() if v is not None}) + "\n", 0o600)
+
+
+def answers_at(url, ca, address=None):
+    """Does the control node in charge answer at `url`, with a certificate of the network's CA for that name?"""
+    try:
+        status, said = Api(url, ca if os.path.isfile(ca) else None, address).call("GET", "/api/charge", timeout=5)
+    except KiwiError:
+        return False
+    return status == 200 and isinstance(said, dict) and said.get("role") == "acting"
+
+
+def follow_page(fleet_dir, r, page):
+    """The control node said its page's address, `page`, and this controller knows another one (`r`: control/remote): it takes
+    the new one once the control node answers there. Until then it keeps it as `next`, for when the one before is silent: the
+    web server has the new name only when its machine is applied, and one of another domain takes the old one's place."""
+    from .names import host_in
+    if not page or not r["url"].startswith("https://") or page != "https://" + host_in(page):
+        return
+    if r["url"].rstrip("/") == page:
+        if r.get("next"):
+            note_remote(fleet_dir, next=None, asked=None)
+        return
+    if r.get("next") == page and 0 <= time.time() - (r.get("asked") or 0) < NEXT_EVERY:
+        return
+    try:
+        if answers_at(page, os.path.join(fleet_dir, CA), r.get("address")):
+            note_remote(fleet_dir, url=page, next=None, asked=None)
+            util.note("the control page is at %s now" % page)
+        else:
+            note_remote(fleet_dir, next=page, asked=int(time.time()))
+    except OSError:                 # (a disk that takes nothing: the next call tries again)
+        pass
 
 
 def elsewhere(fleet_dir):
@@ -771,7 +821,7 @@ def spare_api(fleet_dir, machine=None, key=None):
 
 
 def former_api(fleet_dir, remove=None, key=None):
-    """[{name, desktops}]: the control page's former names (GET /api/control/former); `remove`: that one ends (POST)."""
+    """[{name, desktops, controllers}]: the control page's former names (GET /api/control/former); `remove`: that one ends (POST)."""
     api, _key = api_for(fleet_dir, key)
     status, out = api.call("GET", "/api/control/former") if not remove else api.call("POST", "/api/control/former", {"remove": remove})
     if status != 200 or not isinstance(out, dict):

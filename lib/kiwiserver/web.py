@@ -3152,8 +3152,11 @@ def make_app(control: Control):
     @app.middleware("http")
     async def keep_session(request: Request, call_next):
         """A page used: the login lasts another SESSION_IDLE_MINUTES. The page's own reloads
-        (?auto=1) and polls do not count, or a tab left open would never end its login."""
+        (?auto=1) and polls do not count, or a tab left open would never end its login. And at which of the page's names a
+        controller asks is noted: a former one is served as long as somebody uses it (names.py)."""
         response = await call_next(request)
+        if getattr(request.state, "controller", None):
+            await run_in_threadpool(control.client_at, request.state.controller, request.headers.get("host"), who="controller_at")
         tok = request.cookies.get(COOKIE)
         if tok and "auto" not in request.query_params and not request.url.path.startswith(PASSIVE) \
                 and COOKIE not in (response.headers.get("set-cookie") or ""):
@@ -9815,7 +9818,7 @@ def make_app(control: Control):
 
     @app.get("/api/control/former")
     def api_former(request: Request):
-        """{former: [{name, desktops}]}: the names this page had before and is still served at, with who knows no other."""
+        """{former: [{name, desktops, controllers}]}: the names this page had before and is still served at, with who knows no other."""
         if not bearer(request) and not user(request):
             return JSONResponse({"error": "who?"}, status_code=401)
         return {"former": control.former_names()}
@@ -10478,7 +10481,9 @@ def make_app(control: Control):
                 del hellos[who]
         if blob is None:
             return JSONResponse({"error": "unknown"}, status_code=404)
-        return {"challenge": base64.b64encode(blob).decode()}
+        # (`page`: the control page's address by the network's settings. A controller keeps the one it joined at until it knows this)
+        page = await run_in_threadpool(control.page_named) if over is None else ""
+        return dict({"challenge": base64.b64encode(blob).decode()}, **({"page": page} if page else {}))
 
     def bearer(request):
         auth = request.headers.get("authorization") or ""
@@ -10486,6 +10491,7 @@ def make_app(control: Control):
         said = (request.headers.get("x-kiwi-person") or "").strip().lower()
         SAID_PERSON.set(said if PERSON.fullmatch(said) else "")
         who = control.controller(auth[7:]) if auth.startswith("Bearer ") else None
+        request.state.controller = who          # (at which of the page's names: keep_session)
         # being offboarded: a shared controller, which names whoever says to be logged in there, is no way in for them.
         # (Only there: Kiwi Server sends this computer's login name from every controller, and that can be any word.)
         if who and said and said in control.barred()[1] and control.controller_persons().get(who) == control.SHARED:

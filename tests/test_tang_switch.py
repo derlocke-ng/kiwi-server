@@ -124,6 +124,15 @@ class TestTheControlNodeSendsThePassword(unittest.TestCase):
         self.assertEqual(unlock.by(row)[1], "damson sends its LUKS password, over the Internet")
         self.assertLessEqual(len(unlock.by(dict(row, refill="a-long-machine-name"))[1]), 50)
 
+
+    def test_on_demand_with_self_unlock_for_updates_says_both(self):
+        """The outside review of 25 Dec 2026 (4.3): its TPM opens it for an update's restart, although On demand reads as
+        "waits for Unlock disk". Which wins is the owner's word; until then its line says both (its chip says On demand)."""
+        row = {"way": "LUKS", "rings": [{"server": "lychee"}, {"server": "lime"}], "threshold": 1, "acts": "on-demand",
+               "at_boot": "on-demand", "self_unlock": {"updates": True}}
+        self.assertEqual(unlock.by(row)[1], "Tang on lychee or lime, updates: Self-unlock")
+        self.assertEqual(unlock.by(dict(row, self_unlock={"updates": False}))[1], "Tang on lychee or lime, when you allow")
+
     def test_automatic_after_a_minute(self):
         self.assertEqual(self.refused(self.machine()), "")
         self.assertTrue(self.refused(self.machine(), waited=10).endswith(cli.FIRST_MINUTE))

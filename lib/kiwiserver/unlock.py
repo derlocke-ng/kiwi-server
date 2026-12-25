@@ -2341,6 +2341,10 @@ def by(r):
         return (TANG if r["rings"] else SSH), "Once %s installed" % ("%s is" % r["later"][0] if len(r["later"]) == 1 else "%s are" % _either(r["later"], "and"))
     # what acts, not what is set: with the pause on an Automatic machine unlocks after planned restarts only, and says so
     when = {"planned": "after planned restarts", "on-demand": "when you allow"}.get(r.get("acts") or r.get("at_boot") or "automatic", "")
+    if when == "when you allow" and (r.get("self_unlock") or {}).get("updates"):
+        # On demand and Self-unlock for updates both: its TPM opens it for an update's restart. Which one wins is the
+        # owner's word (notes, 25 Dec 2026); until then the line says both: its chip says On demand
+        when = "updates: Self-unlock"
     who = list(dict.fromkeys("this controller" if x["server"] == "operator" else x["server"] for x in r["rings"] if x["server"]))
     if who:
         n = int(r.get("threshold") or 1)
@@ -2350,7 +2354,8 @@ def by(r):
         if r.get("tunnel") and not when:
             text += ", by tunnel"
         text += ", " + when if when else ""
-        return TANG, text if len(text) <= 50 else text.replace("after planned restarts", "planned restarts")      # (50 characters)
+        text = text if len(text) <= 50 else text.replace("after planned restarts", "planned restarts")      # (50 characters)
+        return TANG, text if len(text) <= 50 else ("Tang, " + when)[:50]
     if r.get("by_control"):
         if when:            # (50 characters)
             return SSH, "LUKS password from %s, %s" % (r.get("refill") or "the control node", when)
